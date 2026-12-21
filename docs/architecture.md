@@ -122,6 +122,10 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 
 ## 5. Runtime and code rules
 
+- **Threads:** one OS thread on Linux, always (the budget checks it). macOS gets exactly one
+  more while mouse and keyboard sharing is on: its input tap must answer every system input event
+  promptly, so it runs on its own CFRunLoop thread (plan 04c), sleeping at 0 CPU. Nothing else
+  may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread; there is no blocking pool by design.
 - **No polling** where an event source exists. No timer ticks faster than once per second

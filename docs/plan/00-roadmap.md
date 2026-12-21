@@ -54,6 +54,9 @@ Images between computers with `kdeconnect.clipboard.file` and KDE Connect's payl
 ## Computers as one desk
 
 ### 04 Mouse and keyboard (KVM)
+Split into 04a (receiving side and the wire, `04a-kvm-receive.md`), 04b (capture on Linux:
+X11 barriers, InputCapture portal, layer-shell; layout and edge rules) and 04c (macOS capture on
+its own run-loop thread, cursor, permissions, signing).
 Screen layout, crossing edges, the fast input lane, key mapping between Linux and macOS,
 emergency return, cursor lock, releasing keys on disconnect.
 - Behaviour: `linux/kvm.js`, `linux/remote-input.js`, `linux/pointeraccel.js`,
