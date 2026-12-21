@@ -294,7 +294,7 @@ impl WaylandBackend {
             offer.receive(KDE_PASSWORD_HINT_MIME.to_owned(), &wfd);
             let _ = self.conn.flush();
             drop(wfd);
-            if let Ok(Some(bytes)) = read_pipe_limited(rfd, HINT_MAX_BYTES).await {
+            if let Ok(Some(bytes)) = self.read_pipe_while_dispatching(rfd, HINT_MAX_BYTES).await {
                 concealed = is_kde_password_hint_value(&bytes);
             }
         }
@@ -306,7 +306,7 @@ impl WaylandBackend {
         drop(wfd);
         offer.destroy();
 
-        let text = match read_pipe_limited(rfd, MAX_TEXT_BYTES).await {
+        let text = match self.read_pipe_while_dispatching(rfd, MAX_TEXT_BYTES).await {
             Ok(Some(bytes)) => String::from_utf8(bytes).ok(),
             Ok(None) => {
                 debug!(
@@ -321,6 +321,60 @@ impl WaylandBackend {
         };
 
         Some(Change { text, concealed })
+    }
+
+    async fn read_pipe_while_dispatching(
+        &mut self,
+        fd: OwnedFd,
+        max_bytes: usize,
+    ) -> io::Result<Option<Vec<u8>>> {
+        // SAFETY: `fd` is an OwnedFd whose descriptor stays valid and exclusively owned by
+        // `AsyncFd` for its entire lifetime.
+        let async_fd =
+            unsafe { AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE) }?;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            tokio::select! {
+                ready = async_fd.readable() => {
+                    let mut guard = ready?;
+                    let raw_fd = async_fd.get_ref().as_raw_fd();
+                    loop {
+                        // SAFETY: `raw_fd` is a valid non-blocking pipe owned by `async_fd` and
+                        // `chunk` is writable stack memory of length 8192.
+                        let n = unsafe { libc::read(raw_fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+                        if n > 0 {
+                            let n = n as usize;
+                            if buf.len().saturating_add(n) > max_bytes {
+                                return Ok(None);
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                            continue;
+                        }
+                        if n == 0 {
+                            return Ok(Some(buf));
+                        }
+                        let err = io::Error::last_os_error();
+                        match err.kind() {
+                            ErrorKind::Interrupted => continue,
+                            ErrorKind::WouldBlock => {
+                                guard.clear_ready();
+                                break;
+                            }
+                            _ => return Err(err),
+                        }
+                    }
+                }
+                res = self.read_events(), if !self.state.finished => {
+                    if let Err(e) = res {
+                        warn!("clipboard: Wayland read failed during offer read: {e}");
+                        self.state.finished = true;
+                        return Err(e);
+                    }
+                    let _ = self.conn.flush();
+                }
+            }
+        }
     }
 
     pub fn set_text(&mut self, text: &str) {
@@ -373,43 +427,6 @@ fn make_nonblock_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     // SAFETY: `fds[1]` is the write end returned by `pipe2`, exclusively owned here.
     let write_fd = unsafe { OwnedFd::from_raw_fd(fds[1]) };
     Ok((read_fd, write_fd))
-}
-
-async fn read_pipe_limited(fd: OwnedFd, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
-    // SAFETY: `fd` is an OwnedFd whose descriptor stays valid and exclusively owned by `AsyncFd`
-    // for its entire lifetime.
-    let async_fd = unsafe { AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE) }?;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        let mut guard = async_fd.readable().await?;
-        let raw_fd = async_fd.get_ref().as_raw_fd();
-        loop {
-            // SAFETY: `raw_fd` is a valid non-blocking pipe owned by `async_fd` and `chunk` is
-            // writable stack memory of length 8192.
-            let n = unsafe { libc::read(raw_fd, chunk.as_mut_ptr().cast(), chunk.len()) };
-            if n > 0 {
-                let n = n as usize;
-                if buf.len().saturating_add(n) > max_bytes {
-                    return Ok(None);
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                continue;
-            }
-            if n == 0 {
-                return Ok(Some(buf));
-            }
-            let err = io::Error::last_os_error();
-            match err.kind() {
-                ErrorKind::Interrupted => continue,
-                ErrorKind::WouldBlock => {
-                    guard.clear_ready();
-                    break;
-                }
-                _ => return Err(err),
-            }
-        }
-    }
 }
 
 fn spawn_pipe_writer(fd: OwnedFd, bytes: Vec<u8>) {

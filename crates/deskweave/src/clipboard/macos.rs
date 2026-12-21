@@ -66,7 +66,14 @@ impl MacosBackend {
 
             let types: Vec<String> = pb
                 .types()
-                .map(|arr| arr.iter().map(|t| t.to_string()).collect())
+                .map(|arr| {
+                    let count = arr.count();
+                    let mut out = Vec::with_capacity(count);
+                    for i in 0..count {
+                        out.push(arr.objectAtIndex(i).to_string());
+                    }
+                    out
+                })
                 .unwrap_or_default();
 
             if is_remote_types(&types) {

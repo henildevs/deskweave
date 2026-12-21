@@ -477,6 +477,9 @@ impl X11Backend {
                         read.in_incr = true;
                         return None;
                     }
+                    if reply.type_ == self.atoms.string {
+                        read.format = TextFormat::Latin1;
+                    }
                     if reply.bytes_after > 0 {
                         read.oversized = true;
                     } else {

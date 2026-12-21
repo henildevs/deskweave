@@ -28,7 +28,11 @@ libc = "=0.2.192"
 tempfile = "=3.27.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "=0.14.0", default-features = false, features = ["xfixes", "allow-unsafe-code"] }
+# PLAN-QUESTION: Plan 03 lists x11rb features ["xfixes", "allow-unsafe-code"], but in x11rb 0.14.0
+# allow-unsafe-code compiles xcb_ffi with #[link(name = "xcb")] unless dl-libxcb is enabled, which
+# breaks linking on runners without libxcb1-dev. x11.rs uses pure-Rust RustConnection only, so
+# allow-unsafe-code is omitted here (no new feature added).
+x11rb = { version = "=0.14.0", default-features = false, features = ["xfixes"] }
 wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
