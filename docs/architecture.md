@@ -125,7 +125,9 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread; there is no blocking pool by design.
 - **No polling** where an event source exists. No timer ticks faster than once per second
-  unless a plan says so.
+  unless a plan says so. The one planned exception: macOS has no clipboard-change event, so a
+  500 ms pasteboard check runs while clipboard sync is on and a clipboard peer is connected
+  (plan 03), as KDE Connect does.
 - **Idle links are quiet.** No application-level pings. TCP keepalive detects dead peers with
   KDE Connect's settings: first probe after 30 s idle, then every 10 s, drop after 3 failed
   probes, plus `TCP_USER_TIMEOUT` 60 s on Linux. This follows TwinDesk's quiet links
@@ -173,7 +175,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `x509-cert` | Subject CN and the public key, for pinning and the verification code |
 | Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) | X11 capture is missing upstream; we write it (milestone 5). |
-| Clipboard | `arboard` with Wayland data-control | GNOME may lack data-control; the clipboard milestone plans the fallback. |
+| Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `notify-rust` | |
 | Tray | `tray-icon` with the `ksni` backend on Linux | Inside `deskweaved`. Can be turned off. |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |

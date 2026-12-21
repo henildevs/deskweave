@@ -38,8 +38,13 @@ CI runs KDE Connect 1.37.6 from F-Droid in an AOSP emulator without Google servi
 for LineageOS) and checks connect, pairing both ways, ping both ways, restart and unpair.
 - Behaviour: KDE Connect Android; `scripts/interop-kdeconnect.sh` (desktop side)
 
-### 03 Clipboard
-Text and images, both ways, computers and phone (`kdeconnect.clipboard`).
+### 03 Clipboard, text
+Text both ways, computers and phone (`kdeconnect.clipboard`, `.connect`), from the
+operating system's clipboard events. Plan: `03-clipboard-text.md`.
+
+### 03b Clipboard images, and payload transfers
+Images between computers with `kdeconnect.clipboard.file` and KDE Connect's payload transfer
+(the TLS side connection on ports 1739-1764), which plan 07 (files) reuses.
 - Behaviour: `linux/clip.js`, `linux/x11clip.js`, `linux/wlclip.js`, `linux/fclip.js`,
   `linux/ui-clipboard.js`
 - Tests: `clipsync.js`, `clipimage.js`, `clippoll.js`, `clipqueue.js`, `cliprecent.js`,
