@@ -50,6 +50,14 @@ cleanup() {
   fi
   rm -rf "$TMP_BASE"
 }
+wait_ready() {  # wait_ready <log-file> <pid>: until the daemon logs its ready line (30 s)
+  for _ in $(seq 1 300); do
+    grep -q "ready socket=" "$1" 2>/dev/null && return 0
+    kill -0 "$2" 2>/dev/null || { echo "error: deskweaved exited before it was ready" >&2; return 1; }
+    sleep 0.1
+  done
+  echo "error: deskweaved was not ready after 30 s" >&2; return 1
+}
 step() { echo "[$(date +%H:%M:%S.%N | cut -c1-12)] $*" >&2; }
 on_error() {
   echo "budget.sh: failed at line $1: $2" >&2
@@ -104,6 +112,7 @@ if [[ ! -S "$SOCK_PATH" ]]; then
   exit 1
 fi
 
+wait_ready "$DAEMON_LOG" "$DAEMON_PID"
 step "status (first daemon)"; "$CLI_BIN" status >/dev/null
 
 sleep 10
@@ -223,6 +232,8 @@ if [[ -n "${CLIP_DAEMON_PID:-}" ]]; then
     exit 1
   fi
 
+  wait_ready "${DAEMON_LOG}.clip" "$CLIP_DAEMON_PID"
+  step "clipboard (sync-on daemon)"
   clip_status="$(DESKWEAVE_RUNTIME_DIR="$CLIP_RT" DESKWEAVE_CONFIG_DIR="$CLIP_CFG" DESKWEAVE_DATA_DIR="$CLIP_DATA" "$CLI_BIN" clipboard)"
   echo "sync-on clipboard: ${clip_status}" >&2
   if [[ "$OS" == "Linux" ]]; then
