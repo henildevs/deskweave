@@ -379,6 +379,30 @@ echo "  PHONE_ID=${PHONE_ID}"
 echo "  Waiting for our device name to appear in KDE Connect app"
 wait_text "$DW_NAME_RE"
 
+open_device_page_if_needed() {
+  if has_text '^KDE Connect Devices$'; then
+    tap_text "$DW_NAME_RE"
+  fi
+}
+
+has_send_ping_in_device_or_menu() {
+  if has_text '^send ping$'; then
+    return 0
+  fi
+  if has_text '^More options$'; then
+    tap_text '^More options$'
+    sleep 0.5
+    if dump_ui; then
+      echo "  More options menu (dump ${UI_DUMP_NUM}):"
+      print_ui_summary "$LAST_UI_XML"
+      if find_node_center "$LAST_UI_XML" '^send ping$' >/dev/null; then
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+
 # Step 4: We ask, the phone accepts
 echo "Step 4: Deskweave initiates pairing, phone accepts"
 "$CLI_BIN" pair "$PHONE_ID"
@@ -392,7 +416,8 @@ adb shell cmd statusbar expand-notifications
 if tap_text '^accept$'; then
   echo "  Accepted pairing from notification shade"
   adb shell cmd statusbar collapse || true
-  tap_text "$DW_NAME_RE"
+  sleep 1
+  open_device_page_if_needed
 else
   echo "  No Accept notification found within retries; opening device page in app"
   adb shell cmd statusbar collapse || true
@@ -404,12 +429,19 @@ step4_paired_ok() {
   [[ "$(dw_device_field "$PHONE_ID" pair_state)" == "paired" ]]
 }
 wait_for "deskweave sees pair_state=paired" 10 step4_paired_ok
-echo "  Verifying paired device page shows Send ping"
-wait_text '^send ping$'
+if dump_ui; then
+  echo "  Device page after pairing (dump ${UI_DUMP_NUM}):"
+  print_ui_summary "$LAST_UI_XML"
+fi
+echo "  Verifying paired device page shows Send ping (directly or under More options)"
+wait_for "Send ping action available" 15 has_send_ping_in_device_or_menu
 
 # Step 5: Ping phone -> us
 echo "Step 5: Sending ping from phone to deskweave"
-tap_text '^send ping$'
+if ! tap_text '^send ping$'; then
+  echo "error: failed to tap Send ping" >&2
+  exit 1
+fi
 step5_ok() {
   local count
   count="$(dw_device_field "$PHONE_ID" pings_received)"
@@ -450,6 +482,10 @@ step8_ok() {
   ! has_text '^send ping$' && has_text '^(request pairing|pair)$'
 }
 wait_for "app shows unpaired (no Send ping, offers pairing)" 10 step8_ok
+if dump_ui; then
+  echo "  Device page after unpair (dump ${UI_DUMP_NUM}):"
+  print_ui_summary "$LAST_UI_XML"
+fi
 
 # Step 9: The phone asks, we accept
 echo "Step 9: Phone initiates pairing, deskweave accepts"
@@ -466,7 +502,7 @@ step9_ok() {
   [[ "$(dw_device_field "$PHONE_ID" pair_state)" == "paired" ]]
 }
 wait_for "deskweave sees pair_state=paired (step 9)" 10 step9_ok
-wait_text '^send ping$'
+wait_for "Send ping action available (step 9)" 15 has_send_ping_in_device_or_menu
 
 # Step 10: Stop daemon
 echo "Step 10: Stopping deskweaved"
