@@ -105,3 +105,56 @@ Accepted only from paired devices.
 | Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys |
 | Pairing failure lockout | `5` failures per IP in `10 min`, max `1 024` tracked IPs |
 | Max simultaneous unpaired links | `42` |
+
+## Discovery
+
+Deskweave discovers peers over UDP broadcast and mDNS on the daemon's single thread.
+
+### UDP announce targets
+
+When `DESKWEAVE_DISCOVERY_TARGETS` is not set, announcements are sent to the following
+deduplicated list in order:
+
+1. `255.255.255.255:1716`.
+2. The directed broadcast address (port `1716`) of each real, non-loopback IPv4 adapter
+   (private RFC 1918 ranges first, then usable link-local `169.254.1.0–169.254.254.255`),
+   excluding virtual, container, VM, and VPN adapter names (`docker`, `vethernet`, `virbr`,
+   `vmnet`, `virtualbox`, `vbox`, `tailscale`, `wsl`, `hyper-v`, and prefixes `br-`, `veth`,
+   `zt`, `utun`, `tun`, `tap`). Adapters with prefix `/31` or `/32` are kept in the address
+   list but skipped for broadcast.
+3. Entries from `announceTo` in `config.json` (`"ip"` defaults to port `1716`, or `"ip:port"`).
+   Invalid entries are warned once at startup and skipped.
+
+When `DESKWEAVE_DISCOVERY_TARGETS` is set (even empty), it replaces this entire list.
+Announcements are sent at startup, on `deskweave refresh`, and after a network change.
+
+### mDNS (`_kdeconnect._udp.local`)
+
+Enabled by default (`"mdns": true` in `config.json`). Uses a single UDP socket bound to
+`0.0.0.0:5353` (overridden by `DESKWEAVE_MDNS_PORT`) with `SO_REUSEADDR`, `SO_REUSEPORT`,
+multicast TTL `255`, multicast loopback enabled, joined to `224.0.0.251` on each counted adapter.
+
+Published records (TTL `120` s; cache-flush bit set on SRV, TXT, and A):
+
+| Type | Name | Value |
+|---|---|---|
+| `PTR` | `_kdeconnect._udp.local` | `<deviceId>._kdeconnect._udp.local` |
+| `SRV` | `<deviceId>._kdeconnect._udp.local` | priority `0`, weight `0`, port = TCP port, target `<deviceId>.local` |
+| `TXT` | `<deviceId>._kdeconnect._udp.local` | `id=<deviceId>`, `name=<deviceName>`, `type=desktop`, `protocol=8` |
+| `A` | `<deviceId>.local` | one record per counted adapter IPv4 address |
+
+At startup and after each network change, Deskweave sends one `PTR _kdeconnect._udp.local`
+query and two unasked responses 1 s apart. On shutdown it sends one response with TTL `0`
+(goodbye) before removing the control socket. Queries for `_kdeconnect._udp.local` or for our
+SRV, TXT, or A names are answered with the full record set to `224.0.0.251:<port>`. Discovered
+peers with `protocol >= 8` undergo the same checks as UDP announcements before connecting over
+TCP.
+
+### Network changes
+
+No polling is used. Linux watches `NETLINK_ROUTE` (`RTMGRP_LINK | RTMGRP_IPV4_IFADDR |
+RTMGRP_IPV4_ROUTE`) and macOS watches `PF_ROUTE`, both via `tokio::io::unix::AsyncFd`. After
+an event, the daemon waits until 2 s pass with no further events (each event resets the 2 s
+timer; no timer exists while idle). If the set of `(ip, broadcast)` adapter pairs changed, it
+re-announces on UDP, rejoins multicast on new adapters, and repeats mDNS startup announce and
+browse.

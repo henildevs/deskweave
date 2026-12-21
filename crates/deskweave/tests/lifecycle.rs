@@ -38,6 +38,10 @@ impl DaemonGuard {
         let runtime_dir = tmp.path().join("runtime");
         let config_dir = tmp.path().join("config");
         let data_dir = tmp.path().join("data");
+        // PLAN-QUESTION: Plan 02b forbids tests from using mDNS port 5353 without an override
+        // so budget.sh can run in parallel. Disable mDNS in lifecycle tests via config.json.
+        fs::create_dir_all(&config_dir).expect("create config dir");
+        fs::write(config_dir.join("config.json"), b"{\"mdns\":false}").expect("write config.json");
         let mut child = Command::new(DAEMON_BIN)
             .env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &config_dir)
@@ -156,9 +160,16 @@ fn status_and_status_json() {
         "unexpected status output: {stdout:?}"
     );
     let second_line = stdout.lines().nth(1).expect("status second line");
+    // PLAN-QUESTION: Plan 02b changes status line 2 to include `mdns <on|off>` and adds line 3
+    // `addresses: ...`; update lifecycle.rs assertions to match plan 02b.
     assert!(
-        second_line.starts_with("device ") && second_line.ends_with(", udp off"),
+        second_line.starts_with("device ") && second_line.ends_with(", udp off, mdns off"),
         "unexpected status second line: {second_line:?}"
+    );
+    let third_line = stdout.lines().nth(2).expect("status third line");
+    assert!(
+        third_line.starts_with("addresses: "),
+        "unexpected status third line: {third_line:?}"
     );
 
     let out = daemon.run_cli(&["status", "--json"]);

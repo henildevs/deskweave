@@ -401,3 +401,33 @@ fn status_json_reports_ipc_v2_device_id_and_tcp_port() {
     assert_eq!(val["tcp_port"], a.tcp_port);
     assert_eq!(val["udp_port"], a.udp_port);
 }
+
+// Review fix, PR #6: `connect` to an address we already have a link with is refused, so no
+// duplicate link is ever made (the peer would replace its working link with it).
+#[test]
+fn connect_to_already_linked_address_is_refused() {
+    let (a, b) = start_pair();
+    connect_and_wait(&a, &b);
+    thread::sleep(Duration::from_millis(600));
+
+    let addr = format!("127.0.0.1:{}", b.tcp_port);
+    let out = a.run_cli(&["connect", &addr]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("already connected to \"Beta\""),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(a.stderr_text().matches("disconnected").count(), 0);
+    assert_eq!(b.stderr_text().matches("disconnected").count(), 0);
+    assert!(
+        a.find_device(&b.device_id)
+            .is_some_and(|d| d["connected"] == true)
+    );
+    assert!(
+        b.find_device(&a.device_id)
+            .is_some_and(|d| d["connected"] == true)
+    );
+}

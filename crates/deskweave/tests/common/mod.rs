@@ -25,6 +25,10 @@ pub struct DaemonOptions {
     pub tcp_port: String,
     pub udp_port: String,
     pub discovery_targets: String,
+    pub discovery_targets_unset: bool,
+    pub mdns: bool,
+    pub mdns_port: Option<u16>,
+    pub log_filter: Option<String>,
     pub test_mode: bool,
     pub pair_timeout_ms: Option<u64>,
     pub device_name: Option<String>,
@@ -36,6 +40,12 @@ impl Default for DaemonOptions {
             tcp_port: "0".to_owned(),
             udp_port: "0".to_owned(),
             discovery_targets: String::new(),
+            discovery_targets_unset: false,
+            // PLAN-QUESTION: Keep mDNS off by default in shared test helpers so existing tests
+            // never bind port 5353 or collide with the parallel budget.sh run.
+            mdns: false,
+            mdns_port: None,
+            log_filter: None,
             test_mode: true,
             pair_timeout_ms: None,
             device_name: None,
@@ -75,9 +85,15 @@ impl DaemonGuard {
         data_dir: PathBuf,
         runtime_dir: PathBuf,
     ) -> Self {
-        if let Some(name) = opts.device_name {
+        if opts.device_name.is_some() || !opts.mdns {
             fs::create_dir_all(&config_dir).expect("create config dir");
-            let body = serde_json::json!({ "deviceName": name });
+            let mut body = serde_json::Map::new();
+            if let Some(name) = opts.device_name {
+                body.insert("deviceName".to_owned(), serde_json::json!(name));
+            }
+            if !opts.mdns {
+                body.insert("mdns".to_owned(), serde_json::json!(false));
+            }
             fs::write(
                 config_dir.join("config.json"),
                 serde_json::to_vec(&body).expect("serialize config"),
@@ -85,17 +101,27 @@ impl DaemonGuard {
             .expect("write config.json");
         }
 
+        let log_filter = opts.log_filter.as_deref().unwrap_or("debug");
         let mut cmd = Command::new(DAEMON_BIN);
         cmd.env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &config_dir)
             .env("DESKWEAVE_DATA_DIR", &data_dir)
             .env("DESKWEAVE_TCP_PORT", &opts.tcp_port)
             .env("DESKWEAVE_UDP_PORT", &opts.udp_port)
-            .env("DESKWEAVE_DISCOVERY_TARGETS", &opts.discovery_targets)
-            .env("DESKWEAVE_LOG", "debug")
+            .env("DESKWEAVE_LOG", log_filter)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        if opts.discovery_targets_unset {
+            cmd.env_remove("DESKWEAVE_DISCOVERY_TARGETS");
+        } else {
+            cmd.env("DESKWEAVE_DISCOVERY_TARGETS", &opts.discovery_targets);
+        }
+        if let Some(p) = opts.mdns_port {
+            cmd.env("DESKWEAVE_MDNS_PORT", p.to_string());
+        } else {
+            cmd.env_remove("DESKWEAVE_MDNS_PORT");
+        }
         if opts.test_mode {
             cmd.env("DESKWEAVE_TEST_MODE", "1");
         } else {

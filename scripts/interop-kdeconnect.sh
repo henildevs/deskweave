@@ -164,7 +164,8 @@ sys.exit(1)
   wait_for "kdeconnect-cli --my-id" 10 get_kde_id
   echo "  KDE_ID=$KDE_ID"
 
-  echo "Step 4: Starting deskweaved"
+  echo "Step 4: Starting deskweaved (mDNS off for manual-connect steps 1-12)"
+  printf "{\"mdns\":false}\n" > "${TMP_ROOT}/dw-cfg/config.json"
   start_deskweaved
   echo "  DW_ID=$DW_ID"
 
@@ -241,13 +242,37 @@ sys.exit(1)
   }
   wait_for "both sides paired (step 11)" 10 step11_ok
 
-  echo "Step 12: Stopping both daemons"
+  echo "Step 12: Stopping deskweaved before step 13"
   "$CLI_BIN" stop
   wait "$DW_PID" || true
   DW_PID=""
+
+  echo "Step 13: mDNS-only discovery via Avahi"
+  if command -v avahi-daemon >/dev/null 2>&1 && { avahi-daemon -c 2>/dev/null || pgrep -x avahi-daemon >/dev/null 2>&1; }; then
+    rm -rf "${TMP_ROOT}/dw-cfg" "${TMP_ROOT}/dw-data" "${TMP_ROOT}/dw-rt"
+    mkdir -p "${TMP_ROOT}/dw-cfg" "${TMP_ROOT}/dw-data" "${TMP_ROOT}/dw-rt"
+    chmod 700 "${TMP_ROOT}/dw-rt"
+    start_deskweaved
+    echo "  DW_ID (fresh)=$DW_ID"
+    # PLAN-QUESTION: Plan 02b step 13 checks `kdeconnect-cli -a --id-only`, but as in step 5
+    # `kdeconnect-cli -a` only lists paired devices (kdeconnect-kde cli/kdeconnect-cli.cpp).
+    # For a fresh unpaired identity discovered via mDNS, check `-l` for reachable and our side connected.
+    step13_ok() {
+      kdeconnect-cli -l 2>/dev/null | grep "$DW_ID" | grep -qi "reachable" &&
+        [[ "$(dw_device_field "$KDE_ID" connected)" == "true" ]]
+    }
+    wait_for "KDE discovers fresh deskweaved via mDNS/Avahi" 20 step13_ok
+    "$CLI_BIN" stop
+    wait "$DW_PID" || true
+    DW_PID=""
+  else
+    echo "  skipped step 13: avahi-daemon is not running"
+  fi
+
+  echo "Stopping kdeconnectd"
   kill "$KDE_PID" 2>/dev/null || true
   wait "$KDE_PID" 2>/dev/null || true
   KDE_PID=""
 
-  echo "Interop test passed (all 12 steps)"
+  echo "Interop test passed"
 '

@@ -146,17 +146,36 @@ fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
     let dev_id = result.get("device_id").and_then(Value::as_str);
     let tcp_port = result.get("tcp_port").and_then(Value::as_u64);
     let udp_port = result.get("udp_port").and_then(Value::as_u64);
+    let mdns = result.get("mdns").and_then(Value::as_bool);
+    let addresses = result.get("addresses").and_then(Value::as_array);
     match (
-        version, pid, uptime_ms, dev_name, dev_id, tcp_port, udp_port,
+        version, pid, uptime_ms, dev_name, dev_id, tcp_port, udp_port, mdns, addresses,
     ) {
-        (Some(v), Some(p), Some(ms), Some(name), Some(id), Some(tcp), Some(udp)) => {
+        (
+            Some(v),
+            Some(p),
+            Some(ms),
+            Some(name),
+            Some(id),
+            Some(tcp),
+            Some(udp),
+            Some(mdns_on),
+            Some(addrs),
+        ) => {
             println!("deskweaved {v} is running (pid {p}, up {} s)", ms / 1000);
             let udp_str = if udp == 0 {
                 "off".to_owned()
             } else {
                 udp.to_string()
             };
-            println!("device {name} ({id}), tcp {tcp}, udp {udp_str}");
+            let mdns_str = if mdns_on { "on" } else { "off" };
+            println!("device {name} ({id}), tcp {tcp}, udp {udp_str}, mdns {mdns_str}");
+            let addr_list: Vec<&str> = addrs.iter().filter_map(Value::as_str).collect();
+            if addr_list.is_empty() {
+                println!("addresses: none");
+            } else {
+                println!("addresses: {}", addr_list.join(", "));
+            }
             ExitCode::SUCCESS
         }
         _ => {

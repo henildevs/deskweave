@@ -41,6 +41,21 @@ pub enum ErrorCode {
     BadState,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub version: String,
+    pub pid: u32,
+    pub uptime_ms: u64,
+    pub ipc: u32,
+    pub device_id: String,
+    pub device_name: String,
+    pub tcp_port: u16,
+    pub udp_port: u16,
+    pub addresses: Vec<String>,
+    pub mdns: bool,
+    pub announce_targets: usize,
+}
+
 pub fn ok(id: u64, result: serde_json::Value) -> Response {
     Response {
         id,

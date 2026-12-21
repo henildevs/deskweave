@@ -41,10 +41,36 @@ pub struct Identity {
     pub spki_der: Vec<u8>,
 }
 
+pub struct Config {
+    pub announce_to: Vec<String>,
+    pub mdns: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            announce_to: Vec::new(),
+            mdns: true,
+        }
+    }
+}
+
+fn default_mdns() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 #[derive(Serialize, Deserialize)]
 struct ConfigFile {
     #[serde(rename = "deviceName")]
     device_name: Option<String>,
+    #[serde(rename = "announceTo", default, skip_serializing_if = "Vec::is_empty")]
+    announce_to: Vec<String>,
+    #[serde(default = "default_mdns", skip_serializing_if = "is_true")]
+    mdns: bool,
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -137,18 +163,20 @@ fn default_device_name() -> String {
     }
 }
 
-fn load_or_create_device_name(config_dir: &Path) -> Result<String, IdentityError> {
+fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), IdentityError> {
     let cfg_path = config_dir.join("config.json");
     if !cfg_path.exists() {
         let name = default_device_name();
         let cfg = ConfigFile {
             device_name: Some(name.clone()),
+            announce_to: Vec::new(),
+            mdns: true,
         };
         let bytes = serde_json::to_vec_pretty(&cfg)
             .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
         fsutil::write_private(&cfg_path, &bytes)
             .map_err(|e| IdentityError(format!("failed to write {}: {e}", cfg_path.display())))?;
-        return Ok(name);
+        return Ok((name, Config::default()));
     }
 
     let content = match fs::read_to_string(&cfg_path) {
@@ -158,7 +186,7 @@ fn load_or_create_device_name(config_dir: &Path) -> Result<String, IdentityError
                 "failed to read {}: {e}; using default name",
                 cfg_path.display()
             );
-            return Ok(default_device_name());
+            return Ok((default_device_name(), Config::default()));
         }
     };
     let parsed: ConfigFile = match serde_json::from_str(&content) {
@@ -168,8 +196,12 @@ fn load_or_create_device_name(config_dir: &Path) -> Result<String, IdentityError
                 "invalid JSON in {}: {e}; using default name",
                 cfg_path.display()
             );
-            return Ok(default_device_name());
+            return Ok((default_device_name(), Config::default()));
         }
+    };
+    let user_cfg = Config {
+        announce_to: parsed.announce_to,
+        mdns: parsed.mdns,
     };
     let clean = parsed
         .device_name
@@ -181,12 +213,15 @@ fn load_or_create_device_name(config_dir: &Path) -> Result<String, IdentityError
             "missing or empty deviceName in {}; using default name",
             cfg_path.display()
         );
-        return Ok(default_device_name());
+        return Ok((default_device_name(), user_cfg));
     }
-    Ok(clean)
+    Ok((clean, user_cfg))
 }
 
-pub fn load_or_create(data_dir: &Path, config_dir: &Path) -> Result<Identity, IdentityError> {
+pub fn load_or_create_with_config(
+    data_dir: &Path,
+    config_dir: &Path,
+) -> Result<(Identity, Config), IdentityError> {
     let id_dir = data_dir.join("identity");
     fsutil::ensure_private_dir(&id_dir)
         .map_err(|e| IdentityError(format!("failed to prepare {}: {e}", id_dir.display())))?;
@@ -245,16 +280,23 @@ pub fn load_or_create(data_dir: &Path, config_dir: &Path) -> Result<Identity, Id
             cert_path.display()
         )));
     }
-    let device_name = load_or_create_device_name(config_dir)?;
+    let (device_name, cfg) = load_or_create_config(config_dir)?;
 
-    Ok(Identity {
-        device_id,
-        device_name,
-        device_type: DEVICE_TYPE,
-        cert_der,
-        key_der,
-        spki_der,
-    })
+    Ok((
+        Identity {
+            device_id,
+            device_name,
+            device_type: DEVICE_TYPE,
+            cert_der,
+            key_der,
+            spki_der,
+        },
+        cfg,
+    ))
+}
+
+pub fn load_or_create(data_dir: &Path, config_dir: &Path) -> Result<Identity, IdentityError> {
+    load_or_create_with_config(data_dir, config_dir).map(|(id, _)| id)
 }
 
 #[cfg(test)]

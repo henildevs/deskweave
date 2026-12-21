@@ -5,12 +5,48 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::rc::Rc;
 use std::time::Instant;
 
-use log::debug;
+use log::{debug, info, warn};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 
 use crate::link::{self, LinkContext};
+use crate::netif::Adapter;
 use crate::packet::{self, Packet};
+
+pub fn parse_announce_to(entries: &[String]) -> Vec<SocketAddrV4> {
+    let mut out = Vec::new();
+    for raw in entries {
+        let trimmed = raw.trim();
+        if let Ok(addr) = trimmed.parse::<SocketAddrV4>() {
+            out.push(addr);
+        } else if let Ok(ip) = trimmed.parse::<Ipv4Addr>() {
+            out.push(SocketAddrV4::new(ip, packet::UDP_PORT));
+        } else {
+            warn!("ignoring invalid announceTo entry: {trimmed}");
+        }
+    }
+    out
+}
+
+pub fn announce_targets(adapters: &[Adapter], extra: &[SocketAddrV4]) -> Vec<SocketAddrV4> {
+    let mut out = Vec::new();
+    let mut push_unique = |addr: SocketAddrV4| {
+        if !out.contains(&addr) {
+            out.push(addr);
+        }
+    };
+
+    push_unique(SocketAddrV4::new(Ipv4Addr::BROADCAST, packet::UDP_PORT));
+    for adapter in adapters {
+        if adapter.prefix < 31 && adapter.broadcast != Ipv4Addr::UNSPECIFIED {
+            push_unique(SocketAddrV4::new(adapter.broadcast, packet::UDP_PORT));
+        }
+    }
+    for &addr in extra {
+        push_unique(addr);
+    }
+    out
+}
 
 pub fn bind_listen_socket(port: u16) -> io::Result<UdpSocket> {
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
@@ -45,6 +81,8 @@ pub async fn announce(
             debug!("failed to send UDP announcement to {target}: {e}");
         }
     }
+    info!("announced to {} address(es)", targets.len());
+    debug!("announce targets: {targets:?}");
     targets.len()
 }
 
@@ -153,5 +191,50 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn adapter(name: &str, ip: &str, prefix: u8, bc: &str) -> Adapter {
+        Adapter {
+            name: name.to_owned(),
+            ip: ip.parse().expect("ip"),
+            prefix,
+            broadcast: bc.parse().expect("bc"),
+        }
+    }
+
+    #[test]
+    fn announce_targets_order_dedup_and_skip_point_to_point() {
+        let adapters = vec![
+            adapter("eth0", "192.168.1.10", 24, "192.168.1.255"),
+            adapter("eth1", "192.168.1.11", 24, "192.168.1.255"),
+            adapter("ppp0", "10.9.0.1", 31, "0.0.0.0"),
+            adapter("lo0", "10.9.0.2", 32, "0.0.0.0"),
+            adapter("wlan0", "10.0.0.5", 24, "10.0.0.255"),
+        ];
+        let extra = parse_announce_to(&[
+            "100.100.1.10".to_owned(),
+            "100.64.86.80:1720".to_owned(),
+            "10.0.0.255".to_owned(),
+            "255.255.255.255:1716".to_owned(),
+            "not-an-ip".to_owned(),
+            "999.1.1.1:1716".to_owned(),
+        ]);
+        let targets = announce_targets(&adapters, &extra);
+        let expected: Vec<SocketAddrV4> = [
+            "255.255.255.255:1716",
+            "192.168.1.255:1716",
+            "10.0.0.255:1716",
+            "100.100.1.10:1716",
+            "100.64.86.80:1720",
+        ]
+        .into_iter()
+        .map(|s| s.parse().expect("valid addr"))
+        .collect();
+        assert_eq!(targets, expected);
     }
 }

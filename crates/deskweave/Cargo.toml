@@ -20,6 +20,9 @@ rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", 
 x509-cert = { version = "=0.3.2", default-features = false, features = ["std"] }
 socket2 = { version = "=0.6.7", features = ["all"] }
 ring = "=0.17.14"
+if-addrs = "=0.16.0"
+simple-dns = { version = "=0.13.1", default-features = false, features = ["std"] }
+libc = "=0.2.192"
 
 [dev-dependencies]
 tempfile = "=3.27.0"

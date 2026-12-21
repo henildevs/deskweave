@@ -12,7 +12,8 @@ Environment:
   DESKWEAVE_DATA_DIR           Override data directory (identity, trusted devices)
   DESKWEAVE_TCP_PORT           Exact TCP port, or 0 for any free port (default: first free in 1716-1764)
   DESKWEAVE_UDP_PORT           UDP discovery port, or 0 to disable listening (default: 1716)
-  DESKWEAVE_DISCOVERY_TARGETS  Comma-separated ip:port list to announce to (default: 255.255.255.255:1716)
+  DESKWEAVE_DISCOVERY_TARGETS  Comma-separated ip:port list overriding all announce targets
+  DESKWEAVE_MDNS_PORT          mDNS UDP port, or 0 for a free port (default: 5353)
   DESKWEAVE_TEST_MODE          1 = allow loopback UDP and non-1716-1764 TCP ports (tests only)
   DESKWEAVE_PAIR_TIMEOUT_MS    Pairing timeout in ms (default: 30000; test mode only)";
 
