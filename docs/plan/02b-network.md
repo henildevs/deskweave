@@ -268,9 +268,17 @@ that weakens a check or a budget:
    `~/.rustup/toolchains` and `~/.rustup/update-hashes` with `actions/cache` (pinned by SHA,
    latest v4 or v5 release), keyed on the runner OS and the hash of `rust-toolchain.toml`,
    restored before `rustup show active-toolchain`.
-3. **Cache the apt packages** of `interop` with `actions/cache` on a folder of `.deb` files
-   (download with `apt-get install --download-only -o Dir::Cache::archives=<folder>`, then
-   install from it), keyed on the package list. Do not add a third-party apt action.
+3. **Cache the apt packages** of `interop` (this is the biggest win: on the review run of
+   PR #4, `apt-get install` took **649 s** of `interop`'s 710 s because Ubuntu's mirror was
+   slow; the same step took 52 s an hour earlier). Use `actions/cache` on a folder of `.deb`
+   files, keyed on the runner image (`ubuntu-26.04`) and the exact package list: on a cache
+   miss, `sudo apt-get update` and `apt-get install --download-only -o
+   Dir::Cache::archives=<folder>`; then always install from that folder with
+   `sudo dpkg -i <folder>/*.deb` (or `apt-get install` pointed at it, with no network fetch).
+   Do not add a third-party apt action. Also, before installing: disable the man-page
+   database rebuild (`sudo rm -f /var/lib/man-db/auto-update`), and pass
+   `-o Dpkg::Options::=--force-unsafe-io` and `-o Acquire::Retries=3` to `apt-get`. With a warm
+   cache the install step must take under 60 s; say in the PR how long it took.
 4. **Skip CI for documentation-only pushes to `main`**: on the `push` trigger only, add
    `paths-ignore: ['docs/**', '**.md']`. Pull requests keep running every job.
 5. Keep `lto = "fat"`: thin LTO measured no faster for our crates and 6.7% bigger.

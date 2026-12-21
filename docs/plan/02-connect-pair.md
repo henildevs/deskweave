@@ -640,8 +640,9 @@ daemons' logs.
 4. Start `deskweaved` with `DESKWEAVE_TCP_PORT=1717`, `DESKWEAVE_UDP_PORT=0`,
    `DESKWEAVE_DISCOVERY_TARGETS=` (empty), no test mode. Read our ID from the ready line:
    `DW_ID`.
-5. `deskweave connect 127.0.0.1:1716`. Within 10 s: `kdeconnect-cli -a --id-only` contains
-   `DW_ID`, and `deskweave devices --json` shows `KDE_ID` connected.
+5. `deskweave connect 127.0.0.1:1716`. Within 10 s: `kdeconnect-cli -l` lists `DW_ID` as
+   reachable (`-a` lists only paired devices), and `deskweave devices --json` shows `KDE_ID`
+   connected.
 6. **KDE asks:** `kdeconnect-cli -d "$DW_ID" --pair`. Within 10 s our device list shows
    `KDE_ID` as `requested_by_peer`. `deskweave accept "$KDE_ID"`. Within 10 s
    `kdeconnect-cli --list-devices --id-only` and `-a` both include `DW_ID` as paired (use
