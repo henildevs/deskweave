@@ -410,6 +410,10 @@ async fn run_after_tls(
         .map(packet::sanitize_name)
         .unwrap_or_default();
     let device_type = pkt.body_str("deviceType").unwrap_or("unknown").to_owned();
+    let incoming_capabilities = pkt
+        .body_string_list("incomingCapabilities")
+        .into_iter()
+        .collect();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<LinkMsg>();
     let meta = LinkMeta {
@@ -419,6 +423,7 @@ async fn run_after_tls(
         protocol_version: proto,
         cert_der: peer_cert_der,
         addr,
+        incoming_capabilities,
     };
 
     let Some((link_id, _paired)) = ctx.registry.borrow_mut().add_link(meta, tx) else {

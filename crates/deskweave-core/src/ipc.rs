@@ -42,6 +42,12 @@ pub enum ErrorCode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardStatus {
+    pub sync: bool,
+    pub backend: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub version: String,
     pub pid: u32,
@@ -54,6 +60,7 @@ pub struct Status {
     pub addresses: Vec<String>,
     pub mdns: bool,
     pub announce_targets: usize,
+    pub clipboard: ClipboardStatus,
 }
 
 pub fn ok(id: u64, result: serde_json::Value) -> Response {

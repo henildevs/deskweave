@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
 
@@ -41,6 +41,7 @@ pub struct DeviceEntry {
     pub pings_received: u64,
     pub cert_der: Vec<u8>,
     pub last_connected: Option<Instant>,
+    pub incoming_capabilities: HashSet<String>,
 }
 
 pub struct LinkMeta {
@@ -50,6 +51,7 @@ pub struct LinkMeta {
     pub protocol_version: u16,
     pub cert_der: Vec<u8>,
     pub addr: SocketAddr,
+    pub incoming_capabilities: HashSet<String>,
 }
 
 pub struct Registry {
@@ -81,6 +83,7 @@ impl Registry {
                     pings_received: 0,
                     cert_der: td.cert_der.clone(),
                     last_connected: None,
+                    incoming_capabilities: HashSet::new(),
                 },
             );
         }
@@ -101,6 +104,46 @@ impl Registry {
         self.devices
             .get(device_id)
             .is_some_and(|d| d.link.is_some())
+    }
+
+    pub fn peer_accepts_packet(&self, device_id: &str, pkt_type: &str) -> bool {
+        self.devices.get(device_id).is_some_and(|d| {
+            d.paired && d.link.is_some() && d.incoming_capabilities.contains(pkt_type)
+        })
+    }
+
+    pub fn has_connected_clipboard_peer(&self) -> bool {
+        self.devices.values().any(|d| {
+            d.paired && d.link.is_some() && d.incoming_capabilities.contains(packet::TYPE_CLIPBOARD)
+        })
+    }
+
+    pub fn send_to_peer_if_capable(&self, device_id: &str, pkt: &Packet) -> bool {
+        let Some(entry) = self.devices.get(device_id) else {
+            return false;
+        };
+        if !entry.paired || !entry.incoming_capabilities.contains(&pkt.packet_type) {
+            return false;
+        }
+        let Some(ref link) = entry.link else {
+            return false;
+        };
+        link.tx.send(LinkMsg::Send(packet::encode(pkt))).is_ok()
+    }
+
+    pub fn send_to_capable_peers(&self, pkt: &Packet) -> Vec<String> {
+        let encoded = packet::encode(pkt);
+        let mut sent = Vec::new();
+        for entry in self.devices.values() {
+            if entry.paired
+                && entry.incoming_capabilities.contains(&pkt.packet_type)
+                && let Some(ref link) = entry.link
+                && link.tx.send(LinkMsg::Send(encoded.clone())).is_ok()
+            {
+                sent.push(entry.id.clone());
+            }
+        }
+        sent
     }
 
     pub fn is_trusted_downgrade(&self, device_id: &str, proto_version: u16) -> bool {
@@ -187,6 +230,7 @@ impl Registry {
                 pings_received: 0,
                 cert_der: meta.cert_der.clone(),
                 last_connected: None,
+                incoming_capabilities: HashSet::new(),
             });
 
         entry.name = meta.name.clone();
@@ -196,6 +240,7 @@ impl Registry {
         entry.cert_der = meta.cert_der;
         entry.peer_addr = Some(meta.addr);
         entry.last_connected = Some(Instant::now());
+        entry.incoming_capabilities = meta.incoming_capabilities;
 
         // Dropping the old ActiveLink closes the old sender channel so the old task exits.
         entry.link = Some(ActiveLink {
@@ -226,6 +271,7 @@ impl Registry {
         }
         entry.link = None;
         entry.peer_addr = None;
+        entry.incoming_capabilities.clear();
         entry.pairing.on_disconnect();
         info!("disconnected \"{}\" ({})", entry.name, entry.id);
 

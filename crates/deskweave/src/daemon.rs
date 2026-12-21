@@ -305,6 +305,10 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
                 addresses,
                 mdns: app.mdns_enabled,
                 announce_targets,
+                clipboard: ipc::ClipboardStatus {
+                    sync: false,
+                    backend: "none".to_owned(),
+                },
             };
             let result = serde_json::to_value(status).expect("Status serialization cannot fail");
             (ipc::ok(req.id, result), false)

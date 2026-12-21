@@ -20,7 +20,18 @@ const ALLOWED: &[&str] = &[
     "if-addrs",
     "simple-dns",
     "libc",
+    "x11rb",
+    "wayland-client",
+    "wayland-protocols",
+    "wayland-protocols-wlr",
+    "objc2",
+    "objc2-foundation",
+    "objc2-app-kit",
 ];
+
+fn is_dependencies_header(line: &str) -> bool {
+    line == "[dependencies]" || (line.starts_with("[target.") && line.ends_with(".dependencies]"))
+}
 
 fn parse_dependencies_section(toml_text: &str) -> Vec<String> {
     let mut in_deps = false;
@@ -32,7 +43,7 @@ fn parse_dependencies_section(toml_text: &str) -> Vec<String> {
             continue;
         }
         if line.starts_with('[') {
-            in_deps = line == "[dependencies]";
+            in_deps = is_dependencies_header(line);
             continue;
         }
         if !in_deps {

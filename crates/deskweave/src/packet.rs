@@ -17,8 +17,10 @@ pub const UDP_PORT: u16 = 1716;
 pub const TYPE_IDENTITY: &str = "kdeconnect.identity";
 pub const TYPE_PAIR: &str = "kdeconnect.pair";
 pub const TYPE_PING: &str = "kdeconnect.ping";
+pub const TYPE_CLIPBOARD: &str = "kdeconnect.clipboard";
+pub const TYPE_CLIPBOARD_CONNECT: &str = "kdeconnect.clipboard.connect";
 
-pub const CAPABILITIES: &[&str] = &[TYPE_PING];
+pub const CAPABILITIES: &[&str] = &[TYPE_PING, TYPE_CLIPBOARD, TYPE_CLIPBOARD_CONNECT];
 
 const FORBIDDEN_NAME_CHARS: &[char] = &[
     '"', '\'', ',', ';', ':', '.', '!', '?', '(', ')', '[', ']', '<', '>',
@@ -136,6 +138,19 @@ impl Packet {
         Self::new(TYPE_PING, body)
     }
 
+    pub fn clipboard(content: &str) -> Self {
+        let mut body = Map::new();
+        body.insert("content".to_owned(), json!(content));
+        Self::new(TYPE_CLIPBOARD, body)
+    }
+
+    pub fn clipboard_connect(content: &str, timestamp: i64) -> Self {
+        let mut body = Map::new();
+        body.insert("content".to_owned(), json!(content));
+        body.insert("timestamp".to_owned(), json!(timestamp));
+        Self::new(TYPE_CLIPBOARD_CONNECT, body)
+    }
+
     pub fn body_str(&self, key: &str) -> Option<&str> {
         self.body.get(key).and_then(Value::as_str)
     }
@@ -153,6 +168,19 @@ impl Packet {
             .get(key)
             .and_then(Value::as_u64)
             .and_then(|v| u16::try_from(v).ok())
+    }
+
+    pub fn body_string_list(&self, key: &str) -> Vec<String> {
+        self.body
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn protocol_version(&self) -> u16 {
@@ -319,11 +347,19 @@ mod tests {
         assert_eq!(enc_val["body"]["deviceType"], "desktop");
         assert_eq!(
             enc_val["body"]["incomingCapabilities"],
-            json!(["kdeconnect.ping"])
+            json!([
+                "kdeconnect.ping",
+                "kdeconnect.clipboard",
+                "kdeconnect.clipboard.connect"
+            ])
         );
         assert_eq!(
             enc_val["body"]["outgoingCapabilities"],
-            json!(["kdeconnect.ping"])
+            json!([
+                "kdeconnect.ping",
+                "kdeconnect.clipboard",
+                "kdeconnect.clipboard.connect"
+            ])
         );
         assert!(enc.is_valid_identity());
     }
