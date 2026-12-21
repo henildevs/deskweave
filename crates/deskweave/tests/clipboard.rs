@@ -213,8 +213,137 @@ fn wait_for_clipboard(mode: &str, expected: &str, timeout: Duration) {
     );
 }
 
+fn write_system_clipboard_png(mode: &str, png: &[u8]) {
+    match mode {
+        "x11" => {
+            let mut child = Command::new("xclip")
+                .args(["-selection", "clipboard", "-t", "image/png", "-i"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn xclip image/png");
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(png)
+                .expect("write png");
+            assert!(child.wait().expect("wait xclip").success());
+        }
+        "wayland" => {
+            let mut child = Command::new("wl-copy")
+                .args(["-t", "image/png"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn wl-copy image/png");
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(png)
+                .expect("write png");
+            assert!(child.wait().expect("wait wl-copy").success());
+        }
+        "macos" => {
+            let tmp = tempfile::Builder::new()
+                .suffix(".png")
+                .tempfile()
+                .expect("temp png");
+            fs::write(tmp.path(), png).expect("write temp png");
+            let path = tmp.path().to_string_lossy();
+            let script = format!(
+                r#"ObjC.import('AppKit');
+var d = $.NSData.dataWithContentsOfFile($( '{path}' ));
+var pb = $.NSPasteboard.generalPasteboard;
+pb.clearContents;
+pb.setDataForType(d, $.NSPasteboardTypePNG);
+"#
+            );
+            let status = Command::new("osascript")
+                .args(["-l", "JavaScript", "-e", &script])
+                .status()
+                .expect("run osascript set png");
+            assert!(status.success(), "osascript set png failed");
+        }
+        other => panic!("unsupported clipboard mode: {other}"),
+    }
+}
+
+fn read_system_clipboard_png(mode: &str) -> Vec<u8> {
+    match mode {
+        "x11" => {
+            let out = Command::new("xclip")
+                .args(["-o", "-selection", "clipboard", "-t", "image/png"])
+                .output()
+                .expect("run xclip -o image/png");
+            if out.status.success() {
+                out.stdout
+            } else {
+                Vec::new()
+            }
+        }
+        "wayland" => {
+            let out = Command::new("wl-paste")
+                .args(["-t", "image/png"])
+                .output()
+                .expect("run wl-paste image/png");
+            if out.status.success() {
+                out.stdout
+            } else {
+                Vec::new()
+            }
+        }
+        "macos" => {
+            let tmp = tempfile::Builder::new()
+                .suffix(".png")
+                .tempfile()
+                .expect("temp png out");
+            let path = tmp.path().to_string_lossy();
+            let script = format!(
+                r#"ObjC.import('AppKit');
+var pb = $.NSPasteboard.generalPasteboard;
+var d = pb.dataForType($.NSPasteboardTypePNG);
+if (d) {{ d.writeToFileAtomically($( '{path}' ), true); }}
+"#
+            );
+            let status = Command::new("osascript")
+                .args(["-l", "JavaScript", "-e", &script])
+                .status()
+                .expect("run osascript get png");
+            if !status.success() {
+                return Vec::new();
+            }
+            fs::read(tmp.path()).unwrap_or_default()
+        }
+        other => panic!("unsupported clipboard mode: {other}"),
+    }
+}
+
+fn wait_for_clipboard_png(mode: &str, expected: &[u8], timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    let mut last = Vec::new();
+    while Instant::now() < deadline {
+        last = read_system_clipboard_png(mode);
+        if last == expected {
+            return;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    panic!(
+        "timed out waiting for clipboard PNG (expected {} bytes, got {} bytes)",
+        expected.len(),
+        last.len()
+    );
+}
+
 struct RawPeer {
     pub id: String,
+    cert_der: CertificateDer<'static>,
+    key_der: PrivateKeyDer<'static>,
+    daemon_cert_der: Vec<u8>,
     send_tx: mpsc::UnboundedSender<Vec<u8>>,
     recv_rx: Mutex<std::sync::mpsc::Receiver<Packet>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -224,9 +353,12 @@ impl RawPeer {
     fn connect(addr: SocketAddr, id: &str, name: &str) -> Self {
         let id_owned = id.to_owned();
         let name_owned = name.to_owned();
+        let (cert, key) = make_cert_with_cn(id);
+        let cert_ret = cert.clone().into_owned();
+        let key_ret = key.clone_key();
         let (send_tx, mut send_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let (recv_tx, recv_rx) = std::sync::mpsc::channel::<Packet>();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Vec<u8>>();
 
         let thread = thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -238,7 +370,6 @@ impl RawPeer {
                 // Architecture section 4.2 mandates rustls with the `ring` provider (no aws-lc-rs).
                 #[allow(deprecated)]
                 let provider = Arc::new(rustls::crypto::ring::default_provider());
-                let (cert, key) = make_cert_with_cn(&id_owned);
                 let verifier = Arc::new(AcceptAnyCert(Arc::clone(&provider)));
                 let server_cfg = ServerConfig::builder_with_provider(provider)
                     .with_safe_default_protocol_versions()
@@ -256,6 +387,13 @@ impl RawPeer {
 
                 let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
                 let tls = acceptor.accept(tcp).await.expect("peer tls accept");
+                let daemon_cert = tls
+                    .get_ref()
+                    .1
+                    .peer_certificates()
+                    .and_then(|c| c.first())
+                    .map(|c| c.as_ref().to_vec())
+                    .expect("daemon presented cert");
                 let (r, mut w) = tokio::io::split(tls);
                 let mut reader = BufReader::new(r);
 
@@ -269,7 +407,7 @@ impl RawPeer {
                 let mut line = Vec::new();
                 let n = reader.read_until(b'\n', &mut line).await.expect("read id");
                 assert!(n > 0, "daemon closed before encrypted identity");
-                let _ = ready_tx.send(());
+                let _ = ready_tx.send(daemon_cert);
 
                 loop {
                     line.clear();
@@ -300,16 +438,78 @@ impl RawPeer {
             });
         });
 
-        ready_rx
+        let daemon_cert_der = ready_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("peer handshake ready");
 
         Self {
             id: id.to_owned(),
+            cert_der: cert_ret,
+            key_der: key_ret,
+            daemon_cert_der,
             send_tx,
             recv_rx: Mutex::new(recv_rx),
             thread: Some(thread),
         }
+    }
+
+    fn fetch_payload(&self, pkt: &Packet, limits: &deskweave::payload::PayloadLimits) -> Vec<u8> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .expect("fetch rt");
+        let cli_cfg = deskweave::tls::build_client_config(
+            self.cert_der.clone().into_owned(),
+            self.key_der.clone_key(),
+        )
+        .expect("peer client cfg");
+        rt.block_on(deskweave::payload::fetch(
+            cli_cfg,
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            &self.daemon_cert_der,
+            pkt,
+            10 * 1024 * 1024,
+            limits,
+        ))
+        .expect("fetch payload from daemon")
+    }
+
+    fn offer_payload(&self, filename: &str, bytes: Vec<u8>, port: u16) -> thread::JoinHandle<()> {
+        let listener = std::net::TcpListener::bind(std::net::SocketAddrV4::new(
+            std::net::Ipv4Addr::LOCALHOST,
+            port,
+        ))
+        .expect("bind payload listener");
+        let srv_cfg = deskweave::tls::build_server_config(
+            self.cert_der.clone().into_owned(),
+            self.key_der.clone_key(),
+        )
+        .expect("peer server cfg");
+        let size = bytes.len();
+        let h = thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .expect("offer rt");
+            rt.block_on(async move {
+                listener.set_nonblocking(true).expect("nonblock");
+                let listener = tokio::net::TcpListener::from_std(listener).expect("tokio listener");
+                let (stream, _) = listener.accept().await.expect("accept daemon");
+                let mut tls = TlsAcceptor::from(srv_cfg)
+                    .accept(stream)
+                    .await
+                    .expect("tls accept");
+                tls.write_all(&bytes).await.expect("write payload");
+                tls.flush().await.expect("flush payload");
+                tls.shutdown().await.expect("shutdown payload");
+            });
+        });
+        let mut pkt = Packet::clipboard_file(filename);
+        pkt.with_payload_info(size, port);
+        self.send(&pkt);
+        h
     }
 
     fn send(&self, pkt: &Packet) {
@@ -367,6 +567,7 @@ impl RawPeer {
         self.recv_matching(timeout, |p| {
             p.packet_type == packet::TYPE_CLIPBOARD
                 || p.packet_type == packet::TYPE_CLIPBOARD_CONNECT
+                || p.packet_type == packet::TYPE_CLIPBOARD_FILE
         })
     }
 }
@@ -915,5 +1116,543 @@ fn large_text_round_trips_both_ways() {
         })
         .expect("peer receives 200 KB outgoing clipboard");
     assert_eq!(pkt.body_str("content"), Some(outgoing.as_str()));
+    d.stop();
+}
+
+const TINY_PNG: &[u8] = include_bytes!("fixtures/tiny.png");
+
+fn enable_clipboard_images(daemon: &DaemonGuard, mode: &str) {
+    enable_clipboard(daemon, mode);
+    let out = daemon.run_cli(&["clipboard", "images", "on"]);
+    assert!(
+        out.status.success(),
+        "clipboard images on failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("images on"),
+        "expected 'images on' in CLI output, got: {stdout}"
+    );
+}
+
+fn free_payload_port_range() -> (u16, u16) {
+    let first = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe");
+    let base = first.local_addr().expect("probe addr").port();
+    (base, base.saturating_add(4))
+}
+
+#[cfg(target_os = "linux")]
+struct X11TextAndImageOwner {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "linux")]
+impl X11TextAndImageOwner {
+    fn start(text: &str, png: &[u8]) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use x11rb::connection::Connection;
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xproto::{
+            AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
+            SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
+        };
+        use x11rb::rust_connection::RustConnection;
+
+        let text = text.to_owned();
+        let png = png.to_vec();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+
+        let thread = thread::spawn(move || {
+            let (conn, screen_num) = RustConnection::connect(None).expect("x11 connect");
+            let root = conn.setup().roots[screen_num].root;
+            let intern = |name: &[u8]| {
+                conn.intern_atom(false, name)
+                    .expect("intern")
+                    .reply()
+                    .expect("intern reply")
+                    .atom
+            };
+            let clipboard = intern(b"CLIPBOARD");
+            let targets = intern(b"TARGETS");
+            let utf8 = intern(b"UTF8_STRING");
+            let image_png = intern(b"image/png");
+
+            let win = conn.generate_id().expect("gen win id");
+            conn.create_window(
+                0,
+                win,
+                root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                0,
+                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+            )
+            .expect("create win");
+            conn.set_selection_owner(win, clipboard, x11rb::CURRENT_TIME)
+                .expect("set owner");
+            conn.flush().expect("flush");
+            let _ = ready_tx.send(());
+
+            while !stop_clone.load(Ordering::Relaxed) {
+                match conn.poll_for_event() {
+                    Ok(Some(Event::SelectionRequest(ev))) => {
+                        let prop = if ev.property == x11rb::NONE {
+                            ev.target
+                        } else {
+                            ev.property
+                        };
+                        let ok = if ev.target == targets {
+                            let list = [targets, utf8, image_png];
+                            let mut bytes = Vec::new();
+                            for a in list {
+                                bytes.extend_from_slice(&a.to_ne_bytes());
+                            }
+                            let _ = conn.change_property(
+                                PropMode::REPLACE,
+                                ev.requestor,
+                                prop,
+                                AtomEnum::ATOM,
+                                32,
+                                list.len() as u32,
+                                &bytes,
+                            );
+                            true
+                        } else if ev.target == utf8 {
+                            let _ = conn.change_property(
+                                PropMode::REPLACE,
+                                ev.requestor,
+                                prop,
+                                utf8,
+                                8,
+                                text.len() as u32,
+                                text.as_bytes(),
+                            );
+                            true
+                        } else if ev.target == image_png {
+                            let _ = conn.change_property(
+                                PropMode::REPLACE,
+                                ev.requestor,
+                                prop,
+                                image_png,
+                                8,
+                                png.len() as u32,
+                                &png,
+                            );
+                            true
+                        } else {
+                            false
+                        };
+                        let notify = SelectionNotifyEvent {
+                            response_type: SELECTION_NOTIFY_EVENT,
+                            sequence: 0,
+                            time: ev.time,
+                            requestor: ev.requestor,
+                            selection: ev.selection,
+                            target: ev.target,
+                            property: if ok { prop } else { x11rb::NONE },
+                        };
+                        let _ = conn.send_event(false, ev.requestor, EventMask::NO_EVENT, notify);
+                        let _ = conn.flush();
+                    }
+                    Ok(Some(Event::SelectionClear(_))) => break,
+                    Ok(Some(_)) => {}
+                    Ok(None) => thread::sleep(Duration::from_millis(5)),
+                    Err(_) => break,
+                }
+            }
+        });
+
+        ready_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("x11 text+image owner ready");
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for X11TextAndImageOwner {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(h) = self.thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_text_and_png(text: &str, png: &[u8]) {
+    let tmp = tempfile::Builder::new()
+        .suffix(".png")
+        .tempfile()
+        .expect("temp png");
+    fs::write(tmp.path(), png).expect("write temp png");
+    let path = tmp.path().to_string_lossy();
+    let script = format!(
+        r#"ObjC.import('AppKit');
+var d = $.NSData.dataWithContentsOfFile($( '{path}' ));
+var pb = $.NSPasteboard.generalPasteboard;
+pb.clearContents;
+pb.setStringForType($( '{text}' ), $.NSPasteboardTypeString);
+pb.setDataForType(d, $.NSPasteboardTypePNG);
+"#
+    );
+    let status = Command::new("osascript")
+        .args(["-l", "JavaScript", "-e", &script])
+        .status()
+        .expect("run osascript text+png");
+    assert!(status.success(), "osascript text+png failed");
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_tiff_from_png(png: &[u8]) {
+    let tmp_png = tempfile::Builder::new()
+        .suffix(".png")
+        .tempfile()
+        .expect("temp png");
+    let tmp_tiff = tempfile::Builder::new()
+        .suffix(".tiff")
+        .tempfile()
+        .expect("temp tiff");
+    fs::write(tmp_png.path(), png).expect("write png");
+    let sips = Command::new("sips")
+        .args(["-s", "format", "tiff"])
+        .arg(tmp_png.path())
+        .args(["--out"])
+        .arg(tmp_tiff.path())
+        .status()
+        .expect("run sips");
+    assert!(sips.success(), "sips failed");
+    let path = tmp_tiff.path().to_string_lossy();
+    let script = format!(
+        r#"ObjC.import('AppKit');
+var d = $.NSData.dataWithContentsOfFile($( '{path}' ));
+var pb = $.NSPasteboard.generalPasteboard;
+pb.clearContents;
+pb.setDataForType(d, $.NSPasteboardTypeTIFF);
+"#
+    );
+    let status = Command::new("osascript")
+        .args(["-l", "JavaScript", "-e", &script])
+        .status()
+        .expect("run osascript set tiff");
+    assert!(status.success(), "osascript set tiff failed");
+}
+
+#[test]
+fn images_off_ignores_local_and_incoming_image() {
+    let Some(mode) = require_mode("images_off_ignores_local_and_incoming_image") else {
+        return;
+    };
+    let _guard = CLIP_LOCK.lock().expect("clip lock");
+
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    enable_clipboard(&d, &mode);
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peer = RawPeer::connect(addr, "77770000777700007777000077770001", "ImgOffPeer");
+    peer.pair_with(&d);
+
+    write_system_clipboard_png(&mode, TINY_PNG);
+    assert!(
+        peer.recv_matching(Duration::from_millis(700), |p| {
+            p.packet_type == packet::TYPE_CLIPBOARD_FILE
+        })
+        .is_none(),
+        "images off: copying PNG must send nothing"
+    );
+
+    let listener = std::net::TcpListener::bind(std::net::SocketAddrV4::new(
+        std::net::Ipv4Addr::LOCALHOST,
+        pmin,
+    ))
+    .expect("bind");
+    listener.set_nonblocking(true).expect("nonblock");
+    let mut pkt = Packet::clipboard_file("123456.png");
+    pkt.with_payload_info(TINY_PNG.len(), pmin);
+    peer.send(&pkt);
+
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        assert!(
+            listener.accept().is_err(),
+            "images off: daemon must not fetch incoming kdeconnect.clipboard.file"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    d.stop();
+}
+
+#[test]
+fn outgoing_image_sends_payload_and_matches_fixture() {
+    let Some(mode) = require_mode("outgoing_image_sends_payload_and_matches_fixture") else {
+        return;
+    };
+    let _guard = CLIP_LOCK.lock().expect("clip lock");
+
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    enable_clipboard_images(&d, &mode);
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peer = RawPeer::connect(addr, "77770000777700007777000077770002", "ImgOutPeer");
+    peer.pair_with(&d);
+
+    write_system_clipboard_png(&mode, TINY_PNG);
+    let pkt = peer
+        .recv_matching(Duration::from_secs(3), |p| {
+            p.packet_type == packet::TYPE_CLIPBOARD_FILE
+        })
+        .expect("peer receives outgoing kdeconnect.clipboard.file");
+    let fname = pkt.body_str("filename").expect("filename present");
+    assert!(fname.ends_with(".png"), "expected .png filename");
+    let limits = deskweave::payload::PayloadLimits {
+        port_min: pmin,
+        port_max: pmax,
+        timeout: Duration::from_secs(5),
+    };
+    let got = peer.fetch_payload(&pkt, &limits);
+    assert_eq!(got, TINY_PNG);
+    assert!(
+        !d.stderr_text().contains(fname),
+        "daemon must not log image filename"
+    );
+    d.stop();
+}
+
+#[test]
+fn incoming_image_applies_and_does_not_echo() {
+    let Some(mode) = require_mode("incoming_image_applies_and_does_not_echo") else {
+        return;
+    };
+    let _guard = CLIP_LOCK.lock().expect("clip lock");
+
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    enable_clipboard_images(&d, &mode);
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peer = RawPeer::connect(addr, "77770000777700007777000077770003", "ImgInPeer");
+    peer.pair_with(&d);
+
+    let srv = peer.offer_payload("998877.PNG", TINY_PNG.to_vec(), pmin);
+    wait_for_clipboard_png(&mode, TINY_PNG, Duration::from_secs(3));
+    srv.join().expect("payload server finished");
+
+    assert!(
+        peer.recv_matching(Duration::from_secs(1), |p| {
+            p.packet_type == packet::TYPE_CLIPBOARD_FILE
+        })
+        .is_none(),
+        "incoming image must not echo back"
+    );
+    assert!(!d.stderr_text().contains("998877.PNG"));
+    d.stop();
+}
+
+#[test]
+fn text_wins_over_image() {
+    let Some(mode) = require_mode("text_wins_over_image") else {
+        return;
+    };
+    if mode == "wayland" {
+        println!(
+            "text_wins_over_image: skipped on Wayland (wl-copy cannot set two MIME types; covered by unit tests)"
+        );
+        return;
+    }
+    let _guard = CLIP_LOCK.lock().expect("clip lock");
+
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    enable_clipboard_images(&d, &mode);
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peer = RawPeer::connect(addr, "77770000777700007777000077770004", "TextWinsPeer");
+    peer.pair_with(&d);
+
+    let sample = "text-wins-over-png-444";
+    #[cfg(target_os = "linux")]
+    let _owner = X11TextAndImageOwner::start(sample, TINY_PNG);
+    #[cfg(target_os = "macos")]
+    set_macos_text_and_png(sample, TINY_PNG);
+
+    let pkt = peer
+        .recv_matching(Duration::from_secs(2), |p| {
+            p.packet_type == packet::TYPE_CLIPBOARD
+        })
+        .expect("expected text packet when both text and image are offered");
+    assert_eq!(pkt.body_str("content"), Some(sample));
+    assert!(
+        peer.recv_matching(Duration::from_millis(600), |p| {
+            p.packet_type == packet::TYPE_CLIPBOARD_FILE
+        })
+        .is_none(),
+        "must not send image when text is offered"
+    );
+    d.stop();
+}
+
+#[test]
+fn non_png_incoming_filename_ignored_without_fetch() {
+    let Some(mode) = require_mode("non_png_incoming_filename_ignored_without_fetch") else {
+        return;
+    };
+    let _guard = CLIP_LOCK.lock().expect("clip lock");
+
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    enable_clipboard_images(&d, &mode);
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peer = RawPeer::connect(addr, "77770000777700007777000077770005", "NonPngPeer");
+    peer.pair_with(&d);
+
+    let listener = std::net::TcpListener::bind(std::net::SocketAddrV4::new(
+        std::net::Ipv4Addr::LOCALHOST,
+        pmin,
+    ))
+    .expect("bind");
+    listener.set_nonblocking(true).expect("nonblock");
+
+    let mut pkt = Packet::clipboard_file("private-notes.txt");
+    pkt.with_payload_info(TINY_PNG.len(), pmin);
+    peer.send(&pkt);
+
+    wait_until("daemon logs ignored non-image clipboard file", || {
+        d.stderr_text()
+            .contains("clipboard: ignored non-image clipboard file")
+    });
+    assert!(
+        listener.accept().is_err(),
+        "daemon must not fetch non-PNG clipboard file"
+    );
+    assert!(
+        !d.stderr_text().contains("private-notes.txt"),
+        "daemon must never log filename"
+    );
+    d.stop();
+}
+
+#[test]
+fn short_payload_leaves_clipboard_unchanged() {
+    let Some(mode) = require_mode("short_payload_leaves_clipboard_unchanged") else {
+        return;
+    };
+    let _guard = CLIP_LOCK.lock().expect("clip lock");
+
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    enable_clipboard_images(&d, &mode);
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peer = RawPeer::connect(addr, "77770000777700007777000077770006", "ShortImgPeer");
+    peer.pair_with(&d);
+
+    let sentinel = "keep-this-clipboard-text-666";
+    write_system_clipboard(&mode, sentinel);
+    wait_for_clipboard(&mode, sentinel, Duration::from_secs(1));
+
+    let listener = std::net::TcpListener::bind(std::net::SocketAddrV4::new(
+        std::net::Ipv4Addr::LOCALHOST,
+        pmin,
+    ))
+    .expect("bind");
+    let srv_cfg = deskweave::tls::build_server_config(
+        peer.cert_der.clone().into_owned(),
+        peer.key_der.clone_key(),
+    )
+    .expect("srv cfg");
+    let h = thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .expect("rt");
+        rt.block_on(async move {
+            listener.set_nonblocking(true).expect("nonblock");
+            let listener = tokio::net::TcpListener::from_std(listener).expect("tokio listener");
+            let (s, _) = listener.accept().await.expect("accept");
+            let mut tls = TlsAcceptor::from(srv_cfg).accept(s).await.expect("tls");
+            let _ = tls.write_all(&TINY_PNG[..TINY_PNG.len() / 2]).await;
+            let _ = tls.shutdown().await;
+        });
+    });
+    let mut pkt = Packet::clipboard_file("short.png");
+    pkt.with_payload_info(TINY_PNG.len(), pmin);
+    peer.send(&pkt);
+    h.join().expect("short server joined");
+
+    wait_until("daemon logs truncated payload failure", || {
+        d.stderr_text().contains("image fetch from")
+    });
+    assert_eq!(read_system_clipboard(&mode), sentinel);
+    d.stop();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_tiff_is_sent_as_valid_png() {
+    let Some(mode) = require_mode("macos_tiff_is_sent_as_valid_png") else {
+        return;
+    };
+    let _guard = CLIP_LOCK.lock().expect("clip lock");
+
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    enable_clipboard_images(&d, &mode);
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peer = RawPeer::connect(addr, "77770000777700007777000077770007", "TiffPeer");
+    peer.pair_with(&d);
+
+    set_macos_tiff_from_png(TINY_PNG);
+    let pkt = peer
+        .recv_matching(Duration::from_secs(3), |p| {
+            p.packet_type == packet::TYPE_CLIPBOARD_FILE
+        })
+        .expect("peer receives TIFF converted to PNG");
+    let limits = deskweave::payload::PayloadLimits {
+        port_min: pmin,
+        port_max: pmax,
+        timeout: Duration::from_secs(5),
+    };
+    let got = peer.fetch_payload(&pkt, &limits);
+    assert!(
+        got.starts_with(deskweave::clipboard::PNG_SIGNATURE),
+        "expected converted TIFF payload to start with PNG signature"
+    );
     d.stop();
 }

@@ -31,6 +31,9 @@ pub struct DaemonOptions {
     pub log_filter: Option<String>,
     pub test_mode: bool,
     pub pair_timeout_ms: Option<u64>,
+    pub payload_port_min: Option<u16>,
+    pub payload_port_max: Option<u16>,
+    pub payload_timeout_ms: Option<u64>,
     pub device_name: Option<String>,
 }
 
@@ -48,6 +51,9 @@ impl Default for DaemonOptions {
             log_filter: None,
             test_mode: true,
             pair_timeout_ms: None,
+            payload_port_min: None,
+            payload_port_max: None,
+            payload_timeout_ms: None,
             device_name: None,
         }
     }
@@ -132,6 +138,21 @@ impl DaemonGuard {
         } else {
             cmd.env_remove("DESKWEAVE_PAIR_TIMEOUT_MS");
         }
+        if let Some(p) = opts.payload_port_min {
+            cmd.env("DESKWEAVE_PAYLOAD_PORT_MIN", p.to_string());
+        } else {
+            cmd.env_remove("DESKWEAVE_PAYLOAD_PORT_MIN");
+        }
+        if let Some(p) = opts.payload_port_max {
+            cmd.env("DESKWEAVE_PAYLOAD_PORT_MAX", p.to_string());
+        } else {
+            cmd.env_remove("DESKWEAVE_PAYLOAD_PORT_MAX");
+        }
+        if let Some(ms) = opts.payload_timeout_ms {
+            cmd.env("DESKWEAVE_PAYLOAD_TIMEOUT_MS", ms.to_string());
+        } else {
+            cmd.env_remove("DESKWEAVE_PAYLOAD_TIMEOUT_MS");
+        }
 
         let mut child = cmd.spawn().expect("spawn deskweaved");
         let stderr = child.stderr.take().expect("capture stderr");
@@ -199,6 +220,10 @@ impl DaemonGuard {
 
     pub fn socket_path(&self) -> PathBuf {
         self.runtime_dir.join("ctl.sock")
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
     }
 
     pub fn trusted_path(&self, peer_id: &str) -> PathBuf {
