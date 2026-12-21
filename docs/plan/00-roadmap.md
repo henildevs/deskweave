@@ -33,6 +33,11 @@ changes, rank interfaces, and decide mDNS without a second thread.
 - Tests: `lanaddrs.js`, `linux-iface-rank.js`, `netlink-fallback.js`, `netlink-regressions.js`,
   `request-timeout.js`
 
+### 02c Real KDE Connect Android app in an emulator
+CI runs KDE Connect 1.37.6 from F-Droid in an AOSP emulator without Google services (the stand-in
+for LineageOS) and checks connect, pairing both ways, ping both ways, restart and unpair.
+- Behaviour: KDE Connect Android; `scripts/interop-kdeconnect.sh` (desktop side)
+
 ### 03 Clipboard
 Text and images, both ways, computers and phone (`kdeconnect.clipboard`).
 - Behaviour: `linux/clip.js`, `linux/x11clip.js`, `linux/wlclip.js`, `linux/fclip.js`,
