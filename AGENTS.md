@@ -61,6 +61,10 @@ the most conservative option, or nothing). Mark the spot in code with
   including `Closes #<issue>`.
 - Commit messages: imperative, one topic each, for example `daemon: add control socket`.
 - Paste the `scripts/budget.sh` output for both platforms into the PR body.
-- Open the PR only when CI is green. If a review asks for changes, push new commits to the same
-  branch. Do not force-push after review has started.
+- CI runs only on pull requests, so open the PR as a **draft** as soon as the branch builds.
+  When all CI jobs are green, fill in the budget report and the checklist, then mark it
+  **ready for review**. The architect reviews only PRs that are ready.
+- If a review asks for changes, push new commits to the same branch, then reply to each review
+  comment saying what changed. Do not force-push after review has started. If `main` moved,
+  merge `main` into your branch (no rebase).
 - Never merge. The architect reviews and merges.
