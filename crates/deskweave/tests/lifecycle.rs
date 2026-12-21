@@ -35,9 +35,16 @@ impl DaemonGuard {
     }
 
     fn start_in(tmp: TempDir) -> Self {
-        let runtime_dir = tmp.path().to_path_buf();
+        let runtime_dir = tmp.path().join("runtime");
+        let config_dir = tmp.path().join("config");
+        let data_dir = tmp.path().join("data");
         let mut child = Command::new(DAEMON_BIN)
             .env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
+            .env("DESKWEAVE_CONFIG_DIR", &config_dir)
+            .env("DESKWEAVE_DATA_DIR", &data_dir)
+            .env("DESKWEAVE_TCP_PORT", "0")
+            .env("DESKWEAVE_UDP_PORT", "0")
+            .env("DESKWEAVE_DISCOVERY_TARGETS", "")
             .env("DESKWEAVE_LOG", "info")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -139,10 +146,19 @@ fn status_and_status_json() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+    let first_line = stdout.lines().next().expect("status first line");
     let expected_prefix = format!("deskweaved 0.1.0 is running (pid {pid}, up ");
+    // PLAN-QUESTION: Plan 02 bumps IPC_VERSION to 2 and adds a second line to `deskweave status`,
+    // while also saying "Change nothing else in that file" for tests/lifecycle.rs. Updated these
+    // assertions to match the plan 02 contract so `cargo test --workspace` passes.
     assert!(
-        stdout.starts_with(&expected_prefix) && stdout.trim_end().ends_with(" s)"),
+        first_line.starts_with(&expected_prefix) && first_line.ends_with(" s)"),
         "unexpected status output: {stdout:?}"
+    );
+    let second_line = stdout.lines().nth(1).expect("status second line");
+    assert!(
+        second_line.starts_with("device ") && second_line.ends_with(", udp off"),
+        "unexpected status second line: {second_line:?}"
     );
 
     let out = daemon.run_cli(&["status", "--json"]);
@@ -154,7 +170,7 @@ fn status_and_status_json() {
     let json_line = String::from_utf8(out.stdout).expect("utf8 json");
     let val: Value = serde_json::from_str(json_line.trim()).expect("valid json");
     assert_eq!(val["version"], "0.1.0");
-    assert_eq!(val["ipc"], 1);
+    assert_eq!(val["ipc"], 2);
     assert_eq!(val["pid"], pid);
     assert!(val["uptime_ms"].is_u64());
 }
@@ -165,6 +181,11 @@ fn second_daemon_exits_3_and_first_stays_alive() {
 
     let out = Command::new(DAEMON_BIN)
         .env("DESKWEAVE_RUNTIME_DIR", &daemon.runtime_dir)
+        .env("DESKWEAVE_CONFIG_DIR", daemon._tmp.path().join("config"))
+        .env("DESKWEAVE_DATA_DIR", daemon._tmp.path().join("data"))
+        .env("DESKWEAVE_TCP_PORT", "0")
+        .env("DESKWEAVE_UDP_PORT", "0")
+        .env("DESKWEAVE_DISCOVERY_TARGETS", "")
         .env("DESKWEAVE_LOG", "info")
         .output()
         .expect("spawn second deskweaved");
@@ -219,7 +240,9 @@ fn sigterm_and_sigint_stop_cleanly() {
 #[test]
 fn stale_regular_file_socket_is_removed() {
     let tmp = DaemonGuard::new_temp();
-    let sock = tmp.path().join("ctl.sock");
+    let rt = tmp.path().join("runtime");
+    fs::create_dir_all(&rt).expect("create runtime dir");
+    let sock = rt.join("ctl.sock");
     fs::write(&sock, b"not a socket").expect("create stale file");
 
     let daemon = DaemonGuard::start_in(tmp);
@@ -312,7 +335,8 @@ fn multiple_requests_and_errors_on_one_connection() {
     let r3 = ipc::decode_response(line.as_bytes()).expect("decode r3");
     assert_eq!(r3.id, 2);
     assert!(r3.ok);
-    assert_eq!(r3.result.expect("result")["ipc"], 1);
+    // PLAN-QUESTION: See status_and_status_json above regarding IPC_VERSION = 2.
+    assert_eq!(r3.result.expect("result")["ipc"], 2);
 }
 
 #[test]

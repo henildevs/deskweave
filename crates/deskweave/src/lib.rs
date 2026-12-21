@@ -1,3 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 pub mod daemon;
+pub mod devices;
+pub mod discovery;
+pub mod fsutil;
+pub mod identity;
+pub mod limits;
+pub mod link;
+pub mod packet;
+pub mod pairing;
+pub mod tls;
+pub mod trust;

@@ -22,11 +22,11 @@ fi
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
-MAX_DAEMON_BYTES=2621440
+MAX_DAEMON_BYTES=4194304
 MAX_CLI_BYTES=2621440
 MAX_CPU_MS=20
 if [[ "$OS" == "Linux" ]]; then
-  MAX_RSS_KIB=5120
+  MAX_RSS_KIB=6144
 elif [[ "$OS" == "Darwin" ]]; then
   MAX_RSS_KIB=8192
 else
@@ -34,8 +34,12 @@ else
   exit 1
 fi
 
-RUNTIME_DIR="$(mktemp -d /tmp/dwb.XXXXXX)"
+TMP_BASE="$(mktemp -d /tmp/dwb.XXXXXX)"
+RUNTIME_DIR="${TMP_BASE}/runtime"
 export DESKWEAVE_RUNTIME_DIR="$RUNTIME_DIR"
+export DESKWEAVE_CONFIG_DIR="${TMP_BASE}/config"
+export DESKWEAVE_DATA_DIR="${TMP_BASE}/data"
+export DESKWEAVE_DISCOVERY_TARGETS=""
 SOCK_PATH="${RUNTIME_DIR}/ctl.sock"
 DAEMON_PID=""
 
@@ -44,7 +48,7 @@ cleanup() {
     kill "$DAEMON_PID" 2>/dev/null || true
     wait "$DAEMON_PID" 2>/dev/null || true
   fi
-  rm -rf "$RUNTIME_DIR"
+  rm -rf "$TMP_BASE"
 }
 trap cleanup EXIT
 

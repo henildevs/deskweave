@@ -4,7 +4,20 @@
 use std::fs;
 use std::path::Path;
 
-const ALLOWED: &[&str] = &["deskweave-core", "tokio", "serde_json", "log", "env_logger"];
+const ALLOWED: &[&str] = &[
+    "deskweave-core",
+    "tokio",
+    "serde",
+    "serde_json",
+    "log",
+    "env_logger",
+    "rustls",
+    "tokio-rustls",
+    "rcgen",
+    "x509-cert",
+    "socket2",
+    "ring",
+];
 
 fn parse_dependencies_section(toml_text: &str) -> Vec<String> {
     let mut in_deps = false;
@@ -53,5 +66,22 @@ fn daemon_dependencies_are_allowlisted() {
             ALLOWED.contains(&name.as_str()),
             "dependency {name} is not allowed in the daemon; see docs/architecture.md section 3"
         );
+    }
+}
+
+#[test]
+fn no_aws_lc_or_cmake_in_lockfile() {
+    let lock_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    let contents = fs::read_to_string(&lock_path).expect("read Cargo.lock");
+    let forbidden = ["aws-lc-rs", "aws-lc-sys", "cmake"];
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        for name in forbidden {
+            assert_ne!(
+                trimmed,
+                format!("name = \"{name}\""),
+                "forbidden crate {name} found in Cargo.lock"
+            );
+        }
     }
 }

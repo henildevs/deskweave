@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::error::Error;
+use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+pub const PROTOCOL_VERSION: u16 = 8;
+pub const MAX_IDENTITY_LEN: usize = 8192;
+pub const MAX_PACKET_LEN: usize = 1_048_576;
+pub const TCP_PORT_MIN: u16 = 1716;
+pub const TCP_PORT_MAX: u16 = 1764;
+pub const UDP_PORT: u16 = 1716;
+
+pub const TYPE_IDENTITY: &str = "kdeconnect.identity";
+pub const TYPE_PAIR: &str = "kdeconnect.pair";
+pub const TYPE_PING: &str = "kdeconnect.ping";
+
+pub const CAPABILITIES: &[&str] = &[TYPE_PING];
+
+const FORBIDDEN_NAME_CHARS: &[char] = &[
+    '"', '\'', ',', ';', ':', '.', '!', '?', '(', ')', '[', ']', '<', '>',
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Packet {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(rename = "type")]
+    pub packet_type: String,
+    pub body: Map<String, Value>,
+}
+
+#[derive(Debug)]
+pub enum PacketError {
+    InvalidJson(serde_json::Error),
+    BodyNotObject,
+}
+
+impl fmt::Display for PacketError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PacketError::InvalidJson(e) => write!(f, "invalid packet JSON: {e}"),
+            PacketError::BodyNotObject => f.write_str("packet body must be a JSON object"),
+        }
+    }
+}
+
+impl Error for PacketError {}
+
+pub fn now_millis() -> i64 {
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(dur.as_millis()).unwrap_or(i64::MAX)
+}
+
+pub fn now_secs() -> i64 {
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(dur.as_secs()).unwrap_or(i64::MAX)
+}
+
+impl Packet {
+    pub fn new(packet_type: impl Into<String>, body: Map<String, Value>) -> Self {
+        Self {
+            id: now_millis(),
+            packet_type: packet_type.into(),
+            body,
+        }
+    }
+
+    pub fn udp_announcement(device_id: &str, device_name: &str, tcp_port: u16) -> Self {
+        let mut body = Map::new();
+        body.insert("deviceId".to_owned(), json!(device_id));
+        body.insert("deviceName".to_owned(), json!(device_name));
+        body.insert("protocolVersion".to_owned(), json!(PROTOCOL_VERSION));
+        body.insert("tcpPort".to_owned(), json!(tcp_port));
+        Self::new(TYPE_IDENTITY, body)
+    }
+
+    pub fn connection_identity(
+        device_id: &str,
+        device_name: &str,
+        target: Option<(&str, u16)>,
+    ) -> Self {
+        let mut body = Map::new();
+        body.insert("deviceId".to_owned(), json!(device_id));
+        body.insert("deviceName".to_owned(), json!(device_name));
+        body.insert("protocolVersion".to_owned(), json!(PROTOCOL_VERSION));
+        if let Some((target_id, target_ver)) = target {
+            body.insert("targetDeviceId".to_owned(), json!(target_id));
+            body.insert("targetProtocolVersion".to_owned(), json!(target_ver));
+        }
+        Self::new(TYPE_IDENTITY, body)
+    }
+
+    pub fn encrypted_identity(device_id: &str, device_name: &str, device_type: &str) -> Self {
+        let mut body = Map::new();
+        body.insert("deviceId".to_owned(), json!(device_id));
+        body.insert("deviceName".to_owned(), json!(device_name));
+        body.insert("deviceType".to_owned(), json!(device_type));
+        body.insert("protocolVersion".to_owned(), json!(PROTOCOL_VERSION));
+        body.insert("incomingCapabilities".to_owned(), json!(CAPABILITIES));
+        body.insert("outgoingCapabilities".to_owned(), json!(CAPABILITIES));
+        Self::new(TYPE_IDENTITY, body)
+    }
+
+    pub fn pair_request(timestamp_secs: i64) -> Self {
+        let mut body = Map::new();
+        body.insert("pair".to_owned(), json!(true));
+        body.insert("timestamp".to_owned(), json!(timestamp_secs));
+        Self::new(TYPE_PAIR, body)
+    }
+
+    pub fn pair_accept() -> Self {
+        let mut body = Map::new();
+        body.insert("pair".to_owned(), json!(true));
+        Self::new(TYPE_PAIR, body)
+    }
+
+    pub fn pair_reject() -> Self {
+        let mut body = Map::new();
+        body.insert("pair".to_owned(), json!(false));
+        Self::new(TYPE_PAIR, body)
+    }
+
+    pub fn ping(message: Option<&str>) -> Self {
+        let mut body = Map::new();
+        if let Some(msg) = message {
+            body.insert("message".to_owned(), json!(msg));
+        }
+        Self::new(TYPE_PING, body)
+    }
+
+    pub fn body_str(&self, key: &str) -> Option<&str> {
+        self.body.get(key).and_then(Value::as_str)
+    }
+
+    pub fn body_bool(&self, key: &str) -> Option<bool> {
+        self.body.get(key).and_then(Value::as_bool)
+    }
+
+    pub fn body_i64(&self, key: &str) -> Option<i64> {
+        self.body.get(key).and_then(Value::as_i64)
+    }
+
+    pub fn body_u16(&self, key: &str) -> Option<u16> {
+        self.body
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|v| u16::try_from(v).ok())
+    }
+
+    pub fn protocol_version(&self) -> u16 {
+        self.body_u16("protocolVersion").unwrap_or(0)
+    }
+
+    pub fn is_valid_udp_announcement(&self) -> bool {
+        self.packet_type == TYPE_IDENTITY
+            && self.body_str("deviceId").is_some_and(is_valid_device_id)
+    }
+
+    pub fn is_valid_identity(&self) -> bool {
+        self.packet_type == TYPE_IDENTITY
+            && self.body_str("deviceId").is_some_and(is_valid_device_id)
+            && self
+                .body_str("deviceName")
+                .is_some_and(|n| !sanitize_name(n).is_empty())
+    }
+}
+
+pub fn encode(p: &Packet) -> Vec<u8> {
+    let mut buf = serde_json::to_vec(p).expect("Packet serialization cannot fail");
+    buf.push(b'\n');
+    buf
+}
+
+pub fn decode(bytes: &[u8]) -> Result<Packet, PacketError> {
+    let raw: Value = serde_json::from_slice(bytes).map_err(PacketError::InvalidJson)?;
+    let obj = raw.as_object().ok_or(PacketError::BodyNotObject)?;
+    match obj.get("body") {
+        Some(Value::Object(_)) => {}
+        _ => return Err(PacketError::BodyNotObject),
+    }
+    serde_json::from_value::<Packet>(raw).map_err(PacketError::InvalidJson)
+}
+
+/// Validates KDE Connect device IDs: `^[a-zA-Z0-9_-]{32,38}$`.
+pub fn is_valid_device_id(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if !(32..=38).contains(&bytes.len()) {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Removes forbidden punctuation characters, keeps the first 32 Unicode scalar
+/// values, and trims leading/trailing whitespace.
+pub fn sanitize_name(s: &str) -> String {
+    let truncated: String = s
+        .chars()
+        .filter(|c| !FORBIDDEN_NAME_CHARS.contains(c))
+        .take(32)
+        .collect();
+    truncated.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn body_keys(p: &Packet) -> BTreeSet<String> {
+        p.body.keys().cloned().collect()
+    }
+
+    #[test]
+    fn device_id_validation() {
+        assert!(is_valid_device_id("0123456789abcdef0123456789abcdef")); // 32 hex
+        assert!(is_valid_device_id("abc_def-0123456789ABCDEFGHIJKLMNOPQR_-")); // 38 chars
+        assert!(!is_valid_device_id("0123456789abcdef0123456789abcde")); // 31
+        assert!(!is_valid_device_id(
+            "0123456789abcdef0123456789abcdef0123456"
+        )); // 39
+        assert!(!is_valid_device_id("0123456789abcdef 123456789abcdef")); // space
+        assert!(!is_valid_device_id("0123456789abcdef.123456789abcdef")); // dot
+        assert!(!is_valid_device_id("0123456789abcdefé123456789abcdef")); // non-ASCII
+    }
+
+    #[test]
+    fn sanitize_name_rules() {
+        let all_forbidden = r#"a"b'c,d;e:f.g!h?i(j)k[l]m<n>o"#;
+        assert_eq!(sanitize_name(all_forbidden), "abcdefghijklmno");
+        assert_eq!(sanitize_name("..."), "");
+        assert_eq!(sanitize_name("  hello  "), "hello");
+
+        // 31 ASCII chars + 1 multi-byte char + trailing chars -> keeps exactly 32 chars.
+        let mut s = "a".repeat(31);
+        s.push('é');
+        s.push_str("trailing");
+        let sanitized = sanitize_name(&s);
+        assert_eq!(sanitized.chars().count(), 32);
+        assert!(sanitized.ends_with('é'));
+
+        // Trims spaces at both ends after truncation.
+        let padded = format!("  {}   ", "b".repeat(35));
+        assert_eq!(sanitize_name(&padded).chars().count(), 30);
+    }
+
+    #[test]
+    fn identity_shapes_encode_exact_fields() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let target = "fedcba9876543210fedcba9876543210";
+
+        let udp = Packet::udp_announcement(id, "Host", 1716);
+        let udp_val: Value = serde_json::from_slice(&encode(&udp)).expect("decode udp");
+        assert_eq!(udp_val["type"], TYPE_IDENTITY);
+        assert_eq!(
+            body_keys(&udp),
+            ["deviceId", "deviceName", "protocolVersion", "tcpPort"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        );
+        assert_eq!(udp_val["body"]["deviceId"], id);
+        assert_eq!(udp_val["body"]["deviceName"], "Host");
+        assert_eq!(udp_val["body"]["protocolVersion"], 8);
+        assert_eq!(udp_val["body"]["tcpPort"], 1716);
+        assert!(udp.is_valid_udp_announcement());
+
+        let conn_no_target = Packet::connection_identity(id, "Host", None);
+        assert_eq!(
+            body_keys(&conn_no_target),
+            ["deviceId", "deviceName", "protocolVersion"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        );
+        assert!(conn_no_target.is_valid_identity());
+
+        let conn_with_target = Packet::connection_identity(id, "Host", Some((target, 8)));
+        assert_eq!(
+            body_keys(&conn_with_target),
+            [
+                "deviceId",
+                "deviceName",
+                "protocolVersion",
+                "targetDeviceId",
+                "targetProtocolVersion"
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect()
+        );
+        assert!(conn_with_target.is_valid_identity());
+
+        let enc = Packet::encrypted_identity(id, "Host", "desktop");
+        assert_eq!(
+            body_keys(&enc),
+            [
+                "deviceId",
+                "deviceName",
+                "deviceType",
+                "protocolVersion",
+                "incomingCapabilities",
+                "outgoingCapabilities"
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect()
+        );
+        let enc_val: Value = serde_json::from_slice(&encode(&enc)).expect("decode enc");
+        assert_eq!(enc_val["body"]["deviceType"], "desktop");
+        assert_eq!(
+            enc_val["body"]["incomingCapabilities"],
+            json!(["kdeconnect.ping"])
+        );
+        assert_eq!(
+            enc_val["body"]["outgoingCapabilities"],
+            json!(["kdeconnect.ping"])
+        );
+        assert!(enc.is_valid_identity());
+    }
+
+    #[test]
+    fn decode_rejects_invalid_packets() {
+        assert!(decode(br#"{"id":1,"type":"kdeconnect.ping","body":"nope"}"#).is_err());
+        assert!(decode(br#"{"id":1,"type":"kdeconnect.ping","body":[]}"#).is_err());
+        assert!(decode(br#"{"id":1,"type":"kdeconnect.ping"}"#).is_err());
+        assert!(decode(br#"{"id":1,"body":{}}"#).is_err());
+        assert!(decode(b"not json").is_err());
+
+        // Extra top-level fields are ignored.
+        let p = decode(br#"{"id":1,"type":"kdeconnect.ping","body":{},"payloadSize":0}"#)
+            .expect("extra fields ignored");
+        assert_eq!(p.packet_type, TYPE_PING);
+        assert_eq!(p.protocol_version(), 0);
+    }
+
+    #[test]
+    fn validation_missing_protocol_version_counts_as_zero() {
+        let p = decode(
+            br#"{"id":1,"type":"kdeconnect.identity","body":{"deviceId":"0123456789abcdef0123456789abcdef","deviceName":"..."}}"#,
+        )
+        .expect("valid json");
+        assert!(p.is_valid_udp_announcement());
+        assert!(!p.is_valid_identity());
+        assert_eq!(p.protocol_version(), 0);
+    }
+}

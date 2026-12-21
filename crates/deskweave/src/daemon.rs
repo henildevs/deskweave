@@ -1,26 +1,139 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::RefCell;
-use std::fs::{self, DirBuilder, Permissions};
+use std::fs::{self, Permissions};
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
-use deskweave_core::ipc::{self, ErrorCode};
+use deskweave_core::ipc::{self, ErrorCode, Response};
 use deskweave_core::paths;
 use log::{debug, error, info, warn};
-use serde_json::json;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use serde_json::{Value, json};
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, UdpSocket, UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::LocalSet;
+
+use crate::devices::{LinkMsg, Registry};
+use crate::discovery;
+use crate::fsutil;
+use crate::identity;
+use crate::link::{self, LinkContext, ReadLine, read_line_limited};
+use crate::packet::{self, Packet};
+use crate::pairing::PairState;
+use crate::tls;
+use crate::trust::TrustStore;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const UNKNOWN_CMD_LIMIT: usize = 64;
+const DEFAULT_PAIR_TIMEOUT_MS: u64 = 30_000;
+const DEFAULT_DISCOVERY_TARGET: &str = "255.255.255.255:1716";
+
+struct DaemonConfig {
+    tcp_port: Option<u16>,
+    udp_port: u16,
+    discovery_targets: Vec<SocketAddr>,
+    test_mode: bool,
+    pair_timeout: Duration,
+}
+
+fn parse_env_config() -> Result<DaemonConfig, String> {
+    let tcp_port = match std::env::var("DESKWEAVE_TCP_PORT") {
+        Ok(val) if !val.is_empty() => Some(
+            val.parse::<u16>()
+                .map_err(|_| format!("invalid DESKWEAVE_TCP_PORT: {val}"))?,
+        ),
+        _ => None,
+    };
+
+    let udp_port = match std::env::var("DESKWEAVE_UDP_PORT") {
+        Ok(val) if !val.is_empty() => val
+            .parse::<u16>()
+            .map_err(|_| format!("invalid DESKWEAVE_UDP_PORT: {val}"))?,
+        _ => packet::UDP_PORT,
+    };
+
+    let discovery_targets = match std::env::var("DESKWEAVE_DISCOVERY_TARGETS") {
+        Ok(raw) => {
+            let mut targets = Vec::new();
+            for part in raw.split(',') {
+                let trimmed = part.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let addr = trimmed
+                    .parse::<SocketAddr>()
+                    .map_err(|_| format!("invalid DESKWEAVE_DISCOVERY_TARGETS entry: {trimmed}"))?;
+                targets.push(addr);
+            }
+            targets
+        }
+        Err(_) => vec![
+            DEFAULT_DISCOVERY_TARGET
+                .parse::<SocketAddr>()
+                .expect("default discovery target is valid"),
+        ],
+    };
+
+    let test_mode = matches!(std::env::var("DESKWEAVE_TEST_MODE").as_deref(), Ok("1"));
+
+    let pair_timeout_ms = if test_mode {
+        match std::env::var("DESKWEAVE_PAIR_TIMEOUT_MS") {
+            Ok(val) if !val.is_empty() => val
+                .parse::<u64>()
+                .map_err(|_| format!("invalid DESKWEAVE_PAIR_TIMEOUT_MS: {val}"))?,
+            _ => DEFAULT_PAIR_TIMEOUT_MS,
+        }
+    } else {
+        DEFAULT_PAIR_TIMEOUT_MS
+    };
+
+    Ok(DaemonConfig {
+        tcp_port,
+        udp_port,
+        discovery_targets,
+        test_mode,
+        pair_timeout: Duration::from_millis(pair_timeout_ms),
+    })
+}
+
+fn bind_tcp_listener(port_override: Option<u16>) -> Result<(TcpListener, u16), std::io::Error> {
+    let std_listener = if let Some(port) = port_override {
+        let l = std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))?;
+        l.set_nonblocking(true)?;
+        l
+    } else {
+        let mut last_err = None;
+        let mut bound = None;
+        for port in packet::TCP_PORT_MIN..=packet::TCP_PORT_MAX {
+            match std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)) {
+                Ok(l) => {
+                    l.set_nonblocking(true)?;
+                    bound = Some(l);
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        match bound {
+            Some(l) => l,
+            None => {
+                return Err(last_err.unwrap_or_else(|| {
+                    std::io::Error::new(ErrorKind::AddrInUse, "no free TCP port in 1716..=1764")
+                }));
+            }
+        }
+    };
+    let port = std_listener.local_addr()?.port();
+    let listener = TcpListener::from_std(std_listener)?;
+    Ok((listener, port))
+}
 
 #[derive(Clone, Default)]
 struct ShutdownSignal(Rc<RefCell<ShutdownState>>);
@@ -54,47 +167,13 @@ impl ShutdownSignal {
     }
 }
 
-enum ReadLine {
-    Eof,
-    Line(Vec<u8>),
-    TooLarge,
-}
-
-async fn read_line_limited<R: AsyncBufReadExt + Unpin>(
-    reader: &mut R,
-    max_len: usize,
-) -> std::io::Result<ReadLine> {
-    let mut buf = Vec::new();
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            if buf.is_empty() {
-                return Ok(ReadLine::Eof);
-            }
-            return Ok(ReadLine::Line(buf));
-        }
-        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-            if buf.len() + pos > max_len {
-                reader.consume(pos + 1);
-                return Ok(ReadLine::TooLarge);
-            }
-            buf.extend_from_slice(&available[..pos]);
-            reader.consume(pos + 1);
-            return Ok(ReadLine::Line(buf));
-        }
-        let len = available.len();
-        if buf.len() + len > max_len {
-            return Ok(ReadLine::TooLarge);
-        }
-        buf.extend_from_slice(available);
-        reader.consume(len);
-    }
-}
-
-fn prepare_runtime_dir(dir: &Path) -> std::io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    fs::set_permissions(dir, Permissions::from_mode(0o700))?;
-    Ok(())
+struct AppState {
+    started: Instant,
+    tcp_port: u16,
+    udp_port: u16,
+    discovery_targets: Vec<SocketAddr>,
+    udp_socket: Rc<UdpSocket>,
+    link_ctx: Rc<LinkContext>,
 }
 
 /// Checks for an existing `ctl.sock`. Returns `Ok(())` if the path is free to
@@ -156,29 +235,248 @@ async fn clear_existing_socket(sock_path: &Path) -> Result<(), i32> {
     }
 }
 
-async fn handle_connection(stream: UnixStream, started: Instant, shutdown: ShutdownSignal) {
+fn require_id_arg(id: u64, args: &serde_json::Map<String, Value>) -> Result<String, Response> {
+    match args.get("id").and_then(Value::as_str) {
+        Some(s) if !s.is_empty() => Ok(s.to_owned()),
+        _ => Err(ipc::err(id, ErrorCode::BadArgs, "missing or invalid 'id'")),
+    }
+}
+
+fn handle_device_cmd(
+    req: &ipc::Request,
+    app: &AppState,
+    require_connected: bool,
+) -> Result<(String, bool), Response> {
+    let dev_id = require_id_arg(req.id, &req.args)?;
+    let reg = app.link_ctx.registry.borrow();
+    let Some(entry) = reg.devices.get(&dev_id) else {
+        return Err(ipc::err(req.id, ErrorCode::NotFound, "device not found"));
+    };
+    let connected = entry.link.is_some();
+    if require_connected && !connected {
+        return Err(ipc::err(
+            req.id,
+            ErrorCode::NotConnected,
+            "device is not connected",
+        ));
+    }
+    Ok((dev_id, connected))
+}
+
+async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, bool) {
+    match req.cmd.as_str() {
+        "status" => {
+            let uptime_ms = u64::try_from(app.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let result = json!({
+                "version": deskweave_core::VERSION,
+                "pid": std::process::id(),
+                "uptime_ms": uptime_ms,
+                "ipc": ipc::IPC_VERSION,
+                "device_id": app.link_ctx.identity.device_id,
+                "device_name": app.link_ctx.identity.device_name,
+                "tcp_port": app.tcp_port,
+                "udp_port": app.udp_port,
+            });
+            (ipc::ok(req.id, result), false)
+        }
+        "shutdown" => (ipc::ok(req.id, json!({ "stopping": true })), true),
+        "devices" => {
+            let devices = app.link_ctx.registry.borrow().list_devices_json();
+            (ipc::ok(req.id, json!({ "devices": devices })), false)
+        }
+        "connect" => {
+            let Some(addr_str) = req.args.get("address").and_then(Value::as_str) else {
+                return (
+                    ipc::err(req.id, ErrorCode::BadArgs, "missing or invalid 'address'"),
+                    false,
+                );
+            };
+            let Ok(addr) = addr_str.parse::<SocketAddr>() else {
+                return (
+                    ipc::err(
+                        req.id,
+                        ErrorCode::BadArgs,
+                        format!("invalid address: {addr_str}"),
+                    ),
+                    false,
+                );
+            };
+            let ctx = Rc::clone(&app.link_ctx);
+            tokio::task::spawn_local(async move {
+                let _ = link::connect_outgoing(ctx, addr, None).await;
+            });
+            (ipc::ok(req.id, json!({ "connecting": true })), false)
+        }
+        "refresh" => {
+            let n = discovery::announce(
+                &app.udp_socket,
+                &app.link_ctx,
+                app.tcp_port,
+                &app.discovery_targets,
+            )
+            .await;
+            (ipc::ok(req.id, json!({ "announced": n })), false)
+        }
+        "pair" => {
+            let (dev_id, _) = match handle_device_cmd(req, &app, true) {
+                Ok(v) => v,
+                Err(r) => return (r, false),
+            };
+            let mut reg = app.link_ctx.registry.borrow_mut();
+            let our_spki = reg.our_spki().to_vec();
+            let Some(entry) = reg.devices.get_mut(&dev_id) else {
+                return (
+                    ipc::err(req.id, ErrorCode::NotFound, "device not found"),
+                    false,
+                );
+            };
+            let peer_spki = tls::cert_spki_der(&entry.cert_der);
+            let name = entry.name.clone();
+            match entry
+                .pairing
+                .cmd_pair(packet::now_secs(), &our_spki, &peer_spki, &name, &dev_id)
+            {
+                Ok(effects) => {
+                    let state = entry.pairing.state().as_str();
+                    reg.apply_effects(&dev_id, effects);
+                    (ipc::ok(req.id, json!({ "pair_state": state })), false)
+                }
+                Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+            }
+        }
+        "accept" => {
+            let (dev_id, _) = match handle_device_cmd(req, &app, true) {
+                Ok(v) => v,
+                Err(r) => return (r, false),
+            };
+            let mut reg = app.link_ctx.registry.borrow_mut();
+            let Some(entry) = reg.devices.get_mut(&dev_id) else {
+                return (
+                    ipc::err(req.id, ErrorCode::NotFound, "device not found"),
+                    false,
+                );
+            };
+            let name = entry.name.clone();
+            match entry.pairing.cmd_accept(&name, &dev_id) {
+                Ok(effects) => {
+                    let state = entry.pairing.state().as_str();
+                    reg.apply_effects(&dev_id, effects);
+                    (ipc::ok(req.id, json!({ "pair_state": state })), false)
+                }
+                Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+            }
+        }
+        "reject" => {
+            let (dev_id, _) = match handle_device_cmd(req, &app, true) {
+                Ok(v) => v,
+                Err(r) => return (r, false),
+            };
+            let mut reg = app.link_ctx.registry.borrow_mut();
+            let Some(entry) = reg.devices.get_mut(&dev_id) else {
+                return (
+                    ipc::err(req.id, ErrorCode::NotFound, "device not found"),
+                    false,
+                );
+            };
+            match entry.pairing.cmd_reject() {
+                Ok(effects) => {
+                    let state = entry.pairing.state().as_str();
+                    reg.apply_effects(&dev_id, effects);
+                    (ipc::ok(req.id, json!({ "pair_state": state })), false)
+                }
+                Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+            }
+        }
+        "unpair" => {
+            let (dev_id, connected) = match handle_device_cmd(req, &app, false) {
+                Ok(v) => v,
+                Err(r) => return (r, false),
+            };
+            let mut reg = app.link_ctx.registry.borrow_mut();
+            let Some(entry) = reg.devices.get_mut(&dev_id) else {
+                return (
+                    ipc::err(req.id, ErrorCode::NotFound, "device not found"),
+                    false,
+                );
+            };
+            let name = entry.name.clone();
+            match entry.pairing.cmd_unpair(connected, &name, &dev_id) {
+                Ok(effects) => {
+                    let state = entry.pairing.state().as_str();
+                    reg.apply_effects(&dev_id, effects);
+                    if !connected {
+                        reg.devices.remove(&dev_id);
+                    }
+                    (ipc::ok(req.id, json!({ "pair_state": state })), false)
+                }
+                Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+            }
+        }
+        "ping" => {
+            let (dev_id, _) = match handle_device_cmd(req, &app, true) {
+                Ok(v) => v,
+                Err(r) => return (r, false),
+            };
+            let reg = app.link_ctx.registry.borrow();
+            let Some(entry) = reg.devices.get(&dev_id) else {
+                return (
+                    ipc::err(req.id, ErrorCode::NotFound, "device not found"),
+                    false,
+                );
+            };
+            if entry.pairing.state() != PairState::Paired {
+                return (ipc::err(req.id, ErrorCode::BadState, "not paired"), false);
+            }
+            if let Some(ref link) = entry.link {
+                let pkt = Packet::ping(None);
+                let _ = link.tx.send(LinkMsg::Send(packet::encode(&pkt)));
+            } else {
+                return (
+                    ipc::err(req.id, ErrorCode::NotConnected, "device is not connected"),
+                    false,
+                );
+            }
+            (ipc::ok(req.id, json!({ "sent": true })), false)
+        }
+        other => {
+            let truncated: String = other.chars().take(UNKNOWN_CMD_LIMIT).collect();
+            (
+                ipc::err(
+                    req.id,
+                    ErrorCode::UnknownCmd,
+                    format!("unknown command: {truncated}"),
+                ),
+                false,
+            )
+        }
+    }
+}
+
+async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: ShutdownSignal) {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
 
     loop {
-        let line =
-            match tokio::time::timeout(IDLE_TIMEOUT, read_line_limited(&mut reader, ipc::MAX_LINE))
-                .await
-            {
-                Ok(Ok(ReadLine::Line(line))) => line,
-                Ok(Ok(ReadLine::TooLarge)) => {
-                    let resp = ipc::err(0, ErrorCode::TooLarge, "request line too large");
-                    let _ = write_half.write_all(&ipc::encode(&resp)).await;
-                    let _ = write_half.flush().await;
-                    break;
-                }
-                Ok(Ok(ReadLine::Eof)) => break,
-                Ok(Err(e)) => {
-                    debug!("control socket read error: {e}");
-                    break;
-                }
-                Err(_elapsed) => break,
-            };
+        let line = match tokio::time::timeout(
+            IDLE_TIMEOUT,
+            read_line_limited(&mut reader, &mut Vec::new(), ipc::MAX_LINE),
+        )
+        .await
+        {
+            Ok(Ok(ReadLine::Line(line))) => line,
+            Ok(Ok(ReadLine::TooLarge)) => {
+                let resp = ipc::err(0, ErrorCode::TooLarge, "request line too large");
+                let _ = write_half.write_all(&ipc::encode(&resp)).await;
+                let _ = write_half.flush().await;
+                break;
+            }
+            Ok(Ok(ReadLine::Eof)) => break,
+            Ok(Err(e)) => {
+                debug!("control socket read error: {e}");
+                break;
+            }
+            Err(_elapsed) => break,
+        };
 
         let req = match ipc::decode_request(&line) {
             Ok(r) => r,
@@ -192,30 +490,7 @@ async fn handle_connection(stream: UnixStream, started: Instant, shutdown: Shutd
             }
         };
 
-        let (resp, should_stop) = match req.cmd.as_str() {
-            "status" => {
-                let uptime_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let result = json!({
-                    "version": deskweave_core::VERSION,
-                    "pid": std::process::id(),
-                    "uptime_ms": uptime_ms,
-                    "ipc": ipc::IPC_VERSION,
-                });
-                (ipc::ok(req.id, result), false)
-            }
-            "shutdown" => (ipc::ok(req.id, json!({ "stopping": true })), true),
-            other => {
-                let truncated: String = other.chars().take(UNKNOWN_CMD_LIMIT).collect();
-                (
-                    ipc::err(
-                        req.id,
-                        ErrorCode::UnknownCmd,
-                        format!("unknown command: {truncated}"),
-                    ),
-                    false,
-                )
-            }
-        };
+        let (resp, should_stop) = handle_command(&req, Rc::clone(&app)).await;
 
         if write_half.write_all(&ipc::encode(&resp)).await.is_err()
             || write_half.flush().await.is_err()
@@ -230,10 +505,63 @@ async fn handle_connection(stream: UnixStream, started: Instant, shutdown: Shutd
     }
 }
 
-async fn serve(sock_path: &Path) -> i32 {
+async fn serve(
+    sock_path: &Path,
+    cfg: DaemonConfig,
+    identity: identity::Identity,
+    trust: TrustStore,
+) -> i32 {
     if let Err(code) = clear_existing_socket(sock_path).await {
         return code;
     }
+
+    let server_cfg =
+        match tls::build_server_config(identity.cert_der.clone_key(), identity.key_der.clone_key())
+        {
+            Ok(c) => c,
+            Err(e) => {
+                error!("failed to build TLS server config: {e}");
+                return 1;
+            }
+        };
+    let client_cfg =
+        match tls::build_client_config(identity.cert_der.clone_key(), identity.key_der.clone_key())
+        {
+            Ok(c) => c,
+            Err(e) => {
+                error!("failed to build TLS client config: {e}");
+                return 1;
+            }
+        };
+
+    let (tcp_listener, tcp_port) = match bind_tcp_listener(cfg.tcp_port) {
+        Ok(v) => v,
+        Err(e) => {
+            error!("failed to bind TCP listener: {e}");
+            return 1;
+        }
+    };
+
+    let (udp_socket, udp_listen) = if cfg.udp_port == 0 {
+        match discovery::bind_send_only_socket() {
+            Ok(s) => (Rc::new(s), false),
+            Err(e) => {
+                error!("failed to bind send-only UDP socket: {e}");
+                return 1;
+            }
+        }
+    } else {
+        match discovery::bind_listen_socket(cfg.udp_port) {
+            Ok(s) => (Rc::new(s), true),
+            Err(e) => {
+                error!(
+                    "failed to bind UDP discovery socket on port {}: {e}",
+                    cfg.udp_port
+                );
+                return 1;
+            }
+        }
+    };
 
     let listener = match UnixListener::bind(sock_path) {
         Ok(l) => l,
@@ -266,13 +594,48 @@ async fn serve(sock_path: &Path) -> i32 {
         }
     };
 
-    let started = Instant::now();
+    let device_id = identity.device_id.clone();
+    let registry = Rc::new(RefCell::new(Registry::new(trust, &identity)));
+    let link_ctx = Rc::new(LinkContext {
+        identity: Rc::new(identity),
+        server_cfg,
+        client_cfg,
+        registry,
+        pair_timeout: cfg.pair_timeout,
+        test_mode: cfg.test_mode,
+    });
+
+    let app = Rc::new(AppState {
+        started: Instant::now(),
+        tcp_port,
+        udp_port: cfg.udp_port,
+        discovery_targets: cfg.discovery_targets,
+        udp_socket: Rc::clone(&udp_socket),
+        link_ctx: Rc::clone(&link_ctx),
+    });
+
+    if !app.discovery_targets.is_empty() {
+        let _ =
+            discovery::announce(&app.udp_socket, &link_ctx, tcp_port, &app.discovery_targets).await;
+    }
+
+    if udp_listen {
+        tokio::task::spawn_local(discovery::listen_loop(
+            Rc::clone(&udp_socket),
+            Rc::clone(&link_ctx),
+            tcp_port,
+        ));
+    }
+
     let shutdown = ShutdownSignal::default();
 
     info!(
-        "ready socket={} pid={}",
+        "ready socket={} pid={} device={} tcp={} udp={}",
         sock_path.display(),
-        std::process::id()
+        std::process::id(),
+        device_id,
+        tcp_port,
+        cfg.udp_port,
     );
 
     loop {
@@ -281,11 +644,23 @@ async fn serve(sock_path: &Path) -> i32 {
                 match accepted {
                     Ok((stream, _addr)) => {
                         let sd = shutdown.clone();
-                        tokio::task::spawn_local(handle_connection(stream, started, sd));
+                        let app_clone = Rc::clone(&app);
+                        tokio::task::spawn_local(handle_connection(stream, app_clone, sd));
                     }
                     Err(e) => {
                         error!("accept failed: {e}");
                         break;
+                    }
+                }
+            }
+            tcp_accepted = tcp_listener.accept() => {
+                match tcp_accepted {
+                    Ok((stream, addr)) => {
+                        let ctx = Rc::clone(&link_ctx);
+                        tokio::task::spawn_local(link::handle_incoming(ctx, stream, addr));
+                    }
+                    Err(e) => {
+                        debug!("TCP accept error: {e}");
                     }
                 }
             }
@@ -305,8 +680,32 @@ async fn serve(sock_path: &Path) -> i32 {
     0
 }
 
+trait CertClone {
+    fn clone_key(&self) -> Self;
+}
+
+impl CertClone for rustls::pki_types::CertificateDer<'static> {
+    fn clone_key(&self) -> Self {
+        self.clone().into_owned()
+    }
+}
+
 pub fn run() -> i32 {
-    let dir = match paths::runtime_dir() {
+    let runtime_dir = match paths::runtime_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            error!("{e}");
+            return 2;
+        }
+    };
+    let config_dir = match paths::config_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            error!("{e}");
+            return 2;
+        }
+    };
+    let data_dir = match paths::data_dir() {
         Ok(d) => d,
         Err(e) => {
             error!("{e}");
@@ -314,12 +713,39 @@ pub fn run() -> i32 {
         }
     };
 
-    if let Err(e) = prepare_runtime_dir(&dir) {
-        error!("failed to prepare runtime directory {}: {e}", dir.display());
+    let cfg = match parse_env_config() {
+        Ok(c) => c,
+        Err(e) => {
+            error!("{e}");
+            return 1;
+        }
+    };
+
+    if let Err(e) = fsutil::ensure_private_dir(&runtime_dir) {
+        error!(
+            "failed to prepare runtime directory {}: {e}",
+            runtime_dir.display()
+        );
         return 1;
     }
 
-    let sock_path = dir.join("ctl.sock");
+    let identity = match identity::load_or_create(&data_dir, &config_dir) {
+        Ok(id) => id,
+        Err(e) => {
+            error!("{e}");
+            return 1;
+        }
+    };
+
+    let trust = match TrustStore::load(&data_dir) {
+        Ok(t) => t,
+        Err(e) => {
+            error!("failed to load trust store: {e}");
+            return 1;
+        }
+    };
+
+    let sock_path = runtime_dir.join("ctl.sock");
 
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -334,5 +760,5 @@ pub fn run() -> i32 {
     };
 
     let local = LocalSet::new();
-    rt.block_on(local.run_until(serve(&sock_path)))
+    rt.block_on(local.run_until(serve(&sock_path, cfg, identity, trust)))
 }

@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::error::Error;
+use std::fmt;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use log::warn;
+use rcgen::{
+    CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, PublicKeyData, SerialNumber,
+};
+use ring::rand::{SecureRandom, SystemRandom};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use serde::{Deserialize, Serialize};
+
+use crate::{fsutil, packet, tls};
+
+pub const DEVICE_TYPE: &str = "desktop";
+const DEFAULT_DEVICE_NAME: &str = "Deskweave";
+const DAY_SECS: u64 = 24 * 60 * 60;
+
+#[derive(Debug)]
+pub struct IdentityError(pub String);
+
+impl fmt::Display for IdentityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for IdentityError {}
+
+pub struct Identity {
+    pub device_id: String,
+    pub device_name: String,
+    pub device_type: &'static str,
+    pub cert_der: CertificateDer<'static>,
+    pub key_der: PrivateKeyDer<'static>,
+    pub spki_der: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ConfigFile {
+    #[serde(rename = "deviceName")]
+    device_name: Option<String>,
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+pub fn parse_cert_pem(pem: &str) -> Result<CertificateDer<'static>, IdentityError> {
+    CertificateDer::from_pem_slice(pem.as_bytes())
+        .map_err(|e| IdentityError(format!("invalid certificate PEM: {e}")))
+}
+
+pub fn parse_key_pem(pem: &str) -> Result<PrivateKeyDer<'static>, IdentityError> {
+    PrivateKeyDer::from_pem_slice(pem.as_bytes())
+        .map_err(|e| IdentityError(format!("invalid private key PEM: {e}")))
+}
+
+/// Generates a fresh device ID, P-384 keypair (PKCS#8 PEM), self-signed certificate PEM,
+/// and returns `(device_id, key_pem, cert_pem, spki_der)`.
+pub fn generate_self_signed() -> Result<(String, String, String, Vec<u8>), IdentityError> {
+    let rng = SystemRandom::new();
+    let mut id_bytes = [0u8; 16];
+    rng.fill(&mut id_bytes)
+        .map_err(|_| IdentityError("failed to generate random device ID".to_owned()))?;
+    let device_id = hex_lower(&id_bytes);
+
+    let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)
+        .map_err(|e| IdentityError(format!("failed to generate P-384 key: {e}")))?;
+
+    let mut params = CertificateParams::new(Vec::<String>::new())
+        .map_err(|e| IdentityError(format!("failed to build cert params: {e}")))?;
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, &device_id);
+    dn.push(DnType::OrganizationName, "KDE");
+    dn.push(DnType::OrganizationalUnitName, "KDE Connect");
+    params.distinguished_name = dn;
+    params.is_ca = IsCa::NoCa;
+    params.use_authority_key_identifier_extension = false;
+
+    let now = SystemTime::now();
+    params.not_before = (now - Duration::from_secs(365 * DAY_SECS)).into();
+    params.not_after = (now + Duration::from_secs(3650 * DAY_SECS)).into();
+
+    let mut serial = [0u8; 20];
+    rng.fill(&mut serial)
+        .map_err(|_| IdentityError("failed to generate certificate serial".to_owned()))?;
+    serial[0] &= 0x7f;
+    params.serial_number = Some(SerialNumber::from_slice(&serial));
+
+    let cert = params
+        .self_signed(&key_pair)
+        .map_err(|e| IdentityError(format!("failed to self-sign certificate: {e}")))?;
+
+    let key_pem = key_pair.serialize_pem();
+    let cert_pem = cert.pem();
+    let spki_der = key_pair.subject_public_key_info();
+    Ok((device_id, key_pem, cert_pem, spki_der))
+}
+
+fn default_device_name() -> String {
+    #[cfg(target_os = "linux")]
+    let raw = fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .and_then(|s| s.lines().next().map(str::to_owned))
+        .unwrap_or_default();
+
+    #[cfg(target_os = "macos")]
+    let raw = std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let raw = String::new();
+
+    let clean = packet::sanitize_name(&raw);
+    if clean.is_empty() {
+        DEFAULT_DEVICE_NAME.to_owned()
+    } else {
+        clean
+    }
+}
+
+fn load_or_create_device_name(config_dir: &Path) -> Result<String, IdentityError> {
+    let cfg_path = config_dir.join("config.json");
+    if !cfg_path.exists() {
+        let name = default_device_name();
+        let cfg = ConfigFile {
+            device_name: Some(name.clone()),
+        };
+        let bytes = serde_json::to_vec_pretty(&cfg)
+            .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
+        fsutil::write_private(&cfg_path, &bytes)
+            .map_err(|e| IdentityError(format!("failed to write {}: {e}", cfg_path.display())))?;
+        return Ok(name);
+    }
+
+    let content = match fs::read_to_string(&cfg_path) {
+        Ok(c) => c,
+        Err(e) => {
+            warn!(
+                "failed to read {}: {e}; using default name",
+                cfg_path.display()
+            );
+            return Ok(default_device_name());
+        }
+    };
+    let parsed: ConfigFile = match serde_json::from_str(&content) {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(
+                "invalid JSON in {}: {e}; using default name",
+                cfg_path.display()
+            );
+            return Ok(default_device_name());
+        }
+    };
+    let clean = parsed
+        .device_name
+        .as_deref()
+        .map(packet::sanitize_name)
+        .unwrap_or_default();
+    if clean.is_empty() {
+        warn!(
+            "missing or empty deviceName in {}; using default name",
+            cfg_path.display()
+        );
+        return Ok(default_device_name());
+    }
+    Ok(clean)
+}
+
+pub fn load_or_create(data_dir: &Path, config_dir: &Path) -> Result<Identity, IdentityError> {
+    let id_dir = data_dir.join("identity");
+    fsutil::ensure_private_dir(&id_dir)
+        .map_err(|e| IdentityError(format!("failed to prepare {}: {e}", id_dir.display())))?;
+
+    let key_path = id_dir.join("key.pem");
+    let cert_path = id_dir.join("cert.pem");
+    let key_exists = key_path.exists();
+    let cert_exists = cert_path.exists();
+
+    let (key_pem, cert_pem) = match (key_exists, cert_exists) {
+        (true, true) => {
+            let key_pem = fs::read_to_string(&key_path).map_err(|e| {
+                IdentityError(format!("failed to read {}: {e}", key_path.display()))
+            })?;
+            let cert_pem = fs::read_to_string(&cert_path).map_err(|e| {
+                IdentityError(format!("failed to read {}: {e}", cert_path.display()))
+            })?;
+            (key_pem, cert_pem)
+        }
+        (false, false) => {
+            let (_id, key_pem, cert_pem, _spki) = generate_self_signed()?;
+            fsutil::write_private(&key_path, key_pem.as_bytes()).map_err(|e| {
+                IdentityError(format!("failed to write {}: {e}", key_path.display()))
+            })?;
+            fsutil::write_private(&cert_path, cert_pem.as_bytes()).map_err(|e| {
+                IdentityError(format!("failed to write {}: {e}", cert_path.display()))
+            })?;
+            (key_pem, cert_pem)
+        }
+        (true, false) | (false, true) => {
+            return Err(IdentityError(format!(
+                "incomplete identity in {}: both key.pem and cert.pem must exist",
+                id_dir.display()
+            )));
+        }
+    };
+
+    let cert_der = parse_cert_pem(&cert_pem)?;
+    let key_der = parse_key_pem(&key_pem)?;
+    let device_id = tls::cert_device_id(cert_der.as_ref()).ok_or_else(|| {
+        IdentityError(format!(
+            "certificate {} has no valid subject CN",
+            cert_path.display()
+        ))
+    })?;
+    if !packet::is_valid_device_id(&device_id) {
+        return Err(IdentityError(format!(
+            "certificate {} subject CN is not a valid device ID",
+            cert_path.display()
+        )));
+    }
+    let spki_der = tls::cert_spki_der(cert_der.as_ref());
+    if spki_der.is_empty() {
+        return Err(IdentityError(format!(
+            "failed to extract public key from {}",
+            cert_path.display()
+        )));
+    }
+    let device_name = load_or_create_device_name(config_dir)?;
+
+    Ok(Identity {
+        device_id,
+        device_name,
+        device_type: DEVICE_TYPE,
+        cert_der,
+        key_der,
+        spki_der,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn create_reload_and_permissions() {
+        let tmp = tempfile::Builder::new()
+            .prefix("dw-id")
+            .tempdir()
+            .expect("tempdir");
+        let data = tmp.path().join("data");
+        let cfg = tmp.path().join("config");
+
+        let id1 = load_or_create(&data, &cfg).expect("create identity");
+        assert_eq!(id1.device_id.len(), 32);
+        assert!(
+            id1.device_id
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        assert_eq!(
+            tls::cert_device_id(id1.cert_der.as_ref()),
+            Some(id1.device_id.clone())
+        );
+
+        let key_mode = fs::metadata(data.join("identity/key.pem"))
+            .expect("stat key")
+            .permissions()
+            .mode()
+            & 0o777;
+        let cert_mode = fs::metadata(data.join("identity/cert.pem"))
+            .expect("stat cert")
+            .permissions()
+            .mode()
+            & 0o777;
+        let dir_mode = fs::metadata(data.join("identity"))
+            .expect("stat dir")
+            .permissions()
+            .mode()
+            & 0o777;
+        let cfg_mode = fs::metadata(cfg.join("config.json"))
+            .expect("stat config")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(key_mode, 0o600);
+        assert_eq!(cert_mode, 0o600);
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(cfg_mode, 0o600);
+
+        let id2 = load_or_create(&data, &cfg).expect("reload identity");
+        assert_eq!(id1.device_id, id2.device_id);
+        assert_eq!(id1.cert_der.as_ref(), id2.cert_der.as_ref());
+        assert_eq!(id1.spki_der, id2.spki_der);
+    }
+
+    #[test]
+    fn only_one_file_is_an_error() {
+        let tmp = tempfile::Builder::new()
+            .prefix("dw-id-half")
+            .tempdir()
+            .expect("tempdir");
+        let data = tmp.path().join("data");
+        let cfg = tmp.path().join("config");
+        let id_dir = data.join("identity");
+        fs::create_dir_all(&id_dir).expect("mkdir");
+        fs::write(id_dir.join("cert.pem"), "partial").expect("write cert");
+
+        assert!(load_or_create(&data, &cfg).is_err());
+
+        fs::remove_file(id_dir.join("cert.pem")).expect("rm cert");
+        fs::write(id_dir.join("key.pem"), "partial").expect("write key");
+        assert!(load_or_create(&data, &cfg).is_err());
+    }
+
+    #[test]
+    fn invalid_config_json_warns_and_keeps_file() {
+        let tmp = tempfile::Builder::new()
+            .prefix("dw-cfg-bad")
+            .tempdir()
+            .expect("tempdir");
+        let data = tmp.path().join("data");
+        let cfg = tmp.path().join("config");
+        fs::create_dir_all(&cfg).expect("mkdir");
+        fs::write(cfg.join("config.json"), "{not json").expect("write bad cfg");
+
+        let id = load_or_create(&data, &cfg).expect("load with bad config");
+        assert!(!id.device_name.is_empty());
+        assert_eq!(
+            fs::read_to_string(cfg.join("config.json")).expect("read"),
+            "{not json"
+        );
+    }
+}

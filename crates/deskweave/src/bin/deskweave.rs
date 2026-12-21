@@ -9,12 +9,21 @@ use std::time::{Duration, Instant};
 
 use deskweave_core::ipc::{self, Request, Response};
 use deskweave_core::paths;
+use serde_json::{Map, Value, json};
 
 const USAGE: &str = "\
 Usage: deskweave <command>
 Commands:
-  status [--json]   Show whether deskweaved is running
-  stop              Stop deskweaved
+  status [--json]     Show whether deskweaved is running
+  stop                Stop deskweaved
+  devices [--json]    List known and connected devices
+  connect <ip:port>   Connect to a device by address
+  refresh             Re-announce on discovery addresses
+  pair <id>           Request pairing with a device (or accept if pending)
+  accept <id>         Accept a pending pairing request
+  reject <id>         Reject or cancel a pairing request
+  unpair <id>         Unpair a paired device
+  ping <id>           Send a ping to a paired device
 Options: --version, --help";
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -27,7 +36,11 @@ enum SendError {
     Io(std::io::Error),
 }
 
-fn send_request(sock_path: &Path, cmd: &str) -> Result<Response, SendError> {
+fn send_request(
+    sock_path: &Path,
+    cmd: &str,
+    args: Map<String, Value>,
+) -> Result<Response, SendError> {
     let mut stream = match UnixStream::connect(sock_path) {
         Ok(s) => s,
         Err(e) if e.kind() == ErrorKind::ConnectionRefused || e.kind() == ErrorKind::NotFound => {
@@ -46,6 +59,7 @@ fn send_request(sock_path: &Path, cmd: &str) -> Result<Response, SendError> {
     let req = Request {
         id: 1,
         cmd: cmd.to_owned(),
+        args,
     };
     let encoded = ipc::encode_request(&req);
     stream.write_all(&encoded).map_err(SendError::Io)?;
@@ -61,8 +75,8 @@ fn send_request(sock_path: &Path, cmd: &str) -> Result<Response, SendError> {
     ipc::decode_response(&line).map_err(|_| SendError::BadResponse)
 }
 
-fn call_daemon(sock_path: &Path, cmd: &str) -> Result<serde_json::Value, ExitCode> {
-    let resp = match send_request(sock_path, cmd) {
+fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<Value, ExitCode> {
+    let resp = match send_request(sock_path, cmd, args) {
         Ok(r) => r,
         Err(SendError::NotRunning) => {
             eprintln!("deskweaved is not running");
@@ -96,42 +110,64 @@ fn call_daemon(sock_path: &Path, cmd: &str) -> Result<serde_json::Value, ExitCod
     }
 }
 
+fn id_args(id: &str) -> Map<String, Value> {
+    let mut args = Map::new();
+    args.insert("id".to_owned(), json!(id));
+    args
+}
+
+fn print_json(val: &Value) -> ExitCode {
+    match serde_json::to_string(val) {
+        Ok(line) => {
+            println!("{line}");
+            ExitCode::SUCCESS
+        }
+        Err(_) => {
+            eprintln!("error: bad response from deskweaved");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
-    let result = match call_daemon(sock_path, "status") {
+    let result = match call_daemon(sock_path, "status", Map::new()) {
         Ok(r) => r,
         Err(code) => return code,
     };
 
     if json_out {
-        match serde_json::to_string(&result) {
-            Ok(line) => {
-                println!("{line}");
-                ExitCode::SUCCESS
-            }
-            Err(_) => {
-                eprintln!("error: bad response from deskweaved");
-                ExitCode::from(1)
-            }
+        return print_json(&result);
+    }
+
+    let version = result.get("version").and_then(Value::as_str);
+    let pid = result.get("pid").and_then(Value::as_u64);
+    let uptime_ms = result.get("uptime_ms").and_then(Value::as_u64);
+    let dev_name = result.get("device_name").and_then(Value::as_str);
+    let dev_id = result.get("device_id").and_then(Value::as_str);
+    let tcp_port = result.get("tcp_port").and_then(Value::as_u64);
+    let udp_port = result.get("udp_port").and_then(Value::as_u64);
+    match (
+        version, pid, uptime_ms, dev_name, dev_id, tcp_port, udp_port,
+    ) {
+        (Some(v), Some(p), Some(ms), Some(name), Some(id), Some(tcp), Some(udp)) => {
+            println!("deskweaved {v} is running (pid {p}, up {} s)", ms / 1000);
+            let udp_str = if udp == 0 {
+                "off".to_owned()
+            } else {
+                udp.to_string()
+            };
+            println!("device {name} ({id}), tcp {tcp}, udp {udp_str}");
+            ExitCode::SUCCESS
         }
-    } else {
-        let version = result.get("version").and_then(|v| v.as_str());
-        let pid = result.get("pid").and_then(|v| v.as_u64());
-        let uptime_ms = result.get("uptime_ms").and_then(|v| v.as_u64());
-        match (version, pid, uptime_ms) {
-            (Some(v), Some(p), Some(ms)) => {
-                println!("deskweaved {v} is running (pid {p}, up {} s)", ms / 1000);
-                ExitCode::SUCCESS
-            }
-            _ => {
-                eprintln!("error: bad response from deskweaved");
-                ExitCode::from(1)
-            }
+        _ => {
+            eprintln!("error: bad response from deskweaved");
+            ExitCode::from(1)
         }
     }
 }
 
 fn cmd_stop(sock_path: &Path) -> ExitCode {
-    if let Err(code) = call_daemon(sock_path, "shutdown") {
+    if let Err(code) = call_daemon(sock_path, "shutdown", Map::new()) {
         return code;
     }
 
@@ -147,6 +183,55 @@ fn cmd_stop(sock_path: &Path) -> ExitCode {
         }
         thread::sleep(STOP_POLL_INTERVAL);
     }
+}
+
+fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
+    let result = match call_daemon(sock_path, "devices", Map::new()) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+    let Some(devices) = result.get("devices").and_then(Value::as_array) else {
+        eprintln!("error: bad response from deskweaved");
+        return ExitCode::from(1);
+    };
+
+    if json_out {
+        return print_json(&Value::Array(devices.clone()));
+    }
+
+    if devices.is_empty() {
+        println!("no devices");
+        return ExitCode::SUCCESS;
+    }
+
+    for dev in devices {
+        let name = dev.get("name").and_then(Value::as_str).unwrap_or("?");
+        let id = dev.get("id").and_then(Value::as_str).unwrap_or("?");
+        let pair_state = dev.get("pair_state").and_then(Value::as_str).unwrap_or("");
+        let code = dev
+            .get("verification")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let connected = dev
+            .get("connected")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let state = match pair_state {
+            "paired" => "paired".to_owned(),
+            "requested" => format!("pairing requested (code {code})"),
+            "requested_by_peer" => format!("wants to pair (code {code})"),
+            _ => "not paired".to_owned(),
+        };
+        let online = if connected { "connected" } else { "offline" };
+        println!("{name}  {id}  {state}  {online}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn missing_arg() -> ExitCode {
+    eprintln!("deskweave: missing argument\n{USAGE}");
+    ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
@@ -188,6 +273,96 @@ fn main() -> ExitCode {
         },
         ["stop"] => match sock_path() {
             Ok(p) => cmd_stop(&p),
+            Err(code) => code,
+        },
+        ["devices"] => match sock_path() {
+            Ok(p) => cmd_devices(&p, false),
+            Err(code) => code,
+        },
+        ["devices", "--json"] => match sock_path() {
+            Ok(p) => cmd_devices(&p, true),
+            Err(code) => code,
+        },
+        ["connect"] => missing_arg(),
+        ["connect", addr] => match sock_path() {
+            Ok(p) => {
+                let mut m = Map::new();
+                m.insert("address".to_owned(), json!(addr));
+                match call_daemon(&p, "connect", m) {
+                    Ok(_) => {
+                        println!("connecting to {addr}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(code) => code,
+                }
+            }
+            Err(code) => code,
+        },
+        ["refresh"] => match sock_path() {
+            Ok(p) => match call_daemon(&p, "refresh", Map::new()) {
+                Ok(res) => {
+                    let n = res.get("announced").and_then(Value::as_u64).unwrap_or(0);
+                    println!("announced to {n} address(es)");
+                    ExitCode::SUCCESS
+                }
+                Err(code) => code,
+            },
+            Err(code) => code,
+        },
+        ["pair"] | ["accept"] | ["reject"] | ["unpair"] | ["ping"] => missing_arg(),
+        ["pair", id] => match sock_path() {
+            Ok(p) => match call_daemon(&p, "pair", id_args(id)) {
+                Ok(res) => {
+                    let state = res.get("pair_state").and_then(Value::as_str);
+                    if state == Some("paired") {
+                        println!("paired");
+                    } else {
+                        println!("pairing requested");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(code) => code,
+            },
+            Err(code) => code,
+        },
+        ["accept", id] => match sock_path() {
+            Ok(p) => match call_daemon(&p, "accept", id_args(id)) {
+                Ok(_) => {
+                    println!("paired");
+                    ExitCode::SUCCESS
+                }
+                Err(code) => code,
+            },
+            Err(code) => code,
+        },
+        ["reject", id] => match sock_path() {
+            Ok(p) => match call_daemon(&p, "reject", id_args(id)) {
+                Ok(_) => {
+                    println!("rejected");
+                    ExitCode::SUCCESS
+                }
+                Err(code) => code,
+            },
+            Err(code) => code,
+        },
+        ["unpair", id] => match sock_path() {
+            Ok(p) => match call_daemon(&p, "unpair", id_args(id)) {
+                Ok(_) => {
+                    println!("unpaired");
+                    ExitCode::SUCCESS
+                }
+                Err(code) => code,
+            },
+            Err(code) => code,
+        },
+        ["ping", id] => match sock_path() {
+            Ok(p) => match call_daemon(&p, "ping", id_args(id)) {
+                Ok(_) => {
+                    println!("ping sent");
+                    ExitCode::SUCCESS
+                }
+                Err(code) => code,
+            },
             Err(code) => code,
         },
         [unknown, ..] => {

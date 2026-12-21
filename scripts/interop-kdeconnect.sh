@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+  echo "Usage: $0 <target-dir>" >&2
+  exit 2
+fi
+
+TARGET_DIR="$(cd "${1%/}" && pwd)"
+DAEMON_BIN="${TARGET_DIR}/deskweaved"
+CLI_BIN="${TARGET_DIR}/deskweave"
+
+if [[ ! -x "$DAEMON_BIN" ]]; then
+  echo "error: missing executable ${DAEMON_BIN}" >&2
+  exit 1
+fi
+if [[ ! -x "$CLI_BIN" ]]; then
+  echo "error: missing executable ${CLI_BIN}" >&2
+  exit 1
+fi
+
+TMP_ROOT="$(mktemp -d /tmp/dw-interop.XXXXXX)"
+mkdir -p "${TMP_ROOT}/home" "${TMP_ROOT}/xdg" "${TMP_ROOT}/dw-cfg" "${TMP_ROOT}/dw-data" "${TMP_ROOT}/dw-rt"
+chmod 700 "${TMP_ROOT}/xdg" "${TMP_ROOT}/dw-rt"
+
+cleanup_root() {
+  rm -rf "$TMP_ROOT"
+}
+trap cleanup_root EXIT
+
+echo "Step 1-2: Starting isolated D-Bus session"
+export HOME="${TMP_ROOT}/home"
+export XDG_RUNTIME_DIR="${TMP_ROOT}/xdg"
+export DESKWEAVE_CONFIG_DIR="${TMP_ROOT}/dw-cfg"
+export DESKWEAVE_DATA_DIR="${TMP_ROOT}/dw-data"
+export DESKWEAVE_RUNTIME_DIR="${TMP_ROOT}/dw-rt"
+export DESKWEAVE_TCP_PORT=1717
+export DESKWEAVE_UDP_PORT=0
+export DESKWEAVE_DISCOVERY_TARGETS=""
+export DESKWEAVE_LOG=debug
+export QT_QPA_PLATFORM=offscreen
+export QT_LOGGING_RULES="kdeconnect.*.debug=true"
+export DAEMON_BIN CLI_BIN TMP_ROOT
+
+dbus-run-session -- bash -euo pipefail -c '
+  KDE_LOG="${TMP_ROOT}/kdeconnectd.log"
+  DW_LOG="${TMP_ROOT}/deskweaved.log"
+  KDE_PID=""
+  DW_PID=""
+
+  dump_logs() {
+    echo "=== Last 200 lines of kdeconnectd.log ===" >&2
+    tail -n 200 "$KDE_LOG" >&2 || true
+    echo "=== Last 200 lines of deskweaved.log ===" >&2
+    tail -n 200 "$DW_LOG" >&2 || true
+  }
+
+  cleanup() {
+    local rc=$?
+    if (( rc != 0 )); then
+      dump_logs
+    fi
+    if [[ -n "$DW_PID" ]] && kill -0 "$DW_PID" 2>/dev/null; then
+      kill "$DW_PID" 2>/dev/null || true
+      wait "$DW_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$KDE_PID" ]] && kill -0 "$KDE_PID" 2>/dev/null; then
+      kill "$KDE_PID" 2>/dev/null || true
+      wait "$KDE_PID" 2>/dev/null || true
+    fi
+    exit "$rc"
+  }
+  trap cleanup EXIT
+
+  wait_for() {
+    local desc="$1" timeout_s="$2"
+    shift 2
+    local deadline=$(( $(date +%s) + timeout_s ))
+    while true; do
+      if "$@"; then
+        return 0
+      fi
+      if (( $(date +%s) >= deadline )); then
+        echo "TIMEOUT waiting for: $desc" >&2
+        return 1
+      fi
+      sleep 0.2
+    done
+  }
+
+  start_deskweaved() {
+    local start_line=1
+    if [[ -f "$DW_LOG" ]]; then
+      start_line=$(( $(wc -l < "$DW_LOG") + 1 ))
+    fi
+    "$DW_BIN" >>"$DW_LOG" 2>&1 &
+    DW_PID=$!
+    local ready_line=""
+    local deadline=$(( $(date +%s) + 10 ))
+    while true; do
+      if ! kill -0 "$DW_PID" 2>/dev/null; then
+        echo "deskweaved exited early" >&2
+        return 1
+      fi
+      ready_line="$(tail -n +"$start_line" "$DW_LOG" | grep -m1 "ready socket=" || true)"
+      if [[ -n "$ready_line" ]]; then
+        break
+      fi
+      if (( $(date +%s) >= deadline )); then
+        echo "TIMEOUT waiting for deskweaved ready line" >&2
+        return 1
+      fi
+      sleep 0.1
+    done
+    DW_ID="$(printf "%s\n" "$ready_line" | sed -n "s/.*device=\([^ ]*\).*/\1/p")"
+    if [[ -z "$DW_ID" ]]; then
+      echo "Could not parse device ID from ready line: $ready_line" >&2
+      return 1
+    fi
+  }
+  DW_BIN="$DAEMON_BIN"
+
+  dw_device_field() {
+    local id="$1" field="$2"
+    "$CLI_BIN" devices --json | python3 -c "
+import json, sys
+arr = json.load(sys.stdin)
+for d in arr:
+    if d.get(\"id\") == sys.argv[1]:
+        v = d.get(sys.argv[2])
+        print(\"\" if v is None else (str(v).lower() if isinstance(v, bool) else v))
+        sys.exit(0)
+sys.exit(1)
+" "$id" "$field" 2>/dev/null || true
+  }
+
+  kde_is_paired() {
+    local id="$1"
+    kdeconnect-cli -l 2>/dev/null | grep "$id" | grep -qi "paired"
+  }
+
+  echo "Step 3: Starting kdeconnectd"
+  KDE_BIN="$(command -v kdeconnectd || find /usr/lib -name kdeconnectd -type f | head -1)"
+  if [[ -z "$KDE_BIN" ]]; then
+    echo "error: kdeconnectd not found" >&2
+    exit 1
+  fi
+  "$KDE_BIN" >"$KDE_LOG" 2>&1 &
+  KDE_PID=$!
+
+  kde_bus_ready() {
+    gdbus call --session --dest org.freedesktop.DBus \
+      --object-path /org/freedesktop/DBus \
+      --method org.freedesktop.DBus.NameHasOwner \
+      org.kde.kdeconnect 2>/dev/null | grep -q "true"
+  }
+  wait_for "org.kde.kdeconnect D-Bus name" 10 kde_bus_ready
+
+  KDE_ID=""
+  get_kde_id() {
+    KDE_ID="$(kdeconnect-cli --my-id 2>/dev/null | tr -d "[:space:]" || true)"
+    [[ -n "$KDE_ID" ]]
+  }
+  wait_for "kdeconnect-cli --my-id" 10 get_kde_id
+  echo "  KDE_ID=$KDE_ID"
+
+  echo "Step 4: Starting deskweaved"
+  start_deskweaved
+  echo "  DW_ID=$DW_ID"
+
+  echo "Step 5: Connecting deskweave to 127.0.0.1:1716"
+  "$CLI_BIN" connect 127.0.0.1:1716
+  # PLAN-QUESTION: Plan 02 step 5 checks `kdeconnect-cli -a --id-only`, but in kdeconnect-kde
+  # cli/kdeconnect-cli.cpp lines 128-133 `-a` calls iface.devices(true, true) (onlyPaired=true),
+  # so an unpaired device never appears under `-a`. Check `-l` for reachable in step 5 instead.
+  step5_ok() {
+    kdeconnect-cli -l 2>/dev/null | grep "$DW_ID" | grep -qi "reachable" &&
+      [[ "$(dw_device_field "$KDE_ID" connected)" == "true" ]]
+  }
+  wait_for "both sides connected" 10 step5_ok
+
+  echo "Step 6: KDE initiates pairing, deskweave accepts"
+  kdeconnect-cli -d "$DW_ID" --pair
+  step6_req_ok() {
+    [[ "$(dw_device_field "$KDE_ID" pair_state)" == "requested_by_peer" ]]
+  }
+  wait_for "deskweave sees requested_by_peer" 10 step6_req_ok
+  "$CLI_BIN" accept "$KDE_ID"
+  step6_ok() {
+    kdeconnect-cli -a --id-only 2>/dev/null | grep -Fxq "$DW_ID" &&
+      kde_is_paired "$DW_ID" &&
+      [[ "$(dw_device_field "$KDE_ID" pair_state)" == "paired" ]]
+  }
+  wait_for "both sides paired" 10 step6_ok
+
+  echo "Step 7: Ping from KDE to deskweave"
+  kdeconnect-cli -d "$DW_ID" --ping
+  step7_ok() {
+    local count
+    count="$(dw_device_field "$KDE_ID" pings_received)"
+    [[ -n "$count" ]] && (( count >= 1 ))
+  }
+  wait_for "deskweave pings_received >= 1" 5 step7_ok
+
+  echo "Step 8: Ping from deskweave to KDE"
+  "$CLI_BIN" ping "$KDE_ID"
+  sleep 2
+  kdeconnect-cli -a --id-only 2>/dev/null | grep -Fxq "$DW_ID"
+
+  echo "Step 9: Restart deskweaved and reconnect with pinned cert"
+  "$CLI_BIN" stop
+  wait "$DW_PID" || true
+  DW_PID=""
+  sleep 1
+  start_deskweaved
+  "$CLI_BIN" connect 127.0.0.1:1716
+  step9_ok() {
+    kdeconnect-cli -a --id-only 2>/dev/null | grep -Fxq "$DW_ID" &&
+      kde_is_paired "$DW_ID" &&
+      [[ "$(dw_device_field "$KDE_ID" pair_state)" == "paired" ]] &&
+      [[ "$(dw_device_field "$KDE_ID" connected)" == "true" ]]
+  }
+  wait_for "both sides paired and connected after restart" 10 step9_ok
+
+  echo "Step 10: Unpair from deskweave"
+  "$CLI_BIN" unpair "$KDE_ID"
+  step10_ok() {
+    ! kde_is_paired "$DW_ID"
+  }
+  wait_for "KDE sees unpaired" 10 step10_ok
+
+  echo "Step 11: deskweave initiates pairing, KDE accepts via D-Bus"
+  "$CLI_BIN" pair "$KDE_ID"
+  sleep 0.5
+  gdbus call --session --dest org.kde.kdeconnect \
+    --object-path "/modules/kdeconnect/devices/${DW_ID}" \
+    --method org.kde.kdeconnect.device.acceptPairing
+  step11_ok() {
+    kde_is_paired "$DW_ID" &&
+      [[ "$(dw_device_field "$KDE_ID" pair_state)" == "paired" ]]
+  }
+  wait_for "both sides paired (step 11)" 10 step11_ok
+
+  echo "Step 12: Stopping both daemons"
+  "$CLI_BIN" stop
+  wait "$DW_PID" || true
+  DW_PID=""
+  kill "$KDE_PID" 2>/dev/null || true
+  wait "$KDE_PID" 2>/dev/null || true
+  KDE_PID=""
+
+  echo "Interop test passed (all 12 steps)"
+'

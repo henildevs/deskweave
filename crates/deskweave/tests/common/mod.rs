@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#![allow(dead_code)] // Shared across multiple integration test binaries; each uses a subset.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::UdpSocket;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use deskweave_core::ipc::{self, Request, Response};
+use serde_json::{Map, Value};
+use tempfile::TempDir;
+
+pub const DAEMON_BIN: &str = env!("CARGO_BIN_EXE_deskweaved");
+pub const CLI_BIN: &str = env!("CARGO_BIN_EXE_deskweave");
+pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
+pub const WAIT_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub struct DaemonOptions {
+    pub tcp_port: String,
+    pub udp_port: String,
+    pub discovery_targets: String,
+    pub test_mode: bool,
+    pub pair_timeout_ms: Option<u64>,
+    pub device_name: Option<String>,
+}
+
+impl Default for DaemonOptions {
+    fn default() -> Self {
+        Self {
+            tcp_port: "0".to_owned(),
+            udp_port: "0".to_owned(),
+            discovery_targets: String::new(),
+            test_mode: true,
+            pair_timeout_ms: None,
+            device_name: None,
+        }
+    }
+}
+
+pub struct DaemonGuard {
+    child: Option<Child>,
+    stderr_lines: Arc<Mutex<Vec<String>>>,
+    stderr_thread: Option<thread::JoinHandle<()>>,
+    pub tmp: TempDir,
+    pub runtime_dir: PathBuf,
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub device_id: String,
+    pub tcp_port: u16,
+    pub udp_port: u16,
+}
+
+impl DaemonGuard {
+    pub fn new_temp() -> TempDir {
+        tempfile::Builder::new()
+            .prefix("dw")
+            .tempdir_in("/tmp")
+            .expect("create temp dir")
+    }
+
+    pub fn start(opts: DaemonOptions) -> Self {
+        Self::start_in(Self::new_temp(), opts)
+    }
+
+    pub fn start_with_dirs(
+        tmp: TempDir,
+        opts: DaemonOptions,
+        config_dir: PathBuf,
+        data_dir: PathBuf,
+        runtime_dir: PathBuf,
+    ) -> Self {
+        if let Some(name) = opts.device_name {
+            fs::create_dir_all(&config_dir).expect("create config dir");
+            let body = serde_json::json!({ "deviceName": name });
+            fs::write(
+                config_dir.join("config.json"),
+                serde_json::to_vec(&body).expect("serialize config"),
+            )
+            .expect("write config.json");
+        }
+
+        let mut cmd = Command::new(DAEMON_BIN);
+        cmd.env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
+            .env("DESKWEAVE_CONFIG_DIR", &config_dir)
+            .env("DESKWEAVE_DATA_DIR", &data_dir)
+            .env("DESKWEAVE_TCP_PORT", &opts.tcp_port)
+            .env("DESKWEAVE_UDP_PORT", &opts.udp_port)
+            .env("DESKWEAVE_DISCOVERY_TARGETS", &opts.discovery_targets)
+            .env("DESKWEAVE_LOG", "debug")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        if opts.test_mode {
+            cmd.env("DESKWEAVE_TEST_MODE", "1");
+        } else {
+            cmd.env_remove("DESKWEAVE_TEST_MODE");
+        }
+        if let Some(ms) = opts.pair_timeout_ms {
+            cmd.env("DESKWEAVE_PAIR_TIMEOUT_MS", ms.to_string());
+        } else {
+            cmd.env_remove("DESKWEAVE_PAIR_TIMEOUT_MS");
+        }
+
+        let mut child = cmd.spawn().expect("spawn deskweaved");
+        let stderr = child.stderr.take().expect("capture stderr");
+        let stderr_lines = Arc::new(Mutex::new(Vec::new()));
+        let lines_clone = Arc::clone(&stderr_lines);
+        let (tx, rx) = mpsc::channel();
+
+        let stderr_thread = thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) => {
+                        let is_ready = l.contains("ready socket=");
+                        lines_clone.lock().expect("lock stderr").push(l.clone());
+                        if is_ready {
+                            let _ = tx.send(l);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let ready_line = match rx.recv_timeout(READY_TIMEOUT) {
+            Ok(l) => l,
+            Err(_) => {
+                let logs = stderr_lines.lock().expect("lock stderr").join("\n");
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_thread.join();
+                panic!("deskweaved did not log ready within 5 s. stderr:\n{logs}");
+            }
+        };
+
+        let device_id = parse_kv(&ready_line, "device").expect("device id in ready line");
+        let tcp_port = parse_kv(&ready_line, "tcp")
+            .expect("tcp port in ready line")
+            .parse::<u16>()
+            .expect("valid tcp port");
+        let udp_port = parse_kv(&ready_line, "udp")
+            .expect("udp port in ready line")
+            .parse::<u16>()
+            .expect("valid udp port");
+
+        Self {
+            child: Some(child),
+            stderr_lines,
+            stderr_thread: Some(stderr_thread),
+            tmp,
+            runtime_dir,
+            config_dir,
+            data_dir,
+            device_id,
+            tcp_port,
+            udp_port,
+        }
+    }
+
+    pub fn start_in(tmp: TempDir, opts: DaemonOptions) -> Self {
+        let runtime_dir = tmp.path().join("runtime");
+        let config_dir = tmp.path().join("config");
+        let data_dir = tmp.path().join("data");
+        Self::start_with_dirs(tmp, opts, config_dir, data_dir, runtime_dir)
+    }
+
+    pub fn socket_path(&self) -> PathBuf {
+        self.runtime_dir.join("ctl.sock")
+    }
+
+    pub fn trusted_path(&self, peer_id: &str) -> PathBuf {
+        self.data_dir
+            .join("trusted")
+            .join(format!("{peer_id}.json"))
+    }
+
+    pub fn stderr_text(&self) -> String {
+        self.stderr_lines.lock().expect("lock stderr").join("\n")
+    }
+
+    pub fn run_cli(&self, args: &[&str]) -> Output {
+        Command::new(CLI_BIN)
+            .args(args)
+            .env("DESKWEAVE_RUNTIME_DIR", &self.runtime_dir)
+            .env("DESKWEAVE_CONFIG_DIR", &self.config_dir)
+            .env("DESKWEAVE_DATA_DIR", &self.data_dir)
+            .output()
+            .expect("run deskweave")
+    }
+
+    pub fn ipc_call(&self, cmd: &str, args: Map<String, Value>) -> Response {
+        let mut stream = UnixStream::connect(self.socket_path()).expect("connect ctl.sock");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        let req = Request {
+            id: 1,
+            cmd: cmd.to_owned(),
+            args,
+        };
+        stream
+            .write_all(&ipc::encode_request(&req))
+            .expect("write ipc req");
+        stream.flush().expect("flush ipc req");
+
+        let mut reader = BufReader::new(stream);
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line).expect("read ipc resp");
+        ipc::decode_response(&line).expect("decode ipc resp")
+    }
+
+    pub fn devices_json(&self) -> Vec<Value> {
+        let out = self.run_cli(&["devices", "--json"]);
+        assert!(
+            out.status.success(),
+            "devices --json failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).expect("utf8 stdout");
+        serde_json::from_str(text.trim()).expect("valid devices json array")
+    }
+
+    pub fn find_device(&self, id: &str) -> Option<Value> {
+        self.devices_json()
+            .into_iter()
+            .find(|d| d.get("id").and_then(Value::as_str) == Some(id))
+    }
+
+    pub fn stop(&mut self) -> ExitStatus {
+        let _ = self.run_cli(&["stop"]);
+        let mut child = self.child.take().expect("child still owned");
+        let status = child.wait().expect("wait for daemon");
+        if let Some(h) = self.stderr_thread.take() {
+            let _ = h.join();
+        }
+        status
+    }
+}
+
+impl Drop for DaemonGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(h) = self.stderr_thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn parse_kv(line: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
+    line.split_whitespace()
+        .find_map(|tok| tok.strip_prefix(&prefix).map(str::to_owned))
+}
+
+pub fn wait_until<F: FnMut() -> bool>(desc: &str, mut cond: F) {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while Instant::now() < deadline {
+        if cond() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    panic!("timed out waiting for: {desc}");
+}
+
+pub fn free_udp_port() -> u16 {
+    let s = UdpSocket::bind("127.0.0.1:0").expect("bind free udp port");
+    s.local_addr().expect("udp local addr").port()
+}
+
+pub fn read_mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).expect("stat path").permissions().mode() & 0o777
+}
