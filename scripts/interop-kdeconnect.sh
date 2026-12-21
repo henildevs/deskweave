@@ -148,6 +148,14 @@ sys.exit(1)
   "$KDE_BIN" >"$KDE_LOG" 2>&1 &
   KDE_PID=$!
 
+  kde_bus_ready() {
+    gdbus call --session --dest org.freedesktop.DBus \
+      --object-path /org/freedesktop/DBus \
+      --method org.freedesktop.DBus.NameHasOwner \
+      org.kde.kdeconnect 2>/dev/null | grep -q "true"
+  }
+  wait_for "org.kde.kdeconnect D-Bus name" 10 kde_bus_ready
+
   KDE_ID=""
   get_kde_id() {
     KDE_ID="$(kdeconnect-cli --my-id 2>/dev/null | tr -d "[:space:]" || true)"
@@ -162,8 +170,11 @@ sys.exit(1)
 
   echo "Step 5: Connecting deskweave to 127.0.0.1:1716"
   "$CLI_BIN" connect 127.0.0.1:1716
+  # PLAN-QUESTION: Plan 02 step 5 checks `kdeconnect-cli -a --id-only`, but in kdeconnect-kde
+  # cli/kdeconnect-cli.cpp lines 128-133 `-a` calls iface.devices(true, true) (onlyPaired=true),
+  # so an unpaired device never appears under `-a`. Check `-l` for reachable in step 5 instead.
   step5_ok() {
-    kdeconnect-cli -a --id-only 2>/dev/null | grep -Fxq "$DW_ID" &&
+    kdeconnect-cli -l 2>/dev/null | grep "$DW_ID" | grep -qi "reachable" &&
       [[ "$(dw_device_field "$KDE_ID" connected)" == "true" ]]
   }
   wait_for "both sides connected" 10 step5_ok
