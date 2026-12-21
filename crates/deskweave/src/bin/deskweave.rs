@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use deskweave_core::ipc::{self, Request, Response};
+use deskweave_core::paths;
+
+const USAGE: &str = "\
+Usage: deskweave <command>
+Commands:
+  status [--json]   Show whether deskweaved is running
+  stop              Stop deskweaved
+Options: --version, --help";
+
+const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+enum SendError {
+    NotRunning,
+    BadResponse,
+    Io(std::io::Error),
+}
+
+fn send_request(sock_path: &Path, cmd: &str) -> Result<Response, SendError> {
+    let mut stream = match UnixStream::connect(sock_path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == ErrorKind::ConnectionRefused || e.kind() == ErrorKind::NotFound => {
+            return Err(SendError::NotRunning);
+        }
+        Err(e) => return Err(SendError::Io(e)),
+    };
+
+    stream
+        .set_read_timeout(Some(IO_TIMEOUT))
+        .map_err(SendError::Io)?;
+    stream
+        .set_write_timeout(Some(IO_TIMEOUT))
+        .map_err(SendError::Io)?;
+
+    let req = Request {
+        id: 1,
+        cmd: cmd.to_owned(),
+    };
+    let encoded = ipc::encode_request(&req);
+    stream.write_all(&encoded).map_err(SendError::Io)?;
+    stream.flush().map_err(SendError::Io)?;
+
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    let n = reader.read_until(b'\n', &mut line).map_err(SendError::Io)?;
+    if n == 0 {
+        return Err(SendError::BadResponse);
+    }
+
+    ipc::decode_response(&line).map_err(|_| SendError::BadResponse)
+}
+
+fn call_daemon(sock_path: &Path, cmd: &str) -> Result<serde_json::Value, ExitCode> {
+    let resp = match send_request(sock_path, cmd) {
+        Ok(r) => r,
+        Err(SendError::NotRunning) => {
+            eprintln!("deskweaved is not running");
+            return Err(ExitCode::from(1));
+        }
+        Err(SendError::BadResponse) => {
+            eprintln!("error: bad response from deskweaved");
+            return Err(ExitCode::from(1));
+        }
+        Err(SendError::Io(e)) => {
+            eprintln!("error: {e}");
+            return Err(ExitCode::from(1));
+        }
+    };
+
+    if !resp.ok {
+        let msg = resp
+            .error
+            .map(|e| e.message)
+            .unwrap_or_else(|| "unknown error".to_owned());
+        eprintln!("error: {msg}");
+        return Err(ExitCode::from(1));
+    }
+
+    match resp.result {
+        Some(val) => Ok(val),
+        None => {
+            eprintln!("error: bad response from deskweaved");
+            Err(ExitCode::from(1))
+        }
+    }
+}
+
+fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
+    let result = match call_daemon(sock_path, "status") {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+
+    if json_out {
+        match serde_json::to_string(&result) {
+            Ok(line) => {
+                println!("{line}");
+                ExitCode::SUCCESS
+            }
+            Err(_) => {
+                eprintln!("error: bad response from deskweaved");
+                ExitCode::from(1)
+            }
+        }
+    } else {
+        let version = result.get("version").and_then(|v| v.as_str());
+        let pid = result.get("pid").and_then(|v| v.as_u64());
+        let uptime_ms = result.get("uptime_ms").and_then(|v| v.as_u64());
+        match (version, pid, uptime_ms) {
+            (Some(v), Some(p), Some(ms)) => {
+                println!("deskweaved {v} is running (pid {p}, up {} s)", ms / 1000);
+                ExitCode::SUCCESS
+            }
+            _ => {
+                eprintln!("error: bad response from deskweaved");
+                ExitCode::from(1)
+            }
+        }
+    }
+}
+
+fn cmd_stop(sock_path: &Path) -> ExitCode {
+    if let Err(code) = call_daemon(sock_path, "shutdown") {
+        return code;
+    }
+
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    loop {
+        if !sock_path.exists() {
+            println!("stopped");
+            return ExitCode::SUCCESS;
+        }
+        if Instant::now() >= deadline {
+            eprintln!("error: timed out waiting for deskweaved to stop");
+            return ExitCode::from(1);
+        }
+        thread::sleep(STOP_POLL_INTERVAL);
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+
+    let sock_path = || match paths::socket_path() {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            eprintln!("error: {e}");
+            Err(ExitCode::from(2))
+        }
+    };
+
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["--version"] | ["-V"] => {
+            println!("deskweave {}", deskweave_core::VERSION);
+            ExitCode::SUCCESS
+        }
+        ["--help"] | ["-h"] => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        ["status"] => match sock_path() {
+            Ok(p) => cmd_status(&p, false),
+            Err(code) => code,
+        },
+        ["status", "--json"] => match sock_path() {
+            Ok(p) => cmd_status(&p, true),
+            Err(code) => code,
+        },
+        ["stop"] => match sock_path() {
+            Ok(p) => cmd_stop(&p),
+            Err(code) => code,
+        },
+        [unknown, ..] => {
+            eprintln!("deskweave: unknown command '{unknown}'\n{USAGE}");
+            ExitCode::from(2)
+        }
+        [] => unreachable!("checked args.is_empty() above"),
+    }
+}
