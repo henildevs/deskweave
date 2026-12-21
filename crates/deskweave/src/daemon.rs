@@ -24,6 +24,9 @@ use crate::discovery;
 use crate::fsutil;
 use crate::identity;
 use crate::link::{self, LinkContext, ReadLine, read_line_limited};
+use crate::mdns::{self, MdnsService};
+use crate::netif::{self, Adapter};
+use crate::netwatch;
 use crate::packet::{self, Packet};
 use crate::pairing::PairState;
 use crate::tls;
@@ -33,12 +36,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const UNKNOWN_CMD_LIMIT: usize = 64;
 const DEFAULT_PAIR_TIMEOUT_MS: u64 = 30_000;
-const DEFAULT_DISCOVERY_TARGET: &str = "255.255.255.255:1716";
 
 struct DaemonConfig {
     tcp_port: Option<u16>,
     udp_port: u16,
-    discovery_targets: Vec<SocketAddr>,
+    mdns_port: u16,
+    discovery_targets_override: Option<Vec<SocketAddr>>,
     test_mode: bool,
     pair_timeout: Duration,
 }
@@ -59,7 +62,14 @@ fn parse_env_config() -> Result<DaemonConfig, String> {
         _ => packet::UDP_PORT,
     };
 
-    let discovery_targets = match std::env::var("DESKWEAVE_DISCOVERY_TARGETS") {
+    let mdns_port = match std::env::var("DESKWEAVE_MDNS_PORT") {
+        Ok(val) if !val.is_empty() => val
+            .parse::<u16>()
+            .map_err(|_| format!("invalid DESKWEAVE_MDNS_PORT: {val}"))?,
+        _ => mdns::MDNS_PORT,
+    };
+
+    let discovery_targets_override = match std::env::var("DESKWEAVE_DISCOVERY_TARGETS") {
         Ok(raw) => {
             let mut targets = Vec::new();
             for part in raw.split(',') {
@@ -72,13 +82,9 @@ fn parse_env_config() -> Result<DaemonConfig, String> {
                     .map_err(|_| format!("invalid DESKWEAVE_DISCOVERY_TARGETS entry: {trimmed}"))?;
                 targets.push(addr);
             }
-            targets
+            Some(targets)
         }
-        Err(_) => vec![
-            DEFAULT_DISCOVERY_TARGET
-                .parse::<SocketAddr>()
-                .expect("default discovery target is valid"),
-        ],
+        Err(_) => None,
     };
 
     let test_mode = matches!(std::env::var("DESKWEAVE_TEST_MODE").as_deref(), Ok("1"));
@@ -97,7 +103,8 @@ fn parse_env_config() -> Result<DaemonConfig, String> {
     Ok(DaemonConfig {
         tcp_port,
         udp_port,
-        discovery_targets,
+        mdns_port,
+        discovery_targets_override,
         test_mode,
         pair_timeout: Duration::from_millis(pair_timeout_ms),
     })
@@ -171,9 +178,22 @@ struct AppState {
     started: Instant,
     tcp_port: u16,
     udp_port: u16,
-    discovery_targets: Vec<SocketAddr>,
+    adapters: Rc<RefCell<Vec<Adapter>>>,
+    extra_targets: Vec<SocketAddrV4>,
+    discovery_targets_override: Option<Vec<SocketAddr>>,
+    mdns_enabled: bool,
     udp_socket: Rc<UdpSocket>,
     link_ctx: Rc<LinkContext>,
+}
+
+fn current_targets(app: &AppState) -> Vec<SocketAddr> {
+    if let Some(ref targets) = app.discovery_targets_override {
+        return targets.clone();
+    }
+    discovery::announce_targets(&app.adapters.borrow(), &app.extra_targets)
+        .into_iter()
+        .map(SocketAddr::V4)
+        .collect()
 }
 
 /// Checks for an existing `ctl.sock`. Returns `Ok(())` if the path is free to
@@ -267,16 +287,26 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
     match req.cmd.as_str() {
         "status" => {
             let uptime_ms = u64::try_from(app.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let result = json!({
-                "version": deskweave_core::VERSION,
-                "pid": std::process::id(),
-                "uptime_ms": uptime_ms,
-                "ipc": ipc::IPC_VERSION,
-                "device_id": app.link_ctx.identity.device_id,
-                "device_name": app.link_ctx.identity.device_name,
-                "tcp_port": app.tcp_port,
-                "udp_port": app.udp_port,
-            });
+            let ranked = netif::rank(
+                app.adapters.borrow().clone(),
+                netif::default_iface().as_deref(),
+            );
+            let addresses = ranked.into_iter().map(|a| a.ip.to_string()).collect();
+            let announce_targets = current_targets(&app).len();
+            let status = ipc::Status {
+                version: deskweave_core::VERSION.to_owned(),
+                pid: std::process::id(),
+                uptime_ms,
+                ipc: ipc::IPC_VERSION,
+                device_id: app.link_ctx.identity.device_id.clone(),
+                device_name: app.link_ctx.identity.device_name.clone(),
+                tcp_port: app.tcp_port,
+                udp_port: app.udp_port,
+                addresses,
+                mdns: app.mdns_enabled,
+                announce_targets,
+            };
+            let result = serde_json::to_value(status).expect("Status serialization cannot fail");
             (ipc::ok(req.id, result), false)
         }
         "shutdown" => (ipc::ok(req.id, json!({ "stopping": true })), true),
@@ -308,13 +338,9 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             (ipc::ok(req.id, json!({ "connecting": true })), false)
         }
         "refresh" => {
-            let n = discovery::announce(
-                &app.udp_socket,
-                &app.link_ctx,
-                app.tcp_port,
-                &app.discovery_targets,
-            )
-            .await;
+            let targets = current_targets(&app);
+            let n =
+                discovery::announce(&app.udp_socket, &app.link_ctx, app.tcp_port, &targets).await;
             (ipc::ok(req.id, json!({ "announced": n })), false)
         }
         "pair" => {
@@ -508,6 +534,7 @@ async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: Shut
 async fn serve(
     sock_path: &Path,
     cfg: DaemonConfig,
+    user_cfg: identity::Config,
     identity: identity::Identity,
     trust: TrustStore,
 ) -> i32 {
@@ -605,18 +632,32 @@ async fn serve(
         test_mode: cfg.test_mode,
     });
 
+    let initial_adapters = netif::adapters();
+    let initial_key_set = netwatch::adapter_key_set(&initial_adapters);
+    let adapters = Rc::new(RefCell::new(initial_adapters.clone()));
+    let extra_targets = discovery::parse_announce_to(&user_cfg.announce_to);
+
+    let mdns_svc = if user_cfg.mdns {
+        MdnsService::bind(cfg.mdns_port, &link_ctx, tcp_port, &initial_adapters)
+    } else {
+        None
+    };
+
     let app = Rc::new(AppState {
         started: Instant::now(),
         tcp_port,
         udp_port: cfg.udp_port,
-        discovery_targets: cfg.discovery_targets,
+        adapters: Rc::clone(&adapters),
+        extra_targets,
+        discovery_targets_override: cfg.discovery_targets_override,
+        mdns_enabled: mdns_svc.is_some(),
         udp_socket: Rc::clone(&udp_socket),
         link_ctx: Rc::clone(&link_ctx),
     });
 
-    if !app.discovery_targets.is_empty() {
-        let _ =
-            discovery::announce(&app.udp_socket, &link_ctx, tcp_port, &app.discovery_targets).await;
+    let start_targets = current_targets(&app);
+    if !start_targets.is_empty() {
+        let _ = discovery::announce(&app.udp_socket, &link_ctx, tcp_port, &start_targets).await;
     }
 
     if udp_listen {
@@ -625,6 +666,41 @@ async fn serve(
             Rc::clone(&link_ctx),
             tcp_port,
         ));
+    }
+
+    if let Some(ref svc) = mdns_svc {
+        tokio::task::spawn_local(
+            Rc::clone(svc).listen_loop(Rc::clone(&link_ctx), Rc::clone(&adapters)),
+        );
+        svc.startup_announce_and_browse(initial_adapters, cfg.test_mode)
+            .await;
+    }
+
+    {
+        let app_watch = Rc::clone(&app);
+        let mdns_watch = mdns_svc.clone();
+        let test_mode = cfg.test_mode;
+        tokio::task::spawn_local(netwatch::watch(initial_key_set, move |new_adapters| {
+            let app_inner = Rc::clone(&app_watch);
+            let mdns_inner = mdns_watch.clone();
+            async move {
+                *app_inner.adapters.borrow_mut() = new_adapters.clone();
+                let targets = current_targets(&app_inner);
+                if !targets.is_empty() {
+                    let _ = discovery::announce(
+                        &app_inner.udp_socket,
+                        &app_inner.link_ctx,
+                        app_inner.tcp_port,
+                        &targets,
+                    )
+                    .await;
+                }
+                if let Some(ref svc) = mdns_inner {
+                    svc.startup_announce_and_browse(new_adapters, test_mode)
+                        .await;
+                }
+            }
+        }));
     }
 
     let shutdown = ShutdownSignal::default();
@@ -668,6 +744,11 @@ async fn serve(
             _ = sigterm.recv() => break,
             _ = sigint.recv() => break,
         }
+    }
+
+    if let Some(ref svc) = mdns_svc {
+        let snapshot = adapters.borrow().clone();
+        svc.send_goodbye(&snapshot).await;
     }
 
     drop(listener);
@@ -729,8 +810,8 @@ pub fn run() -> i32 {
         return 1;
     }
 
-    let identity = match identity::load_or_create(&data_dir, &config_dir) {
-        Ok(id) => id,
+    let (identity, user_cfg) = match identity::load_or_create_with_config(&data_dir, &config_dir) {
+        Ok(v) => v,
         Err(e) => {
             error!("{e}");
             return 1;
@@ -760,5 +841,5 @@ pub fn run() -> i32 {
     };
 
     let local = LocalSet::new();
-    rt.block_on(local.run_until(serve(&sock_path, cfg, identity, trust)))
+    rt.block_on(local.run_until(serve(&sock_path, cfg, user_cfg, identity, trust)))
 }
