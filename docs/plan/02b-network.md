@@ -122,7 +122,7 @@ Announce at start, on `refresh`, and after a network change (below). Log
 `info!("announced to {n} address(es)")` each time, and the full list at `debug`.
 
 `config.json` gains two optional fields, read the same way as `deviceName`:
-`"announceTo": ["100.64.86.79"]` (default empty) and `"mdns": true` (default true). Never rewrite
+`"announceTo": ["100.100.1.10"]` (default empty) and `"mdns": true` (default true). Never rewrite
 the user's file to add them.
 
 ## Network changes (`netwatch.rs`)
@@ -183,7 +183,7 @@ outgoing connection with the target ID known. Do not send queries on a timer.
 
 ## `status`
 
-`status` result gains `"addresses": ["192.168.29.103", ...]` (ranked adapters' IPs),
+`status` result gains `"addresses": ["192.168.1.20", ...]` (ranked adapters' IPs),
 `"mdns": true|false` and `"announce_targets": <number>`. The CLI's second status line becomes
 `device <name> (<id>), tcp <port>, udp <port or off>, mdns <on|off>`, and a third line
 `addresses: <ip>, <ip>` (or `addresses: none`).
