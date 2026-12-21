@@ -1043,3 +1043,60 @@ fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
         }
     }));
 }
+
+// Review fix, PR #12: the daemon, as the fetching side, must refuse a payload server whose
+// certificate is valid (its handshake signature checks out) but is not the paired link's.
+#[test]
+fn fetch_refuses_payload_server_with_other_valid_cert() {
+    let (pmin, pmax) = pick_free_port_range(2);
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    let mut args = Map::new();
+    args.insert("sync".to_owned(), json!(true));
+    args.insert("images".to_owned(), json!(true));
+    assert!(d.ipc_call("clipboard", args).ok);
+
+    let peer = RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "PayloadPeer");
+    let data = deterministic_png_payload(4096);
+
+    // A different, self-consistent certificate (its own key), so only the pin can reject it.
+    let (other_cert, other_key) = make_cert_with_cn("bbbb1111111111111111111111111111");
+    let listener = std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmin))
+        .expect("bind payload server");
+    let server_cfg = raw_server_cfg(other_cert, other_key);
+    let data_for_srv = data.clone();
+    let srv_thread = thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .expect("srv rt");
+        rt.block_on(async move {
+            listener.set_nonblocking(true).expect("nonblocking");
+            let listener = TcpListener::from_std(listener).expect("tokio listener");
+            if let Ok(Ok((stream, _))) =
+                tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
+                && let Ok(mut tls) = TlsAcceptor::from(server_cfg).accept(stream).await
+            {
+                let _ = tls.write_all(&data_for_srv).await;
+                let _ = tls.shutdown().await;
+            }
+        });
+    });
+
+    let mut pkt = Packet::clipboard_file("1700000000003.png");
+    pkt.with_payload_info(data.len(), pmin);
+    peer.send(&pkt);
+    srv_thread.join().expect("server thread joined");
+    thread::sleep(Duration::from_millis(500));
+
+    assert!(
+        !d.stderr_text().contains("clipboard: received image"),
+        "the daemon accepted a payload from a server with the wrong certificate:\n{}",
+        d.stderr_text()
+    );
+    d.stop();
+}
