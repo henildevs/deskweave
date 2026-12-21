@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use deskweave_core::ipc::{self, ErrorCode};
+use serde_json::Value;
+use tempfile::TempDir;
+
+const DAEMON_BIN: &str = env!("CARGO_BIN_EXE_deskweaved");
+const CLI_BIN: &str = env!("CARGO_BIN_EXE_deskweave");
+const READY_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct DaemonGuard {
+    child: Option<Child>,
+    stderr_lines: Arc<Mutex<Vec<String>>>,
+    stderr_thread: Option<thread::JoinHandle<()>>,
+    _tmp: TempDir,
+    runtime_dir: PathBuf,
+}
+
+impl DaemonGuard {
+    fn new_temp() -> TempDir {
+        tempfile::Builder::new()
+            .prefix("dw")
+            .tempdir_in("/tmp")
+            .expect("create temp runtime dir")
+    }
+
+    fn start_in(tmp: TempDir) -> Self {
+        let runtime_dir = tmp.path().to_path_buf();
+        let mut child = Command::new(DAEMON_BIN)
+            .env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
+            .env("DESKWEAVE_LOG", "info")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn deskweaved");
+
+        let stderr = child.stderr.take().expect("capture stderr");
+        let stderr_lines = Arc::new(Mutex::new(Vec::new()));
+        let lines_clone = Arc::clone(&stderr_lines);
+        let (tx, rx) = mpsc::channel();
+
+        let stderr_thread = thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) => {
+                        let is_ready = l.contains("ready socket=");
+                        lines_clone.lock().expect("lock stderr").push(l);
+                        if is_ready {
+                            let _ = tx.send(());
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let guard = Self {
+            child: Some(child),
+            stderr_lines,
+            stderr_thread: Some(stderr_thread),
+            _tmp: tmp,
+            runtime_dir,
+        };
+
+        if rx.recv_timeout(READY_TIMEOUT).is_err() {
+            let logs = guard.stderr_text();
+            panic!("deskweaved did not log ready within 5 s. stderr:\n{logs}");
+        }
+
+        guard
+    }
+
+    fn start() -> Self {
+        Self::start_in(Self::new_temp())
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.as_ref().expect("child still owned").id()
+    }
+
+    fn socket_path(&self) -> PathBuf {
+        self.runtime_dir.join("ctl.sock")
+    }
+
+    fn stderr_text(&self) -> String {
+        self.stderr_lines.lock().expect("lock stderr").join("\n")
+    }
+
+    fn wait_exit(&mut self) -> ExitStatus {
+        let mut child = self.child.take().expect("child still owned");
+        let status = child.wait().expect("wait for deskweaved");
+        if let Some(handle) = self.stderr_thread.take() {
+            let _ = handle.join();
+        }
+        status
+    }
+
+    fn run_cli(&self, args: &[&str]) -> std::process::Output {
+        Command::new(CLI_BIN)
+            .args(args)
+            .env("DESKWEAVE_RUNTIME_DIR", &self.runtime_dir)
+            .output()
+            .expect("run deskweave")
+    }
+}
+
+impl Drop for DaemonGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(handle) = self.stderr_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn status_and_status_json() {
+    let daemon = DaemonGuard::start();
+    let pid = daemon.pid();
+
+    let out = daemon.run_cli(&["status"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+    let expected_prefix = format!("deskweaved 0.1.0 is running (pid {pid}, up ");
+    assert!(
+        stdout.starts_with(&expected_prefix) && stdout.trim_end().ends_with(" s)"),
+        "unexpected status output: {stdout:?}"
+    );
+
+    let out = daemon.run_cli(&["status", "--json"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json_line = String::from_utf8(out.stdout).expect("utf8 json");
+    let val: Value = serde_json::from_str(json_line.trim()).expect("valid json");
+    assert_eq!(val["version"], "0.1.0");
+    assert_eq!(val["ipc"], 1);
+    assert_eq!(val["pid"], pid);
+    assert!(val["uptime_ms"].is_u64());
+}
+
+#[test]
+fn second_daemon_exits_3_and_first_stays_alive() {
+    let daemon = DaemonGuard::start();
+
+    let out = Command::new(DAEMON_BIN)
+        .env("DESKWEAVE_RUNTIME_DIR", &daemon.runtime_dir)
+        .env("DESKWEAVE_LOG", "info")
+        .output()
+        .expect("spawn second deskweaved");
+    assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("deskweaved is already running"),
+        "unexpected stderr: {stderr}"
+    );
+
+    let status_out = daemon.run_cli(&["status"]);
+    assert!(status_out.status.success());
+}
+
+#[test]
+fn stop_command_stops_daemon_and_removes_socket() {
+    let mut daemon = DaemonGuard::start();
+    let sock = daemon.socket_path();
+
+    let out = daemon.run_cli(&["stop"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "stopped");
+
+    let status = daemon.wait_exit();
+    assert_eq!(status.code(), Some(0));
+    assert!(!sock.exists(), "ctl.sock should be removed after stop");
+}
+
+#[test]
+fn sigterm_and_sigint_stop_cleanly() {
+    for sig in ["-TERM", "-INT"] {
+        let mut daemon = DaemonGuard::start();
+        let sock = daemon.socket_path();
+        let pid = daemon.pid().to_string();
+
+        let kill_status = Command::new("kill")
+            .args([sig, &pid])
+            .status()
+            .expect("invoke kill");
+        assert!(kill_status.success(), "kill {sig} {pid} failed");
+
+        let status = daemon.wait_exit();
+        assert_eq!(status.code(), Some(0), "expected exit 0 on {sig}");
+        assert!(!sock.exists(), "ctl.sock should be removed after {sig}");
+    }
+}
+
+#[test]
+fn stale_regular_file_socket_is_removed() {
+    let tmp = DaemonGuard::new_temp();
+    let sock = tmp.path().join("ctl.sock");
+    fs::write(&sock, b"not a socket").expect("create stale file");
+
+    let daemon = DaemonGuard::start_in(tmp);
+    let logs = daemon.stderr_text();
+    assert!(
+        logs.contains("removing stale socket"),
+        "expected stale socket warning, got:\n{logs}"
+    );
+
+    let out = daemon.run_cli(&["status"]);
+    assert!(out.status.success());
+}
+
+#[test]
+fn runtime_dir_and_socket_permissions() {
+    let daemon = DaemonGuard::start();
+    let dir_mode = fs::metadata(&daemon.runtime_dir)
+        .expect("stat runtime dir")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        dir_mode, 0o700,
+        "expected runtime dir mode 0700, got {dir_mode:o}"
+    );
+
+    let sock_mode = fs::metadata(daemon.socket_path())
+        .expect("stat socket")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        sock_mode, 0o600,
+        "expected socket mode 0600, got {sock_mode:o}"
+    );
+}
+
+#[test]
+fn status_when_not_running() {
+    let tmp = DaemonGuard::new_temp();
+    let out = Command::new(CLI_BIN)
+        .arg("status")
+        .env("DESKWEAVE_RUNTIME_DIR", tmp.path())
+        .output()
+        .expect("run deskweave status");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        "deskweaved is not running"
+    );
+}
+
+#[test]
+fn multiple_requests_and_errors_on_one_connection() {
+    let daemon = DaemonGuard::start();
+    let mut stream = UnixStream::connect(daemon.socket_path()).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("set read timeout");
+
+    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+    let mut line = String::new();
+
+    // 1. Unknown command
+    stream
+        .write_all(b"{\"id\":1,\"cmd\":\"frob\"}\n")
+        .expect("write frob");
+    line.clear();
+    reader.read_line(&mut line).expect("read frob resp");
+    let r1 = ipc::decode_response(line.as_bytes()).expect("decode r1");
+    assert_eq!(r1.id, 1);
+    assert!(!r1.ok);
+    assert_eq!(r1.error.expect("err body").code, ErrorCode::UnknownCmd);
+
+    // 2. Invalid JSON
+    stream.write_all(b"not json\n").expect("write invalid");
+    line.clear();
+    reader.read_line(&mut line).expect("read invalid resp");
+    let r2 = ipc::decode_response(line.as_bytes()).expect("decode r2");
+    assert_eq!(r2.id, 0);
+    assert!(!r2.ok);
+    assert_eq!(r2.error.expect("err body").code, ErrorCode::BadRequest);
+
+    // 3. Valid status
+    stream
+        .write_all(b"{\"id\":2,\"cmd\":\"status\"}\n")
+        .expect("write status");
+    line.clear();
+    reader.read_line(&mut line).expect("read status resp");
+    let r3 = ipc::decode_response(line.as_bytes()).expect("decode r3");
+    assert_eq!(r3.id, 2);
+    assert!(r3.ok);
+    assert_eq!(r3.result.expect("result")["ipc"], 1);
+}
+
+#[test]
+fn oversized_line_gets_too_large_and_closes() {
+    let daemon = DaemonGuard::start();
+    let mut stream = UnixStream::connect(daemon.socket_path()).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("set read timeout");
+
+    let mut payload = vec![b'a'; 70_000];
+    payload.push(b'\n');
+    let _ = stream.write_all(&payload);
+
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let n = reader.read_line(&mut line).expect("read too_large resp");
+    assert!(n > 0, "expected too_large response");
+    let resp = ipc::decode_response(line.as_bytes()).expect("decode too_large");
+    assert_eq!(resp.id, 0);
+    assert!(!resp.ok);
+    assert_eq!(resp.error.expect("err body").code, ErrorCode::TooLarge);
+
+    line.clear();
+    let eof = reader.read_line(&mut line).expect("read eof");
+    assert_eq!(eof, 0, "connection should be closed after too_large");
+}
+
+#[test]
+fn cli_and_daemon_version_and_bad_args() {
+    let out = Command::new(DAEMON_BIN)
+        .arg("--version")
+        .output()
+        .expect("deskweaved --version");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "deskweaved 0.1.0"
+    );
+
+    let out = Command::new(CLI_BIN)
+        .arg("--version")
+        .output()
+        .expect("deskweave --version");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "deskweave 0.1.0"
+    );
+
+    let out = Command::new(DAEMON_BIN)
+        .arg("--bogus")
+        .output()
+        .expect("deskweaved --bogus");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown argument '--bogus'"));
+
+    let out = Command::new(CLI_BIN)
+        .arg("bogus")
+        .output()
+        .expect("deskweave bogus");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown command 'bogus'"));
+
+    let out = Command::new(CLI_BIN).output().expect("deskweave no args");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Usage: deskweave"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn daemon_exits_2_without_runtime_dir_env() {
+    let out = Command::new(DAEMON_BIN)
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("DESKWEAVE_RUNTIME_DIR")
+        .output()
+        .expect("run deskweaved without runtime env");
+    assert_eq!(out.status.code(), Some(2));
+}
