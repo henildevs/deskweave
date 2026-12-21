@@ -32,30 +32,37 @@ pub enum ReadLine {
     TooLarge,
 }
 
+/// Reads one `\n`-terminated line of at most `max_len` bytes.
+///
+/// Cancel-safe: the bytes of a partial line live in the caller's `buf`, so if this future is
+/// dropped (for example by `tokio::select!`), nothing is lost and the next call continues the
+/// same line. `buf` is empty again after every `Line` or `TooLarge` result.
 pub async fn read_line_limited<R: AsyncBufReadExt + Unpin>(
     reader: &mut R,
+    buf: &mut Vec<u8>,
     max_len: usize,
 ) -> std::io::Result<ReadLine> {
-    let mut buf = Vec::new();
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
             if buf.is_empty() {
                 return Ok(ReadLine::Eof);
             }
-            return Ok(ReadLine::Line(buf));
+            return Ok(ReadLine::Line(std::mem::take(buf)));
         }
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             if buf.len() + pos > max_len {
                 reader.consume(pos + 1);
+                buf.clear();
                 return Ok(ReadLine::TooLarge);
             }
             buf.extend_from_slice(&available[..pos]);
             reader.consume(pos + 1);
-            return Ok(ReadLine::Line(buf));
+            return Ok(ReadLine::Line(std::mem::take(buf)));
         }
         let len = available.len();
         if buf.len() + len > max_len {
+            buf.clear();
             return Ok(ReadLine::TooLarge);
         }
         buf.extend_from_slice(available);
@@ -181,7 +188,7 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
 
     let line = match tokio::time::timeout(
         IDENTITY_TIMEOUT,
-        read_line_limited(&mut reader, packet::MAX_IDENTITY_LEN),
+        read_line_limited(&mut reader, &mut Vec::new(), packet::MAX_IDENTITY_LEN),
     )
     .await
     {
@@ -333,7 +340,7 @@ async fn run_after_tls(
 
     let line = match tokio::time::timeout(
         IDENTITY_TIMEOUT,
-        read_line_limited(&mut reader, packet::MAX_IDENTITY_LEN),
+        read_line_limited(&mut reader, &mut Vec::new(), packet::MAX_IDENTITY_LEN),
     )
     .await
     {
@@ -419,10 +426,12 @@ async fn run_after_tls(
     };
 
     let mut pair_timer: Option<Pin<Box<Sleep>>> = None;
+    // Lives outside the loop: `select!` may drop the read future halfway through a line.
+    let mut line_buf = Vec::new();
 
     loop {
         tokio::select! {
-            res = read_line_limited(&mut reader, packet::MAX_PACKET_LEN) => {
+            res = read_line_limited(&mut reader, &mut line_buf, packet::MAX_PACKET_LEN) => {
                 match res {
                     Ok(ReadLine::Line(line)) => {
                         match packet::decode(&line) {
@@ -477,5 +486,64 @@ async fn wait_timer(timer: &mut Option<Pin<Box<Sleep>>>) {
     match timer {
         Some(t) => t.as_mut().await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    // Review fix (PR #4): a read cancelled halfway through a line must not lose its bytes.
+    #[tokio::test(flavor = "current_thread")]
+    async fn read_line_survives_cancellation_mid_line() {
+        let (mut tx, rx) = tokio::io::duplex(64);
+        let mut reader = BufReader::new(rx);
+        let mut buf = Vec::new();
+
+        tx.write_all(b"{\"id\":1,").await.expect("write first half");
+        let first = tokio::time::timeout(
+            Duration::from_millis(50),
+            read_line_limited(&mut reader, &mut buf, 1024),
+        )
+        .await;
+        assert!(
+            first.is_err(),
+            "no full line yet, so the read must still be pending"
+        );
+
+        tx.write_all(b"\"type\":\"x\"}\n")
+            .await
+            .expect("write second half");
+        match read_line_limited(&mut reader, &mut buf, 1024)
+            .await
+            .expect("read")
+        {
+            ReadLine::Line(line) => assert_eq!(line, b"{\"id\":1,\"type\":\"x\"}"),
+            _ => panic!("expected the whole line"),
+        }
+        assert!(buf.is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn read_line_too_large_clears_buffer() {
+        let (mut tx, rx) = tokio::io::duplex(64);
+        let mut reader = BufReader::new(rx);
+        let mut buf = Vec::new();
+        tx.write_all(b"0123456789\nok\n").await.expect("write");
+        assert!(matches!(
+            read_line_limited(&mut reader, &mut buf, 5)
+                .await
+                .expect("read"),
+            ReadLine::TooLarge
+        ));
+        assert!(buf.is_empty());
+        match read_line_limited(&mut reader, &mut buf, 5)
+            .await
+            .expect("read")
+        {
+            ReadLine::Line(line) => assert_eq!(line, b"ok"),
+            _ => panic!("expected the next line"),
+        }
     }
 }

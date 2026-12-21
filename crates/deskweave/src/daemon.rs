@@ -457,24 +457,26 @@ async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: Shut
     let mut reader = BufReader::new(read_half);
 
     loop {
-        let line =
-            match tokio::time::timeout(IDLE_TIMEOUT, read_line_limited(&mut reader, ipc::MAX_LINE))
-                .await
-            {
-                Ok(Ok(ReadLine::Line(line))) => line,
-                Ok(Ok(ReadLine::TooLarge)) => {
-                    let resp = ipc::err(0, ErrorCode::TooLarge, "request line too large");
-                    let _ = write_half.write_all(&ipc::encode(&resp)).await;
-                    let _ = write_half.flush().await;
-                    break;
-                }
-                Ok(Ok(ReadLine::Eof)) => break,
-                Ok(Err(e)) => {
-                    debug!("control socket read error: {e}");
-                    break;
-                }
-                Err(_elapsed) => break,
-            };
+        let line = match tokio::time::timeout(
+            IDLE_TIMEOUT,
+            read_line_limited(&mut reader, &mut Vec::new(), ipc::MAX_LINE),
+        )
+        .await
+        {
+            Ok(Ok(ReadLine::Line(line))) => line,
+            Ok(Ok(ReadLine::TooLarge)) => {
+                let resp = ipc::err(0, ErrorCode::TooLarge, "request line too large");
+                let _ = write_half.write_all(&ipc::encode(&resp)).await;
+                let _ = write_half.flush().await;
+                break;
+            }
+            Ok(Ok(ReadLine::Eof)) => break,
+            Ok(Err(e)) => {
+                debug!("control socket read error: {e}");
+                break;
+            }
+            Err(_elapsed) => break,
+        };
 
         let req = match ipc::decode_request(&line) {
             Ok(r) => r,
