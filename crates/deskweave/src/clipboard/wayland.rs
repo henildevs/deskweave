@@ -1,0 +1,683 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux/wlclip.js
+
+use std::collections::VecDeque;
+use std::io::{self, ErrorKind};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+
+use log::{debug, warn};
+use tokio::io::unix::AsyncFd;
+use wayland_client::backend::WaylandError;
+use wayland_client::protocol::{wl_registry, wl_seat};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
+use wayland_protocols::ext::data_control::v1::client::{
+    ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
+    ext_data_control_manager_v1::ExtDataControlManagerV1,
+    ext_data_control_offer_v1::{self, ExtDataControlOfferV1},
+    ext_data_control_source_v1::{self, ExtDataControlSourceV1},
+};
+use wayland_protocols_wlr::data_control::v1::client::{
+    zwlr_data_control_device_v1::{self, ZwlrDataControlDeviceV1},
+    zwlr_data_control_manager_v1::ZwlrDataControlManagerV1,
+    zwlr_data_control_offer_v1::{self, ZwlrDataControlOfferV1},
+    zwlr_data_control_source_v1::{self, ZwlrDataControlSourceV1},
+};
+
+use super::{Change, MAX_TEXT_BYTES, is_kde_password_hint_value};
+
+const KDE_PASSWORD_HINT_MIME: &str = "x-kde-passwordManagerHint";
+const HINT_MAX_BYTES: usize = 64;
+
+pub const TEXT_MIME_PRIORITY: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+
+/// Chooses the best text MIME type from an offer's advertised list.
+pub fn choose_text_mime(mimes: &[String]) -> Option<&'static str> {
+    TEXT_MIME_PRIORITY
+        .iter()
+        .copied()
+        .find(|candidate| mimes.iter().any(|m| m == candidate))
+}
+
+/// Non-owning fd wrapper for the Wayland display socket.
+///
+/// Declared before `conn` in `WaylandBackend` so epoll deregisters before `conn` closes it.
+struct FdRef(RawFd);
+
+impl AsRawFd for FdRef {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0
+    }
+}
+
+enum Protocol {
+    Ext {
+        manager: ExtDataControlManagerV1,
+        device: ExtDataControlDeviceV1,
+        source: Option<ExtDataControlSourceV1>,
+    },
+    Wlr {
+        manager: ZwlrDataControlManagerV1,
+        device: ZwlrDataControlDeviceV1,
+        source: Option<ZwlrDataControlSourceV1>,
+    },
+}
+
+enum PendingOffer {
+    Ext(ExtDataControlOfferV1, Vec<String>),
+    Wlr(ZwlrDataControlOfferV1, Vec<String>),
+}
+
+impl PendingOffer {
+    fn mimes(&self) -> &[String] {
+        match self {
+            Self::Ext(_, m) | Self::Wlr(_, m) => m,
+        }
+    }
+
+    fn receive(&self, mime: String, fd: &OwnedFd) {
+        match self {
+            Self::Ext(offer, _) => offer.receive(mime, fd.as_fd()),
+            Self::Wlr(offer, _) => offer.receive(mime, fd.as_fd()),
+        }
+    }
+
+    fn destroy(self) {
+        match self {
+            Self::Ext(offer, _) => offer.destroy(),
+            Self::Wlr(offer, _) => offer.destroy(),
+        }
+    }
+}
+
+struct InitState {
+    seat: Option<wl_seat::WlSeat>,
+    ext_manager: Option<ExtDataControlManagerV1>,
+    wlr_manager: Option<ZwlrDataControlManagerV1>,
+}
+
+struct RuntimeState {
+    /// Offers introduced by `data_offer` before `selection` or `primary_selection` claims them.
+    ext_offers: Vec<(ExtDataControlOfferV1, Vec<String>)>,
+    wlr_offers: Vec<(ZwlrDataControlOfferV1, Vec<String>)>,
+    /// Latest selection offer waiting to be read by `next_change`.
+    pending_selection: Option<PendingOffer>,
+    /// Current text we own (served via `send(mime, fd)`).
+    owned_text: Option<String>,
+    /// Ready outgoing selections that were cancelled (unused queue placeholder).
+    finished: bool,
+    /// Offers that came in while a read is active; keeps only the newest.
+    ready_changes: VecDeque<Change>,
+}
+
+impl RuntimeState {
+    fn new() -> Self {
+        Self {
+            ext_offers: Vec::new(),
+            wlr_offers: Vec::new(),
+            pending_selection: None,
+            owned_text: None,
+            finished: false,
+            ready_changes: VecDeque::new(),
+        }
+    }
+
+    fn take_ext_offer(&mut self, offer: &ExtDataControlOfferV1) -> Option<Vec<String>> {
+        let idx = self.ext_offers.iter().position(|(o, _)| o == offer)?;
+        Some(self.ext_offers.swap_remove(idx).1)
+    }
+
+    fn take_wlr_offer(&mut self, offer: &ZwlrDataControlOfferV1) -> Option<Vec<String>> {
+        let idx = self.wlr_offers.iter().position(|(o, _)| o == offer)?;
+        Some(self.wlr_offers.swap_remove(idx).1)
+    }
+
+    fn set_pending_selection(&mut self, next: Option<PendingOffer>) {
+        if let Some(prev) = self.pending_selection.take() {
+            prev.destroy();
+        }
+        self.pending_selection = next;
+    }
+}
+
+pub struct WaylandBackend {
+    // Declared before `conn` so epoll deregisters before `conn` closes the display socket.
+    async_fd: AsyncFd<FdRef>,
+    conn: Connection,
+    queue: EventQueue<RuntimeState>,
+    qh: QueueHandle<RuntimeState>,
+    _seat: wl_seat::WlSeat,
+    _init_queue: EventQueue<InitState>,
+    protocol: Protocol,
+    state: RuntimeState,
+}
+
+impl WaylandBackend {
+    pub fn open() -> Result<Self, String> {
+        let conn =
+            Connection::connect_to_env().map_err(|e| format!("Wayland connect failed: {e}"))?;
+        let mut init_queue: EventQueue<InitState> = conn.new_event_queue();
+        let init_qh = init_queue.handle();
+        let display = conn.display();
+        let _registry = display.get_registry(&init_qh, ());
+
+        let mut init = InitState {
+            seat: None,
+            ext_manager: None,
+            wlr_manager: None,
+        };
+        init_queue
+            .roundtrip(&mut init)
+            .map_err(|e| format!("Wayland registry roundtrip failed: {e}"))?;
+
+        let seat = init
+            .seat
+            .ok_or_else(|| "no wl_seat advertised by Wayland compositor".to_owned())?;
+
+        let queue: EventQueue<RuntimeState> = conn.new_event_queue();
+        let qh = queue.handle();
+
+        // Choose ext-data-control-v1 first, then zwlr_data_control_manager_v1 (version >= 2).
+        let protocol = if let Some(manager) = init.ext_manager {
+            let device = manager.get_data_device(&seat, &qh, ());
+            Protocol::Ext {
+                manager,
+                device,
+                source: None,
+            }
+        } else if let Some(manager) = init.wlr_manager {
+            let device = manager.get_data_device(&seat, &qh, ());
+            Protocol::Wlr {
+                manager,
+                device,
+                source: None,
+            }
+        } else {
+            return Err("compositor lacks ext/wlr data-control protocol".to_owned());
+        };
+
+        let _ = conn.flush();
+        let raw_fd = conn.as_fd().as_raw_fd();
+        // SAFETY: `FdRef` borrows the display socket owned by `conn`, and `async_fd` is declared
+        // before `conn` in `WaylandBackend` so epoll deregisters before `conn` closes it.
+        let async_fd = unsafe { AsyncFd::register(FdRef(raw_fd)) }
+            .map_err(|e| format!("AsyncFd registration failed: {e}"))?;
+
+        let mut backend = Self {
+            async_fd,
+            conn,
+            queue,
+            qh,
+            _seat: seat,
+            _init_queue: init_queue,
+            protocol,
+            state: RuntimeState::new(),
+        };
+        let _ = backend.queue.dispatch_pending(&mut backend.state);
+        Ok(backend)
+    }
+
+    pub fn backend_name(&self) -> &'static str {
+        match self.protocol {
+            Protocol::Ext { .. } => "wayland-ext",
+            Protocol::Wlr { .. } => "wayland-wlr",
+        }
+    }
+
+    pub async fn next_change(&mut self) -> Change {
+        loop {
+            if let Some(change) = self.state.ready_changes.pop_front() {
+                return change;
+            }
+            if let Some(offer) = self.state.pending_selection.take() {
+                if let Some(change) = self.read_offer(offer).await {
+                    return change;
+                }
+                continue;
+            }
+            if self.state.finished {
+                return std::future::pending().await;
+            }
+
+            if let Err(e) = self.queue.dispatch_pending(&mut self.state) {
+                warn!("clipboard: Wayland dispatch failed: {e}");
+                self.state.finished = true;
+                return std::future::pending().await;
+            }
+            let _ = self.conn.flush();
+            if self.state.pending_selection.is_some() || !self.state.ready_changes.is_empty() {
+                continue;
+            }
+
+            if let Err(e) = self.read_events().await {
+                warn!("clipboard: Wayland read failed: {e}");
+                self.state.finished = true;
+                return std::future::pending().await;
+            }
+        }
+    }
+
+    async fn read_events(&mut self) -> io::Result<()> {
+        loop {
+            let Some(guard) = self.conn.prepare_read() else {
+                self.queue
+                    .dispatch_pending(&mut self.state)
+                    .map_err(|e| io::Error::other(e.to_string()))?;
+                return Ok(());
+            };
+            let mut ready = self.async_fd.readable().await?;
+            match guard.read() {
+                Ok(_) => {
+                    self.queue
+                        .dispatch_pending(&mut self.state)
+                        .map_err(|e| io::Error::other(e.to_string()))?;
+                    return Ok(());
+                }
+                Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => {
+                    ready.clear_ready();
+                }
+                Err(e) => return Err(io::Error::other(e.to_string())),
+            }
+        }
+    }
+
+    async fn read_offer(&mut self, offer: PendingOffer) -> Option<Change> {
+        let mimes = offer.mimes();
+        let has_hint = mimes.iter().any(|m| m == KDE_PASSWORD_HINT_MIME);
+        let text_mime = choose_text_mime(mimes);
+        if text_mime.is_none() {
+            offer.destroy();
+            return None;
+        }
+
+        let mut concealed = false;
+        if has_hint && let Ok((rfd, wfd)) = make_nonblock_pipe() {
+            offer.receive(KDE_PASSWORD_HINT_MIME.to_owned(), &wfd);
+            let _ = self.conn.flush();
+            drop(wfd);
+            if let Ok(Some(bytes)) = read_pipe_limited(rfd, HINT_MAX_BYTES).await {
+                concealed = is_kde_password_hint_value(&bytes);
+            }
+        }
+
+        let mime = text_mime?;
+        let (rfd, wfd) = make_nonblock_pipe().ok()?;
+        offer.receive(mime.to_owned(), &wfd);
+        let _ = self.conn.flush();
+        drop(wfd);
+        offer.destroy();
+
+        let text = match read_pipe_limited(rfd, MAX_TEXT_BYTES).await {
+            Ok(Some(bytes)) => String::from_utf8(bytes).ok(),
+            Ok(None) => {
+                debug!(
+                    "clipboard: skipped oversized Wayland selection (over {MAX_TEXT_BYTES} bytes)"
+                );
+                None
+            }
+            Err(e) => {
+                debug!("clipboard: Wayland offer pipe read error: {e}");
+                None
+            }
+        };
+
+        Some(Change { text, concealed })
+    }
+
+    pub fn set_text(&mut self, text: &str) {
+        self.state.owned_text = Some(text.to_owned());
+        match self.protocol {
+            Protocol::Ext {
+                ref manager,
+                ref device,
+                ref mut source,
+            } => {
+                if let Some(old) = source.take() {
+                    old.destroy();
+                }
+                let src = manager.create_data_source(&self.qh, ());
+                for mime in TEXT_MIME_PRIORITY {
+                    src.offer((*mime).to_owned());
+                }
+                device.set_selection(Some(&src));
+                *source = Some(src);
+            }
+            Protocol::Wlr {
+                ref manager,
+                ref device,
+                ref mut source,
+            } => {
+                if let Some(old) = source.take() {
+                    old.destroy();
+                }
+                let src = manager.create_data_source(&self.qh, ());
+                for mime in TEXT_MIME_PRIORITY {
+                    src.offer((*mime).to_owned());
+                }
+                device.set_selection(Some(&src));
+                *source = Some(src);
+            }
+        }
+        let _ = self.conn.flush();
+    }
+}
+
+fn make_nonblock_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: `fds` is a valid mutable array of two `c_int` values for `pipe2`.
+    let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `pipe2` succeeded and returned two freshly created, exclusively owned fds.
+    let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    // SAFETY: `fds[1]` is the write end returned by `pipe2`, exclusively owned here.
+    let write_fd = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+    Ok((read_fd, write_fd))
+}
+
+async fn read_pipe_limited(fd: OwnedFd, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
+    // SAFETY: `fd` is an OwnedFd whose descriptor stays valid and exclusively owned by `AsyncFd`
+    // for its entire lifetime.
+    let async_fd = unsafe { AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE) }?;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let mut guard = async_fd.readable().await?;
+        let raw_fd = async_fd.get_ref().as_raw_fd();
+        loop {
+            // SAFETY: `raw_fd` is a valid non-blocking pipe owned by `async_fd` and `chunk` is
+            // writable stack memory of length 8192.
+            let n = unsafe { libc::read(raw_fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+            if n > 0 {
+                let n = n as usize;
+                if buf.len().saturating_add(n) > max_bytes {
+                    return Ok(None);
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                continue;
+            }
+            if n == 0 {
+                return Ok(Some(buf));
+            }
+            let err = io::Error::last_os_error();
+            match err.kind() {
+                ErrorKind::Interrupted => continue,
+                ErrorKind::WouldBlock => {
+                    guard.clear_ready();
+                    break;
+                }
+                _ => return Err(err),
+            }
+        }
+    }
+}
+
+fn spawn_pipe_writer(fd: OwnedFd, bytes: Vec<u8>) {
+    // Set O_NONBLOCK on the compositor-supplied write fd before registering with AsyncFd.
+    let raw_fd = fd.as_raw_fd();
+    // SAFETY: `raw_fd` is a valid pipe fd exclusively owned by `fd`.
+    let flags = unsafe { libc::fcntl(raw_fd, libc::F_GETFL) };
+    if flags >= 0 {
+        // SAFETY: Preserving existing flags and enabling O_NONBLOCK on our owned fd.
+        let _ = unsafe { libc::fcntl(raw_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    }
+
+    tokio::task::spawn_local(async move {
+        // SAFETY: `fd` is an OwnedFd whose descriptor stays valid and exclusively owned by
+        // `AsyncFd` for its entire lifetime.
+        let Ok(async_fd) =
+            (unsafe { AsyncFd::register_with_interest(fd, tokio::io::Interest::WRITABLE) })
+        else {
+            return;
+        };
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            let Ok(mut guard) = async_fd.writable().await else {
+                return;
+            };
+            let raw = async_fd.get_ref().as_raw_fd();
+            let remaining = &bytes[offset..];
+            // SAFETY: `raw` is a valid non-blocking pipe owned by `async_fd`, and `remaining` is a
+            // valid readable slice.
+            let n = unsafe { libc::write(raw, remaining.as_ptr().cast(), remaining.len()) };
+            if n > 0 {
+                offset += n as usize;
+                continue;
+            }
+            if n == 0 {
+                return;
+            }
+            let err = io::Error::last_os_error();
+            match err.kind() {
+                ErrorKind::Interrupted => continue,
+                ErrorKind::WouldBlock => guard.clear_ready(),
+                _ => return,
+            }
+        }
+    });
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for InitState {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name,
+            interface,
+            version,
+        } = event
+        {
+            match interface.as_str() {
+                "wl_seat" if state.seat.is_none() => {
+                    state.seat = Some(registry.bind::<wl_seat::WlSeat, _, _>(name, 1, qh, ()));
+                }
+                "ext_data_control_manager_v1" if state.ext_manager.is_none() => {
+                    state.ext_manager =
+                        Some(registry.bind::<ExtDataControlManagerV1, _, _>(name, 1, qh, ()));
+                }
+                "zwlr_data_control_manager_v1" if state.wlr_manager.is_none() && version >= 2 => {
+                    state.wlr_manager =
+                        Some(registry.bind::<ZwlrDataControlManagerV1, _, _>(name, 2, qh, ()));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+delegate_noop!(InitState: ignore wl_seat::WlSeat);
+delegate_noop!(InitState: ignore ExtDataControlManagerV1);
+delegate_noop!(InitState: ignore ZwlrDataControlManagerV1);
+
+// --- ext-data-control-v1 handlers ---
+
+impl Dispatch<ExtDataControlDeviceV1, ()> for RuntimeState {
+    fn event(
+        state: &mut Self,
+        _proxy: &ExtDataControlDeviceV1,
+        event: ext_data_control_device_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_data_control_device_v1::Event::DataOffer { id } => {
+                state.ext_offers.push((id, Vec::new()));
+            }
+            ext_data_control_device_v1::Event::Selection { id } => {
+                let pending = id.map(|offer| {
+                    let mimes = state.take_ext_offer(&offer).unwrap_or_default();
+                    PendingOffer::Ext(offer, mimes)
+                });
+                state.set_pending_selection(pending);
+            }
+            ext_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
+                let _ = state.take_ext_offer(&offer);
+                offer.destroy();
+            }
+            ext_data_control_device_v1::Event::Finished => {
+                state.finished = true;
+            }
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(RuntimeState, ExtDataControlDeviceV1, [
+        ext_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ExtDataControlOfferV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtDataControlOfferV1, ()> for RuntimeState {
+    fn event(
+        state: &mut Self,
+        proxy: &ExtDataControlOfferV1,
+        event: ext_data_control_offer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_data_control_offer_v1::Event::Offer { mime_type } = event
+            && let Some((_, mimes)) = state.ext_offers.iter_mut().find(|(o, _)| o == proxy)
+        {
+            mimes.push(mime_type);
+        }
+    }
+}
+
+impl Dispatch<ExtDataControlSourceV1, ()> for RuntimeState {
+    fn event(
+        state: &mut Self,
+        proxy: &ExtDataControlSourceV1,
+        event: ext_data_control_source_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_data_control_source_v1::Event::Send { mime_type, fd } => {
+                if TEXT_MIME_PRIORITY.contains(&mime_type.as_str())
+                    && let Some(ref text) = state.owned_text
+                {
+                    spawn_pipe_writer(fd, text.as_bytes().to_vec());
+                }
+            }
+            ext_data_control_source_v1::Event::Cancelled => {
+                proxy.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+// --- wlr-data-control-v1 handlers ---
+
+impl Dispatch<ZwlrDataControlDeviceV1, ()> for RuntimeState {
+    fn event(
+        state: &mut Self,
+        _proxy: &ZwlrDataControlDeviceV1,
+        event: zwlr_data_control_device_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_data_control_device_v1::Event::DataOffer { id } => {
+                state.wlr_offers.push((id, Vec::new()));
+            }
+            zwlr_data_control_device_v1::Event::Selection { id } => {
+                let pending = id.map(|offer| {
+                    let mimes = state.take_wlr_offer(&offer).unwrap_or_default();
+                    PendingOffer::Wlr(offer, mimes)
+                });
+                state.set_pending_selection(pending);
+            }
+            zwlr_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
+                let _ = state.take_wlr_offer(&offer);
+                offer.destroy();
+            }
+            zwlr_data_control_device_v1::Event::Finished => {
+                state.finished = true;
+            }
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(RuntimeState, ZwlrDataControlDeviceV1, [
+        zwlr_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ZwlrDataControlOfferV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrDataControlOfferV1, ()> for RuntimeState {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwlrDataControlOfferV1,
+        event: zwlr_data_control_offer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_data_control_offer_v1::Event::Offer { mime_type } = event
+            && let Some((_, mimes)) = state.wlr_offers.iter_mut().find(|(o, _)| o == proxy)
+        {
+            mimes.push(mime_type);
+        }
+    }
+}
+
+impl Dispatch<ZwlrDataControlSourceV1, ()> for RuntimeState {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwlrDataControlSourceV1,
+        event: zwlr_data_control_source_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_data_control_source_v1::Event::Send { mime_type, fd } => {
+                if TEXT_MIME_PRIORITY.contains(&mime_type.as_str())
+                    && let Some(ref text) = state.owned_text
+                {
+                    spawn_pipe_writer(fd, text.as_bytes().to_vec());
+                }
+            }
+            zwlr_data_control_source_v1::Event::Cancelled => {
+                proxy.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mime_choice_order() {
+        let mimes = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            choose_text_mime(&mimes(&[
+                "text/plain",
+                "UTF8_STRING",
+                "text/plain;charset=utf-8"
+            ])),
+            Some("text/plain;charset=utf-8")
+        );
+        assert_eq!(
+            choose_text_mime(&mimes(&["text/plain", "UTF8_STRING"])),
+            Some("UTF8_STRING")
+        );
+        assert_eq!(
+            choose_text_mime(&mimes(&["image/png", "text/plain"])),
+            Some("text/plain")
+        );
+        assert_eq!(choose_text_mime(&mimes(&["image/png"])), None);
+        assert_eq!(choose_text_mime(&[]), None);
+    }
+}
