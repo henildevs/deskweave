@@ -81,6 +81,9 @@ jobs:
           DESKWEAVE_TEST_MULTICAST: "1"
           DESKWEAVE_TEST_NETCHANGE: "1"
         run: |
+          # Compile the tests first: compiling beside the budget run starves its daemon
+          # on the 2-CPU runner (review fix, PR #12). Running them beside it is fine.
+          cargo test --workspace --locked --no-run
           scripts/budget.sh target/release > /tmp/budget.log 2>&1 &
           budget_pid=$!
           test_rc=0
@@ -164,6 +167,9 @@ jobs:
           DESKWEAVE_TEST_MULTICAST: "1"
           DESKWEAVE_TEST_NETCHANGE: "1"
         run: |
+          # Compile the tests first: compiling beside the budget run starves its daemon
+          # on the 2-CPU runner (review fix, PR #12). Running them beside it is fine.
+          cargo test --workspace --locked --no-run
           scripts/budget.sh target/release > /tmp/budget.log 2>&1 &
           budget_pid=$!
           test_rc=0
