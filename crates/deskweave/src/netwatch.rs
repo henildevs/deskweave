@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::collections::BTreeSet;
+use std::io;
+use std::net::Ipv4Addr;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::time::{Duration, Instant};
+
+use log::{debug, info, warn};
+use tokio::io::unix::AsyncFd;
+
+use crate::netif::{self, Adapter};
+
+pub const DEBOUNCE_DURATION: Duration = Duration::from_secs(2);
+const READ_BUF_LEN: usize = 8192;
+
+/// Pure debounce state: waits until `delay` elapses with no new event.
+pub struct Debounce {
+    delay: Duration,
+    deadline: Option<Instant>,
+}
+
+impl Debounce {
+    pub fn new(delay: Duration) -> Self {
+        Self {
+            delay,
+            deadline: None,
+        }
+    }
+
+    pub fn on_event(&mut self, now: Instant) {
+        self.deadline = Some(now + self.delay);
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    pub fn poll(&mut self, now: Instant) -> bool {
+        if let Some(deadline) = self.deadline
+            && now >= deadline
+        {
+            self.deadline = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub fn adapter_key_set(adapters: &[Adapter]) -> BTreeSet<(Ipv4Addr, Ipv4Addr)> {
+    adapters.iter().map(|a| (a.ip, a.broadcast)).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn open_route_socket() -> io::Result<OwnedFd> {
+    // SAFETY: Calling libc::socket with valid Linux NETLINK_ROUTE constants creates a new file
+    // descriptor or returns -1 on error.
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            libc::NETLINK_ROUTE,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a valid, newly created file descriptor owned exclusively here.
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+
+    // SAFETY: Zero-initializing the C struct `sockaddr_nl` is valid because all fields are plain
+    // integers.
+    let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+    addr.nl_groups =
+        (libc::RTMGRP_LINK | libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV4_ROUTE) as u32;
+
+    // SAFETY: `owned` is a valid netlink socket fd, `addr` is properly initialized for AF_NETLINK,
+    // and the length matches `size_of::<sockaddr_nl>()`.
+    let rc = unsafe {
+        libc::bind(
+            owned.as_raw_fd(),
+            (&raw const addr).cast::<libc::sockaddr>(),
+            std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(owned)
+}
+
+#[cfg(target_os = "macos")]
+fn open_route_socket() -> io::Result<OwnedFd> {
+    // SAFETY: Calling libc::socket with valid PF_ROUTE constants creates a new file descriptor
+    // or returns -1 on error.
+    let fd = unsafe { libc::socket(libc::PF_ROUTE, libc::SOCK_RAW, libc::AF_UNSPEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a valid, newly created file descriptor owned exclusively here.
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+
+    // SAFETY: Calling fcntl(F_GETFL) on our valid owned socket fd reads its status flags.
+    let flags = unsafe { libc::fcntl(owned.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: Calling fcntl(F_SETFL) preserves existing flags and enables O_NONBLOCK.
+    if unsafe { libc::fcntl(owned.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    // SAFETY: Calling fcntl(F_GETFD) on our valid owned socket fd reads its descriptor flags.
+    let fd_flags = unsafe { libc::fcntl(owned.as_raw_fd(), libc::F_GETFD) };
+    if fd_flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: Calling fcntl(F_SETFD) preserves existing flags and enables FD_CLOEXEC.
+    if unsafe {
+        libc::fcntl(
+            owned.as_raw_fd(),
+            libc::F_SETFD,
+            fd_flags | libc::FD_CLOEXEC,
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(owned)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn open_route_socket() -> io::Result<OwnedFd> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "network change watching is not supported on this platform",
+    ))
+}
+
+async fn wait_and_drain(async_fd: &AsyncFd<OwnedFd>) -> io::Result<()> {
+    let mut buf = [0u8; READ_BUF_LEN];
+    loop {
+        let mut guard = async_fd.readable().await?;
+        let raw_fd = async_fd.get_ref().as_raw_fd();
+        let mut drained_any = false;
+        loop {
+            // SAFETY: `raw_fd` is a valid non-blocking socket owned by `async_fd`, and `buf` is a
+            // writable stack slice of length `READ_BUF_LEN`.
+            let n = unsafe { libc::read(raw_fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n > 0 {
+                drained_any = true;
+                continue;
+            }
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "route socket closed",
+                ));
+            }
+            let err = io::Error::last_os_error();
+            match err.kind() {
+                io::ErrorKind::Interrupted => continue,
+                io::ErrorKind::WouldBlock => break,
+                _ => {
+                    guard.clear_ready();
+                    return Err(err);
+                }
+            }
+        }
+        guard.clear_ready();
+        if drained_any {
+            return Ok(());
+        }
+    }
+}
+
+/// Runs the OS network-change watcher task. Invokes `on_change` with the new adapter list
+/// whenever the set of `(ip, broadcast)` pairs changes after a 2 s quiet window.
+pub async fn watch<F, Fut>(mut last_set: BTreeSet<(Ipv4Addr, Ipv4Addr)>, mut on_change: F)
+where
+    F: FnMut(Vec<Adapter>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let fd = match open_route_socket() {
+        Ok(fd) => fd,
+        Err(e) => {
+            warn!("network change detection disabled: {e}");
+            return;
+        }
+    };
+    // SAFETY: `fd` is an OwnedFd whose descriptor stays valid and exclusively owned by `AsyncFd`
+    // for its entire lifetime.
+    let async_fd =
+        match unsafe { AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE) } {
+            Ok(a) => a,
+            Err(e) => {
+                warn!("network change detection disabled: {e}");
+                return;
+            }
+        };
+
+    let mut debounce = Debounce::new(DEBOUNCE_DURATION);
+
+    loop {
+        match debounce.next_deadline() {
+            None => {
+                if let Err(e) = wait_and_drain(&async_fd).await {
+                    warn!("network change watcher stopped: {e}");
+                    return;
+                }
+                debug!("network event");
+                debounce.on_event(Instant::now());
+            }
+            Some(deadline) => {
+                tokio::select! {
+                    res = wait_and_drain(&async_fd) => {
+                        if let Err(e) = res {
+                            warn!("network change watcher stopped: {e}");
+                            return;
+                        }
+                        debug!("network event");
+                        debounce.on_event(Instant::now());
+                    }
+                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                        if debounce.poll(Instant::now()) {
+                            let current = netif::adapters();
+                            let current_set = adapter_key_set(&current);
+                            if current_set != last_set {
+                                info!("network changed: {} adapter(s)", current.len());
+                                last_set = current_set;
+                                on_change(current).await;
+                            } else {
+                                debug!("network event did not change adapter set");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debounce_combines_burst_and_fires_2s_after_last() {
+        let mut d = Debounce::new(DEBOUNCE_DURATION);
+        let t0 = Instant::now();
+        assert_eq!(d.next_deadline(), None);
+        assert!(!d.poll(t0));
+
+        // Three events 0.5 s apart: at t0, t0 + 0.5s, t0 + 1.0s
+        d.on_event(t0);
+        assert!(!d.poll(t0 + Duration::from_millis(500)));
+        d.on_event(t0 + Duration::from_millis(500));
+        assert!(!d.poll(t0 + Duration::from_millis(1000)));
+        d.on_event(t0 + Duration::from_millis(1000));
+
+        // Still pending just before 2 s after last event (t0 + 2.999 s)
+        assert!(!d.poll(t0 + Duration::from_millis(2999)));
+        assert!(d.next_deadline().is_some());
+
+        // Fires once at t0 + 3.0 s
+        assert!(d.poll(t0 + Duration::from_millis(3000)));
+        assert_eq!(d.next_deadline(), None);
+        assert!(!d.poll(t0 + Duration::from_millis(5000)));
+    }
+}
