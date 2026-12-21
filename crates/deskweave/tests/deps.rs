@@ -17,6 +17,9 @@ const ALLOWED: &[&str] = &[
     "x509-cert",
     "socket2",
     "ring",
+    "if-addrs",
+    "simple-dns",
+    "libc",
 ];
 
 fn parse_dependencies_section(toml_text: &str) -> Vec<String> {
