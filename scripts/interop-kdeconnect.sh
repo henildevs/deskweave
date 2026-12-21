@@ -164,7 +164,8 @@ sys.exit(1)
   wait_for "kdeconnect-cli --my-id" 10 get_kde_id
   echo "  KDE_ID=$KDE_ID"
 
-  echo "Step 4: Starting deskweaved"
+  echo "Step 4: Starting deskweaved (mDNS off for manual-connect steps 1-12)"
+  printf "{\"mdns\":false}\n" > "${TMP_ROOT}/dw-cfg/config.json"
   start_deskweaved
   echo "  DW_ID=$DW_ID"
 

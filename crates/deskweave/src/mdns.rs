@@ -323,6 +323,9 @@ pub fn bind_socket(
     sock.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
     sock.set_multicast_ttl_v4(255)?;
     sock.set_multicast_loop_v4(true)?;
+    if test_mode && let Err(e) = sock.set_multicast_if_v4(&Ipv4Addr::LOCALHOST) {
+        debug!("mDNS set_multicast_if_v4(loopback) failed: {e}");
+    }
     sock.set_nonblocking(true)?;
     let std_sock: std::net::UdpSocket = sock.into();
     let local_port = std_sock.local_addr()?.port();

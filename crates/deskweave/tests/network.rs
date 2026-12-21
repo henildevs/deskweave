@@ -10,6 +10,7 @@ use deskweave::{mdns, netif};
 use serde_json::Value;
 use socket2::{Domain, Protocol, Socket, Type};
 
+#[cfg(target_os = "macos")]
 fn wait_until_timeout<F: FnMut() -> bool>(desc: &str, timeout: Duration, mut cond: F) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -80,12 +81,24 @@ fn mdns_discovery_connects_two_daemons() {
         ..DaemonOptions::default()
     });
 
-    wait_until_timeout("A and B connected via mDNS", Duration::from_secs(5), || {
-        a.find_device(&b.device_id)
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if a.find_device(&b.device_id)
             .is_some_and(|d| d["connected"] == true)
             && b.find_device(&a.device_id)
                 .is_some_and(|d| d["connected"] == true)
-    });
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "timed out waiting for: A and B connected via mDNS\n--- A ---\n{}\n--- B ---\n{}",
+                a.stderr_text(),
+                b.stderr_text()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     println!(
         "ran: mDNS discovery connected {} <-> {}",
         a.device_id, b.device_id
@@ -131,14 +144,19 @@ fn network_change_linux_announces_on_new_dummy_interface() {
         assert!(status.success(), "command sudo {args:?} failed: {status}");
     }
 
-    wait_until_timeout(
-        "daemon detects dw0 network change",
-        Duration::from_secs(5),
-        || {
-            let log = d.stderr_text();
-            log.contains("network changed") && log.contains("10.77.0.255:1716")
-        },
-    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let log = d.stderr_text();
+        if log.contains("network changed") && log.contains("10.77.0.255:1716") {
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "timed out waiting for: daemon detects dw0 network change\n--- stderr ---\n{log}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     for line in d.stderr_text().lines() {
         if line.contains("network changed") || line.contains("10.77.0.255:1716") {
             println!("ran: {line}");
@@ -242,6 +260,7 @@ fn mdns_sends_goodbye_ttl_zero_on_shutdown() {
     }
     assert!(
         saw_goodbye,
-        "expected mDNS TTL 0 goodbye packet for {dev_id}"
+        "expected mDNS TTL 0 goodbye packet for {dev_id}\n--- stderr ---\n{}",
+        d.stderr_text()
     );
 }

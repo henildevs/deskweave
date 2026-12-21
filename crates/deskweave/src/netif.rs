@@ -78,6 +78,7 @@ fn filter_adapters(raw: Vec<(String, Ipv4Addr, u8, Option<Ipv4Addr>)>) -> Vec<Ad
             Ipv4Addr::UNSPECIFIED
         } else {
             raw_broadcast
+                .filter(|b| !b.is_unspecified())
                 .or_else(|| broadcast_of(ip, prefix))
                 .unwrap_or(Ipv4Addr::UNSPECIFIED)
         };
