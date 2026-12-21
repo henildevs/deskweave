@@ -41,9 +41,16 @@ pub struct Identity {
     pub spki_der: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClipboardConfig {
+    pub sync: bool,
+    pub send_concealed: bool,
+}
+
 pub struct Config {
     pub announce_to: Vec<String>,
     pub mdns: bool,
+    pub clipboard: ClipboardConfig,
 }
 
 impl Default for Config {
@@ -51,6 +58,7 @@ impl Default for Config {
         Self {
             announce_to: Vec::new(),
             mdns: true,
+            clipboard: ClipboardConfig::default(),
         }
     }
 }
@@ -63,6 +71,18 @@ fn is_true(v: &bool) -> bool {
     *v
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct ClipboardConfigFile {
+    #[serde(default)]
+    sync: bool,
+    #[serde(rename = "sendConcealed", default)]
+    send_concealed: bool,
+}
+
+fn is_default_clipboard(v: &ClipboardConfigFile) -> bool {
+    !v.sync && !v.send_concealed
+}
+
 #[derive(Serialize, Deserialize)]
 struct ConfigFile {
     #[serde(rename = "deviceName")]
@@ -71,6 +91,8 @@ struct ConfigFile {
     announce_to: Vec<String>,
     #[serde(default = "default_mdns", skip_serializing_if = "is_true")]
     mdns: bool,
+    #[serde(default, skip_serializing_if = "is_default_clipboard")]
+    clipboard: ClipboardConfigFile,
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -171,6 +193,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
             device_name: Some(name.clone()),
             announce_to: Vec::new(),
             mdns: true,
+            clipboard: ClipboardConfigFile::default(),
         };
         let bytes = serde_json::to_vec_pretty(&cfg)
             .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
@@ -202,6 +225,10 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
     let user_cfg = Config {
         announce_to: parsed.announce_to,
         mdns: parsed.mdns,
+        clipboard: ClipboardConfig {
+            sync: parsed.clipboard.sync,
+            send_concealed: parsed.clipboard.send_concealed,
+        },
     };
     let clean = parsed
         .device_name
@@ -216,6 +243,45 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
         return Ok((default_device_name(), user_cfg));
     }
     Ok((clean, user_cfg))
+}
+
+/// Updates only the `clipboard` key in `config.json` atomically (`0600`),
+/// preserving every other field including unknown fields.
+pub fn update_clipboard_config(
+    config_dir: &Path,
+    clipboard: ClipboardConfig,
+) -> Result<(), IdentityError> {
+    let cfg_path = config_dir.join("config.json");
+    let mut map = if cfg_path.exists() {
+        let content = fs::read_to_string(&cfg_path)
+            .map_err(|e| IdentityError(format!("failed to read {}: {e}", cfg_path.display())))?;
+        let val: serde_json::Value = serde_json::from_str(&content)
+            .map_err(|e| IdentityError(format!("invalid JSON in {}: {e}", cfg_path.display())))?;
+        match val {
+            serde_json::Value::Object(m) => m,
+            _ => {
+                return Err(IdentityError(format!(
+                    "expected JSON object in {}",
+                    cfg_path.display()
+                )));
+            }
+        }
+    } else {
+        serde_json::Map::new()
+    };
+
+    map.insert(
+        "clipboard".to_owned(),
+        serde_json::json!({
+            "sync": clipboard.sync,
+            "sendConcealed": clipboard.send_concealed,
+        }),
+    );
+    let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(map))
+        .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
+    fsutil::write_private(&cfg_path, &bytes)
+        .map_err(|e| IdentityError(format!("failed to write {}: {e}", cfg_path.display())))?;
+    Ok(())
 }
 
 pub fn load_or_create_with_config(
@@ -392,5 +458,54 @@ mod tests {
             fs::read_to_string(cfg.join("config.json")).expect("read"),
             "{not json"
         );
+    }
+
+    #[test]
+    fn clipboard_config_preserves_unknown_fields_and_mode_0600() {
+        let tmp = tempfile::Builder::new()
+            .prefix("dw-cfg-clip")
+            .tempdir()
+            .expect("tempdir");
+        let data = tmp.path().join("data");
+        let cfg = tmp.path().join("config");
+        fs::create_dir_all(&cfg).expect("mkdir");
+        fs::write(
+            cfg.join("config.json"),
+            r#"{"deviceName":"Desk","mdns":false,"customKey":{"nested":42}}"#,
+        )
+        .expect("write cfg");
+
+        let (_, loaded) = load_or_create_with_config(&data, &cfg).expect("load");
+        assert!(!loaded.clipboard.sync);
+        assert!(!loaded.clipboard.send_concealed);
+
+        update_clipboard_config(
+            &cfg,
+            ClipboardConfig {
+                sync: true,
+                send_concealed: true,
+            },
+        )
+        .expect("update clipboard");
+
+        let mode = fs::metadata(cfg.join("config.json"))
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(cfg.join("config.json")).expect("read"))
+                .expect("json");
+        assert_eq!(raw["deviceName"], "Desk");
+        assert_eq!(raw["mdns"], false);
+        assert_eq!(raw["customKey"]["nested"], 42);
+        assert_eq!(raw["clipboard"]["sync"], true);
+        assert_eq!(raw["clipboard"]["sendConcealed"], true);
+
+        let (_, reloaded) = load_or_create_with_config(&data, &cfg).expect("reload");
+        assert!(reloaded.clipboard.sync);
+        assert!(reloaded.clipboard.send_concealed);
     }
 }

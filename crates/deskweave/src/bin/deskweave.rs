@@ -24,6 +24,7 @@ Commands:
   reject <id>         Reject or cancel a pairing request
   unpair <id>         Unpair a paired device
   ping <id>           Send a ping to a paired device
+  clipboard [on|off]  Show or toggle clipboard sync
 Options: --version, --help";
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -248,6 +249,33 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn cmd_clipboard(sock_path: &Path, set_sync: Option<bool>) -> ExitCode {
+    let mut args = Map::new();
+    if let Some(enabled) = set_sync {
+        args.insert("sync".to_owned(), json!(enabled));
+    }
+    let result = match call_daemon(sock_path, "clipboard", args) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+
+    let sync = result.get("sync").and_then(Value::as_bool);
+    let send_concealed = result.get("sendConcealed").and_then(Value::as_bool);
+    let backend = result.get("backend").and_then(Value::as_str);
+    match (sync, send_concealed, backend) {
+        (Some(sync_on), Some(concealed_on), Some(backend_name)) => {
+            let sync_str = if sync_on { "on" } else { "off" };
+            let concealed_str = if concealed_on { "sent" } else { "skipped" };
+            println!("sync {sync_str}, concealed items {concealed_str}, backend {backend_name}");
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("error: bad response from deskweaved");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn missing_arg() -> ExitCode {
     eprintln!("deskweave: missing argument\n{USAGE}");
     ExitCode::from(2)
@@ -382,6 +410,18 @@ fn main() -> ExitCode {
                 }
                 Err(code) => code,
             },
+            Err(code) => code,
+        },
+        ["clipboard"] => match sock_path() {
+            Ok(p) => cmd_clipboard(&p, None),
+            Err(code) => code,
+        },
+        ["clipboard", "on"] => match sock_path() {
+            Ok(p) => cmd_clipboard(&p, Some(true)),
+            Err(code) => code,
+        },
+        ["clipboard", "off"] => match sock_path() {
+            Ok(p) => cmd_clipboard(&p, Some(false)),
             Err(code) => code,
         },
         [unknown, ..] => {

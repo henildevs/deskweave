@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
 
@@ -23,6 +23,13 @@ pub enum LinkMsg {
     StopPairTimer,
 }
 
+pub enum ClipboardEvent {
+    Incoming { content: String },
+    IncomingConnect { content: String, timestamp: i64 },
+    PeerReady(String),
+    PeersChanged,
+}
+
 pub struct ActiveLink {
     pub id: u64,
     pub tx: UnboundedSender<LinkMsg>,
@@ -41,6 +48,7 @@ pub struct DeviceEntry {
     pub pings_received: u64,
     pub cert_der: Vec<u8>,
     pub last_connected: Option<Instant>,
+    pub incoming_capabilities: HashSet<String>,
 }
 
 pub struct LinkMeta {
@@ -50,6 +58,7 @@ pub struct LinkMeta {
     pub protocol_version: u16,
     pub cert_der: Vec<u8>,
     pub addr: SocketAddr,
+    pub incoming_capabilities: HashSet<String>,
 }
 
 pub struct Registry {
@@ -61,6 +70,7 @@ pub struct Registry {
     pub pair_failures: PairFailures,
     next_link_id: u64,
     our_spki: Vec<u8>,
+    clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
 }
 
 impl Registry {
@@ -81,6 +91,7 @@ impl Registry {
                     pings_received: 0,
                     cert_der: td.cert_der.clone(),
                     last_connected: None,
+                    incoming_capabilities: HashSet::new(),
                 },
             );
         }
@@ -94,13 +105,58 @@ impl Registry {
             pair_failures: PairFailures::new(),
             next_link_id: 1,
             our_spki: identity.spki_der.clone(),
+            clipboard_tx: None,
         }
+    }
+
+    pub fn set_clipboard_tx(&mut self, tx: UnboundedSender<ClipboardEvent>) {
+        self.clipboard_tx = Some(tx);
     }
 
     pub fn has_link(&self, device_id: &str) -> bool {
         self.devices
             .get(device_id)
             .is_some_and(|d| d.link.is_some())
+    }
+
+    pub fn peer_accepts_packet(&self, device_id: &str, pkt_type: &str) -> bool {
+        self.devices.get(device_id).is_some_and(|d| {
+            d.paired && d.link.is_some() && d.incoming_capabilities.contains(pkt_type)
+        })
+    }
+
+    pub fn has_connected_clipboard_peer(&self) -> bool {
+        self.devices.values().any(|d| {
+            d.paired && d.link.is_some() && d.incoming_capabilities.contains(packet::TYPE_CLIPBOARD)
+        })
+    }
+
+    pub fn send_to_peer_if_capable(&self, device_id: &str, pkt: &Packet) -> bool {
+        let Some(entry) = self.devices.get(device_id) else {
+            return false;
+        };
+        if !entry.paired || !entry.incoming_capabilities.contains(&pkt.packet_type) {
+            return false;
+        }
+        let Some(ref link) = entry.link else {
+            return false;
+        };
+        link.tx.send(LinkMsg::Send(packet::encode(pkt))).is_ok()
+    }
+
+    pub fn send_to_capable_peers(&self, pkt: &Packet) -> Vec<String> {
+        let encoded = packet::encode(pkt);
+        let mut sent = Vec::new();
+        for entry in self.devices.values() {
+            if entry.paired
+                && entry.incoming_capabilities.contains(&pkt.packet_type)
+                && let Some(ref link) = entry.link
+                && link.tx.send(LinkMsg::Send(encoded.clone())).is_ok()
+            {
+                sent.push(entry.id.clone());
+            }
+        }
+        sent
     }
 
     pub fn is_trusted_downgrade(&self, device_id: &str, proto_version: u16) -> bool {
@@ -187,6 +243,7 @@ impl Registry {
                 pings_received: 0,
                 cert_der: meta.cert_der.clone(),
                 last_connected: None,
+                incoming_capabilities: HashSet::new(),
             });
 
         entry.name = meta.name.clone();
@@ -196,6 +253,7 @@ impl Registry {
         entry.cert_der = meta.cert_der;
         entry.peer_addr = Some(meta.addr);
         entry.last_connected = Some(Instant::now());
+        entry.incoming_capabilities = meta.incoming_capabilities;
 
         // Dropping the old ActiveLink closes the old sender channel so the old task exits.
         entry.link = Some(ActiveLink {
@@ -213,6 +271,10 @@ impl Registry {
             is_paired
         );
 
+        if is_paired && let Some(ref tx) = self.clipboard_tx {
+            let _ = tx.send(ClipboardEvent::PeerReady(meta.id));
+        }
+
         Some((link_id, is_paired))
     }
 
@@ -226,11 +288,15 @@ impl Registry {
         }
         entry.link = None;
         entry.peer_addr = None;
+        entry.incoming_capabilities.clear();
         entry.pairing.on_disconnect();
         info!("disconnected \"{}\" ({})", entry.name, entry.id);
 
         if !entry.paired {
             self.devices.remove(device_id);
+        }
+        if let Some(ref tx) = self.clipboard_tx {
+            let _ = tx.send(ClipboardEvent::PeersChanged);
         }
     }
 
@@ -274,6 +340,9 @@ impl Registry {
                             warn!("failed to save trust file for {device_id}: {e}");
                         }
                     }
+                    if let Some(ref tx) = self.clipboard_tx {
+                        let _ = tx.send(ClipboardEvent::PeerReady(device_id.to_owned()));
+                    }
                 }
                 PairEffect::RemoveTrust => {
                     if let Some(entry) = self.devices.get_mut(device_id) {
@@ -281,6 +350,9 @@ impl Registry {
                     }
                     if let Err(e) = self.trust.remove(device_id) {
                         warn!("failed to remove trust file for {device_id}: {e}");
+                    }
+                    if let Some(ref tx) = self.clipboard_tx {
+                        let _ = tx.send(ClipboardEvent::PeersChanged);
                     }
                 }
                 PairEffect::RecordFailure => {
@@ -360,6 +432,42 @@ impl Registry {
                 if let Some(entry) = self.devices.get_mut(device_id) {
                     entry.pings_received += 1;
                     info!("ping from \"{}\" ({})", entry.name, entry.id);
+                }
+            }
+            packet::TYPE_CLIPBOARD => {
+                if let Some(content) = pkt.body_str("content") {
+                    debug!(
+                        "clipboard: received {} bytes from {device_id}",
+                        content.len()
+                    );
+                    if let Some(ref tx) = self.clipboard_tx {
+                        let _ = tx.send(ClipboardEvent::Incoming {
+                            content: content.to_owned(),
+                        });
+                    }
+                } else {
+                    debug!(
+                        "ignoring kdeconnect.clipboard without string 'content' from {device_id}"
+                    );
+                }
+            }
+            packet::TYPE_CLIPBOARD_CONNECT => {
+                if let Some(content) = pkt.body_str("content") {
+                    let timestamp = pkt.body_i64("timestamp").unwrap_or(0);
+                    debug!(
+                        "clipboard: received connect {} bytes from {device_id}",
+                        content.len()
+                    );
+                    if let Some(ref tx) = self.clipboard_tx {
+                        let _ = tx.send(ClipboardEvent::IncomingConnect {
+                            content: content.to_owned(),
+                            timestamp,
+                        });
+                    }
+                } else {
+                    debug!(
+                        "ignoring kdeconnect.clipboard.connect without string 'content' from {device_id}"
+                    );
                 }
             }
             other => {

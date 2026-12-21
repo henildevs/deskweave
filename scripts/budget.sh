@@ -147,6 +147,94 @@ else
   rows+=("| \`deskweaved\` thread count | n/a | not checked | ok |")
 fi
 
+# Second measurement: clipboard sync on, no peers.
+TMP_CLIP="$(mktemp -d /tmp/dwb-clip.XXXXXX)"
+CLIP_RT="${TMP_CLIP}/runtime"
+CLIP_CFG="${TMP_CLIP}/config"
+CLIP_DATA="${TMP_CLIP}/data"
+CLIP_SOCK="${CLIP_RT}/ctl.sock"
+mkdir -p "$CLIP_CFG"
+printf '{"clipboard":{"sync":true}}\n' > "${CLIP_CFG}/config.json"
+
+clip_cleanup() {
+  if [[ -n "${CLIP_DAEMON_PID:-}" ]] && kill -0 "$CLIP_DAEMON_PID" 2>/dev/null; then
+    kill "$CLIP_DAEMON_PID" 2>/dev/null || true
+    wait "$CLIP_DAEMON_PID" 2>/dev/null || true
+  fi
+  if [[ -n "${XVFB_PID:-}" ]] && kill -0 "$XVFB_PID" 2>/dev/null; then
+    kill "$XVFB_PID" 2>/dev/null || true
+    wait "$XVFB_PID" 2>/dev/null || true
+  fi
+  rm -rf "$TMP_CLIP"
+}
+trap 'clip_cleanup; cleanup' EXIT
+
+if [[ "$OS" == "Linux" ]]; then
+  if command -v Xvfb >/dev/null 2>&1; then
+    CLIP_DISP=":97"
+    Xvfb "$CLIP_DISP" -screen 0 640x480x24 -nolisten tcp >/dev/null 2>&1 &
+    XVFB_PID=$!
+    for _ in $(seq 1 100); do
+      [[ -S "/tmp/.X11-unix/X97" ]] && break
+      sleep 0.05
+    done
+    env -u WAYLAND_DISPLAY DISPLAY="$CLIP_DISP" \
+      DESKWEAVE_RUNTIME_DIR="$CLIP_RT" \
+      DESKWEAVE_CONFIG_DIR="$CLIP_CFG" \
+      DESKWEAVE_DATA_DIR="$CLIP_DATA" \
+      DESKWEAVE_DISCOVERY_TARGETS="" \
+      "$DAEMON_BIN" >/dev/null 2>&1 &
+    CLIP_DAEMON_PID=$!
+  else
+    rows+=("| RSS with clipboard sync on, no peers | skipped (no Xvfb) | <= ${MAX_RSS_KIB} KiB | ok |")
+    CLIP_DAEMON_PID=""
+  fi
+else
+  DESKWEAVE_RUNTIME_DIR="$CLIP_RT" \
+    DESKWEAVE_CONFIG_DIR="$CLIP_CFG" \
+    DESKWEAVE_DATA_DIR="$CLIP_DATA" \
+    DESKWEAVE_DISCOVERY_TARGETS="" \
+    "$DAEMON_BIN" >/dev/null 2>&1 &
+  CLIP_DAEMON_PID=$!
+fi
+
+if [[ -n "${CLIP_DAEMON_PID:-}" ]]; then
+  for _ in $(seq 1 100); do
+    if [[ -S "$CLIP_SOCK" ]]; then
+      break
+    fi
+    if ! kill -0 "$CLIP_DAEMON_PID" 2>/dev/null; then
+      echo "error: sync-on deskweaved exited before creating ${CLIP_SOCK}" >&2
+      exit 1
+    fi
+    sleep 0.05
+  done
+  if [[ ! -S "$CLIP_SOCK" ]]; then
+    echo "error: timed out waiting for sync-on ${CLIP_SOCK}" >&2
+    exit 1
+  fi
+
+  clip_status="$(DESKWEAVE_RUNTIME_DIR="$CLIP_RT" DESKWEAVE_CONFIG_DIR="$CLIP_CFG" DESKWEAVE_DATA_DIR="$CLIP_DATA" "$CLI_BIN" clipboard)"
+  echo "sync-on clipboard: ${clip_status}" >&2
+  if [[ "$OS" == "Linux" ]]; then
+    sleep 10
+    clip_rss_kib="$(ps -o rss= -p "$CLIP_DAEMON_PID" | tr -d '[:space:]')"
+    clip_threads="$(awk '/^Threads:/ {print $2}' "/proc/${CLIP_DAEMON_PID}/status")"
+    check_le "RSS with clipboard sync on, no peers" "$clip_rss_kib" "$MAX_RSS_KIB" "KiB"
+    check_eq "\`deskweaved\` thread count (clipboard sync on)" "$clip_threads" 1
+  else
+    clip_cpu_before="$(read_cpu_ms "$CLIP_DAEMON_PID")"
+    sleep 30
+    clip_cpu_after="$(read_cpu_ms "$CLIP_DAEMON_PID")"
+    clip_cpu_delta_ms=$((clip_cpu_after - clip_cpu_before))
+    check_le "CPU time over 30 s (clipboard sync on, no peers)" "$clip_cpu_delta_ms" "$MAX_CPU_MS" "ms"
+  fi
+
+  DESKWEAVE_RUNTIME_DIR="$CLIP_RT" DESKWEAVE_CONFIG_DIR="$CLIP_CFG" DESKWEAVE_DATA_DIR="$CLIP_DATA" "$CLI_BIN" stop >/dev/null
+  wait "$CLIP_DAEMON_PID"
+  CLIP_DAEMON_PID=""
+fi
+
 table="$(printf '%s\n' \
   "| Check | Measured | Budget | Status |" \
   "|---|---|---|---|" \
