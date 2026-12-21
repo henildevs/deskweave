@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+mod common;
+
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::time::{Duration, Instant};
+
+use common::{DaemonGuard, DaemonOptions, free_udp_port};
+use deskweave::{mdns, netif};
+use serde_json::Value;
+use socket2::{Domain, Protocol, Socket, Type};
+
+fn wait_until_timeout<F: FnMut() -> bool>(desc: &str, timeout: Duration, mut cond: F) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if cond() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("timed out waiting for: {desc}");
+}
+
+#[test]
+fn status_json_has_ranked_addresses_mdns_and_announce_targets() {
+    let mdns_port = free_udp_port();
+    let d = DaemonGuard::start(DaemonOptions {
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        discovery_targets_unset: true,
+        ..DaemonOptions::default()
+    });
+
+    let out = d.run_cli(&["status", "--json"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let val: Value = serde_json::from_slice(&out.stdout).expect("valid status --json output");
+
+    let expected_addrs: Vec<String> =
+        netif::rank(netif::adapters(), netif::default_iface().as_deref())
+            .into_iter()
+            .map(|a| a.ip.to_string())
+            .collect();
+    let got_addrs: Vec<String> = val["addresses"]
+        .as_array()
+        .expect("addresses array")
+        .iter()
+        .map(|v| v.as_str().expect("address string").to_owned())
+        .collect();
+    assert_eq!(got_addrs, expected_addrs);
+    assert_eq!(val["mdns"], true);
+    assert!(val["announce_targets"].as_u64().expect("announce_targets") >= 1);
+}
+
+#[test]
+fn mdns_discovery_connects_two_daemons() {
+    if std::env::var("DESKWEAVE_TEST_MULTICAST").as_deref() != Ok("1") {
+        println!("skipped: set DESKWEAVE_TEST_MULTICAST=1");
+        return;
+    }
+
+    let mdns_port = free_udp_port();
+    let a = DaemonGuard::start(DaemonOptions {
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        udp_port: "0".to_owned(),
+        discovery_targets: String::new(),
+        device_name: Some("MdnsA".to_owned()),
+        ..DaemonOptions::default()
+    });
+    let b = DaemonGuard::start(DaemonOptions {
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        udp_port: "0".to_owned(),
+        discovery_targets: String::new(),
+        device_name: Some("MdnsB".to_owned()),
+        ..DaemonOptions::default()
+    });
+
+    wait_until_timeout("A and B connected via mDNS", Duration::from_secs(5), || {
+        a.find_device(&b.device_id)
+            .is_some_and(|d| d["connected"] == true)
+            && b.find_device(&a.device_id)
+                .is_some_and(|d| d["connected"] == true)
+    });
+    println!(
+        "ran: mDNS discovery connected {} <-> {}",
+        a.device_id, b.device_id
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn network_change_linux_announces_on_new_dummy_interface() {
+    if std::env::var("DESKWEAVE_TEST_NETCHANGE").as_deref() != Ok("1") {
+        println!("skipped: set DESKWEAVE_TEST_NETCHANGE=1");
+        return;
+    }
+
+    struct DummyGuard;
+    impl Drop for DummyGuard {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("sudo")
+                .args(["ip", "link", "del", "dw0"])
+                .status();
+        }
+    }
+
+    let mdns_port = free_udp_port();
+    let d = DaemonGuard::start(DaemonOptions {
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        discovery_targets_unset: true,
+        log_filter: Some("deskweave=debug".to_owned()),
+        ..DaemonOptions::default()
+    });
+
+    let _cleanup = DummyGuard;
+    for args in [
+        &["ip", "link", "add", "dw0", "type", "dummy"][..],
+        &["ip", "addr", "add", "10.77.0.1/24", "dev", "dw0"][..],
+        &["ip", "link", "set", "dw0", "up"][..],
+    ] {
+        let status = std::process::Command::new("sudo")
+            .args(args)
+            .status()
+            .expect("run sudo ip");
+        assert!(status.success(), "command sudo {args:?} failed: {status}");
+    }
+
+    wait_until_timeout(
+        "daemon detects dw0 network change",
+        Duration::from_secs(5),
+        || {
+            let log = d.stderr_text();
+            log.contains("network changed") && log.contains("10.77.0.255:1716")
+        },
+    );
+    for line in d.stderr_text().lines() {
+        if line.contains("network changed") || line.contains("10.77.0.255:1716") {
+            println!("ran: {line}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn network_change_macos_sees_loopback_alias_event() {
+    if std::env::var("DESKWEAVE_TEST_NETCHANGE").as_deref() != Ok("1") {
+        println!("skipped: set DESKWEAVE_TEST_NETCHANGE=1");
+        return;
+    }
+
+    struct AliasGuard;
+    impl Drop for AliasGuard {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("sudo")
+                .args(["ifconfig", "lo0", "-alias", "10.77.0.1"])
+                .status();
+        }
+    }
+
+    let mdns_port = free_udp_port();
+    let d = DaemonGuard::start(DaemonOptions {
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        discovery_targets_unset: true,
+        log_filter: Some("deskweave=debug".to_owned()),
+        ..DaemonOptions::default()
+    });
+
+    let _cleanup = AliasGuard;
+    let status = std::process::Command::new("sudo")
+        .args(["ifconfig", "lo0", "alias", "10.77.0.1/32"])
+        .status()
+        .expect("run sudo ifconfig");
+    assert!(status.success(), "sudo ifconfig alias failed: {status}");
+
+    wait_until_timeout(
+        "daemon sees network event on macOS",
+        Duration::from_secs(5),
+        || d.stderr_text().contains("network event"),
+    );
+    for line in d.stderr_text().lines() {
+        if line.contains("network event") {
+            println!("ran: {line}");
+            break;
+        }
+    }
+}
+
+#[test]
+fn mdns_sends_goodbye_ttl_zero_on_shutdown() {
+    let mdns_port = free_udp_port();
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).expect("create sock");
+    sock.set_reuse_address(true).expect("reuseaddr");
+    #[cfg(unix)]
+    sock.set_reuse_port(true).expect("reuseport");
+    sock.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, mdns_port).into())
+        .expect("bind sock");
+    sock.set_multicast_loop_v4(true).expect("multicast loop");
+    let udp: UdpSocket = sock.into();
+    for adapter in netif::adapters() {
+        let _ = udp.join_multicast_v4(&mdns::MDNS_ADDR, &adapter.ip);
+    }
+    let _ = udp.join_multicast_v4(&mdns::MDNS_ADDR, &Ipv4Addr::LOCALHOST);
+    udp.set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("set read timeout");
+
+    let mut d = DaemonGuard::start(DaemonOptions {
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        ..DaemonOptions::default()
+    });
+    let dev_id = d.device_id.clone();
+
+    let status = d.stop();
+    assert_eq!(status.code(), Some(0));
+
+    let mut buf = [0u8; 4096];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut saw_goodbye = false;
+    while Instant::now() < deadline {
+        match udp.recv_from(&mut buf) {
+            Ok((n, _)) => {
+                if mdns::is_goodbye_for(&buf[..n], &dev_id) {
+                    saw_goodbye = true;
+                    break;
+                }
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(e) => panic!("unexpected recv error: {e}"),
+        }
+    }
+    assert!(
+        saw_goodbye,
+        "expected mDNS TTL 0 goodbye packet for {dev_id}"
+    );
+}
