@@ -24,8 +24,19 @@ pub enum LinkMsg {
 }
 
 pub enum ClipboardEvent {
-    Incoming { content: String },
-    IncomingConnect { content: String, timestamp: i64 },
+    Incoming {
+        content: String,
+    },
+    IncomingConnect {
+        content: String,
+        timestamp: i64,
+    },
+    IncomingFile {
+        device_id: String,
+        peer_ip: IpAddr,
+        cert_der: Vec<u8>,
+        packet: Packet,
+    },
     PeerReady(String),
     PeersChanged,
 }
@@ -127,8 +138,33 @@ impl Registry {
 
     pub fn has_connected_clipboard_peer(&self) -> bool {
         self.devices.values().any(|d| {
-            d.paired && d.link.is_some() && d.incoming_capabilities.contains(packet::TYPE_CLIPBOARD)
+            d.paired
+                && d.link.is_some()
+                && (d.incoming_capabilities.contains(packet::TYPE_CLIPBOARD)
+                    || d.incoming_capabilities
+                        .contains(packet::TYPE_CLIPBOARD_FILE))
         })
+    }
+
+    pub fn capable_peers(
+        &self,
+        pkt_type: &str,
+    ) -> Vec<(String, IpAddr, Vec<u8>, UnboundedSender<LinkMsg>)> {
+        self.devices
+            .values()
+            .filter_map(|entry| {
+                if !entry.paired || !entry.incoming_capabilities.contains(pkt_type) {
+                    return None;
+                }
+                let link = entry.link.as_ref()?;
+                Some((
+                    entry.id.clone(),
+                    link.addr.ip().to_canonical(),
+                    entry.cert_der.clone(),
+                    link.tx.clone(),
+                ))
+            })
+            .collect()
     }
 
     pub fn send_to_peer_if_capable(&self, device_id: &str, pkt: &Packet) -> bool {
@@ -380,7 +416,7 @@ impl Registry {
     }
 
     pub fn handle_packet(&mut self, device_id: &str, link_id: u64, pkt: Packet) {
-        let Some((name, is_paired, peer_ip, peer_spki)) =
+        let Some((name, is_paired, peer_ip, peer_cert_der, peer_spki)) =
             self.devices.get(device_id).and_then(|d| {
                 if d.link.as_ref().is_none_or(|l| l.id != link_id) {
                     return None;
@@ -389,6 +425,7 @@ impl Registry {
                     d.name.clone(),
                     d.paired,
                     d.peer_addr.map(|a| a.ip().to_canonical()),
+                    d.cert_der.clone(),
                     tls::cert_spki_der(&d.cert_der),
                 ))
             })
@@ -468,6 +505,20 @@ impl Registry {
                     debug!(
                         "ignoring kdeconnect.clipboard.connect without string 'content' from {device_id}"
                     );
+                }
+            }
+            packet::TYPE_CLIPBOARD_FILE => {
+                let Some(peer_ip) = peer_ip else {
+                    return;
+                };
+                debug!("clipboard: received file offer from {device_id}");
+                if let Some(ref tx) = self.clipboard_tx {
+                    let _ = tx.send(ClipboardEvent::IncomingFile {
+                        device_id: device_id.to_owned(),
+                        peer_ip,
+                        cert_der: peer_cert_der,
+                        packet: pkt,
+                    });
                 }
             }
             other => {

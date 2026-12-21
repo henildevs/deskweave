@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::cell::Cell;
+use std::error::Error;
+use std::fmt;
+use std::io::ErrorKind;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use log::{debug, warn};
+use rustls::{ClientConfig, ServerConfig};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+use crate::devices::LinkMsg;
+use crate::link::{self, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT};
+use crate::packet::{self, Packet};
+use crate::tls;
+
+pub const PAYLOAD_PORT_MIN: u16 = 1739;
+pub const PAYLOAD_PORT_MAX: u16 = 1764;
+pub const MAX_OPEN_OFFERS: usize = 4;
+pub const DEFAULT_PAYLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PayloadLimits {
+    pub port_min: u16,
+    pub port_max: u16,
+    pub timeout: Duration,
+}
+
+impl Default for PayloadLimits {
+    fn default() -> Self {
+        Self {
+            port_min: PAYLOAD_PORT_MIN,
+            port_max: PAYLOAD_PORT_MAX,
+            timeout: DEFAULT_PAYLOAD_TIMEOUT,
+        }
+    }
+}
+
+impl PayloadLimits {
+    pub fn from_env(test_mode: bool) -> Result<Self, String> {
+        if !test_mode {
+            return Ok(Self::default());
+        }
+        let port_min = match std::env::var("DESKWEAVE_PAYLOAD_PORT_MIN") {
+            Ok(val) if !val.is_empty() => val
+                .parse::<u16>()
+                .map_err(|_| format!("invalid DESKWEAVE_PAYLOAD_PORT_MIN: {val}"))?,
+            _ => PAYLOAD_PORT_MIN,
+        };
+        let port_max = match std::env::var("DESKWEAVE_PAYLOAD_PORT_MAX") {
+            Ok(val) if !val.is_empty() => val
+                .parse::<u16>()
+                .map_err(|_| format!("invalid DESKWEAVE_PAYLOAD_PORT_MAX: {val}"))?,
+            _ => PAYLOAD_PORT_MAX,
+        };
+        if port_min > port_max {
+            return Err(format!(
+                "DESKWEAVE_PAYLOAD_PORT_MIN ({port_min}) > DESKWEAVE_PAYLOAD_PORT_MAX ({port_max})"
+            ));
+        }
+        let timeout_ms = match std::env::var("DESKWEAVE_PAYLOAD_TIMEOUT_MS") {
+            Ok(val) if !val.is_empty() => val
+                .parse::<u64>()
+                .map_err(|_| format!("invalid DESKWEAVE_PAYLOAD_TIMEOUT_MS: {val}"))?,
+            _ => DEFAULT_PAYLOAD_TIMEOUT.as_millis() as u64,
+        };
+        Ok(Self {
+            port_min,
+            port_max,
+            timeout: Duration::from_millis(timeout_ms),
+        })
+    }
+}
+
+pub struct PayloadState {
+    pub limits: PayloadLimits,
+    open_offers: Cell<usize>,
+}
+
+impl PayloadState {
+    pub fn new(limits: PayloadLimits) -> Self {
+        Self {
+            limits,
+            open_offers: Cell::new(0),
+        }
+    }
+
+    pub fn open_offers(&self) -> usize {
+        self.open_offers.get()
+    }
+
+    fn try_acquire_offer(self: &Rc<Self>) -> Option<OfferGuard> {
+        let cur = self.open_offers.get();
+        if cur >= MAX_OPEN_OFFERS {
+            return None;
+        }
+        self.open_offers.set(cur + 1);
+        Some(OfferGuard(Rc::clone(self)))
+    }
+}
+
+struct OfferGuard(Rc<PayloadState>);
+
+impl Drop for OfferGuard {
+    fn drop(&mut self) {
+        let cur = self.0.open_offers.get();
+        self.0.open_offers.set(cur.saturating_sub(1));
+    }
+}
+
+pub struct OfferTarget {
+    pub peer_ip: IpAddr,
+    pub cert_der: Vec<u8>,
+    pub tx: UnboundedSender<LinkMsg>,
+}
+
+#[derive(Debug)]
+pub enum PayloadError {
+    TooManyOffers,
+    NoPortAvailable,
+    LinkClosed,
+    InvalidSize,
+    TooLarge { size: usize, limit: usize },
+    InvalidPort(Option<u16>),
+    Timeout,
+    MissingCert,
+    CertMismatch,
+    Truncated { expected: usize, got: usize },
+    Io(std::io::Error),
+}
+
+impl From<std::io::Error> for PayloadError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+impl fmt::Display for PayloadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooManyOffers => {
+                write!(f, "too many open payload offers (max {MAX_OPEN_OFFERS})")
+            }
+            Self::NoPortAvailable => f.write_str("no free TCP port in payload range"),
+            Self::LinkClosed => f.write_str("control link closed"),
+            Self::InvalidSize => f.write_str("missing or non-positive payloadSize"),
+            Self::TooLarge { size, limit } => {
+                write!(f, "payloadSize {size} exceeds limit {limit}")
+            }
+            Self::InvalidPort(Some(p)) => write!(f, "payload port {p} outside allowed range"),
+            Self::InvalidPort(None) => f.write_str("missing or invalid payloadTransferInfo.port"),
+            Self::Timeout => f.write_str("payload transfer timed out"),
+            Self::MissingCert => f.write_str("peer did not present a certificate"),
+            Self::CertMismatch => {
+                f.write_str("payload certificate does not match link certificate")
+            }
+            Self::Truncated { expected, got } => {
+                write!(f, "payload truncated ({got}/{expected} bytes)")
+            }
+            Self::Io(e) => write!(f, "payload I/O error: {e}"),
+        }
+    }
+}
+
+impl Error for PayloadError {}
+
+/// Validates `payloadSize` and `payloadTransferInfo.port` on an incoming packet.
+pub fn parse_payload_fields(
+    packet: &Packet,
+    max_bytes: usize,
+    limits: &PayloadLimits,
+) -> Result<(usize, u16), PayloadError> {
+    let raw_size = packet.payload_size.ok_or(PayloadError::InvalidSize)?;
+    if raw_size <= 0 {
+        return Err(PayloadError::InvalidSize);
+    }
+    let size = usize::try_from(raw_size).map_err(|_| PayloadError::TooLarge {
+        size: usize::MAX,
+        limit: max_bytes,
+    })?;
+    if size > max_bytes {
+        return Err(PayloadError::TooLarge {
+            size,
+            limit: max_bytes,
+        });
+    }
+    let port = packet
+        .payload_port()
+        .ok_or(PayloadError::InvalidPort(None))?;
+    if port < limits.port_min || port > limits.port_max {
+        return Err(PayloadError::InvalidPort(Some(port)));
+    }
+    Ok((size, port))
+}
+
+fn bind_payload_listener(limits: &PayloadLimits) -> Result<(TcpListener, u16), PayloadError> {
+    for port in limits.port_min..=limits.port_max {
+        match std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)) {
+            Ok(std_listener) => {
+                std_listener.set_nonblocking(true)?;
+                let listener = TcpListener::from_std(std_listener)?;
+                return Ok((listener, port));
+            }
+            Err(e) if e.kind() == ErrorKind::AddrInUse => continue,
+            Err(_) => continue,
+        }
+    }
+    Err(PayloadError::NoPortAvailable)
+}
+
+/// Offers `bytes` as a KDE Connect payload over a pinned TLS server socket.
+///
+/// The sender listens on the first free port in `limits.port_min..=limits.port_max` (default
+/// `1739..=1764`), sends the packet with `payloadSize` and `payloadTransferInfo.port` on the link,
+/// accepts one connection from `target.peer_ip` within `limits.timeout`, verifies the TLS client
+/// certificate byte-for-byte against `target.cert_der`, writes exactly `bytes.len()` bytes,
+/// flushes, shuts down, and closes the listener.
+pub async fn offer(
+    server_cfg: Arc<ServerConfig>,
+    state: &Rc<PayloadState>,
+    target: OfferTarget,
+    mut packet: Packet,
+    bytes: Rc<[u8]>,
+) -> Result<(), PayloadError> {
+    let Some(_guard) = state.try_acquire_offer() else {
+        debug!("payload: refusing offer (already {MAX_OPEN_OFFERS} open)");
+        return Err(PayloadError::TooManyOffers);
+    };
+
+    let (listener, port) = match bind_payload_listener(&state.limits) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!(
+                "payload: no free port in {}-{}, not sending packet",
+                state.limits.port_min, state.limits.port_max
+            );
+            return Err(e);
+        }
+    };
+
+    packet.with_payload_info(bytes.len(), port);
+    if target
+        .tx
+        .send(LinkMsg::Send(packet::encode(&packet)))
+        .is_err()
+    {
+        debug!("payload: link closed before sending offer on port {port}");
+        return Err(PayloadError::LinkClosed);
+    }
+
+    let expected_ip = target.peer_ip.to_canonical();
+    let stream = match tokio::time::timeout(state.limits.timeout, async {
+        loop {
+            let (stream, addr) = listener.accept().await?;
+            let remote_ip = addr.ip().to_canonical();
+            if remote_ip == expected_ip {
+                return Ok::<TcpStream, std::io::Error>(stream);
+            }
+            debug!("payload: closing connection from unexpected IP {remote_ip} on port {port}");
+            drop(stream);
+        }
+    })
+    .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            debug!("payload: accept failed on port {port}: {e}");
+            return Err(PayloadError::Io(e));
+        }
+        Err(_elapsed) => {
+            debug!("payload: offer timed out waiting for peer on port {port}");
+            return Err(PayloadError::Timeout);
+        }
+    };
+
+    // One connection accepted; stop listening immediately.
+    drop(listener);
+    link::configure_tcp(&stream);
+
+    let acceptor = TlsAcceptor::from(server_cfg);
+    let mut tls_stream =
+        match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                debug!("payload: TLS server handshake failed on port {port}: {e}");
+                return Err(PayloadError::Io(e));
+            }
+            Err(_elapsed) => {
+                debug!("payload: TLS server handshake timed out on port {port}");
+                return Err(PayloadError::Timeout);
+            }
+        };
+
+    let Some(peer_cert) = link::extract_peer_cert_server(&tls_stream) else {
+        debug!("payload: client presented no certificate on port {port}");
+        return Err(PayloadError::MissingCert);
+    };
+    if peer_cert != target.cert_der {
+        debug!("payload: client certificate does not match link certificate on port {port}");
+        return Err(PayloadError::CertMismatch);
+    }
+
+    match tokio::time::timeout(state.limits.timeout, async {
+        tls_stream.write_all(&bytes).await?;
+        tls_stream.flush().await?;
+        tls_stream.shutdown().await?;
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    {
+        Ok(Ok(())) => {
+            debug!("payload: sent {} bytes on port {port}", bytes.len());
+            Ok(())
+        }
+        Ok(Err(e)) => {
+            debug!("payload: write failed on port {port}: {e}");
+            Err(PayloadError::Io(e))
+        }
+        Err(_elapsed) => {
+            debug!("payload: write timed out on port {port}");
+            Err(PayloadError::Timeout)
+        }
+    }
+}
+
+/// Fetches a KDE Connect payload over a pinned TLS client socket.
+///
+/// Refuses missing/zero/oversized `payloadSize` and out-of-range ports before connecting,
+/// verifies the TLS server certificate byte-for-byte against `link_cert`, and reads at most
+/// `payloadSize` bytes within `limits.timeout` as a single overall deadline.
+pub async fn fetch(
+    client_cfg: Arc<ClientConfig>,
+    link_peer_ip: IpAddr,
+    link_cert: &[u8],
+    packet: &Packet,
+    max_bytes: usize,
+    limits: &PayloadLimits,
+) -> Result<Vec<u8>, PayloadError> {
+    let (expected_len, port) = parse_payload_fields(packet, max_bytes, limits)?;
+    let ip = link_peer_ip.to_canonical();
+    let addr = SocketAddr::new(ip, port);
+
+    let stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            debug!("payload: TCP connect to port {port} failed: {e}");
+            return Err(PayloadError::Io(e));
+        }
+        Err(_elapsed) => {
+            debug!("payload: TCP connect to port {port} timed out");
+            return Err(PayloadError::Timeout);
+        }
+    };
+
+    link::configure_tcp(&stream);
+
+    let connector = TlsConnector::from(client_cfg);
+    let server_name = tls::peer_server_name(ip);
+    let mut tls_stream =
+        match tokio::time::timeout(HANDSHAKE_TIMEOUT, connector.connect(server_name, stream)).await
+        {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                debug!("payload: TLS client handshake failed on port {port}: {e}");
+                return Err(PayloadError::Io(e));
+            }
+            Err(_elapsed) => {
+                debug!("payload: TLS client handshake timed out on port {port}");
+                return Err(PayloadError::Timeout);
+            }
+        };
+
+    let Some(peer_cert) = link::extract_peer_cert_client(&tls_stream) else {
+        debug!("payload: server presented no certificate on port {port}");
+        return Err(PayloadError::MissingCert);
+    };
+    if peer_cert != link_cert {
+        debug!("payload: server certificate does not match link certificate on port {port}");
+        return Err(PayloadError::CertMismatch);
+    }
+
+    let result = tokio::time::timeout(limits.timeout, async {
+        let mut out = Vec::with_capacity(expected_len.min(64 * 1024));
+        let mut chunk = [0u8; 16 * 1024];
+        while out.len() < expected_len {
+            let want = (expected_len - out.len()).min(chunk.len());
+            let n = tls_stream.read(&mut chunk[..want]).await?;
+            if n == 0 {
+                return Err(PayloadError::Truncated {
+                    expected: expected_len,
+                    got: out.len(),
+                });
+            }
+            out.extend_from_slice(&chunk[..n]);
+        }
+        Ok(out)
+    })
+    .await;
+
+    drop(tls_stream);
+
+    match result {
+        Ok(Ok(bytes)) => {
+            debug!("payload: received {} bytes from port {port}", bytes.len());
+            Ok(bytes)
+        }
+        Ok(Err(e)) => Err(e),
+        Err(_elapsed) => {
+            debug!("payload: read timed out on port {port}");
+            Err(PayloadError::Timeout)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pkt_with(size: Option<i64>, port: Option<serde_json::Value>) -> Packet {
+        let mut p = Packet::clipboard_file("test.png");
+        p.payload_size = size;
+        if let Some(port_val) = port {
+            let mut info = serde_json::Map::new();
+            info.insert("port".to_owned(), port_val);
+            p.payload_transfer_info = Some(info);
+        }
+        p
+    }
+
+    #[test]
+    fn parse_payload_fields_valid_and_bounds() {
+        let limits = PayloadLimits::default();
+        assert_eq!(
+            parse_payload_fields(
+                &pkt_with(Some(1), Some(serde_json::json!(1739))),
+                100,
+                &limits
+            )
+            .expect("min port"),
+            (1, 1739)
+        );
+        assert_eq!(
+            parse_payload_fields(
+                &pkt_with(Some(100), Some(serde_json::json!(1764))),
+                100,
+                &limits
+            )
+            .expect("max port and exact size"),
+            (100, 1764)
+        );
+    }
+
+    #[test]
+    fn parse_payload_fields_rejects_bad_size_and_port() {
+        let limits = PayloadLimits::default();
+
+        assert!(matches!(
+            parse_payload_fields(&pkt_with(None, Some(serde_json::json!(1739))), 100, &limits),
+            Err(PayloadError::InvalidSize)
+        ));
+        assert!(matches!(
+            parse_payload_fields(
+                &pkt_with(Some(0), Some(serde_json::json!(1739))),
+                100,
+                &limits
+            ),
+            Err(PayloadError::InvalidSize)
+        ));
+        assert!(matches!(
+            parse_payload_fields(
+                &pkt_with(Some(-1), Some(serde_json::json!(1739))),
+                100,
+                &limits
+            ),
+            Err(PayloadError::InvalidSize)
+        ));
+        assert!(matches!(
+            parse_payload_fields(
+                &pkt_with(Some(101), Some(serde_json::json!(1739))),
+                100,
+                &limits
+            ),
+            Err(PayloadError::TooLarge {
+                size: 101,
+                limit: 100
+            })
+        ));
+        assert!(matches!(
+            parse_payload_fields(&pkt_with(Some(10), None), 100, &limits),
+            Err(PayloadError::InvalidPort(None))
+        ));
+        assert!(matches!(
+            parse_payload_fields(
+                &pkt_with(Some(10), Some(serde_json::json!("1739"))),
+                100,
+                &limits
+            ),
+            Err(PayloadError::InvalidPort(None))
+        ));
+        assert!(matches!(
+            parse_payload_fields(
+                &pkt_with(Some(10), Some(serde_json::json!(1738))),
+                100,
+                &limits
+            ),
+            Err(PayloadError::InvalidPort(Some(1738)))
+        ));
+        assert!(matches!(
+            parse_payload_fields(
+                &pkt_with(Some(10), Some(serde_json::json!(1765))),
+                100,
+                &limits
+            ),
+            Err(PayloadError::InvalidPort(Some(1765)))
+        ));
+    }
+
+    #[test]
+    fn from_env_ignores_overrides_outside_test_mode() {
+        let normal = PayloadLimits::from_env(false).expect("normal limits");
+        assert_eq!(normal.port_min, PAYLOAD_PORT_MIN);
+        assert_eq!(normal.port_max, PAYLOAD_PORT_MAX);
+        assert_eq!(normal.timeout, DEFAULT_PAYLOAD_TIMEOUT);
+    }
+}

@@ -294,7 +294,7 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
     .await;
 }
 
-fn extract_peer_cert_server(
+pub(crate) fn extract_peer_cert_server(
     stream: &tokio_rustls::server::TlsStream<TcpStream>,
 ) -> Option<Vec<u8>> {
     let (_, conn) = stream.get_ref();
@@ -303,7 +303,7 @@ fn extract_peer_cert_server(
         .map(|c| c.as_ref().to_vec())
 }
 
-fn extract_peer_cert_client(
+pub(crate) fn extract_peer_cert_client(
     stream: &tokio_rustls::client::TlsStream<TcpStream>,
 ) -> Option<Vec<u8>> {
     let (_, conn) = stream.get_ref();

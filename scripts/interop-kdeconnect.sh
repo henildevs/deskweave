@@ -40,7 +40,8 @@ export DESKWEAVE_DISCOVERY_TARGETS=""
 export DESKWEAVE_LOG=debug
 export QT_QPA_PLATFORM=offscreen
 export QT_LOGGING_RULES="kdeconnect.*.debug=true"
-export DAEMON_BIN CLI_BIN TMP_ROOT
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export DAEMON_BIN CLI_BIN TMP_ROOT REPO_ROOT
 
 dbus-run-session -- bash -euo pipefail -c '
   KDE_LOG="${TMP_ROOT}/kdeconnectd.log"
@@ -363,6 +364,104 @@ sys.exit(1)
       [[ "$(env -u WAYLAND_DISPLAY DISPLAY=:93 xclip -o -selection clipboard 2>/dev/null || true)" == "$DW_TEXT" ]]
     }
     wait_for "kdeconnectd receives clipboard from Deskweave" 10 step14_d2k
+
+    echo "Step 15: Clipboard image interop with kdeconnectd"
+    FIXTURE="${REPO_ROOT}/crates/deskweave/tests/fixtures/tiny.png"
+    img_out="$("$CLI_BIN" clipboard images on)"
+    echo "  deskweave clipboard: $img_out"
+    grep -q "images on" <<<"$img_out"
+
+    # KDE -> Deskweave: copy tiny.png on KDE display (:93).
+    # kdeconnectd re-encodes the QImage with QImage::save(..., "PNG", 100) (clipboardplugin.cpp),
+    # so the wire bytes differ from the 98-byte fixture even though the image pixels are identical.
+    # Verify PNG signature, dimensions, and decoded RGB pixels match tiny.png exactly.
+    env -u WAYLAND_DISPLAY DISPLAY=:93 xclip -selection clipboard -t image/png -i "$FIXTURE" >/dev/null 2>&1
+    PNG_GOT="${TMP_ROOT}/k2d.png"
+    png_pixels_match() {
+      python3 -c "
+import struct, sys, zlib
+def decode_rgb(data):
+    assert data[:8] == b\"\x89PNG\r\n\x1a\n\", \"bad signature\"
+    pos, idat, w, h, ct = 8, bytearray(), 0, 0, 0
+    while pos < len(data):
+        length = struct.unpack(\">I\", data[pos:pos+4])[0]
+        ctype = data[pos+4:pos+8]
+        cdata = data[pos+8:pos+8+length]
+        pos += 12 + length
+        if ctype == b\"IHDR\":
+            w, h, bd, ct = struct.unpack(\">IIBB\", cdata[:10])
+            assert bd == 8 and ct in (2, 6), f\"unsupported bd={bd} ct={ct}\"
+        elif ctype == b\"IDAT\":
+            idat.extend(cdata)
+        elif ctype == b\"IEND\":
+            break
+    bpp = 3 if ct == 2 else 4
+    stride = w * bpp
+    raw = zlib.decompress(bytes(idat))
+    rows, prev = [], bytearray(stride)
+    off = 0
+    for _ in range(h):
+        flt = raw[off]; off += 1
+        row = bytearray(raw[off:off+stride]); off += stride
+        if flt == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 0xff
+        elif flt == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 0xff
+        elif flt == 3:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xff
+        elif flt == 4:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i-bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 0xff
+        else:
+            assert flt == 0, f\"bad filter {flt}\"
+        prev = row
+        rows.extend((row[i], row[i+1], row[i+2]) for i in range(0, stride, bpp))
+    return (w, h, rows)
+a = decode_rgb(open(sys.argv[1], \"rb\").read())
+b = decode_rgb(open(sys.argv[2], \"rb\").read())
+assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
+" "$1" "$2" >/dev/null 2>&1
+    }
+    step15_k2d() {
+      env -u WAYLAND_DISPLAY DISPLAY=:94 xclip -o -selection clipboard -t image/png >"$PNG_GOT" 2>/dev/null || return 1
+      [[ -s "$PNG_GOT" ]] || return 1
+      png_pixels_match "$FIXTURE" "$PNG_GOT"
+    }
+    wait_for "Deskweave receives PNG image from kdeconnectd" 10 step15_k2d
+
+    # Deskweave -> KDE: copy modified tiny.png (different SHA-256 to avoid loop guard) on our display (:94),
+    # expect KDE display (:93) to offer a file:// URI ending in .png with the exact same bytes.
+    FIXTURE_D2K="${TMP_ROOT}/tiny-d2k.png"
+    cp "$FIXTURE" "$FIXTURE_D2K"
+    printf "Z" >> "$FIXTURE_D2K"
+    FIXTURE_D2K_HASH="$(sha256sum "$FIXTURE_D2K" | awk "{print \$1}")"
+    env -u WAYLAND_DISPLAY DISPLAY=:94 xclip -selection clipboard -t image/png -i "$FIXTURE_D2K" >/dev/null 2>&1
+    step15_d2k() {
+      local uri path h
+      uri="$(env -u WAYLAND_DISPLAY DISPLAY=:93 xclip -o -selection clipboard -t text/uri-list 2>/dev/null | tr -d "\r" | head -n 1 || true)"
+      [[ "$uri" == file://* ]] || return 1
+      [[ "${uri,,}" == *.png ]] || return 1
+      path="${uri#file://}"
+      path="$(python3 -c "import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))" "$path")"
+      [[ -f "$path" ]] || return 1
+      h="$(sha256sum "$path" | awk "{print \$1}")"
+      [[ "$h" == "$FIXTURE_D2K_HASH" ]]
+    }
+    wait_for "kdeconnectd receives PNG file URL from Deskweave" 10 step15_d2k
+
+    # Verify no .png filename leaked into deskweaved logs.
+    if grep -qE "\.png|\.PNG" "$DW_LOG"; then
+      echo "error: image filename leaked into deskweaved logs" >&2
+      exit 1
+    fi
 
     "$CLI_BIN" stop
     wait "$DW_PID" || true

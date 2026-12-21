@@ -44,6 +44,7 @@ pub enum ErrorCode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipboardStatus {
     pub sync: bool,
+    pub images: bool,
     pub backend: String,
 }
 

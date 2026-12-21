@@ -19,8 +19,14 @@ pub const TYPE_PAIR: &str = "kdeconnect.pair";
 pub const TYPE_PING: &str = "kdeconnect.ping";
 pub const TYPE_CLIPBOARD: &str = "kdeconnect.clipboard";
 pub const TYPE_CLIPBOARD_CONNECT: &str = "kdeconnect.clipboard.connect";
+pub const TYPE_CLIPBOARD_FILE: &str = "kdeconnect.clipboard.file";
 
-pub const CAPABILITIES: &[&str] = &[TYPE_PING, TYPE_CLIPBOARD, TYPE_CLIPBOARD_CONNECT];
+pub const CAPABILITIES: &[&str] = &[
+    TYPE_PING,
+    TYPE_CLIPBOARD,
+    TYPE_CLIPBOARD_CONNECT,
+    TYPE_CLIPBOARD_FILE,
+];
 
 const FORBIDDEN_NAME_CHARS: &[char] = &[
     '"', '\'', ',', ';', ':', '.', '!', '?', '(', ')', '[', ']', '<', '>',
@@ -33,6 +39,18 @@ pub struct Packet {
     #[serde(rename = "type")]
     pub packet_type: String,
     pub body: Map<String, Value>,
+    #[serde(
+        rename = "payloadSize",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub payload_size: Option<i64>,
+    #[serde(
+        rename = "payloadTransferInfo",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub payload_transfer_info: Option<Map<String, Value>>,
 }
 
 #[derive(Debug)]
@@ -72,6 +90,8 @@ impl Packet {
             id: now_millis(),
             packet_type: packet_type.into(),
             body,
+            payload_size: None,
+            payload_transfer_info: None,
         }
     }
 
@@ -149,6 +169,27 @@ impl Packet {
         body.insert("content".to_owned(), json!(content));
         body.insert("timestamp".to_owned(), json!(timestamp));
         Self::new(TYPE_CLIPBOARD_CONNECT, body)
+    }
+
+    pub fn clipboard_file(filename: &str) -> Self {
+        let mut body = Map::new();
+        body.insert("filename".to_owned(), json!(filename));
+        Self::new(TYPE_CLIPBOARD_FILE, body)
+    }
+
+    pub fn payload_port(&self) -> Option<u16> {
+        self.payload_transfer_info
+            .as_ref()?
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|v| u16::try_from(v).ok())
+    }
+
+    pub fn with_payload_info(&mut self, size: usize, port: u16) {
+        self.payload_size = i64::try_from(size).ok();
+        let mut info = Map::new();
+        info.insert("port".to_owned(), json!(port));
+        self.payload_transfer_info = Some(info);
     }
 
     pub fn body_str(&self, key: &str) -> Option<&str> {
@@ -350,7 +391,8 @@ mod tests {
             json!([
                 "kdeconnect.ping",
                 "kdeconnect.clipboard",
-                "kdeconnect.clipboard.connect"
+                "kdeconnect.clipboard.connect",
+                "kdeconnect.clipboard.file"
             ])
         );
         assert_eq!(
@@ -358,7 +400,8 @@ mod tests {
             json!([
                 "kdeconnect.ping",
                 "kdeconnect.clipboard",
-                "kdeconnect.clipboard.connect"
+                "kdeconnect.clipboard.connect",
+                "kdeconnect.clipboard.file"
             ])
         );
         assert!(enc.is_valid_identity());
@@ -373,10 +416,46 @@ mod tests {
         assert!(decode(b"not json").is_err());
 
         // Extra top-level fields are ignored.
-        let p = decode(br#"{"id":1,"type":"kdeconnect.ping","body":{},"payloadSize":0}"#)
+        let p = decode(br#"{"id":1,"type":"kdeconnect.ping","body":{},"unknownTop":true}"#)
             .expect("extra fields ignored");
         assert_eq!(p.packet_type, TYPE_PING);
         assert_eq!(p.protocol_version(), 0);
+        assert_eq!(p.payload_size, None);
+        assert_eq!(p.payload_transfer_info, None);
+    }
+
+    #[test]
+    fn payload_fields_round_trip_and_omit_when_absent() {
+        let plain = Packet::ping(None);
+        let plain_val: Value = serde_json::from_slice(&encode(&plain)).expect("decode plain");
+        assert!(plain_val.get("payloadSize").is_none());
+        assert!(plain_val.get("payloadTransferInfo").is_none());
+
+        let mut file_pkt = Packet::clipboard_file("12345.png");
+        file_pkt.with_payload_info(98, 1739);
+        let wire = encode(&file_pkt);
+        let val: Value = serde_json::from_slice(&wire).expect("decode json");
+        assert_eq!(val["type"], TYPE_CLIPBOARD_FILE);
+        assert_eq!(val["body"]["filename"], "12345.png");
+        assert_eq!(val["payloadSize"], 98);
+        assert_eq!(val["payloadTransferInfo"]["port"], 1739);
+
+        let decoded = decode(&wire).expect("decode packet");
+        assert_eq!(decoded.payload_size, Some(98));
+        assert_eq!(decoded.payload_port(), Some(1739));
+
+        let neg = decode(
+            br#"{"id":1,"type":"kdeconnect.clipboard.file","body":{"filename":"a.png"},"payloadSize":-1,"payloadTransferInfo":{"port":1740}}"#,
+        )
+        .expect("negative payloadSize parses");
+        assert_eq!(neg.payload_size, Some(-1));
+        assert_eq!(neg.payload_port(), Some(1740));
+
+        let bad_port = decode(
+            br#"{"id":1,"type":"kdeconnect.clipboard.file","body":{"filename":"a.png"},"payloadSize":10,"payloadTransferInfo":{"port":99999}}"#,
+        )
+        .expect("u16 overflow port returns None");
+        assert_eq!(bad_port.payload_port(), None);
     }
 
     #[test]

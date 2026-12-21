@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux/clip.js
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use log::{debug, warn};
+use ring::digest;
 
+use crate::identity::DEFAULT_MAX_IMAGE_MB;
 use crate::packet::{self, Packet};
 
 #[cfg(target_os = "macos")]
@@ -15,11 +19,50 @@ pub mod wayland;
 pub mod x11;
 
 pub const MAX_TEXT_BYTES: usize = 262_144;
+pub const PNG_SIGNATURE: &[u8; 8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// Shared single-thread image config `(enabled, max_image_bytes)` read by platform backends.
+pub type SharedImageConfig = Rc<Cell<(bool, usize)>>;
+
+pub fn max_image_bytes_from_mb(mb: u32) -> usize {
+    usize::try_from(mb)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(1024 * 1024)
+}
+
+pub fn default_max_image_bytes() -> usize {
+    max_image_bytes_from_mb(DEFAULT_MAX_IMAGE_MB)
+}
+
+/// Checks whether `bytes` begins with the 8-byte PNG signature.
+pub fn is_png(bytes: &[u8]) -> bool {
+    bytes.starts_with(PNG_SIGNATURE)
+}
+
+/// Checks whether `filename` ends with `.png` (case-insensitive).
+pub fn is_png_filename(filename: &str) -> bool {
+    let bytes = filename.as_bytes();
+    bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".png")
+}
+
+/// Returns the SHA-256 digest of `bytes`.
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let sum = digest::digest(&digest::SHA256, bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(sum.as_ref());
+    out
+}
+
+/// Formats the KDE Connect filename for an outgoing clipboard PNG image.
+pub fn image_filename(now_ms: i64) -> String {
+    format!("{now_ms}.png")
+}
 
 /// A change reported by the platform clipboard backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub text: Option<String>,
+    pub image_png: Option<Vec<u8>>,
     pub concealed: bool,
 }
 
@@ -28,7 +71,10 @@ pub struct Change {
 pub struct Sync {
     sync: bool,
     send_concealed: bool,
+    images: bool,
+    max_image_bytes: usize,
     last: Option<String>,
+    last_image: Option<[u8; 32]>,
     last_change_ms: i64,
 }
 
@@ -40,10 +86,22 @@ impl Default for Sync {
 
 impl Sync {
     pub fn new(sync: bool, send_concealed: bool) -> Self {
+        Self::new_with_images(sync, send_concealed, false, default_max_image_bytes())
+    }
+
+    pub fn new_with_images(
+        sync: bool,
+        send_concealed: bool,
+        images: bool,
+        max_image_bytes: usize,
+    ) -> Self {
         Self {
             sync,
             send_concealed,
+            images,
+            max_image_bytes,
             last: None,
+            last_image: None,
             last_change_ms: 0,
         }
     }
@@ -56,16 +114,36 @@ impl Sync {
         self.send_concealed
     }
 
+    pub fn images_enabled(&self) -> bool {
+        self.images
+    }
+
+    pub fn max_image_bytes(&self) -> usize {
+        self.max_image_bytes
+    }
+
     pub fn set_sync(&mut self, enabled: bool) {
         self.sync = enabled;
         if !enabled {
             self.last = None;
+            self.last_image = None;
             self.last_change_ms = 0;
         }
     }
 
     pub fn set_send_concealed(&mut self, allowed: bool) {
         self.send_concealed = allowed;
+    }
+
+    pub fn set_images(&mut self, enabled: bool) {
+        self.images = enabled;
+        if !enabled {
+            self.last_image = None;
+        }
+    }
+
+    pub fn set_max_image_bytes(&mut self, max_bytes: usize) {
+        self.max_image_bytes = max_bytes;
     }
 
     pub fn last_change_ms(&self) -> i64 {
@@ -100,6 +178,93 @@ impl Sync {
         self.last = Some(text.to_owned());
         self.last_change_ms = now_ms;
         Some(Packet::clipboard(text))
+    }
+
+    /// Process a local clipboard PNG image.
+    ///
+    /// Returns a `kdeconnect.clipboard.file` packet and shared PNG bytes if the
+    /// image should be offered to eligible paired peers.
+    pub fn on_local_image(
+        &mut self,
+        png: &[u8],
+        concealed: bool,
+        now_ms: i64,
+    ) -> Option<(Packet, Rc<[u8]>)> {
+        if !self.sync || !self.images {
+            return None;
+        }
+        if !is_png(png) {
+            debug!(
+                "clipboard: skipped non-PNG local image ({} bytes)",
+                png.len()
+            );
+            return None;
+        }
+        if png.len() > self.max_image_bytes {
+            debug!(
+                "clipboard: skipped image {} bytes (over {})",
+                png.len(),
+                self.max_image_bytes
+            );
+            return None;
+        }
+        let hash = sha256(png);
+        if self.last_image == Some(hash) {
+            return None;
+        }
+        if concealed && !self.send_concealed {
+            debug!("clipboard: skipped concealed image");
+            return None;
+        }
+        self.last_image = Some(hash);
+        self.last_change_ms = now_ms;
+        Some((
+            Packet::clipboard_file(&image_filename(now_ms)),
+            Rc::from(png),
+        ))
+    }
+
+    /// Checks whether an incoming `kdeconnect.clipboard.file` packet should be fetched.
+    ///
+    /// Never logs the filename.
+    pub fn should_fetch_image(&self, filename: &str) -> bool {
+        if !self.sync || !self.images {
+            debug!("clipboard: ignoring incoming file packet (images off)");
+            return false;
+        }
+        if !is_png_filename(filename) {
+            debug!("clipboard: ignored non-image clipboard file");
+            return false;
+        }
+        true
+    }
+
+    /// Validates a fetched remote PNG payload and records its SHA-256 echo guard.
+    pub fn on_remote_image(&mut self, bytes: Vec<u8>) -> Option<Vec<u8>> {
+        if !self.sync || !self.images {
+            return None;
+        }
+        if bytes.len() > self.max_image_bytes {
+            debug!(
+                "clipboard: ignored incoming image {} bytes (over {})",
+                bytes.len(),
+                self.max_image_bytes
+            );
+            return None;
+        }
+        if !is_png(&bytes) {
+            debug!(
+                "clipboard: ignored incoming payload without PNG signature ({} bytes)",
+                bytes.len()
+            );
+            return None;
+        }
+        let hash = sha256(&bytes);
+        if self.last_image == Some(hash) {
+            return None;
+        }
+        self.last_image = Some(hash);
+        Some(bytes)
     }
 
     /// Process an incoming `kdeconnect.clipboard` packet.
@@ -173,10 +338,10 @@ impl Backend {
         }
     }
 
-    pub fn open() -> Self {
+    pub fn open(image_cfg: SharedImageConfig) -> Self {
         #[cfg(target_os = "macos")]
         {
-            match macos::MacosBackend::open() {
+            match macos::MacosBackend::open(image_cfg) {
                 Ok(b) => return Self::Macos(b),
                 Err(reason) => {
                     warn!("clipboard: backend unavailable: {reason}");
@@ -189,7 +354,7 @@ impl Backend {
         {
             let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
             if has_wayland {
-                match wayland::WaylandBackend::open() {
+                match wayland::WaylandBackend::open(Rc::clone(&image_cfg)) {
                     Ok(b) => return Self::Wayland(Box::new(b)),
                     Err(e) => {
                         debug!("clipboard: Wayland data-control unavailable ({e}); trying X11");
@@ -199,7 +364,7 @@ impl Backend {
 
             let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
             if has_x11 {
-                match x11::X11Backend::open() {
+                match x11::X11Backend::open(image_cfg) {
                     Ok(b) => return Self::X11(Box::new(b)),
                     Err(e) => {
                         let reason = format!("X11 clipboard unavailable: {e}");
@@ -220,6 +385,7 @@ impl Backend {
 
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
+            let _ = image_cfg;
             let reason = "no display".to_owned();
             warn!("clipboard: {reason}");
             Self::None { reason }
@@ -269,6 +435,18 @@ impl Backend {
         }
     }
 
+    pub fn set_image(&mut self, png: &[u8]) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(b) => b.set_image(png),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(b) => b.set_image(png),
+            #[cfg(target_os = "macos")]
+            Self::Macos(b) => b.set_image(png),
+            Self::None { .. } => {}
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub fn reset_poll_interval(&mut self) {
         if let Self::Macos(b) = self {
@@ -290,6 +468,18 @@ pub fn log_sent(byte_len: usize, peer_ids: &[String]) {
     }
 }
 
+/// Logs an outgoing clipboard image send without logging image bytes or filename.
+pub fn log_sent_image(byte_len: usize, peer_ids: &[String]) {
+    for id in peer_ids {
+        debug!("clipboard: sent image {byte_len} bytes to {id}");
+    }
+}
+
+/// Logs an incoming clipboard image without logging image bytes or filename.
+pub fn log_received_image(byte_len: usize, peer_id: &str) {
+    debug!("clipboard: received image {byte_len} bytes from {peer_id}");
+}
+
 /// Helper to build a capability set containing the standard clipboard types (used in tests).
 #[cfg(test)]
 fn caps(items: &[&str]) -> HashSet<String> {
@@ -297,7 +487,9 @@ fn caps(items: &[&str]) -> HashSet<String> {
 }
 
 pub fn is_clipboard_packet_type(t: &str) -> bool {
-    t == packet::TYPE_CLIPBOARD || t == packet::TYPE_CLIPBOARD_CONNECT
+    t == packet::TYPE_CLIPBOARD
+        || t == packet::TYPE_CLIPBOARD_CONNECT
+        || t == packet::TYPE_CLIPBOARD_FILE
 }
 
 #[cfg(test)]
@@ -453,5 +645,102 @@ mod tests {
         assert!(!is_kde_password_hint_value(b""));
         assert!(!is_kde_password_hint_value(b"public"));
         assert!(!is_kde_password_hint_value(&[0xff, 0xfe]));
+    }
+
+    #[test]
+    fn png_signature_and_filename_checks() {
+        let mut png = PNG_SIGNATURE.to_vec();
+        png.push(0);
+        assert!(is_png(&png));
+        assert!(is_png(PNG_SIGNATURE));
+        assert!(!is_png(&[0x89, 0x50, 0x4E, 0x47]));
+        assert!(!is_png(&[0u8; 16]));
+
+        assert!(is_png_filename("12345.png"));
+        assert!(is_png_filename("12345.PNG"));
+        assert!(is_png_filename("shot.PnG"));
+        assert!(!is_png_filename("photo.jpg"));
+        assert!(!is_png_filename("notes.txt"));
+        assert!(!is_png_filename("png"));
+        assert!(!is_png_filename("a.png.txt"));
+        assert!(!is_png_filename(""));
+    }
+
+    #[test]
+    fn images_off_and_sync_off_send_and_fetch_nothing() {
+        let png = include_bytes!("../../tests/fixtures/tiny.png");
+        let mut sync_on_imgs_off = Sync::new_with_images(true, false, false, 1024);
+        assert!(sync_on_imgs_off.on_local_image(png, false, 1000).is_none());
+        assert!(!sync_on_imgs_off.should_fetch_image("123.png"));
+        assert!(sync_on_imgs_off.on_remote_image(png.to_vec()).is_none());
+
+        let mut sync_off_imgs_on = Sync::new_with_images(false, false, true, 1024);
+        assert!(sync_off_imgs_on.on_local_image(png, false, 1000).is_none());
+        assert!(!sync_off_imgs_on.should_fetch_image("123.png"));
+        assert!(sync_off_imgs_on.on_remote_image(png.to_vec()).is_none());
+    }
+
+    #[test]
+    fn image_send_receive_loop_guard_size_and_concealed() {
+        let png = include_bytes!("../../tests/fixtures/tiny.png");
+        let mut s = Sync::new_with_images(true, false, true, png.len());
+
+        // Non-PNG refused.
+        assert!(s.on_local_image(b"not a png image", false, 1000).is_none());
+        assert!(s.on_remote_image(b"not a png image".to_vec()).is_none());
+
+        // Concealed skipped unless sendConcealed is on.
+        assert!(s.on_local_image(png, true, 1000).is_none());
+
+        // Valid image sent once with <ms>.png filename.
+        let (pkt, bytes) = s
+            .on_local_image(png, false, 1_700_000_000_123)
+            .expect("send");
+        assert_eq!(pkt.packet_type, packet::TYPE_CLIPBOARD_FILE);
+        assert_eq!(pkt.body_str("filename"), Some("1700000000123.png"));
+        assert_eq!(bytes.as_ref(), png);
+
+        // Echo/duplicate blocked by SHA-256 guard.
+        assert!(s.on_local_image(png, false, 2000).is_none());
+        assert!(s.on_remote_image(png.to_vec()).is_none());
+
+        // Another image passes, then the first image can be sent again.
+        let mut other = png.to_vec();
+        other.push(0x42);
+        s.set_max_image_bytes(other.len());
+        let got = s.on_remote_image(other.clone()).expect("accept other");
+        assert_eq!(got, other);
+        // Echo of received image is suppressed.
+        assert!(s.on_local_image(&other, false, 3000).is_none());
+        // Original image differs now and is sent again.
+        assert!(s.on_local_image(png, false, 4000).is_some());
+
+        // Over limit refused.
+        let mut too_big = png.to_vec();
+        too_big.extend_from_slice(&[0u8; 16]);
+        assert!(s.on_local_image(&too_big, false, 5000).is_none());
+        assert!(s.on_remote_image(too_big).is_none());
+
+        // Turning images off clears the image guard.
+        s.set_images(false);
+        s.set_images(true);
+        assert!(s.on_local_image(png, false, 6000).is_some());
+
+        // Non-PNG filenames are refused before fetching.
+        assert!(s.should_fetch_image("123.png"));
+        assert!(s.should_fetch_image("123.PNG"));
+        assert!(!s.should_fetch_image("123.jpg"));
+    }
+
+    #[test]
+    fn capability_includes_clipboard_file() {
+        let with_file = caps(&[packet::TYPE_CLIPBOARD_FILE]);
+        assert!(peer_accepts(
+            true,
+            true,
+            &with_file,
+            packet::TYPE_CLIPBOARD_FILE
+        ));
+        assert!(is_clipboard_packet_type(packet::TYPE_CLIPBOARD_FILE));
     }
 }
