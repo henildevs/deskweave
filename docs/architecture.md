@@ -86,17 +86,25 @@ Therefore:
 
 - Device ID: 32 lowercase hex characters from a random UUID, also the certificate's Common
   Name, as the spec requires.
-- Own key: ECDSA P-256 through `rcgen`. Peers may present RSA or ECDSA certificates; accept both.
-  The KDE Connect interop test (milestone 2) decides whether stock KDE Connect accepts our
-  P-256 certificate. If it does not, we switch to RSA-2048, and the milestone 2 plan says how.
+- Own key: **ECDSA P-384** through `rcgen`, the same as KDE Connect's own desktop app
+  (`core/sslhelper.cpp`: `NID_secp384r1`). Certificate subject `CN=<deviceId>, O=KDE,
+  OU=KDE Connect`, valid from one year before creation to ten years after, random 160-bit
+  serial. Peers may present RSA or ECDSA certificates; accept both.
 - Trust store: one file per paired device holding its full certificate DER. Pinning compares
   the SHA-256 of the full certificate.
 
-### 4.4 Abuse limits (from TwinDesk `SECURITY.md`)
+### 4.4 Abuse limits
 
-- At most 5 failed pairing attempts per remote address per 10 minutes.
-- An unpaired connection that has not finished pairing within 70 s is closed.
-- At most 16 open unpaired connections per remote address.
+From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.cpp`:
+
+- At most 5 failed pairing attempts (rejected or timed out) per remote address per 10 minutes.
+  The 6th request is ignored until the window passes (TwinDesk `shared/pairfail.js`).
+- At most one new connection per remote address, and one per device ID, every 500 ms
+  (KDE Connect's rate limit). The limiter tracks at most 1024 keys.
+- At most 42 unpaired links in total (KDE Connect's limit). An unpaired link may stay open so
+  a phone can ask to pair later; this is why TwinDesk's 70 s rule is not used.
+- The plain-text identity must arrive within 1 s of the TCP connection, and the encrypted
+  identity within 1 s of the TLS handshake. Each is at most 8192 bytes.
 - From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
   Everything else is dropped and logged at `debug`.
 
@@ -118,8 +126,10 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   plan lists. Do no blocking work on the runtime thread; there is no blocking pool by design.
 - **No polling** where an event source exists. No timer ticks faster than once per second
   unless a plan says so.
-- **Idle links are quiet.** No application-level pings. Use TCP keepalive (60 s) to detect dead
-  peers. This follows TwinDesk's quiet links (`shared/quiet.js`).
+- **Idle links are quiet.** No application-level pings. TCP keepalive detects dead peers with
+  KDE Connect's settings: first probe after 30 s idle, then every 10 s, drop after 3 failed
+  probes, plus `TCP_USER_TIMEOUT` 60 s on Linux. This follows TwinDesk's quiet links
+  (`shared/quiet.js`).
 - **Lazy features.** Every feature is off on a new install. A feature that is off starts no
   task, opens no socket and loads nothing heavy. This follows TwinDesk's
   `shared/test/lazy-features.js` rule.
@@ -160,7 +170,8 @@ The milestone that first needs a library pins its exact version. These are the d
 | Area | Choice | Notes |
 |---|---|---|
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
-| mDNS | `mdns-sd` | Pure Rust, no Avahi. Must coexist with macOS mDNSResponder. |
+| mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
+| X.509 parsing | `x509-cert` | Subject CN and the public key, for pinning and the verification code |
 | Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) | X11 capture is missing upstream; we write it (milestone 5). |
 | Clipboard | `arboard` with Wayland data-control | GNOME may lack data-control; the clipboard milestone plans the fallback. |
 | Notifications | `notify-rust` | |
@@ -193,7 +204,7 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | Integration tests | `crates/*/tests/`, starting real binaries with separate temp folders and loopback ports | Linux and macOS Intel |
 | Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
 | Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless` | Linux |
-| KDE Connect interop | stock `kdeconnectd` from Ubuntu packages under `dbus-run-session` | Linux, from milestone 2 |
+| KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session` | Linux (`ubuntu-26.04`), from milestone 2 |
 | Real hardware (two machines, Wayland prompts, phone) | manual checklist per milestone | later, by the owner |
 
 Tests never use the internet, never need hardware, and never sleep more than 2 s in total

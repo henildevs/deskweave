@@ -23,8 +23,15 @@ verification code, the trust store, abuse limits. Interop with stock KDE Connect
   `shared/protocol.js` (`hello`, `welcome`, `pair.*`), `SECURITY.md`,
   `docs/guide/privacy-and-security.md`
 - Tests: `pairfail.js`, `pairlimit.js`, `pairsync.js`, `consent.test.js`, `peer-kvm-auth.js`,
-  `request-timeout.js`, `link-memory.test.js`, `lanaddrs.js`, `linux-iface-rank.js`,
-  `netlink-fallback.js`, `netlink-regressions.js`
+  `link-memory.test.js`
+
+### 02b Network changes, every interface, mDNS
+Announce on every IPv4 interface's broadcast address, announce again when the network
+changes, rank interfaces, and decide mDNS without a second thread.
+- Behaviour: `linux/discovery.js`, `shared/lanaddrs.js`, KDE Connect
+  `core/backends/lan/lanlinkprovider.cpp` (`broadcastUdpDiscoveryPacket`, network changes)
+- Tests: `lanaddrs.js`, `linux-iface-rank.js`, `netlink-fallback.js`, `netlink-regressions.js`,
+  `request-timeout.js`
 
 ### 03 Clipboard
 Text and images, both ways, computers and phone (`kdeconnect.clipboard`).
