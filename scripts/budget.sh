@@ -50,6 +50,14 @@ cleanup() {
   fi
   rm -rf "$TMP_BASE"
 }
+step() { echo "[$(date +%H:%M:%S.%N | cut -c1-12)] $*" >&2; }
+on_error() {
+  echo "budget.sh: failed at line $1: $2" >&2
+  for f in "${DAEMON_LOG:-}" "${DAEMON_LOG:-}.clip"; do
+    [[ -n "$f" && -s "$f" ]] && { echo "--- last 60 lines of $f ---" >&2; tail -n 60 "$f" >&2; }
+  done
+}
+trap 'on_error $LINENO "$BASH_COMMAND"' ERR
 trap cleanup EXIT
 
 read_cpu_ms() {
@@ -76,7 +84,8 @@ read_cpu_ms() {
 daemon_bytes="$(wc -c < "$DAEMON_BIN" | tr -d '[:space:]')"
 cli_bytes="$(wc -c < "$CLI_BIN" | tr -d '[:space:]')"
 
-"$DAEMON_BIN" >/dev/null 2>&1 &
+DAEMON_LOG="$(mktemp /tmp/dwb-daemon.XXXXXX)"
+"$DAEMON_BIN" >"$DAEMON_LOG" 2>&1 &
 DAEMON_PID=$!
 
 for _ in $(seq 1 100); do
@@ -95,7 +104,7 @@ if [[ ! -S "$SOCK_PATH" ]]; then
   exit 1
 fi
 
-"$CLI_BIN" status >/dev/null
+step "status (first daemon)"; "$CLI_BIN" status >/dev/null
 
 sleep 10
 rss_kib="$(ps -o rss= -p "$DAEMON_PID" | tr -d '[:space:]')"
@@ -110,7 +119,7 @@ if [[ "$OS" == "Linux" ]]; then
   threads="$(awk '/^Threads:/ {print $2}' "/proc/${DAEMON_PID}/status")"
 fi
 
-"$CLI_BIN" stop >/dev/null
+step "stop (first daemon)"; "$CLI_BIN" stop >/dev/null
 wait "$DAEMON_PID"
 DAEMON_PID=""
 
@@ -183,7 +192,7 @@ if [[ "$OS" == "Linux" ]]; then
       DESKWEAVE_CONFIG_DIR="$CLIP_CFG" \
       DESKWEAVE_DATA_DIR="$CLIP_DATA" \
       DESKWEAVE_DISCOVERY_TARGETS="" \
-      "$DAEMON_BIN" >/dev/null 2>&1 &
+      "$DAEMON_BIN" >"${DAEMON_LOG}.clip" 2>&1 &
     CLIP_DAEMON_PID=$!
   else
     rows+=("| RSS with clipboard sync on, no peers | skipped (no Xvfb) | <= ${MAX_RSS_KIB} KiB | ok |")
@@ -194,7 +203,7 @@ else
     DESKWEAVE_CONFIG_DIR="$CLIP_CFG" \
     DESKWEAVE_DATA_DIR="$CLIP_DATA" \
     DESKWEAVE_DISCOVERY_TARGETS="" \
-    "$DAEMON_BIN" >/dev/null 2>&1 &
+    "$DAEMON_BIN" >"${DAEMON_LOG}.clip" 2>&1 &
   CLIP_DAEMON_PID=$!
 fi
 
