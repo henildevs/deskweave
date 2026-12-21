@@ -41,10 +41,25 @@ pub struct Identity {
     pub spki_der: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub const DEFAULT_MAX_IMAGE_MB: u32 = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClipboardConfig {
     pub sync: bool,
     pub send_concealed: bool,
+    pub images: bool,
+    pub max_image_mb: u32,
+}
+
+impl Default for ClipboardConfig {
+    fn default() -> Self {
+        Self {
+            sync: false,
+            send_concealed: false,
+            images: false,
+            max_image_mb: DEFAULT_MAX_IMAGE_MB,
+        }
+    }
 }
 
 pub struct Config {
@@ -67,20 +82,39 @@ fn default_mdns() -> bool {
     true
 }
 
+fn default_max_image_mb() -> u32 {
+    DEFAULT_MAX_IMAGE_MB
+}
+
 fn is_true(v: &bool) -> bool {
     *v
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct ClipboardConfigFile {
     #[serde(default)]
     sync: bool,
     #[serde(rename = "sendConcealed", default)]
     send_concealed: bool,
+    #[serde(default)]
+    images: bool,
+    #[serde(rename = "maxImageMB", default = "default_max_image_mb")]
+    max_image_mb: u32,
+}
+
+impl Default for ClipboardConfigFile {
+    fn default() -> Self {
+        Self {
+            sync: false,
+            send_concealed: false,
+            images: false,
+            max_image_mb: DEFAULT_MAX_IMAGE_MB,
+        }
+    }
 }
 
 fn is_default_clipboard(v: &ClipboardConfigFile) -> bool {
-    !v.sync && !v.send_concealed
+    !v.sync && !v.send_concealed && !v.images && v.max_image_mb == DEFAULT_MAX_IMAGE_MB
 }
 
 #[derive(Serialize, Deserialize)]
@@ -228,6 +262,8 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
         clipboard: ClipboardConfig {
             sync: parsed.clipboard.sync,
             send_concealed: parsed.clipboard.send_concealed,
+            images: parsed.clipboard.images,
+            max_image_mb: parsed.clipboard.max_image_mb,
         },
     };
     let clean = parsed
@@ -275,6 +311,8 @@ pub fn update_clipboard_config(
         serde_json::json!({
             "sync": clipboard.sync,
             "sendConcealed": clipboard.send_concealed,
+            "images": clipboard.images,
+            "maxImageMB": clipboard.max_image_mb,
         }),
     );
     let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(map))
@@ -478,12 +516,16 @@ mod tests {
         let (_, loaded) = load_or_create_with_config(&data, &cfg).expect("load");
         assert!(!loaded.clipboard.sync);
         assert!(!loaded.clipboard.send_concealed);
+        assert!(!loaded.clipboard.images);
+        assert_eq!(loaded.clipboard.max_image_mb, 10);
 
         update_clipboard_config(
             &cfg,
             ClipboardConfig {
                 sync: true,
                 send_concealed: true,
+                images: true,
+                max_image_mb: 20,
             },
         )
         .expect("update clipboard");
@@ -503,9 +545,13 @@ mod tests {
         assert_eq!(raw["customKey"]["nested"], 42);
         assert_eq!(raw["clipboard"]["sync"], true);
         assert_eq!(raw["clipboard"]["sendConcealed"], true);
+        assert_eq!(raw["clipboard"]["images"], true);
+        assert_eq!(raw["clipboard"]["maxImageMB"], 20);
 
         let (_, reloaded) = load_or_create_with_config(&data, &cfg).expect("reload");
         assert!(reloaded.clipboard.sync);
         assert!(reloaded.clipboard.send_concealed);
+        assert!(reloaded.clipboard.images);
+        assert_eq!(reloaded.clipboard.max_image_mb, 20);
     }
 }

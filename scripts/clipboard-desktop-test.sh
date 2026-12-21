@@ -134,6 +134,24 @@ clip_get() {
   fi
 }
 
+clip_set_png() {
+  local mode="$1" disp="$2" xdg="$3" file="$4"
+  if [[ "$mode" == "x11" ]]; then
+    env -u WAYLAND_DISPLAY DISPLAY="$disp" xclip -selection clipboard -t image/png -i "$file" >/dev/null 2>&1
+  else
+    env -u DISPLAY XDG_RUNTIME_DIR="$xdg" WAYLAND_DISPLAY="$disp" wl-copy -t image/png < "$file" >/dev/null 2>&1
+  fi
+}
+
+clip_get_png_sha256() {
+  local mode="$1" disp="$2" xdg="$3"
+  if [[ "$mode" == "x11" ]]; then
+    env -u WAYLAND_DISPLAY DISPLAY="$disp" xclip -o -selection clipboard -t image/png 2>/dev/null | sha256sum | awk '{print $1}' || true
+  else
+    env -u DISPLAY XDG_RUNTIME_DIR="$xdg" WAYLAND_DISPLAY="$disp" wl-paste -t image/png 2>/dev/null | sha256sum | awk '{print $1}' || true
+  fi
+}
+
 count_clip_logs() {
   local log="$1"
   grep -cE "clipboard: (sent|received)" "$log" 2>/dev/null || true
@@ -142,6 +160,10 @@ count_clip_logs() {
 run_pair_test() {
   local mode="$1" disp_a="$2" xdg_a="$3" disp_b="$4" xdg_b="$5"
   local base="${TMP_ROOT}/${mode}"
+  local fixture
+  fixture="$(cd "$(dirname "$0")/.." && pwd)/crates/deskweave/tests/fixtures/tiny.png"
+  local fixture_hash
+  fixture_hash="$(sha256sum "$fixture" | awk '{print $1}')"
   mkdir -p "${base}/a" "${base}/b"
 
   echo "=== clipboard-desktop-test: $mode ==="
@@ -222,6 +244,57 @@ run_pair_test() {
   # Never log clipboard text.
   if grep -qF "$msg_ab" "$LOG_A" "$LOG_B" || grep -qF "$msg_ba" "$LOG_A" "$LOG_B"; then
     echo "error: clipboard text leaked into daemon logs ($mode)" >&2
+    exit 1
+  fi
+
+  # Enable images on both sides and test PNG round trip A -> B -> A.
+  out_a="$(dw_cli A clipboard images on)"
+  out_b="$(dw_cli B clipboard images on)"
+  grep -q "images on" <<<"$out_a"
+  grep -q "images on" <<<"$out_b"
+
+  # Clear clipboard text first, then copy PNG on A.
+  clip_set_png "$mode" "$disp_a" "$xdg_a" "$fixture"
+  b_has_png() {
+    [[ "$(clip_get_png_sha256 "$mode" "$disp_b" "$xdg_b")" == "$fixture_hash" ]]
+  }
+  wait_for "B receives A's PNG ($mode)" 5 b_has_png
+
+  ca="$(count_clip_logs "$LOG_A")"
+  cb="$(count_clip_logs "$LOG_B")"
+  sleep 2
+  ca2="$(count_clip_logs "$LOG_A")"
+  cb2="$(count_clip_logs "$LOG_B")"
+  if [[ "$ca" != "$ca2" || "$cb" != "$cb2" ]]; then
+    echo "error: image echo loop detected after A->B ($mode): A $ca->$ca2, B $cb->$cb2" >&2
+    exit 1
+  fi
+
+  # B -> A with a slightly modified PNG so the SHA-256 guard allows it.
+  local fixture_b="${base}/tiny-b.png"
+  cp "$fixture" "$fixture_b"
+  printf 'X' >> "$fixture_b"
+  local fixture_b_hash
+  fixture_b_hash="$(sha256sum "$fixture_b" | awk '{print $1}')"
+  clip_set_png "$mode" "$disp_b" "$xdg_b" "$fixture_b"
+  a_has_png_b() {
+    [[ "$(clip_get_png_sha256 "$mode" "$disp_a" "$xdg_a")" == "$fixture_b_hash" ]]
+  }
+  wait_for "A receives B's PNG ($mode)" 5 a_has_png_b
+
+  ca="$(count_clip_logs "$LOG_A")"
+  cb="$(count_clip_logs "$LOG_B")"
+  sleep 2
+  ca2="$(count_clip_logs "$LOG_A")"
+  cb2="$(count_clip_logs "$LOG_B")"
+  if [[ "$ca" != "$ca2" || "$cb" != "$cb2" ]]; then
+    echo "error: image echo loop detected after B->A ($mode): A $ca->$ca2, B $cb->$cb2" >&2
+    exit 1
+  fi
+
+  # Never log filenames (.png) in daemon logs.
+  if grep -qE "\.png|\.PNG" "$LOG_A" "$LOG_B"; then
+    echo "error: image filename leaked into daemon logs ($mode)" >&2
     exit 1
   fi
 

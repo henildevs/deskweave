@@ -69,8 +69,8 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Deskweave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file"]` |
 
 ### Pairing packet (`kdeconnect.pair`)
 
@@ -91,14 +91,44 @@ Accepted only from paired devices.
 |---|---|---|
 | `message` | string | Optional text (never logged) |
 
+### Payload transfers
+
+Large data that does not fit in a JSON packet uses KDE Connect's separate TLS payload channel
+(confirmed in `kdeconnect-kde` @ `4c418e67385710f45ef548160e7c6b1755271dd2`:
+`core/backends/lan/compositeuploadjob.cpp`, `uploadjob.cpp`, `landevicelink.cpp`,
+`lanlinkprovider.cpp`, and `core/filetransferjob.cpp`).
+
+A packet carrying a payload adds two top-level fields next to `id`, `type`, and `body`:
+
+```json
+{
+  "id": 1797865371123,
+  "type": "kdeconnect.clipboard.file",
+  "body": {"filename": "1797865371123.png"},
+  "payloadSize": 98,
+  "payloadTransferInfo": {"port": 1739}
+}
+```
+
+| Detail | Value / Behaviour |
+|---|---|
+| Ports | Sender binds IPv4 `0.0.0.0` on the first free TCP port in `1739–1764` (`MIN_PORT`/`MAX_PORT` in `compositeuploadjob.h`) |
+| TLS roles | **Sender is TLS server** (`startServerEncryption()` in `compositeuploadjob.cpp`); **receiver is TLS client** (`connectToHostEncrypted()` in `landevicelink.cpp`) |
+| Peer authentication | Both sides require mutual TLS with the paired certificate (`VerifyPeer` in `lanlinkprovider.cpp`). Deskweave additionally verifies handshake signatures via `ring` and requires the payload certificate to match the **control link's certificate byte for byte**. |
+| Source IP check | Deskweave accepts only a connection from the control link's peer IP (connections from other IPs are closed and logged at `debug`). |
+| Size handling | Sender writes exactly `payloadSize` bytes, flushes, shuts down, and closes the listener. Receiver refuses missing, zero, negative, or oversized `payloadSize` before connecting; errors if the stream ends short; stops reading at `payloadSize` and closes if extra bytes are sent. |
+| Timeouts | `30 s` waiting for receiver to connect (confirmed in `CompositeUploadJob`, `m_timeout.setInterval(30000)`); `5 s` TCP connect and TLS handshake; `30 s` overall transfer read/write limit. |
+| Concurrency | At most `4` open payload offers per daemon; a fifth is refused at `debug`. |
+
 ### Clipboard packets
 
 Accepted only from paired devices. Ignored while clipboard sync is off (the default).
-Clipboard text is **never** logged; `debug` logs record only byte counts and device IDs.
+Clipboard text, image bytes, and file names are **never** logged; `debug` logs record only
+byte counts and device IDs.
 
-Both `kdeconnect.clipboard` and `kdeconnect.clipboard.connect` are always advertised in
-`incomingCapabilities` and `outgoingCapabilities` of our encrypted identity, regardless of
-whether sync is currently enabled.
+`kdeconnect.clipboard`, `kdeconnect.clipboard.connect`, and `kdeconnect.clipboard.file` are
+always advertised in `incomingCapabilities` and `outgoingCapabilities` of our encrypted
+identity, regardless of whether sync or images are currently enabled.
 
 #### `kdeconnect.clipboard`
 
@@ -119,11 +149,31 @@ the real packet type on the wire is `kdeconnect.clipboard.connect`.)
 | `content` | string | UTF-8 text |
 | `timestamp` | integer | Milliseconds since the Unix epoch of the last local change; ignored on receive when `0` or older than our last local change |
 
+#### `kdeconnect.clipboard.file`
+
+Used for clipboard images (separate switch `"images": false` by default, up to `"maxImageMB": 10`
+in `config.json`). In `kdeconnect-kde` (`plugins/clipboard/clipboardplugin.cpp`), the packet is
+sent only when the peer lists `kdeconnect.clipboard.file` in `incomingCapabilities`, images are
+encoded as PNG (`CLIPBOARD_IMAGE_EXTENSION` is `".PNG"`), the default `maxClipboardFileSizeMB` is
+`50`, and received files are saved to a temporary folder and placed on the clipboard as a file
+URL (`text/uri-list`).
+
+| Body field | Type | Notes |
+|---|---|---|
+| `filename` | string | Deskweave sends `"<milliseconds>.png"`. On receive, Deskweave checks the extension is `.png` (case-insensitive) and ignores all other filenames without fetching. |
+
+Deskweave rules for images:
+- Text wins when a clipboard offers both text and image targets.
+- PNG bytes are passed through unchanged; on macOS, `public.tiff` is converted to PNG via AppKit `NSBitmapImageRep` when no `public.png` or string type is present.
+- Incoming payloads must start with the 8-byte PNG signature `89 50 4E 47 0D 0A 1A 0A`.
+- Loop prevention tracks the SHA-256 of the last image sent or received alongside the text guard.
+- When `images` is off, incoming `kdeconnect.clipboard.file` packets are ignored without fetching.
+
 #### Concealed items and loop prevention
 
 - Deskweave remembers the last text sent or received; a local change equal to it is not sent (preventing echo loops).
 - Empty text is not sent.
-- Concealed items are skipped by default (`"clipboard": {"sync": false, "sendConcealed": false}` in `config.json`):
+- Concealed items are skipped by default (`"clipboard": {"sync": false, "sendConcealed": false, "images": false, "maxImageMB": 10}` in `config.json`):
   - Linux (X11 and Wayland): `x-kde-passwordManagerHint` with value `secret`.
   - macOS: `org.nspasteboard.ConcealedType`, `org.nspasteboard.TransientType`, or `org.nspasteboard.AutoGeneratedType`. Items carrying `com.apple.is-remote-clipboard` (Universal Clipboard) are always skipped.
 
@@ -146,6 +196,9 @@ adb shell pm grant org.kde.kdeconnect_tp android.permission.READ_LOGS
 | TCP connect timeout | `5 s` |
 | TLS handshake timeout | `5 s` |
 | Identity read timeout (plain-text and encrypted) | `1 s` |
+| Payload port range | `1739–1764` |
+| Payload offer/read timeout | `30 s` |
+| Max simultaneous open payload offers | `4` |
 | Pairing request timeout | `30 s` |
 | Max pairing clock skew | `1 800 s` (30 minutes) |
 | Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys |

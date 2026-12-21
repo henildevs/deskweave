@@ -40,7 +40,8 @@ export DESKWEAVE_DISCOVERY_TARGETS=""
 export DESKWEAVE_LOG=debug
 export QT_QPA_PLATFORM=offscreen
 export QT_LOGGING_RULES="kdeconnect.*.debug=true"
-export DAEMON_BIN CLI_BIN TMP_ROOT
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export DAEMON_BIN CLI_BIN TMP_ROOT REPO_ROOT
 
 dbus-run-session -- bash -euo pipefail -c '
   KDE_LOG="${TMP_ROOT}/kdeconnectd.log"
@@ -363,6 +364,48 @@ sys.exit(1)
       [[ "$(env -u WAYLAND_DISPLAY DISPLAY=:93 xclip -o -selection clipboard 2>/dev/null || true)" == "$DW_TEXT" ]]
     }
     wait_for "kdeconnectd receives clipboard from Deskweave" 10 step14_d2k
+
+    echo "Step 15: Clipboard image interop with kdeconnectd"
+    FIXTURE="${REPO_ROOT}/crates/deskweave/tests/fixtures/tiny.png"
+    FIXTURE_HASH="$(sha256sum "$FIXTURE" | awk "{print \$1}")"
+    img_out="$("$CLI_BIN" clipboard images on)"
+    echo "  deskweave clipboard: $img_out"
+    grep -q "images on" <<<"$img_out"
+
+    # KDE -> Deskweave: copy tiny.png on KDE display (:93), expect same PNG bytes on ours (:94).
+    env -u WAYLAND_DISPLAY DISPLAY=:93 xclip -selection clipboard -t image/png -i "$FIXTURE" >/dev/null 2>&1
+    step15_k2d() {
+      local h
+      h="$(env -u WAYLAND_DISPLAY DISPLAY=:94 xclip -o -selection clipboard -t image/png 2>/dev/null | sha256sum | awk "{print \$1}" || true)"
+      [[ "$h" == "$FIXTURE_HASH" ]]
+    }
+    wait_for "Deskweave receives PNG image from kdeconnectd" 10 step15_k2d
+
+    # Deskweave -> KDE: copy modified tiny.png (different SHA-256 to avoid loop guard) on our display (:94),
+    # expect KDE display (:93) to offer a file:// URI ending in .png with the exact same bytes.
+    FIXTURE_D2K="${TMP_ROOT}/tiny-d2k.png"
+    cp "$FIXTURE" "$FIXTURE_D2K"
+    printf "Z" >> "$FIXTURE_D2K"
+    FIXTURE_D2K_HASH="$(sha256sum "$FIXTURE_D2K" | awk "{print \$1}")"
+    env -u WAYLAND_DISPLAY DISPLAY=:94 xclip -selection clipboard -t image/png -i "$FIXTURE_D2K" >/dev/null 2>&1
+    step15_d2k() {
+      local uri path h
+      uri="$(env -u WAYLAND_DISPLAY DISPLAY=:93 xclip -o -selection clipboard -t text/uri-list 2>/dev/null | tr -d "\r" | head -n 1 || true)"
+      [[ "$uri" == file://* ]] || return 1
+      [[ "${uri,,}" == *.png ]] || return 1
+      path="${uri#file://}"
+      path="$(python3 -c "import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))" "$path")"
+      [[ -f "$path" ]] || return 1
+      h="$(sha256sum "$path" | awk "{print \$1}")"
+      [[ "$h" == "$FIXTURE_D2K_HASH" ]]
+    }
+    wait_for "kdeconnectd receives PNG file URL from Deskweave" 10 step15_d2k
+
+    # Verify no .png filename leaked into deskweaved logs.
+    if grep -qE "\.png|\.PNG" "$DW_LOG"; then
+      echo "error: image filename leaked into deskweaved logs" >&2
+      exit 1
+    fi
 
     "$CLI_BIN" stop
     wait "$DW_PID" || true

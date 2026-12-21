@@ -605,10 +605,11 @@ fn clipboard_command_and_cli_persist_config() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
         text.trim(),
-        "sync off, concealed items skipped, backend none"
+        "sync off, images off, concealed items skipped, backend none"
     );
     let status = d.ipc_call("status", Map::new()).result.expect("status");
     assert_eq!(status["clipboard"]["sync"], false);
+    assert_eq!(status["clipboard"]["images"], false);
     assert_eq!(status["clipboard"]["backend"], "none");
 
     // Turn on via CLI; verify config.json preserves unknown fields and mode 0600.
@@ -621,6 +622,18 @@ fn clipboard_command_and_cli_persist_config() {
     assert_eq!(raw["extraField"]["k"], "v");
     assert_eq!(raw["clipboard"]["sync"], true);
     assert_eq!(raw["clipboard"]["sendConcealed"], false);
+    assert_eq!(raw["clipboard"]["images"], false);
+    assert_eq!(raw["clipboard"]["maxImageMB"], 10);
+
+    // Toggle images via CLI.
+    let out = d.run_cli(&["clipboard", "images", "on"]);
+    assert!(out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("images on"),
+        "expected 'images on' in CLI output"
+    );
+    let status2 = d.ipc_call("status", Map::new()).result.expect("status2");
+    assert_eq!(status2["clipboard"]["images"], true);
 
     // Toggle sendConcealed via IPC.
     let mut args = Map::new();
@@ -633,6 +646,9 @@ fn clipboard_command_and_cli_persist_config() {
     let mut bad = Map::new();
     bad.insert("sync".to_owned(), json!("yes"));
     assert!(!d.ipc_call("clipboard", bad).ok);
+    let mut bad_img = Map::new();
+    bad_img.insert("images".to_owned(), json!("yes"));
+    assert!(!d.ipc_call("clipboard", bad_img).ok);
 
     // Restart and confirm values survived (mdns: true prevents start_with_dirs from rewriting config.json).
     d.stop();
@@ -651,18 +667,28 @@ fn clipboard_command_and_cli_persist_config() {
     let q = d2.ipc_call("clipboard", Map::new()).result.expect("query");
     assert_eq!(q["sync"], true);
     assert_eq!(q["sendConcealed"], true);
+    assert_eq!(q["images"], true);
+    assert_eq!(q["maxImageMB"], 10);
 
     // Turn off again via CLI.
     let out = d2.run_cli(&["clipboard", "off"]);
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "sync off, concealed items sent, backend none"
+        "sync off, images on, concealed items sent, backend none"
+    );
+    let out = d2.run_cli(&["clipboard", "images", "off"]);
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "sync off, images off, concealed items sent, backend none"
     );
     let raw2: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read cfg2"))
         .expect("parse cfg2");
     assert_eq!(raw2["clipboard"]["sync"], false);
     assert_eq!(raw2["clipboard"]["sendConcealed"], true);
+    assert_eq!(raw2["clipboard"]["images"], false);
+    assert_eq!(raw2["clipboard"]["maxImageMB"], 10);
     assert_eq!(raw2["extraField"]["k"], "v");
     d2.stop();
 }

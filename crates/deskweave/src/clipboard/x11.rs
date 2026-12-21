@@ -16,7 +16,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 
-use super::{Change, MAX_TEXT_BYTES, is_kde_password_hint_value};
+use super::{Change, MAX_TEXT_BYTES, SharedImageConfig, is_kde_password_hint_value};
 
 const INCR_CHUNK_MAX: usize = 64 * 1024;
 const HINT_MAX_BYTES: u32 = 64;
@@ -42,6 +42,8 @@ struct Atoms {
     string: Atom,
     text: Atom,
     text_plain_utf8: Atom,
+    text_plain: Atom,
+    image_png: Atom,
     kde_password_hint: Atom,
     prop_data: Atom,
     prop_targets: Atom,
@@ -54,38 +56,53 @@ enum TextFormat {
     Latin1,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadKind {
+    Text(TextFormat),
+    ImagePng,
+}
+
 struct IncomingRead {
-    text_target: Option<(Atom, TextFormat)>,
     tried_latin1_fallback: bool,
     hint_pending: bool,
     hint_concealed: bool,
     in_incr: bool,
-    text_done: bool,
+    data_done: bool,
     oversized: bool,
+    max_bytes: usize,
     buf: Vec<u8>,
-    format: TextFormat,
+    kind: ReadKind,
 }
 
 impl IncomingRead {
     fn new() -> Self {
         Self {
-            text_target: None,
             tried_latin1_fallback: false,
             hint_pending: false,
             hint_concealed: false,
             in_incr: false,
-            text_done: false,
+            data_done: false,
             oversized: false,
+            max_bytes: MAX_TEXT_BYTES,
             buf: Vec::new(),
-            format: TextFormat::Utf8,
+            kind: ReadKind::Text(TextFormat::Utf8),
         }
+    }
+
+    fn max_longs(&self) -> u32 {
+        let longs = self
+            .max_bytes
+            .saturating_add(1)
+            .div_ceil(4)
+            .saturating_add(1);
+        u32::try_from(longs).unwrap_or(u32::MAX)
     }
 
     fn push_bytes(&mut self, bytes: &[u8]) {
         if self.oversized {
             return;
         }
-        if self.buf.len().saturating_add(bytes.len()) > MAX_TEXT_BYTES {
+        if self.buf.len().saturating_add(bytes.len()) > self.max_bytes {
             self.oversized = true;
             self.buf.clear();
             return;
@@ -94,20 +111,49 @@ impl IncomingRead {
     }
 
     fn into_change(self) -> Change {
-        let text = if self.oversized {
-            debug!("clipboard: skipped oversized X11 selection (over {MAX_TEXT_BYTES} bytes)");
-            None
-        } else {
-            match self.format {
-                TextFormat::Utf8 => String::from_utf8(self.buf).ok(),
-                TextFormat::Latin1 => Some(decode_latin1(&self.buf)),
+        match self.kind {
+            ReadKind::Text(fmt) => {
+                let text = if self.oversized {
+                    debug!(
+                        "clipboard: skipped oversized X11 selection (over {} bytes)",
+                        self.max_bytes
+                    );
+                    None
+                } else {
+                    match fmt {
+                        TextFormat::Utf8 => String::from_utf8(self.buf).ok(),
+                        TextFormat::Latin1 => Some(decode_latin1(&self.buf)),
+                    }
+                };
+                Change {
+                    text,
+                    image_png: None,
+                    concealed: self.hint_concealed,
+                }
             }
-        };
-        Change {
-            text,
-            concealed: self.hint_concealed,
+            ReadKind::ImagePng => {
+                let image_png = if self.oversized {
+                    debug!(
+                        "clipboard: skipped oversized X11 image selection (over {} bytes)",
+                        self.max_bytes
+                    );
+                    None
+                } else {
+                    Some(self.buf)
+                };
+                Change {
+                    text: None,
+                    image_png,
+                    concealed: self.hint_concealed,
+                }
+            }
         }
     }
+}
+
+enum OwnedSelection {
+    Text(String),
+    ImagePng(Vec<u8>),
 }
 
 struct OutgoingIncr {
@@ -123,14 +169,15 @@ pub struct X11Backend {
     window: Window,
     atoms: Atoms,
     max_prop_bytes: usize,
-    owned_text: Option<String>,
+    image_cfg: SharedImageConfig,
+    owned: Option<OwnedSelection>,
     incoming: Option<IncomingRead>,
     outgoing_incr: HashMap<(Window, Atom), OutgoingIncr>,
     closed: bool,
 }
 
 impl X11Backend {
-    pub fn open() -> Result<Self, String> {
+    pub fn open(image_cfg: SharedImageConfig) -> Result<Self, String> {
         let (conn, screen_num) =
             RustConnection::connect(None).map_err(|e| format!("X11 connect failed: {e}"))?;
         let screen = conn
@@ -161,6 +208,8 @@ impl X11Backend {
             string: Atom::from(AtomEnum::STRING),
             text: intern(b"TEXT")?,
             text_plain_utf8: intern(b"text/plain;charset=utf-8")?,
+            text_plain: intern(b"text/plain")?,
+            image_png: intern(b"image/png")?,
             kde_password_hint: intern(b"x-kde-passwordManagerHint")?,
             prop_data: intern(b"DESKWEAVE_CLIP_DATA")?,
             prop_targets: intern(b"DESKWEAVE_CLIP_TARGETS")?,
@@ -211,7 +260,8 @@ impl X11Backend {
             window,
             atoms,
             max_prop_bytes,
-            owned_text: None,
+            image_cfg,
+            owned: None,
             incoming: None,
             outgoing_incr: HashMap::new(),
             closed: false,
@@ -247,7 +297,23 @@ impl X11Backend {
         if self.closed {
             return;
         }
-        self.owned_text = Some(text.to_owned());
+        self.owned = Some(OwnedSelection::Text(text.to_owned()));
+        self.outgoing_incr.clear();
+        if let Err(e) =
+            self.conn
+                .set_selection_owner(self.window, self.atoms.clipboard, x11rb::CURRENT_TIME)
+        {
+            debug!("clipboard: X11 set_selection_owner failed: {e}");
+            return;
+        }
+        let _ = self.conn.flush();
+    }
+
+    pub fn set_image(&mut self, png: &[u8]) {
+        if self.closed {
+            return;
+        }
+        self.owned = Some(OwnedSelection::ImagePng(png.to_vec()));
         self.outgoing_incr.clear();
         if let Err(e) =
             self.conn
@@ -295,7 +361,7 @@ impl X11Backend {
             }
             Event::SelectionClear(ev) => {
                 if ev.selection == self.atoms.clipboard && ev.owner == self.window {
-                    self.owned_text = None;
+                    self.owned = None;
                     self.outgoing_incr.clear();
                 }
                 None
@@ -353,6 +419,8 @@ impl X11Backend {
         if ev.target == self.atoms.targets {
             let mut has_utf8 = false;
             let mut has_string = false;
+            let mut has_other_text = false;
+            let mut has_image_png = false;
             let mut has_hint = false;
             let mut got_targets = false;
 
@@ -368,6 +436,13 @@ impl X11Backend {
                         has_utf8 = true;
                     } else if atom == self.atoms.string {
                         has_string = true;
+                    } else if atom == self.atoms.text
+                        || atom == self.atoms.text_plain_utf8
+                        || atom == self.atoms.text_plain
+                    {
+                        has_other_text = true;
+                    } else if atom == self.atoms.image_png {
+                        has_image_png = true;
                     } else if atom == self.atoms.kde_password_hint {
                         has_hint = true;
                     }
@@ -387,22 +462,34 @@ impl X11Backend {
                 );
             }
 
+            let has_text_target = has_utf8 || has_string || has_other_text;
+            let (images_enabled, max_image_bytes) = self.image_cfg.get();
             let next_target = if has_utf8 || !got_targets {
-                Some((self.atoms.utf8_string, TextFormat::Utf8))
+                Some((
+                    self.atoms.utf8_string,
+                    ReadKind::Text(TextFormat::Utf8),
+                    MAX_TEXT_BYTES,
+                ))
             } else if has_string {
                 if let Some(ref mut read) = self.incoming {
                     read.tried_latin1_fallback = true;
                 }
-                Some((self.atoms.string, TextFormat::Latin1))
+                Some((
+                    self.atoms.string,
+                    ReadKind::Text(TextFormat::Latin1),
+                    MAX_TEXT_BYTES,
+                ))
+            } else if !has_text_target && has_image_png && images_enabled && max_image_bytes > 0 {
+                Some((self.atoms.image_png, ReadKind::ImagePng, max_image_bytes))
             } else {
                 None
             };
 
             match next_target {
-                Some((atom, fmt)) => {
+                Some((atom, kind, max_bytes)) => {
                     if let Some(ref mut read) = self.incoming {
-                        read.text_target = Some((atom, fmt));
-                        read.format = fmt;
+                        read.kind = kind;
+                        read.max_bytes = max_bytes;
                     }
                     let _ = self.conn.convert_selection(
                         self.window,
@@ -415,7 +502,7 @@ impl X11Backend {
                 }
                 None => {
                     if let Some(ref mut read) = self.incoming {
-                        read.text_done = true;
+                        read.data_done = true;
                     }
                     let _ = self.conn.flush();
                     return self.maybe_finish_read();
@@ -440,7 +527,10 @@ impl X11Backend {
             return self.maybe_finish_read();
         }
 
-        if ev.target == self.atoms.utf8_string || ev.target == self.atoms.string {
+        if ev.target == self.atoms.utf8_string
+            || ev.target == self.atoms.string
+            || ev.target == self.atoms.image_png
+        {
             if ev.property == x11rb::NONE {
                 let try_fallback = ev.target == self.atoms.utf8_string
                     && self
@@ -450,8 +540,8 @@ impl X11Backend {
                 if try_fallback {
                     if let Some(ref mut read) = self.incoming {
                         read.tried_latin1_fallback = true;
-                        read.text_target = Some((self.atoms.string, TextFormat::Latin1));
-                        read.format = TextFormat::Latin1;
+                        read.kind = ReadKind::Text(TextFormat::Latin1);
+                        read.max_bytes = MAX_TEXT_BYTES;
                     }
                     let _ = self.conn.convert_selection(
                         self.window,
@@ -464,12 +554,12 @@ impl X11Backend {
                     return None;
                 }
                 if let Some(ref mut read) = self.incoming {
-                    read.text_done = true;
+                    read.data_done = true;
                 }
                 return self.maybe_finish_read();
             }
 
-            let max_longs = ((MAX_TEXT_BYTES + 1) / 4 + 1) as u32;
+            let max_longs = self.incoming.as_ref().map_or(1, IncomingRead::max_longs);
             let prop_res = self.read_property_full(self.window, self.atoms.prop_data, max_longs);
             if let Some(ref mut read) = self.incoming {
                 if let Ok(Some(reply)) = prop_res {
@@ -477,8 +567,8 @@ impl X11Backend {
                         read.in_incr = true;
                         return None;
                     }
-                    if reply.type_ == self.atoms.string {
-                        read.format = TextFormat::Latin1;
+                    if ev.target != self.atoms.image_png && reply.type_ == self.atoms.string {
+                        read.kind = ReadKind::Text(TextFormat::Latin1);
                     }
                     if reply.bytes_after > 0 {
                         read.oversized = true;
@@ -486,7 +576,7 @@ impl X11Backend {
                         read.push_bytes(&reply.value);
                     }
                 }
-                read.text_done = true;
+                read.data_done = true;
             }
             return self.maybe_finish_read();
         }
@@ -500,13 +590,13 @@ impl X11Backend {
             && ev.state == Property::NEW_VALUE
             && self.incoming.as_ref().is_some_and(|r| r.in_incr)
         {
-            let max_longs = ((MAX_TEXT_BYTES + 1) / 4 + 1) as u32;
+            let max_longs = self.incoming.as_ref().map_or(1, IncomingRead::max_longs);
             let done = match self.read_property_full(self.window, self.atoms.prop_data, max_longs) {
                 Ok(Some(reply)) => {
                     if let Some(ref mut read) = self.incoming {
                         if reply.value.is_empty() && reply.bytes_after == 0 {
                             read.in_incr = false;
-                            read.text_done = true;
+                            read.data_done = true;
                             true
                         } else {
                             if reply.bytes_after > 0 {
@@ -526,7 +616,7 @@ impl X11Backend {
             if done {
                 if let Some(ref mut read) = self.incoming {
                     read.in_incr = false;
-                    read.text_done = true;
+                    read.data_done = true;
                 }
                 return self.maybe_finish_read();
             }
@@ -565,7 +655,7 @@ impl X11Backend {
         let ready = self
             .incoming
             .as_ref()
-            .is_some_and(|r| r.text_done && !r.hint_pending);
+            .is_some_and(|r| r.data_done && !r.hint_pending);
         if ready {
             let read = self.incoming.take()?;
             Some(read.into_change())
@@ -581,7 +671,7 @@ impl X11Backend {
             ev.property
         };
 
-        let Some(ref text) = self.owned_text else {
+        let Some(ref owned) = self.owned else {
             self.send_selection_notify(&ev, x11rb::NONE);
             return;
         };
@@ -591,45 +681,69 @@ impl X11Backend {
         }
 
         if ev.target == self.atoms.targets {
-            let list: [Atom; 5] = [
-                self.atoms.targets,
-                self.atoms.utf8_string,
-                self.atoms.string,
-                self.atoms.text_plain_utf8,
-                self.atoms.text,
-            ];
-            let mut bytes = Vec::with_capacity(list.len() * 4);
-            for atom in list {
-                bytes.extend_from_slice(&atom.to_ne_bytes());
-            }
+            let mut bytes = Vec::with_capacity(20);
+            let count = match owned {
+                OwnedSelection::Text(_) => {
+                    let list: [Atom; 5] = [
+                        self.atoms.targets,
+                        self.atoms.utf8_string,
+                        self.atoms.string,
+                        self.atoms.text_plain_utf8,
+                        self.atoms.text,
+                    ];
+                    for atom in list {
+                        bytes.extend_from_slice(&atom.to_ne_bytes());
+                    }
+                    list.len() as u32
+                }
+                OwnedSelection::ImagePng(_) => {
+                    let list: [Atom; 2] = [self.atoms.targets, self.atoms.image_png];
+                    for atom in list {
+                        bytes.extend_from_slice(&atom.to_ne_bytes());
+                    }
+                    list.len() as u32
+                }
+            };
             let _ = self.conn.change_property(
                 PropMode::REPLACE,
                 ev.requestor,
                 property,
                 AtomEnum::ATOM,
                 32,
-                list.len() as u32,
+                count,
                 &bytes,
             );
             self.send_selection_notify(&ev, property);
             return;
         }
 
-        let (reply_type, data) = if ev.target == self.atoms.utf8_string
-            || ev.target == self.atoms.text_plain_utf8
-            || ev.target == self.atoms.text
-        {
-            let ty = if ev.target == self.atoms.text {
-                self.atoms.utf8_string
-            } else {
-                ev.target
-            };
-            (ty, text.as_bytes().to_vec())
-        } else if ev.target == self.atoms.string {
-            (self.atoms.string, encode_latin1(text))
-        } else {
-            self.send_selection_notify(&ev, x11rb::NONE);
-            return;
+        let (reply_type, data) = match owned {
+            OwnedSelection::Text(text) => {
+                if ev.target == self.atoms.utf8_string
+                    || ev.target == self.atoms.text_plain_utf8
+                    || ev.target == self.atoms.text
+                {
+                    let ty = if ev.target == self.atoms.text {
+                        self.atoms.utf8_string
+                    } else {
+                        ev.target
+                    };
+                    (ty, text.as_bytes().to_vec())
+                } else if ev.target == self.atoms.string {
+                    (self.atoms.string, encode_latin1(text))
+                } else {
+                    self.send_selection_notify(&ev, x11rb::NONE);
+                    return;
+                }
+            }
+            OwnedSelection::ImagePng(png) => {
+                if ev.target == self.atoms.image_png {
+                    (self.atoms.image_png, png.clone())
+                } else {
+                    self.send_selection_notify(&ev, x11rb::NONE);
+                    return;
+                }
+            }
         };
 
         if data.len() <= self.max_prop_bytes {
@@ -719,5 +833,16 @@ mod tests {
         r.push_bytes(b"b");
         assert!(r.oversized);
         assert!(r.into_change().text.is_none());
+
+        let mut img = IncomingRead::new();
+        img.kind = ReadKind::ImagePng;
+        img.max_bytes = 128;
+        img.push_bytes(&[1u8; 128]);
+        assert!(!img.oversized);
+        img.push_bytes(&[2u8]);
+        assert!(img.oversized);
+        let ch = img.into_change();
+        assert!(ch.text.is_none());
+        assert!(ch.image_png.is_none());
     }
 }

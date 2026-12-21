@@ -23,12 +23,13 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_source_v1::{self, ZwlrDataControlSourceV1},
 };
 
-use super::{Change, MAX_TEXT_BYTES, is_kde_password_hint_value};
+use super::{Change, MAX_TEXT_BYTES, SharedImageConfig, is_kde_password_hint_value};
 
 const KDE_PASSWORD_HINT_MIME: &str = "x-kde-passwordManagerHint";
 const HINT_MAX_BYTES: usize = 64;
 
 pub const TEXT_MIME_PRIORITY: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+pub const IMAGE_PNG_MIME: &str = "image/png";
 
 /// Chooses the best text MIME type from an offer's advertised list.
 pub fn choose_text_mime(mimes: &[String]) -> Option<&'static str> {
@@ -36,6 +37,19 @@ pub fn choose_text_mime(mimes: &[String]) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|candidate| mimes.iter().any(|m| m == candidate))
+}
+
+/// Returns whether the offer advertises any text MIME type (text wins over images).
+pub fn has_any_text_mime(mimes: &[String]) -> bool {
+    choose_text_mime(mimes).is_some()
+        || mimes
+            .iter()
+            .any(|m| m.starts_with("text/") || m == "STRING" || m == "TEXT")
+}
+
+/// Returns whether an offer should be read as `image/png` (no text type present).
+pub fn should_read_image_png(mimes: &[String]) -> bool {
+    !has_any_text_mime(mimes) && mimes.iter().any(|m| m == IMAGE_PNG_MIME)
 }
 
 /// Non-owning fd wrapper for the Wayland display socket.
@@ -95,14 +109,19 @@ struct InitState {
     wlr_manager: Option<ZwlrDataControlManagerV1>,
 }
 
+enum OwnedSelection {
+    Text(String),
+    ImagePng(Vec<u8>),
+}
+
 struct RuntimeState {
     /// Offers introduced by `data_offer` before `selection` or `primary_selection` claims them.
     ext_offers: Vec<(ExtDataControlOfferV1, Vec<String>)>,
     wlr_offers: Vec<(ZwlrDataControlOfferV1, Vec<String>)>,
     /// Latest selection offer waiting to be read by `next_change`.
     pending_selection: Option<PendingOffer>,
-    /// Current text we own (served via `send(mime, fd)`).
-    owned_text: Option<String>,
+    /// Current selection we own (served via `send(mime, fd)`).
+    owned: Option<OwnedSelection>,
     /// Ready outgoing selections that were cancelled (unused queue placeholder).
     finished: bool,
     /// Offers that came in while a read is active; keeps only the newest.
@@ -115,7 +134,7 @@ impl RuntimeState {
             ext_offers: Vec::new(),
             wlr_offers: Vec::new(),
             pending_selection: None,
-            owned_text: None,
+            owned: None,
             finished: false,
             ready_changes: VecDeque::new(),
         }
@@ -148,11 +167,12 @@ pub struct WaylandBackend {
     _seat: wl_seat::WlSeat,
     _init_queue: EventQueue<InitState>,
     protocol: Protocol,
+    image_cfg: SharedImageConfig,
     state: RuntimeState,
 }
 
 impl WaylandBackend {
-    pub fn open() -> Result<Self, String> {
+    pub fn open(image_cfg: SharedImageConfig) -> Result<Self, String> {
         let conn =
             Connection::connect_to_env().map_err(|e| format!("Wayland connect failed: {e}"))?;
         let mut init_queue: EventQueue<InitState> = conn.new_event_queue();
@@ -210,6 +230,7 @@ impl WaylandBackend {
             _seat: seat,
             _init_queue: init_queue,
             protocol,
+            image_cfg,
             state: RuntimeState::new(),
         };
         // Consume the initial selection event that data-control sends on bind so enabling
@@ -289,7 +310,12 @@ impl WaylandBackend {
         let mimes = offer.mimes();
         let has_hint = mimes.iter().any(|m| m == KDE_PASSWORD_HINT_MIME);
         let text_mime = choose_text_mime(mimes);
-        if text_mime.is_none() {
+        let (images_enabled, max_image_bytes) = self.image_cfg.get();
+        let read_image = text_mime.is_none()
+            && images_enabled
+            && max_image_bytes > 0
+            && should_read_image_png(mimes);
+        if text_mime.is_none() && !read_image {
             offer.destroy();
             return None;
         }
@@ -304,28 +330,57 @@ impl WaylandBackend {
             }
         }
 
-        let mime = text_mime?;
         let (rfd, wfd) = make_nonblock_pipe().ok()?;
+        let (mime, max_bytes) = if let Some(m) = text_mime {
+            (m, MAX_TEXT_BYTES)
+        } else {
+            (IMAGE_PNG_MIME, max_image_bytes)
+        };
         offer.receive(mime.to_owned(), &wfd);
         let _ = self.conn.flush();
         drop(wfd);
         offer.destroy();
 
-        let text = match self.read_pipe_while_dispatching(rfd, MAX_TEXT_BYTES).await {
-            Ok(Some(bytes)) => String::from_utf8(bytes).ok(),
-            Ok(None) => {
-                debug!(
-                    "clipboard: skipped oversized Wayland selection (over {MAX_TEXT_BYTES} bytes)"
-                );
-                None
-            }
-            Err(e) => {
-                debug!("clipboard: Wayland offer pipe read error: {e}");
-                None
-            }
-        };
-
-        Some(Change { text, concealed })
+        let res = self.read_pipe_while_dispatching(rfd, max_bytes).await;
+        if text_mime.is_some() {
+            let text = match res {
+                Ok(Some(bytes)) => String::from_utf8(bytes).ok(),
+                Ok(None) => {
+                    debug!(
+                        "clipboard: skipped oversized Wayland selection (over {MAX_TEXT_BYTES} bytes)"
+                    );
+                    None
+                }
+                Err(e) => {
+                    debug!("clipboard: Wayland offer pipe read error: {e}");
+                    None
+                }
+            };
+            Some(Change {
+                text,
+                image_png: None,
+                concealed,
+            })
+        } else {
+            let image_png = match res {
+                Ok(Some(bytes)) => Some(bytes),
+                Ok(None) => {
+                    debug!(
+                        "clipboard: skipped oversized Wayland image selection (over {max_bytes} bytes)"
+                    );
+                    None
+                }
+                Err(e) => {
+                    debug!("clipboard: Wayland image offer pipe read error: {e}");
+                    None
+                }
+            };
+            Some(Change {
+                text: None,
+                image_png,
+                concealed,
+            })
+        }
     }
 
     async fn read_pipe_while_dispatching(
@@ -383,7 +438,16 @@ impl WaylandBackend {
     }
 
     pub fn set_text(&mut self, text: &str) {
-        self.state.owned_text = Some(text.to_owned());
+        self.state.owned = Some(OwnedSelection::Text(text.to_owned()));
+        self.set_selection_mimes(TEXT_MIME_PRIORITY);
+    }
+
+    pub fn set_image(&mut self, png: &[u8]) {
+        self.state.owned = Some(OwnedSelection::ImagePng(png.to_vec()));
+        self.set_selection_mimes(&[IMAGE_PNG_MIME]);
+    }
+
+    fn set_selection_mimes(&mut self, mimes: &[&str]) {
         match self.protocol {
             Protocol::Ext {
                 ref manager,
@@ -394,7 +458,7 @@ impl WaylandBackend {
                     old.destroy();
                 }
                 let src = manager.create_data_source(&self.qh, ());
-                for mime in TEXT_MIME_PRIORITY {
+                for mime in mimes {
                     src.offer((*mime).to_owned());
                 }
                 device.set_selection(Some(&src));
@@ -409,7 +473,7 @@ impl WaylandBackend {
                     old.destroy();
                 }
                 let src = manager.create_data_source(&self.qh, ());
-                for mime in TEXT_MIME_PRIORITY {
+                for mime in mimes {
                     src.offer((*mime).to_owned());
                 }
                 device.set_selection(Some(&src));
@@ -581,13 +645,17 @@ impl Dispatch<ExtDataControlSourceV1, ()> for RuntimeState {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            ext_data_control_source_v1::Event::Send { mime_type, fd } => {
-                if TEXT_MIME_PRIORITY.contains(&mime_type.as_str())
-                    && let Some(ref text) = state.owned_text
+            ext_data_control_source_v1::Event::Send { mime_type, fd } => match state.owned {
+                Some(OwnedSelection::Text(ref text))
+                    if TEXT_MIME_PRIORITY.contains(&mime_type.as_str()) =>
                 {
                     spawn_pipe_writer(fd, text.as_bytes().to_vec());
                 }
-            }
+                Some(OwnedSelection::ImagePng(ref png)) if mime_type == IMAGE_PNG_MIME => {
+                    spawn_pipe_writer(fd, png.clone());
+                }
+                _ => {}
+            },
             ext_data_control_source_v1::Event::Cancelled => {
                 proxy.destroy();
             }
@@ -661,13 +729,17 @@ impl Dispatch<ZwlrDataControlSourceV1, ()> for RuntimeState {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            zwlr_data_control_source_v1::Event::Send { mime_type, fd } => {
-                if TEXT_MIME_PRIORITY.contains(&mime_type.as_str())
-                    && let Some(ref text) = state.owned_text
+            zwlr_data_control_source_v1::Event::Send { mime_type, fd } => match state.owned {
+                Some(OwnedSelection::Text(ref text))
+                    if TEXT_MIME_PRIORITY.contains(&mime_type.as_str()) =>
                 {
                     spawn_pipe_writer(fd, text.as_bytes().to_vec());
                 }
-            }
+                Some(OwnedSelection::ImagePng(ref png)) if mime_type == IMAGE_PNG_MIME => {
+                    spawn_pipe_writer(fd, png.clone());
+                }
+                _ => {}
+            },
             zwlr_data_control_source_v1::Event::Cancelled => {
                 proxy.destroy();
             }
@@ -701,5 +773,23 @@ mod tests {
         );
         assert_eq!(choose_text_mime(&mimes(&["image/png"])), None);
         assert_eq!(choose_text_mime(&[]), None);
+    }
+
+    #[test]
+    fn image_mime_selection_prefers_text() {
+        let mimes = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(should_read_image_png(&mimes(&["image/png"])));
+        assert!(!should_read_image_png(&mimes(&["image/png", "text/plain"])));
+        assert!(!should_read_image_png(&mimes(&[
+            "image/png",
+            "UTF8_STRING"
+        ])));
+        assert!(!should_read_image_png(&mimes(&[
+            "image/png",
+            "text/plain;charset=utf-8"
+        ])));
+        assert!(!should_read_image_png(&mimes(&["image/png", "text/html"])));
+        assert!(!should_read_image_png(&mimes(&["text/plain"])));
+        assert!(!should_read_image_png(&mimes(&[])));
     }
 }
