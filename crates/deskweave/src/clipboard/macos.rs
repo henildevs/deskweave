@@ -80,6 +80,8 @@ pub struct MacosBackend {
     image_cfg: SharedImageConfig,
     last_change_count: isize,
     interval: Option<Interval>,
+    /// Checks in a row that found the pasteboard changed but still empty (see `next_change`).
+    empty_reads: u8,
 }
 
 impl MacosBackend {
@@ -90,6 +92,7 @@ impl MacosBackend {
             image_cfg,
             last_change_count,
             interval: None,
+            empty_reads: 0,
         })
     }
 
@@ -111,7 +114,6 @@ impl MacosBackend {
             if count == self.last_change_count {
                 continue;
             }
-            self.last_change_count = count;
 
             let types: Vec<String> = pb
                 .types()
@@ -124,6 +126,17 @@ impl MacosBackend {
                     out
                 })
                 .unwrap_or_default();
+
+            // A writer that calls `clearContents` and then `setString` bumps `changeCount` only on
+            // the clear. A check that lands between the two sees a changed but empty pasteboard;
+            // marking that count as handled would lose the text that arrives a moment later
+            // (review fix, PR #12). So look again on the next checks, at most 4 times (2 s).
+            if types.is_empty() && self.empty_reads < 4 {
+                self.empty_reads += 1;
+                continue;
+            }
+            self.empty_reads = 0;
+            self.last_change_count = count;
 
             if is_remote_types(&types) {
                 debug!("clipboard: skipping Universal Clipboard remote item");

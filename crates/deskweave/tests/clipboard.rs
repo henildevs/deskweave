@@ -760,11 +760,15 @@ impl Drop for X11ConcealedOwner {
 #[cfg(target_os = "macos")]
 fn set_macos_concealed(text: &str) {
     let script = format!(
+        // One atomic write (an item with both types), like a real password manager; writing the
+        // text and the marker in two steps let the daemon read in between (review fix, PR #12).
         r#"ObjC.import('AppKit');
 var pb = $.NSPasteboard.generalPasteboard;
+var item = $.NSPasteboardItem.alloc.init;
+item.setStringForType($( '{text}' ), $.NSPasteboardTypeString);
+item.setStringForType($( '1' ), $( 'org.nspasteboard.ConcealedType' ));
 pb.clearContents;
-pb.setStringForType($( '{text}' ), $.NSPasteboardTypeString);
-pb.setStringForType($( '1' ), $( 'org.nspasteboard.ConcealedType' ));
+pb.writeObjects($([item]));
 "#
     );
     let status = Command::new("osascript")
