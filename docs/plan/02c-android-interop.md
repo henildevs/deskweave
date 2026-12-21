@@ -35,7 +35,8 @@ it differs. Package name: `org.kde.kdeconnect_tp`.
 ## CI job `android`
 
 - Runner `ubuntu-24.04`, time limit 40 minutes.
-- Steps: checkout, `rustup show active-toolchain`, rust-cache, `cargo build --release --locked`,
+- Steps: checkout, the same Rust toolchain cache step the other jobs use (added in plan 02b),
+  `rustup show active-toolchain`, rust-cache, `cargo build --release --locked`,
   enable KVM (the udev-rule step from the emulator-runner README), then
   `reactivecircus/android-emulator-runner` pinned to `c9c93e6ba9c4194322e114c40970d5983d9a07cc`
   (v2.38.0) with `api-level: 34`, `target: default` (plain AOSP, **no Google APIs**),
@@ -64,9 +65,10 @@ regex. Also `wait_text <regex>` (same search, no tap) and `has_text <regex>` (on
 Keep every dump under a numbered file name for the failure artifact.
 
 **Steps:**
-1. Start `deskweaved` with fresh folders, `DESKWEAVE_TCP_PORT=1716`,
-   `DESKWEAVE_DISCOVERY_TARGETS=` (empty), `DESKWEAVE_LOG=deskweave=debug`. Read `DW_ID` from
-   the ready line.
+1. Start `deskweaved` with fresh folders, `{"mdns": false}` in its `config.json`,
+   `DESKWEAVE_TCP_PORT=1716`, `DESKWEAVE_UDP_PORT=0`, `DESKWEAVE_DISCOVERY_TARGETS=` (empty),
+   `DESKWEAVE_LOG=deskweave=debug`. Read `DW_ID` from the ready line. (Discovery stays off so
+   the only link is the one this script makes; plan 02b covers discovery.)
 2. Install the pinned APK (`adb install -r`). Grant
    `android.permission.POST_NOTIFICATIONS` with `adb shell pm grant`. Start the app with
    `adb shell monkey -p org.kde.kdeconnect_tp -c android.intent.category.LAUNCHER 1`. Dismiss
