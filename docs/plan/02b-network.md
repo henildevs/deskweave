@@ -250,6 +250,33 @@ outgoing connection with the target ID known. Do not send queries on a timer.
   `deskweave-linux-x86_64` and `deskweave-macos-x86_64`, `retention-days: 30`,
   `if-no-files-found: error`.
 
+## CI speed
+
+Measured on PR #4 (run 50859928023): `macos-intel` 249 s (release build 90 s, tests 51 s,
+`budget.sh` 41 s, toolchain install 25 s), `interop` 126 s (`apt-get install` 52 s), `linux`
+79 s (`budget.sh` 40 s). The slowest job sets the wall time. Make these changes, and nothing
+that weakens a check or a budget:
+
+1. **Overlap the budget run with the tests** in `linux` and `macos-intel`: build release
+   first, start `scripts/budget.sh target/release` in the background writing to a log, run
+   `cargo test`, then wait for the budget process, print its log, and fail the step if either
+   failed. The budget measures only its own daemon's CPU time, so tests running beside it do
+   not change the result. Use a different `DESKWEAVE_RUNTIME_DIR` (the script already makes
+   its own temp folders) and keep the budget daemon on its default ports; no test may use
+   TCP or UDP port 1716 or mDNS port 5353 without an override.
+2. **Cache the Rust toolchain** in `linux`, `macos-intel`, `interop` and `lint`: cache
+   `~/.rustup/toolchains` and `~/.rustup/update-hashes` with `actions/cache` (pinned by SHA,
+   latest v4 or v5 release), keyed on the runner OS and the hash of `rust-toolchain.toml`,
+   restored before `rustup show active-toolchain`.
+3. **Cache the apt packages** of `interop` with `actions/cache` on a folder of `.deb` files
+   (download with `apt-get install --download-only -o Dir::Cache::archives=<folder>`, then
+   install from it), keyed on the package list. Do not add a third-party apt action.
+4. **Skip CI for documentation-only pushes to `main`**: on the `push` trigger only, add
+   `paths-ignore: ['docs/**', '**.md']`. Pull requests keep running every job.
+5. Keep `lto = "fat"`: thin LTO measured no faster for our crates and 6.7% bigger.
+
+Report the before and after duration of each job in the PR body (one table).
+
 ## Budgets
 
 No change: 1 thread, ≤ 20 ms CPU in 30 s idle, Linux RSS ≤ 6 MiB, macOS ≤ 8 MiB, binaries
@@ -269,4 +296,5 @@ exactly as above, and the network-change behaviour.
 - [ ] Interop step 13 passes against real KDE Connect, or is skipped with a stated reason.
 - [ ] CI uploads both artifacts; the PR body links them.
 - [ ] Budgets pass, with mDNS on.
+- [ ] CI speed changes are in, and the PR body has the before/after job durations.
 - [ ] The PR body has the TwinDesk mapping for the five TwinDesk test files above.
