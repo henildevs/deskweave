@@ -269,10 +269,118 @@ sys.exit(1)
     echo "  skipped step 13: avahi-daemon is not running"
   fi
 
-  echo "Stopping kdeconnectd"
-  kill "$KDE_PID" 2>/dev/null || true
-  wait "$KDE_PID" 2>/dev/null || true
-  KDE_PID=""
+  echo "Step 14: Clipboard interop with kdeconnectd (separate Xvfb displays)"
+  if command -v Xvfb >/dev/null 2>&1 && command -v xclip >/dev/null 2>&1; then
+    XVFB_KDE_PID=""
+    XVFB_DW_PID=""
+    cleanup_step14() {
+      local rc=$?
+      for p in "$XVFB_DW_PID" "$XVFB_KDE_PID"; do
+        if [[ -n "$p" ]] && kill -0 "$p" 2>/dev/null; then
+          kill "$p" 2>/dev/null || true
+          wait "$p" 2>/dev/null || true
+        fi
+      done
+      if (( rc != 0 )); then
+        dump_logs
+      fi
+      if [[ -n "$DW_PID" ]] && kill -0 "$DW_PID" 2>/dev/null; then
+        kill "$DW_PID" 2>/dev/null || true
+        wait "$DW_PID" 2>/dev/null || true
+      fi
+      if [[ -n "$KDE_PID" ]] && kill -0 "$KDE_PID" 2>/dev/null; then
+        kill "$KDE_PID" 2>/dev/null || true
+        wait "$KDE_PID" 2>/dev/null || true
+      fi
+      exit "$rc"
+    }
+    trap cleanup_step14 EXIT
+
+    echo "  Stopping offscreen kdeconnectd and restarting with QT_QPA_PLATFORM=xcb"
+    kill "$KDE_PID" 2>/dev/null || true
+    wait "$KDE_PID" 2>/dev/null || true
+    KDE_PID=""
+
+    Xvfb :93 -screen 0 640x480x24 -nolisten tcp >"${TMP_ROOT}/xvfb-kde.log" 2>&1 &
+    XVFB_KDE_PID=$!
+    Xvfb :94 -screen 0 640x480x24 -nolisten tcp >"${TMP_ROOT}/xvfb-dw.log" 2>&1 &
+    XVFB_DW_PID=$!
+    x14_ready() {
+      [[ -S /tmp/.X11-unix/X93 && -S /tmp/.X11-unix/X94 ]]
+    }
+    wait_for "Xvfb :93 and :94 for step 14" 10 x14_ready
+
+    env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb DISPLAY=:93 "$KDE_BIN" >>"$KDE_LOG" 2>&1 &
+    KDE_PID=$!
+    wait_for "org.kde.kdeconnect D-Bus name (xcb)" 10 kde_bus_ready
+    wait_for "kdeconnect-cli --my-id (xcb)" 10 get_kde_id
+
+    rm -rf "${TMP_ROOT}/dw-cfg" "${TMP_ROOT}/dw-data" "${TMP_ROOT}/dw-rt"
+    mkdir -p "${TMP_ROOT}/dw-cfg" "${TMP_ROOT}/dw-data" "${TMP_ROOT}/dw-rt"
+    chmod 700 "${TMP_ROOT}/dw-rt"
+    printf "{\"mdns\":false,\"clipboard\":{\"sync\":true}}\n" > "${TMP_ROOT}/dw-cfg/config.json"
+
+    export DISPLAY=:94
+    unset WAYLAND_DISPLAY || true
+    start_deskweaved
+    echo "  DW_ID (step 14)=$DW_ID"
+
+    clip_out="$("$CLI_BIN" clipboard)"
+    echo "  deskweave clipboard: $clip_out"
+    grep -q "backend x11" <<<"$clip_out"
+
+    "$CLI_BIN" connect 127.0.0.1:1716
+    step14_connected() {
+      kdeconnect-cli -l 2>/dev/null | grep "$DW_ID" | grep -qi "reachable" &&
+        [[ "$(dw_device_field "$KDE_ID" connected)" == "true" ]]
+    }
+    wait_for "step 14 both connected" 10 step14_connected
+
+    "$CLI_BIN" pair "$KDE_ID"
+    sleep 0.5
+    gdbus call --session --dest org.kde.kdeconnect \
+      --object-path "/modules/kdeconnect/devices/${DW_ID}" \
+      --method org.kde.kdeconnect.device.acceptPairing
+    step14_paired() {
+      kde_is_paired "$DW_ID" &&
+        [[ "$(dw_device_field "$KDE_ID" pair_state)" == "paired" ]]
+    }
+    wait_for "step 14 both paired" 10 step14_paired
+    sleep 0.5
+
+    # KDE -> Deskweave
+    KDE_TEXT="from-kde-to-deskweave-14"
+    printf "%s" "$KDE_TEXT" | env -u WAYLAND_DISPLAY DISPLAY=:93 xclip -selection clipboard >/dev/null 2>&1
+    step14_k2d() {
+      [[ "$(env -u WAYLAND_DISPLAY DISPLAY=:94 xclip -o -selection clipboard 2>/dev/null || true)" == "$KDE_TEXT" ]]
+    }
+    wait_for "Deskweave receives clipboard from kdeconnectd" 10 step14_k2d
+
+    # Deskweave -> KDE
+    DW_TEXT="from-deskweave-to-kde-14"
+    printf "%s" "$DW_TEXT" | env -u WAYLAND_DISPLAY DISPLAY=:94 xclip -selection clipboard >/dev/null 2>&1
+    step14_d2k() {
+      [[ "$(env -u WAYLAND_DISPLAY DISPLAY=:93 xclip -o -selection clipboard 2>/dev/null || true)" == "$DW_TEXT" ]]
+    }
+    wait_for "kdeconnectd receives clipboard from Deskweave" 10 step14_d2k
+
+    "$CLI_BIN" stop
+    wait "$DW_PID" || true
+    DW_PID=""
+    kill "$KDE_PID" 2>/dev/null || true
+    wait "$KDE_PID" 2>/dev/null || true
+    KDE_PID=""
+    kill "$XVFB_DW_PID" "$XVFB_KDE_PID" 2>/dev/null || true
+    wait "$XVFB_DW_PID" "$XVFB_KDE_PID" 2>/dev/null || true
+    XVFB_DW_PID=""
+    XVFB_KDE_PID=""
+  else
+    echo "  skipped step 14: Xvfb or xclip not installed"
+    echo "Stopping kdeconnectd"
+    kill "$KDE_PID" 2>/dev/null || true
+    wait "$KDE_PID" 2>/dev/null || true
+    KDE_PID=""
+  fi
 
   echo "Interop test passed"
 '
