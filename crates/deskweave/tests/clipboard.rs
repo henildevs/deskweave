@@ -685,10 +685,13 @@ fn incoming_and_no_echo() {
     wait_for_clipboard(&mode, sample, Duration::from_secs(2));
 
     // No echo back within 1 s.
-    assert!(
-        peer.recv_clipboard(Duration::from_secs(1)).is_none(),
-        "daemon echoed incoming clipboard text back to peer"
-    );
+    if let Some(pkt) = peer.recv_clipboard(Duration::from_secs(1)) {
+        let len = pkt.body_str("content").map_or(0, str::len);
+        panic!(
+            "daemon echoed clipboard packet {} ({len} bytes) back to peer",
+            pkt.packet_type
+        );
+    }
     assert!(
         !d.stderr_text().contains(sample),
         "daemon logged clipboard text"

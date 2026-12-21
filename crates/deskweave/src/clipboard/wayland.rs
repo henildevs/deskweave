@@ -212,7 +212,12 @@ impl WaylandBackend {
             protocol,
             state: RuntimeState::new(),
         };
-        let _ = backend.queue.dispatch_pending(&mut backend.state);
+        // Consume the initial selection event that data-control sends on bind so enabling
+        // sync matches X11 and macOS by reacting only to changes made afterwards.
+        if let Err(e) = backend.queue.roundtrip(&mut backend.state) {
+            return Err(format!("Wayland initial roundtrip failed: {e}"));
+        }
+        backend.state.set_pending_selection(None);
         Ok(backend)
     }
 
