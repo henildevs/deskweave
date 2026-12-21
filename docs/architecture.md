@@ -1,0 +1,206 @@
+# Deskweave architecture
+
+These decisions apply to every task. Only the architect changes this file. A plan may narrow a
+rule for its task; it never silently breaks one.
+
+## 1. Goal and priorities
+
+One app that does what TwinDesk does for computers and Android phones (see
+`twindesk-reference.md`), as light as possible. When two goals conflict, this order wins:
+
+1. **Security.** Nothing reaches a device that is not paired. No shortcuts in crypto.
+2. **Lightness.** Small idle memory, zero idle CPU, small binaries. Measured in CI (section 9).
+3. **Feature parity with TwinDesk** on the supported platforms.
+4. Code size and simplicity.
+
+## 2. Platforms
+
+| Tier | Platform | Notes |
+|---|---|---|
+| 1 | Linux x86-64: X11, and Wayland on GNOME 45+, KDE Plasma 6.1+, wlroots (sway, Hyprland) | Main development platform |
+| 1 | macOS 13+ on Intel (`x86_64-apple-darwin`) | macOS 26 is the last Intel release. Rust has this target at Tier 2 since 1.90, so our CI is the safety net. |
+| 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
+| 2 (later) | Apple-silicon macOS, Linux arm64 | Should mostly just build |
+| 2 (later) | Browser page for iPhone and others | Late milestone |
+| Not planned | Windows, native iOS app | |
+
+Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
+
+## 3. Processes
+
+| Binary | Crate | Runs | Holds |
+|---|---|---|---|
+| `deskweaved` | `crates/deskweave` | Always, started at login | Network, pairing, input, clipboard, files, notifications, phone link, tray icon |
+| `deskweave` | `crates/deskweave` | When run | Command-line control. Talks to the daemon over the control socket. |
+| `deskweave-ui` | `crates/deskweave-ui` (later) | Only while the settings window is open | Slint UI. Exits when the window closes. |
+| `deskweave-media` | `crates/deskweave-media` (later) | Only during a screen, audio or phone-view session | Capture, codecs, WebRTC, rendering. One process per session. |
+
+Rules:
+- Heavy libraries (Slint, wgpu, codecs, WebRTC) are **never linked into `deskweaved`**. That is
+  why the UI and media are separate crates and binaries.
+- The UI and media processes talk to the daemon over the control socket (section 6). They hold
+  no keys. The daemon gives a media process only the session keys it needs.
+- `deskweave` and `deskweaved` live in one package so that integration tests can start both
+  (`CARGO_BIN_EXE_*`).
+
+## 4. Network protocol
+
+### 4.1 One protocol: KDE Connect v8
+
+All devices, computers and phones alike, speak KDE Connect protocol version 8
+([spec](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md)):
+
+- **Discovery:** UDP broadcast of `kdeconnect.identity` on port 1716, plus mDNS
+  `_kdeconnect._udp`. Listen on TCP 1716. If 1716 is busy (for example GSConnect runs on the
+  same machine), use the first free port in 1716–1764 and announce it in `tcpPort`.
+- **Connection:** TCP, identity with `targetDeviceId`, then TLS with the roles swapped as the
+  spec says, then identity again inside TLS. Newline-terminated JSON packets.
+- **Pairing:** `kdeconnect.pair` with `timestamp`, rejected if more than 30 minutes off. Show
+  the spec's 8-character verification code on both sides.
+- **Payloads** (files and large data): the spec's payload transfer on a separate TLS connection,
+  ports 1739–1764.
+
+Phones use the standard `kdeconnect.*` packets. Computer-to-computer features use our own
+packet types named `deskweave.<feature>.<action>`, listed in `incomingCapabilities` and
+`outgoingCapabilities`. Other KDE Connect clients ignore them. Our packet types are specified
+in the plan that introduces them and collected in `docs/protocol.md`.
+
+### 4.2 Our own TLS layer, not `kdeconnect-proto`'s
+
+The crate `kdeconnect-proto` 0.2.1 (MIT) has usable packet definitions, but its certificate
+verifier accepts every TLS handshake signature without checking it
+(`verify_tls12_signature`/`verify_tls13_signature` return valid unconditionally). Certificates
+are public, so anyone who has seen a paired device's certificate could impersonate it.
+Therefore:
+
+- We implement the KDE Connect transport ourselves with `rustls` 0.23 and the **`ring`** crypto
+  provider (no `aws-lc-rs`, no C build tools).
+- Our certificate verifiers check the handshake signature with the provider's real algorithms
+  (`rustls::crypto::verify_tls12_signature` / `verify_tls13_signature`), then pin the peer
+  certificate.
+- We may copy packet structs from `kdeconnect-proto` with an MIT notice. We do not depend on it.
+- A regression test must show that presenting a paired device's certificate without its
+  private key fails.
+
+### 4.3 Identity and keys
+
+- Device ID: 32 lowercase hex characters from a random UUID, also the certificate's Common
+  Name, as the spec requires.
+- Own key: ECDSA P-256 through `rcgen`. Peers may present RSA or ECDSA certificates; accept both.
+  The KDE Connect interop test (milestone 2) decides whether stock KDE Connect accepts our
+  P-256 certificate. If it does not, we switch to RSA-2048, and the milestone 2 plan says how.
+- Trust store: one file per paired device holding its full certificate DER. Pinning compares
+  the SHA-256 of the full certificate.
+
+### 4.4 Abuse limits (from TwinDesk `SECURITY.md`)
+
+- At most 5 failed pairing attempts per remote address per 10 minutes.
+- An unpaired connection that has not finished pairing within 70 s is closed.
+- At most 16 open unpaired connections per remote address.
+- From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
+  Everything else is dropped and logged at `debug`.
+
+### 4.5 Fast input lane (computer to computer)
+
+Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk's tdv2
+(`native/tdfast/src/wire.rs`, `docs/protocol.md`):
+
+- AES-256-GCM, a 64-bit sequence number in the nonce, a 64-packet replay window, at most 1200
+  bytes per datagram.
+- **The keys come from the TLS session** through the exporter
+  (`export_keying_material`, label `EXPORTER-deskweave-input-lane-v1`), one key per direction.
+  No key is ever sent in a packet.
+- The milestone that adds the lane gives the exact wire format and its own test vectors.
+
+## 5. Runtime and code rules
+
+- **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
+  plan lists. Do no blocking work on the runtime thread; there is no blocking pool by design.
+- **No polling** where an event source exists. No timer ticks faster than once per second
+  unless a plan says so.
+- **Idle links are quiet.** No application-level pings. Use TCP keepalive (60 s) to detect dead
+  peers. This follows TwinDesk's quiet links (`shared/quiet.js`).
+- **Lazy features.** Every feature is off on a new install. A feature that is off starts no
+  task, opens no socket and loads nothing heavy. This follows TwinDesk's
+  `shared/test/lazy-features.js` rule.
+- **Command-line parsing** by hand over `std::env::args`. No `clap`.
+- **Logging:** `log` plus `env_logger` (no default features), filter from the environment
+  variable `DESKWEAVE_LOG`, default `info`, to stderr.
+- **Serialisation:** `serde` and `serde_json` only. Config files are JSON.
+- **Errors:** plain enums with `std::fmt::Display` and `std::error::Error`. No `anyhow` or
+  `thiserror`.
+- Any new dependency must appear in the plan of the task that adds it, with its exact version
+  and features.
+
+## 6. Local control: the control socket
+
+- A Unix socket: `ctl.sock` in the runtime folder (section 7). The folder is `0700` and the
+  socket `0600`, so only the same user can connect.
+- Newline-delimited JSON. Each request has an `id` and a `cmd`. Each response echoes the `id`.
+- One running daemon per user: a new daemon that can connect to an existing socket exits.
+- The exact commands are specified in `docs/plan/01-skeleton-ci.md` and extended by later plans.
+  This is also where TwinDesk's Local API (`docs/local-api.md`) ends up.
+
+## 7. Files and folders
+
+| | Linux | macOS |
+|---|---|---|
+| Config | `$XDG_CONFIG_HOME/deskweave`, else `~/.config/deskweave` | `~/Library/Application Support/deskweave` |
+| Data (keys, trust) | `$XDG_DATA_HOME/deskweave`, else `~/.local/share/deskweave` | `~/Library/Application Support/deskweave` |
+| Runtime (socket) | `$XDG_RUNTIME_DIR/deskweave` (must be set) | `$TMPDIR/deskweave` |
+
+`DESKWEAVE_CONFIG_DIR`, `DESKWEAVE_DATA_DIR` and `DESKWEAVE_RUNTIME_DIR` override each folder.
+Tests always set all three. Paths are worked out by hand in `deskweave-core::paths`; no `dirs`
+crate.
+
+## 8. Chosen libraries by area
+
+The milestone that first needs a library pins its exact version. These are the decisions.
+
+| Area | Choice | Notes |
+|---|---|---|
+| TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
+| mDNS | `mdns-sd` | Pure Rust, no Avahi. Must coexist with macOS mDNSResponder. |
+| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) | X11 capture is missing upstream; we write it (milestone 5). |
+| Clipboard | `arboard` with Wayland data-control | GNOME may lack data-control; the clipboard milestone plans the fallback. |
+| Notifications | `notify-rust` | |
+| Tray | `tray-icon` with the `ksni` backend on Linux | Inside `deskweaved`. Can be turned off. |
+| Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
+| Screen capture | `ashpd` + `pipewire` (Wayland), `x11rb` (X11), `screencapturekit` (macOS) | |
+| Video | `gpu-video` (MIT folder only), with `openh264` loaded at runtime as fallback | H.264 by default; no FFmpeg |
+| Media transport | `str0m` | Sans-IO WebRTC, plain UDP socket |
+| Rendering | `winit` + `wgpu` | |
+| Audio | `cpal` + `opus` | |
+| Phone screen and apps | `adb_client` + bundled, pinned `scrcpy-server`; bundled `adb` only for wireless-debugging pairing | |
+
+## 9. Budgets (checked in CI)
+
+`scripts/budget.sh` measures every build on Linux and on Intel macOS and fails CI when a number
+goes over. The numbers live only in that script. Each plan says whether it changes them. A
+budget is raised only by the architect, in the plan, with the reason.
+
+What it measures: stripped binary size, memory (RSS) after 10 s idle, CPU time used over 30 s
+idle, and on Linux the thread count.
+
+Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
+settings window under 30 MB; nothing at all for the media process while no session runs.
+
+## 10. Testing
+
+| Kind | Where | Runs in CI |
+|---|---|---|
+| Unit tests | next to the code | Linux and macOS Intel |
+| Integration tests | `crates/*/tests/`, starting real binaries with separate temp folders and loopback ports | Linux and macOS Intel |
+| Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
+| Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless` | Linux |
+| KDE Connect interop | stock `kdeconnectd` from Ubuntu packages under `dbus-run-session` | Linux, from milestone 2 |
+| Real hardware (two machines, Wayland prompts, phone) | manual checklist per milestone | later, by the owner |
+
+Tests never use the internet, never need hardware, and never sleep more than 2 s in total
+unless the plan says so.
+
+## 11. Licence
+
+GPL-3.0-only, because we may copy from TwinDesk (GPL-3.0-only). Every source file starts with
+`// SPDX-License-Identifier: GPL-3.0-only`. `deny.toml` keeps every dependency on a licence
+compatible with that.

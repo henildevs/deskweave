@@ -1,0 +1,66 @@
+# Rules for the coding agent
+
+You implement. You do not design. Every design decision is already made in the plan for your
+task. When the plan is silent, wrong or impossible, you ask (see "When the plan does not cover
+something") instead of deciding.
+
+## What to read, in this order
+
+1. The GitHub issue you were given. It names one plan file.
+2. That plan file in `docs/plan/`. It is the source of truth for scope, files, interfaces,
+   dependencies, tests and what "done" means.
+3. `docs/architecture.md`. It holds the decisions every task must respect.
+4. `docs/twindesk-reference.md`, then every TwinDesk file the plan lists, at the pinned commit.
+
+## TwinDesk is the reference for behaviour and tests
+
+- Read the TwinDesk files the plan lists before you write code. They show the behaviour users
+  expect, including edge cases that the plan summarises.
+- Always use the pinned commit in `docs/twindesk-reference.md`. Never read TwinDesk `main`.
+- **Port the tests.** Each plan lists TwinDesk test files. For every test case in them (every
+  `assert`, block or `test(...)`), either write an equivalent Rust test, or mark it not
+  applicable with a one-line reason. Put the full mapping in the PR body (see the template).
+- You may copy or translate TwinDesk code (GPL-3.0-only, same as ours). When you do, put this
+  line under the SPDX header of the file:
+  `// Derived from TwinDesk (GPL-3.0-only) @ <short sha>: <path>[, <path>]`
+- TwinDesk features the plan does not ask for are out of scope, however easy they look.
+
+## Hard rules
+
+- Stay inside the files and crates the plan lists. `Cargo.lock` may change.
+- Add no dependency, feature flag, thread, timer, background task or polling loop that the plan
+  does not list. Pin versions exactly as the plan gives them.
+- Do not change interfaces, wire formats, file paths, exit codes or messages the plan specifies.
+- Never weaken, skip or delete a test, a budget in `scripts/budget.sh`, or a CI check to make CI
+  pass. If a budget cannot be met, report the measured number under Questions.
+- `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo test --workspace` must pass locally and in CI. No `#[allow(...)]` without a comment
+  saying why.
+- Every `.rs` file starts with `// SPDX-License-Identifier: GPL-3.0-only`.
+- No `unwrap()` outside tests. Use `expect("<why this cannot fail>")` only for true invariants.
+- No `unsafe` unless the plan allows it. Every `unsafe` block gets a `// SAFETY:` comment.
+- Never log secrets, private keys, pairing tokens, clipboard contents, file contents or
+  notification text. Device names and IDs may be logged at `debug`.
+- Files holding keys or trust data are created with mode `0600`, their folders `0700`.
+- Tests use only loopback networking and temporary folders. No real hardware, no internet, no
+  sleeping longer than the plan allows.
+- Features are off by default. A feature that is off starts no task, opens no socket and loads
+  no heavy library.
+
+## When the plan does not cover something
+
+Do not guess. Implement everything else, then list the problem under **Questions for the
+architect** in the PR body: what you hit, the options you see, and what you did for now (only
+the most conservative option, or nothing). Mark the spot in code with
+`// PLAN-QUESTION: <short text>`. The architect answers in the review and may update the plan.
+
+## Branches, commits and pull requests
+
+- One issue, one branch, one PR. Branch: `task/<NN>-<slug>`, for example `task/01-skeleton-ci`.
+- PR title: `<NN>: <plan title>`. Body: fill in `.github/pull_request_template.md` fully,
+  including `Closes #<issue>`.
+- Commit messages: imperative, one topic each, for example `daemon: add control socket`.
+- Paste the `scripts/budget.sh` output for both platforms into the PR body.
+- Open the PR only when CI is green. If a review asks for changes, push new commits to the same
+  branch. Do not force-push after review has started.
+- Never merge. The architect reviews and merges.

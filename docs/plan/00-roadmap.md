@@ -1,0 +1,148 @@
+# Roadmap
+
+One milestone at a time. Each gets a detailed plan file (`NN-<slug>.md`) and one GitHub issue
+just before work starts. Large milestones may be split into several numbered plans. This page
+says what each milestone covers and where its TwinDesk reference is; the detailed plan is the
+contract.
+
+TwinDesk paths are at commit `1004343` (see `../twindesk-reference.md`). "Tests" are files in
+TwinDesk's `shared/test/` unless a path is given.
+
+## Foundations
+
+### 01 Workspace, daemon skeleton, control socket, CI and budgets
+The daemon starts, holds one control socket, answers `status` and `shutdown`, and is measured
+in CI on Linux and Intel macOS.
+- Behaviour: `docs/local-api.md` (the role our control socket takes over), `shared/watchdog.js`
+- Tests: `lazy-features.js` (as a rule), `watchdog.js` (only "a sleeping computer is not a stall")
+
+### 02 Identity, discovery, connection and pairing
+Device ID and certificate, UDP and mDNS discovery, the TLS connection, pairing with the
+verification code, the trust store, abuse limits. Interop with stock KDE Connect.
+- Behaviour: `linux/discovery.js`, `linux/identity.js`, `linux/hostpair.js`, `linux/link.js`,
+  `shared/protocol.js` (`hello`, `welcome`, `pair.*`), `SECURITY.md`,
+  `docs/guide/privacy-and-security.md`
+- Tests: `pairfail.js`, `pairlimit.js`, `pairsync.js`, `consent.test.js`, `peer-kvm-auth.js`,
+  `request-timeout.js`, `link-memory.test.js`, `lanaddrs.js`, `linux-iface-rank.js`,
+  `netlink-fallback.js`, `netlink-regressions.js`
+
+### 03 Clipboard
+Text and images, both ways, computers and phone (`kdeconnect.clipboard`).
+- Behaviour: `linux/clip.js`, `linux/x11clip.js`, `linux/wlclip.js`, `linux/fclip.js`,
+  `linux/ui-clipboard.js`
+- Tests: `clipsync.js`, `clipimage.js`, `clippoll.js`, `clipqueue.js`, `cliprecent.js`,
+  `clipact.js`, `eclip.js`, `x11clip.js`, `wlclip.js`, `mac-clipboard-queue.js`,
+  `mac-clipboard-repeat.js`, `imgsize.js`
+
+## Computers as one desk
+
+### 04 Mouse and keyboard (KVM)
+Screen layout, crossing edges, the fast input lane, key mapping between Linux and macOS,
+emergency return, cursor lock, releasing keys on disconnect.
+- Behaviour: `linux/kvm.js`, `linux/remote-input.js`, `linux/pointeraccel.js`,
+  `linux/inputmethod.js`, `native/tdfast/src/*.rs`, `docs/protocol.md` (input lane),
+  `docs/guide/getting-started.md`
+- Tests: `kvm-edges.js`, `kvm-geom.js`, `kvm-moves.js`, `kvm-silence-home.js`,
+  `kvm-map-identify.js`, `crossing-all-platforms.js`, `crossing-modifier-settings.js`,
+  `cursorlock.js`, `emergency-return.js`, `emergency-shortcut-settings.js`, `inputlane.js`,
+  `inputlane-kvm.js`, `inputlane-protocol.js`, `inputlane-vectors.json`, `tdfast-interop.js`,
+  `native/tdfast/tests/vectors.rs`, `keylayout.js`, `keylayout-regressions.js`, `modmap.js`,
+  `jumpkeys.test.js`, `wheelscale.js`, `pointeraccel.js`, `pinch.js`, `linux-input-kinds.js`,
+  `linux-input-stale.js`, `linux-remote-input-mods.js`, `layout.js`, `layout-world.js`,
+  `layout-api.js`, `layout-whole.test.js`, `movebench.js`
+
+### 05 X11 input capture
+The backend Lan Mouse lacks: XInput2 raw events and a pointer grab at the edge.
+- Behaviour: `linux-helper/src/capture.c`, `linux-helper/src/crossing.c`, `linux-helper/src/inject.c`, `linux-helper/src/keys.c`, `linux-helper/src/screens.c`, `linux/helper.js`
+- Tests: `helper-move.js`, `linux-input-kinds.js` (X11 cases)
+
+### 06 Tray, settings window, autostart
+The `deskweave-ui` binary (Slint), the tray menu, starting at login, the feature switches
+(everything off by default), the first-run flow.
+- Behaviour: `linux/ui-*.js`, `linux/autostart.js`, `linux/settings.js`, `linux/store.js`,
+  `docs/guide/getting-started.md`
+- Tests: `traymenu.js`, `linux-autostart.js`, `modules.js`, `lazy-features.js`, `welcome.js`,
+  `intro.js`, `sidebar-model.js`, `atomicfile.js`
+
+### 07 Files
+Send and receive (`kdeconnect.share` and payload transfer), Send to, the receive folder, drag
+across the edge between computers, progress and cancel.
+- Behaviour: `linux/filedrop.js`, `linux/filerecv.js`, `linux/dragrecv.js`, `linux/sendto.js`,
+  `linux/fm.js`, `docs/protocol.md` (fx2)
+- Tests: `drop.js`, `drop-async.js`, `fastfile.js`, `fastfile-regressions.js`, `fx2.js`,
+  `fx2-quit.js`, `fx2-welcome.js`, `files-fallback.js`, `file-shelf.js`,
+  `filedrop-done-view.js`, `received.js`, `received-names.js`, `asked-send.js`,
+  `zipstream.js`, `outbox.js`
+
+### 08 Notifications and small phone features
+Notifications both ways with replies and actions; battery, find my phone, ping, media control,
+volume, presenter, phone as touchpad and keyboard, lock, run command, Wake-on-LAN.
+- Behaviour: `linux/notifs.js`, `linux/phone.js`, `linux/wake.js`, `linux/system.js`
+- Tests: `notif-from-apps.js`, `notif-guard.js`, `notif-look.js`, `battery-alerts.js`,
+  `disconnect-alerts.js`, `mediatray.js`, `phone-remote-pad.js`, `phonetype.js`,
+  `trackpad-cue.js`, `locksync.js`, `keepawake.js`, `task-alerts.js`
+
+### 09 Messages, calls and contacts
+SMS and MMS conversations and replies, call alerts, contacts. Answering and ending calls
+through ADB key events, since KDE Connect cannot.
+- Behaviour: `linux/phone.js`, `linux/callaudio.js`, `linux/phone-link.js`
+- Tests: `chats.js`, `phonechat.js`, `callpause.js`, `perphone.js`, `phone-info-caps.js`
+
+## Phone through ADB
+
+### 10 Phone screen, apps, camera and mic
+Wireless-debugging pairing, the phone screen in a window, phone apps in their own windows,
+phone camera as webcam (v4l2loopback), phone mic and sound. Media runs in `deskweave-media`.
+- Behaviour: `linux/adb.js`, `linux/scrcpy.js`, `linux/phoneview*.js`, `linux/vcam.js`,
+  `linux/android-keys.js`, `docs/android-peer.md`
+- Tests: `adbtrack.js`, `usbadb.js`, `scrcpy-camera.js`, `vcam.js`, `phone-mic.js`,
+  `cam-multi.test.js`, `appsize.js`
+
+## Screens and sound between computers
+
+### 11 Screen sharing and remote screen
+The `deskweave-media` process: capture, hardware H.264, `str0m`, the viewer window, control
+of the remote screen.
+- Behaviour: `linux/pcscreen.js`, `linux/screen.js`, `linux/monitor*.js`, `linux/peer.js`
+- Tests: `screencodec.js`, `hevc-h264.test.js`, `hw-encoder.js`, `screen-pick.js`,
+  `screen-ch.test.js`, `screen-viewers.test.js`, `viewer-metrics.js`,
+  `viewer-zoom-detail.js`, `display-preview.js`, `linux-screen-detail.js`
+
+### 12 Extended display
+A virtual monitor on the sending computer, shown on the other: Mutter `RecordVirtual`, wlroots
+headless outputs, a spare XRandR output on X11, `CGVirtualDisplay` on macOS.
+- Behaviour: `linux/vdd.js`, `linux/monitor.js`, `linux/multi.js`
+- Tests: `screen-place.test.js`, `layout-displays-empty.js`
+
+### 13 Sound and microphone between computers
+- Behaviour: `linux/sound.js`, `linux/a2dp.js`
+- Tests: `sound-route.test.js`, `hub-audio-route.test.js`, `mic.js`
+
+### 14 The other computer's apps in their own windows
+- Behaviour: `linux/pcapps.js`, `linux/peerapps.js`, `linux/apps.js`, `linux/desktopapps.js`
+- Tests: `appinfo.js`, `app-panel.js`, `appstart.js`, `appturn.js`, `movewin.js`, `sysapps.js`
+
+## Later
+
+### 15 Three or more devices (mesh)
+- Behaviour: `linux/mesh/`, `docs/mesh.md`, `docs/multi-device.md`, `docs/mesh-graph.md`
+- Tests: `mesh-*.js`, `linux/mesh/test/`
+
+### 16 Shared folders, terminal, ReZume
+- Behaviour: `linux/smb.js`, `linux/sshd.js`, `linux/terminal.js`, `docs/rezume.md`
+- Tests: `smb-*.js`, `sshd-*.js`, `terminal-ask.test.js`, `rezume*.js`, `foldershare-*.js`
+
+### 17 Browser page for iPhone and others
+- Behaviour: `linux/web.js`, `web/`
+- Tests: `web-i18n.js`, `web-usbc.js`. This milestone uses Playwright.
+
+### 18 Packaging and release
+`.deb` and a tarball for Linux, an `.app` for Intel macOS, firewall rules, signing.
+- Behaviour: `packaging/`, `.github/workflows/build-*.yml`
+- Tests: `packaging.js`, `firewall-utf8.js`, `linux-firewalld-zones.js`
+
+## Not planned now
+
+Windows, the native iOS app, Android TV, AirPlay receiving, the login-screen Full KVM edition,
+the self-updater, and interface languages other than English. See
+`../twindesk-reference.md`.
