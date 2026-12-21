@@ -331,6 +331,32 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
                     false,
                 );
             };
+            // Never open a second link to a device we are already linked with: once the
+            // handshake completes, the peer replaces its working link with the new one, and real
+            // KDE Connect then tears the whole device down. Discovery already skips linked device
+            // IDs; `connect` only knows an address, so it checks the address. Review fix, PR #6.
+            let already = app
+                .link_ctx
+                .registry
+                .borrow()
+                .devices
+                .values()
+                .find(|d| {
+                    d.link
+                        .as_ref()
+                        .is_some_and(|l| l.addr.ip().to_canonical() == addr.ip().to_canonical())
+                })
+                .map(|d| d.name.clone());
+            if let Some(name) = already {
+                return (
+                    ipc::err(
+                        req.id,
+                        ErrorCode::BadState,
+                        format!("already connected to \"{name}\" at {}", addr.ip()),
+                    ),
+                    false,
+                );
+            }
             let ctx = Rc::clone(&app.link_ctx);
             tokio::task::spawn_local(async move {
                 let _ = link::connect_outgoing(ctx, addr, None).await;

@@ -160,6 +160,12 @@ async fn wait_and_drain(async_fd: &AsyncFd<OwnedFd>) -> io::Result<()> {
                 ));
             }
             let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ENOBUFS) {
+                // The kernel dropped messages because too many arrived at once: that is a burst
+                // of network changes, so report an event and keep watching. Review fix, PR #6.
+                drained_any = true;
+                continue;
+            }
             match err.kind() {
                 io::ErrorKind::Interrupted => continue,
                 io::ErrorKind::WouldBlock => break,
