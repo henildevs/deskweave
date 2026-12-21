@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Instant;
+
+use log::{debug, info, warn};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::identity::Identity;
+use crate::limits::{PairFailures, RateLimiter};
+use crate::packet::{self, Packet};
+use crate::pairing::{PairEffect, PairState, PairingMachine};
+use crate::tls;
+use crate::trust::{TrustStore, TrustedDevice, der_to_cert_pem};
+
+pub const MAX_UNPAIRED_LINKS: usize = 42;
+
+pub enum LinkMsg {
+    Send(Vec<u8>),
+    StartPairTimer,
+    StopPairTimer,
+}
+
+pub struct ActiveLink {
+    pub id: u64,
+    pub tx: UnboundedSender<LinkMsg>,
+    pub addr: SocketAddr,
+}
+
+pub struct DeviceEntry {
+    pub id: String,
+    pub name: String,
+    pub device_type: String,
+    pub protocol_version: u16,
+    pub paired: bool,
+    pub pairing: PairingMachine,
+    pub link: Option<ActiveLink>,
+    pub peer_addr: Option<SocketAddr>,
+    pub pings_received: u64,
+    pub cert_der: Vec<u8>,
+    pub last_connected: Option<Instant>,
+}
+
+pub struct LinkMeta {
+    pub id: String,
+    pub name: String,
+    pub device_type: String,
+    pub protocol_version: u16,
+    pub cert_der: Vec<u8>,
+    pub addr: SocketAddr,
+}
+
+pub struct Registry {
+    pub devices: HashMap<String, DeviceEntry>,
+    pub trust: TrustStore,
+    pub udp_ip_limiter: RateLimiter<IpAddr>,
+    pub tcp_ip_limiter: RateLimiter<IpAddr>,
+    pub device_id_limiter: RateLimiter<String>,
+    pub pair_failures: PairFailures,
+    next_link_id: u64,
+    our_spki: Vec<u8>,
+}
+
+impl Registry {
+    pub fn new(trust: TrustStore, identity: &Identity) -> Self {
+        let mut devices = HashMap::new();
+        for td in trust.iter() {
+            devices.insert(
+                td.device_id.clone(),
+                DeviceEntry {
+                    id: td.device_id.clone(),
+                    name: td.device_name.clone(),
+                    device_type: td.device_type.clone(),
+                    protocol_version: td.protocol_version,
+                    paired: true,
+                    pairing: PairingMachine::new(true),
+                    link: None,
+                    peer_addr: None,
+                    pings_received: 0,
+                    cert_der: td.cert_der.clone(),
+                    last_connected: None,
+                },
+            );
+        }
+
+        Self {
+            devices,
+            trust,
+            udp_ip_limiter: RateLimiter::new(),
+            tcp_ip_limiter: RateLimiter::new(),
+            device_id_limiter: RateLimiter::new(),
+            pair_failures: PairFailures::new(),
+            next_link_id: 1,
+            our_spki: identity.spki_der.clone(),
+        }
+    }
+
+    pub fn has_link(&self, device_id: &str) -> bool {
+        self.devices
+            .get(device_id)
+            .is_some_and(|d| d.link.is_some())
+    }
+
+    pub fn is_trusted_downgrade(&self, device_id: &str, proto_version: u16) -> bool {
+        self.trust
+            .get(device_id)
+            .is_some_and(|td| td.protocol_version > proto_version)
+    }
+
+    fn unpaired_link_count(&self) -> usize {
+        self.devices
+            .values()
+            .filter(|d| !d.paired && d.link.is_some())
+            .count()
+    }
+
+    /// Registers a verified link. Returns `Some((link_id, paired))` if accepted, or `None` if refused.
+    pub fn add_link(
+        &mut self,
+        meta: LinkMeta,
+        tx: UnboundedSender<LinkMsg>,
+    ) -> Option<(u64, bool)> {
+        let trusted = self.trust.get(&meta.id).cloned();
+        let is_paired = trusted.is_some();
+
+        if let Some(ref td) = trusted {
+            if td.cert_der != meta.cert_der {
+                warn!("certificate changed for {}, refusing connection", meta.id);
+                return None;
+            }
+            if td.protocol_version > meta.protocol_version {
+                warn!(
+                    "protocol downgrade for {} ({} > {}), refusing connection",
+                    meta.id, td.protocol_version, meta.protocol_version
+                );
+                return None;
+            }
+        }
+
+        if let Some(existing) = self.devices.get(&meta.id)
+            && existing.link.is_some()
+            && existing.cert_der != meta.cert_der
+        {
+            warn!(
+                "refusing replacement link for {} with different certificate",
+                meta.id
+            );
+            return None;
+        }
+
+        let replacing = self.devices.get(&meta.id).is_some_and(|d| d.link.is_some());
+        if !is_paired && !replacing && self.unpaired_link_count() >= MAX_UNPAIRED_LINKS {
+            debug!(
+                "unpaired link limit ({MAX_UNPAIRED_LINKS}) reached, refusing {}",
+                meta.id
+            );
+            return None;
+        }
+
+        let link_id = self.next_link_id;
+        self.next_link_id += 1;
+
+        if let Some(mut td) = trusted
+            && (td.device_name != meta.name || td.device_type != meta.device_type)
+        {
+            td.device_name = meta.name.clone();
+            td.device_type = meta.device_type.clone();
+            if let Err(e) = self.trust.save(td) {
+                warn!("failed to update trust record for {}: {e}", meta.id);
+            }
+        }
+
+        let entry = self
+            .devices
+            .entry(meta.id.clone())
+            .or_insert_with(|| DeviceEntry {
+                id: meta.id.clone(),
+                name: meta.name.clone(),
+                device_type: meta.device_type.clone(),
+                protocol_version: meta.protocol_version,
+                paired: is_paired,
+                pairing: PairingMachine::new(is_paired),
+                link: None,
+                peer_addr: None,
+                pings_received: 0,
+                cert_der: meta.cert_der.clone(),
+                last_connected: None,
+            });
+
+        entry.name = meta.name.clone();
+        entry.device_type = meta.device_type.clone();
+        entry.protocol_version = meta.protocol_version;
+        entry.paired = is_paired;
+        entry.cert_der = meta.cert_der;
+        entry.peer_addr = Some(meta.addr);
+        entry.last_connected = Some(Instant::now());
+
+        // Dropping the old ActiveLink closes the old sender channel so the old task exits.
+        entry.link = Some(ActiveLink {
+            id: link_id,
+            tx,
+            addr: meta.addr,
+        });
+
+        info!(
+            "connected \"{}\" ({}) at {}:{} paired={}",
+            meta.name,
+            meta.id,
+            meta.addr.ip().to_canonical(),
+            meta.addr.port(),
+            is_paired
+        );
+
+        Some((link_id, is_paired))
+    }
+
+    pub fn remove_link(&mut self, device_id: &str, link_id: u64) {
+        let Some(entry) = self.devices.get_mut(device_id) else {
+            return;
+        };
+        if entry.link.as_ref().is_none_or(|l| l.id != link_id) {
+            // Link was already replaced by a newer connection.
+            return;
+        }
+        entry.link = None;
+        entry.peer_addr = None;
+        entry.pairing.on_disconnect();
+        info!("disconnected \"{}\" ({})", entry.name, entry.id);
+
+        if !entry.paired {
+            self.devices.remove(device_id);
+        }
+    }
+
+    pub fn apply_effects(&mut self, device_id: &str, effects: Vec<PairEffect>) {
+        for effect in effects {
+            match effect {
+                PairEffect::Send(pkt) => {
+                    if let Some(entry) = self.devices.get(device_id)
+                        && let Some(ref link) = entry.link
+                    {
+                        let _ = link.tx.send(LinkMsg::Send(packet::encode(&pkt)));
+                    }
+                }
+                PairEffect::StartTimer => {
+                    if let Some(entry) = self.devices.get(device_id)
+                        && let Some(ref link) = entry.link
+                    {
+                        let _ = link.tx.send(LinkMsg::StartPairTimer);
+                    }
+                }
+                PairEffect::StopTimer => {
+                    if let Some(entry) = self.devices.get(device_id)
+                        && let Some(ref link) = entry.link
+                    {
+                        let _ = link.tx.send(LinkMsg::StopPairTimer);
+                    }
+                }
+                PairEffect::SaveTrust => {
+                    if let Some(entry) = self.devices.get_mut(device_id) {
+                        entry.paired = true;
+                        let dev = TrustedDevice {
+                            device_id: entry.id.clone(),
+                            device_name: entry.name.clone(),
+                            device_type: entry.device_type.clone(),
+                            protocol_version: entry.protocol_version,
+                            cert_pem: der_to_cert_pem(&entry.cert_der),
+                            cert_der: entry.cert_der.clone(),
+                            paired_at: packet::now_secs(),
+                        };
+                        if let Err(e) = self.trust.save(dev) {
+                            warn!("failed to save trust file for {device_id}: {e}");
+                        }
+                    }
+                }
+                PairEffect::RemoveTrust => {
+                    if let Some(entry) = self.devices.get_mut(device_id) {
+                        entry.paired = false;
+                    }
+                    if let Err(e) = self.trust.remove(device_id) {
+                        warn!("failed to remove trust file for {device_id}: {e}");
+                    }
+                }
+                PairEffect::RecordFailure => {
+                    if let Some(ip) = self
+                        .devices
+                        .get(device_id)
+                        .and_then(|d| d.peer_addr.map(|a| a.ip().to_canonical()))
+                    {
+                        self.pair_failures.record(ip, Instant::now());
+                    }
+                }
+                PairEffect::ClearFailures => {
+                    if let Some(ip) = self
+                        .devices
+                        .get(device_id)
+                        .and_then(|d| d.peer_addr.map(|a| a.ip().to_canonical()))
+                    {
+                        self.pair_failures.clear(ip);
+                    }
+                }
+                PairEffect::LogInfo(msg) => info!("{msg}"),
+                PairEffect::LogDebug(msg) => debug!("{msg}"),
+            }
+        }
+    }
+
+    pub fn handle_packet(&mut self, device_id: &str, link_id: u64, pkt: Packet) {
+        let Some((name, is_paired, peer_ip, peer_spki)) =
+            self.devices.get(device_id).and_then(|d| {
+                if d.link.as_ref().is_none_or(|l| l.id != link_id) {
+                    return None;
+                }
+                Some((
+                    d.name.clone(),
+                    d.paired,
+                    d.peer_addr.map(|a| a.ip().to_canonical()),
+                    tls::cert_spki_der(&d.cert_der),
+                ))
+            })
+        else {
+            return;
+        };
+
+        match pkt.packet_type.as_str() {
+            packet::TYPE_IDENTITY => {}
+            packet::TYPE_PAIR => {
+                let Some(wants_pair) = pkt.body_bool("pair") else {
+                    debug!("ignoring kdeconnect.pair without boolean 'pair' from {device_id}");
+                    return;
+                };
+                let ts = pkt.body_i64("timestamp");
+                let locked =
+                    peer_ip.is_some_and(|ip| self.pair_failures.locked(ip, Instant::now()));
+                let our_spki = self.our_spki.clone();
+                let effects = match self.devices.get_mut(device_id) {
+                    Some(entry) => entry.pairing.on_pair_packet(
+                        wants_pair,
+                        ts,
+                        packet::now_secs(),
+                        locked,
+                        &our_spki,
+                        &peer_spki,
+                        &name,
+                        device_id,
+                    ),
+                    None => return,
+                };
+                self.apply_effects(device_id, effects);
+            }
+            _ if !is_paired => {
+                debug!(
+                    "dropping packet {} from unpaired device {device_id}",
+                    pkt.packet_type
+                );
+            }
+            packet::TYPE_PING => {
+                if let Some(entry) = self.devices.get_mut(device_id) {
+                    entry.pings_received += 1;
+                    info!("ping from \"{}\" ({})", entry.name, entry.id);
+                }
+            }
+            other => {
+                debug!("ignoring unsupported packet {other} from paired device {device_id}");
+            }
+        }
+    }
+
+    pub fn handle_pair_timeout(&mut self, device_id: &str, link_id: u64) {
+        let effects = match self.devices.get_mut(device_id) {
+            Some(entry) if entry.link.as_ref().is_some_and(|l| l.id == link_id) => {
+                entry.pairing.on_timeout()
+            }
+            _ => return,
+        };
+        self.apply_effects(device_id, effects);
+    }
+
+    pub fn list_devices_json(&self) -> Vec<Value> {
+        let mut items: Vec<&DeviceEntry> = self.devices.values().collect();
+        items.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        items
+            .into_iter()
+            .map(|d| {
+                let addr = d
+                    .peer_addr
+                    .map(|a| format!("{}:{}", a.ip().to_canonical(), a.port()));
+                let verification = match d.pairing.state() {
+                    PairState::Requested | PairState::RequestedByPeer => {
+                        d.pairing.verification().map(str::to_owned)
+                    }
+                    PairState::NotPaired | PairState::Paired => None,
+                };
+                json!({
+                    "id": d.id,
+                    "name": d.name,
+                    "type": d.device_type,
+                    "paired": d.paired,
+                    "connected": d.link.is_some(),
+                    "address": addr,
+                    "pair_state": d.pairing.state().as_str(),
+                    "verification": verification,
+                    "pings_received": d.pings_received,
+                })
+            })
+            .collect()
+    }
+
+    pub fn our_spki(&self) -> &[u8] {
+        &self.our_spki
+    }
+}

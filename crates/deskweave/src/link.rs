@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::cell::RefCell;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use log::{debug, warn};
+use rustls::pki_types::CertificateDer;
+use rustls::{ClientConfig, ServerConfig};
+use socket2::{SockRef, TcpKeepalive};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::time::Sleep;
+use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
+
+use crate::devices::{LinkMeta, LinkMsg, Registry};
+use crate::identity::Identity;
+use crate::packet::{self, Packet};
+use crate::tls;
+
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+pub const IDENTITY_TIMEOUT: Duration = Duration::from_secs(1);
+
+pub enum ReadLine {
+    Eof,
+    Line(Vec<u8>),
+    TooLarge,
+}
+
+pub async fn read_line_limited<R: AsyncBufReadExt + Unpin>(
+    reader: &mut R,
+    max_len: usize,
+) -> std::io::Result<ReadLine> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(ReadLine::Eof);
+            }
+            return Ok(ReadLine::Line(buf));
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if buf.len() + pos > max_len {
+                reader.consume(pos + 1);
+                return Ok(ReadLine::TooLarge);
+            }
+            buf.extend_from_slice(&available[..pos]);
+            reader.consume(pos + 1);
+            return Ok(ReadLine::Line(buf));
+        }
+        let len = available.len();
+        if buf.len() + len > max_len {
+            return Ok(ReadLine::TooLarge);
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
+
+pub struct LinkContext {
+    pub identity: Rc<Identity>,
+    pub server_cfg: Arc<ServerConfig>,
+    pub client_cfg: Arc<ClientConfig>,
+    pub registry: Rc<RefCell<Registry>>,
+    pub pair_timeout: Duration,
+    pub test_mode: bool,
+}
+
+pub fn configure_tcp(stream: &TcpStream) {
+    if let Err(e) = stream.set_nodelay(true) {
+        debug!("failed to set TCP_NODELAY: {e}");
+    }
+    let sock_ref = SockRef::from(stream);
+    let keepalive = TcpKeepalive::new()
+        .with_time(Duration::from_secs(30))
+        .with_interval(Duration::from_secs(10))
+        .with_retries(3);
+    if let Err(e) = sock_ref.set_tcp_keepalive(&keepalive) {
+        debug!("failed to set TCP keepalive: {e}");
+    }
+    #[cfg(target_os = "linux")]
+    if let Err(e) = sock_ref.set_tcp_user_timeout(Some(Duration::from_secs(60))) {
+        debug!("failed to set TCP_USER_TIMEOUT: {e}");
+    }
+}
+
+/// Connects out to `addr` (we become the TLS server).
+/// Returns `false` if TCP connect itself failed (so discovery may attempt reverse connection).
+pub async fn connect_outgoing(
+    ctx: Rc<LinkContext>,
+    addr: SocketAddr,
+    target: Option<(String, u16)>,
+) -> bool {
+    let stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            debug!("outgoing TCP connect to {addr} failed: {e}");
+            return false;
+        }
+        Err(_elapsed) => {
+            debug!("outgoing TCP connect to {addr} timed out");
+            return false;
+        }
+    };
+
+    configure_tcp(&stream);
+    let mut stream = stream;
+
+    let target_ref = target.as_ref().map(|(id, ver)| (id.as_str(), *ver));
+    let conn_pkt = Packet::connection_identity(
+        &ctx.identity.device_id,
+        &ctx.identity.device_name,
+        target_ref,
+    );
+    let encoded = packet::encode(&conn_pkt);
+    if let Err(e) = stream.write_all(&encoded).await {
+        debug!("failed to send connection identity to {addr}: {e}");
+        return true;
+    }
+    if let Err(e) = stream.flush().await {
+        debug!("failed to flush connection identity to {addr}: {e}");
+        return true;
+    }
+
+    let acceptor = TlsAcceptor::from(Arc::clone(&ctx.server_cfg));
+    let tls_stream = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            warn!("tls handshake failed with {addr}: {e}");
+            return true;
+        }
+        Err(_elapsed) => {
+            warn!("tls handshake failed with {addr}: timed out");
+            return true;
+        }
+    };
+
+    let peer_cert_der = match extract_peer_cert_server(&tls_stream) {
+        Some(c) => c,
+        None => {
+            warn!("tls handshake failed with {addr}: missing peer certificate");
+            return true;
+        }
+    };
+
+    let expected_id = target.as_ref().map(|(id, _)| id.as_str());
+    let expected_proto = target.as_ref().map(|(_, ver)| *ver);
+    run_after_tls(
+        ctx,
+        TlsStream::Server(tls_stream),
+        addr,
+        peer_cert_der,
+        expected_id,
+        expected_proto,
+    )
+    .await;
+    true
+}
+
+/// Handles an accepted TCP connection (we become the TLS client).
+pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: SocketAddr) {
+    let ip = addr.ip().to_canonical();
+    if ctx
+        .registry
+        .borrow_mut()
+        .tcp_ip_limiter
+        .limited(ip, Instant::now())
+    {
+        debug!("rate-limiting incoming TCP connection from {ip}");
+        return;
+    }
+
+    configure_tcp(&stream);
+    let mut reader = BufReader::new(stream);
+
+    let line = match tokio::time::timeout(
+        IDENTITY_TIMEOUT,
+        read_line_limited(&mut reader, packet::MAX_IDENTITY_LEN),
+    )
+    .await
+    {
+        Ok(Ok(ReadLine::Line(l))) => l,
+        Ok(Ok(ReadLine::TooLarge)) => {
+            debug!("incoming plain-text identity from {addr} too large");
+            return;
+        }
+        Ok(Ok(ReadLine::Eof)) => {
+            debug!("incoming connection from {addr} closed before identity");
+            return;
+        }
+        Ok(Err(e)) => {
+            debug!("incoming identity read error from {addr}: {e}");
+            return;
+        }
+        Err(_elapsed) => {
+            debug!("incoming plain-text identity from {addr} timed out");
+            return;
+        }
+    };
+
+    let pkt = match packet::decode(&line) {
+        Ok(p) => p,
+        Err(e) => {
+            debug!("incoming plain-text identity decode failed from {addr}: {e}");
+            return;
+        }
+    };
+
+    if !pkt.is_valid_identity() {
+        debug!("incoming plain-text identity invalid from {addr}");
+        return;
+    }
+
+    if let Some(target_id) = pkt.body_str("targetDeviceId")
+        && target_id != ctx.identity.device_id
+    {
+        debug!("incoming connection from {addr} targeted wrong deviceId");
+        return;
+    }
+    if pkt.body.contains_key("targetProtocolVersion")
+        && pkt.body_u16("targetProtocolVersion") != Some(packet::PROTOCOL_VERSION)
+    {
+        debug!("incoming connection from {addr} targeted unsupported protocolVersion");
+        return;
+    }
+
+    let proto = pkt.protocol_version();
+    if proto < packet::PROTOCOL_VERSION {
+        debug!("incoming connection from {addr} uses old protocolVersion {proto}");
+        return;
+    }
+
+    let Some(device_id) = pkt.body_str("deviceId").map(str::to_owned) else {
+        debug!("incoming plain-text identity from {addr} missing deviceId");
+        return;
+    };
+
+    if ctx
+        .registry
+        .borrow_mut()
+        .device_id_limiter
+        .limited(device_id.clone(), Instant::now())
+    {
+        debug!("rate-limiting incoming connection from device {device_id}");
+        return;
+    }
+
+    let stream = reader.into_inner();
+    let connector = TlsConnector::from(Arc::clone(&ctx.client_cfg));
+    let server_name = tls::peer_server_name(ip);
+    let tls_stream =
+        match tokio::time::timeout(HANDSHAKE_TIMEOUT, connector.connect(server_name, stream)).await
+        {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                warn!("tls handshake failed with {addr}: {e}");
+                return;
+            }
+            Err(_elapsed) => {
+                warn!("tls handshake failed with {addr}: timed out");
+                return;
+            }
+        };
+
+    let peer_cert_der = match extract_peer_cert_client(&tls_stream) {
+        Some(c) => c,
+        None => {
+            warn!("tls handshake failed with {addr}: missing peer certificate");
+            return;
+        }
+    };
+
+    run_after_tls(
+        ctx,
+        TlsStream::Client(tls_stream),
+        addr,
+        peer_cert_der,
+        Some(&device_id),
+        Some(proto),
+    )
+    .await;
+}
+
+fn extract_peer_cert_server(
+    stream: &tokio_rustls::server::TlsStream<TcpStream>,
+) -> Option<Vec<u8>> {
+    let (_, conn) = stream.get_ref();
+    conn.peer_certificates()
+        .and_then(|certs: &[CertificateDer<'_>]| certs.first())
+        .map(|c| c.as_ref().to_vec())
+}
+
+fn extract_peer_cert_client(
+    stream: &tokio_rustls::client::TlsStream<TcpStream>,
+) -> Option<Vec<u8>> {
+    let (_, conn) = stream.get_ref();
+    conn.peer_certificates()
+        .and_then(|certs: &[CertificateDer<'_>]| certs.first())
+        .map(|c| c.as_ref().to_vec())
+}
+
+async fn run_after_tls(
+    ctx: Rc<LinkContext>,
+    tls_stream: TlsStream<TcpStream>,
+    addr: SocketAddr,
+    peer_cert_der: Vec<u8>,
+    expected_id: Option<&str>,
+    expected_proto: Option<u16>,
+) {
+    let (read_half, mut write_half) = tokio::io::split(tls_stream);
+    let mut reader = BufReader::new(read_half);
+
+    let our_id = Packet::encrypted_identity(
+        &ctx.identity.device_id,
+        &ctx.identity.device_name,
+        ctx.identity.device_type,
+    );
+    let encoded = packet::encode(&our_id);
+    if let Err(e) = write_half.write_all(&encoded).await {
+        debug!("failed to send encrypted identity to {addr}: {e}");
+        return;
+    }
+    if let Err(e) = write_half.flush().await {
+        debug!("failed to flush encrypted identity to {addr}: {e}");
+        return;
+    }
+
+    let line = match tokio::time::timeout(
+        IDENTITY_TIMEOUT,
+        read_line_limited(&mut reader, packet::MAX_IDENTITY_LEN),
+    )
+    .await
+    {
+        Ok(Ok(ReadLine::Line(l))) => l,
+        Ok(Ok(ReadLine::TooLarge)) => {
+            debug!("encrypted identity from {addr} too large");
+            return;
+        }
+        Ok(Ok(ReadLine::Eof)) => {
+            debug!("connection from {addr} closed before encrypted identity");
+            return;
+        }
+        Ok(Err(e)) => {
+            debug!("encrypted identity read error from {addr}: {e}");
+            return;
+        }
+        Err(_elapsed) => {
+            debug!("encrypted identity from {addr} timed out");
+            return;
+        }
+    };
+
+    let pkt = match packet::decode(&line) {
+        Ok(p) => p,
+        Err(e) => {
+            debug!("encrypted identity decode failed from {addr}: {e}");
+            return;
+        }
+    };
+    if !pkt.is_valid_identity() {
+        debug!("encrypted identity invalid from {addr}");
+        return;
+    }
+
+    let proto = pkt.protocol_version();
+    if let Some(exp_proto) = expected_proto {
+        if proto != exp_proto {
+            debug!("protocolVersion mismatch for {addr}: expected {exp_proto}, got {proto}");
+            return;
+        }
+    } else if proto < packet::PROTOCOL_VERSION {
+        debug!("encrypted identity from {addr} uses old protocolVersion {proto}");
+        return;
+    }
+
+    let Some(device_id) = pkt.body_str("deviceId").map(str::to_owned) else {
+        debug!("encrypted identity from {addr} missing deviceId");
+        return;
+    };
+    if let Some(exp_id) = expected_id
+        && device_id != exp_id
+    {
+        debug!("deviceId changed across TLS handshake from {addr}");
+        return;
+    }
+    if tls::cert_device_id(&peer_cert_der).as_deref() != Some(device_id.as_str()) {
+        debug!("certificate CN does not match deviceId from {addr}");
+        return;
+    }
+    if device_id == ctx.identity.device_id {
+        debug!("ignoring self-connection from {addr}");
+        return;
+    }
+
+    let device_name = pkt
+        .body_str("deviceName")
+        .map(packet::sanitize_name)
+        .unwrap_or_default();
+    let device_type = pkt.body_str("deviceType").unwrap_or("unknown").to_owned();
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<LinkMsg>();
+    let meta = LinkMeta {
+        id: device_id.clone(),
+        name: device_name,
+        device_type,
+        protocol_version: proto,
+        cert_der: peer_cert_der,
+        addr,
+    };
+
+    let Some((link_id, _paired)) = ctx.registry.borrow_mut().add_link(meta, tx) else {
+        return;
+    };
+
+    let mut pair_timer: Option<Pin<Box<Sleep>>> = None;
+
+    loop {
+        tokio::select! {
+            res = read_line_limited(&mut reader, packet::MAX_PACKET_LEN) => {
+                match res {
+                    Ok(ReadLine::Line(line)) => {
+                        match packet::decode(&line) {
+                            Ok(pkt) => {
+                                ctx.registry.borrow_mut().handle_packet(&device_id, link_id, pkt);
+                            }
+                            Err(e) => {
+                                debug!("ignoring malformed packet from {device_id}: {e}");
+                            }
+                        }
+                    }
+                    Ok(ReadLine::TooLarge) => {
+                        debug!("packet from {device_id} exceeded max length, closing link");
+                        break;
+                    }
+                    Ok(ReadLine::Eof) => break,
+                    Err(e) => {
+                        debug!("read error on link {device_id}: {e}");
+                        break;
+                    }
+                }
+            }
+            msg = rx.recv() => {
+                match msg {
+                    Some(LinkMsg::Send(bytes)) => {
+                        if write_half.write_all(&bytes).await.is_err()
+                            || write_half.flush().await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Some(LinkMsg::StartPairTimer) => {
+                        pair_timer = Some(Box::pin(tokio::time::sleep(ctx.pair_timeout)));
+                    }
+                    Some(LinkMsg::StopPairTimer) => {
+                        pair_timer = None;
+                    }
+                    None => break,
+                }
+            }
+            () = wait_timer(&mut pair_timer) => {
+                pair_timer = None;
+                ctx.registry.borrow_mut().handle_pair_timeout(&device_id, link_id);
+            }
+        }
+    }
+
+    ctx.registry.borrow_mut().remove_link(&device_id, link_id);
+}
+
+async fn wait_timer(timer: &mut Option<Pin<Box<Sleep>>>) {
+    match timer {
+        Some(t) => t.as_mut().await,
+        None => std::future::pending().await,
+    }
+}

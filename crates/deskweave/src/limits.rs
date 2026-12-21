@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/pairfail.js
+
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+pub const RATE_LIMIT_WINDOW: Duration = Duration::from_millis(500);
+pub const MAX_TRACKED_KEYS: usize = 1024;
+
+pub const PAIR_FAIL_LIMIT: usize = 5;
+pub const PAIR_FAIL_WINDOW: Duration = Duration::from_secs(600);
+
+/// Limits repeated events per key to at most one per 500 ms.
+/// Tracks at most 1024 keys; when full, new keys are treated as limited.
+pub struct RateLimiter<K> {
+    seen: HashMap<K, Instant>,
+    last_cleanup: Option<Instant>,
+    window: Duration,
+    max_keys: usize,
+}
+
+impl<K: Eq + Hash> Default for RateLimiter<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: Eq + Hash> RateLimiter<K> {
+    pub fn new() -> Self {
+        Self {
+            seen: HashMap::new(),
+            last_cleanup: None,
+            window: RATE_LIMIT_WINDOW,
+            max_keys: MAX_TRACKED_KEYS,
+        }
+    }
+
+    /// Returns `true` if `key` should be dropped/ignored right now.
+    pub fn limited(&mut self, key: K, now: Instant) -> bool {
+        let should_cleanup = match self.last_cleanup {
+            None => true,
+            Some(prev) => now.saturating_duration_since(prev) >= self.window,
+        };
+        if should_cleanup {
+            let window = self.window;
+            self.seen
+                .retain(|_, ts| now.saturating_duration_since(*ts) < window);
+            self.last_cleanup = Some(now);
+        }
+
+        if let Some(prev) = self.seen.get(&key)
+            && now.saturating_duration_since(*prev) < self.window
+        {
+            return true;
+        }
+
+        if !self.seen.contains_key(&key) && self.seen.len() >= self.max_keys {
+            return true;
+        }
+
+        self.seen.insert(key, now);
+        false
+    }
+}
+
+/// Tracks failed pairing attempts per peer IP address.
+/// Locks an address when 5 failures fall within the last 10 minutes.
+/// Tracks at most 1024 IPs; when full, evicts the IP whose newest failure is oldest.
+pub struct PairFailures {
+    entries: HashMap<IpAddr, VecDeque<Instant>>,
+    limit: usize,
+    window: Duration,
+    max_ips: usize,
+}
+
+impl Default for PairFailures {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PairFailures {
+    pub fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            limit: PAIR_FAIL_LIMIT,
+            window: PAIR_FAIL_WINDOW,
+            max_ips: MAX_TRACKED_KEYS,
+        }
+    }
+
+    pub fn record(&mut self, ip: IpAddr, now: Instant) {
+        let ip = ip.to_canonical();
+        if !self.entries.contains_key(&ip) && self.entries.len() >= self.max_ips {
+            // Evict the IP whose newest failure is oldest.
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, q)| q.back().copied())
+                .map(|(&addr, _)| addr);
+            if let Some(addr) = victim {
+                self.entries.remove(&addr);
+            }
+        }
+
+        let window = self.window;
+        let q = self.entries.entry(ip).or_default();
+        while let Some(&oldest) = q.front() {
+            if now.saturating_duration_since(oldest) >= window {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
+        q.push_back(now);
+    }
+
+    pub fn locked(&self, ip: IpAddr, now: Instant) -> bool {
+        let ip = ip.to_canonical();
+        let Some(q) = self.entries.get(&ip) else {
+            return false;
+        };
+        let window = self.window;
+        let live = q
+            .iter()
+            .filter(|&&ts| now.saturating_duration_since(ts) < window)
+            .count();
+        live >= self.limit
+    }
+
+    pub fn clear(&mut self, ip: IpAddr) {
+        let ip = ip.to_canonical();
+        self.entries.remove(&ip);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn rate_limiter_blocks_within_500ms_and_allows_after() {
+        let mut rl = RateLimiter::new();
+        let t0 = Instant::now();
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
+
+        assert!(!rl.limited(ip, t0));
+        assert!(rl.limited(ip, t0 + Duration::from_millis(499)));
+        assert!(!rl.limited(ip, t0 + Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn rate_limiter_caps_at_1024_keys() {
+        let mut rl = RateLimiter::new();
+        let t0 = Instant::now();
+
+        for i in 0..MAX_TRACKED_KEYS {
+            assert!(!rl.limited(format!("k{i}"), t0));
+        }
+        // Full table limits any new key while entries are still fresh.
+        assert!(rl.limited("overflow".to_owned(), t0 + Duration::from_millis(10)));
+        // After the window passes, cleanup frees space.
+        assert!(!rl.limited("overflow".to_owned(), t0 + Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn pair_failures_four_do_not_lock_fifth_does_and_others_unaffected() {
+        let mut pf = PairFailures::new();
+        let t0 = Instant::now();
+        let ip1 = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 9));
+        let ip2 = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
+
+        for _ in 0..(PAIR_FAIL_LIMIT - 1) {
+            pf.record(ip1, t0);
+        }
+        assert!(!pf.locked(ip1, t0));
+        pf.record(ip1, t0);
+        assert!(pf.locked(ip1, t0));
+        assert!(!pf.locked(ip2, t0));
+    }
+
+    #[test]
+    fn pair_failures_lock_ends_when_oldest_leaves_window() {
+        let mut pf = PairFailures::new();
+        let t0 = Instant::now();
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+
+        pf.record(ip, t0);
+        for i in 1..PAIR_FAIL_LIMIT {
+            pf.record(ip, t0 + Duration::from_secs(i as u64 * 10));
+        }
+        assert!(pf.locked(ip, t0 + Duration::from_secs(599)));
+        assert!(!pf.locked(ip, t0 + Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn pair_failures_clear_unlocks_address() {
+        let mut pf = PairFailures::new();
+        let t0 = Instant::now();
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+        for _ in 0..PAIR_FAIL_LIMIT {
+            pf.record(ip, t0);
+        }
+        assert!(pf.locked(ip, t0));
+        pf.clear(ip);
+        assert!(!pf.locked(ip, t0));
+    }
+
+    #[test]
+    fn pair_failures_evicts_ip_with_oldest_newest_failure() {
+        let mut pf = PairFailures::new();
+        let t0 = Instant::now();
+        let oldest_ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+
+        for _ in 0..PAIR_FAIL_LIMIT {
+            pf.record(oldest_ip, t0);
+        }
+        for i in 1..MAX_TRACKED_KEYS {
+            let b2 = ((i >> 8) & 0xff) as u8;
+            let b3 = (i & 0xff) as u8;
+            let ip = IpAddr::V4(Ipv4Addr::new(10, 1, b2, b3));
+            pf.record(ip, t0 + Duration::from_secs(1));
+        }
+        assert!(pf.locked(oldest_ip, t0 + Duration::from_secs(2)));
+
+        // Adding one more IP evicts `oldest_ip` because its newest failure is t0.
+        let new_ip = IpAddr::V4(Ipv4Addr::new(10, 2, 0, 1));
+        pf.record(new_ip, t0 + Duration::from_secs(2));
+        assert!(!pf.locked(oldest_ip, t0 + Duration::from_secs(2)));
+    }
+}
