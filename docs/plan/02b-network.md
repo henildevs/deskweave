@@ -233,8 +233,8 @@ outgoing connection with the target ID known. Do not send queries on a timer.
 **Interop (`scripts/interop-kdeconnect.sh`)**, add a step 13 after step 12:
 13. **mDNS only:** stop our daemon, wipe its folders (fresh identity), start it with
     `DESKWEAVE_UDP_PORT=0`, `DESKWEAVE_DISCOVERY_TARGETS=` (empty), mDNS on (default port). Do not
-    run `deskweave connect`. Within 20 s `kdeconnect-cli -a --id-only` lists our new ID (KDE found
-    us through Avahi and connected). In CI, install `avahi-daemon` and start it before
+    run `deskweave connect`. Within 20 s `kdeconnect-cli -l` lists our new ID as reachable (KDE
+    found us through Avahi and connected; `-a` lists only paired devices). In CI, install `avahi-daemon` and start it before
     `kdeconnectd` (`sudo systemctl start avahi-daemon` or `sudo avahi-daemon -D`). If Avahi
     cannot run on the runner, record it under Deviations and skip this step with a printed
     reason; do not fake success.
