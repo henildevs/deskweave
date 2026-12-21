@@ -90,7 +90,7 @@ Target-specific, exactly:
 
 | Crate | Version | Features | Target |
 |---|---|---|---|
-| `x11rb` | `=0.14.0` | `default-features = false`, features `xfixes`, `allow-unsafe-code` | Linux |
+| `x11rb` | `=0.14.0` | `default-features = false`, features `xfixes` (pure-Rust connection; `allow-unsafe-code` dropped in PR #10 because it links libxcb) | Linux |
 | `wayland-client` | `=0.31.15` | default | Linux |
 | `wayland-protocols` | `=0.32.13` | `client`, `staging` | Linux |
 | `wayland-protocols-wlr` | `=0.3.12` | `client` | Linux |
