@@ -23,6 +23,13 @@ pub enum LinkMsg {
     StopPairTimer,
 }
 
+pub enum ClipboardEvent {
+    Incoming { content: String },
+    IncomingConnect { content: String, timestamp: i64 },
+    PeerReady(String),
+    PeersChanged,
+}
+
 pub struct ActiveLink {
     pub id: u64,
     pub tx: UnboundedSender<LinkMsg>,
@@ -63,6 +70,7 @@ pub struct Registry {
     pub pair_failures: PairFailures,
     next_link_id: u64,
     our_spki: Vec<u8>,
+    clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
 }
 
 impl Registry {
@@ -97,7 +105,12 @@ impl Registry {
             pair_failures: PairFailures::new(),
             next_link_id: 1,
             our_spki: identity.spki_der.clone(),
+            clipboard_tx: None,
         }
+    }
+
+    pub fn set_clipboard_tx(&mut self, tx: UnboundedSender<ClipboardEvent>) {
+        self.clipboard_tx = Some(tx);
     }
 
     pub fn has_link(&self, device_id: &str) -> bool {
@@ -258,6 +271,10 @@ impl Registry {
             is_paired
         );
 
+        if is_paired && let Some(ref tx) = self.clipboard_tx {
+            let _ = tx.send(ClipboardEvent::PeerReady(meta.id));
+        }
+
         Some((link_id, is_paired))
     }
 
@@ -277,6 +294,9 @@ impl Registry {
 
         if !entry.paired {
             self.devices.remove(device_id);
+        }
+        if let Some(ref tx) = self.clipboard_tx {
+            let _ = tx.send(ClipboardEvent::PeersChanged);
         }
     }
 
@@ -320,6 +340,9 @@ impl Registry {
                             warn!("failed to save trust file for {device_id}: {e}");
                         }
                     }
+                    if let Some(ref tx) = self.clipboard_tx {
+                        let _ = tx.send(ClipboardEvent::PeerReady(device_id.to_owned()));
+                    }
                 }
                 PairEffect::RemoveTrust => {
                     if let Some(entry) = self.devices.get_mut(device_id) {
@@ -327,6 +350,9 @@ impl Registry {
                     }
                     if let Err(e) = self.trust.remove(device_id) {
                         warn!("failed to remove trust file for {device_id}: {e}");
+                    }
+                    if let Some(ref tx) = self.clipboard_tx {
+                        let _ = tx.send(ClipboardEvent::PeersChanged);
                     }
                 }
                 PairEffect::RecordFailure => {
@@ -406,6 +432,42 @@ impl Registry {
                 if let Some(entry) = self.devices.get_mut(device_id) {
                     entry.pings_received += 1;
                     info!("ping from \"{}\" ({})", entry.name, entry.id);
+                }
+            }
+            packet::TYPE_CLIPBOARD => {
+                if let Some(content) = pkt.body_str("content") {
+                    debug!(
+                        "clipboard: received {} bytes from {device_id}",
+                        content.len()
+                    );
+                    if let Some(ref tx) = self.clipboard_tx {
+                        let _ = tx.send(ClipboardEvent::Incoming {
+                            content: content.to_owned(),
+                        });
+                    }
+                } else {
+                    debug!(
+                        "ignoring kdeconnect.clipboard without string 'content' from {device_id}"
+                    );
+                }
+            }
+            packet::TYPE_CLIPBOARD_CONNECT => {
+                if let Some(content) = pkt.body_str("content") {
+                    let timestamp = pkt.body_i64("timestamp").unwrap_or(0);
+                    debug!(
+                        "clipboard: received connect {} bytes from {device_id}",
+                        content.len()
+                    );
+                    if let Some(ref tx) = self.clipboard_tx {
+                        let _ = tx.send(ClipboardEvent::IncomingConnect {
+                            content: content.to_owned(),
+                            timestamp,
+                        });
+                    }
+                } else {
+                    debug!(
+                        "ignoring kdeconnect.clipboard.connect without string 'content' from {device_id}"
+                    );
                 }
             }
             other => {

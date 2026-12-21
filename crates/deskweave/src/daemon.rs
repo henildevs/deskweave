@@ -5,7 +5,7 @@ use std::fs::{self, Permissions};
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
@@ -17,9 +17,13 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UdpSocket, UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::task::LocalSet;
+use tokio::sync::mpsc;
+#[cfg(target_os = "macos")]
+use tokio::sync::watch;
+use tokio::task::{JoinHandle, LocalSet};
 
-use crate::devices::{LinkMsg, Registry};
+use crate::clipboard::{self, Backend as ClipboardBackend};
+use crate::devices::{ClipboardEvent, LinkMsg, Registry};
 use crate::discovery;
 use crate::fsutil;
 use crate::identity;
@@ -174,8 +178,254 @@ impl ShutdownSignal {
     }
 }
 
+struct ClipboardController {
+    sync: Rc<RefCell<clipboard::Sync>>,
+    backend_name: RefCell<&'static str>,
+    backend_reason: RefCell<Option<String>>,
+    set_text_tx: RefCell<Option<mpsc::UnboundedSender<String>>>,
+    #[cfg(target_os = "macos")]
+    peer_active_tx: RefCell<Option<watch::Sender<bool>>>,
+    reader_task: RefCell<Option<JoinHandle<()>>>,
+}
+
+impl ClipboardController {
+    fn new(cfg: identity::ClipboardConfig) -> Self {
+        Self {
+            sync: Rc::new(RefCell::new(clipboard::Sync::new(
+                cfg.sync,
+                cfg.send_concealed,
+            ))),
+            backend_name: RefCell::new("none"),
+            backend_reason: RefCell::new(if cfg.sync {
+                None
+            } else {
+                Some("sync off".to_owned())
+            }),
+            set_text_tx: RefCell::new(None),
+            #[cfg(target_os = "macos")]
+            peer_active_tx: RefCell::new(None),
+            reader_task: RefCell::new(None),
+        }
+    }
+
+    fn config(&self) -> identity::ClipboardConfig {
+        let s = self.sync.borrow();
+        identity::ClipboardConfig {
+            sync: s.sync_enabled(),
+            send_concealed: s.send_concealed(),
+        }
+    }
+
+    fn sync_enabled(&self) -> bool {
+        self.sync.borrow().sync_enabled()
+    }
+
+    fn backend_name(&self) -> &'static str {
+        *self.backend_name.borrow()
+    }
+
+    fn status_json(&self) -> Value {
+        let cfg = self.config();
+        let backend = *self.backend_name.borrow();
+        let mut obj = json!({
+            "sync": cfg.sync,
+            "sendConcealed": cfg.send_concealed,
+            "backend": backend,
+        });
+        if backend == "none"
+            && let Some(ref reason) = *self.backend_reason.borrow()
+            && let Some(map) = obj.as_object_mut()
+        {
+            map.insert("reason".to_owned(), json!(reason));
+        }
+        obj
+    }
+
+    fn start_backend(&self, registry: &Rc<RefCell<Registry>>) {
+        if self.reader_task.borrow().is_some() {
+            return;
+        }
+        let backend = ClipboardBackend::open();
+        let name = backend.name();
+        let reason = backend.reason().map(str::to_owned);
+        *self.backend_name.borrow_mut() = name;
+        *self.backend_reason.borrow_mut() = reason;
+        if name == "none" {
+            return;
+        }
+
+        let (set_tx, set_rx) = mpsc::unbounded_channel::<String>();
+        *self.set_text_tx.borrow_mut() = Some(set_tx);
+
+        #[cfg(target_os = "macos")]
+        let peer_active_rx = {
+            let active = registry.borrow().has_connected_clipboard_peer();
+            let (tx, rx) = watch::channel(active);
+            *self.peer_active_tx.borrow_mut() = Some(tx);
+            rx
+        };
+
+        let sync = Rc::clone(&self.sync);
+        let reg = Rc::clone(registry);
+        let handle = tokio::task::spawn_local(run_clipboard_backend(
+            backend,
+            sync,
+            reg,
+            set_rx,
+            #[cfg(target_os = "macos")]
+            peer_active_rx,
+        ));
+        *self.reader_task.borrow_mut() = Some(handle);
+    }
+
+    fn stop_backend(&self) {
+        self.set_text_tx.borrow_mut().take();
+        #[cfg(target_os = "macos")]
+        self.peer_active_tx.borrow_mut().take();
+        if let Some(handle) = self.reader_task.borrow_mut().take() {
+            handle.abort();
+        }
+        *self.backend_name.borrow_mut() = "none";
+        *self.backend_reason.borrow_mut() = Some("sync off".to_owned());
+    }
+
+    fn apply_settings(&self, new_cfg: identity::ClipboardConfig, registry: &Rc<RefCell<Registry>>) {
+        let was_enabled = self.sync.borrow().sync_enabled();
+        {
+            let mut s = self.sync.borrow_mut();
+            s.set_sync(new_cfg.sync);
+            s.set_send_concealed(new_cfg.send_concealed);
+        }
+        if new_cfg.sync && (!was_enabled || self.reader_task.borrow().is_none()) {
+            self.start_backend(registry);
+        } else if !new_cfg.sync && (was_enabled || self.reader_task.borrow().is_some()) {
+            self.stop_backend();
+        }
+    }
+
+    fn send_to_backend(&self, text: String) {
+        if let Some(ref tx) = *self.set_text_tx.borrow() {
+            let _ = tx.send(text);
+        }
+    }
+
+    fn update_peer_active(&self, registry: &Rc<RefCell<Registry>>) {
+        #[cfg(target_os = "macos")]
+        if let Some(ref tx) = *self.peer_active_tx.borrow() {
+            let active = registry.borrow().has_connected_clipboard_peer();
+            tx.send_if_modified(|cur| {
+                if *cur == active {
+                    false
+                } else {
+                    *cur = active;
+                    true
+                }
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = registry;
+    }
+
+    fn handle_event(&self, ev: ClipboardEvent, registry: &Rc<RefCell<Registry>>) {
+        match ev {
+            ClipboardEvent::Incoming { content } => {
+                let to_set = self.sync.borrow_mut().on_remote(&content);
+                if let Some(text) = to_set {
+                    self.send_to_backend(text);
+                }
+            }
+            ClipboardEvent::IncomingConnect { content, timestamp } => {
+                let to_set = self
+                    .sync
+                    .borrow_mut()
+                    .on_remote_connect(&content, timestamp);
+                if let Some(text) = to_set {
+                    self.send_to_backend(text);
+                }
+            }
+            ClipboardEvent::PeerReady(dev_id) => {
+                let pkt = self.sync.borrow().on_link();
+                if let Some(pkt) = pkt {
+                    let content_len = pkt.body_str("content").map_or(0, str::len);
+                    if registry.borrow().send_to_peer_if_capable(&dev_id, &pkt) {
+                        clipboard::log_sent(content_len, &[dev_id]);
+                    }
+                }
+                self.update_peer_active(registry);
+            }
+            ClipboardEvent::PeersChanged => {
+                self.update_peer_active(registry);
+            }
+        }
+    }
+}
+
+async fn run_clipboard_backend(
+    mut backend: ClipboardBackend,
+    sync: Rc<RefCell<clipboard::Sync>>,
+    registry: Rc<RefCell<Registry>>,
+    mut set_text_rx: mpsc::UnboundedReceiver<String>,
+    #[cfg(target_os = "macos")] mut peer_active_rx: watch::Receiver<bool>,
+) {
+    #[cfg(target_os = "macos")]
+    loop {
+        let active = *peer_active_rx.borrow();
+        if !active {
+            backend.reset_poll_interval();
+        }
+        tokio::select! {
+            change = backend.next_change(), if active => {
+                if let Some(text) = change.text {
+                    let pkt = sync
+                        .borrow_mut()
+                        .on_local_change(&text, change.concealed, packet::now_millis());
+                    if let Some(pkt) = pkt {
+                        let sent = registry.borrow().send_to_capable_peers(&pkt);
+                        clipboard::log_sent(text.len(), &sent);
+                    }
+                }
+            }
+            msg = set_text_rx.recv() => {
+                match msg {
+                    Some(text) => backend.set_text(&text),
+                    None => break,
+                }
+            }
+            res = peer_active_rx.changed() => {
+                if res.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    loop {
+        tokio::select! {
+            change = backend.next_change() => {
+                if let Some(text) = change.text {
+                    let pkt = sync
+                        .borrow_mut()
+                        .on_local_change(&text, change.concealed, packet::now_millis());
+                    if let Some(pkt) = pkt {
+                        let sent = registry.borrow().send_to_capable_peers(&pkt);
+                        clipboard::log_sent(text.len(), &sent);
+                    }
+                }
+            }
+            msg = set_text_rx.recv() => {
+                match msg {
+                    Some(text) => backend.set_text(&text),
+                    None => break,
+                }
+            }
+        }
+    }
+}
+
 struct AppState {
     started: Instant,
+    config_dir: PathBuf,
     tcp_port: u16,
     udp_port: u16,
     adapters: Rc<RefCell<Vec<Adapter>>>,
@@ -184,6 +434,7 @@ struct AppState {
     mdns_enabled: bool,
     udp_socket: Rc<UdpSocket>,
     link_ctx: Rc<LinkContext>,
+    clipboard: ClipboardController,
 }
 
 fn current_targets(app: &AppState) -> Vec<SocketAddr> {
@@ -306,8 +557,8 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
                 mdns: app.mdns_enabled,
                 announce_targets,
                 clipboard: ipc::ClipboardStatus {
-                    sync: false,
-                    backend: "none".to_owned(),
+                    sync: app.clipboard.sync_enabled(),
+                    backend: app.clipboard.backend_name().to_owned(),
                 },
             };
             let result = serde_json::to_value(status).expect("Status serialization cannot fail");
@@ -494,6 +745,45 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             }
             (ipc::ok(req.id, json!({ "sent": true })), false)
         }
+        "clipboard" => {
+            let mut next_cfg = app.clipboard.config();
+            let mut changed = false;
+
+            if let Some(val) = req.args.get("sync") {
+                let Some(b) = val.as_bool() else {
+                    return (
+                        ipc::err(req.id, ErrorCode::BadArgs, "'sync' must be a boolean"),
+                        false,
+                    );
+                };
+                next_cfg.sync = b;
+                changed = true;
+            }
+            if let Some(val) = req.args.get("sendConcealed") {
+                let Some(b) = val.as_bool() else {
+                    return (
+                        ipc::err(
+                            req.id,
+                            ErrorCode::BadArgs,
+                            "'sendConcealed' must be a boolean",
+                        ),
+                        false,
+                    );
+                };
+                next_cfg.send_concealed = b;
+                changed = true;
+            }
+
+            if changed {
+                if let Err(e) = identity::update_clipboard_config(&app.config_dir, next_cfg) {
+                    return (ipc::err(req.id, ErrorCode::BadState, e.0), false);
+                }
+                app.clipboard
+                    .apply_settings(next_cfg, &app.link_ctx.registry);
+            }
+
+            (ipc::ok(req.id, app.clipboard.status_json()), false)
+        }
         other => {
             let truncated: String = other.chars().take(UNKNOWN_CMD_LIMIT).collect();
             (
@@ -563,6 +853,7 @@ async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: Shut
 
 async fn serve(
     sock_path: &Path,
+    config_dir: PathBuf,
     cfg: DaemonConfig,
     user_cfg: identity::Config,
     identity: identity::Identity,
@@ -652,7 +943,10 @@ async fn serve(
     };
 
     let device_id = identity.device_id.clone();
-    let registry = Rc::new(RefCell::new(Registry::new(trust, &identity)));
+    let (clip_event_tx, mut clip_event_rx) = mpsc::unbounded_channel::<ClipboardEvent>();
+    let mut reg = Registry::new(trust, &identity);
+    reg.set_clipboard_tx(clip_event_tx);
+    let registry = Rc::new(RefCell::new(reg));
     let link_ctx = Rc::new(LinkContext {
         identity: Rc::new(identity),
         server_cfg,
@@ -661,6 +955,11 @@ async fn serve(
         pair_timeout: cfg.pair_timeout,
         test_mode: cfg.test_mode,
     });
+
+    let clipboard_ctrl = ClipboardController::new(user_cfg.clipboard);
+    if user_cfg.clipboard.sync {
+        clipboard_ctrl.start_backend(&link_ctx.registry);
+    }
 
     let initial_adapters = netif::adapters();
     let initial_key_set = netwatch::adapter_key_set(&initial_adapters);
@@ -675,6 +974,7 @@ async fn serve(
 
     let app = Rc::new(AppState {
         started: Instant::now(),
+        config_dir,
         tcp_port,
         udp_port: cfg.udp_port,
         adapters: Rc::clone(&adapters),
@@ -683,6 +983,7 @@ async fn serve(
         mdns_enabled: mdns_svc.is_some(),
         udp_socket: Rc::clone(&udp_socket),
         link_ctx: Rc::clone(&link_ctx),
+        clipboard: clipboard_ctrl,
     });
 
     let start_targets = current_targets(&app);
@@ -770,11 +1071,16 @@ async fn serve(
                     }
                 }
             }
+            Some(ev) = clip_event_rx.recv() => {
+                app.clipboard.handle_event(ev, &link_ctx.registry);
+            }
             () = shutdown.wait() => break,
             _ = sigterm.recv() => break,
             _ = sigint.recv() => break,
         }
     }
+
+    app.clipboard.stop_backend();
 
     if let Some(ref svc) = mdns_svc {
         let snapshot = adapters.borrow().clone();
@@ -871,5 +1177,7 @@ pub fn run() -> i32 {
     };
 
     let local = LocalSet::new();
-    rt.block_on(local.run_until(serve(&sock_path, cfg, user_cfg, identity, trust)))
+    rt.block_on(local.run_until(serve(
+        &sock_path, config_dir, cfg, user_cfg, identity, trust,
+    )))
 }
