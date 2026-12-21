@@ -78,7 +78,7 @@ fn filter_adapters(raw: Vec<(String, Ipv4Addr, u8, Option<Ipv4Addr>)>) -> Vec<Ad
             Ipv4Addr::UNSPECIFIED
         } else {
             raw_broadcast
-                .filter(|b| !b.is_unspecified())
+                .filter(|b| !b.is_unspecified() && *b != ip)
                 .or_else(|| broadcast_of(ip, prefix))
                 .unwrap_or(Ipv4Addr::UNSPECIFIED)
         };
@@ -365,5 +365,18 @@ enp7s0\t004DA8C0\t00000000\t0001\t0\t0\t900\t00FFFFFF\t0\t0\t0
         );
         assert_eq!(broadcast_of("10.0.0.1".parse().expect("ip"), 31), None);
         assert_eq!(broadcast_of("10.0.0.1".parse().expect("ip"), 32), None);
+
+        // Unspecified or self-IP raw broadcast falls back to computed subnet broadcast.
+        let ip: Ipv4Addr = "10.77.0.1".parse().expect("ip");
+        let computed: Ipv4Addr = "10.77.0.255".parse().expect("ip");
+        let res = filter_adapters(vec![(
+            "dw0".to_owned(),
+            ip,
+            24,
+            Some(Ipv4Addr::UNSPECIFIED),
+        )]);
+        assert_eq!(res[0].broadcast, computed);
+        let res = filter_adapters(vec![("dw0".to_owned(), ip, 24, Some(ip))]);
+        assert_eq!(res[0].broadcast, computed);
     }
 }
