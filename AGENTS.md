@@ -68,3 +68,6 @@ the most conservative option, or nothing). Mark the spot in code with
   comment saying what changed. Do not force-push after review has started. If `main` moved,
   merge `main` into your branch (no rebase).
 - Never merge. The architect reviews and merges.
+- The architect may push review fixes to your branch as `henilptel`. Before you push again,
+  pull your branch first (`git pull --no-rebase`). Never revert, rewrite or squash the
+  architect's commits.
