@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/deskweave-core", "crates/deskweave"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+rust-version = "1.100"
+repository = "https://github.com/henildevs/deskweave"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
