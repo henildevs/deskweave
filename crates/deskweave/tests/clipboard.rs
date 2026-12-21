@@ -899,7 +899,9 @@ fn incoming_and_no_echo() {
     let Some(mode) = require_mode("incoming_and_no_echo") else {
         return;
     };
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
     enable_clipboard(&d, &mode);
@@ -931,7 +933,9 @@ fn outgoing_sends_clipboard_once() {
     let Some(mode) = require_mode("outgoing_sends_clipboard_once") else {
         return;
     };
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
     enable_clipboard(&d, &mode);
@@ -967,7 +971,9 @@ fn off_ignores_incoming_and_outgoing() {
     let Some(mode) = require_mode("off_ignores_incoming_and_outgoing") else {
         return;
     };
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
@@ -1002,7 +1008,9 @@ fn concealed_skipped_then_allowed() {
         );
         return;
     }
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
     enable_clipboard(&d, &mode);
@@ -1031,8 +1039,10 @@ fn concealed_skipped_then_allowed() {
     #[cfg(target_os = "macos")]
     set_macos_concealed(secret2);
 
+    // macOS: `osascript` takes about a second to start on CI runners, then the daemon notices the
+    // change on its next 500 ms check, so allow 5 s (review fix, PR #12).
     let pkt = peer
-        .recv_matching(Duration::from_secs(2), |p| {
+        .recv_matching(Duration::from_secs(5), |p| {
             p.packet_type == packet::TYPE_CLIPBOARD
         })
         .expect("concealed item sent once sendConcealed is true");
@@ -1047,7 +1057,9 @@ fn connect_packet_sent_on_new_paired_peer() {
     let Some(mode) = require_mode("connect_packet_sent_on_new_paired_peer") else {
         return;
     };
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
     enable_clipboard(&d, &mode);
@@ -1096,7 +1108,9 @@ fn large_text_round_trips_both_ways() {
     let Some(mode) = require_mode("large_text_round_trips_both_ways") else {
         return;
     };
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
     enable_clipboard(&d, &mode);
@@ -1354,7 +1368,9 @@ fn images_off_ignores_local_and_incoming_image() {
     let Some(mode) = require_mode("images_off_ignores_local_and_incoming_image") else {
         return;
     };
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let (pmin, pmax) = free_payload_port_range();
     let mut d = DaemonGuard::start(DaemonOptions {
@@ -1402,7 +1418,9 @@ fn outgoing_image_sends_payload_and_matches_fixture() {
     let Some(mode) = require_mode("outgoing_image_sends_payload_and_matches_fixture") else {
         return;
     };
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let (pmin, pmax) = free_payload_port_range();
     let mut d = DaemonGuard::start(DaemonOptions {
@@ -1442,7 +1460,9 @@ fn incoming_image_applies_and_does_not_echo() {
     let Some(mode) = require_mode("incoming_image_applies_and_does_not_echo") else {
         return;
     };
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let (pmin, pmax) = free_payload_port_range();
     let mut d = DaemonGuard::start(DaemonOptions {
@@ -1481,7 +1501,9 @@ fn text_wins_over_image() {
         );
         return;
     }
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let (pmin, pmax) = free_payload_port_range();
     let mut d = DaemonGuard::start(DaemonOptions {
@@ -1521,7 +1543,9 @@ fn non_png_incoming_filename_ignored_without_fetch() {
     let Some(mode) = require_mode("non_png_incoming_filename_ignored_without_fetch") else {
         return;
     };
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let (pmin, pmax) = free_payload_port_range();
     let mut d = DaemonGuard::start(DaemonOptions {
@@ -1565,7 +1589,9 @@ fn short_payload_leaves_clipboard_unchanged() {
     let Some(mode) = require_mode("short_payload_leaves_clipboard_unchanged") else {
         return;
     };
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let (pmin, pmax) = free_payload_port_range();
     let mut d = DaemonGuard::start(DaemonOptions {
@@ -1625,7 +1651,9 @@ fn macos_tiff_is_sent_as_valid_png() {
     let Some(mode) = require_mode("macos_tiff_is_sent_as_valid_png") else {
         return;
     };
-    let _guard = CLIP_LOCK.lock().expect("clip lock");
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let (pmin, pmax) = free_payload_port_range();
     let mut d = DaemonGuard::start(DaemonOptions {
