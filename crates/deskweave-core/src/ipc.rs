@@ -2,13 +2,15 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const IPC_VERSION: u32 = 1;
+pub const IPC_VERSION: u32 = 2;
 pub const MAX_LINE: usize = 65536;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub id: u64,
     pub cmd: String,
+    #[serde(default)]
+    pub args: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +35,10 @@ pub enum ErrorCode {
     BadRequest,
     UnknownCmd,
     TooLarge,
+    BadArgs,
+    NotFound,
+    NotConnected,
+    BadState,
 }
 
 pub fn ok(id: u64, result: serde_json::Value) -> Response {
@@ -120,6 +126,16 @@ mod tests {
         let req = decode_request(br#"{"id":7,"cmd":"status","extra":1}"#).expect("valid request");
         assert_eq!(req.id, 7);
         assert_eq!(req.cmd, "status");
+        assert!(req.args.is_empty());
+    }
+
+    #[test]
+    fn decode_request_parses_args() {
+        let req = decode_request(br#"{"id":3,"cmd":"pair","args":{"id":"abc"}}"#)
+            .expect("valid request with args");
+        assert_eq!(req.id, 3);
+        assert_eq!(req.cmd, "pair");
+        assert_eq!(req.args.get("id").and_then(|v| v.as_str()), Some("abc"));
     }
 
     #[test]
@@ -153,6 +169,22 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&ErrorCode::BadRequest).expect("serialize"),
             r#""bad_request""#
+        );
+        assert_eq!(
+            serde_json::to_string(&ErrorCode::BadArgs).expect("serialize"),
+            r#""bad_args""#
+        );
+        assert_eq!(
+            serde_json::to_string(&ErrorCode::NotFound).expect("serialize"),
+            r#""not_found""#
+        );
+        assert_eq!(
+            serde_json::to_string(&ErrorCode::NotConnected).expect("serialize"),
+            r#""not_connected""#
+        );
+        assert_eq!(
+            serde_json::to_string(&ErrorCode::BadState).expect("serialize"),
+            r#""bad_state""#
         );
     }
 }

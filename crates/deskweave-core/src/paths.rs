@@ -7,6 +7,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathError {
     NoRuntimeDir,
+    NoHome,
 }
 
 impl fmt::Display for PathError {
@@ -14,6 +15,9 @@ impl fmt::Display for PathError {
         match self {
             PathError::NoRuntimeDir => f.write_str(
                 "no runtime folder: set XDG_RUNTIME_DIR (Linux) or TMPDIR (macOS), or DESKWEAVE_RUNTIME_DIR",
+            ),
+            PathError::NoHome => f.write_str(
+                "no home folder: set HOME, or DESKWEAVE_CONFIG_DIR and DESKWEAVE_DATA_DIR",
             ),
         }
     }
@@ -47,6 +51,58 @@ pub fn runtime_dir() -> Result<PathBuf, PathError> {
     Err(PathError::NoRuntimeDir)
 }
 
+pub fn config_dir() -> Result<PathBuf, PathError> {
+    if let Some(dir) = non_empty_env("DESKWEAVE_CONFIG_DIR") {
+        return Ok(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(xdg) = non_empty_env("XDG_CONFIG_HOME") {
+        return Ok(xdg.join("deskweave"));
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(home) = non_empty_env("HOME") {
+        return Ok(home.join(".config").join("deskweave"));
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some(home) = non_empty_env("HOME") {
+        return Ok(home
+            .join("Library")
+            .join("Application Support")
+            .join("deskweave"));
+    }
+
+    Err(PathError::NoHome)
+}
+
+pub fn data_dir() -> Result<PathBuf, PathError> {
+    if let Some(dir) = non_empty_env("DESKWEAVE_DATA_DIR") {
+        return Ok(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(xdg) = non_empty_env("XDG_DATA_HOME") {
+        return Ok(xdg.join("deskweave"));
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(home) = non_empty_env("HOME") {
+        return Ok(home.join(".local").join("share").join("deskweave"));
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some(home) = non_empty_env("HOME") {
+        return Ok(home
+            .join("Library")
+            .join("Application Support")
+            .join("deskweave"));
+    }
+
+    Err(PathError::NoHome)
+}
+
 pub fn socket_path() -> Result<PathBuf, PathError> {
     Ok(runtime_dir()?.join("ctl.sock"))
 }
@@ -55,11 +111,26 @@ pub fn socket_path() -> Result<PathBuf, PathError> {
 mod tests {
     use super::*;
 
+    fn restore_env(name: &str, orig: Option<std::ffi::OsString>) {
+        // SAFETY: Called only inside the single env-mutating test below.
+        unsafe {
+            match orig {
+                Some(v) => std::env::set_var(name, v),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+
     #[test]
     fn runtime_dir_respects_env() {
         let orig_dw = std::env::var_os("DESKWEAVE_RUNTIME_DIR");
         let orig_xdg = std::env::var_os("XDG_RUNTIME_DIR");
         let orig_tmp = std::env::var_os("TMPDIR");
+        let orig_cfg = std::env::var_os("DESKWEAVE_CONFIG_DIR");
+        let orig_data = std::env::var_os("DESKWEAVE_DATA_DIR");
+        let orig_xdg_cfg = std::env::var_os("XDG_CONFIG_HOME");
+        let orig_xdg_data = std::env::var_os("XDG_DATA_HOME");
+        let orig_home = std::env::var_os("HOME");
 
         // SAFETY: All environment-mutating assertions live in this single test
         // function, and no other unit test in deskweave-core reads these vars.
@@ -88,19 +159,65 @@ mod tests {
                 assert_eq!(runtime_dir(), Err(PathError::NoRuntimeDir));
             }
 
-            // Restore original environment.
-            match orig_dw {
-                Some(v) => std::env::set_var("DESKWEAVE_RUNTIME_DIR", v),
-                None => std::env::remove_var("DESKWEAVE_RUNTIME_DIR"),
+            // config_dir and data_dir overrides and defaults.
+            std::env::set_var("DESKWEAVE_CONFIG_DIR", "/tmp/dw-cfg-override");
+            std::env::set_var("DESKWEAVE_DATA_DIR", "/tmp/dw-data-override");
+            assert_eq!(config_dir(), Ok(PathBuf::from("/tmp/dw-cfg-override")));
+            assert_eq!(data_dir(), Ok(PathBuf::from("/tmp/dw-data-override")));
+
+            std::env::set_var("DESKWEAVE_CONFIG_DIR", "");
+            std::env::set_var("DESKWEAVE_DATA_DIR", "");
+            std::env::set_var("HOME", "/tmp/dw-home");
+            #[cfg(target_os = "linux")]
+            {
+                std::env::set_var("XDG_CONFIG_HOME", "/tmp/dw-xdg-cfg");
+                std::env::set_var("XDG_DATA_HOME", "/tmp/dw-xdg-data");
+                assert_eq!(config_dir(), Ok(PathBuf::from("/tmp/dw-xdg-cfg/deskweave")));
+                assert_eq!(data_dir(), Ok(PathBuf::from("/tmp/dw-xdg-data/deskweave")));
+
+                std::env::remove_var("XDG_CONFIG_HOME");
+                std::env::remove_var("XDG_DATA_HOME");
+                assert_eq!(
+                    config_dir(),
+                    Ok(PathBuf::from("/tmp/dw-home/.config/deskweave"))
+                );
+                assert_eq!(
+                    data_dir(),
+                    Ok(PathBuf::from("/tmp/dw-home/.local/share/deskweave"))
+                );
             }
-            match orig_xdg {
-                Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
-                None => std::env::remove_var("XDG_RUNTIME_DIR"),
+            #[cfg(target_os = "macos")]
+            {
+                assert_eq!(
+                    config_dir(),
+                    Ok(PathBuf::from(
+                        "/tmp/dw-home/Library/Application Support/deskweave"
+                    ))
+                );
+                assert_eq!(
+                    data_dir(),
+                    Ok(PathBuf::from(
+                        "/tmp/dw-home/Library/Application Support/deskweave"
+                    ))
+                );
             }
-            match orig_tmp {
-                Some(v) => std::env::set_var("TMPDIR", v),
-                None => std::env::remove_var("TMPDIR"),
-            }
+
+            std::env::remove_var("HOME");
+            assert_eq!(config_dir(), Err(PathError::NoHome));
+            assert_eq!(data_dir(), Err(PathError::NoHome));
+            assert_eq!(
+                PathError::NoHome.to_string(),
+                "no home folder: set HOME, or DESKWEAVE_CONFIG_DIR and DESKWEAVE_DATA_DIR"
+            );
         }
+
+        restore_env("DESKWEAVE_RUNTIME_DIR", orig_dw);
+        restore_env("XDG_RUNTIME_DIR", orig_xdg);
+        restore_env("TMPDIR", orig_tmp);
+        restore_env("DESKWEAVE_CONFIG_DIR", orig_cfg);
+        restore_env("DESKWEAVE_DATA_DIR", orig_data);
+        restore_env("XDG_CONFIG_HOME", orig_xdg_cfg);
+        restore_env("XDG_DATA_HOME", orig_xdg_data);
+        restore_env("HOME", orig_home);
     }
 }
