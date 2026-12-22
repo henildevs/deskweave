@@ -205,20 +205,16 @@ impl Features {
         })
     }
 
-    fn allowed(&self, device: &TrustedDevice) -> impl Iterator<Item = &'static Feature> {
-        FEATURES.iter().filter(|f| self.allows(device, f.id))
-    }
-
     /// Whether we take this packet type from the device. One that is in no feature: never.
     pub fn may_receive(&self, device: &TrustedDevice, packet_type: &str) -> bool {
-        self.allowed(device)
-            .any(|f| f.incoming.contains(&packet_type))
+        let mut features = FEATURES.iter();
+        features.any(|f| f.incoming.contains(&packet_type) && self.allows(device, f.id))
     }
 
     /// The same for what we send to it.
     pub fn may_send(&self, device: &TrustedDevice, packet_type: &str) -> bool {
-        self.allowed(device)
-            .any(|f| f.outgoing.contains(&packet_type))
+        let mut features = FEATURES.iter();
+        features.any(|f| f.outgoing.contains(&packet_type) && self.allows(device, f.id))
     }
 
     /// The settings to use. A feature runs if at least one paired device may use it, and only the
@@ -274,13 +270,11 @@ impl Features {
     pub fn choose(&self, word: &str, on: bool) -> Result<Vec<&'static str>, Refusal> {
         let ids = match WORDS.iter().find(|w| w.0 == word) {
             Some((_, ids)) => ids.to_vec(),
-            None => vec![find(word).map(|f| f.id).and_then(|id| match id {
-                MDNS => Err(Refusal(
-                    ErrorCode::BadArgs,
-                    "'mdns' is not for one device".to_owned(),
-                )),
-                id => Ok(id),
-            })?],
+            None if word == MDNS => {
+                let msg = "'mdns' is not for one device".to_owned();
+                return Err(Refusal(ErrorCode::BadArgs, msg));
+            }
+            None => vec![find(word)?.id],
         };
         if !on {
             return Ok(ids);
@@ -315,8 +309,9 @@ impl Features {
     /// The packet types that we list for a device: only ping, and what a paired one may use. KDE
     /// Connect ignores empty lists, so ping is always there.
     pub fn capabilities(&self, device: Option<&TrustedDevice>) -> packet::Capabilities {
+        let is_allowed = |f: &&Feature| device.is_some_and(|device| self.allows(device, f.id));
         let types = |list: fn(&Feature) -> &'static [&'static str]| {
-            let allowed = device.into_iter().flat_map(|device| self.allowed(device));
+            let allowed = FEATURES.iter().filter(is_allowed);
             let types = allowed.flat_map(|f| list(f).iter().copied());
             std::iter::once(packet::TYPE_PING).chain(types).collect()
         };

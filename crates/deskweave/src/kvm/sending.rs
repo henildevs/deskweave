@@ -291,7 +291,7 @@ impl KvmManager {
                 if let Some(d) = &self.sending.driving {
                     let route = d.drive.route();
                     let lock = Packet::kvm(packet::TYPE_KVM_LOCK, route, json!({ "on": on }));
-                    self.send_tls(&d.device, &lock);
+                    self.send_tls(&d.device, lock);
                 }
             }
             None => {}
@@ -349,7 +349,7 @@ impl KvmManager {
         let position = position.unwrap_or(0.5);
         let port = self.lane_port;
         let body = json!({ "edge": edge.opposite(), "position": position, "lanePort": port });
-        self.send_tls(&device, &Packet::kvm(packet::TYPE_KVM_ENTER, route, body));
+        self.send_tls(&device, Packet::kvm(packet::TYPE_KVM_ENTER, route, body));
         info!("kvm: driving {device}");
         self.sending.driving = Some(Driving {
             device,
@@ -369,7 +369,7 @@ impl KvmManager {
         };
         info!("kvm: the pointer is back: {why}");
         let leave = Packet::kvm(packet::TYPE_KVM_LEAVE, d.drive.route(), json!({}));
-        self.send_tls(&d.device, &leave);
+        self.send_tls(&d.device, leave);
         let position = position.unwrap_or(d.position);
         self.sending.capture.stop(d.edge, position).await;
         self.sending.crossing.arrived(Some(d.edge), Instant::now());
@@ -406,7 +406,7 @@ impl KvmManager {
                         self.send_lane(&device, to, &body);
                     }
                 }
-                Out::Tls(packet) => self.send_tls(&d.device, &packet),
+                Out::Tls(packet) => self.send_tls(&d.device, packet),
                 Out::Home(why) => self.go_home(why, None).await,
             }
         }
@@ -588,10 +588,10 @@ impl KvmManager {
         self.check_driven().await;
     }
 
-    pub(super) fn send_tls(&self, device: &str, packet: &Packet) {
+    pub(super) fn send_tls(&self, device: &str, packet: Packet) {
         let peer = self.peers.get(device);
         if let Some(tx) = peer.and_then(|peer| peer.tx.upgrade()) {
-            let _ = tx.send(crate::devices::LinkMsg::Send(packet.clone()));
+            let _ = tx.send(crate::devices::LinkMsg::Send(packet));
         } else {
             debug!("kvm: {} not sent, no link", packet.packet_type);
         }
@@ -612,7 +612,6 @@ impl KvmManager {
         };
         let lane_up = s.driving.as_ref().is_some_and(|d| d.drive.lane_up());
         status["send"] = json!(s.config.send);
-        status["neighbours"] = json!(s.config.neighbours);
         status["crossModifier"] = json!(s.config.cross_modifier);
         status["state"] = json!(state);
         status["device"] = json!(device);

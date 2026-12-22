@@ -75,7 +75,7 @@ impl Files {
         let turn = active.first().map(|s| Rc::clone(&s.turn));
         let turn = turn.unwrap_or_default();
         for url in &urls {
-            send_packet(&target, &share_packet(json!({ "url": url })))?;
+            send_packet(&target, share_packet(json!({ "url": url })))?;
         }
         if !urls.is_empty() {
             info!("files: sent {} links to {device}", urls.len());
@@ -185,7 +185,7 @@ impl Files {
             // the next one is open before this one ends.
             if file.size == 0 {
                 next = open_next(&mut paths, guard).await;
-                let sent = self.target(device).and_then(|to| send_packet(&to, &packet));
+                let sent = self.target(device).and_then(|to| send_packet(&to, packet));
                 sent.map_err(|refusal| refusal.1)?;
             } else {
                 let content = self.send_content(id, device, packet, file, buffer, guard);
@@ -266,8 +266,8 @@ fn share_packet(body: Value) -> Packet {
     Packet::new(packet::TYPE_SHARE, body)
 }
 
-fn send_packet(target: &OfferTarget, packet: &Packet) -> Result<(), Refusal> {
-    let sent = target.tx.send(LinkMsg::Send(packet.clone()));
+fn send_packet(target: &OfferTarget, packet: Packet) -> Result<(), Refusal> {
+    let sent = target.tx.send(LinkMsg::Send(packet));
     sent.map_err(|_| not_connected())
 }
 

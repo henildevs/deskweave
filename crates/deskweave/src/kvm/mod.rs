@@ -510,7 +510,7 @@ impl KvmManager {
         if let Some(position) = position {
             body["position"] = json!(position);
         }
-        self.send_tls(device, &Packet::kvm(packet::TYPE_KVM_RETURN, route, body));
+        self.send_tls(device, Packet::kvm(packet::TYPE_KVM_RETURN, route, body));
         ops
     }
 
@@ -621,7 +621,7 @@ impl KvmManager {
                     debug!("kvm: refusing enter from {device_id}: this computer is in use");
                     self.send_tls(
                         device_id,
-                        &Packet::kvm(packet::TYPE_KVM_RETURN, route, json!({})),
+                        Packet::kvm(packet::TYPE_KVM_RETURN, route, json!({})),
                     );
                     return;
                 }
@@ -632,7 +632,7 @@ impl KvmManager {
                 self.backend.clear_scroll();
                 let port = peer.lane.as_ref().map_or(0, |_| self.lane_port);
                 let body = json!({ "lanePort": port });
-                self.send_tls(device_id, &Packet::kvm(packet::TYPE_KVM_LANE, route, body));
+                self.send_tls(device_id, Packet::kvm(packet::TYPE_KVM_LANE, route, body));
                 debug!("kvm: entered route {route} from {device_id}");
                 // One computer drives at a time: the last one to come.
                 let others: Vec<String> = self.peers.keys().cloned().collect();
@@ -681,7 +681,7 @@ impl KvmManager {
             // Only while it drives us: without an answer it goes home.
             packet::TYPE_KVM_PING if peer.receiver.active_route() == Some(route) => {
                 let pong = Packet::kvm(packet::TYPE_KVM_PONG, route, json!({}));
-                self.send_tls(device_id, &pong);
+                self.send_tls(device_id, pong);
                 return;
             }
             _ => return,

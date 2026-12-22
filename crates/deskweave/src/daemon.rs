@@ -630,14 +630,10 @@ async fn choice_command(
     })?;
     let mut ids = Vec::new();
     for word in words {
-        let chosen = app.features.choose(word, on)?;
-        ids.extend(
-            chosen
-                .into_iter()
-                .filter(|id| !ids.contains(id))
-                .collect::<Vec<_>>(),
-        );
+        ids.extend(app.features.choose(word, on)?);
     }
+    ids.sort_unstable();
+    ids.dedup();
     let registry = &app.link_ctx.registry;
     {
         let reg = registry.borrow();
