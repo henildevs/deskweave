@@ -434,7 +434,7 @@ fn the_menu_of_the_icon_brings_the_pointer_back() {
     let name = name.as_str().expect("name").replace('_', "__");
     panel.wait_for_item(&format!("The pointer is on {name}"));
     panel.click("Bring the pointer back");
-    desk.wait_home(ms(2000));
+    desk.wait_home(common::WAIT_TIMEOUT);
     panel.wait_for_item(&format!("Connected: {name}"));
 }
 

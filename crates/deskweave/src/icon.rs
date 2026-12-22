@@ -222,7 +222,7 @@ pub async fn run(
             }
             let _ = changed.changed().await;
         }
-        if let Err(problem) = show(changes, &view, &press, wait).await {
+        if let Err(problem) = show(changes, &view, &press, wait, &mut is_first).await {
             if is_first {
                 info!("no icon in the panel: {problem}");
             }
@@ -256,10 +256,13 @@ async fn show(
     view: &impl Fn() -> Option<View>,
     press: &impl Fn(Press),
     wait: Option<Duration>,
+    is_first: &mut bool,
 ) -> Result<(), Problem> {
     let connect = async { dbus::connect(&dbus::bus_path()?).await };
     let connected = tokio::time::timeout(TIMEOUT, connect).await;
     let mut stream = connected.unwrap_or(Err(NO_BUS))?;
+    // The next loss is a new one.
+    *is_first = true;
     let connection = zbus::Connection::from(&stream);
     let name = connection.unique_name().map(ToString::to_string);
     let mut icon = Icon {

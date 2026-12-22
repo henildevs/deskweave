@@ -371,13 +371,22 @@ fn the_icon_comes_back_with_the_bus() {
     assert!(desktop.connections() == 0 || start.elapsed() > Duration::from_secs(3));
     drop(Panel::start(&desktop));
 
+    // Each loss is told once, and the icon comes back by itself.
     desktop.stop_bus();
+    wait_until("it says so again", || count() == 2);
     desktop.start_bus();
-    thread::sleep(2 * TURN);
+    drop(Panel::start(&desktop));
+
+    // After one try in vain it waits for a change.
+    desktop.stop_bus();
+    wait_until("and again", || count() == 3);
+    thread::sleep(TURN);
+    desktop.start_bus();
+    thread::sleep(TURN);
     assert_eq!(desktop.connections(), 0, "nothing has changed");
     change(false);
     Panel::start(&desktop);
-    assert_eq!(count(), 1);
+    assert_eq!(count(), 3);
 }
 
 /// A device that wants to connect. The daemon takes one call in 500 ms.
