@@ -123,6 +123,17 @@ impl DaemonGuard {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        // Never the desktop of whoever runs the tests: its clipboard, its screen, or its session
+        // bus, where receiving input opens a permission window.
+        cmd.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .env_remove("XDG_SESSION_TYPE");
+        if ["DESKWEAVE_TEST_CLIPBOARD", "DESKWEAVE_TEST_KVM"]
+            .iter()
+            .all(|test| std::env::var_os(test).is_none())
+        {
+            cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+        }
+
         if opts.discovery_targets_unset {
             cmd.env_remove("DESKWEAVE_DISCOVERY_TARGETS");
         } else {
