@@ -22,12 +22,15 @@ fi
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
-MAX_DAEMON_BYTES=4194304
 MAX_CLI_BYTES=2621440
 MAX_CPU_MS=20
 if [[ "$OS" == "Linux" ]]; then
+  # Linux links the RemoteDesktop portal stack (zbus/ashpd via input-emulation),
+  # which adds ~1.1 MiB over macOS (kept at 4 MiB).
+  MAX_DAEMON_BYTES=6291456
   MAX_RSS_KIB=6144
 elif [[ "$OS" == "Darwin" ]]; then
+  MAX_DAEMON_BYTES=4194304
   MAX_RSS_KIB=8192
 else
   echo "error: unsupported OS: ${OS}" >&2
