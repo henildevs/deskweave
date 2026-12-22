@@ -382,6 +382,56 @@ fn a_button_sends_its_label_as_it_came_and_only_for_what_the_list_said() {
     assert_eq!(phone.received(), []);
 }
 
+/// The window asks all the time, and names the version that it shows.
+#[test]
+fn a_window_does_not_move_the_mark_of_the_command_line() {
+    let daemon = start(&[]);
+    let phone = Device::phone(&daemon, 1, "Phone");
+    let news = |text: &str| {
+        let mut news = json!({ "id": KEY, "title": "Bank", "text": text, "actions": ["Pay"] });
+        news["isClearable"] = json!(true);
+        news["requestReplyId"] = json!("r");
+        phone.send(news);
+        phone.sync();
+    };
+    let ask = |args: Value| {
+        let args = args.as_object().cloned().expect("a map");
+        let answer = daemon.ipc_call("notifications", args);
+        let answer = answer.result.ok_or_else(|| answer.error.expect("an error"));
+        answer.map(|answer| answer["items"][0]["version"].clone())
+    };
+    news("Pay 5");
+    phone.received();
+    items(&daemon); // the user looks
+    let seen = ask(json!({ "peek": true })).expect("the list");
+    news("Pay 5000");
+    let press = || error(&daemon, &["notifications", "action", "1", "1"]);
+    let now = ask(json!({ "peek": true })).expect("the list");
+    let refused = press();
+    assert!(
+        refused.contains("has changed since the last list"),
+        "{refused}"
+    );
+
+    // What the window shows may be old too.
+    for change in [
+        json!({ "action": { "n": 1, "button": 1, "version": seen } }),
+        json!({ "reply": { "n": 1, "text": "ok", "version": seen } }),
+        json!({ "dismiss": { "n": 1, "version": seen } }),
+        json!({ "dismiss": { "n": 1, "version": null } }),
+    ] {
+        let refused = ask(change.clone()).expect_err("refused").message;
+        assert!(refused.contains("has changed"), "{change}: {refused}");
+    }
+    assert_eq!(phone.received(), []);
+    ask(json!({ "action": { "n": 1, "button": 1, "version": now } })).expect("pressed");
+    ask(json!({ "reply": { "n": 1, "text": "ok", "version": now } })).expect("sent");
+    assert_eq!(phone.received(), [presses(KEY, "Pay"), replies("r", "ok")]);
+    assert!(press().contains("has changed since the last list"));
+    ask(json!({ "dismiss": { "n": 1, "version": now } })).expect("dismissed");
+    assert_eq!(phone.received(), [cancels(KEY)]);
+}
+
 #[test]
 fn a_reply_id_works_once() {
     let daemon = start(&[]);

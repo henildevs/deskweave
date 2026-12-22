@@ -988,7 +988,7 @@ mod tests {
             let all = count(&mut self.clipboard) + count(&mut self.files) + count(&mut self.kvm);
             #[cfg(feature = "notifications")]
             let all = {
-                let items = self.registry.notifications.status()["items"].clone();
+                let items = self.registry.notifications.status(false)["items"].clone();
                 self.registry.notifications.forget(ID);
                 all + items.as_array().expect("items").len()
             };

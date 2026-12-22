@@ -892,10 +892,11 @@ async fn notifications_command(req: &ipc::Request, app: &AppState) -> Result<Val
         return Err(Refusal(ErrorCode::BadArgs, msg, None));
     }
     let mut registry = app.link_ctx.registry.borrow_mut();
-    if let Some((what, value)) = req.args.iter().next() {
+    let mut peek = req.args.get("peek") == Some(&json!(true));
+    if !peek && let Some((what, value)) = req.args.iter().next() {
         registry.change_notification(what, value)?;
     }
-    Ok(registry.notifications.status())
+    Ok(registry.notifications.status(peek))
 }
 
 /// The emergency keys turned controlling off, and it stays off: no device may be controlled.
@@ -1024,6 +1025,8 @@ async fn connect_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
     // Never open a second link to a device we are already linked with: once the handshake
     // completes, the peer replaces its working link with the new one, and real KDE Connect then
     // tears the whole device down. Discovery already skips linked device IDs; `connect` only knows
+        // The user of the command line has not seen the list that a window gets here.
+        peek = value.get("version").is_some();
     // an address, so it checks the address. Review fix, PR #6.
     if let Some((_, name)) = linked() {
         let msg = format!("already connected to \"{name}\" at {}", address.ip());
