@@ -177,6 +177,8 @@ device lists `kdeconnect.mpris` as incoming.
   ` [2]`, as in KDE Connect.
 - **Limits:** 16 players; 100 characters for a name, 200 for each text; 8 actions of phones wait, more are dropped.
   Questions only set a mark and do not count there; the list goes to a phone at most once in 500 ms.
+  A list that comes too early is not dropped: it goes out once after the 500 ms, with the players of that moment. The
+  empty list at turning off does not wait.
 - **Costs that remain:** while a phone is connected, each change of a player wakes this computer and sends a packet
   that wakes the phone's radio, also if nobody looks. And a `GetAll` can be large for a moment, because some players
   put a whole cover into it.
@@ -246,7 +248,9 @@ deskweave commands remove <number>
 - The backend is open while `kvm-receive` **or** `kvm-phone` is on. Neither turns the other on or off; with
   `kvm-phone` on, `stop_receiving` ends the sessions but no longer closes the backend.
   `shutdown` closes it itself then; today it does so only through `stop_receiving`.
-- `deskweave.kvm.*` counts, and the socket of the input lane is open, only with `kvm-receive`;
+- `kvm-phone` never opens or keeps the socket of the input lane; `kvm-receive` and driving another computer do, as
+  today. So `close_unused_lane` asks for `kvm-receive`, not whether the backend is open.
+- `deskweave.kvm.*` counts only with `kvm-receive`;
   `kdeconnect.mousepad.request` counts only with `kvm-phone`. So with `kvm-phone` alone no paired device can press a
   letter, also not with a changed app.
 - The user page says that `kvm-receive` lets **every** paired device use mouse and keyboard.
