@@ -783,6 +783,38 @@ fn turning_off_ends_a_running_transfer() {
     }
 }
 
+/// Images stay on for the other device, so the end of the feature is not what ends the transfer.
+#[test]
+fn denying_images_ends_a_transfer_also_if_another_device_keeps_them() {
+    let (pmin, pmax) = pick_free_port_range(1);
+    let d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        allow: &["clipboard"],
+        ..Default::default()
+    });
+    let keeps = RawLinkPeer::connect_and_pair(&d, "aaaa1111111111111111111111111111", "Keeps");
+    let loses = RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "Loses");
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, pmin)).expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    // The daemon starts its handshake, and gets no answer.
+    let is_fetching = |peer: &RawLinkPeer| {
+        let mut pkt = Packet::clipboard_file("slow.png");
+        pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
+        peer.send(&pkt);
+        let (conn, _) = common::until_some("the fetch", || listener.accept().ok());
+        conn.set_nonblocking(false).expect("blocking");
+        conn.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        conn
+    };
+    let mut conn = is_fetching(&loses);
+    d.choose("deny", &loses.id, &["clipboard-images"]);
+    let ended = std::io::copy(&mut conn, &mut std::io::sink());
+    assert!(ended.is_ok(), "{ended:?}");
+    is_fetching(&keeps);
+}
+
 /// Otherwise one device could make us hold any number of images at the same time.
 #[test]
 fn a_new_image_ends_the_fetch_of_the_last_one() {
