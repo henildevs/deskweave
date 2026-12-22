@@ -758,13 +758,57 @@ fn kvm_wayland_wlroots_starts_cleanly_and_stays_single_threaded() {
         return;
     }
     let _guard = KVM_LOCK.lock().expect("lock");
+    let seats_out = Command::new("swaymsg")
+        .args(["-t", "get_seats"])
+        .output()
+        .expect("run swaymsg");
+    assert!(
+        seats_out.status.success(),
+        "swaymsg failed: {}",
+        String::from_utf8_lossy(&seats_out.stderr)
+    );
+    let seats: Vec<Value> = serde_json::from_slice(&seats_out.stdout).expect("parse swaymsg seats");
+    // wl_seat::Capability::Keyboard bit is 0x2 in wl_seat/swaymsg capabilities.
+    let seat_has_keyboard = seats
+        .iter()
+        .any(|s| s["capabilities"].as_u64().is_some_and(|c| c & 0x2 != 0));
+
     let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let started = Instant::now();
     let status = set_kvm_receive(&daemon, true);
-    assert_eq!(
-        status["backend"], "wlroots",
-        "expected wlroots backend on headless sway: {status}"
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "kvm receive on took too long ({elapsed:?}): {status}"
     );
     assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
+
+    if !seat_has_keyboard {
+        assert_eq!(
+            status["backend"], "none",
+            "expected backend none on keyboardless headless sway seat: {status}"
+        );
+        let reason = status["reason"].as_str().unwrap_or("");
+        assert!(
+            reason.contains("no keyboard capability"),
+            "expected keyboardless-seat reason, got: {status}"
+        );
+        assert_eq!(status["lanePort"], 0);
+        let cli_status = daemon.run_cli(&["status", "--json"]);
+        assert!(
+            cli_status.status.success(),
+            "daemon stopped answering status: {}",
+            String::from_utf8_lossy(&cli_status.stderr)
+        );
+        assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
+        let _ = daemon.stop();
+        return;
+    }
+
+    assert_eq!(
+        status["backend"], "wlroots",
+        "expected wlroots backend on sway seat with keyboard: {status}"
+    );
 
     let mut peer = PairedPeer::connect_and_pair(&daemon, "3123456789abcdef0123456789abcdef");
     let lane_port = peer.enter_and_get_lane_port(1, "left", 0.5);

@@ -165,7 +165,13 @@ jobs:
             cat "${WL_RT}/sway.log" >&2 || true
             exit 1
           fi
-          env -u DISPLAY XDG_RUNTIME_DIR="$WL_RT" WAYLAND_DISPLAY="$WL_SOCK" \
+          SWAY_SOCK="$(find "$WL_RT" -maxdepth 1 -type s -name 'sway-ipc.*' | head -n 1 || true)"
+          if [[ -z "$SWAY_SOCK" ]]; then
+            echo "error: headless sway did not create an IPC socket" >&2
+            cat "${WL_RT}/sway.log" >&2 || true
+            exit 1
+          fi
+          env -u DISPLAY XDG_RUNTIME_DIR="$WL_RT" WAYLAND_DISPLAY="$WL_SOCK" SWAYSOCK="$SWAY_SOCK" \
             DESKWEAVE_TEST_KVM=wayland \
             cargo test --test kvm --locked -- --nocapture --test-threads=1
           kill "$SWAY_PID" 2>/dev/null || true

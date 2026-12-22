@@ -67,14 +67,25 @@ impl Dispatch<WlKeyboard, ()> for ProbeState {
     }
 }
 
+enum WlrootsProbe {
+    Ready,
+    Keyboardless(String),
+    Unavailable(String),
+}
+
 /// Checks that the Wayland compositor exposes the wlroots virtual-input globals and a
 /// keyboard keymap before calling `input_emulation`, which otherwise blocks forever in
 /// `WlrootsEmulation::new()` waiting for `wl_keyboard::Event::Keymap` on seats with no
 /// keyboard (for example headless sway with `WLR_LIBINPUT_NO_DEVICES=1`).
-fn probe_wlroots_ready() -> Result<(), String> {
-    let conn = Connection::connect_to_env().map_err(|e| format!("Wayland connect failed: {e}"))?;
-    let (globals, mut queue) = registry_queue_init::<ProbeState>(&conn)
-        .map_err(|e| format!("Wayland registry init failed: {e}"))?;
+fn probe_wlroots_ready() -> WlrootsProbe {
+    let conn = match Connection::connect_to_env() {
+        Ok(c) => c,
+        Err(e) => return WlrootsProbe::Unavailable(format!("Wayland connect failed: {e}")),
+    };
+    let (globals, mut queue) = match registry_queue_init::<ProbeState>(&conn) {
+        Ok(v) => v,
+        Err(e) => return WlrootsProbe::Unavailable(format!("Wayland registry init failed: {e}")),
+    };
     let qh = queue.handle();
 
     let has_vpm = globals.contents().with_list(|list| {
@@ -82,38 +93,43 @@ fn probe_wlroots_ready() -> Result<(), String> {
             .any(|g| g.interface == "zwlr_virtual_pointer_manager_v1" && g.version >= 1)
     });
     if !has_vpm {
-        return Err("zwlr_virtual_pointer_manager_v1 not advertised".to_owned());
+        return WlrootsProbe::Unavailable(
+            "zwlr_virtual_pointer_manager_v1 not advertised".to_owned(),
+        );
     }
     let has_vkm = globals.contents().with_list(|list| {
         list.iter()
             .any(|g| g.interface == "zwp_virtual_keyboard_manager_v1" && g.version >= 1)
     });
     if !has_vkm {
-        return Err("zwp_virtual_keyboard_manager_v1 not advertised".to_owned());
+        return WlrootsProbe::Unavailable(
+            "zwp_virtual_keyboard_manager_v1 not advertised".to_owned(),
+        );
     }
 
-    let _seat: WlSeat = globals
-        .bind(&qh, 7..=8, ())
-        .map_err(|e| format!("wl_seat 7..=8 bind failed: {e}"))?;
+    let _seat: WlSeat = match globals.bind(&qh, 7..=8, ()) {
+        Ok(s) => s,
+        Err(e) => return WlrootsProbe::Unavailable(format!("wl_seat 7..=8 bind failed: {e}")),
+    };
 
     let mut state = ProbeState {
         has_keyboard_cap: false,
         got_keymap: false,
         keyboard: None,
     };
-    queue
-        .roundtrip(&mut state)
-        .map_err(|e| format!("Wayland seat roundtrip failed: {e}"))?;
+    if let Err(e) = queue.roundtrip(&mut state) {
+        return WlrootsProbe::Unavailable(format!("Wayland seat roundtrip failed: {e}"));
+    }
     if !state.has_keyboard_cap {
-        return Err("wl_seat has no keyboard capability".to_owned());
+        return WlrootsProbe::Keyboardless("wl_seat has no keyboard capability".to_owned());
     }
-    queue
-        .roundtrip(&mut state)
-        .map_err(|e| format!("Wayland keymap roundtrip failed: {e}"))?;
+    if let Err(e) = queue.roundtrip(&mut state) {
+        return WlrootsProbe::Unavailable(format!("Wayland keymap roundtrip failed: {e}"));
+    }
     if !state.got_keymap {
-        return Err("wl_seat did not deliver a keymap".to_owned());
+        return WlrootsProbe::Keyboardless("wl_seat did not deliver a keymap".to_owned());
     }
-    Ok(())
+    WlrootsProbe::Ready
 }
 
 pub struct WaylandBackend {
@@ -123,39 +139,39 @@ pub struct WaylandBackend {
 
 impl WaylandBackend {
     pub async fn open() -> Result<Self, String> {
-        // PLAN-QUESTION: input-emulation @ e2b0f9b4 blocks forever in WlrootsEmulation::new()
-        // when wl_seat has no keyboard (e.g. headless sway with WLR_LIBINPUT_NO_DEVICES=1).
-        let wlr_res = match probe_wlroots_ready() {
-            Ok(()) => InputEmulation::new(Some(EmBackend::Wlroots))
-                .await
-                .map_err(|e| e.to_string()),
-            Err(e) => Err(e),
+        // Guard against input-emulation @ e2b0f9b4 blocking forever in
+        // WlrootsEmulation::new() when wl_seat has no keyboard capability.
+        let wlr_err = match probe_wlroots_ready() {
+            WlrootsProbe::Ready => match InputEmulation::new(Some(EmBackend::Wlroots)).await {
+                Ok(mut emulation) => {
+                    emulation.create(EMULATION_HANDLE).await;
+                    return Ok(Self {
+                        emulation,
+                        name: "wlroots",
+                    });
+                }
+                Err(e) => e.to_string(),
+            },
+            // The compositor is wlroots but has no keyboard on wl_seat; do not
+            // fall through to the RemoteDesktop portal (libei/zbus).
+            WlrootsProbe::Keyboardless(reason) => return Err(format!("wlroots: {reason}")),
+            WlrootsProbe::Unavailable(reason) => reason,
         };
-        match wlr_res {
+
+        debug!("kvm: wlroots backend unavailable ({wlr_err}); trying libei");
+        // ponytail: restore-token path ($XDG_CACHE_HOME/lan-mouse/remote-desktop.token)
+        // and file mode come from input-emulation; our own portal client would fix it.
+        // On this portal fallback only, zbus may spawn short-lived tokio blocking-pool
+        // threads while connecting to D-Bus (see docs/architecture.md section 5).
+        match InputEmulation::new(Some(EmBackend::Libei)).await {
             Ok(mut emulation) => {
                 emulation.create(EMULATION_HANDLE).await;
                 Ok(Self {
                     emulation,
-                    name: "wlroots",
+                    name: "libei",
                 })
             }
-            Err(wlr_err) => {
-                debug!("kvm: wlroots backend unavailable ({wlr_err}); trying libei");
-                // PLAN-QUESTION: input-emulation's libei backend hardcodes its restore token path
-                // to $XDG_CACHE_HOME/lan-mouse/remote-desktop.token (not data_dir()/kvm-restore-token
-                // with mode 0600), and ashpd/zbus v5.19.0 uses tokio::task::spawn_blocking when
-                // connecting to D-Bus (only triggered here on non-wlroots Wayland).
-                match InputEmulation::new(Some(EmBackend::Libei)).await {
-                    Ok(mut emulation) => {
-                        emulation.create(EMULATION_HANDLE).await;
-                        Ok(Self {
-                            emulation,
-                            name: "libei",
-                        })
-                    }
-                    Err(ei_err) => Err(format!("wlroots: {wlr_err}; libei: {ei_err}")),
-                }
-            }
+            Err(ei_err) => Err(format!("wlroots: {wlr_err}; libei: {ei_err}")),
         }
     }
 
