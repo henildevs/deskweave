@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use core_foundation::base::TCFType;
+use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
 use core_graphics::event::CGEvent;
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
@@ -14,6 +18,24 @@ const EMULATION_HANDLE: EmulationHandle = 1;
 pub struct MacosBackend {
     emulation: InputEmulation,
     source: CGEventSource,
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    static kAXTrustedCheckOptionPrompt: CFStringRef;
+    fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
+}
+
+/// If macOS does not let this program control the computer yet, it asks the user, with a button
+/// that opens the right settings. It comes back at once. Only for something that the user has just
+/// turned on: macOS shows the question each time.
+pub fn ask_for_permission() {
+    // SAFETY: a constant of the framework, and a dictionary that lives longer than the call.
+    unsafe {
+        let ask = CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt);
+        let options = CFDictionary::from_CFType_pairs(&[(ask, CFBoolean::true_value())]);
+        AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef());
+    }
 }
 
 fn event_source() -> Result<CGEventSource, String> {

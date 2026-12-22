@@ -743,6 +743,10 @@ async fn choice_command(
     // Known only until the link closes.
     let not_there = registry.borrow().not_there(device, &ids);
     let warning = set_allowed(app, &[device.to_owned()], &ids, on).await?;
+    #[cfg(all(feature = "kvm", target_os = "macos"))]
+    if on && ids.contains(&features::KVM_RECEIVE) {
+        crate::kvm::macos::ask_for_permission();
+    }
     let reg = registry.borrow();
     // Unpaired while we waited.
     let entry = reg.devices.get(device);

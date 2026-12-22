@@ -184,7 +184,8 @@ the owner or administrator of the computer can allow `deskweaved`. After that, t
 
 1. Pair the two computers.
 2. On the computer that you want to drive: `deskweave allow <device> be-controlled`, where
-   `<device>` is the name of the one with the mouse.
+   `<device>` is the name of the one with the mouse. A Mac asks whether Deskweave may control it.
+   Turn it on in the settings that open, then type the same command again.
 3. On the computer with the mouse: `deskweave allow <device> control`, and
    `deskweave kvm place <device> right` (or `left`, `top`, `bottom`), where `<device>` is the name of
    the other one.
