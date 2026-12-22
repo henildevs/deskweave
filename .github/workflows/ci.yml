@@ -58,7 +58,7 @@ jobs:
         with:
           tool: cargo-hack@0.6.48
       - run: >-
-          cargo hack clippy -p deskweave --locked --feature-powerset --exclude-features default,full
+          cargo hack --keep-going clippy -p deskweave --locked --feature-powerset --exclude-features default,full
           --all-targets -- -D warnings
 
   # The smallest program one can build: its tests, its size and its memory.
