@@ -56,7 +56,7 @@ Also in this plan, from the review of PR #12: the CLI's timeout message.
 - any packet from the sender counts against the 3 s silence, not only moves and events;
 - the backend opens in the background, and X11 is no fallback inside a Wayland session;
 - `remote_desktop_portal` is not needed, `libei` is enough;
-- memory: a strict 1 MiB for what the daemon allocates itself (`RssAnon`), and 7 MiB total as a
+- memory: a strict 1 MiB for what the daemon allocates itself (`RssAnon`), and 7.5 MiB total as a
   backstop. The portal code adds about 1 MiB of code pages, which the system can drop at any time.
 
 ## Wire: session packets (TLS)
