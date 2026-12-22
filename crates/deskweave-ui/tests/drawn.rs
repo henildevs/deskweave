@@ -849,7 +849,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
     ];
     for name in &names {
         for situation in made_up::NAMES {
-            let (mut known, mut open) = made_up::situation(situation).unwrap();
+            let (mut known, mut open) = made_up::situation_with(situation, name).unwrap();
             // All have the same name, so this is also the test for equal ones.
             known.name.clone_from(name);
             known
@@ -874,7 +874,10 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
             {
                 it.name.clone_from(name);
             }
-            for &size in sizes {
+            for file in known.devices.iter_mut().flat_map(|d| &mut d.received) {
+                file.name = words::shown(name).into();
+            }
+            for size in [(1060, 640), (760, 620), (380, 480)] {
                 let mut c = open_this(situation, &known, &open, Theme::Light, size);
                 c.what += &format!(" with {name:?}");
                 if let Some(folder) = std::env::var_os("PICTURES")

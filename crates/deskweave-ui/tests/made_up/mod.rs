@@ -83,6 +83,15 @@ pub const NAMES: &[&str] = &[
     "looking",
     "found",
     "not-found",
+    "typed",
+    "no-answer",
+    "clocks",
+    "refused",
+    "asked",
+    "asked-typing",
+    "another-there",
+    "another-clock",
+    "old-version",
     "code",
     "waiting",
     "what",
@@ -123,22 +132,68 @@ pub const NAMES: &[&str] = &[
 ];
 
 pub fn situation(name: &str) -> Option<(Known, Open)> {
+    situation_with(name, "MacBook")
+}
+
+/// `it`: the name in the sentences that the program makes itself.
+pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
+    use deskweave_ui::words as w;
     let mut known = known();
+    let line_on_top = |text: String, button: &str, act| {
+        let press = Press {
+            text: button.into(),
+            act,
+            ..Press::default()
+        };
+        Some(Problem {
+            text: text.into(),
+            press,
+            ..Problem::default()
+        })
+    };
+    let not_found = |(what, why): (&str, &str), typed: &str| {
+        let typed = Some(typed.into());
+        Open::Pair(Step::Stopped(
+            Other::default(),
+            what.into(),
+            why.into(),
+            typed,
+        ))
+    };
+    let nothing = (w::NOTHING, w::NOTHING_WHY);
     let mac = || Open::Device("mac".into());
     let keep =
         |known: &mut Known, ids: &[&str]| known.devices.retain(|d| ids.contains(&d.id.as_str()));
     let open = match name {
         "looking" => Open::Pair(Step::Looking),
         "found" => Open::Pair(Step::Found(other())),
-        "not-found" => {
-            use deskweave_ui::words as w;
-            let (what, why) = (w::NOTHING.into(), w::NOTHING_WHY.into());
-            Open::Pair(Step::Stopped(
-                Default::default(),
-                what,
-                why,
-                Some("".into()),
-            ))
+        "not-found" => not_found(nothing, ""),
+        "typed" => not_found(nothing, "studio-computer.example.org:17160"),
+        "no-answer" => not_found(w::why("no_answer")?, "192.168.178.140:1716"),
+        "clocks" => not_found(w::why("clock")?, ""),
+        "refused" => {
+            let why = w::NO_YES_WHY.into();
+            Open::Pair(Step::Stopped(other(), w::no_yes(it), why, None))
+        }
+        "asked" => {
+            known.bar = line_on_top(w::wants(it), w::SEE_IT, Act::Look);
+            Open::Settings
+        }
+        "asked-typing" => {
+            known.bar = line_on_top(w::wants(it), w::SEE_IT, Act::Look);
+            not_found(nothing, "")
+        }
+        "another-there" => {
+            known.bar = line_on_top(w::is_there(it), w::SEE_IT, Act::Look);
+            not_found(nothing, "")
+        }
+        "another-clock" => {
+            known.bar = line_on_top(w::other_clock(it), w::SEE_IT, Act::Look);
+            not_found(nothing, "")
+        }
+        "old-version" => {
+            known.bar = line_on_top(w::OTHER_VERSION.into(), w::START_AGAIN, Act::Resume);
+            Open::Map
         }
         "code" => Open::Pair(Step::Code(other(), "9B4F".into(), "21C7".into())),
         "waiting" => Open::Pair(Step::Waiting(other(), 0.7)),
@@ -212,7 +267,6 @@ pub fn situation(name: &str) -> Option<(Known, Open)> {
             mac()
         }
         "copied" => {
-            use deskweave_ui::words as w;
             known.devices[0].copied = vec![Line {
                 name: w::TEXT.into(),
                 text: "The meeting moves to Thursday, 14:30, in the small room. \
