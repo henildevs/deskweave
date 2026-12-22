@@ -268,17 +268,36 @@ fn one() {
                 && files[1].size == "1.1 GB"
         });
         press(Act::Stop, "");
-        until("it was stopped", move |d| {
-            files(d).is_empty() && d.all["files"]["transfers"][0]["state"] == "cancelled"
+        let rest = move |d: &Desk| {
+            let part = view(&d.known(), &d.shown()).right;
+            part.said.running == w::not_sent(1) && part.files.len() == 1
+        };
+        until("the second one can be sent again", rest);
+        press(Act::Rest, "");
+        until("it moves again", move |d| {
+            !rest(d) && files(d).first().is_some_and(|file| file.part > 0.0)
         });
+        press(Act::Stop, "");
+        until("it was stopped again", rest);
         choose(&["a b.txt"]);
         press(Act::Send, "");
-        until("it arrived", |d| {
+        until("it arrived", move |d| {
             let bar = |bar: &Problem| bar.text.starts_with("Sent to ");
-            d.bar.as_ref().is_some_and(bar) && d.all["files"]["transfers"][0]["state"] == "done"
+            let is_done = d.all["files"]["transfers"][0]["state"] == "done";
+            d.bar.as_ref().is_some_and(bar) && is_done && files(d).is_empty()
         });
         let arrived = home.with_file_name("b").join("Downloads/a b.txt");
         assert_eq!(fs::read_to_string(arrived).expect("it is there"), "hello");
+        tell("send me", "");
+        let received = |d: &Desk| d.it().map_or(Vec::new(), |it| it.received);
+        until("a file came in", move |d| received(d).len() == 1);
+        let came = look(move |d| received(d).remove(0));
+        assert_eq!(came.name, "from b.txt");
+        press(came.press.act, &came.press.of);
+        assert_eq!(
+            wait_for("shown"),
+            home.join("Downloads/from b.txt").display().to_string()
+        );
         choose(&["."]);
         press(Act::Send, "");
         let title = w::why("is_folder").expect("a known word").0;
@@ -455,6 +474,11 @@ fn other() {
         press(Act::Map, "");
         tell("half", "");
 
+        wait_for("send me");
+        let file = std::env::temp_dir().join("from b.txt");
+        fs::write(&file, "hello").expect("written");
+        assert!(cli(&["send", &id, &file.display().to_string()]));
+
         wait_for("forgot 3");
         until("forgotten over there", |d| {
             d.all["devices"].is_object() && d.it().is_none()
@@ -510,21 +534,46 @@ impl Portal {
         let chosen = fs::read_to_string(&self.0).expect("it was written before");
         let uri = |path: &str| format!("file://{}", path.replace(' ', "%20"));
         let uris: Vec<_> = chosen.lines().map(uri).collect();
-        let sender = call
-            .sender()
-            .expect("a name")
-            .trim_start_matches(':')
-            .replace('.', "_");
-        let request = format!("/org/freedesktop/portal/desktop/request/{sender}/deskweave");
-        let answer = (
-            u32::from(uris.is_empty()),
-            HashMap::from([("uris", zbus::zvariant::Value::from(uris))]),
-        );
-        let (interface, none) = ("org.freedesktop.portal.Request", None::<&str>);
-        let told = bus.emit_signal(none, &*request, interface, "Response", &answer);
-        told.await.expect("told");
-        request.try_into().expect("a path")
+        let how = u32::from(uris.is_empty());
+        answer(&call, bus, HashMap::from([("uris", uris.into())]), how).await
     }
+}
+
+/// The same desktop: it writes down what it was to show.
+struct Folders(std::path::PathBuf);
+
+#[zbus::interface(name = "org.freedesktop.portal.OpenURI")]
+impl Folders {
+    async fn open_directory(
+        &self,
+        _parent: String,
+        file: zbus::zvariant::OwnedFd,
+        _options: HashMap<String, zbus::zvariant::OwnedValue>,
+        #[zbus(header)] call: zbus::message::Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
+    ) -> zbus::zvariant::OwnedObjectPath {
+        use std::os::fd::AsRawFd;
+        let file = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).expect("a file");
+        fs::write(&self.0, file.to_string_lossy().as_bytes()).expect("written");
+        answer(&call, bus, HashMap::<&str, zbus::zvariant::Value>::new(), 0).await
+    }
+}
+
+/// What the user did, as a signal.
+async fn answer(
+    call: &zbus::message::Header<'_>,
+    bus: &zbus::Connection,
+    what: HashMap<&str, zbus::zvariant::Value<'_>>,
+    how: u32,
+) -> zbus::zvariant::OwnedObjectPath {
+    let sender = call.sender().expect("a name");
+    let sender = sender.trim_start_matches(':').replace('.', "_");
+    let request = format!("/org/freedesktop/portal/desktop/request/{sender}/deskweave");
+    let (interface, none) = ("org.freedesktop.portal.Request", None::<&str>);
+    let answer = (how, what);
+    let told = bus.emit_signal(none, &*request, interface, "Response", &answer);
+    told.await.expect("told");
+    request.try_into().expect("a path")
 }
 
 /// Ends with the test, however it ends.
@@ -551,9 +600,11 @@ fn two_computers() {
     let said = bus.0.stdout.take().expect("piped");
     std::io::BufRead::read_line(&mut std::io::BufReader::new(said), &mut address).expect("read");
     let portal = Portal(folder.join("meet/choose"));
+    let folders = Folders(folder.join("meet/shown"));
     let portal = zbus::connection::Builder::address(address.trim())
         .and_then(|b| b.name("org.freedesktop.portal.Desktop"))
-        .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", portal));
+        .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", portal))
+        .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", folders));
     let _portal = zbus::block_on(portal.expect("right names").build()).expect("a portal");
     let mut screens = Vec::new();
     let mut windows = Vec::new();

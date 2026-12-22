@@ -1038,6 +1038,9 @@ impl Desk {
             return self.explain("cannot_read", "");
         };
         let steps = vec![("send", json!({ "id": id, "paths": paths }))];
+        // Something new for it: the old rest is no longer offered.
+        self.sent
+            .retain(|sent| sent.number.is_some() || sent.to != id);
         self.press(steps, move |desk, said| {
             match said.into_iter().next() {
                 Some(Ok(answer)) => desk.sent.push(Sent {
