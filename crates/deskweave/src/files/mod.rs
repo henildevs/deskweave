@@ -4,6 +4,8 @@
 //! arrives is ever opened. This is the list of transfers, and receiving; `send.rs` is sending.
 
 pub mod disk;
+#[cfg(target_os = "linux")]
+mod menus;
 pub mod name;
 mod send;
 
@@ -12,6 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -33,6 +36,8 @@ use crate::identity::FilesConfig;
 use crate::link::{HANDSHAKE_TIMEOUT, LinkContext};
 use crate::packet::{self, Packet};
 use crate::payload::{self, PayloadError, PayloadLimits};
+#[cfg(target_os = "linux")]
+use crate::trust::TrustedDevice;
 use disk::Partial;
 
 const BUFFER_BYTES: usize = 256 * 1024;
@@ -53,6 +58,14 @@ const EXIT_WAIT: Duration = Duration::from_secs(1);
 
 /// A task that ends when this is dropped.
 struct Task<T>(JoinHandle<T>);
+
+impl<T: 'static> Task<T> {
+    /// Boxed, so that tokio's code is in the program once and not once per kind of task (18 KiB).
+    fn spawn(future: impl Future<Output = T> + 'static) -> Self {
+        let future: Pin<Box<dyn Future<Output = T>>> = Box::pin(future);
+        Self(tokio::task::spawn_local(future))
+    }
+}
 
 impl<T> Drop for Task<T> {
     fn drop(&mut self) {
@@ -359,6 +372,8 @@ pub struct Files {
     running: RefCell<[Option<Running>; 2]>,
     /// Listens to the devices while one of the two runs.
     events: RefCell<Option<Task<()>>>,
+    #[cfg(target_os = "linux")]
+    menus: menus::Menus,
 }
 
 impl Files {
@@ -379,6 +394,8 @@ impl Files {
             state: RefCell::default(),
             running: RefCell::default(),
             events: RefCell::default(),
+            #[cfg(target_os = "linux")]
+            menus: menus::Menus::new(),
         });
         for (direction, on) in [(In, cfg.receive), (Out, cfg.send)] {
             if on {
@@ -391,6 +408,9 @@ impl Files {
     /// Applies these settings. Returns a warning if the disk did not let go in time.
     pub async fn apply(self: &Rc<Self>, cfg: FilesConfig) -> Option<String> {
         *self.folder.borrow_mut() = cfg.folder;
+        if !cfg.send {
+            self.update_menus(false);
+        }
         let mut warning = None;
         for (direction, on, slow) in [
             (In, cfg.receive, "a partial file is deleted"),
@@ -430,17 +450,40 @@ impl Files {
             self.sweep(guard.clone());
         }
         self.running.borrow_mut()[direction as usize] = Some(Running { guard, all_ended });
+        if direction == Out {
+            self.update_menus(true);
+        }
         let mut events = self.events.borrow_mut();
         if events.is_none() {
             let (tx, mut rx) = mpsc::unbounded_channel();
             self.ctx.registry.borrow_mut().set_files_tx(Some(tx));
             let this = Rc::clone(self);
-            *events = Some(Task(tokio::task::spawn_local(async move {
+            *events = Some(Task::spawn(async move {
                 while let Some(event) = rx.recv().await {
                     this.on_event(event);
                 }
-            })));
+            }));
         }
+    }
+
+    /// The entries in the file managers: one for each paired device, or none. Sending is still on,
+    /// so that turning it off waits for this.
+    fn update_menus(&self, on: bool) {
+        #[cfg(target_os = "linux")]
+        if let Some(guard) = self.guard(Out) {
+            let registry = self.ctx.registry.borrow();
+            // The oldest first: a new device with the same name does not take over the entry.
+            let mut devices: Vec<&TrustedDevice> = Vec::new();
+            for device in registry.trust.iter().filter(|_| on) {
+                let at = devices.partition_point(|d| d.paired_at <= device.paired_at);
+                devices.insert(at, device);
+            }
+            let devices = devices.into_iter();
+            let devices = devices.map(|d| (d.device_id.clone(), d.device_name.clone()));
+            self.menus.update(devices.collect(), guard);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = on;
     }
 
     fn sweep(&self, guard: mpsc::Sender<()>) {
@@ -508,7 +551,9 @@ impl Files {
                 let why = Some("the device was unpaired");
                 state.end_device(&device_id, In, Progress::Failed, why);
                 state.end_device(&device_id, Out, Progress::Failed, why);
+                self.update_menus(true);
             }
+            FilesEvent::PairedOrRenamed => self.update_menus(true),
             FilesEvent::LinkLost { device_id } => {
                 let mut state = self.state.borrow_mut();
                 let why = Some("the connection to the device was lost");
@@ -613,7 +658,7 @@ impl Files {
             let worker = Rc::clone(self).work(device.to_owned(), guard);
             Device {
                 waiting: VecDeque::new(),
-                _worker: Task(tokio::task::spawn_local(worker)),
+                _worker: Task::spawn(worker),
             }
         });
         device_state.waiting.push_back(entry);
@@ -635,10 +680,10 @@ impl Files {
             return;
         };
         let (cfg, ip) = (Arc::clone(&self.ctx.client_cfg), entry.peer_ip);
-        entry.connection = Some(Task(tokio::task::spawn_local(async move {
+        entry.connection = Some(Task::spawn(async move {
             // The sender may answer only when the file before this one is done.
             payload::dial(cfg, ip, port, &cert, Duration::MAX).await
-        })));
+        }));
     }
 
     /// Receives the files of one device until none waits.

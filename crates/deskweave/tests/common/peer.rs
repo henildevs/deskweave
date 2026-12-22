@@ -255,12 +255,23 @@ impl RawLinkPeer {
         name: &str,
         capabilities: Capabilities,
     ) -> Self {
+        let peer = Self::connect(daemon, id, name, capabilities, make_cert_with_cn(id));
+        peer.pair(daemon);
+        peer
+    }
+
+    pub fn connect(
+        daemon: &DaemonGuard,
+        id: &str,
+        name: &str,
+        capabilities: Capabilities,
+        (cert, key): (CertificateDer<'static>, PrivateKeyDer<'static>),
+    ) -> Self {
         let addr: SocketAddr = format!("127.0.0.1:{}", daemon.tcp_port)
             .parse()
             .expect("daemon addr");
         let id_owned = id.to_owned();
         let name_owned = name.to_owned();
-        let (cert, key) = make_cert_with_cn(id);
         let cert_ret = cert.clone().into_owned();
         let key_ret = key.clone_key();
 
@@ -334,14 +345,18 @@ impl RawLinkPeer {
             .recv_timeout(Duration::from_secs(5))
             .expect("peer handshake ready");
 
-        let peer = Self {
+        Self {
             id: id.to_owned(),
             cert_der: cert_ret,
             key_der: key_ret,
             send_tx,
             packets,
             thread: Some(thread),
-        };
+        }
+    }
+
+    fn pair(&self, daemon: &DaemonGuard) {
+        let peer = self;
         peer.send(&Packet::pair_request(packet::now_secs()));
         wait_until("daemon sees requested_by_peer", || {
             daemon
@@ -362,7 +377,6 @@ impl RawLinkPeer {
                 .and_then(|d| d.get("paired").and_then(serde_json::Value::as_bool))
                 == Some(true)
         });
-        peer
     }
 
     pub fn send(&self, pkt: &Packet) {

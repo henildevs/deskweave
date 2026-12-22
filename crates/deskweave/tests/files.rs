@@ -42,7 +42,13 @@ impl Computer {
         // The computer sends on the first ones.
         let ports = free_ports(6);
         let listeners = [4, 5].map(|n| {
-            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, ports + n)).expect("bind");
+            // A program that another test starts can still have the port for a moment.
+            let mut listener = None;
+            wait_until("a port", || {
+                listener = TcpListener::bind((Ipv4Addr::LOCALHOST, ports + n)).ok();
+                listener.is_some()
+            });
+            let listener = listener.expect("a listener");
             listener.set_nonblocking(true).expect("nonblocking");
             listener
         });
@@ -1382,6 +1388,73 @@ fn transfers_to_one_device_wait_for_each_other() {
         computer.transfer(waiting[15])["state"] == "done"
     });
     assert_eq!(computer.transfer(waiting[0])["state"], "cancelled");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn file_managers_get_an_entry_for_each_paired_device() {
+    let bin = tempfile::tempdir().expect("tempdir");
+    let nautilus = bin.path().join("nautilus");
+    fs::write(&nautilus, "").expect("write");
+    fs::write(bin.path().join("nemo"), "not a program").expect("write");
+    fs::set_permissions(&nautilus, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let computer = Computer::start(&[("PATH", &bin.path().to_string_lossy())]);
+    let tmp = computer.daemon.tmp.path();
+    let scripts = tmp.join(".local/share/nautilus/scripts");
+    fs::create_dir_all(&scripts).expect("mkdir");
+    fs::write(scripts.join("mine"), "").expect("write");
+    let entry = "Send to Phone (Deskweave)";
+    let have = |expected: &[&str]| {
+        wait_until("the entries", || names_in(&scripts) == expected);
+    };
+
+    let phone = computer.device(0);
+    computer.cli(&["feature", "on", "files-send"]);
+    have(&[entry, "mine"]);
+    computer.file("a\nb", b"content");
+    let script = Command::new(scripts.join(entry))
+        .arg("a\nb")
+        .current_dir(tmp)
+        .env("DESKWEAVE_RUNTIME_DIR", &computer.daemon.runtime_dir)
+        .output();
+    let script = script.expect("run the script");
+    assert!(script.status.success(), "{script:?}");
+    let share = phone.share_number(0);
+    assert_eq!(share.body["filename"], "a\nb");
+    assert!(phone.fetch(&share).rest() == (b"content".to_vec(), true));
+    assert!(!tmp.join(".local/share/nemo").exists() && !tmp.join(".config").exists());
+
+    computer.cli(&["feature", "off", "files-send"]);
+    // At once: the answer comes when they are gone.
+    assert_eq!(names_in(&scripts), ["mine"]);
+    computer.cli(&["feature", "on", "files-send"]);
+    have(&[entry, "mine"]);
+    computer.cli(&["unpair", &phone.peer.id]);
+    have(&["mine"]);
+
+    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
+    let id = "1".repeat(32);
+    let old = RawLinkPeer::connect_and_pair(&computer.daemon, &id, "Old");
+    have(&["Send to Old (Deskweave)", "mine"]);
+    let key = (old.cert_der.clone(), old.key_der.clone_key());
+    drop(old);
+    thread::sleep(Duration::from_millis(1100)); // the time of pairing counts in seconds
+    let same = "00".to_owned() + &"2".repeat(30);
+    let _same = RawLinkPeer::connect_and_pair(&computer.daemon, &same, "Old");
+    have(&[
+        "Send to Old (Deskweave)",
+        "Send to Old 0022 (Deskweave)",
+        "mine",
+    ]);
+    let script = fs::read_to_string(scripts.join("Send to Old (Deskweave)"));
+    assert!(
+        script.expect("read").contains(&id),
+        "the older one keeps it"
+    );
+    computer.cli(&["unpair", &same]);
+    thread::sleep(Duration::from_millis(600));
+    let _renamed = RawLinkPeer::connect(&computer.daemon, &id, "New", common::capabilities(), key);
+    have(&["Send to New (Deskweave)", "mine"]);
 }
 
 /// A slow connection is fine, a silent one is not.

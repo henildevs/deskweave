@@ -59,6 +59,7 @@ pub enum FilesEvent {
     LinkLost {
         device_id: String,
     },
+    PairedOrRenamed,
 }
 
 pub enum KvmEvent {
@@ -337,6 +338,9 @@ impl Registry {
             if let Err(e) = self.trust.save(td) {
                 warn!("failed to update trust record for {}: {e}", meta.id);
             }
+            if let Some(ref tx) = self.files_tx {
+                let _ = tx.send(FilesEvent::PairedOrRenamed);
+            }
         }
 
         let entry = self
@@ -489,6 +493,9 @@ impl Registry {
                     }
                     if let Some(ref tx) = self.clipboard_tx {
                         let _ = tx.send(ClipboardEvent::PeerReady(device_id.to_owned()));
+                    }
+                    if let Some(ref tx) = self.files_tx {
+                        let _ = tx.send(FilesEvent::PairedOrRenamed);
                     }
                     if let Some(ready) = kvm_ready
                         && let Some(ref tx) = self.kvm_tx

@@ -60,7 +60,7 @@ fn on_daemon_thread() -> bool {
 }
 
 /// Every function here that uses the disk starts with this.
-fn enter() {
+pub(super) fn enter() {
     debug_assert!(!on_daemon_thread(), "disk work on the daemon's thread");
     if let Some(fake) = FAKE.get() {
         std::thread::sleep(fake.delay);

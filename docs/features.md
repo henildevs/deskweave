@@ -57,6 +57,10 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
   `deskweave files cancel <number>` stops it. With `--no-wait`, the command returns at once.
 - One selection after the other goes to a device; up to 16 more wait. If a file fails, those behind
   it in the same selection are not sent.
+- On Linux, each paired device also gets an entry `Send to <name> (Deskweave)` in Files (under
+  Scripts), Caja (Scripts), Nemo and Dolphin, if they are installed. Turning the feature off removes
+  the entries. Only files with the line `# Made by Deskweave` are ever changed or removed. An error
+  is not shown there; `deskweave files` lists transfers that failed.
 - "... did not fetch the file": a firewall on this computer may block `deskweaved`, or receiving
   files is off on the other device.
 

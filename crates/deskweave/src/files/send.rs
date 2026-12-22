@@ -91,7 +91,7 @@ impl Files {
         let id = state.add(device, Out, Progress::Waiting, batch);
         let task = Rc::clone(self).send_batch(id, device.to_owned(), paths, turn.clone(), guard);
         if let Some(t) = state.transfers.back_mut() {
-            let _task = Task(tokio::task::spawn_local(task));
+            let _task = Task::spawn(task);
             t.sending = Some(Sending { turn, _task });
         }
         Ok(Some(id))
