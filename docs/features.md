@@ -44,7 +44,7 @@ If the setting cannot be saved, turning off still works, with a warning that the
 on again after a restart. Turning on fails.
 
 If a copied image does not arrive, look at `deskweave clipboard` on both computers. It says when
-images are off on one side.
+images are off there, or half a minute later, that the other one did not fetch the image.
 
 ## For administrators: locking features off
 

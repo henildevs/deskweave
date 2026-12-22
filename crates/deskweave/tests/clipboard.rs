@@ -1624,7 +1624,7 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
         // Nobody fetched it.
         wait_until("a note", || {
             let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
-            let note = status["note"].as_str().unwrap_or("");
+            let note = status["notes"][0].as_str().unwrap_or("");
             note.starts_with("ImgAgainPeer did not fetch the last image.")
         });
     }
@@ -1636,7 +1636,7 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
     let back = peer.recv_matching(Duration::from_secs(1), is_image);
     assert!(back.is_none(), "the image went back");
     let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
-    assert_eq!(status["note"], Value::Null);
+    assert_eq!(status["notes"], json!([]));
     d.stop();
 }
 

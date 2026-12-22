@@ -2,7 +2,7 @@
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux/clip.js
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -107,8 +107,8 @@ pub struct Sync {
     /// Size in pixels of the image that last came from a device, and when.
     remote_image: Option<([u8; 8], Instant)>,
     last_change_ms: i64,
-    /// Why an image did not arrive, for `deskweave clipboard`.
-    pub note: Option<String>,
+    /// Why the last image from or to a device did not arrive, for `deskweave clipboard`.
+    pub notes: BTreeMap<String, String>,
 }
 
 impl Default for Sync {
@@ -137,7 +137,7 @@ impl Sync {
             last_image: None,
             remote_image: None,
             last_change_ms: 0,
-            note: None,
+            notes: BTreeMap::new(),
         }
     }
 
@@ -251,7 +251,6 @@ impl Sync {
             debug!("clipboard: skipped concealed image");
             return None;
         }
-        self.last_image = Some(hash);
         // A clipboard manager saved the received image again: same picture, other bytes.
         let is_saved_again = |(pixels, at): ([u8; 8], Instant)| {
             Some(pixels) == image_pixels(png) && at.elapsed() < SAVED_AGAIN
@@ -259,11 +258,16 @@ impl Sync {
         if self.remote_image.is_some_and(is_saved_again) {
             return None;
         }
+        self.last_image = Some(hash);
         self.last_change_ms = now_ms;
         Some((
             Packet::clipboard_file(&image_filename(now_ms)),
             Rc::from(png),
         ))
+    }
+
+    pub fn is_last_image(&self, png: &[u8]) -> bool {
+        self.last_image == Some(sha256(png))
     }
 
     /// Checks whether an incoming `kdeconnect.clipboard.file` packet should be fetched.
@@ -769,7 +773,7 @@ mod tests {
             image_pixels(&other).expect("size"),
             Instant::now().checked_sub(SAVED_AGAIN).expect("time"),
         ));
-        assert!(s.on_local_image(&other, false, 4000).is_some());
+        assert!(s.on_local_image(&again, false, 4000).is_some());
 
         // Over limit refused.
         let mut too_big = png.to_vec();

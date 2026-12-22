@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(not(target_os = "macos"))]
-use std::time::Duration;
+use std::{pin::pin, time::Duration};
 
 use deskweave_core::ipc;
 use log::{debug, info};
@@ -147,9 +147,7 @@ impl ClipboardController {
         {
             map.insert("reason".to_owned(), json!(reason));
         }
-        if let Some(note) = &self.sync.borrow().note {
-            obj["note"] = json!(note);
-        }
+        obj["notes"] = json!(self.sync.borrow().notes.values().collect::<Vec<_>>());
         obj
     }
 
@@ -219,7 +217,7 @@ impl ClipboardController {
             s.set_send_concealed(new_cfg.send_concealed);
             s.set_images(new_cfg.images);
             s.set_max_image_bytes(max_bytes);
-            s.note = None;
+            s.notes.clear();
         }
         self.max_image_mb.set(new_cfg.max_image_mb);
         self.image_cfg.set((new_cfg.images, max_bytes));
@@ -286,12 +284,15 @@ impl ClipboardController {
                 if !should_fetch {
                     let mut sync = self.sync.borrow_mut();
                     if sync.sync_enabled() && !sync.images_enabled() {
-                        info!("clipboard: an image from {device_id} is ignored: images are off");
                         let name = device_name(link_ctx, &device_id);
-                        sync.note = Some(format!(
+                        let note = format!(
                             "{name} sent an image, but images are off here. To turn them on, \
                              type:  deskweave feature on clipboard-images"
-                        ));
+                        );
+                        // One line in the log, not one for each image.
+                        if sync.notes.insert(device_id.clone(), note).is_none() {
+                            info!("clipboard: {device_id} sends images, but they are off here");
+                        }
                     }
                     return;
                 }
@@ -313,7 +314,7 @@ impl ClipboardController {
                     };
                     let byte_len = bytes.len();
                     let to_set = sync.borrow_mut().on_remote_image(bytes);
-                    sync.borrow_mut().note = None;
+                    sync.borrow_mut().notes.remove(&device_id);
                     if let Some(png) = to_set {
                         clipboard::log_received_image(byte_len, &device_id);
                         if let Some(tx) = cmd_tx {
@@ -378,6 +379,7 @@ fn handle_local_change(
                 let ps = Rc::clone(payload_state);
                 let pkt_clone = pkt.clone();
                 let bytes_clone = Rc::clone(&bytes);
+                let offered = Rc::clone(&bytes);
                 let byte_len = bytes.len();
                 let (sync, name) = (Rc::clone(sync), device_name(link_ctx, &peer_id));
                 transfers.spawn(async move {
@@ -388,15 +390,17 @@ fn handle_local_change(
                     };
                     match payload::offer(server_cfg, &ps, target, pkt_clone, bytes_clone).await {
                         Ok(()) => {
-                            sync.borrow_mut().note = None;
+                            sync.borrow_mut().notes.remove(&peer_id);
                             clipboard::log_sent_image(byte_len, &[peer_id]);
                         }
-                        Err(PayloadError::Timeout) => {
+                        // A newer image may have arrived meanwhile.
+                        Err(PayloadError::Timeout) if sync.borrow().is_last_image(&offered) => {
                             info!("clipboard: {peer_id} did not fetch an image");
-                            sync.borrow_mut().note = Some(format!(
-                                "{name} did not fetch the last image. Are images on there too?  \
-                                 deskweave feature on clipboard-images"
-                            ));
+                            let note = format!(
+                                "{name} did not fetch the last image. If images are off there, \
+                                 type there:  deskweave feature on clipboard-images"
+                            );
+                            sync.borrow_mut().notes.insert(peer_id, note);
                         }
                         Err(e) => {
                             debug!("clipboard: image offer to {peer_id} failed: {e}");
@@ -442,36 +446,47 @@ async fn run_clipboard_backend(
         }
     }
 
-    // An image that waits until the clipboard is quiet, but never longer than until then.
+    // The newest image, and when to send it: a moment after the first one.
     #[cfg(not(target_os = "macos"))]
     let mut held: Option<(clipboard::Change, Instant)> = None;
     #[cfg(not(target_os = "macos"))]
     loop {
-        let due = held.as_ref().map(|h| h.1);
-        tokio::select! {
-            change = backend.next_change() => {
-                if change.image_png.is_some() {
-                    held = Some((change, due.unwrap_or_else(|| Instant::now() + IMAGE_SETTLES)));
-                    continue;
+        let cmd = {
+            // One future until something changes: on Wayland, content that is read half-way would
+            // be lost if the timer ended it.
+            let mut next_change = pin!(backend.next_change());
+            loop {
+                let due = held.as_ref().map(|h| h.1);
+                let settled = tokio::time::sleep_until(due.unwrap_or_else(Instant::now));
+                let change = tokio::select! {
+                    change = &mut next_change => {
+                        if change.image_png.is_some() {
+                            let due = due.unwrap_or_else(|| Instant::now() + IMAGE_SETTLES);
+                            held = Some((change, due));
+                            break None;
+                        }
+                        if change.text.is_some() {
+                            held = None;
+                        }
+                        handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
+                        break None;
+                    }
+                    () = settled, if due.is_some() => held.take(),
+                    cmd = cmd_rx.recv() => break Some(cmd),
+                };
+                if let Some((image, _)) = change {
+                    handle_local_change(image, &sync, &link_ctx, &payload_state, &transfers);
                 }
-                if change.text.is_some() {
-                    held = None;
-                }
-                handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
             }
-            () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
-                if let Some((change, _)) = held.take() {
-                    handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
-                }
-            }
-            msg = cmd_rx.recv() => {
-                held = None; // what a device sent is newer
-                match msg {
-                    Some(ClipboardCmd::Text(text)) => backend.set_text(&text),
-                    Some(ClipboardCmd::Image(png)) => backend.set_image(&png),
-                    None => break,
-                }
-            }
+        };
+        let Some(cmd) = cmd else {
+            continue;
+        };
+        held = None; // what a device sent is newer
+        match cmd {
+            Some(ClipboardCmd::Text(text)) => backend.set_text(&text),
+            Some(ClipboardCmd::Image(png)) => backend.set_image(&png),
+            None => break,
         }
     }
 }

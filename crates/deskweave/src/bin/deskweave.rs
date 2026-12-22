@@ -389,8 +389,8 @@ fn cmd_clipboard(sock_path: &Path, set_sync: Option<bool>, set_images: Option<bo
             println!(
                 "sync {sync_str}, images {images_str}, concealed items {concealed_str}, backend {backend_name}"
             );
-            if let Some(note) = result["note"].as_str() {
-                println!("{note}");
+            for note in result["notes"].as_array().into_iter().flatten() {
+                println!("{}", note.as_str().unwrap_or(""));
             }
             ExitCode::SUCCESS
         }
