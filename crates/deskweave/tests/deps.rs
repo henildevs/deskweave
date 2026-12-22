@@ -31,6 +31,7 @@ const ALLOWED: &[&str] = &[
     "input-emulation",
     "input-capture",
     "futures-core",
+    "core-graphics",
 ];
 
 fn is_dependencies_header(line: &str) -> bool {

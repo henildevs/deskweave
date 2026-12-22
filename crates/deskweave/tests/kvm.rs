@@ -146,7 +146,7 @@ fn make_cert_with_cn(cn: &str) -> (CertificateDer<'static>, PrivateKeyDer<'stati
 
 fn kvm_mode() -> Option<String> {
     match std::env::var("DESKWEAVE_TEST_KVM").ok() {
-        Some(v) if matches!(v.as_str(), "x11" | "wayland") => Some(v),
+        Some(v) if matches!(v.as_str(), "x11" | "wayland" | "macos") => Some(v),
         _ => None,
     }
 }
@@ -154,7 +154,7 @@ fn kvm_mode() -> Option<String> {
 fn require_mode(test_name: &str) -> Option<String> {
     let mode = kvm_mode();
     if mode.is_none() {
-        println!("{test_name}: skipped (set DESKWEAVE_TEST_KVM=x11|wayland)");
+        println!("{test_name}: skipped (set DESKWEAVE_TEST_KVM=x11|wayland|macos)");
     }
     mode
 }
@@ -1217,4 +1217,55 @@ fn kvm_x11_a_barrier_reports_injected_motion_and_can_be_released() {
     push(30.0);
     assert!(next_hit().is_none(), "released");
     assert_eq!(x11_mouse_location().0, w / 2 + 29);
+}
+
+/// 60 motions of `step`, in 1.2 s or more.
+#[cfg(target_os = "macos")]
+fn sweep(peer: &mut PairedPeer, route: u32, step: (i32, i32)) {
+    for i in 1..=60 {
+        let (dx, dy) = (step.0 * i, step.1 * i);
+        let Value::Object(body) = json!({"route": route, "moveSeq": i, "dx": dx, "dy": dy}) else {
+            unreachable!()
+        };
+        peer.send_packet(&Packet::new(packet::TYPE_KVM_MOVE, body));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// Moves the real pointer, so it runs only when asked: in CI.
+#[cfg(target_os = "macos")]
+#[test]
+fn kvm_macos_a_push_at_the_edge_gives_the_pointer_back() {
+    if !require_specific("kvm_macos_push_back", "macos") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let status = set_kvm_receive(&daemon, true);
+    assert_eq!(status["backend"], "macos", "no permission? {status}");
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "5123456789abcdef0123456789abcdef");
+
+    // To the bottom right corner, then 600 px back: towards the edge, but not at it.
+    for (route, step) in [(1, (100, 100)), (2, (-10, 0))] {
+        peer.enter_and_get_lane_port(route, "left", 0.5);
+        sweep(&mut peer, route, step);
+        assert_eq!(get_kvm_status(&daemon)["sessions"][0]["route"], route);
+    }
+    // Along the bottom to the left, back to the right, then down.
+    for (route, edge, step) in [
+        (3, "left", (-100, 0)),
+        (4, "right", (100, 0)),
+        (5, "bottom", (0, 100)),
+    ] {
+        peer.enter_and_get_lane_port(route, edge, 0.5);
+        sweep(&mut peer, route, step);
+        let back = peer.read_packet();
+        assert_eq!(back.packet_type, packet::TYPE_KVM_RETURN);
+        assert_eq!(back.body["route"], route);
+        assert_eq!(
+            back.body["position"], 1.0,
+            "{edge}: the bottom right corner"
+        );
+    }
+    let _ = daemon.stop();
 }

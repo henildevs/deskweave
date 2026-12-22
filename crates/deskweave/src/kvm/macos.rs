@@ -1,13 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use core_graphics::display::CGDisplay;
+use core_graphics::event::CGEvent;
+use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use input_emulation::{Backend as EmBackend, EmulationHandle, InputEmulation};
 
-use super::receiver::InjectOp;
+use super::crossing::at_outer_edge;
+use super::receiver::{Edge, InjectOp, ScreenRect};
 
 const EMULATION_HANDLE: EmulationHandle = 1;
 
 pub struct MacosBackend {
     emulation: InputEmulation,
+    source: CGEventSource,
+}
+
+fn event_source() -> Result<CGEventSource, String> {
+    CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+        .map_err(|()| "no event source".to_owned())
+}
+
+/// The displays and the pointer now, in points: the unit of the injected motion, too. Asked anew
+/// each time, so that a display that was moved or unplugged needs no handling; not tried on a Mac
+/// yet. Neither question needs a permission.
+fn displays_and_pointer(source: &CGEventSource) -> Option<(Vec<ScreenRect>, f64, f64)> {
+    let pointer = CGEvent::new(source.clone()).ok()?.location();
+    let displays = CGDisplay::active_displays().ok()?;
+    let displays = displays.into_iter().map(|id| {
+        let bounds = CGDisplay::new(id).bounds();
+        ScreenRect {
+            x: bounds.origin.x.round() as i32,
+            y: bounds.origin.y.round() as i32,
+            width: bounds.size.width.round() as u32,
+            height: bounds.size.height.round() as u32,
+        }
+    });
+    Some((displays.collect(), pointer.x, pointer.y))
 }
 
 impl MacosBackend {
@@ -16,7 +44,14 @@ impl MacosBackend {
             .await
             .map_err(|e| e.to_string())?;
         emulation.create(EMULATION_HANDLE).await;
-        Ok(Self { emulation })
+        let source = event_source()?;
+        Ok(Self { emulation, source })
+    }
+
+    /// See [`super::Backend::at_edge`].
+    pub fn at_edge(&self, edge: Edge) -> Option<Option<f64>> {
+        let (displays, x, y) = displays_and_pointer(&self.source)?;
+        Some(at_outer_edge(&displays, edge, x, y))
     }
 
     pub async fn apply(&mut self, op: InjectOp) -> Result<(), String> {
@@ -32,5 +67,24 @@ impl MacosBackend {
     pub async fn shutdown(mut self) {
         self.emulation.destroy(EMULATION_HANDLE).await;
         self.emulation.terminate().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Only asks, so it may run on somebody's Mac.
+    #[test]
+    fn the_pointer_is_on_a_display() {
+        let source = event_source().expect("event source");
+        let (displays, x, y) = displays_and_pointer(&source).expect("displays and pointer");
+        println!("displays {displays:?}, pointer {x}, {y}");
+        let on = |d: &ScreenRect| {
+            let (left, top) = (f64::from(d.x), f64::from(d.y));
+            (left..=left + f64::from(d.width)).contains(&x)
+                && (top..=top + f64::from(d.height)).contains(&y)
+        };
+        assert!(displays.iter().any(on), "{displays:?} {x} {y}");
     }
 }

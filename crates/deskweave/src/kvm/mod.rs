@@ -215,6 +215,21 @@ impl Backend {
         }
     }
 
+    /// Where along `edge` the pointer is now, `Some(None)` if it is not at that edge. `None` where
+    /// the capture reports the edge instead, or if the system did not answer.
+    pub fn at_edge(&self, edge: Edge) -> Option<Option<f64>> {
+        #[cfg(target_os = "macos")]
+        if let Self::Macos(b) = self {
+            return b.at_edge(edge);
+        }
+        #[cfg(test)]
+        if let Self::Recording(r) = self {
+            return r.at_edge(edge);
+        }
+        let _ = edge;
+        None
+    }
+
     pub fn clear_scroll(&mut self) {
         #[cfg(target_os = "linux")]
         if let Self::X11(b) = self {
@@ -801,12 +816,18 @@ pub(crate) mod tests {
 
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+    use super::receiver::ScreenRect;
+
+    /// The displays and the pointer, of a backend that knows them (macOS).
+    type Place = (Vec<ScreenRect>, f64, f64);
+
     /// Backend that writes down what it is asked to inject, until it is told to fail.
     #[derive(Clone, Default)]
     pub struct Recorder {
         ops: Rc<RefCell<Vec<InjectOp>>>,
         broken: Rc<Cell<bool>>,
         hangs: Rc<Cell<bool>>,
+        pub place: Rc<RefCell<Option<Place>>>,
     }
 
     impl Recorder {
@@ -816,6 +837,12 @@ pub(crate) mod tests {
             }
             self.ops.borrow_mut().push(op);
             Ok(())
+        }
+
+        pub fn at_edge(&self, edge: Edge) -> Option<Option<f64>> {
+            let place = self.place.borrow();
+            let (displays, x, y) = place.as_ref()?;
+            Some(crossing::at_outer_edge(displays, edge, *x, *y))
         }
 
         pub async fn shutdown(self) {

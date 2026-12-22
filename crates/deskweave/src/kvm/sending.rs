@@ -536,8 +536,9 @@ impl KvmManager {
     }
 
     /// The motion that this computer just injected. Moving away from the edge ends the arrival
-    /// guard, and on Wayland this is also the only motion there is to see at the edge.
+    /// guard, and on Wayland and macOS this is also the only motion there is to see at the edge.
     pub(super) async fn on_injected(&mut self, ops: &[InjectOp], now: Instant) {
+        let mut asked = None;
         for op in ops {
             let InjectOp::Move { dx, dy } = *op else {
                 continue;
@@ -548,8 +549,19 @@ impl KvmManager {
             let outward = outward(edge, dx, dy);
             let from_edge = driven.from_edge.map(|px| (px - outward).max(0.0));
             driven.from_edge = from_edge.filter(|px| *px < ARRIVAL_INWARD_PX);
-            if outward < 0.0 || driven.from_edge.is_some() {
-                self.on_push_back(edge, outward, None, Held::default(), now)
+            // Asked for motion towards the edge, wherever the pointer is, and once for all `ops`,
+            // because they were all injected before.
+            let place = if outward > 0.0 {
+                *asked.get_or_insert_with(|| self.backend.at_edge(edge))
+            } else {
+                None
+            };
+            if place == Some(None) {
+                driven.crossing.left(edge);
+            }
+            let position = place.flatten();
+            if outward < 0.0 || driven.from_edge.is_some() || position.is_some() {
+                self.on_push_back(edge, outward, position, Held::default(), now)
                     .await;
             }
         }
@@ -617,6 +629,7 @@ mod tests {
 
     use super::super::capture::tests::Recorder;
     use super::super::lane::LaneKey;
+    use super::super::receiver::ScreenRect;
     use super::super::tests::{PEER, RX, Rig, TX, key};
     use super::*;
 
@@ -1028,6 +1041,78 @@ mod tests {
         moves(&mut h, -50.0).await;
         assert_eq!(h.state(), "home");
         assert_eq!(h.rig.sent(), [("return".to_owned(), json!({"route": 1}))]);
+    }
+
+    // Capture.swift checkReturn(), called by InjectRelative.swift with the place after the motion.
+    #[tokio::test]
+    async fn a_mac_notices_the_push_in_what_it_injects() {
+        /// Five motions, each of which leaves the pointer at `x`, 300 from the top.
+        async fn moves(h: &mut Home, dx: f64, x: f64) {
+            for _ in 0..5 {
+                h.now += Duration::from_millis(50);
+                if let Some(place) = &mut *h.rig.rec.place.borrow_mut() {
+                    place.1 = x;
+                }
+                let ops = [InjectOp::Move { dx, dy: 0.0 }];
+                h.rig.mgr.on_injected(&ops, h.now).await;
+            }
+        }
+        async fn driven() -> Home {
+            let display = ScreenRect {
+                x: 0,
+                y: 0,
+                width: 1001,
+                height: 601,
+            };
+            let h = Home::driven().await;
+            *h.rig.rec.place.borrow_mut() = Some((vec![display], 500.0, 300.0));
+            h
+        }
+        let back = [("return".to_owned(), json!({"route": 1, "position": 0.5}))];
+
+        let mut h = driven().await;
+        moves(&mut h, -50.0, 500.0).await;
+        assert_eq!(h.state(), "driven", "somewhere in the middle");
+        moves(&mut h, 50.0, 1000.0).await;
+        assert_eq!(h.state(), "driven", "the other edge does not lead back");
+        moves(&mut h, -10.0, 0.0).await;
+        assert_eq!(h.state(), "driven", "50 px");
+        moves(&mut h, -10.0, 0.0).await;
+        assert_eq!(h.rig.sent(), back);
+        assert_eq!(h.state(), "home");
+
+        // A step back in between.
+        let mut h = driven().await;
+        moves(&mut h, -10.0, 0.0).await;
+        moves(&mut h, 2.0, 10.0).await;
+        moves(&mut h, -10.0, 0.0).await;
+        assert_eq!(h.state(), "driven", "50 px: the push started again");
+
+        // A second display appears beyond the edge during the push: the desktop goes on there.
+        let mut h = driven().await;
+        moves(&mut h, -10.0, 0.0).await;
+        let second = ScreenRect {
+            x: -800,
+            y: 0,
+            width: 800,
+            height: 601,
+        };
+        if let Some(place) = &mut *h.rig.rec.place.borrow_mut() {
+            place.0.push(second);
+        }
+        moves(&mut h, -10.0, 0.0).await;
+        assert_eq!(h.state(), "driven", "an inner edge");
+        moves(&mut h, -11.0, -800.0).await;
+        assert_eq!(h.state(), "driven", "55 px: the push started again");
+        moves(&mut h, -11.0, -800.0).await;
+        assert_eq!(h.state(), "home", "the edge is further out now");
+
+        // The rules of every edge count here, too.
+        let mut h = driven().await;
+        let lock = json!({"route": 1, "on": true});
+        h.rig.packet(packet::TYPE_KVM_LOCK, lock).await;
+        moves(&mut h, -50.0, 0.0).await;
+        assert_eq!(h.state(), "driven");
     }
 
     // kvm.js "local input takes control back"; localwatch.c.

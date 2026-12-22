@@ -194,13 +194,17 @@ impl WaylandCapture {
             Event::Keyboard(KeyboardEvent::Modifiers { depressed, .. }) => {
                 self.held = held_modifiers(depressed);
             }
-            // The user types or clicks: the pointer only rests at the edge.
+            // The user types, clicks or scrolls: the pointer only rests at the edge.
             Event::Keyboard(KeyboardEvent::Key { key, state: 1, .. })
                 if u16::try_from(key).is_ok_and(repeats) =>
             {
                 self.release().await;
             }
-            Event::Pointer(PointerEvent::Button { .. }) => self.release().await,
+            Event::Pointer(
+                PointerEvent::Button { .. }
+                | PointerEvent::Axis { .. }
+                | PointerEvent::AxisDiscrete120 { .. },
+            ) => self.release().await,
             _ => {}
         }
         None

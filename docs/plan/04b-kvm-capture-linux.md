@@ -108,9 +108,9 @@ and Linux can drive a Mac (a Mac can already receive after 04a). Mac capture is 
 
 The module is one state machine. It is fed timestamped relative motion along the edge's normal,
 plus button and modifier state. These are TwinDesk's rules (`capture.c`):
-- **Resistance:** cross after 120 px of outward motion.
+- **Resistance:** cross after 120 px of outward motion (60 since plan 04d).
 - **Dwell:** the push must also last 150 ms. With resistance 0 there is no dwell.
-- **Gap reset:** a pause over 300 ms in the push resets it.
+- **Gap reset:** a pause over 300 ms in the push resets it (600 since plan 04d).
 - **Buttons:** never cross with a mouse button held.
 - **Cooldown:** 250 ms after any crossing, in either direction.
 - **Arrival guard:** on the side the pointer just arrived on, ignore the edge it came through
@@ -147,7 +147,7 @@ plus button and modifier state. These are TwinDesk's rules (`capture.c`):
     resistance and dwell are met.
   - From `Begin`, feed motion into `crossing` **without forwarding anything**.
   - When it crosses, start driving.
-  - When the push stops, with a 300 ms gap, an inward move, a button held or the cross modifier
+  - When the push stops, with the gap above, an inward move, a button held or the cross modifier
     missing, call `release()`. The pointer goes back 1 px inside.
 
 ### Driving

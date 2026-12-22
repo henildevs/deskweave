@@ -10,12 +10,17 @@ use serde::{Deserialize, Serialize};
 
 use super::receiver::{Edge, ScreenRect};
 
-/// Default outward motion, in pixels, before a push crosses.
-const RESISTANCE_PX: f64 = 120.0;
+/// Default outward motion, in pixels, before a push crosses. TwinDesk uses 120, and 300 ms for
+/// [`PUSH_GAP`]. On a touchpad that took seconds: a slow push needs several strokes, and each one
+/// started it again when the finger was lifted. [`DWELL`] is what stops a flick, not the distance.
+const RESISTANCE_PX: f64 = 60.0;
 /// A push must last this long. The end of a quick flick that hits the edge is over by then.
 pub const DWELL: Duration = Duration::from_millis(150);
+/// A pause between two motions counts as pushing only this long. Else a flick, a pause and one
+/// more pixel would cross. TwinDesk counts the whole pause.
+const PAUSE_COUNTS: Duration = Duration::from_millis(50);
 /// A longer pause than this starts the push again.
-pub const PUSH_GAP: Duration = Duration::from_millis(300);
+pub const PUSH_GAP: Duration = Duration::from_millis(600);
 /// No new crossing this soon after the last one, in either direction.
 pub const COOLDOWN: Duration = Duration::from_millis(250);
 /// After arriving, the edge the pointer came through is ignored for this long, or until the
@@ -63,7 +68,7 @@ pub enum Step {
 #[derive(Debug, Clone, Copy)]
 struct Push {
     px: f64,
-    since: Instant,
+    dwelt: Duration,
     last: Instant,
 }
 
@@ -97,6 +102,11 @@ impl Crossing {
         self.arrival = edge.map(|edge| (edge, 0.0));
     }
 
+    /// The pointer is not at `edge`: a push there has ended.
+    pub fn left(&mut self, edge: Edge) {
+        self.pushes[edge as usize] = None;
+    }
+
     /// Feeds one motion. `outward` is its part through `edge` (see [`outward`]), negative when it
     /// moves inward. Outward motion counts as a push, so feed it only while the pointer is at the
     /// edge; inward motion may be fed from anywhere. Motion along the edge (0) keeps a push, but
@@ -116,13 +126,13 @@ impl Crossing {
         }
         let mut push = previous.unwrap_or(Push {
             px: 0.0,
-            since: now,
+            dwelt: Duration::ZERO,
             last: now,
         });
         push.px += outward;
+        push.dwelt += now.saturating_duration_since(push.last).min(PAUSE_COUNTS);
         push.last = now;
-        let dwelt = now.saturating_duration_since(push.since) >= DWELL;
-        if push.px < RESISTANCE_PX || !dwelt {
+        if push.px < RESISTANCE_PX || push.dwelt < DWELL {
             self.pushes[edge as usize] = Some(push);
             return Step::Pushing;
         }
@@ -242,6 +252,19 @@ pub fn position(desktop: ScreenRect, edge: Edge, x: i32, y: i32) -> f64 {
     ((f64::from(at) - f64::from(start)) / last).clamp(0.0, 1.0)
 }
 
+/// Where along `edge` a point is, as in [`position`], if the desktop ends there. A fraction of a
+/// pixel counts as the pixel it is in.
+pub fn at_outer_edge(monitors: &[ScreenRect], edge: Edge, x: f64, y: f64) -> Option<f64> {
+    let (x, y) = (x.floor() as i32, y.floor() as i32);
+    let inside = |at: i32, start: i32, len: u32| {
+        (0..i64::from(len)).contains(&(i64::from(at) - i64::from(start)))
+    };
+    outer_edges(monitors, edge)
+        .iter()
+        .any(|s| inside(x, s.x, s.width) && inside(y, s.y, s.height))
+        .then(|| position(desktop(monitors), edge, x, y))
+}
+
 /// The parts of `edge` where the desktop ends: one strip, 1 pixel thick and just inside its
 /// monitor, for each stretch with no other monitor right beyond it. An inner edge between two
 /// monitors gives none. Mirrored monitors do not give the same stretch twice.
@@ -348,6 +371,13 @@ mod tests {
             self.held(ms, px, FREE)
         }
 
+        /// Pushes 1 px every 50 ms, from `from` up to and without `to`: all that time counts.
+        fn dwell(&mut self, from: u64, to: u64) {
+            for ms in (from..to).step_by(50) {
+                assert_eq!(self.push(ms, 1.0), Step::Pushing, "{ms} ms");
+            }
+        }
+
         /// Pushes 100 px every 50 ms from `from`; the time of the crossing, if one comes by `to`.
         fn crosses(&mut self, from: u64, to: u64, held: Held) -> Option<u64> {
             (from..=to)
@@ -373,38 +403,48 @@ mod tests {
     #[test]
     fn resistance_needs_the_full_distance() {
         let mut r = rig();
-        assert_eq!(r.push(0, 60.0), Step::Pushing);
-        assert_eq!(r.push(200, 59.0), Step::Pushing, "119 px, long enough");
-        assert_eq!(r.push(210, 1.0), Step::Cross, "120 px");
+        r.dwell(0, 200);
+        assert_eq!(r.push(200, 55.0), Step::Pushing, "59 px, long enough");
+        assert_eq!(r.push(210, 1.0), Step::Cross, "60 px");
     }
 
     // capture.c dwelt().
     #[test]
     fn dwell_stops_a_quick_flick() {
         let mut r = rig();
-        assert_eq!(r.push(0, 500.0), Step::Pushing);
+        r.dwell(0, 150);
         assert_eq!(r.push(149, 500.0), Step::Pushing, "far enough, too soon");
         assert_eq!(r.push(150, 1.0), Step::Cross);
+
+        let mut r = rig();
+        for ms in [0, 10, 20] {
+            assert_eq!(r.push(ms, 100.0), Step::Pushing);
+        }
+        assert_eq!(r.push(500, 1.0), Step::Pushing, "a pause is no push");
+        r.dwell(550, 600);
+        assert_eq!(r.push(600, 1.0), Step::Cross, "but this is one");
     }
 
-    // capture.c on_motion: `now - lastPush > 300`.
+    // capture.c on_motion: `now - lastPush > 300`, 600 here.
     #[test]
-    fn a_pause_over_300_ms_starts_the_push_again() {
+    fn a_pause_over_600_ms_starts_the_push_again() {
         let mut r = rig();
-        r.push(0, 100.0);
-        assert_eq!(r.push(300, 20.0), Step::Cross, "300 ms is still one push");
+        r.dwell(0, 150);
+        assert_eq!(r.push(700, 57.0), Step::Cross, "600 ms is still one push");
 
         let mut r = rig();
-        r.push(0, 40.0);
-        r.push(290, 40.0);
-        let step = r.push(580, 40.0);
+        for ms in [0, 590, 1180] {
+            assert_eq!(r.push(ms, 20.0), Step::Pushing);
+        }
+        let step = r.push(1770, 1.0);
         assert_eq!(step, Step::Cross, "the pause counts from the last motion");
 
         let mut r = rig();
-        r.push(0, 100.0);
-        assert_eq!(r.push(301, 119.0), Step::Pushing, "distance starts again");
-        assert_eq!(r.push(450, 1.0), Step::Pushing, "so does the dwell");
-        assert_eq!(r.push(451, 1.0), Step::Cross);
+        r.dwell(0, 200);
+        assert_eq!(r.push(751, 59.0), Step::Pushing, "distance starts again");
+        r.dwell(801, 900);
+        assert_eq!(r.push(900, 1.0), Step::Pushing, "so does the dwell");
+        assert_eq!(r.push(901, 1.0), Step::Cross);
     }
 
     // capture.c on_motion: `outward <= 0`; for 0 we differ, see the next test.
@@ -412,9 +452,9 @@ mod tests {
     fn a_push_ends_when_it_goes_back() {
         for px in [-0.5, f64::NAN] {
             let mut r = rig();
-            r.push(0, 119.0);
-            assert_eq!(r.push(160, px), Step::Idle, "{px}");
-            assert_eq!(r.push(170, 119.0), Step::Pushing, "{px}: starts again");
+            r.dwell(0, 200);
+            assert_eq!(r.push(200, px), Step::Idle, "{px}");
+            assert_eq!(r.push(210, 59.0), Step::Pushing, "{px}: starts again");
         }
     }
 
@@ -427,13 +467,13 @@ mod tests {
             let outward = if ms % 5 == 0 { 1.0 } else { 0.0 };
             r.push(*ms, outward) == Step::Cross
         });
-        assert_eq!(crossed, Some(600), "120 reports of 1 px");
+        assert_eq!(crossed, Some(300), "60 reports of 1 px");
 
         let mut r = rig();
-        r.push(0, 119.0);
-        assert_eq!(r.push(300, 0.0), Step::Pushing);
-        assert_eq!(r.push(301, 0.0), Step::Idle, "it does not extend the push");
-        assert_eq!(r.push(302, 1.0), Step::Pushing, "which starts again");
+        r.dwell(0, 200);
+        assert_eq!(r.push(750, 0.0), Step::Pushing);
+        assert_eq!(r.push(751, 0.0), Step::Idle, "it does not extend the push");
+        assert_eq!(r.push(752, 57.0), Step::Pushing, "which starts again");
     }
 
     // capture.c on_motion, rule 6.
@@ -447,9 +487,9 @@ mod tests {
         assert_eq!(r.crosses(0, 1000, button), None);
         assert_eq!(r.held(1050, 100.0, button), Step::Idle);
 
-        r.push(1100, 119.0);
-        assert_eq!(r.held(1300, 50.0, button), Step::Idle);
-        assert_eq!(r.push(1310, 50.0), Step::Pushing, "the push starts again");
+        r.dwell(1100, 1300);
+        assert_eq!(r.held(1300, 59.0, button), Step::Idle);
+        assert_eq!(r.push(1310, 59.0), Step::Pushing, "the push starts again");
     }
 
     // capture.c may_cross(): `now - lastCross < cooldownMs`, set by leaving and by arriving.
@@ -463,16 +503,16 @@ mod tests {
         // Back by a hotkey: no edge to guard, the cooldown only.
         r.arrived(1000, None);
         assert_eq!(r.push(1249, 500.0), Step::Idle);
-        assert_eq!(r.push(1250, 500.0), Step::Pushing);
-        assert_eq!(r.push(1400, 1.0), Step::Cross);
+        r.dwell(1250, 1400);
+        assert_eq!(r.push(1400, 57.0), Step::Cross);
     }
 
     #[test]
     fn arriving_forgets_the_push_before_it() {
         let mut r = rig();
-        r.push(0, 119.0);
-        r.arrived(1, None);
-        assert_eq!(r.push(251, 100.0), Step::Pushing, "else 219 px in 251 ms");
+        r.dwell(0, 200);
+        r.arrived(151, None);
+        assert_eq!(r.push(401, 59.0), Step::Pushing, "else 63 px and 200 ms");
     }
 
     // capture.c may_cross(): GUARD_MS. The same on both sides: at home after a return, and on the
@@ -482,8 +522,8 @@ mod tests {
         let mut r = rig();
         r.arrived(0, Some(Edge::Right));
         assert_eq!(r.push(499, 500.0), Step::Idle);
-        assert_eq!(r.push(500, 500.0), Step::Pushing);
-        assert_eq!(r.push(650, 1.0), Step::Cross);
+        r.dwell(500, 650);
+        assert_eq!(r.push(650, 57.0), Step::Cross);
     }
 
     // capture.c may_cross(): `arrivalInward < 8`.
@@ -524,10 +564,12 @@ mod tests {
             let now = r.at(ms);
             [Edge::Right, Edge::Top].map(|e| r.crossing.motion(e, px, FREE, now))
         };
-        assert_eq!(both(0, 60.0), [Step::Pushing; 2], "into a corner");
-        assert_eq!(both(150, 40.0), [Step::Pushing; 2], "100 px each, not 200");
+        for ms in [0, 50, 100] {
+            assert_eq!(both(ms, 10.0), [Step::Pushing; 2], "into a corner");
+        }
+        assert_eq!(both(150, 20.0), [Step::Pushing; 2], "50 px each, not 100");
         assert_eq!(
-            both(160, 20.0),
+            both(160, 10.0),
             [Step::Cross, Step::Idle],
             "only one crosses"
         );
@@ -582,9 +624,11 @@ mod tests {
         // Letting go of the key ends the push.
         let (modifier, held) = keys[0];
         let mut r = Rig::new(modifier);
-        r.held(0, 119.0, held);
-        assert_eq!(r.push(100, 1.0), Step::Idle);
-        assert_eq!(r.held(200, 100.0, held), Step::Pushing);
+        for ms in [0, 50, 100, 150] {
+            assert_eq!(r.held(ms, 1.0, held), Step::Pushing);
+        }
+        assert_eq!(r.push(200, 1.0), Step::Idle);
+        assert_eq!(r.held(210, 59.0, held), Step::Pushing);
     }
 
     // crossing-all-platforms.js C.modifier(): the names that are allowed. The config names are ours.
@@ -597,6 +641,17 @@ mod tests {
         assert_eq!(parse("shift"), Some(CrossModifier::Shift));
         assert_eq!(parse("super"), Some(CrossModifier::Super));
         assert_eq!(parse("hyper"), None);
+    }
+
+    // Capture.swift push(): away from the outer edge, `push = 0`.
+    #[test]
+    fn leaving_the_edge_ends_the_push() {
+        let mut r = rig();
+        r.dwell(0, 200);
+        r.crossing.left(Edge::Top);
+        assert_eq!(r.push(160, 0.0), Step::Pushing, "another edge");
+        r.crossing.left(Edge::Right);
+        assert_eq!(r.push(200, 59.0), Step::Pushing, "starts again");
     }
 
     // cursorlock.js; linux/mesh/test/kvm-lock.test.js "at home: locked, no side is watched" and
@@ -797,5 +852,36 @@ mod tests {
             [rect(1919, 0, 1, 1080)],
             "the smaller picture ends inside the larger one"
         );
+    }
+
+    // Screens.swift isOuterEdge().
+    #[test]
+    fn a_point_is_at_an_edge_only_where_the_desktop_ends() {
+        // A large display, and a small one to its left that begins 200 lower.
+        let two = [rect(0, 0, 1440, 900), rect(-1000, 200, 1000, 600)];
+        let at = |edge, x, y| at_outer_edge(&two, edge, x, y);
+        assert_eq!(at(Edge::Left, -1000.0, 200.0), Some(200.0 / 899.0));
+        assert_eq!(at(Edge::Left, -999.5, 200.0), Some(200.0 / 899.0));
+        assert_eq!(at(Edge::Left, -999.0, 200.0), None, "1 inside");
+        assert_eq!(at(Edge::Left, 0.0, 200.0), None, "the small one goes on");
+        assert_eq!(at(Edge::Left, 0.0, 799.9), None);
+        assert_eq!(at(Edge::Left, 0.0, 199.9), Some(199.0 / 899.0), "above it");
+        assert_eq!(at(Edge::Left, 0.0, 800.0), Some(800.0 / 899.0), "below it");
+        assert_eq!(at(Edge::Right, 1439.0, 899.0), Some(1.0));
+        assert_eq!(at(Edge::Right, -1.0, 500.0), None, "the large one goes on");
+        assert_eq!(at(Edge::Top, 0.0, 0.0), Some(1000.0 / 2439.0));
+        assert_eq!(at(Edge::Bottom, -1000.0, 799.0), Some(0.0));
+
+        // The small one is unplugged.
+        let one = [two[0]];
+        let half = Some(500.0 / 899.0);
+        assert_eq!(at_outer_edge(&one, Edge::Left, 0.0, 500.0), half);
+        assert_eq!(at_outer_edge(&one, Edge::Left, -1000.0, 500.0), None);
+
+        // A gap between two displays ends the desktop, too.
+        let gap = [rect(0, 0, 100, 100), rect(150, 0, 100, 100)];
+        assert_eq!(at_outer_edge(&gap, Edge::Left, 150.0, 0.0), Some(0.0));
+
+        assert_eq!(at_outer_edge(&[], Edge::Left, 0.0, 0.0), None);
     }
 }
