@@ -62,7 +62,7 @@ pub enum During {
     Press(u32, &'static str),
     /// The service leaves the bus and comes back.
     Restart,
-    /// Another program answers first, and says that its pop-up was pressed.
+    /// Another program answers first, says that it is the service, and that its pop-up was pressed.
     Forge,
     /// It is not shown after all.
     Refuse,
@@ -400,6 +400,12 @@ async fn handle(
                 Some(During::Forge) => {
                     let other = connect(address).await.expect("the bus");
                     other.reply(&header, &(id + 1)).await.expect("send");
+                    // And to the next question, that it is the service.
+                    let next = header.primary().serial_num().checked_add(1);
+                    let name = other.unique_name().expect("a name").as_str();
+                    let lie = Message::method_return(&header).expect("a reply");
+                    let lie = lie.reply_serial(next).build(&name).expect("a reply");
+                    other.send(&lie).await.expect("send");
                     let caller = header.sender().map(ToString::to_string);
                     let press = signal("ActionInvoked", caller, &(id + 1, "look"));
                     other.send(&press).await.expect("send");

@@ -295,6 +295,12 @@ fn only_a_click_on_what_is_offered_counts() {
         let answer = panel.call(path, interface, method, &"x");
         assert!(answer.is_err(), "{path} {interface} {method}");
     }
+    // Nor without a body, or with one that is too large to look at.
+    let nothing = panel.call(MENU_PATH, MENU, "Event", &());
+    assert!(nothing.is_err());
+    let click = |_| (quit, "clicked", Value::from(0), 0u32);
+    let clicks: Vec<_> = (0..1000).map(click).collect();
+    assert!(panel.call(MENU_PATH, MENU, "EventGroup", &clicks).is_err());
     assert_eq!(panel.labels(), ["Nobody is here", OFF, QUIT]);
 
     let soon = panel.call(MENU_PATH, MENU, "AboutToShowGroup", &vec![0]);

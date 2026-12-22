@@ -10,10 +10,13 @@ use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 use log::info;
+use zbus::Message;
 use zbus::export::serde::{Serialize, Serializer};
-use zbus::message::{Flags, Type};
-use zbus::zvariant::{self, ObjectPath, SerializeValue, Signature, Value};
-use zbus::{Message, MessageStream};
+use zbus::message::{Builder, Flags, Type};
+use zbus::zvariant::{
+    self, Array, Dict, ObjectPath, SerializeValue, Signature, Structure, StructureBuilder,
+    Type as _, Value,
+};
 
 use crate::changes::Changes;
 use crate::dbus::{self, BUS_NAME, NO_BUS, Problem, TIMEOUT, to_bus};
@@ -37,6 +40,8 @@ const RULES: [&str; 2] = [
 /// Many changes at once are one new look.
 const PAUSE: Duration = Duration::from_millis(250);
 const MAX_STOPS: usize = 8;
+/// What a panel sends is far smaller. A larger one would need a hundred times its size to read.
+const MAX_BODY: u32 = 16 * 1024;
 /// So that nobody in the network can fill the screen.
 const BETWEEN_POP_UPS: Duration = Duration::from_secs(10);
 
@@ -153,8 +158,6 @@ struct Item {
     enabled: bool,
 }
 
-type Properties = HashMap<&'static str, Value<'static>>;
-
 impl Item {
     /// One `_` would mark the next letter as a shortcut.
     fn text(id: i32, label: String) -> Self {
@@ -177,14 +180,16 @@ impl Item {
         Self::text(id, String::new())
     }
 
-    fn properties(&self) -> Properties {
+    fn properties(&self) -> Entries {
         if self.label.is_empty() {
-            return HashMap::from([("type", "separator".into())]);
+            return vec![("type", "separator".into())];
         }
         let label = self.label.clone().into();
-        HashMap::from([("label", label), ("enabled", self.enabled.into())])
+        vec![("label", label), ("enabled", self.enabled.into())]
     }
 }
+
+type Entries = Vec<(&'static str, Value<'static>)>;
 
 /// Shows the icon while it is on. `view`: `None` while it is off. Without a session bus nothing
 /// happens until the user turns it off and on again.
@@ -211,52 +216,54 @@ async fn show(
 ) -> Result<(), Problem> {
     let connect = async { dbus::connect(&dbus::bus_path()?).await };
     let connected = tokio::time::timeout(TIMEOUT, connect).await;
+    let mut stream = connected.unwrap_or(Err(NO_BUS))?;
+    let connection = zbus::Connection::from(&stream);
+    let name = connection.unique_name().map(ToString::to_string);
     let mut icon = Icon {
-        stream: connected.unwrap_or(Err(NO_BUS))?,
-        view: View::default(),
-        items: Vec::new(),
-        revision: 0,
-        pop_up: None,
-        told: Vec::new(),
-        last_pop_up: None,
+        name: name.unwrap_or_default(),
+        out: RULES
+            .iter()
+            .filter_map(|r| to_bus("AddMatch", r).ok())
+            .collect(),
+        ..Icon::default()
     };
-    for rule in RULES {
-        icon.send(to_bus("AddMatch", &rule)).await?;
-    }
     let mut changed = changes.subscribe();
-    let mut next_look = Instant::now();
-    let mut is_known = false;
+    // Before anything is read: else a panel that comes now gets an empty menu.
+    let Some(first) = view() else { return Ok(()) };
+    icon.update(first);
+    icon.register();
+    let mut next_look = Instant::now() + PAUSE;
     loop {
+        for message in std::mem::take(&mut icon.out) {
+            dbus::send(&stream, &message).await?;
+        }
+        icon.wishes.drain(..).for_each(press);
         let look = async {
             tokio::time::sleep_until(next_look.into()).await;
-            if is_known {
-                let _ = changed.changed().await;
-            }
+            let _ = changed.changed().await;
         };
         let turn = icon.next_pop_up();
         tokio::select! {
-            message = dbus::next(&mut icon.stream) => {
-                for wish in icon.read(&message?).await? {
-                    press(wish);
-                }
-            }
+            message = dbus::next(&mut stream) => icon.read(&message?),
             () = look => {
                 let Some(view) = view() else { return Ok(()) };
-                icon.update(view).await?;
-                if !is_known {
-                    icon.register().await?;
-                    is_known = true;
-                }
+                icon.update(view);
                 next_look = Instant::now() + PAUSE;
             }
             () = tokio::time::sleep_until(turn.unwrap_or_else(Instant::now).into()),
-                if turn.is_some() => icon.show_pop_up().await?,
+                if turn.is_some() => icon.show_pop_up(),
         }
     }
 }
 
+#[derive(Default)]
 struct Icon {
-    stream: MessageStream,
+    /// Of our connection.
+    name: String,
+    /// What goes out next.
+    out: Vec<Message>,
+    /// What the user has clicked.
+    wishes: Vec<Press>,
     view: View,
     items: Vec<Item>,
     /// Of the menu.
@@ -279,50 +286,40 @@ struct PopUp {
 }
 
 impl Icon {
-    async fn send(&self, message: zbus::Result<Message>) -> Result<(), Problem> {
-        // Only a text that D-Bus does not allow could make one fail, and there is none.
-        match message {
-            Ok(message) => dbus::send(&self.stream, &message).await,
-            Err(_) => Ok(()),
-        }
+    /// Only a text that D-Bus does not allow could make a message fail, and there is none.
+    fn send(&mut self, message: zbus::Result<Message>) {
+        self.out.extend(message);
     }
 
     /// If no panel shows icons, the bus drops this.
-    async fn register(&self) -> Result<(), Problem> {
-        let connection = zbus::Connection::from(&self.stream);
-        let name = connection.unique_name().map_or("", |name| name.as_str());
-        let call = || {
-            let call = Message::method_call("/StatusNotifierWatcher", "RegisterStatusNotifierItem");
-            let call = call?.with_flags(Flags::NoReplyExpected)?;
-            let call = call.with_flags(Flags::NoAutoStart)?;
-            call.destination(WATCHER)?.interface(WATCHER)?.build(&name)
-        };
-        self.send(call()).await
+    fn register(&mut self) {
+        let call = Message::method_call("/StatusNotifierWatcher", "RegisterStatusNotifierItem")
+            .and_then(|m| m.with_flags(Flags::NoReplyExpected))
+            .and_then(|m| m.with_flags(Flags::NoAutoStart))
+            .and_then(|m| m.destination(WATCHER)?.interface(WATCHER));
+        self.send(build(call, vec![self.name.clone().into()]));
     }
 
     /// Tells the panel only what is new for it.
-    async fn update(&mut self, view: View) -> Result<(), Problem> {
+    fn update(&mut self, view: View) {
         let (before, items) = (self.view.state(), view.menu());
         self.view = view;
         if self.view.state() != before {
             for name in ["NewIcon", "NewToolTip"] {
-                let signal = Message::signal(ITEM_PATH, ITEM, name);
-                self.send(signal.and_then(|s| s.build(&()))).await?;
+                self.send(build(Message::signal(ITEM_PATH, ITEM, name), Vec::new()));
             }
         }
         if items != self.items {
             self.items = items;
             self.revision += 1;
             let signal = Message::signal(MENU_PATH, MENU, "LayoutUpdated");
-            let signal = signal.and_then(|s| s.build(&(self.revision, 0i32)));
-            self.send(signal).await?;
+            self.send(build(signal, vec![self.revision.into(), 0i32.into()]));
         }
         let waits = |key: &(String, String)| self.view.requests.iter().any(|r| r.key == *key);
         self.told.retain(waits);
         if self.pop_up.as_ref().is_some_and(|p| !waits(&p.request)) {
-            self.close_pop_up().await?;
+            self.close_pop_up();
         }
-        Ok(())
     }
 
     /// When the next request may show itself. One pop-up at a time.
@@ -334,10 +331,10 @@ impl Icon {
     }
 
     /// There is no "Yes" in it: that is worth nothing before the user has seen the code.
-    async fn show_pop_up(&mut self) -> Result<(), Problem> {
+    fn show_pop_up(&mut self) {
         let mut requests = self.view.requests.iter();
         let Some(request) = requests.find(|r| !self.told.contains(&r.key)) else {
-            return Ok(());
+            return;
         };
         let kind = if request.is_phone {
             "phone"
@@ -353,11 +350,20 @@ impl Icon {
             ("To see the code, type:  deskweave devices", Vec::new())
         };
         // Resident: else one click makes GNOME close all of ours.
-        let hints = HashMap::from([("urgency", Value::U8(1)), ("resident", true.into())]);
-        let arguments = ("Deskweave", 0u32, "", title, body, actions, hints, -1i32);
+        let hints = vec![("urgency", Value::U8(1)), ("resident", true.into())];
         let notify = Message::method_call(NOTIFICATIONS_PATH, "Notify")
-            .and_then(|m| m.destination(NOTIFICATIONS)?.interface(NOTIFICATIONS))
-            .and_then(|m| m.build(&arguments));
+            .and_then(|m| m.destination(NOTIFICATIONS)?.interface(NOTIFICATIONS));
+        let arguments = vec![
+            "Deskweave".into(),
+            0u32.into(),
+            "".into(),
+            title.into(),
+            body.into(),
+            actions.into(),
+            dict(hints),
+            (-1i32).into(),
+        ];
+        let notify = build(notify, arguments);
         self.told.push(request.key.clone());
         self.last_pop_up = Some(Instant::now());
         self.pop_up = notify.as_ref().ok().map(|notify| PopUp {
@@ -366,180 +372,185 @@ impl Icon {
             shown: None,
             is_sure: false,
         });
-        self.send(notify).await
+        self.send(notify);
     }
 
-    async fn close_pop_up(&mut self) -> Result<(), Problem> {
-        let Some((id, service)) = self.pop_up.take().and_then(|pop_up| pop_up.shown) else {
-            return Ok(());
-        };
-        let close = Message::method_call(NOTIFICATIONS_PATH, "CloseNotification")
-            .and_then(|m| m.with_flags(Flags::NoReplyExpected))
-            .and_then(|m| m.destination(service)?.interface(NOTIFICATIONS))
-            .and_then(|m| m.build(&id));
-        self.send(close).await
+    fn close_pop_up(&mut self) {
+        if let Some((id, service)) = self.pop_up.take().and_then(|pop_up| pop_up.shown) {
+            let close = Message::method_call(NOTIFICATIONS_PATH, "CloseNotification")
+                .and_then(|m| m.with_flags(Flags::NoReplyExpected))
+                .and_then(|m| m.destination(service)?.interface(NOTIFICATIONS));
+            self.send(build(close, vec![id.into()]));
+        }
     }
 
     /// The answer to one of our two calls for the pop-up: its number, and then who the notification
     /// service is. Any program can send an answer to the first one.
-    async fn read_answer(&mut self, message: &Message) -> Result<(), Problem> {
-        let (header, body) = (message.header(), message.body());
+    fn read_answer(&mut self, message: &Message, fields: &[Value]) {
+        let header = message.header();
         let sender = header.sender().map_or("", |s| s.as_str());
-        let Some(pop_up) = &mut self.pop_up else {
-            return Ok(());
+        let answers = |pop_up: &&mut PopUp| header.reply_serial() == Some(pop_up.serial);
+        let Some(pop_up) = self.pop_up.as_mut().filter(answers) else {
+            return;
         };
-        if header.reply_serial() != Some(pop_up.serial) {
-            return Ok(());
-        }
         let is_answer = message.message_type() == Type::MethodReturn;
-        if let Some((_, service)) = &pop_up.shown {
-            if sender == BUS_NAME {
-                pop_up.is_sure = is_answer && body.deserialize() == Ok(service.as_str());
+        match (&pop_up.shown, fields) {
+            (Some((_, service)), _) if sender != BUS_NAME => {}
+            (Some((_, service)), [Value::Str(name)]) => {
+                pop_up.is_sure = is_answer && name.as_str() == service;
             }
-        } else if let (true, Ok(id)) = (is_answer, body.deserialize()) {
-            pop_up.shown = Some((id, sender.to_owned()));
-            if let Ok(ask) = to_bus("GetNameOwner", &NOTIFICATIONS) {
-                pop_up.serial = ask.primary_header().serial_num();
-                self.send(Ok(ask)).await?;
+            (Some(_), _) => pop_up.is_sure = false,
+            (None, [Value::U32(id)]) if is_answer => {
+                pop_up.shown = Some((*id, sender.to_owned()));
+                if let Ok(ask) = to_bus("GetNameOwner", &NOTIFICATIONS) {
+                    pop_up.serial = ask.primary_header().serial_num();
+                    self.out.push(ask);
+                }
             }
-        } else {
-            self.pop_up = None;
+            (None, _) => self.pop_up = None,
         }
-        Ok(())
     }
 
     /// Any program can send us anything.
-    async fn read(&mut self, message: &Message) -> Result<Vec<Press>, Problem> {
+    fn read(&mut self, message: &Message) {
+        let body = message.body();
+        let is_small = message.primary_header().body_len() <= MAX_BODY;
+        let fields = is_small.then(|| body.deserialize::<Structure>().ok());
+        let fields = fields
+            .flatten()
+            .map_or_else(Vec::new, Structure::into_fields);
         let header = message.header();
         let sender = header.sender().map(|s| s.as_str());
         let member = header.member().map_or("", |m| m.as_str());
-        match message.message_type() {
-            Type::Signal if sender == Some(BUS_NAME) && member == "NameOwnerChanged" => {
-                let body = message.body();
-                if let Ok((WATCHER, _, now)) = body.deserialize::<(&str, &str, &str)>()
-                    && !now.is_empty()
-                {
-                    self.register().await?;
+        match (message.message_type(), &fields[..]) {
+            (Type::Signal, [Value::Str(name), _, Value::Str(now)])
+                if sender == Some(BUS_NAME) && member == "NameOwnerChanged" =>
+            {
+                if name == WATCHER && !now.is_empty() {
+                    self.register();
                 }
-                Ok(Vec::new())
             }
-            Type::Signal => {
+            (Type::Signal, [Value::U32(id), what]) => {
                 let shown = self.pop_up.as_ref().filter(|pop_up| pop_up.is_sure);
                 let shown = shown.and_then(|pop_up| pop_up.shown.as_ref());
-                let Some((id, _)) = shown.filter(|(_, service)| sender == Some(service)) else {
-                    return Ok(Vec::new());
-                };
-                let body = message.body();
-                if member == "ActionInvoked" && body.deserialize() == Ok((*id, "look")) {
-                    self.close_pop_up().await?;
-                    return Ok(vec![Press::Open]);
+                if !shown.is_some_and(|(i, service)| i == id && sender == Some(service)) {
+                    return;
                 }
-                if member == "NotificationClosed"
-                    && body.deserialize::<(u32, u32)>().is_ok_and(|b| b.0 == *id)
-                {
+                if member == "ActionInvoked" && *what == "look".into() {
+                    self.close_pop_up();
+                    self.wishes.push(Press::Open);
+                } else if member == "NotificationClosed" {
                     self.pop_up = None;
                 }
-                Ok(Vec::new())
             }
-            Type::MethodReturn | Type::Error => {
-                self.read_answer(message).await?;
-                Ok(Vec::new())
-            }
-            Type::MethodCall => {
-                let mut wishes = Vec::new();
-                let answer = self.answer(message, &mut wishes).unwrap_or_else(|| {
+            (Type::Signal, _) => {}
+            (Type::MethodReturn | Type::Error, fields) => self.read_answer(message, fields),
+            (Type::MethodCall, fields) => {
+                let answer = self.answer(message, fields).unwrap_or_else(|| {
                     let name = "org.freedesktop.DBus.Error.UnknownMethod";
-                    Message::error(&header, name)?.build(&"There is no such thing here.")
+                    let text = "There is no such thing here.";
+                    build(Message::error(&header, name), vec![text.into()])
                 });
                 let flags = message.primary_header().flags();
                 if !flags.contains(Flags::NoReplyExpected) {
-                    self.send(answer).await?;
+                    self.send(answer);
                 }
-                Ok(wishes)
             }
         }
     }
 
     /// `None`: not a question that we know.
-    fn answer(&self, call: &Message, wishes: &mut Vec<Press>) -> Option<zbus::Result<Message>> {
-        let (header, body) = (call.header(), call.body());
+    fn answer(&mut self, call: &Message, fields: &[Value]) -> Option<zbus::Result<Message>> {
+        let header = call.header();
         let path = header.path()?.as_str();
-        let reply = |body: &dyn Fn(zbus::message::Builder<'static>) -> zbus::Result<Message>| {
-            Some(Message::method_return(&header).and_then(body))
-        };
         let of = match (path, header.interface()?.as_str()) {
             (ITEM_PATH | MENU_PATH, PROPERTIES) => PROPERTIES,
             (ITEM_PATH, ITEM) => ITEM,
             (MENU_PATH, MENU) => MENU,
             _ => return None,
         };
-        let item = |id| self.items.iter().find(|item| item.id == id);
-        match (of, header.member()?.as_str()) {
-            (PROPERTIES, "GetAll") => {
-                let all = self.properties(body.deserialize().ok()?, path)?;
-                reply(&|b| b.build(&all))
+        let reply = Message::method_return(&header);
+        let item = |id: i32| self.items.iter().find(|item| item.id == id);
+        let fields = match (of, header.member()?.as_str(), fields) {
+            (PROPERTIES, "GetAll", [Value::Str(interface)]) => {
+                let all = Properties(self.properties(interface, path)?);
+                return Some(reply.and_then(|r| r.build(&all)));
             }
-            (PROPERTIES, "Get") => {
-                let (interface, name): (&str, &str) = body.deserialize().ok()?;
-                let property = self.properties(interface, path)?.remove(name)?;
-                reply(&|b| b.build(&property))
+            (PROPERTIES, "Get", [Value::Str(interface), Value::Str(name)]) => {
+                let mut all = self.properties(interface, path)?.into_iter();
+                let (_, property) = all.find(|p| p.0 == name.as_str())?;
+                return Some(reply.and_then(|r| r.build(&property)));
             }
-            (ITEM, "Activate") => {
-                wishes.extend(self.view.window.then_some(Press::Open));
-                reply(&|b| b.build(&()))
+            (ITEM, "Activate", _) => {
+                self.wishes.extend(self.view.window.then_some(Press::Open));
+                Vec::new()
             }
-            (ITEM, "SecondaryActivate" | "ContextMenu" | "Scroll") => reply(&|b| b.build(&())),
-            (MENU, "GetLayout") => {
-                let (parent, _, _): (i32, i32, Vec<&str>) = body.deserialize().ok()?;
-                let (properties, children) = if parent == 0 {
-                    let child = |i: &Item| (i.id, i.properties(), Vec::<Value>::new()).into();
-                    let top = HashMap::from([("children-display", "submenu".into())]);
+            (ITEM, "SecondaryActivate" | "ContextMenu" | "Scroll", _) => Vec::new(),
+            (MENU, "GetLayout", [Value::I32(parent), ..]) => {
+                let (properties, children) = if *parent == 0 {
+                    let child = |i: &Item| layout(i.id, i.properties(), Vec::new());
+                    let top = vec![("children-display", "submenu".into())];
                     (top, self.items.iter().map(child).collect())
                 } else {
-                    (item(parent)?.properties(), Vec::<Value>::new())
+                    (item(*parent)?.properties(), Vec::new())
                 };
-                reply(&|b| b.build(&(self.revision, (parent, &properties, &children))))
+                vec![self.revision.into(), layout(*parent, properties, children)]
             }
-            (MENU, "GetGroupProperties") => {
-                let (ids, _): (Vec<i32>, Vec<&str>) = body.deserialize().ok()?;
-                let wanted = |i: &&Item| ids.is_empty() || ids.contains(&i.id);
+            (MENU, "GetGroupProperties", [Value::Array(ids), _]) => {
+                let wanted = |i: &&Item| ids.is_empty() || ids.contains(&i.id.into());
                 let items = self.items.iter().filter(wanted);
-                let items: Vec<_> = items.map(|i| (i.id, i.properties())).collect();
-                reply(&|b| b.build(&items))
+                let items = items.map(|i| structure(vec![i.id.into(), dict(i.properties())]));
+                vec![array(
+                    <(i32, HashMap<&str, Value>)>::SIGNATURE,
+                    items.collect(),
+                )]
             }
-            (MENU, "GetProperty") => {
-                let (id, name): (i32, &str) = body.deserialize().ok()?;
-                let property = item(id)?.properties().remove(name)?;
-                reply(&|b| b.build(&property))
+            (MENU, "GetProperty", [Value::I32(id), Value::Str(name)]) => {
+                let mut all = item(*id)?.properties().into_iter();
+                vec![variant(all.find(|p| p.0 == name.as_str())?.1)]
             }
-            (MENU, "Event") => {
-                let (id, event, _, _): (i32, &str, Value, u32) = body.deserialize().ok()?;
-                wishes.extend(self.wish(id, event));
-                reply(&|b| b.build(&()))
+            (MENU, "Event", event @ [Value::I32(_), Value::Str(_), ..]) => {
+                let wish = self.wish(event);
+                self.wishes.extend(wish);
+                Vec::new()
             }
-            (MENU, "EventGroup") => {
-                let events: Vec<(i32, &str, Value, u32)> = body.deserialize().ok()?;
-                wishes.extend(events.iter().filter_map(|e| self.wish(e.0, e.1)));
-                let unknown = events.iter().map(|e| e.0).filter(|id| item(*id).is_none());
-                let unknown: Vec<i32> = unknown.collect();
-                reply(&|b| b.build(&unknown))
+            (MENU, "EventGroup", [Value::Array(events)]) => {
+                let mut unknown = Vec::new();
+                for event in events.iter() {
+                    let Value::Structure(event) = event else {
+                        return None;
+                    };
+                    if let [Value::I32(id), ..] = event.fields()
+                        && item(*id).is_none()
+                    {
+                        unknown.push((*id).into());
+                    }
+                    let wish = self.wish(event.fields());
+                    self.wishes.extend(wish);
+                }
+                vec![array(&Signature::I32, unknown)]
             }
             // The panel has heard of all that is new.
-            (MENU, "AboutToShow") => reply(&|b| b.build(&false)),
-            (MENU, "AboutToShowGroup") => {
-                reply(&|b| b.build(&(Vec::<i32>::new(), Vec::<i32>::new())))
+            (MENU, "AboutToShow", _) => vec![false.into()],
+            (MENU, "AboutToShowGroup", _) => {
+                let none = || array(&Signature::I32, Vec::new());
+                vec![none(), none()]
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some(build(reply, fields))
     }
 
     /// What this event asks for, if the menu offers it now.
-    fn wish(&self, id: i32, event: &str) -> Option<Press> {
-        let item = self.items.iter().find(|item| item.id == id)?;
+    fn wish(&self, event: &[Value]) -> Option<Press> {
+        let [Value::I32(id), Value::Str(event), ..] = event else {
+            return None;
+        };
+        let item = self.items.iter().find(|item| item.id == *id)?;
         if event != "clicked" || !item.enabled {
             return None;
         }
-        Some(match id {
+        Some(match *id {
             GO_HOME => Press::GoHome,
             PAUSED => Press::Pause(!self.view.paused),
             OPEN => Press::Open,
@@ -548,62 +559,119 @@ impl Icon {
         })
     }
 
-    fn properties(&self, interface: &str, path: &str) -> Option<HashMap<&'static str, Property>> {
-        use Property::{Flag, Number, Path, Pixels, Text, Tip};
+    fn properties(&self, interface: &str, path: &str) -> Option<Vec<(&'static str, Property)>> {
         let state = self.view.state();
-        Some(match (path, interface) {
-            (ITEM_PATH, ITEM) => HashMap::from([
-                ("Category", Text("ApplicationStatus")),
-                ("Id", Text("deskweave")),
-                ("Title", Text("Deskweave")),
-                ("Status", Text("Active")),
-                ("IconName", Text("")),
-                ("IconPixmap", Pixels(pictures(state))),
-                ("ToolTip", Tip(state.hint())),
-                ("ItemIsMenu", Flag(!self.view.window)),
-                (
-                    "Menu",
-                    Path(ObjectPath::from_static_str_unchecked(MENU_PATH)),
-                ),
-            ]),
-            (MENU_PATH, MENU) => HashMap::from([
-                ("Version", Number(3)),
-                ("Status", Text("normal")),
-                ("TextDirection", Text("ltr")),
-            ]),
+        let menu = Value::ObjectPath(ObjectPath::from_static_str_unchecked(MENU_PATH));
+        let no_picture = array(Picture::SIGNATURE, Vec::new());
+        let hint = vec![
+            "".into(),
+            no_picture,
+            "Deskweave".into(),
+            state.hint().into(),
+        ];
+        let all = match (path, interface) {
+            (ITEM_PATH, ITEM) => vec![
+                ("Category", "ApplicationStatus".into()),
+                ("Id", "deskweave".into()),
+                ("Title", "Deskweave".into()),
+                ("Status", "Active".into()),
+                ("IconName", "".into()),
+                ("ToolTip", structure(hint)),
+                ("ItemIsMenu", (!self.view.window).into()),
+                ("Menu", menu),
+            ],
+            (MENU_PATH, MENU) => vec![
+                ("Version", 3u32.into()),
+                ("Status", "normal".into()),
+                ("TextDirection", "ltr".into()),
+            ],
             _ => return None,
-        })
+        };
+        let all = all
+            .into_iter()
+            .map(|(name, value)| (name, Property::Value(value)));
+        let mut all: Vec<_> = all.collect();
+        if path == ITEM_PATH {
+            all.push(("IconPixmap", Property::Pixels(pictures(state))));
+        }
+        Some(all)
     }
 }
 
-/// As a [`Value`], each byte of a picture would need a hundred.
+/// All messages have the same type of body: each other type is a kilobyte of code or more.
+fn build(message: zbus::Result<Builder>, fields: Vec<Value<'static>>) -> zbus::Result<Message> {
+    match structure(fields) {
+        Value::Structure(body) => message?.build(&body),
+        _ => message?.build(&()),
+    }
+}
+
+fn variant(value: Value) -> Value {
+    Value::Value(Box::new(value))
+}
+
+fn structure(fields: Vec<Value<'static>>) -> Value<'static> {
+    let mut structure = StructureBuilder::new();
+    fields
+        .into_iter()
+        .for_each(|field| structure.push_value(field));
+    // It fails only without a field, see `build`.
+    structure.build().map_or(Value::U8(0), Value::Structure)
+}
+
+fn array(of: &Signature, items: Vec<Value<'static>>) -> Value<'static> {
+    let mut array = Array::new(of);
+    for item in items {
+        // It fails only for another type.
+        let _ = array.append(item);
+    }
+    array.into()
+}
+
+fn dict(entries: Entries) -> Value<'static> {
+    let mut dict = Dict::new(&Signature::Str, &Signature::Variant);
+    for (name, value) in entries {
+        let _ = dict.append(name.into(), variant(value));
+    }
+    dict.into()
+}
+
+/// One entry of the menu, with those below it.
+fn layout(id: i32, properties: Entries, children: Vec<Value<'static>>) -> Value<'static> {
+    let children = children.into_iter().map(variant).collect();
+    let children = array(&Signature::Variant, children);
+    structure(vec![id.into(), dict(properties), children])
+}
+
 enum Property {
-    Text(&'static str),
-    Flag(bool),
-    Number(u32),
-    Path(ObjectPath<'static>),
+    Value(Value<'static>),
+    /// As a [`Value`], each byte of a picture would need a hundred.
     Pixels(Vec<Picture>),
-    Tip(&'static str),
 }
 
 impl Serialize for Property {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Text(text) => SerializeValue(text).serialize(to),
-            Self::Flag(flag) => SerializeValue(flag).serialize(to),
-            Self::Number(number) => SerializeValue(number).serialize(to),
-            Self::Path(path) => SerializeValue(path).serialize(to),
+            Self::Value(value) => value.serialize(to),
             Self::Pixels(pictures) => SerializeValue(pictures).serialize(to),
-            Self::Tip(text) => {
-                let tip = ("", Vec::<Picture>::new(), "Deskweave", *text);
-                SerializeValue(&tip).serialize(to)
-            }
         }
     }
 }
 
 impl zvariant::Type for Property {
     const SIGNATURE: &'static Signature = &Signature::Variant;
+}
+
+struct Properties(Vec<(&'static str, Property)>);
+
+impl Serialize for Properties {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_map(self.0.iter().map(|(name, value)| (name, value)))
+    }
+}
+
+impl zvariant::Type for Properties {
+    const SIGNATURE: &'static Signature = <HashMap<&str, Property>>::SIGNATURE;
 }
 
 impl State {

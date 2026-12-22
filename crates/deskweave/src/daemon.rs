@@ -1281,7 +1281,7 @@ fn icon_view(app: &AppState) -> Option<icon::View> {
         window: window_program().is_some(),
         ..icon::View::default()
     };
-    view.connected.sort();
+    view.connected.sort_unstable();
     #[cfg(feature = "kvm")]
     if let Ok(kvm) = &app.kvm {
         let (state, device) = &*kvm.pointer.borrow();
