@@ -377,7 +377,7 @@ pub struct KvmManager {
     lane_port: u16,
     peers: HashMap<String, PeerState>,
     sending: Sending,
-    pub changes: Changes,
+    changes: Changes,
     /// Told when the emergency keys have turned sending off, so that this can be saved.
     pub emergency: Rc<Notify>,
     /// Called once, with the ID of the first device that lets this computer drive it.
@@ -385,7 +385,7 @@ pub struct KvmManager {
 }
 
 impl KvmManager {
-    pub fn new(ctl_tx: UnboundedSender<KvmCtl>) -> Self {
+    pub fn new(ctl_tx: UnboundedSender<KvmCtl>, changes: Changes) -> Self {
         Self {
             receive: false,
             backend: Backend::none("receive off"),
@@ -396,7 +396,7 @@ impl KvmManager {
             lane_port: 0,
             peers: HashMap::new(),
             sending: Sending::new(),
-            changes: Changes::default(),
+            changes,
             emergency: Rc::new(Notify::new()),
             on_first_crossing: None,
         }
@@ -889,7 +889,7 @@ pub(crate) mod tests {
         pub async fn new() -> Self {
             let (link_tx, link_rx) = unbounded_channel();
             let (ctl_tx, _) = unbounded_channel();
-            let mut mgr = KvmManager::new(ctl_tx);
+            let mut mgr = KvmManager::new(ctl_tx, Changes::default());
             let rec = Recorder::default();
             mgr.receive = true;
             // So that none is opened when it is driven.
@@ -1138,7 +1138,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn status_and_off_are_answered_while_the_backend_opens() {
         let (ctl_tx, _) = unbounded_channel();
-        let mut mgr = KvmManager::new(ctl_tx);
+        let mut mgr = KvmManager::new(ctl_tx, Changes::default());
         mgr.receive = true;
         mgr.opening = true;
 

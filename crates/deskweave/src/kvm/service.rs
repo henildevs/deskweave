@@ -36,8 +36,8 @@ impl KvmService {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel();
         registry.borrow_mut().set_kvm_tx(event_tx);
-        let mut mgr = KvmManager::new(ctl_tx.clone());
-        mgr.changes = registry.borrow().changes.clone();
+        let changes = registry.borrow().changes.clone();
+        let mut mgr = KvmManager::new(ctl_tx.clone(), changes);
         let emergency = Rc::clone(&mgr.emergency);
         #[cfg(all(feature = "notifications", target_os = "linux"))]
         {

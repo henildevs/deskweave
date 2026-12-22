@@ -914,6 +914,54 @@ mod tests {
         told.await.expect("the daemon is told, to save it");
     }
 
+    #[tokio::test]
+    async fn a_watcher_is_told_what_changes_and_not_what_moves() {
+        let mut h = Home::new().await;
+        let mut counts = h.rig.mgr.changes.subscribe();
+        let mut is_told = || {
+            let is_new = counts.has_changed().expect("open");
+            counts.mark_unchanged();
+            is_new
+        };
+        h.key(SCROLL_LOCK, true).await;
+        assert!(is_told(), "locked");
+        h.key(SCROLL_LOCK, true).await;
+        assert!(is_told(), "free");
+
+        h.push(Edge::Right).await;
+        assert_eq!(h.state(), "driving");
+        assert!(is_told(), "crossed");
+        let from = h.rig.peer_sock.local_addr().expect("addr");
+        h.accept(from.port()).await;
+        // The socket is ready to send once the loop has turned.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        h.rig.mgr.tick(Instant::now()).await;
+        is_told();
+        let pong = LaneKey::new(&RX).seal_body(1, &LaneBody::Pong { t_us: 0 });
+        let pong = pong.expect("seal");
+        h.rig.mgr.handle_datagram(&pong, from).await;
+        assert_eq!(h.rig.mgr.status_json()["lane"], "up");
+        assert!(is_told(), "the lane is up");
+        h.captured(Captured::Motion { dx: 4.0, dy: 2.0 }).await;
+        assert!(!is_told(), "moved");
+        h.rig.mgr.go_home("test", None).await;
+        assert!(is_told(), "home");
+
+        let enter = json!({"route": 1, "edge": "left", "position": 0.5});
+        h.rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+        assert!(is_told(), "the other computer controls this one");
+        let leave = json!({"route": 1});
+        h.rig.packet(packet::TYPE_KVM_LEAVE, leave).await;
+        assert!(is_told(), "and no longer");
+
+        let none = Capture::none(Reason::new("not_possible", "no display"));
+        h.rig.mgr.on_capture_opened(none).await;
+        assert!(is_told(), "no capture");
+        let status = h.rig.mgr.status_json();
+        assert_eq!(status["captureReason"], "no display");
+        assert_eq!(status["captureWhy"], "not_possible");
+    }
+
     // cursorlock.js; crossing itself is tested in crossing.rs.
     #[tokio::test]
     async fn scroll_lock_keeps_the_pointer_where_it_is() {

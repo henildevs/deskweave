@@ -4,108 +4,21 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::thread;
 
 use common::peer::*;
-use common::{DaemonGuard, DaemonOptions, WAIT_TIMEOUT, break_trust, wait_until};
+use common::watcher::Watcher;
+use common::{DaemonGuard, DaemonOptions, break_trust, wait_until};
 use deskweave::packet::{self, Packet};
-use deskweave_core::ipc::{self, ErrorBody, ErrorCode, Request};
+use deskweave_core::ipc::{ErrorBody, ErrorCode};
+use rustls::{ClientConnection, Stream};
 use serde_json::{Map, Value, json};
-
-const TOPICS: [&str; 6] = [
-    "devices",
-    "files",
-    "clipboard",
-    "kvm",
-    "notifications",
-    "settings",
-];
-/// Longer than the pause between two lines, also on a slow computer.
-const QUIET: Duration = Duration::from_millis(1200);
 
 fn call(daemon: &DaemonGuard, cmd: &str, args: Value) -> Result<Value, ErrorBody> {
     let answer = daemon.ipc_call(cmd, args.as_object().cloned().expect("a map"));
     answer.result.ok_or_else(|| answer.error.expect("an error"))
-}
-
-struct Watcher(BufReader<UnixStream>);
-
-impl Watcher {
-    /// Has read the first line, which names all topics.
-    fn start(daemon: &DaemonGuard, args: Value) -> Result<Self, ErrorBody> {
-        let stream = UnixStream::connect(daemon.socket_path()).expect("connect");
-        let mut watcher = Self(BufReader::new(stream));
-        let args = args.as_object().cloned().expect("a map");
-        let (id, cmd) = (7, "watch".to_owned());
-        let request = ipc::encode_request(&Request { id, cmd, args });
-        watcher.0.get_mut().write_all(&request).expect("write");
-        let answer = watcher.read(WAIT_TIMEOUT).expect("an answer");
-        let answer = ipc::decode_response(answer.as_bytes()).expect("decode");
-        assert_eq!(answer.id, 7);
-        if let Some(error) = answer.error {
-            return Err(error);
-        }
-        assert_eq!(answer.result, Some(json!({ "topics": TOPICS })));
-        assert_eq!(watcher.line(), Some(json!({ "changed": TOPICS })));
-        Ok(watcher)
-    }
-
-    fn read(&mut self, wait: Duration) -> Option<String> {
-        self.0.get_ref().set_read_timeout(Some(wait)).expect("set");
-        let mut line = String::new();
-        match self.0.read_line(&mut line) {
-            Ok(_) => Some(line).filter(|line| !line.is_empty()),
-            Err(e) if [ErrorKind::WouldBlock, ErrorKind::TimedOut].contains(&e.kind()) => None,
-            Err(e) => panic!("{e}"),
-        }
-    }
-
-    /// The next line. No line may say more than which topics have changed.
-    fn line_in(&mut self, wait: Duration) -> Option<Value> {
-        let line: Value = serde_json::from_str(&self.read(wait)?).expect("JSON");
-        let fields = line.as_object().expect("an object");
-        assert_eq!(fields.len(), 1, "{line}");
-        if let Some(changed) = fields.get("changed") {
-            let changed = changed.as_array().expect("a list");
-            assert!(!changed.is_empty() && changed.iter().all(|t| TOPICS.iter().any(|x| t == x)));
-        } else {
-            assert_eq!(line, json!({ "front": true }));
-        }
-        Some(line)
-    }
-
-    fn line(&mut self) -> Option<Value> {
-        self.line_in(WAIT_TIMEOUT)
-    }
-
-    /// Waits until a line names this topic.
-    fn hears(&mut self, topic: &str) {
-        loop {
-            let line = self.line().unwrap_or_else(|| panic!("no line for {topic}"));
-            let changed = line["changed"].as_array();
-            if changed.is_some_and(|all| all.iter().any(|t| t == topic)) {
-                return;
-            }
-        }
-    }
-
-    /// All lines until there is none for a while.
-    fn lines(&mut self) -> Vec<Value> {
-        std::iter::from_fn(|| self.line_in(QUIET)).collect()
-    }
-
-    /// What has changed until there is no line for a while, in the order of the topics.
-    fn topics(&mut self) -> Vec<&'static str> {
-        let lines = self.lines();
-        let is_in = |topic: &&str| {
-            let mut all = lines.iter().flat_map(|l| l["changed"].as_array());
-            all.any(|changed| changed.iter().any(|t| t == topic))
-        };
-        TOPICS.into_iter().filter(is_in).collect()
-    }
 }
 
 #[test]
@@ -121,16 +34,16 @@ fn a_watcher_hears_what_has_changed_and_nothing_else() {
         common::capabilities(),
         make_cert_with_cn(&id),
     );
-    assert_eq!(watcher.topics(), ["devices"]);
+    watcher.hears_only(&["devices"]);
     peer.pair(&daemon);
     watcher.lines();
 
     // One change, one line.
     peer.send(&Packet::ping(None));
-    assert_eq!(watcher.lines(), [json!({ "changed": ["devices"] })]);
+    assert_eq!(watcher.hears_only(&["devices"]), 1);
     let args = json!({ "id": id, "label": "Studio" });
     call(&daemon, "device", args).expect("a label");
-    assert_eq!(watcher.lines(), [json!({ "changed": ["devices"] })]);
+    assert_eq!(watcher.hears_only(&["devices"]), 1);
     // Asking changes nothing.
     for cmd in ["status", "devices", "features", "files", "kvm", "clipboard"] {
         let _ = daemon.ipc_call(cmd, Map::new());
@@ -140,20 +53,41 @@ fn a_watcher_hears_what_has_changed_and_nothing_else() {
     if cfg!(feature = "clipboard") {
         let args = json!({ "sendConcealed": true });
         call(&daemon, "clipboard", args).expect("a setting");
-        assert_eq!(watcher.topics(), ["clipboard", "settings"]);
+        watcher.hears_only(&["clipboard", "settings"]);
     }
     if cfg!(all(feature = "kvm", target_os = "linux")) {
         let args = json!({ "place": { "device": id, "edge": "left" } });
         call(&daemon, "kvm", args).expect("a place");
-        assert_eq!(watcher.topics(), ["kvm", "settings"]);
+        watcher.hears_only(&["kvm", "settings"]);
     }
     drop(peer);
-    assert!(watcher.topics().contains(&"devices"));
+    watcher.hears("devices");
+    watcher.lines();
     if cfg!(feature = "files") {
         daemon.choose("allow", &id, &["files"]);
-        let topics = watcher.topics();
-        assert!(["devices", "files"].iter().all(|t| topics.contains(t)));
+        watcher.hears_only(&["devices", "files", "settings"]);
     }
+}
+
+#[cfg(feature = "notifications")]
+#[test]
+fn a_watcher_hears_of_notifications() {
+    let daemon = DaemonGuard::start(DaemonOptions {
+        allow: &["notifications"],
+        ..DaemonOptions::default()
+    });
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"c".repeat(32), "Phone");
+    let mut watcher = Watcher::start(&daemon, json!({})).expect("watch");
+    watcher.lines();
+    // Silent: no pop-up, which would be a second reason to tell.
+    let body = json!({ "id": "1", "appName": "Chat", "title": "a secret", "silent": true });
+    let body = body.as_object().cloned().expect("an object");
+    peer.send(&Packet::new(packet::TYPE_NOTIFICATION, body));
+    assert_eq!(watcher.hears_only(&["notifications"]), 1);
+    let list = call(&daemon, "notifications", json!({})).expect("the list");
+    let n = &list["items"][0]["n"];
+    call(&daemon, "notifications", json!({ "dismiss": n })).expect("dismissed");
+    watcher.hears_only(&["notifications"]);
 }
 
 /// Nobody asks here before a line has come.
@@ -273,10 +207,24 @@ fn connect_answers_with_what_became_of_it() {
     assert_eq!(none.code, ErrorCode::NotConnected);
     assert_eq!(none.why.as_deref(), Some("no_answer"));
 
-    // Something listens there and says nothing: the answer comes all the same.
+    // Something takes the call and never says who it is: the answer comes all the same.
     let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
     let address = silent.local_addr().expect("address").to_string();
+    let takes_the_call = thread::spawn(move || {
+        let (mut tcp, _) = silent.accept().expect("accept");
+        let mut identity = String::new();
+        let mut reader = BufReader::with_capacity(1, &tcp);
+        reader.read_line(&mut identity).expect("who calls");
+        let (cert, key) = make_cert_with_cn(&"c".repeat(32));
+        let name = "daemon".try_into().expect("a name");
+        let config = raw_client_cfg(matching_ck(cert, key));
+        let mut tls = ClientConnection::new(config, name).expect("TLS");
+        Stream::new(&mut tls, &mut tcp).flush().expect("flush");
+        assert!(!tls.is_handshaking());
+        (tls, tcp)
+    });
     let out = a.run_cli(&["connect", &address]);
+    takes_the_call.join().expect("a call with TLS");
     assert_eq!(out.status.code(), Some(1));
     let error = String::from_utf8_lossy(&out.stderr).into_owned();
     assert_eq!(error, format!("error: no answer from {address}\n"));

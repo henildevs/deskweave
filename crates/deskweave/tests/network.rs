@@ -8,6 +8,8 @@ use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+use common::watcher::Watcher;
 use common::{DaemonGuard, DaemonOptions, free_udp_port};
 #[cfg(target_os = "linux")]
 use deskweave::{
@@ -16,6 +18,8 @@ use deskweave::{
 };
 use deskweave::{mdns, netif};
 use serde_json::Value;
+#[cfg(target_os = "linux")]
+use serde_json::json;
 use socket2::{Domain, Protocol, Socket, Type};
 
 /// Held by a test that changes this computer's addresses, and by one that compares them.
@@ -170,6 +174,7 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     };
     let d = DaemonGuard::start_in(tmp, options);
 
+    let mut watcher = Watcher::start(&d, json!({})).expect("watch");
     let _cleanup = DummyGuard;
     for args in [
         &["ip", "link", "add", "dw0", "type", "dummy"][..],
@@ -200,6 +205,7 @@ fn network_change_linux_announces_on_new_dummy_interface() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    watcher.hears("settings");
     for line in d.stderr_text().lines() {
         if line.contains("network changed") || line.contains("10.77.0.255:1716") {
             println!("ran: {line}");

@@ -5,6 +5,7 @@
 #[cfg(all(target_os = "linux", feature = "notifications"))]
 pub mod desktop;
 pub mod peer;
+pub mod watcher;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};

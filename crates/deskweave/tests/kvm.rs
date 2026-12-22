@@ -12,6 +12,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use common::watcher::Watcher;
 use common::{DaemonGuard, DaemonOptions, wait_until};
 use deskweave::kvm::lane::{self, EventKind, InputEvent, LaneBody, LaneKey, ScrollAxis, TlsRole};
 use deskweave::packet::{self, Packet};
@@ -906,7 +907,10 @@ fn kvm_x11_tls12_link_has_no_lane_but_still_drives() {
     let id = "5123456789abcdef0123456789abcdef";
     let mut peer = PairedPeer::connect_with(&daemon, id, &rustls::version::TLS12);
     let status = get_kvm_status(&daemon);
+    let mut watcher = Watcher::start(&daemon, json!({})).expect("watch");
+    watcher.lines();
     assert_eq!(peer.enter_and_get_lane_port(1, "left", 0.5), 0);
+    watcher.hears_only(&["kvm"]);
 
     let port = u16::try_from(status["lanePort"].as_u64().expect("lanePort")).expect("u16");
     assert!(peer.gets_no_pong(port), "no lane, no PONG");

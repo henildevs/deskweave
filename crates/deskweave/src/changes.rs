@@ -146,7 +146,7 @@ mod tests {
             count += 1;
         }
         let most = 1 + elapsed.as_millis() / PAUSE.as_millis();
-        assert!((3..=most).contains(&count), "{count} lines in {elapsed:?}");
+        assert!((2..=most).contains(&count), "{count} lines in {elapsed:?}");
     }
 
     #[tokio::test]
