@@ -1479,9 +1479,9 @@ mod tests {
             (
                 &edit,
                 Act::Colour,
-                "4",
+                "2",
                 "device",
-                json!({ "id": "b", "colour": "plum" }),
+                json!({ "id": "b", "colour": "sky" }),
             ),
             (
                 &Open::Settings,

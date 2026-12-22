@@ -719,6 +719,12 @@ fn two_computers() {
         window
             .args(["--exact", role, "--ignored", "--nocapture"])
             .env_remove("WAYLAND_DISPLAY")
+            // Each its own files, and never those of whoever runs the test.
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("DESKWEAVE_CONFIG_DIR")
+            .env_remove("DESKWEAVE_DATA_DIR")
+            .env_remove("DESKWEAVE_RUNTIME_DIR")
             .env("DISPLAY", display)
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", home.join("run"))
