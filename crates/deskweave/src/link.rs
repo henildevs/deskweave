@@ -120,6 +120,12 @@ pub async fn connect_outgoing(
         }
     };
 
+    if let Some((id, _)) = &target
+        && ctx.registry.borrow().has_link(id)
+    {
+        debug!("the device at {addr} has called us meanwhile");
+        return true;
+    }
     configure_tcp(&stream);
     let mut stream = stream;
 
@@ -143,7 +149,15 @@ pub async fn connect_outgoing(
     let tls_stream = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
-            warn!("tls handshake failed with {addr}: {e}");
+            let crossed = target.as_ref().is_some_and(|(id, _)| {
+                let reg = ctx.registry.borrow();
+                reg.incoming_id_limiter.recent(id, Instant::now())
+            });
+            if crossed {
+                debug!("our call to {addr} was refused; the device has called us");
+            } else {
+                warn!("tls handshake failed with {addr}: {e}");
+            }
             return true;
         }
         Err(_elapsed) => {
@@ -252,12 +266,17 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
         return;
     };
 
-    if ctx
-        .registry
-        .borrow_mut()
-        .device_id_limiter
-        .limited(device_id.clone(), Instant::now())
-    {
+    let refused = {
+        let (mut reg, now) = (ctx.registry.borrow_mut(), Instant::now());
+        // Two computers that find each other call each other at the same time. Exactly one call may
+        // survive: the one from the lower ID. A call by address, without a target, always gives way,
+        // because its caller does not know that it is calling this device.
+        let calling = reg.device_id_limiter.limited(device_id.clone(), now);
+        let targeted = pkt.body.contains_key("targetDeviceId");
+        let gives_way = calling && (ctx.identity.device_id < device_id || !targeted);
+        gives_way || reg.incoming_id_limiter.limited(device_id.clone(), now)
+    };
+    if refused {
         debug!("rate-limiting incoming connection from device {device_id}");
         return;
     }
