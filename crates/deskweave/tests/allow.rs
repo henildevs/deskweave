@@ -4,6 +4,8 @@
 
 //! What each paired device may use: `allow`, `deny`, and the switches of older versions.
 
+#![cfg(all(feature = "clipboard", feature = "files"))]
+
 mod common;
 
 use std::fs;
@@ -60,7 +62,6 @@ fn state(d: &DaemonGuard, id: &str) -> String {
 
 const NOTHING: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
 
-#[cfg(all(feature = "clipboard", feature = "files"))]
 #[test]
 fn each_device_sees_only_what_it_may_use() {
     let d = DaemonGuard::start(DaemonOptions::default());
@@ -116,7 +117,6 @@ fn each_device_sees_only_what_it_may_use() {
 }
 
 /// The rest of TwinDesk's rules for a choice: what is wrong changes nothing.
-#[cfg(feature = "files")]
 #[test]
 fn a_wrong_request_changes_nothing() {
     let d = DaemonGuard::start(DaemonOptions::default());
@@ -190,7 +190,6 @@ fn a_wrong_request_changes_nothing() {
 }
 
 /// Our lists are out already, but the link is not there yet, so there is none to close.
-#[cfg(feature = "files")]
 #[test]
 fn a_change_while_a_link_starts_is_not_lost() {
     let tmp = DaemonGuard::new_temp();
@@ -262,7 +261,6 @@ fn a_change_while_a_link_starts_is_not_lost() {
 }
 
 /// The device whose link was closed is called once, and only it. One that is back is not.
-#[cfg(feature = "files")]
 #[test]
 fn the_device_is_called_once_after_a_change() {
     let ear = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
@@ -407,11 +405,9 @@ fn what_worked_before_the_choice_still_works() {
     assert_eq!(config["something"]["new"], 1);
 
     // An ID of a later version is kept, and does nothing.
-    if cfg!(feature = "files") {
-        choose(&d, "allow", &unknown, &["files-receive"]);
-        choose(&d, "deny", &unknown, &["files-receive"]);
-        assert_eq!(d.saved_choice(&unknown), json!(["from-the-future"]));
-    }
+    choose(&d, "allow", &unknown, &["files-receive"]);
+    choose(&d, "deny", &unknown, &["files-receive"]);
+    assert_eq!(d.saved_choice(&unknown), json!(["from-the-future"]));
     choose(
         &d,
         "deny",
@@ -471,7 +467,6 @@ fn old_switches_without_a_device_are_turned_off() {
     assert_eq!(d.saved_choice(ID), json!([]));
 }
 
-#[cfg(feature = "files")]
 #[test]
 fn a_device_file_that_cannot_be_saved_leaves_the_old_switches() {
     let old = Old::new(json!({ "files": { "receive": true } }));
@@ -503,7 +498,6 @@ fn a_device_file_that_cannot_be_saved_leaves_the_old_switches() {
 }
 
 /// Harmless: all devices have their choice by then.
-#[cfg(feature = "files")]
 #[test]
 fn old_switches_that_cannot_be_turned_off_change_nothing_more() {
     let old = Old::new(json!({ "files": { "receive": true } }));
@@ -524,7 +518,6 @@ fn old_switches_that_cannot_be_turned_off_change_nothing_more() {
 }
 
 /// `allow` promises something, so it needs the disk. The pairing itself only warns.
-#[cfg(feature = "files")]
 #[test]
 fn a_pairing_that_was_not_saved_may_do_nothing_and_says_so() {
     let d = DaemonGuard::start(DaemonOptions::default());

@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The build without any optional feature (`--no-default-features`).
 
-#![cfg(not(any(feature = "mdns", feature = "clipboard", feature = "kvm")))]
+#![cfg(not(any(
+    feature = "mdns",
+    feature = "clipboard",
+    feature = "files",
+    feature = "kvm",
+    feature = "notifications",
+)))]
 
 mod common;
 
