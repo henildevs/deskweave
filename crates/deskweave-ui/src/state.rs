@@ -710,13 +710,18 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         }
         Step::What(it) => {
             other = it;
+            // Its link may start again just then. What is chosen counts all the same.
+            let text = match known.device(&it.id) {
+                Some(device) if !device.here => w::comes_back(&it.name),
+                _ => w::ALL_OFF.into(),
+            };
             let (names, mouse, turn_on) = w::these(&together(known, &it.id));
             let presses = vec![
                 on(&it.id, main(turn_on, Act::All)),
                 on(&it.id, press(w::CHOOSE, Act::Choose)),
             ];
             (
-                said(w::WHAT_WORKS, w::ALL_OFF),
+                said(w::WHAT_WORKS, text),
                 Part {
                     presses,
                     ..said(names, mouse)
@@ -877,6 +882,22 @@ mod tests {
         assert_eq!((&*title, &*button), ("Mouse", "Turn it on"));
         assert_eq!(text, "Its mouse and keyboard work here too.");
         assert_eq!(page(&["notifications"]).0, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn connected_while_the_other_one_is_away_for_a_moment() {
+        let mut known = known();
+        let it = || Other {
+            id: "mac".into(),
+            name: "MacBook".into(),
+            ..Other::default()
+        };
+        for (here, text) in [(true, w::ALL_OFF), (false, &w::comes_back("MacBook"))] {
+            known.devices[0].here = here;
+            let view = view(&known, &Open::Pair(Step::What(it())));
+            assert_eq!(view.left.said.text, text);
+            assert_eq!(view.right.presses.len(), 2);
+        }
     }
 
     #[test]

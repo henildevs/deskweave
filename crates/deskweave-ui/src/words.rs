@@ -415,6 +415,9 @@ pub fn added(when: &str) -> String {
 pub fn forget(it: &str) -> String {
     format!("Forget {}?", the(it))
 }
+pub fn comes_back(it: &str) -> String {
+    format!("Connected. Waiting for {} to come back.", the(it))
+}
 pub fn forgotten(it: &str) -> String {
     format!("{} is forgotten", start(&the(it)))
 }
