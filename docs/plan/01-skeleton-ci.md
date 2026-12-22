@@ -143,7 +143,7 @@ It parses only lines of the form `name = ...` or `name.workspace = ...` between
 
 ### `ipc.rs`: the control protocol, version 1
 
-One JSON object per line, UTF-8, `\n`-terminated. A line longer than `MAX_LINE = 65536` bytes
+One JSON object per line, UTF-8, `\n`-terminated. A line longer than `MAX_LINE` (64 KiB, 1 MiB since 07b)
 (the `\n` not counted) is an error.
 
 Request:

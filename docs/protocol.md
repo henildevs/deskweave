@@ -125,8 +125,8 @@ A packet carrying a payload adds two top-level fields next to `id`, `type`, and 
 | Peer authentication | Both sides require mutual TLS with the paired certificate (`VerifyPeer` in `lanlinkprovider.cpp`). Deskweave additionally verifies handshake signatures via `ring` and requires the payload certificate to match the **control link's certificate byte for byte**. |
 | Source IP check | Deskweave accepts only a connection from the control link's peer IP (connections from other IPs are closed and logged at `debug`). |
 | Size handling | Sender writes exactly `payloadSize` bytes, flushes, shuts down, and closes the listener. Receiver refuses missing, zero, negative, or oversized `payloadSize` before connecting; errors if the stream ends short; stops reading at `payloadSize` and closes if extra bytes are sent. |
-| Timeouts | `30 s` waiting for receiver to connect (confirmed in `CompositeUploadJob`, `m_timeout.setInterval(30000)`); `5 s` TCP connect and TLS handshake; `30 s` overall transfer read/write limit. |
-| Concurrency | At most `4` open payload offers per daemon; a fifth is refused at `debug`. |
+| Timeouts | `30 s` waiting for receiver to connect (confirmed in `CompositeUploadJob`, `m_timeout.setInterval(30000)`); `5 s` TCP connect and TLS handshake; `30 s` overall read/write limit for a clipboard image, `30 s` of silence for a file. |
+| Concurrency | At most `4` open clipboard images per daemon; a fifth is refused at `debug`. Files: one at a time per device. |
 
 ### Clipboard packets
 
@@ -201,8 +201,9 @@ adb shell pm grant org.kde.kdeconnect_tp android.permission.READ_LOGS
 
 ### Share packets (`kdeconnect.share.request`)
 
-Received only, while `files-receive` is on. What counts, in this order: a payload or `filename`,
-then `text`, then `url`. Nothing is ever opened; `open` is ignored.
+Received while `files-receive` is on, sent while `files-send` is on. What counts in a received one,
+in this order: a payload or `filename`, then `text`, then `url`. Nothing is ever opened; `open` is
+ignored.
 
 | Field | Meaning |
 |---|---|
@@ -223,6 +224,18 @@ then `text`, then `url`. Nothing is ever opened; `open` is ignored.
 - A refused file: we connect and close at once, so that the sender stops waiting.
 - At most 1 024 files wait per device, a file has at most 16 TiB, 30 s of silence end a transfer, and
   a batch ends when its next file does not come within 10 s.
+
+Sending:
+
+- Only to a paired device that lists `kdeconnect.share.request` as incoming. A link is a packet with
+  just `url`. A file has `filename`, `lastModified`, `numberOfFiles` and `totalPayloadSize`; never
+  `open`, a size of `-1`, or a `.update` packet.
+- One file at a time per device: the next packet goes out when the file before it is complete. Its
+  file is open before that one gets its TLS `close_notify`, because the phone waits only 1 s for the
+  next packet.
+- Exactly `payloadSize` bytes are sent. If the file became shorter, or the transfer is stopped, the
+  connection closes without a `close_notify`, so the receiver deletes its part.
+- An empty file is a packet without `payloadSize` and without a connection.
 
 ### Limits and timeouts
 
