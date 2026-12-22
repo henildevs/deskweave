@@ -190,14 +190,16 @@ fn apart(name: &str) -> String {
     format!("\u{2068}{}\u{2069}", shown(name))
 }
 
-/// The name of a device that nobody has checked yet, or a button of a message. The quotes show where it ends, so that it cannot
-/// say something in our place.
+/// The name of a device that nobody has checked yet, or a button of a message. The quotes show where
+/// it ends, so that it cannot say something in our place.
 pub fn stranger(name: &str) -> String {
-    let name: String = name
-        .chars()
+    format!("“{}”", apart(&unquoted(name)))
+}
+
+pub fn unquoted(name: &str) -> String {
+    name.chars()
         .filter(|c| !matches!(c, '“'..='‟' | '❝' | '❞' | '＂'))
-        .collect();
-    format!("“{}”", apart(&name))
+        .collect()
 }
 
 /// A name that is a thing gets its article: "the MacBook", but "Asha’s laptop" and "The old one".
@@ -479,6 +481,7 @@ pub const SEND_IT: &str = "Send";
 pub const REMOVE: &str = "Remove";
 pub const ANSWERED: &str = "Your answer is on its way.";
 pub const CHANGED: &str = "Too late: this has changed meanwhile. Nothing was done.";
+pub const DONE_BUT: &str = "Done. Your answer is still here.";
 pub const NOT_NOW: &str = "The other device does not take this right now. Nothing was done.";
 pub const IS_GONE: &str = "This message is gone";
 pub const COPIED: &str = "Last copied";

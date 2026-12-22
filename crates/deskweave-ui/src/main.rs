@@ -416,7 +416,8 @@ impl Desk {
             .map(|it| (it.id, it.name))
             .collect();
         for (command, answer) in answers {
-            let is_old = asked < self.since && ["devices", "kvm"].contains(&command)
+            let is_old = asked < self.since
+                && ["devices", "kvm", "notifications"].contains(&command)
                 // While a press is on its way the map is as the user wants it.
                 || self.pending > 0 && command == "kvm";
             if answer.is_object() && !is_old {
@@ -1041,18 +1042,19 @@ impl Desk {
                     desk.open = Open::Device(message.device);
                     return;
                 }
-                if !matches!(why, None | Some("bad_state" | "not_found")) {
-                    desk.open = Open::Message(message);
-                    return desk.complain(said);
-                }
-                // After a restart of the daemon the number can be another chat.
+                // After a restart of the daemon the number can be another chat. The app stands for a title
+                // that is missing, so such a one says nothing about the chat.
                 let now = answers::message(&desk.all, |m| m["n"] == n).filter(|now| {
-                    (&now.device, &now.app, &now.title)
-                        == (&message.device, &message.app, &message.title)
+                    now.version == message.version
+                        || !now.app.is_empty()
+                            && now.title != now.app
+                            && (&now.device, &now.app, &now.title)
+                                == (&message.device, &message.app, &message.title)
                 });
                 let is_here = entry(&desk.all, &message.device)["connected"] == true;
-                match now {
-                    None => {
+                match (why, now) {
+                    (Some(no), _) if no != "bad_state" && no != "not_found" => desk.complain(said),
+                    (_, None) => {
                         message = Message {
                             device: message.device,
                             n,
@@ -1062,9 +1064,10 @@ impl Desk {
                             ..Message::default()
                         };
                     }
-                    _ if why.is_none() => {}
+                    (None, _) if sent.is_some() => {}
+                    (None, _) => desk.say(w::DONE_BUT.into()),
                     _ if !is_here => desk.explain("not_connected", ""),
-                    Some(now) if now.version != message.version => {
+                    (_, Some(now)) if now.version != message.version => {
                         message = Message {
                             can_reply: now.can_reply || !message.typed.is_empty(),
                             typed: message.typed,
@@ -1072,7 +1075,7 @@ impl Desk {
                         };
                         desk.say(w::CHANGED.into());
                     }
-                    Some(_) => desk.say(w::NOT_NOW.into()),
+                    _ => desk.say(w::NOT_NOW.into()),
                 }
                 desk.open = Open::Message(message);
             },
@@ -1734,6 +1737,12 @@ mod tests {
             desk.take(Answers(asked, none));
             assert_eq!(entries(&desk.all).count(), left);
         }
+        // The press has asked for the messages too.
+        let mut desk = with_a_message("");
+        desk.since = Instant::now();
+        let none = vec![("notifications", json!({ "items": [] }))];
+        desk.take(Answers(before, none));
+        assert!(desk.known().devices[1].message.is_some());
     }
 
     #[test]
@@ -2360,6 +2369,25 @@ mod tests {
                 assert_eq!(page.presses.len(), 1, "only the way back");
             }
         }
+        // Without a title of its own only the version says which chat it is.
+        for app in ["Chat", ""] {
+            let untitled = |version: &str| {
+                let mut it = item(version, "Another text");
+                (it["title"], it["app"]) = (json!(""), json!(app));
+                vec![it]
+            };
+            for (version, is_gone) in [("v2", false), ("v9", true)] {
+                let mut desk = with_a_message("");
+                news(&mut desk, untitled("v2"));
+                desk.act(Act::Open, "b");
+                open_the_message(&mut desk);
+                desk.act(Act::Name, "yes");
+                news(&mut desk, untitled(version));
+                desk.act(Act::Answer, "v2 reply");
+                answer(&mut desk, no("bad_state"));
+                assert_eq!(seen(&desk).said.title == w::IS_GONE, is_gone, "{app}");
+            }
+        }
     }
 
     #[test]
@@ -2378,7 +2406,10 @@ mod tests {
         let page = |title: &str, line: &str, says: &str| {
             (title.to_owned(), Some(line.to_owned()), says.to_owned())
         };
-        assert_eq!(left("ye", "v2 1", "ye", there()), page("Anna", "ye", ""));
+        assert_eq!(
+            left("ye", "v2 1", "ye", there()),
+            page("Anna", "ye", w::DONE_BUT)
+        );
         assert_eq!(
             left("ye", "v2 dismiss", "ye", vec![]),
             page(w::IS_GONE, "ye", "")
@@ -2436,7 +2467,7 @@ mod tests {
         let mut bad = item("v2", "one\n\u{202e}two\u{2028}\u{7}\n\nthree");
         bad["title"] = json!("\u{202e}Anna");
         bad["app"] = json!("\u{202e}Chat");
-        bad["buttons"] = json!(["\u{202e}Back", "\u{202e}", "“Send”"]);
+        bad["buttons"] = json!(["\u{202e}Back", "“\u{202e}”", "“Send”"]);
         bad["canReply"] = json!(false);
         news(&mut desk, vec![bad]);
         desk.act(Act::Open, "b");

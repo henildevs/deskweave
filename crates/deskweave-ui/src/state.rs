@@ -460,7 +460,9 @@ fn answer(message: &Message, device: &Device) -> Part {
     if message.can_reply || !message.typed.is_empty() {
         part.lines.push(answer);
     }
-    let theirs = (1..).zip(&message.buttons).filter(|(_, b)| !b.is_empty());
+    let theirs = (1..)
+        .zip(&message.buttons)
+        .filter(|(_, b)| !w::clean(&w::unquoted(b)).is_empty());
     let theirs =
         theirs.map(|(i, button)| on(&i.to_string(), press(&w::stranger(button), Act::Answer)));
     part.theirs = theirs.collect();
