@@ -154,7 +154,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
     };
     let of = on.to_string();
     let index = of.parse::<usize>().unwrap_or(0);
-    let mut switched = None;
+    let mut switched = false;
     match act {
         Act::None => {}
         Act::Close => slint::quit_event_loop().expect("the loop runs"),
@@ -196,9 +196,9 @@ fn act_on(world: &Shared, act: Act, on: &str) {
             w.device(&id, |d| {
                 d.emergency = false;
                 for choice in d.choices.iter_mut().filter(|c| c.0 == of) {
-                    switched = Some(choice.1 != Switch::On);
+                    switched = true;
                     choice.1 = if choice.1 == Switch::On {
-                        Switch::Off
+                        Switch::Stopping
                     } else {
                         Switch::Working
                     };
@@ -259,17 +259,20 @@ fn act_on(world: &Shared, act: Act, on: &str) {
     }
     drop(w);
     draw(&world.borrow());
-    if let Some(true) = switched {
+    if switched {
         let id = id_of(&was);
         // Even if something else is opened meanwhile, the switch gets its answer.
         let world = world.clone();
         slint::Timer::single_shot(Duration::from_millis(1600), move || {
             let mut w = world.borrow_mut();
             w.device(&id, |d| {
-                d.choices
-                    .iter_mut()
-                    .filter(|c| c.1 == Switch::Working)
-                    .for_each(|c| c.1 = Switch::On)
+                for choice in &mut d.choices {
+                    choice.1 = match choice.1 {
+                        Switch::Working => Switch::On,
+                        Switch::Stopping => Switch::Off,
+                        settled => settled,
+                    };
+                }
             });
             drop(w);
             draw(&world.borrow());

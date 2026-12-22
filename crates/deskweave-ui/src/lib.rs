@@ -31,8 +31,14 @@ fn list(words: &[&str]) -> ModelRc<slint::SharedString> {
 }
 
 pub fn show(app: &App, view: state::View) {
-    let turned = !app.get_turn().is_empty() && app.get_turn() != view.turn;
+    let turned = app.get_turn() != view.turn;
     app.set_turn(view.turn.into());
+    let ids = |rows: ModelRc<Device>| rows.iter().map(|d| d.id).collect::<Vec<_>>();
+    let there = |rows: &[Device]| rows.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
+    if ids(app.get_devices()) != there(&view.devices) || ids(app.get_shelf()) != there(&view.shelf)
+    {
+        app.global::<Do>().set_held(Default::default());
+    }
     app.set_page(view.page);
     app.set_devices(filled(app.get_devices(), view.devices));
     app.set_shelf(filled(app.get_shelf(), view.shelf));

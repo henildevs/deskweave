@@ -24,6 +24,7 @@ pub fn known() -> Known {
         name: "This computer".into(),
         address: "192.168.1.14".into(),
         folder: "Downloads".into(),
+        controls: true,
         at_login: true,
         icon: true,
         devices: vec![
@@ -65,13 +66,13 @@ pub fn other() -> Other {
 
 pub fn sending(part: f32) -> Sending {
     let files = [
-        ("Holiday photos.zip", "48 MB"),
-        ("Invoice March.pdf", "1.2 MB"),
-        ("IMG_2041.jpg", "4.6 MB"),
+        ("Holiday photos.zip", 48_000_000),
+        ("Invoice March.pdf", 1_200_000),
+        ("IMG_2041.jpg", 4_600_000),
     ];
     Sending {
         to: "mac".into(),
-        files: files.map(|(name, size)| (name.into(), size.into())).into(),
+        files: files.map(|(name, size)| (name.into(), size)).into(),
         part,
         seconds: ((1.0 - part) * 11.0).ceil().max(1.0) as u32,
     }

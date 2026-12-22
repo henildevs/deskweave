@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // One device, this computer, or one half while connecting: always the same order.
 import { Part, Ink, Look, Act, Do, Say } from "tokens.slint";
-import { Words, Button, Icon, IconButton, Icons, Pressable, Lines, FileView, ProblemView } from "parts.slint";
+import { Words, Button, Back, IconButton, Icons, Lines, FileView, ProblemView } from "parts.slint";
 
 export component PartView inherits VerticalLayout {
     in property <Part> part;
@@ -43,11 +43,11 @@ export component PartView inherits VerticalLayout {
             padding-top: 5px;
             spacing: 16px;
             Words { horizontal-stretch: 1; text: root.part.running; ink: root.ink.second; vertical-alignment: center; }
-            Button { tall: 34px; pad: 14px; press: root.part.stop; ink: root.ink; }
+            Button { tall: 34px; pad: 14px; once: true; press: root.part.stop; ink: root.ink; }
         }
     }
     if part.problem.title != "": ProblemView { problem: root.part.problem; ink: root.ink; }
-    if part.send.text != "": Button { icon: Icons.send; press: root.part.send; ink: root.ink; }
+    if part.send.text != "": Button { icon: Icons.send; once: true; press: root.part.send; ink: root.ink; }
     if part.lines.length > 0: Lines { lines: root.part.lines; ink: root.ink; }
     if part.presses.length > 0: VerticalLayout {
         vertical-stretch: root.pinned ? 1 : 0;
@@ -61,6 +61,7 @@ export component PartView inherits VerticalLayout {
 }
 
 // The side of the window in the colour of the open device. In a narrow window it is the whole window.
+// Its background is in app.slint, below what is said.
 export component Side inherits Rectangle {
     in property <Part> part;
     in property <bool> can-edit;
@@ -71,23 +72,7 @@ export component Side inherits Rectangle {
     property <Ink> ink: Look.ink(part.tone);
     property <string> title: part.title;
     changed title => { scroll.content-y = 0; }
-    background: ink.surface;
-    Pressable {
-        x: root.m - 10px;
-        y: 12px;
-        width: self.preferred-width;
-        height: 32px;
-        ring: root.ink.main;
-        background: self.hover ? root.ink.hover : transparent;
-        clicked => { Do.act(Act.map, ""); }
-        HorizontalLayout {
-            padding-left: 5px;
-            padding-right: 10px;
-            spacing: 4px;
-            VerticalLayout { alignment: center; Icon { size: 17px; icon: Icons.back; ink: root.ink.text; } }
-            Words { text: Say.back; ink: root.ink.text; font-weight: 600; vertical-alignment: center; }
-        }
-    }
+    Back { x: root.m - 10px; y: 12px; width: self.preferred-width; ink: root.ink; act: Act.map; }
     HorizontalLayout {
         x: parent.width - self.width - root.m + 9px;
         y: 12px;

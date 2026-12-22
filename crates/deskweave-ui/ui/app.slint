@@ -4,7 +4,7 @@ import "./font.ttf";
 // can set neither. Made with fontTools.
 import "./headings.ttf";
 import { Page, Tone, Act, Look, Part, Device, Do, Say, Problem } from "tokens.slint";
-import { Words, IconButton, Icons, Button } from "parts.slint";
+import { Words, IconButton, Icons, Button, Back } from "parts.slint";
 import { Side } from "side.slint";
 import { Map } from "map.slint";
 import { Pair } from "pair.slint";
@@ -32,7 +32,7 @@ component Bar inherits Rectangle {
                 height: Math.min(self.preferred-height, 60px);
             }
         }
-        VerticalLayout { alignment: center; Button { press: root.problem.press; } }
+        VerticalLayout { alignment: center; Button { once: true; press: root.problem.press; } }
     }
 }
 
@@ -50,7 +50,11 @@ export component App inherits Window {
     property <bool> narrow: root.width <= 640px;
     property <length> m: narrow ? 18px : root.width <= 860px ? 22px : 28px;
     property <length> side-width: page != Page.side ? 0px : narrow ? root.width : root.width <= 860px ? 340px : 380px;
-    property <length> bar-height: bar.press.text == "" ? 0px : says.min-height + (narrow && page == Page.side ? 14px : 8px);
+    property <length> bar-height: told.press.text == "" ? 0px : says.min-height + (narrow && page == Page.side ? 14px : 8px);
+
+    // What was moved stands on the map. Where the map is not to be seen, it stands here.
+    property <Problem> told: bar.press.text != "" || said == "" || page == Page.map || (page == Page.side && !narrow) ? bar
+        : { title: said, press: { text: Say.undo, act: Act.undo, main: true } };
 
     title: Say.program;
     preferred-width: 1060px;
@@ -66,6 +70,7 @@ export component App inherits Window {
     // A double click or a held key must not answer the next question too.
     public function turned() {
         Do.wait = true;
+        Do.turns += 1;
         rest.restart();
         keys.focus();
     }
@@ -83,11 +88,27 @@ export component App inherits Window {
 
         WindowMoveArea { height: 56px; y: 0; }
 
-        // The map, or the title while connecting.
+        // What is said stands before the page here, so that the Tab key comes to it first.
+        if root.page == Page.side: Rectangle {
+            x: root.width - root.side-width;
+            width: root.side-width;
+            background: Look.ink(root.right.tone).surface;
+        }
+        says := Bar {
+            x: root.m;
+            y: 56px;
+            width: (root.narrow ? root.width : root.width - root.side-width) - 2 * root.m;
+            height: self.min-height;
+            visible: root.told.press.text != "";
+            problem: root.told;
+        }
+
+        // The map, or connecting.
         if root.side-width < root.width: Rectangle {
             x: 0;
             width: root.width - root.side-width;
-            title := Words { x: root.m; y: 18px; text: root.page == Page.pair ? Say.program : Say.desk; font-weight: 600; }
+            if root.page == Page.pair: Back { x: root.m - 10px; y: 12px; width: self.preferred-width; act: Act.cancel; }
+            if root.page != Page.pair: Words { x: root.m; y: 18px; text: Say.desk; font-weight: 600; }
             HorizontalLayout {
                 x: parent.width - self.width - root.m + 9px;
                 y: 12px;
@@ -108,7 +129,7 @@ export component App inherits Window {
                 narrow: root.narrow;
             }
             if root.page == Page.pair: Pair {
-                y: 56px;
+                y: 56px + root.bar-height;
                 height: parent.height - self.y;
                 left: root.left;
                 right: root.right;
@@ -127,14 +148,6 @@ export component App inherits Window {
             can-edit: root.can-edit;
         }
 
-        says := Bar {
-            x: root.m;
-            y: 56px;
-            width: (root.narrow ? root.width : root.width - root.side-width) - 2 * root.m;
-            height: self.min-height;
-            visible: root.bar.press.text != "";
-            problem: root.bar;
-        }
         // The window has no frame of the system, so it draws its own edge.
         Rectangle { border-width: 1px; border-color: Look.dark ? #ffffff1f : #0000001f; }
     }

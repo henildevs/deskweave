@@ -6,7 +6,8 @@ export enum Page { map, side, pair }
 export enum Tone { slate, coral, leaf, sand, sky, plum, none }
 export enum Kind { screen, laptop, phone }
 export enum Place { nowhere, middle, left, right, above, below }
-export enum Switch { off, on, half, working }
+// `working` goes on, `stopping` goes off.
+export enum Switch { off, on, half, working, stopping }
 export enum LineKind { text, switch, button, name, place, look, colour }
 export enum Theme { system, light, dark }
 // What somebody pressed. `of` says on what: a device, the word of a choice, or what was typed. While connecting
@@ -58,9 +59,12 @@ export global Say {
 export global Do {
     // The page has just turned: what is pressed now was meant for the one before.
     in-out property <bool> wait;
+    in-out property <int> turns;
     // Counts each time a finger comes down on something. The window then takes the keyboard back, so a field
     // hands over its text before the press is told.
     in-out property <int> downs;
+    // The computer that is pulled over the map. It is let go when the devices change meanwhile.
+    in-out property <string> held;
     callback act(act: Act, of: string);
     callback placed(device: string, place: Place);
     // A key that the window has no use for.
@@ -100,7 +104,7 @@ export global Look {
         if (tone == Tone.slate) { return dark ? made-of(#2c3541, #e6eef6) : made-of(#20262f, #dfe9f2); }
         if (tone == Tone.coral) { return dark ? made-of(#8a3a25, #ffe6dd) : made-of(#ea7f5f, #2b0c04); }
         if (tone == Tone.leaf) { return dark ? made-of(#4a5829, #edf4d9) : made-of(#c3d19f, #232c0f); }
-        if (tone == Tone.sand) { return dark ? made-of(#6d5312, #fbeecb) : made-of(#e6c067, #2e2202); }
+        if (tone == Tone.sand) { return dark ? made-of(#674e10, #fbeecb) : made-of(#e6c067, #2e2202); }
         if (tone == Tone.sky) { return dark ? made-of(#2c5470, #def0fb) : made-of(#a5c4da, #0f2838); }
         if (tone == Tone.plum) { return dark ? made-of(#63405f, #f8e6f6) : made-of(#c9a7c7, #2c1130); }
         return dark ? made-of(#2a3036, #d3dae1) : made-of(#d5d9de, #2a3038);

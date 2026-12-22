@@ -124,7 +124,9 @@ export component Pressable inherits Rectangle {
     in property <Press> press;
     // What it was when the finger came down. If it became another button meanwhile, nothing is pressed.
     property <Press> began;
-    property <bool> valid;
+    property <int> turn: -1;
+    // It goes away when it is pressed. Then the window takes the keyboard back.
+    in property <bool> once;
     out property <bool> hover: touch.has-hover;
     out property <bool> focused: focus.has-focus;
     callback clicked;
@@ -141,10 +143,10 @@ export component Pressable inherits Rectangle {
             if (event.kind == PointerEventKind.down) {
                 Do.downs += 1;
                 root.began = root.press;
-                root.valid = !Do.wait;
+                root.turn = Do.wait ? -1 : Do.turns;
             }
         }
-        clicked => { if (root.valid && !Do.wait && root.began == root.press) { root.clicked(); } }
+        clicked => { if (root.turn == Do.turns && root.began == root.press) { root.clicked(); } }
         if root.hint != "": Tooltip {
             Rectangle {
                 background: Look.dark ? #f0f0ee : #1e2022;
@@ -163,7 +165,10 @@ export component Pressable inherits Rectangle {
         focus-gained => { root.ensure-visible(ScrollBehavior.instant); }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {
-                if (!event.repeat && !Do.wait) { root.clicked(); }
+                if (!event.repeat && !Do.wait) {
+                    root.clicked();
+                    if (root.once) { Do.downs += 1; }
+                }
                 return accept;
             }
             return root.key(event);
@@ -225,6 +230,23 @@ export component Button inherits Pressable {
     if root.hover && root.press.main: Rectangle { border-radius: 9px; background: root.ink.on-main.with-alpha(9%); }
 }
 
+// The way back, on top of a side and while connecting.
+export component Back inherits Pressable {
+    in property <Ink> ink: Look.plain;
+    in property <Act> act;
+    height: 32px;
+    ring: ink.main;
+    background: self.hover ? ink.hover : transparent;
+    clicked => { Do.act(root.act, ""); }
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 10px;
+        spacing: 4px;
+        VerticalLayout { alignment: center; Icon { size: 17px; icon: Icons.back; ink: root.ink.text; } }
+        Words { text: Say.back; ink: root.ink.text; font-weight: 600; vertical-alignment: center; }
+    }
+}
+
 export component Toggle inherits Pressable {
     in property <Switch> state;
     in property <Ink> ink;
@@ -255,7 +277,7 @@ export component Toggle inherits Pressable {
     }
 }
 
-// A list of a few words to choose from. The arrow keys work without opening it.
+// A list of a few words to choose from. The arrow keys move in it, and only Enter or a click chooses.
 component Choice inherits Pressable {
     in property <[string]> words;
     in property <int> index;
@@ -268,10 +290,12 @@ component Choice inherits Pressable {
     background: ink.button;
     border-width: self.hover ? 1px : 0px;
     border-color: ink.text.with-alpha(45%);
-    clicked => { list.show(); }
+    property <int> at;
+    property <int> turns: Do.turns;
+    changed turns => { list.close(); }
+    clicked => { root.at = root.index; list.show(); }
     key(event) => {
-        if (event.text == Key.DownArrow && index + 1 < words.length) { root.chosen(index + 1); return accept; }
-        if (event.text == Key.UpArrow && index > 0) { root.chosen(index - 1); return accept; }
+        if (event.text == Key.DownArrow || event.text == Key.UpArrow) { root.clicked(); return accept; }
         reject
     }
     HorizontalLayout {
@@ -287,6 +311,18 @@ component Choice inherits Pressable {
     list := PopupWindow {
         y: root.height + 4px;
         width: 190px;
+        forward-focus: arrows;
+        arrows := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) { root.at = Math.min(root.at + 1, root.words.length - 1); return accept; }
+                if (event.text == Key.UpArrow) { root.at = Math.max(root.at - 1, 0); return accept; }
+                if (event.text == Key.Return || event.text == Key.Space) {
+                    if (!event.repeat) { list.close(); root.chosen(root.at); }
+                    return accept;
+                }
+                reject
+            }
+        }
         Rectangle {
             background: Look.plain.card;
             border-radius: 9px;
@@ -298,7 +334,7 @@ component Choice inherits Pressable {
                     height: 32px;
                     border-radius: 6px;
                     ring-gap: 0px;
-                    background: self.hover || i == root.index ? Look.plain.hover : transparent;
+                    background: self.hover || i == root.at ? Look.plain.hover : transparent;
                     clicked => { root.chosen(i); list.close(); }
                     HorizontalLayout {
                         padding-left: 9px;
@@ -319,7 +355,8 @@ component Field inherits Rectangle {
     border-width: input.has-focus ? 2px : 0px;
     border-color: ink.main;
     changed value => { input.text = value; }
-    function done() { if (input.text != value) { Do.act(Act.name, input.text); } }
+    // If the name is not taken, the field shows the old one again.
+    function done() { if (input.text != value) { Do.act(Act.name, input.text); input.text = value; } }
     HorizontalLayout {
         padding-left: 9px;
         padding-right: 9px;
@@ -386,6 +423,7 @@ component LineView inherits Rectangle {
                     height: 28px;
                     border-radius: 14px;
                     ring: root.ink.main;
+                    ring-gap: 7px;
                     background: Look.shades(tone).dark;
                     clicked => { Do.act(Act.colour, i); }
                     if i == root.line.index: Rectangle {
@@ -459,6 +497,6 @@ export component ProblemView inherits Rectangle {
             Words { text: root.problem.title; ink: root.ink.text; font-weight: 650; wrap: word-wrap; }
             if root.problem.text != "": Words { text: root.problem.text; ink: root.ink.text; wrap: word-wrap; }
         }
-        if root.problem.press.text != "": Button { horizontal-stretch: 0; press: root.problem.press; ink: root.ink; }
+        if root.problem.press.text != "": Button { horizontal-stretch: 0; once: true; press: root.problem.press; ink: root.ink; }
     }
 }

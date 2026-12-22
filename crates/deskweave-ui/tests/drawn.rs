@@ -3,7 +3,7 @@
 //! `PICTURES=<folder>` also writes the pictures.
 mod made_up;
 
-use deskweave_ui::state::{Known, Open, Step, Theme, Undo, view};
+use deskweave_ui::state::{COLOURS, Known, Open, Step, Theme, Undo, view};
 use deskweave_ui::{Act, App, Do, Look, Page, Place, show, window, words};
 use i_slint_backend_testing::{ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
@@ -78,6 +78,7 @@ fn open_this(
     app.window().set_size(PhysicalSize::new(w, h));
     show(&app, view(known, open));
     app.show().unwrap();
+    mock_elapsed_time(Duration::from_millis(600));
     let what = format!(
         "{name}-{}-{w}x{h}",
         if theme == Theme::Dark {
@@ -154,6 +155,12 @@ impl Case {
     }
     fn nothing_leaves(&self) {
         let c = self;
+        if let [line] = &c.by_id("Map::line")[..] {
+            for name in c.by_id("Standing::name") {
+                let low = Rect::of(&name).bottom - Rect::of(line).y;
+                assert!(low <= 0.0, "{}: a name is {low} px in the shelf", c.what);
+            }
+        }
         // The side scrolls when it is too long, everything else has to fit.
         let floor = |r: &Rect| {
             if c.app.get_page() == Page::Side && r.x >= c.side() {
@@ -203,6 +210,32 @@ impl Case {
                 );
             }
         }
+    }
+    fn click(&self, x: f32, y: f32) {
+        let position = LogicalPosition::new(x, y);
+        let button = Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            self.app.window().dispatch_event(event);
+        }
+    }
+    fn key(&self, key: impl Into<slint::SharedString>) {
+        let text = key.into();
+        self.app
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text });
+    }
+    /// What the window says from now on.
+    fn heard(&self) -> Rc<RefCell<Vec<String>>> {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let (a, b) = (heard.clone(), heard.clone());
+        let on = self.app.global::<Do>();
+        on.on_act(move |act, of| a.borrow_mut().push(format!("{act:?} {of}")));
+        on.on_placed(move |id, place| b.borrow_mut().push(format!("{id} {place:?}")));
+        heard
     }
     /// The buttons with their words, each once.
     fn buttons(&self) -> Vec<(String, Rect)> {
@@ -441,7 +474,7 @@ fn the_map_keeps_its_distances() {
 #[test]
 fn every_text_can_be_read() {
     let pictures = std::env::var_os("PICTURES");
-    each(&[Theme::Light, Theme::Dark], |c| {
+    let read = |c: &Case| {
         let shot = c.app.window().take_snapshot().unwrap();
         if let Some(folder) = &pictures {
             let file = std::path::Path::new(folder).join(format!("{}.png", c.what));
@@ -476,7 +509,20 @@ fn every_text_can_be_read() {
                 c.what
             );
         }
-    });
+    };
+    each(&[Theme::Light, Theme::Dark], read);
+    // The side has the colour of the device, and any can be chosen.
+    for tone in COLOURS {
+        for name in ["device", "edit"] {
+            let (mut known, on) = made_up::situation(name).unwrap();
+            known.devices[0].tone = tone;
+            for theme in [Theme::Light, Theme::Dark] {
+                let mut c = open_this(name, &known, &on, theme, (1060, 640));
+                c.what += &format!("-{tone:?}");
+                read(&c);
+            }
+        }
+    }
 }
 
 fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
@@ -567,9 +613,12 @@ fn the_keyboard_reaches_everything() {
             .window()
             .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
     };
-    for _ in 0..19 {
+    for i in 0..13 + 13 + 6 {
         press(Key::Tab);
-        press(Key::Return);
+        // "Send" goes away when it is pressed, so the Tab key begins again after it.
+        if !(13..26).contains(&i) {
+            press(Key::Return);
+        }
     }
     let expected = [
         "Add ",
@@ -604,7 +653,7 @@ fn a_press_answers_only_what_was_asked() {
             ("found", "code", "Connect", "Connect mac"),
             ("code", "waiting", "Yes, the same", "Same mac 9B4F 21C7"),
             ("code", "differs", "No", "Differ "),
-            ("waiting", "what", "Cancel", "Look "),
+            ("waiting", "what", "Cancel", "Cancel "),
             ("looking", "found", "Connect a phone instead", "Phone "),
             ("what", "there", "Turn on all three", "All mac"),
             ("what", "device", "Let me choose", "Choose mac"),
@@ -715,10 +764,19 @@ fn a_press_answers_only_what_was_asked() {
                 key(Key::Tab);
                 key(held);
                 let next = heard.take();
-                let first_one = if to == "map-5" { "Add " } else { "Close " };
+                let first_one = if to == "map-5" { "Add " } else { "Cancel " };
                 if to != "device" {
                     assert_eq!(next, [first_one], "{what}: Tab begins again");
                 }
+                turn(&c.app, from);
+                turn(&c.app, to);
+                key(Key::Escape);
+                let away = match to {
+                    "map-5" => vec![],
+                    "device" => vec!["Map "],
+                    _ => vec!["Cancel "],
+                };
+                assert_eq!(heard.take(), away, "{what}: Escape leads away");
             }
         }
     }
@@ -811,32 +869,14 @@ fn names_that_hurt() {
 #[test]
 fn a_field_hands_over_its_text_before_the_press() {
     for size in SIZES {
-        let press_on = |c: &Case, r: &Rect| {
-            let position = LogicalPosition::new((r.x + r.right) / 2.0, (r.y + r.bottom) / 2.0);
-            let button = Left;
-            for event in [
-                WindowEvent::PointerMoved { position },
-                WindowEvent::PointerPressed { position, button },
-                WindowEvent::PointerReleased { position, button },
-            ] {
-                c.app.window().dispatch_event(event);
-            }
-        };
+        let press_on = |c: &Case, r: &Rect| c.click((r.x + r.right) / 2.0, (r.y + r.bottom) / 2.0);
         let typed = |page, thing: fn(&Case) -> Rect| {
             let c = open(page, Theme::Light, size);
-            let heard = Rc::new(RefCell::new(Vec::new()));
-            let hear = heard.clone();
-            c.app
-                .global::<Do>()
-                .on_act(move |act, of| hear.borrow_mut().push(format!("{act:?} {of}")));
+            let heard = c.heard();
             let field = Rect::of(&c.some("Field")[0]);
             press_on(&c, &field);
-            for text in ["x", "y"] {
-                let text = slint::SharedString::from(text);
-                c.app
-                    .window()
-                    .dispatch_event(WindowEvent::KeyPressed { text });
-            }
+            c.key("x");
+            c.key("y");
             assert!(heard.borrow().is_empty(), "{}: still typing", c.what);
             press_on(&c, &thing(&c));
             let first = heard.borrow()[0].clone();
@@ -844,10 +884,12 @@ fn a_field_hands_over_its_text_before_the_press() {
                 first.starts_with("Name ") && first.contains("xy"),
                 "{first}"
             );
-            let key = Key::Escape.into();
-            c.app
-                .window()
-                .dispatch_event(WindowEvent::KeyPressed { text: key });
+            let shown = c.some("TextInput")[0].accessible_value();
+            assert!(
+                shown.is_none_or(|t| !t.contains("xy")),
+                "a name that is not taken goes"
+            );
+            c.key(Key::Escape);
             heard.take()[1..].to_vec()
         };
         let close = |c: &Case| Rect::of(c.some("IconButton").last().unwrap());
@@ -870,4 +912,200 @@ fn a_field_hands_over_its_text_before_the_press() {
             assert_eq!(typed("edit", device), ["Open mac", "Map "]);
         }
     }
+}
+
+#[test]
+fn who_goes_away_is_let_go() {
+    // The one that is pulled goes, or one before it, or one after it. Who stays never moves by itself.
+    for gone in 0..4 {
+        let c = open("map-5", Theme::Light, (1060, 640));
+        let heard = c.heard();
+        let at = |i: usize| {
+            let r = Rect::of(&c.by_id("Standing::glass")[i]);
+            LogicalPosition::new((r.x + r.right) / 2.0, (r.y + r.bottom) / 2.0)
+        };
+        let (from, to) = (at(1), at(3));
+        let send = |event| c.app.window().dispatch_event(event);
+        let button = Left;
+        send(WindowEvent::PointerMoved { position: from });
+        let position = from;
+        send(WindowEvent::PointerPressed { position, button });
+        let half = LogicalPosition::new((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+        send(WindowEvent::PointerMoved { position: half });
+        assert_eq!(c.app.global::<Do>().get_held(), "mac");
+        let (mut known, open) = made_up::situation("map-5").unwrap();
+        known.devices.remove(gone);
+        show(&c.app, view(&known, &open));
+        let position = to;
+        send(WindowEvent::PointerMoved { position });
+        send(WindowEvent::PointerReleased { position, button });
+        assert_eq!(heard.take(), [""; 0], "{gone} went");
+        assert_eq!(c.app.global::<Do>().get_held(), "");
+    }
+}
+
+#[test]
+fn arrows_choose_nothing_before_enter() {
+    let c = open("edit", Theme::Light, (1060, 640));
+    let heard = c.heard();
+    let choice = Rect::of(&c.some("Choice")[0]);
+    let (x, y) = (
+        (choice.x + choice.right) / 2.0,
+        (choice.y + choice.bottom) / 2.0,
+    );
+    for (keys, chosen) in [
+        (
+            vec![Key::DownArrow, Key::DownArrow, Key::Return],
+            vec!["Place 3"],
+        ),
+        (
+            vec![Key::UpArrow, Key::UpArrow, Key::UpArrow, Key::Return],
+            vec!["Place 0"],
+        ),
+        (vec![Key::DownArrow, Key::Escape], vec![]),
+    ] {
+        c.click(x, y);
+        keys.into_iter().for_each(|k| c.key(k));
+        assert_eq!(heard.take(), chosen);
+    }
+    c.click(x, y);
+    // The third word of the list.
+    c.click(x, choice.bottom + 4.0 + 5.0 + 2.5 * 32.0);
+    assert_eq!(heard.take(), ["Place 2"]);
+    c.key(Key::Escape);
+    assert_eq!(heard.take(), ["Map "], "the list is closed");
+}
+
+#[test]
+fn many_phones_leave_room_for_the_map() {
+    for size in SIZES {
+        let (mut known, open) = made_up::situation("map-5").unwrap();
+        for i in 0..30 {
+            let mut phone = known.device("phone").unwrap().clone();
+            phone.id = format!("phone{i}");
+            known.devices.push(phone);
+        }
+        let c = open_this("map-5", &known, &open, Theme::Light, size);
+        let line = Rect::of(&c.by_id("Map::line")[0]).y;
+        assert!(line > c.h * 0.6, "{}: the phones begin at {line}", c.what);
+        for screen in c.by_id("Standing::name") {
+            assert!(Rect::of(&screen).bottom < line, "{}", c.what);
+        }
+        // The Tab key brings the last one into sight.
+        for _ in 0..3 + 5 + 32 {
+            c.key(Key::Tab);
+        }
+        let heard = c.heard();
+        c.key(Key::Return);
+        assert_eq!(heard.take(), ["Open old"]);
+        let last = c
+            .by_id("Map::lying")
+            .iter()
+            .map(|e| Rect::of(e).bottom)
+            .fold(0.0, f32::max);
+        assert!(last <= c.h, "{}: the last one ends at {last}", c.what);
+    }
+}
+
+#[test]
+fn undo_is_the_first_for_the_keyboard() {
+    for size in SIZES {
+        for name in ["moved", "forgotten"] {
+            let c = open(name, Theme::Light, size);
+            let heard = c.heard();
+            for _ in 0..4 {
+                c.key(Key::Tab);
+                c.key(Key::Return);
+            }
+            assert!(heard.take().contains(&"Undo ".into()), "{}", c.what);
+        }
+        // Without the map in sight it is told on top.
+        let (known, _) = made_up::situation("moved").unwrap();
+        let it = Open::Pair(Step::Try(made_up::other()));
+        for open in [it, Open::Edit("mac".into())] {
+            let c = open_this("try", &known, &open, Theme::Light, size);
+            let said = c
+                .texts()
+                .into_iter()
+                .filter(|t| t.0.contains("changed places"));
+            assert_eq!(said.count(), 1, "{}", c.what);
+            c.nothing_leaves();
+            c.texts_are_whole(|_| false);
+        }
+    }
+}
+
+/// On a screen at 125 % the picture must reach below its frame.
+#[test]
+fn no_light_comes_through_beside_a_picture() {
+    for scale_factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        let c = open("map-5", Theme::Light, (1400, 860));
+        let window = c.app.window();
+        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        // The window of the tests does not know the scale.
+        let size = slint::LogicalSize::new(1400.0, 860.0);
+        window.set_size(size.to_physical(scale_factor));
+        window.dispatch_event(WindowEvent::Resized { size });
+        let shot = c.app.window().take_snapshot().unwrap();
+        for glass in &c.by_id("Standing::glass")[1..4] {
+            let r = Rect::of(glass);
+            let px = |v: f32| (v * scale_factor) as usize;
+            let (x, y) = (px((r.x + r.right) / 2.0), px((r.y + r.bottom) / 2.0));
+            let across = (px(r.x + 1.0)..px(r.right - 1.0)).map(|x| (x, y));
+            let down = (px(r.y + 1.0)..px(r.bottom - 1.0)).map(|y| (x, y));
+            for (x, y) in across.chain(down) {
+                let p = shot.as_slice()[y * shot.width() as usize + x];
+                let light = p.r.min(p.g).min(p.b);
+                assert!(light < 200, "{scale_factor}: {light} at {x} {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_switch_belongs_to_the_device_it_was_pressed_for() {
+    let c = open("device", Theme::Light, (1060, 640));
+    let heard = c.heard();
+    let toggle = Rect::of(&c.some("Toggle")[0]);
+    let (x, y) = (
+        (toggle.x + toggle.right) / 2.0,
+        (toggle.y + toggle.bottom) / 2.0,
+    );
+    let mut known = made_up::known();
+    let mut other = known.devices[0].clone();
+    other.id = "other".into();
+    known.devices.push(other);
+    let turn = |id: &str| {
+        show(&c.app, view(&known, &Open::Device(id.into())));
+        mock_elapsed_time(Duration::from_millis(600));
+    };
+    let position = LogicalPosition::new(x, y);
+    let button = Left;
+    let send = |event| c.app.window().dispatch_event(event);
+    send(WindowEvent::PointerMoved { position });
+    send(WindowEvent::PointerPressed { position, button });
+    turn("other");
+    send(WindowEvent::PointerReleased { position, button });
+    assert_eq!(heard.take(), [""; 0]);
+    c.click(x, y);
+    assert_eq!(heard.take(), ["Choice control"]);
+
+    // A window that has just been opened turns its first page.
+    let (known, open) = made_up::situation("code").unwrap();
+    show(&c.app, view(&known, &open));
+    mock_elapsed_time(Duration::from_millis(600));
+    c.app.set_turn("".into());
+    show(&c.app, view(&known, &open));
+    let yes = c
+        .buttons()
+        .into_iter()
+        .find(|b| b.0 == "Yes, the same")
+        .unwrap()
+        .1;
+    let click = || c.click((yes.x + yes.right) / 2.0, (yes.y + yes.bottom) / 2.0);
+    click();
+    assert_eq!(heard.take(), [""; 0]);
+    mock_elapsed_time(Duration::from_millis(600));
+    click();
+    assert_eq!(heard.take().len(), 1);
 }

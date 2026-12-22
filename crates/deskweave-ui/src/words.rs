@@ -73,6 +73,14 @@ pub fn say_yes_on(it: &str) -> String {
 pub fn same_on(it: &str) -> String {
     format!("Now the same on {}", the(it))
 }
+pub const SAME_WAY: &str = "Come back the same way.";
+pub const PLACE_FIRST: &str = "Say where it stands first.";
+pub fn push_from_there(it: &str, edge: &str) -> String {
+    format!(
+        "On {}, push the pointer past the {edge} edge of its screen.",
+        the(it)
+    )
+}
 pub fn push_past(edge: &str) -> String {
     format!("Push the pointer past the {edge} edge of your screen.")
 }
@@ -122,7 +130,10 @@ fn apart(name: &str) -> String {
 /// The name of a device that nobody has checked yet. The quotes show where it ends, so that it cannot
 /// say something in our place.
 fn stranger(name: &str) -> String {
-    let name: String = name.chars().filter(|c| !matches!(c, '“' | '”')).collect();
+    let name: String = name
+        .chars()
+        .filter(|c| !matches!(c, '“'..='‟' | '❝' | '❞' | '＂'))
+        .collect();
     format!("“{}”", apart(&name))
 }
 
@@ -171,10 +182,20 @@ pub fn not_here(last: &str) -> String {
     format!("Not here.{when} It connects by itself when it is back.")
 }
 pub fn left(seconds: u32) -> String {
-    format!(
-        "{seconds} second{} left",
-        if seconds == 1 { "" } else { "s" }
-    )
+    let (many, what) = match seconds {
+        0..120 => (seconds, "second"),
+        120..7200 => (seconds.div_ceil(60), "minute"),
+        _ => (seconds.div_ceil(3600), "hour"),
+    };
+    format!("{many} {what}{} left", if many == 1 { "" } else { "s" })
+}
+pub fn size(bytes: u64) -> String {
+    match bytes {
+        0..1000 => format!("{bytes} bytes"),
+        1000..1_000_000 => format!("{} KB", bytes / 1000),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
+    }
 }
 
 /// Name and line of a choice. `None`: this version does not know the word.
@@ -219,10 +240,11 @@ pub const AT_LOGIN: &str = "When you log in";
 pub const ICON: &str = "Icon in the panel";
 pub const ICON_SHOWS: &str = "Shows where your pointer is";
 pub const KEYS: &str = "Keys and help";
+pub const HELP: &str = "Help";
 pub const KEY_LIST: [(&str, &str); 3] = [
     ("Come back", "Right Alt twice"),
     ("Stay here", "Scroll Lock, and again to go on"),
-    ("Stop everything", "Ctrl+Alt+Super+Esc"),
+    ("Stop controlling", "Ctrl+Alt+Super+Esc"),
 ];
 pub const ADDRESS: &str = "Address";
 pub const VERSION: &str = "Version";
@@ -237,7 +259,11 @@ pub const FORGET: &str = "Forget";
 pub const KEEP: &str = "Keep it";
 
 pub fn added(when: &str) -> String {
-    format!("Added {when}.")
+    if when.is_empty() {
+        String::new()
+    } else {
+        format!("Added {when}.")
+    }
 }
 pub fn forget(it: &str) -> String {
     format!("Forget {}?", the(it))

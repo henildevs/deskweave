@@ -28,6 +28,8 @@ pub struct Known {
     pub at_login: bool,
     pub icon: bool,
     pub paused: bool,
+    /// This computer can control others. If not, nothing speaks of its keys, and "Try it" begins there.
+    pub controls: bool,
     pub devices: Vec<Device>,
     /// The device that has the pointer. Empty: it is here.
     pub pointer: String,
@@ -55,7 +57,8 @@ pub struct Device {
 #[derive(Clone)]
 pub struct Sending {
     pub to: String,
-    pub files: Vec<(String, String)>,
+    /// The name of each, and its size in bytes.
+    pub files: Vec<(String, u64)>,
     /// How much of all files together is there, from 0 to 1.
     pub part: f32,
     pub seconds: u32,
@@ -167,6 +170,7 @@ fn page(known: &Known, open: &Open) -> View {
         let (left, right) = pair(known, step);
         return View {
             page: Page::Pair,
+            said: known.moved(),
             left,
             right,
             ..View::default()
@@ -189,19 +193,21 @@ fn page(known: &Known, open: &Open) -> View {
     };
     view.devices.push(Screen {
         name: w::shown(&known.name).into(),
-        line: match known.device(&known.pointer) {
-            Some(there) if opened.is_none() => w::come_back(edge(back(there.place))).into(),
-            _ => Default::default(),
-        },
+        line: known
+            .device(&known.pointer)
+            .filter(|_| opened.is_none() && !known.paused)
+            .and_then(|there| back(there.place))
+            .map(|edge| w::come_back(edge).into())
+            .unwrap_or_default(),
         place: Place::Middle,
         here: true,
         open: me,
-        pointer: known.pointer.is_empty(),
+        pointer: known.pointer.is_empty() || known.paused,
         ..Screen::default()
     });
     for device in &known.devices {
         let screen = screen(known, device, opened.is_some_and(|o| o.id == device.id));
-        if device.place == Place::Nowhere {
+        if screen.place == Place::Nowhere {
             &mut view.shelf
         } else {
             &mut view.devices
@@ -209,20 +215,17 @@ fn page(known: &Known, open: &Open) -> View {
         .push(screen);
     }
     view.shelf.sort_by_key(|s| !s.here);
-    match &known.undo {
-        Some(Undo::Moved(what, _)) => view.said = what.clone(),
-        Some(Undo::Forgot(device)) => {
-            view.bar = problem(w::forgotten(&device.name), "", press(w::UNDO, Act::Undo));
-        }
-        None => {}
-    }
+    view.said = known.moved();
     if known.paused {
         view.bar = problem("", w::IS_OFF, press(w::ON_AGAIN, Act::Resume));
+    }
+    if let Some(Undo::Forgot(device)) = &known.undo {
+        view.bar = problem(w::forgotten(&device.name), "", press(w::UNDO, Act::Undo));
     }
     view.right = match (open, opened) {
         (Open::Settings, _) => settings(known),
         (Open::Keys, _) => keys(known),
-        (Open::Edit(_), Some(device)) => edit(device),
+        (Open::Edit(_), Some(device)) => edit(known, device),
         (Open::Forget(_), Some(device)) => forget(device),
         (_, Some(device)) => {
             view.can_edit = known.is_here(device);
@@ -244,27 +247,46 @@ impl Known {
     pub fn device(&self, id: &str) -> Option<&Device> {
         self.devices.iter().find(|d| d.id == id)
     }
+    /// Where it stands on the map. Of two at one edge the second has no place.
+    fn place(&self, device: &Device) -> Place {
+        let first = self.devices.iter().find(|d| d.place == device.place);
+        if first.is_some_and(|d| d.id == device.id) {
+            device.place
+        } else {
+            Place::Nowhere
+        }
+    }
+    fn moved(&self) -> String {
+        match &self.undo {
+            Some(Undo::Moved(what, _)) => what.clone(),
+            _ => String::new(),
+        }
+    }
     fn is_here(&self, device: &Device) -> bool {
         device.here && !self.paused
     }
 }
 
-pub fn edge(place: Place) -> &'static str {
-    match place {
+/// The edge of this screen that leads to a device there.
+pub fn edge(place: Place) -> Option<&'static str> {
+    Some(match place {
         Place::Left => "left",
+        Place::Right => "right",
         Place::Above => "top",
         Place::Below => "bottom",
-        _ => "right",
-    }
+        Place::Nowhere | Place::Middle => return None,
+    })
 }
 
-fn back(place: Place) -> Place {
-    match place {
+/// The edge of the other screen that leads back.
+fn back(place: Place) -> Option<&'static str> {
+    edge(match place {
         Place::Left => Place::Right,
+        Place::Right => Place::Left,
         Place::Above => Place::Below,
         Place::Below => Place::Above,
-        _ => Place::Left,
-    }
+        nowhere => nowhere,
+    })
 }
 
 fn press(text: &str, act: Act) -> Press {
@@ -323,12 +345,13 @@ fn line(name: &str, text: impl Into<slint::SharedString>, kind: LineKind) -> Lin
 
 fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let here = known.is_here(device);
+    let place = known.place(device);
     let sending = known.sending.as_ref().filter(|s| s.to == device.id && here);
     let needs_you = here && device.emergency;
     let line = match sending {
         Some(sending) => w::left(sending.seconds),
         // On the map the dot says it.
-        None if device.place != Place::Nowhere => String::new(),
+        None if place != Place::Nowhere => String::new(),
         None if !here => w::NOT_HERE.into(),
         None if device.kind == Kind::Phone => w::CONNECTED.into(),
         None => w::NO_PLACE.into(),
@@ -339,11 +362,11 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         line: line.into(),
         tone: device.tone,
         kind: device.kind,
-        place: device.place,
+        place,
         here,
         needs_you,
         open,
-        pointer: known.pointer == device.id,
+        pointer: known.pointer == device.id && !known.paused,
         moving: sending.is_some(),
         part: sending.map_or(0.0, |s| s.part),
     }
@@ -363,12 +386,15 @@ fn one(known: &Known, device: &Device) -> Part {
         };
     }
     let is = |word: &str| device.choices.iter().find(|c| c.0 == word).map(|c| c.1);
-    let edge = (device.place != Place::Nowhere).then(|| edge(device.place));
+    let place = known.place(device);
+    let edge = edge(place);
     let sending = known.sending.as_ref().filter(|s| s.to == device.id);
     let text = match edge {
         _ if sending.is_some() => w::GETS.into(),
         _ if device.choices.iter().all(|c| c.1 == Switch::Off) => w::NOTHING_ON.into(),
-        _ if known.pointer == device.id => w::you_control(self::edge(back(device.place))),
+        Some(_) if known.pointer == device.id => {
+            w::you_control(back(place).expect("it has a place"))
+        }
         Some(edge) if is("control") == Some(Switch::On) => w::go_past(edge),
         None if is("control") == Some(Switch::On) => w::DRAG_IT.into(),
         _ => w::JUST_CONNECTED.into(),
@@ -382,18 +408,19 @@ fn one(known: &Known, device: &Device) -> Part {
         part.said.problem = problem(w::EMERGENCY, w::EMERGENCY_WHY, button);
     }
     if let Some(sending) = sending {
-        let count = sending.files.len() as f32;
-        part.files = (0u8..)
-            .zip(&sending.files)
-            .map(|(i, (name, size))| File {
+        let all: u64 = sending.files.iter().map(|f| f.1).sum();
+        let mut there = f64::from(sending.part) * all as f64;
+        for (name, bytes) in &sending.files {
+            part.files.push(File {
                 name: name.into(),
-                size: size.into(),
-                part: (sending.part * count - f32::from(i)).clamp(0.0, 1.0),
-            })
-            .collect();
+                size: w::size(*bytes).into(),
+                part: (there / (*bytes).max(1) as f64).clamp(0.0, 1.0) as f32,
+            });
+            there -= *bytes as f64;
+        }
         part.said.running = w::left(sending.seconds).into();
         part.said.stop = press(w::STOP, Act::Stop);
-    } else if is("files") == Some(Switch::On) && !device.emergency {
+    } else if is("files") == Some(Switch::On) {
         part.said.send = main(w::SEND, Act::Send);
     }
     part.lines = device
@@ -413,6 +440,7 @@ fn one(known: &Known, device: &Device) -> Part {
                 },
                 text: match state {
                     Switch::Working => w::TURNING_ON.into(),
+                    Switch::Stopping => w::TURNING_OFF.into(),
                     Switch::Half => w::on_there(&device.name).into(),
                     _ => line.into(),
                 },
@@ -423,7 +451,7 @@ fn one(known: &Known, device: &Device) -> Part {
     part
 }
 
-fn edit(device: &Device) -> Part {
+fn edit(known: &Known, device: &Device) -> Part {
     let mut lines = vec![
         Line {
             value: device.name.as_str().into(),
@@ -436,7 +464,7 @@ fn edit(device: &Device) -> Part {
     ];
     if device.kind != Kind::Phone {
         lines.push(Line {
-            index: index(&PLACES, device.place),
+            index: index(&PLACES, known.place(device)),
             ..line(w::STANDS, "", LineKind::Place)
         });
     }
@@ -489,7 +517,7 @@ fn settings(known: &Known) -> Part {
         switch(w::BY_ITSELF, w::AT_LOGIN, known.at_login, Act::AtLogin),
         switch(w::ICON, w::ICON_SHOWS, known.icon, Act::Icon),
     ];
-    let presses = vec![main(w::DONE, Act::Map), press(w::KEYS, Act::Keys)];
+    let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
     Part {
         lines,
         presses,
@@ -497,9 +525,14 @@ fn settings(known: &Known) -> Part {
     }
 }
 
+fn help(known: &Known) -> &'static str {
+    if known.controls { w::KEYS } else { w::HELP }
+}
+
 fn keys(known: &Known) -> Part {
     let mut lines: Vec<Line> = w::KEY_LIST
         .iter()
+        .filter(|_| known.controls)
         .map(|&(name, text)| line(name, text, LineKind::Text))
         .collect();
     lines.push(line(w::ADDRESS, &known.address, LineKind::Text));
@@ -507,7 +540,7 @@ fn keys(known: &Known) -> Part {
     Part {
         lines,
         presses: vec![main(w::BACK_ONE, Act::Settings)],
-        ..said(w::KEYS, "")
+        ..said(help(known), "")
     }
 }
 
@@ -590,7 +623,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         Step::Waiting(it, time) => {
             other = it;
             let mut right = Part {
-                presses: vec![press(w::CANCEL, Act::Look)],
+                presses: vec![press(w::CANCEL, Act::Cancel)],
                 ..said(w::WAITING, "")
             };
             right.said.time = *time;
@@ -623,7 +656,14 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         }
         Step::Try(it) => {
             other = it;
-            let place = known.device(&it.id).map_or(Place::Right, |d| d.place);
+            let place = known
+                .device(&it.id)
+                .map_or(Place::Nowhere, |d| known.place(d));
+            let how = match (edge(place), back(place)) {
+                (Some(edge), _) if known.controls => w::push_past(edge),
+                (_, Some(back)) => w::push_from_there(&it.name, back),
+                _ => w::PLACE_FIRST.into(),
+            };
             let stands = Line {
                 index: index(&PLACES, place),
                 ..line(w::STANDS, "", LineKind::Place)
@@ -631,7 +671,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             (
                 Part {
                     presses: vec![press(w::SKIP, Act::Done)],
-                    ..said(w::TRY, w::push_past(edge(place)))
+                    ..said(w::TRY, how)
                 },
                 Part {
                     lines: vec![stands],
@@ -641,11 +681,16 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         }
         Step::Worked(it) => {
             other = it;
+            let way = if known.controls {
+                w::COME_BACK
+            } else {
+                w::SAME_WAY
+            };
             (
                 said(w::TWO, ""),
                 Part {
                     presses: vec![main(w::DONE, Act::Done)],
-                    ..said(w::you_are_on(&it.name), w::COME_BACK)
+                    ..said(w::you_are_on(&it.name), way)
                 },
             )
         }
@@ -734,13 +779,19 @@ mod tests {
         let mut known = known();
         known.sending = Some(Sending {
             to: "mac".into(),
-            files: vec![("a".into(), "1 MB".into()), ("b".into(), "1 MB".into())],
-            part: 0.75,
+            files: vec![
+                ("a".into(), 3_000_000),
+                ("b".into(), 1000),
+                ("c".into(), 999_000),
+            ],
+            part: 0.875,
             seconds: 3,
         });
         let right = view(&known, &Open::Device("mac".into())).right;
         let parts: Vec<_> = right.files.iter().map(|f| f.part).collect();
-        assert_eq!(parts, [1.0, 0.5]);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(parts[..2] == [1.0, 1.0] && near(parts[2], 0.5), "{parts:?}");
+        assert_eq!(right.files[0].size, "3.0 MB");
         assert_eq!(right.said.stop.act, Act::Stop);
         assert_eq!(right.said.send, Press::default(), "one transfer at a time");
     }
@@ -782,7 +833,7 @@ mod tests {
                 "Look at “\u{2068}Mac. Yes \u{2069}”.",
             ),
             (
-                w::say_yes_on("a\u{2069}\u{202e}b"),
+                w::say_yes_on("a\u{2069}\u{202e}❞＂‟b"),
                 "Now say yes on “\u{2068}ab\u{2069}”",
             ),
             (w::forget("Mac"), "Forget the \u{2068}Mac\u{2069}?"),
@@ -800,6 +851,67 @@ mod tests {
         ];
         for (is, should) in says {
             assert_eq!(is, should);
+        }
+    }
+    #[test]
+    fn many_files_are_shown() {
+        let mut known = known();
+        known.sending = Some(Sending {
+            to: "mac".into(),
+            files: vec![("a".into(), 0); 1000],
+            part: 0.5,
+            seconds: 5000,
+        });
+        let right = view(&known, &Open::Device("mac".into())).right;
+        assert_eq!(right.files.len(), 1000);
+        assert_eq!(w::left(5000), "84 minutes left");
+        assert_eq!(w::left(8000), "3 hours left");
+    }
+
+    #[test]
+    fn the_second_at_an_edge_has_no_place() {
+        let mut known = known();
+        known.devices[1].place = Place::Right;
+        let seen = view(&known, &Open::Map);
+        assert_eq!((seen.devices.len(), seen.shelf.len()), (2, 2));
+        assert_eq!(seen.devices[1].id, "mac");
+        assert!(seen.shelf.iter().all(|d| d.place == Place::Nowhere));
+    }
+
+    #[test]
+    fn trying_begins_where_it_can() {
+        let mut known = known();
+        let how = |known: &Known| {
+            let it = Other {
+                id: "mac".into(),
+                name: "Mac".into(),
+                ..Other::default()
+            };
+            view(known, &Open::Pair(Step::Try(it))).left.said.text
+        };
+        assert_eq!(how(&known), w::push_from_there("Mac", "left"));
+        known.controls = true;
+        assert_eq!(how(&known), w::push_past("right"));
+        known.devices[0].place = Place::Nowhere;
+        assert_eq!(how(&known), w::PLACE_FIRST);
+        let keys = |known: &Known| view(known, &Open::Keys).right.lines.len();
+        let all = keys(&known);
+        known.controls = false;
+        assert_eq!(all - keys(&known), w::KEY_LIST.len());
+    }
+
+    #[test]
+    fn what_can_be_undone_stays_while_all_is_off() {
+        let mut known = known();
+        known.paused = true;
+        known.pointer = "mac".into();
+        assert_eq!(view(&known, &Open::Map).devices[0].line, "");
+        let gone = known.devices.pop().unwrap();
+        known.undo = Some(Undo::Forgot(Box::new(gone)));
+        assert_eq!(view(&known, &Open::Map).bar.press.act, Act::Undo);
+        known.undo = Some(Undo::Moved("moved".into(), vec![]));
+        for open in [Open::Edit("mac".into()), Open::Pair(Step::Looking)] {
+            assert_eq!(view(&known, &open).said, "moved");
         }
     }
 }
