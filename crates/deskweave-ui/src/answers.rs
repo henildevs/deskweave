@@ -200,11 +200,18 @@ pub fn press(text: &str, act: Act, of: &str) -> Press {
     }
 }
 
-/// The files that this computer sends now.
+/// The files that this computer sends now, or next.
 pub fn transfer(all: &Value) -> Option<&Value> {
-    let is_it =
-        |t: &&Value| t["direction"] == "out" && t["state"] == "running" && t["kind"] == "file";
-    list(&all["files"]["transfers"]).find(is_it)
+    let first = |state: &str| {
+        let is_it =
+            |t: &&Value| t["direction"] == "out" && t["state"] == state && t["kind"] == "file";
+        list(&all["files"]["transfers"]).filter(is_it).last()
+    };
+    first("running").or_else(|| first("waiting"))
+}
+
+pub fn transfer_of<'a>(all: &'a Value, number: &Value) -> Option<&'a Value> {
+    list(&all["files"]["transfers"]).find(|t| t["id"] == *number)
 }
 
 /// `now`: the seconds since 1970.

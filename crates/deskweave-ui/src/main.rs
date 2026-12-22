@@ -2,6 +2,7 @@
 //! Start, one window, and what each press does. The daemon has the state; here is only what it does
 //! not have: what is open, what is working, and what can be taken back.
 mod answers;
+mod chooser;
 mod daemon;
 #[cfg(all(test, target_os = "linux"))]
 mod real;
@@ -14,6 +15,7 @@ use slint::ComponentHandle;
 use slint::winit_030::{WinitWindowAccessor, winit::window::UserAttentionType};
 use std::cell::RefCell;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -67,6 +69,8 @@ struct Desk {
     skip: Vec<String>,
     /// The transfer that runs, when we first saw it, and how much of it was there then.
     speed: Option<(u64, Instant, f64)>,
+    /// What this window sent last: the number of the transfer, and its files.
+    sent: Option<(Value, Vec<(String, u64)>)>,
 }
 
 thread_local!(static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) });
@@ -138,6 +142,22 @@ fn in_window(change: impl FnOnce(&mut Desk) + Send + 'static) {
 
 fn later(time: Duration, change: impl FnOnce(&mut Desk) + 'static) {
     slint::Timer::single_shot(time, move || with(change));
+}
+
+/// Asks for files, or for one folder. Their sizes are read here and not in the window: the disk may
+/// sleep.
+fn choose(folder: bool, then: impl FnOnce(&mut Desk, Vec<(PathBuf, u64)>) + Send + 'static) {
+    chooser::choose(folder, move |chosen| {
+        let sized = |path: PathBuf| {
+            let bytes = path.metadata().map_or(0, |file| file.len());
+            (path, bytes)
+        };
+        let chosen = chosen.map(|paths| paths.into_iter().map(sized).collect());
+        in_window(move |desk| match chosen {
+            Ok(chosen) => then(desk, chosen),
+            Err(_) => desk.say(w::NO_CHOOSER.into()),
+        });
+    });
 }
 
 fn bar(text: String, button: &str, of: &str) -> Problem {
@@ -218,6 +238,7 @@ impl Desk {
             ends: None,
             skip: Vec::new(),
             speed: None,
+            sent: None,
         }
     }
 
@@ -273,6 +294,14 @@ impl Desk {
             let new = (id, Instant::now(), t["bytesDone"].as_f64()?);
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
+        let sent = self.sent.as_ref();
+        if let Some(sent) = sent.and_then(|sent| answers::transfer_of(&self.all, &sent.0))
+            && sent["state"] == "failed"
+        {
+            let [why, said] = ["why", "error"].map(|key| answers::text(&sent[key]));
+            self.sent = None;
+            self.explain(&why, &said);
+        }
     }
 
     /// Connecting goes on by itself when something was answered here or there.
@@ -463,9 +492,13 @@ impl Desk {
             }
         });
         if let Some((why, text)) = wrong {
-            let problem = answers::explain(&why, &text);
-            self.say(format!("{}. {}", problem.title, problem.text));
+            self.explain(&why, &text);
         }
+    }
+
+    fn explain(&mut self, why: &str, said: &str) {
+        let problem = answers::explain(why, said);
+        self.say(format!("{}. {}", problem.title, problem.text));
     }
 
     fn say(&mut self, text: String) {
@@ -500,7 +533,12 @@ impl Desk {
             }
             Act::All => self.all_three(id),
             Act::Choice => self.switch(id, of),
-            Act::Send | Act::Folder => self.say(w::NO_CHOOSER.into()),
+            Act::Send => choose(false, |desk, files| desk.send(id, files)),
+            Act::Folder => choose(true, |desk, folder| {
+                if let Some((path, _)) = folder.first() {
+                    desk.set("files", json!({ "folder": path.to_string_lossy() }));
+                }
+            }),
             Act::Stop => {
                 if let Some(number) = answers::transfer(&self.all).map(|t| t["id"].clone()) {
                     self.set("files", json!({ "cancel": number }));
@@ -726,6 +764,27 @@ impl Desk {
         });
     }
 
+    fn send(&mut self, id: String, files: Vec<(PathBuf, u64)>) {
+        if files.is_empty() {
+            return;
+        }
+        // JSON has only text, so a name that is none cannot be sent.
+        let paths: Option<Vec<_>> = files.iter().map(|f| f.0.to_str()).collect();
+        let Some(paths) = paths else {
+            return self.explain("cannot_read", "");
+        };
+        let steps = vec![("send", json!({ "id": id, "paths": paths }))];
+        self.press(steps, |desk, said| {
+            if let Some(Ok(answer)) = said.first() {
+                let name = |path: PathBuf| Some(path.file_name()?.to_string_lossy().into_owned());
+                let files = files.into_iter();
+                let files = files.map(|(path, bytes)| (name(path).unwrap_or_default(), bytes));
+                desk.sent = Some((answer["transfer"].clone(), files.collect()));
+            }
+            desk.complain(said);
+        });
+    }
+
     /// Two computers change places if somebody stands there already.
     fn put(&mut self, id: &str, place: Place) {
         let was = self.known().devices;
@@ -803,6 +862,17 @@ impl Desk {
             let rest = (number(&transfer["bytes"]) - done).max(0.0);
             let speed = (done - before) / since.elapsed().as_secs_f64().max(0.1);
             sending.seconds = (rest / speed.max(1.0)).ceil() as u32;
+            // Of a transfer that this window did not start, only the sums are known.
+            if let Some((_, files)) = self.sent.as_ref().filter(|sent| sent.0 == transfer["id"]) {
+                let bytes = |f: &(String, u64)| f.1 as f64;
+                let there = transfer["filesDone"].as_u64().unwrap_or(0) as usize;
+                let sum: f64 = files.iter().take(there).map(bytes).sum();
+                let now = files.get(there).map_or(1.0, bytes).max(1.0);
+                let now = ((done - sum) / now).clamp(0.0, 1.0);
+                sending.part = ((there as f64 + now) / files.len() as f64) as f32;
+                let file = |f: &(String, u64)| (f.0.clone(), w::size(f.1));
+                sending.files = files.iter().map(file).collect();
+            }
         }
         known.theme = self.look.unwrap_or(known.theme);
         known.undo.clone_from(&self.undo);

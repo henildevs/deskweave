@@ -260,7 +260,8 @@ pub const LOST: &str = "The connection was lost";
 pub const LOST_WHY: &str = "Your pointer was there. It is back here.";
 pub const DRIVEN: &str = "It uses this computer now";
 pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
-pub const NO_CHOOSER: &str = "This window cannot choose files yet. In a terminal: deskweave send, or deskweave files folder.";
+pub const NO_CHOOSER: &str = "This desktop has no dialog for files. In a terminal: deskweave send, \
+     or deskweave files folder.";
 
 pub fn forgot_us(it: &str) -> String {
     format!("{} does not know this computer any more.", start(&the(it)))

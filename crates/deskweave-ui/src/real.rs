@@ -4,6 +4,7 @@
 //!
 //! It needs `Xvfb`, and the daemon that was built before: `DESKWEAVED=/path/to/deskweaved`.
 use super::*;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command};
@@ -230,6 +231,80 @@ fn one() {
             d.busy.is_empty() && d.it().is_some_and(|it| it.here)
         });
 
+        // Files: two that are stopped on their way, one that arrives, and a folder, which cannot.
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("set"));
+        fs::write(home.join("a b.txt"), "hello").expect("written");
+        let big = fs::File::create(home.join("big.bin")).expect("created");
+        big.set_len(1 << 30).expect("it is only a number");
+        let choose = |names: &[&str]| {
+            let paths: Vec<_> = names
+                .iter()
+                .map(|n| home.join(n).display().to_string())
+                .collect();
+            tell("choose", &paths.join("\n"));
+        };
+        let files = |d: &Desk| view(&d.known(), &d.shown()).right.files;
+        choose(&["a b.txt", "big.bin"]);
+        press(Act::Send, "");
+        until("the second file moves", move |d| {
+            let files = files(d);
+            files.len() == 2
+                && files[0].part == 1.0
+                && files[1].part > 0.0
+                && files[1].size == "1.1 GB"
+        });
+        press(Act::Stop, "");
+        until("it was stopped", move |d| {
+            files(d).is_empty() && d.all["files"]["transfers"][0]["state"] == "cancelled"
+        });
+        choose(&["a b.txt"]);
+        press(Act::Send, "");
+        until("it arrived", |d| {
+            d.all["files"]["transfers"][0]["state"] == "done"
+        });
+        let arrived = home.with_file_name("b").join("Downloads/a b.txt");
+        assert_eq!(fs::read_to_string(arrived).expect("it is there"), "hello");
+        choose(&["."]);
+        press(Act::Send, "");
+        let title = w::why("is_folder").expect("a known word").0;
+        until("a folder cannot be sent", move |d| {
+            d.bar
+                .as_ref()
+                .is_some_and(|bar| bar.text.starts_with(title))
+        });
+        press(Act::Settings, "");
+        choose(&["run"]);
+        press(Act::Folder, "");
+        until("another folder", |d| d.known().folder.ends_with("/a/run"));
+        choose(&[]);
+        press(Act::Folder, "");
+
+        // This computer. The first part of the daemon's plan does not have it yet.
+        if look(|d| d.all["settings"].is_object()) {
+            press(Act::Theme, "2");
+            until("dark", |d| d.all["settings"]["look"] == "dark");
+            press(Act::Name, "New desk");
+            until("the name counts later", |d| {
+                d.bar.as_ref().is_some_and(|bar| bar.press.of == "restart")
+                    && d.known().name == "New desk"
+            });
+            press(Act::Resume, "restart");
+            until("the name counts", |d| {
+                d.all["settings"]["name"] == "New desk"
+            });
+            until("connected with it", |d| d.it().is_some_and(|it| it.here));
+            assert!(cli(&["pause", "on"]));
+            until("turned off", |d| {
+                view(&d.known(), &Open::Map).bar.text == w::IS_OFF && !d.away.is_some()
+            });
+            press(Act::Resume, "");
+            until("turned on again", |d| {
+                !d.known().paused && d.it().is_some_and(|it| it.here)
+            });
+        }
+        let pid = daemon_pid();
+        press(Act::Open, &id);
+
         // Moving, and back.
         press(Act::Edit, "");
         press(Act::Place, "2");
@@ -343,6 +418,13 @@ fn other() {
         until("only this side shares the clipboard", |d| {
             d.choice("clipboard") == Some(Switch::Half)
         });
+        let id = look(|d| d.it().map(|it| it.id)).expect("it is there");
+        press(Act::Open, &id);
+        press(Act::Send, "");
+        until("no dialog for files here", |d| {
+            d.bar.as_ref().is_some_and(|bar| bar.text == w::NO_CHOOSER)
+        });
+        press(Act::Map, "");
         tell("half", "");
 
         wait_for("forgot 3");
@@ -368,6 +450,42 @@ fn second() {
     assert!(start.elapsed() < Duration::from_secs(5));
 }
 
+/// The desktop: its dialog chooses what stands in the file `choose`.
+struct Portal(std::path::PathBuf);
+
+#[zbus::interface(name = "org.freedesktop.portal.FileChooser")]
+impl Portal {
+    async fn open_file(
+        &self,
+        _parent: String,
+        title: String,
+        options: HashMap<String, zbus::zvariant::OwnedValue>,
+        #[zbus(header)] call: zbus::message::Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
+    ) -> zbus::zvariant::OwnedObjectPath {
+        let folder = bool::try_from(&options["directory"]).expect("a bool");
+        assert_eq!(bool::try_from(&options["multiple"]), Ok(!folder));
+        assert_eq!(title, if folder { w::RECEIVED } else { w::SEND });
+        let chosen = fs::read_to_string(&self.0).expect("it was written before");
+        let uri = |path: &str| format!("file://{}", path.replace(' ', "%20"));
+        let uris: Vec<_> = chosen.lines().map(uri).collect();
+        let sender = call
+            .sender()
+            .expect("a name")
+            .trim_start_matches(':')
+            .replace('.', "_");
+        let request = format!("/org/freedesktop/portal/desktop/request/{sender}/deskweave");
+        let answer = (
+            u32::from(uris.is_empty()),
+            HashMap::from([("uris", zbus::zvariant::Value::from(uris))]),
+        );
+        let (interface, none) = ("org.freedesktop.portal.Request", None::<&str>);
+        let told = bus.emit_signal(none, &*request, interface, "Response", &answer);
+        told.await.expect("told");
+        request.try_into().expect("a path")
+    }
+}
+
 /// Ends with the test, however it ends.
 struct Program(Child);
 impl Drop for Program {
@@ -384,6 +502,18 @@ fn two_computers() {
     };
     let folder = std::env::temp_dir().join(format!("deskweave-ui-{}", std::process::id()));
     fs::create_dir_all(folder.join("meet")).expect("a folder");
+    let mut bus = Command::new("dbus-daemon");
+    bus.args(["--session", "--print-address", "--nofork"])
+        .stdout(std::process::Stdio::piped());
+    let mut bus = Program(bus.spawn().expect("dbus-daemon"));
+    let mut address = String::new();
+    let said = bus.0.stdout.take().expect("piped");
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(said), &mut address).expect("read");
+    let portal = Portal(folder.join("meet/choose"));
+    let portal = zbus::connection::Builder::address(address.trim())
+        .and_then(|b| b.name("org.freedesktop.portal.Desktop"))
+        .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", portal));
+    let _portal = zbus::block_on(portal.expect("right names").build()).expect("a portal");
     let mut screens = Vec::new();
     let mut windows = Vec::new();
     for (me, role, display, port, theirs) in [
@@ -408,6 +538,14 @@ fn two_computers() {
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", home.join("run"))
             .env("MEET", folder.join("meet"))
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                if me == "a" {
+                    address.trim()
+                } else {
+                    "unix:path=/none"
+                },
+            )
             .env("DESKWEAVE_TEST_MODE", "1")
             .env("DESKWEAVE_TCP_PORT", "0")
             .env("DESKWEAVE_MDNS_PORT", "0")
