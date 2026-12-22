@@ -143,6 +143,7 @@ fn a_policy_locks_features_off() {
         "mdns",
         "clipboard",
         "files-receive",
+        "files-send",
         "kvm-receive",
         "kvm-send",
         "from-the-future",
@@ -208,14 +209,14 @@ fn a_policy_locks_features_off() {
 /// Driving others and being driven are locked one by one.
 #[test]
 #[cfg(all(feature = "kvm", target_os = "linux"))]
-fn a_policy_locks_one_half_of_kvm() {
+fn a_policy_locks_one_half_of_kvm_and_files() {
     for (locked, other) in [("receive", "send"), ("send", "receive")] {
         let tmp = DaemonGuard::new_temp();
         let folder = tmp.path().join("policy");
         fs::create_dir(&folder).expect("mkdir");
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("chmod");
         let policy = folder.join("policy.json");
-        let off = json!({ "off": [format!("kvm-{locked}")] });
+        let off = json!({ "off": [format!("kvm-{locked}"), format!("files-{locked}")] });
         fs::write(&policy, off.to_string()).expect("write policy");
         fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
         let opts = DaemonOptions {
@@ -231,6 +232,14 @@ fn a_policy_locks_one_half_of_kvm() {
         let (ok, text) = cli(&d, &format!("kvm {other} on"));
         assert!(ok && text.contains(&format!("{other} on")), "{text}");
         assert!(text.contains(&format!("{locked} off")), "{text}");
+        if cfg!(feature = "files") {
+            let (ok, text) = cli(&d, &format!("feature on files-{locked}"));
+            assert!(!ok && text.contains("by your administrator"), "{text}");
+            let (ok, text) = cli(&d, &format!("feature on files-{other}"));
+            assert!(ok, "{text}");
+            let (ok, text) = cli(&d, "files");
+            assert!(ok && text.contains(&format!("{locked}: ")), "{text}");
+        }
     }
 }
 

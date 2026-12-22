@@ -151,7 +151,7 @@ fi
 start idle '{}'
 if [[ -z "$MINIMAL" ]]; then
   start clipboard '{"clipboard":{"sync":true}}' 2
-  start files '{"files":{"receive":true}}' 4
+  start files '{"files":{"receive":true,"send":true}}' 4
   if [[ "$OS" == "Linux" ]]; then  # CI cannot give a Mac the permission to inject input
     start kvm '{"kvm":{"receive":true}}' 3
     start driving '{"kvm":{"send":true}}' 4
@@ -165,6 +165,7 @@ cli idle status >/dev/null
 # A daemon that does not do its work would look wonderfully light.
 if [[ -z "$MINIMAL" ]]; then
   wait_for "receiving files" says files "receive: on" files
+  wait_for "sending files" says files "send:    on" files
   wait_for "clipboard sync" says clipboard "sync on" clipboard
   if [[ "$OS" == "Linux" ]]; then
     wait_for "the X11 clipboard" says clipboard "backend x11" clipboard
@@ -196,7 +197,7 @@ for name in $DAEMONS; do
   case "$name" in
     idle) when="idle" ;;
     clipboard) when="clipboard sync on" ;;
-    files) when="receiving files on" ;;
+    files) when="receiving and sending files on" ;;
     kvm) when="receiving input on" ;;
     driving) when="driving a neighbour on, pointer at home" ;;
   esac

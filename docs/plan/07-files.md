@@ -365,7 +365,8 @@ and removed when the feature is turned off. From `linux/sendto.js`:
   it would turn into two paths, and the second could be any file.
 - The scripts and the Dolphin file are executable. A file manager is installed if its program is on
   `PATH`, or in `/usr/bin:/bin` if that is empty.
-- Two devices with the same name: the second gets the first 4 characters of its ID.
+- Devices with the same name: each shows its whole ID. A name is too short to hold one, so no device
+  can take over the entry of another by a new name.
 - Every file has the line `# Made by Deskweave`. Only files with that line are replaced or removed.
 - Thunar is left out: its actions live in one file that belongs to the user. macOS gets a Share
   extension with the `.app` (plan 18).

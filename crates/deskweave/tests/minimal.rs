@@ -40,6 +40,7 @@ fn missing_features_say_so_and_keep_their_settings() {
     for (cmd, setting, id) in [
         ("clipboard", "sync", "clipboard"),
         ("files", "receive", "files-receive"),
+        ("send", "paths", "files-send"),
         ("kvm", "receive", "kvm-receive"),
     ] {
         for args in [json!({}), json!({ setting: false })] {

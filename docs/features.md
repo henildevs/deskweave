@@ -9,6 +9,7 @@
 | `clipboard` | shares copied text | off |
 | `clipboard-images` | shares copied images; needs `clipboard` | off |
 | `files-receive` | receives files, links and texts that a paired device shares with this computer | off |
+| `files-send` | sends files and links that you choose to a paired device | off |
 | `kvm-receive` | lets a paired computer control the mouse and keyboard here | off |
 | `kvm-send` | moves the mouse and keyboard here over to a paired computer (Linux) | off |
 
@@ -39,6 +40,30 @@ KDE Connect app of your phone, or on another computer.
 - "Size unknown" means that the sender did not say how large the file is, so it may be incomplete.
 - About 100 MB of the disk always stay free. A file that needs more is refused.
 
+## Sending files
+
+`deskweave feature on files-send` turns it on. Then:
+
+```sh
+deskweave send "My phone" photo.jpg notes.pdf https://example.org/
+```
+
+- The device is its name, its ID, or the start of its ID. It must be paired and connected.
+- What starts with `http://` or `https://` is a link. After `--`, everything is a file.
+- If one file is missing, or is a folder, nothing at all is sent. Folders cannot be sent yet.
+- **"Sent" means that all bytes left this computer.** The other device does not confirm that it has
+  saved them.
+- Ctrl-C ends only the display. `deskweave files` shows what is going on, and
+  `deskweave files cancel <number>` stops it. With `--no-wait`, the command returns at once.
+- One selection after the other goes to a device; up to 16 more wait. If a file fails, those behind
+  it in the same selection are not sent.
+- On Linux, each paired device also gets an entry `Send to <name> (Deskweave)` in Files (under
+  Scripts), Caja (Scripts), Nemo and Dolphin, if they are installed. Turning the feature off removes
+  the entries. Only files with the line `# Made by Deskweave` are ever changed or removed. An error
+  is not shown there; `deskweave files` lists transfers that failed.
+- "... did not fetch the file": a firewall on this computer may block `deskweaved`, or receiving
+  files is off on the other device.
+
 ## When a setting cannot be saved
 
 If the setting cannot be saved, turning off still works, with a warning that the feature will be
@@ -47,6 +72,11 @@ on again after a restart. Turning on fails.
 If a copied image does not arrive, look at `deskweave clipboard` on both computers. It says if images
 are off on that computer. On the computer that sent the image, it says after 30 seconds if the image
 was not fetched.
+
+An image or a file is fetched from the computer that sends it. If a firewall there blocks incoming
+connections, it does not arrive. Text, pairing, and mouse and keyboard still work if that computer
+made the connection. Deskweave does not change firewall settings and does not go around them: only
+the owner or administrator of the computer can allow `deskweaved`.
 
 ## Using one mouse and keyboard for two computers
 
@@ -107,6 +137,6 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 |---|---|
 | `mdns` | `mdns` |
 | `clipboard` | `clipboard`, `clipboard-images` |
-| `files` | `files-receive` |
+| `files` | `files-receive`, `files-send` |
 | `kvm` | `kvm-receive`, `kvm-send` |
 | `kvm-portal` | control of GNOME and KDE on Wayland; needs `kvm` |

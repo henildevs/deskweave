@@ -88,6 +88,8 @@ impl Default for KvmConfig {
 pub struct FilesConfig {
     #[serde(default)]
     pub receive: bool,
+    #[serde(default)]
+    pub send: bool,
     /// Empty: Downloads.
     #[serde(default)]
     pub folder: String,

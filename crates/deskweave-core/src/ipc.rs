@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 pub const IPC_VERSION: u32 = 2;
-pub const MAX_LINE: usize = 65536;
+/// Without the line end. Large enough for the paths of some thousand files.
+pub const MAX_LINE: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {

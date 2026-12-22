@@ -134,7 +134,9 @@ impl DaemonGuard {
             .stderr(Stdio::piped());
 
         // Nor their files: received ones go to a Downloads folder below the test's own home.
-        cmd.env("HOME", tmp.path()).env_remove("XDG_CONFIG_HOME");
+        cmd.env("HOME", tmp.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME");
         // Never the desktop of whoever runs the tests: its clipboard, its screen, or its session
         // bus, where receiving input opens a permission window.
         cmd.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")

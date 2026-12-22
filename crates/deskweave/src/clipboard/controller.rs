@@ -303,6 +303,7 @@ impl ClipboardController {
                 let limits = self.payload_state.limits;
                 let sync = Rc::clone(&self.sync);
                 let cmd_tx = self.cmd_tx.borrow().clone();
+                let name = device_name(link_ctx, &device_id);
                 self.transfers.spawn(async move {
                     let bytes = match payload::fetch(
                         client_cfg, peer_ip, &cert_der, &packet, max_bytes, &limits,
@@ -312,6 +313,20 @@ impl ClipboardController {
                         Ok(b) => b,
                         Err(e) => {
                             debug!("clipboard: image fetch from {device_id} failed: {e}");
+                            if matches!(e, PayloadError::NoAnswer) {
+                                let note = format!(
+                                    "{name} sent an image, but this computer could not get it. A \
+                                     firewall on {name} may block deskweaved."
+                                );
+                                if sync
+                                    .borrow_mut()
+                                    .notes
+                                    .insert(device_id.clone(), note)
+                                    .is_none()
+                                {
+                                    info!("clipboard: could not get an image from {device_id}");
+                                }
+                            }
                             return;
                         }
                     };
@@ -400,8 +415,9 @@ fn handle_local_change(
                         Err(PayloadError::Timeout) if sync.borrow().is_last_image(&offered) => {
                             info!("clipboard: {peer_id} did not fetch an image");
                             let note = format!(
-                                "{name} did not fetch the last image. If images are off there, \
-                                 type there:  deskweave feature on clipboard-images"
+                                "{name} did not fetch the last image. A firewall on this computer \
+                                 may block deskweaved. Or images are off there: then type there:  \
+                                 deskweave feature on clipboard-images"
                             );
                             sync.borrow_mut().notes.insert(peer_id, note);
                         }

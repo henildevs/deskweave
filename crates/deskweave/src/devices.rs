@@ -56,6 +56,7 @@ pub enum FilesEvent {
     Unpaired {
         device_id: String,
     },
+    PairedOrRenamed,
 }
 
 pub enum KvmEvent {
@@ -128,7 +129,7 @@ pub struct Registry {
     next_link_id: u64,
     our_spki: Vec<u8>,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
-    /// Only while receiving files is on.
+    /// Only while receiving or sending files is on.
     files_tx: Option<UnboundedSender<FilesEvent>>,
     kvm_tx: Option<UnboundedSender<KvmEvent>>,
     /// The packet types we take, for as long as the program runs.
@@ -334,6 +335,9 @@ impl Registry {
             if let Err(e) = self.trust.save(td) {
                 warn!("failed to update trust record for {}: {e}", meta.id);
             }
+            if let Some(ref tx) = self.files_tx {
+                let _ = tx.send(FilesEvent::PairedOrRenamed);
+            }
         }
 
         let entry = self
@@ -481,6 +485,9 @@ impl Registry {
                     }
                     if let Some(ref tx) = self.clipboard_tx {
                         let _ = tx.send(ClipboardEvent::PeerReady(device_id.to_owned()));
+                    }
+                    if let Some(ref tx) = self.files_tx {
+                        let _ = tx.send(FilesEvent::PairedOrRenamed);
                     }
                     if let Some(ready) = kvm_ready
                         && let Some(ref tx) = self.kvm_tx
@@ -651,7 +658,7 @@ impl Registry {
                         packet: pkt,
                     });
                 } else {
-                    debug!("files: ignoring a packet from {device_id}, receiving is off");
+                    debug!("files: ignoring a packet from {device_id}, files are off");
                 }
             }
             other if other.starts_with(packet::KVM_PREFIX) => {

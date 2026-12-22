@@ -507,6 +507,34 @@ fn short_payload_errors_and_extra_bytes_are_stopped() {
     }));
 }
 
+/// A firewall may accept the connection and never tell the program behind it.
+#[test]
+fn a_silent_sender_is_reported() {
+    let (pmin, pmax) = pick_free_port_range(1);
+    let d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    let mut args = Map::new();
+    args.insert("sync".to_owned(), json!(true));
+    args.insert("images".to_owned(), json!(true));
+    assert!(d.ipc_call("clipboard", args).ok);
+
+    let peer = RawLinkPeer::connect_and_pair(&d, "77770000777700007777000077770000", "SilentPeer");
+    let _listener =
+        std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmin)).expect("bind");
+    let mut pkt = Packet::clipboard_file("1.png");
+    pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
+    peer.send(&pkt);
+
+    wait_until("a note about the firewall", || {
+        let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+        let note = status["notes"][0].as_str().unwrap_or("");
+        note.starts_with("SilentPeer sent an image") && note.contains("firewall")
+    });
+}
+
 #[test]
 fn oversized_declaration_and_out_of_range_port_not_fetched() {
     let (pmin, pmax) = pick_free_port_range(2);
@@ -766,4 +794,37 @@ fn turning_off_ends_a_running_transfer() {
         let ended = std::io::copy(&mut conn, &mut std::io::sink());
         assert!(ended.is_ok(), "{switch} off: {ended:?}");
     }
+}
+
+/// The connection came about, so no firewall is in the way.
+#[test]
+fn a_firewall_is_not_blamed_for_a_broken_connection() {
+    let (pmin, pmax) = pick_free_port_range(1);
+    let d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        log_filter: Some("debug".to_owned()),
+        ..Default::default()
+    });
+    let mut args = Map::new();
+    args.insert("sync".to_owned(), json!(true));
+    args.insert("images".to_owned(), json!(true));
+    assert!(d.ipc_call("clipboard", args).ok);
+
+    let peer = RawLinkPeer::connect_and_pair(&d, "77770000777700007777000077770000", "BrokenPeer");
+    let listener =
+        std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmin)).expect("bind");
+    let mut pkt = Packet::clipboard_file("1.png");
+    pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
+    peer.send(&pkt);
+    drop(listener.accept().expect("accept"));
+
+    wait_until("the end of the fetch", || {
+        d.stderr_text().contains("image fetch from")
+    });
+    let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+    assert!(
+        !status["notes"].to_string().contains("firewall"),
+        "{status}"
+    );
 }

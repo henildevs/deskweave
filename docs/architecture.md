@@ -130,9 +130,10 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      threads while connecting to D-Bus; X11 and wlroots stay at one thread. (Those threads exit
      after 1 s idle; the budget's thread check stays as it is.)
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
-     blocking pool: at most one job at a time per transfer. Besides transfers that is the clean-up
-     when it is turned on, the check of a chosen folder, and `deskweave files`. A slow disk must
-     not freeze the pointer (plan 07).
+     blocking pool: at most one job at a time per transfer, two when sending.
+     Besides transfers that is the clean-up when it is turned on, the check of a chosen folder or
+     of files to send, the entries for the Linux file managers, and `deskweave files`. A slow disk
+     must not freeze the pointer (plan 07).
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread. The blocking
@@ -253,6 +254,10 @@ compatible with that.
 
 ## 12. Known limitations
 
+- **A firewall that blocks incoming connections** stops images and files that this computer sends,
+  because the receiver connects to the sender (KDE Connect's protocol). Seen with the firewall of
+  macOS: the TCP connection opens, but `deskweaved` never gets it. By decision there is no way
+  around it; `deskweave clipboard` names the firewall as a possible reason on both computers.
 - **macOS injection (plan 04a, for 04c to solve):** Lan Mouse's `input-emulation` calls
   `get_mouse_location().unwrap()`. If macOS cannot tell the pointer position, that stops the
   daemon, because release builds abort on panic.

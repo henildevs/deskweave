@@ -16,6 +16,7 @@ pub const MDNS: &str = "mdns";
 pub const CLIPBOARD: &str = "clipboard";
 pub const CLIPBOARD_IMAGES: &str = "clipboard-images";
 pub const FILES_RECEIVE: &str = "files-receive";
+pub const FILES_SEND: &str = "files-send";
 pub const KVM_RECEIVE: &str = "kvm-receive";
 pub const KVM_SEND: &str = "kvm-send";
 
@@ -85,6 +86,15 @@ static FEATURES: &[Feature] = &[
         incoming: &[packet::TYPE_SHARE, packet::TYPE_SHARE_UPDATE],
         outgoing: &[],
         switch: |c| &mut c.files.receive,
+    },
+    Feature {
+        id: FILES_SEND,
+        section: "files",
+        built: cfg!(feature = "files"),
+        needs: &[],
+        incoming: &[],
+        outgoing: &[packet::TYPE_SHARE],
+        switch: |c| &mut c.files.send,
     },
     Feature {
         id: KVM_RECEIVE,
@@ -419,6 +429,11 @@ mod tests {
             ]);
         }
         let mut outgoing = incoming.clone();
+        if cfg!(feature = "files") {
+            let share = "kdeconnect.share.request";
+            outgoing.push(share);
+            incoming.extend([share, "kdeconnect.share.request.update"]);
+        }
         let drive = [
             "deskweave.kvm.enter",
             "deskweave.kvm.leave",
@@ -442,15 +457,6 @@ mod tests {
         }
         let all = features(&[], &[]).capabilities();
         assert_eq!(all.outgoing, outgoing);
-        if cfg!(feature = "files") {
-            let share = [
-                "kdeconnect.share.request",
-                "kdeconnect.share.request.update",
-            ];
-            let at = incoming.iter().position(|t| t.contains("kvm"));
-            let at = at.unwrap_or(incoming.len());
-            incoming.splice(at..at, share);
-        }
         assert_eq!(all.incoming, incoming);
 
         // Without the clipboard there are no images either.
