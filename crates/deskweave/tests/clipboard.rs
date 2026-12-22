@@ -1623,6 +1623,43 @@ fn outgoing_image_sends_payload_and_matches_fixture() {
     d.stop();
 }
 
+/// Another device keeps images, so turning them off is not what ends it.
+#[test]
+fn an_unpaired_device_cannot_fetch_its_image_any_more() {
+    let Some(mode) = require_mode("an_unpaired_device_cannot_fetch_its_image") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let (pmin, pmax) = free_payload_port_range();
+    let d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        allow: &["clipboard"],
+        ..Default::default()
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peers = ["5", "6"].map(|n| {
+        let mut peer = RawPeer::connect(addr, &n.repeat(32), "ImgUnpairPeer");
+        peer.pair_with(&d);
+        peer
+    });
+    write_system_clipboard_png(&mode, TINY_PNG);
+    let [port, _] = peers.each_ref().map(|peer| {
+        let is_image = |p: &Packet| p.packet_type == packet::TYPE_CLIPBOARD_FILE;
+        let image = peer.recv_matching(Duration::from_secs(3), is_image);
+        image.expect("an image").payload_port().expect("a port")
+    });
+    let is_open = || std::net::TcpListener::bind(("127.0.0.1", port)).is_err();
+    assert!(is_open());
+    assert!(d.run_cli(&["unpair", &peers[0].id]).status.success());
+    wait_until("the image is not offered any more", || !is_open());
+    let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+    assert_eq!(status["images"], true, "for the other device");
+}
+
 /// They wait for a connection as an image does, but do not count as open images.
 #[cfg(feature = "files")]
 #[test]

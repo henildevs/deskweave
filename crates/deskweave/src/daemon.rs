@@ -848,6 +848,9 @@ async fn follow_changes(app: Rc<AppState>) {
         tokio::select! {
             () = unpaired.notified() => {
                 let _one_at_a_time = app.changing.lock().await;
+                // Turning images off ends them, but another device may keep it on.
+                #[cfg(feature = "clipboard")]
+                app.clipboard.end_transfers().await;
                 apply_settings(&app, &[], false).await;
             }
             () = emergency() => {
