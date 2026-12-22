@@ -4,6 +4,7 @@ pub mod lane;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod receiver;
+pub mod service;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(target_os = "linux")]
@@ -36,7 +37,7 @@ const MAX_EVENTS_PER_TLS_PACKET: usize = 256;
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
-/// Requests to the daemon's main loop, which owns the [`KvmManager`].
+/// Requests to the task that owns the [`KvmManager`].
 pub enum KvmCtl {
     Status(oneshot::Sender<Value>),
     SetReceive {

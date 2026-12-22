@@ -166,20 +166,29 @@ impl WaylandBackend {
             WlrootsProbe::Unavailable(reason) => reason,
         };
 
-        debug!("kvm: wlroots backend unavailable ({wlr_err}); trying libei");
-        // ponytail: restore-token path ($XDG_CACHE_HOME/lan-mouse/remote-desktop.token)
-        // and file mode come from input-emulation; our own portal client would fix it.
-        // On this portal fallback only, zbus may spawn short-lived tokio blocking-pool
-        // threads while connecting to D-Bus (see docs/architecture.md section 5).
-        match InputEmulation::new(Some(EmBackend::Libei)).await {
-            Ok(mut emulation) => {
-                emulation.create(EMULATION_HANDLE).await;
-                Ok(Self {
-                    emulation,
-                    name: "libei",
-                })
+        #[cfg(not(feature = "kvm-portal"))]
+        {
+            debug!("kvm: wlroots backend unavailable ({wlr_err})");
+            Err("this program was built without portal support".to_owned())
+        }
+
+        #[cfg(feature = "kvm-portal")]
+        {
+            debug!("kvm: wlroots backend unavailable ({wlr_err}); trying libei");
+            // ponytail: restore-token path ($XDG_CACHE_HOME/lan-mouse/remote-desktop.token)
+            // and file mode come from input-emulation; our own portal client would fix it.
+            // On this portal fallback only, zbus may spawn short-lived tokio blocking-pool
+            // threads while connecting to D-Bus (see docs/architecture.md section 5).
+            match InputEmulation::new(Some(EmBackend::Libei)).await {
+                Ok(mut emulation) => {
+                    emulation.create(EMULATION_HANDLE).await;
+                    Ok(Self {
+                        emulation,
+                        name: "libei",
+                    })
+                }
+                Err(ei_err) => Err(format!("wlroots: {wlr_err}; libei: {ei_err}")),
             }
-            Err(ei_err) => Err(format!("wlroots: {wlr_err}; libei: {ei_err}")),
         }
     }
 

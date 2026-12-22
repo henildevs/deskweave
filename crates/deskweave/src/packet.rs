@@ -26,14 +26,23 @@ pub const TYPE_KVM_EVENTS: &str = "deskweave.kvm.events";
 pub const TYPE_KVM_MOVE: &str = "deskweave.kvm.move";
 pub const TYPE_KVM_LANE: &str = "deskweave.kvm.lane";
 
+/// The packet types of every feature in this build, switched on or not: a peer learns them only
+/// when a link starts.
 pub const CAPABILITIES: &[&str] = &[
     TYPE_PING,
+    #[cfg(feature = "clipboard")]
     TYPE_CLIPBOARD,
+    #[cfg(feature = "clipboard")]
     TYPE_CLIPBOARD_CONNECT,
+    #[cfg(feature = "clipboard")]
     TYPE_CLIPBOARD_FILE,
+    #[cfg(feature = "kvm")]
     TYPE_KVM_ENTER,
+    #[cfg(feature = "kvm")]
     TYPE_KVM_LEAVE,
+    #[cfg(feature = "kvm")]
     TYPE_KVM_EVENTS,
+    #[cfg(feature = "kvm")]
     TYPE_KVM_MOVE,
 ];
 
@@ -401,32 +410,24 @@ mod tests {
         );
         let enc_val: Value = serde_json::from_slice(&encode(&enc)).expect("decode enc");
         assert_eq!(enc_val["body"]["deviceType"], "desktop");
-        assert_eq!(
-            enc_val["body"]["incomingCapabilities"],
-            json!([
-                "kdeconnect.ping",
+        let mut types = vec!["kdeconnect.ping"];
+        if cfg!(feature = "clipboard") {
+            types.extend([
                 "kdeconnect.clipboard",
                 "kdeconnect.clipboard.connect",
                 "kdeconnect.clipboard.file",
+            ]);
+        }
+        if cfg!(feature = "kvm") {
+            types.extend([
                 "deskweave.kvm.enter",
                 "deskweave.kvm.leave",
                 "deskweave.kvm.events",
-                "deskweave.kvm.move"
-            ])
-        );
-        assert_eq!(
-            enc_val["body"]["outgoingCapabilities"],
-            json!([
-                "kdeconnect.ping",
-                "kdeconnect.clipboard",
-                "kdeconnect.clipboard.connect",
-                "kdeconnect.clipboard.file",
-                "deskweave.kvm.enter",
-                "deskweave.kvm.leave",
-                "deskweave.kvm.events",
-                "deskweave.kvm.move"
-            ])
-        );
+                "deskweave.kvm.move",
+            ]);
+        }
+        assert_eq!(enc_val["body"]["incomingCapabilities"], json!(types));
+        assert_eq!(enc_val["body"]["outgoingCapabilities"], json!(types));
         assert!(enc.is_valid_identity());
     }
 

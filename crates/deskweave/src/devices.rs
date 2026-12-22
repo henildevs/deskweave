@@ -9,12 +9,17 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::identity::Identity;
+#[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
 use crate::limits::{PairFailures, RateLimiter};
 use crate::packet::{self, Packet};
 use crate::pairing::{PairEffect, PairState, PairingMachine};
 use crate::tls;
 use crate::trust::{TrustStore, TrustedDevice, der_to_cert_pem};
+
+/// A build without `kvm` has no lane keys: a value of this type cannot exist.
+#[cfg(not(feature = "kvm"))]
+type RawLaneKeys = std::convert::Infallible;
 
 pub const MAX_UNPAIRED_LINKS: usize = 42;
 

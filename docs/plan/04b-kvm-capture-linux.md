@@ -121,8 +121,10 @@ plus button and modifier state. These are TwinDesk's rules (`capture.c`):
   `enter` and used on return. On Wayland the position comes back as "1 px inside, where the
   capture began"; this is a documented limitation.
 - **Cursor lock:** TwinDesk's is a key (Scroll Lock) that blocks automatic crossing. Port it as
-  is: while Scroll Lock is on, do not cross, and while driving, ignore `return` from the driven
-  side (TwinDesk `cursorlock.js`).
+  is: while Scroll Lock is on, do not cross. While driving, tell the driven side with
+  `deskweave.kvm.lock` `{route, on}`, right after `enter` if it is on and at every change; it then
+  stops watching its edge (TwinDesk `kvm.lock`: `cursorlock.js`, `linux/kvm.js`). Never ignore a
+  `return`: the driven side has already released everything when it sends one.
 
 ## Sending side
 
@@ -242,6 +244,14 @@ Hotkeys are handled only while driving, and never forwarded:
   - Wayland: input outside our virtual devices is not visible to us. Documented limitation.
 - **Emergency on the driven side.** If the X11 driven side sees the chord on a real device, it
   releases and sends `return`.
+
+## Feature switch
+
+- Id `kvm-send`, off by default, in the Cargo feature `kvm`. Packet types: those of `kvm-receive`.
+- `input-capture` becomes `optional = true` and belongs to `kvm`; its `libei` feature and
+  `tokio-util` belong to `kvm-portal`. Without the portal, GNOME and KDE on Wayland report that
+  this program was built without portal support.
+- Turning it off ends the session, and closes the capture connection and its task.
 
 ## Dependencies
 

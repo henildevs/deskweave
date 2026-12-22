@@ -11,6 +11,7 @@ use ring::digest;
 use crate::identity::DEFAULT_MAX_IMAGE_MB;
 use crate::packet::{self, Packet};
 
+pub mod controller;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "linux")]

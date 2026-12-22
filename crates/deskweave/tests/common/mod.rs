@@ -35,6 +35,7 @@ pub struct DaemonOptions {
     pub payload_port_max: Option<u16>,
     pub payload_timeout_ms: Option<u64>,
     pub device_name: Option<String>,
+    pub wayland_display: Option<String>,
 }
 
 impl Default for DaemonOptions {
@@ -55,6 +56,7 @@ impl Default for DaemonOptions {
             payload_port_max: None,
             payload_timeout_ms: None,
             device_name: None,
+            wayland_display: None,
         }
     }
 }
@@ -152,6 +154,10 @@ impl DaemonGuard {
             cmd.env("DESKWEAVE_PAYLOAD_TIMEOUT_MS", ms.to_string());
         } else {
             cmd.env_remove("DESKWEAVE_PAYLOAD_TIMEOUT_MS");
+        }
+
+        if let Some(display) = opts.wayland_display {
+            cmd.env("WAYLAND_DISPLAY", display);
         }
 
         let mut child = cmd.spawn().expect("spawn deskweaved");

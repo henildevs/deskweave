@@ -334,6 +334,50 @@ pub fn bind_socket(
     Ok((udp, local_port))
 }
 
+/// Running mDNS: the service and its listening task.
+pub struct Mdns {
+    svc: Rc<MdnsService>,
+    listener: JoinHandle<()>,
+    adapters: Rc<RefCell<Vec<Adapter>>>,
+    test_mode: bool,
+}
+
+impl Mdns {
+    /// `None` if the port cannot be used; the daemon works without mDNS.
+    pub async fn start(
+        port: u16,
+        ctx: &Rc<LinkContext>,
+        tcp_port: u16,
+        adapters: &Rc<RefCell<Vec<Adapter>>>,
+    ) -> Option<Self> {
+        let svc = MdnsService::bind(port, ctx, tcp_port, &adapters.borrow())?;
+        let listen = Rc::clone(&svc).listen_loop(Rc::clone(ctx), Rc::clone(adapters));
+        let mdns = Self {
+            svc,
+            listener: tokio::task::spawn_local(listen),
+            adapters: Rc::clone(adapters),
+            test_mode: ctx.test_mode,
+        };
+        mdns.announce().await;
+        Some(mdns)
+    }
+
+    /// Announces this device on the current network adapters, and looks for others.
+    pub async fn announce(&self) {
+        let adapters = self.adapters.borrow().clone();
+        self.svc
+            .startup_announce_and_browse(adapters, self.test_mode)
+            .await;
+    }
+
+    /// Stops listening and tells the network that this device is gone.
+    pub async fn stop(&self) {
+        self.listener.abort();
+        let adapters = self.adapters.borrow().clone();
+        self.svc.send_goodbye(&adapters).await;
+    }
+}
+
 impl MdnsService {
     pub fn bind(
         port: u16,

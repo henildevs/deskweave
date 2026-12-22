@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#![cfg(feature = "kvm")]
+
 mod common;
 
 use std::fs;
@@ -976,4 +978,19 @@ fn kvm_wayland_wlroots_starts_cleanly_and_stays_single_threaded() {
     assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
 
     let _ = daemon.stop();
+}
+
+/// GNOME and KDE need the portal. Without it the answer is a clear reason, not Xwayland.
+#[cfg(all(target_os = "linux", not(feature = "kvm-portal")))]
+#[test]
+fn without_portal_support_a_wayland_session_says_so() {
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        wayland_display: Some("/nonexistent/wayland-0".to_owned()),
+        ..DaemonOptions::default()
+    });
+    let status = set_kvm_receive(&daemon, true);
+    assert_eq!(status["backend"], "none", "{status}");
+    let reason = status["reason"].as_str().unwrap_or("");
+    assert!(reason.contains("built without portal support"), "{status}");
 }

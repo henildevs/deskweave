@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The daemon's side of the clipboard: settings, the backend task, and the links' events.
+
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use deskweave_core::ipc::{self, ErrorCode, Response};
+use log::debug;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+#[cfg(target_os = "macos")]
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use super::Backend as ClipboardBackend;
+use crate::clipboard;
+use crate::devices::{ClipboardEvent, Registry};
+use crate::identity;
+use crate::link::LinkContext;
+use crate::packet;
+use crate::payload::{self, PayloadLimits, PayloadState};
+
+enum ClipboardCmd {
+    Text(String),
+    Image(Vec<u8>),
+}
+
+pub struct ClipboardController {
+    sync: Rc<RefCell<clipboard::Sync>>,
+    max_image_mb: Cell<u32>,
+    image_cfg: clipboard::SharedImageConfig,
+    payload_state: Rc<PayloadState>,
+    backend_name: RefCell<&'static str>,
+    backend_reason: RefCell<Option<String>>,
+    cmd_tx: RefCell<Option<mpsc::UnboundedSender<ClipboardCmd>>>,
+    #[cfg(target_os = "macos")]
+    peer_active_tx: RefCell<Option<watch::Sender<bool>>>,
+    reader_task: RefCell<Option<JoinHandle<()>>>,
+    events_task: RefCell<Option<JoinHandle<()>>>,
+}
+
+impl ClipboardController {
+    /// Starts handling the links' clipboard events, and the backend if sync is on.
+    pub fn start(
+        cfg: identity::ClipboardConfig,
+        limits: PayloadLimits,
+        link_ctx: &Rc<LinkContext>,
+    ) -> Rc<Self> {
+        let ctrl = Rc::new(Self::new(cfg, Rc::new(PayloadState::new(limits))));
+        if cfg.sync {
+            ctrl.start_backend(link_ctx);
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        link_ctx.registry.borrow_mut().set_clipboard_tx(tx);
+        let (this, ctx) = (Rc::clone(&ctrl), Rc::clone(link_ctx));
+        *ctrl.events_task.borrow_mut() = Some(tokio::task::spawn_local(async move {
+            while let Some(ev) = rx.recv().await {
+                this.handle_event(ev, &ctx);
+            }
+        }));
+        ctrl
+    }
+
+    pub fn stop(&self) {
+        if let Some(task) = self.events_task.borrow_mut().take() {
+            task.abort();
+        }
+        self.stop_backend();
+    }
+
+    pub fn summary(&self) -> ipc::ClipboardStatus {
+        let cfg = self.config();
+        ipc::ClipboardStatus {
+            sync: cfg.sync,
+            images: cfg.images,
+            backend: (*self.backend_name.borrow()).to_owned(),
+        }
+    }
+
+    /// The `clipboard` command: changes the given settings and returns the status.
+    pub fn handle_command(
+        &self,
+        req: &ipc::Request,
+        config_dir: &Path,
+        link_ctx: &Rc<LinkContext>,
+    ) -> Response {
+        let mut next = self.config();
+        let mut changed = false;
+        for (name, setting) in [
+            ("sync", &mut next.sync),
+            ("sendConcealed", &mut next.send_concealed),
+            ("images", &mut next.images),
+        ] {
+            if let Some(val) = req.args.get(name) {
+                let Some(on) = val.as_bool() else {
+                    let msg = format!("'{name}' must be a boolean");
+                    return ipc::err(req.id, ErrorCode::BadArgs, msg);
+                };
+                *setting = on;
+                changed = true;
+            }
+        }
+        if changed {
+            if let Err(e) = identity::update_clipboard_config(config_dir, next) {
+                return ipc::err(req.id, ErrorCode::BadState, e.0);
+            }
+            self.apply_settings(next, link_ctx);
+        }
+        ipc::ok(req.id, self.status_json())
+    }
+
+    fn new(cfg: identity::ClipboardConfig, payload_state: Rc<PayloadState>) -> Self {
+        let max_bytes = clipboard::max_image_bytes_from_mb(cfg.max_image_mb);
+        Self {
+            sync: Rc::new(RefCell::new(clipboard::Sync::new_with_images(
+                cfg.sync,
+                cfg.send_concealed,
+                cfg.images,
+                max_bytes,
+            ))),
+            max_image_mb: Cell::new(cfg.max_image_mb),
+            image_cfg: Rc::new(Cell::new((cfg.images, max_bytes))),
+            payload_state,
+            backend_name: RefCell::new("none"),
+            backend_reason: RefCell::new(if cfg.sync {
+                None
+            } else {
+                Some("sync off".to_owned())
+            }),
+            cmd_tx: RefCell::new(None),
+            #[cfg(target_os = "macos")]
+            peer_active_tx: RefCell::new(None),
+            reader_task: RefCell::new(None),
+            events_task: RefCell::new(None),
+        }
+    }
+
+    fn config(&self) -> identity::ClipboardConfig {
+        let s = self.sync.borrow();
+        identity::ClipboardConfig {
+            sync: s.sync_enabled(),
+            send_concealed: s.send_concealed(),
+            images: s.images_enabled(),
+            max_image_mb: self.max_image_mb.get(),
+        }
+    }
+
+    fn status_json(&self) -> Value {
+        let cfg = self.config();
+        let backend = *self.backend_name.borrow();
+        let mut obj = json!({
+            "sync": cfg.sync,
+            "sendConcealed": cfg.send_concealed,
+            "images": cfg.images,
+            "maxImageMB": cfg.max_image_mb,
+            "backend": backend,
+        });
+        if backend == "none"
+            && let Some(ref reason) = *self.backend_reason.borrow()
+            && let Some(map) = obj.as_object_mut()
+        {
+            map.insert("reason".to_owned(), json!(reason));
+        }
+        obj
+    }
+
+    fn start_backend(&self, link_ctx: &Rc<LinkContext>) {
+        if self.reader_task.borrow().is_some() {
+            return;
+        }
+        let backend = ClipboardBackend::open(Rc::clone(&self.image_cfg));
+        let name = backend.name();
+        let reason = backend.reason().map(str::to_owned);
+        *self.backend_name.borrow_mut() = name;
+        *self.backend_reason.borrow_mut() = reason;
+        if name == "none" {
+            return;
+        }
+
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<ClipboardCmd>();
+        *self.cmd_tx.borrow_mut() = Some(cmd_tx);
+
+        #[cfg(target_os = "macos")]
+        let peer_active_rx = {
+            let active = link_ctx.registry.borrow().has_connected_clipboard_peer();
+            let (tx, rx) = watch::channel(active);
+            *self.peer_active_tx.borrow_mut() = Some(tx);
+            rx
+        };
+
+        let sync = Rc::clone(&self.sync);
+        let ctx = Rc::clone(link_ctx);
+        let payload_state = Rc::clone(&self.payload_state);
+        let handle = tokio::task::spawn_local(run_clipboard_backend(
+            backend,
+            sync,
+            ctx,
+            payload_state,
+            cmd_rx,
+            #[cfg(target_os = "macos")]
+            peer_active_rx,
+        ));
+        *self.reader_task.borrow_mut() = Some(handle);
+    }
+
+    fn stop_backend(&self) {
+        self.cmd_tx.borrow_mut().take();
+        #[cfg(target_os = "macos")]
+        self.peer_active_tx.borrow_mut().take();
+        if let Some(handle) = self.reader_task.borrow_mut().take() {
+            handle.abort();
+        }
+        *self.backend_name.borrow_mut() = "none";
+        *self.backend_reason.borrow_mut() = Some("sync off".to_owned());
+    }
+
+    fn apply_settings(&self, new_cfg: identity::ClipboardConfig, link_ctx: &Rc<LinkContext>) {
+        let was_enabled = self.sync.borrow().sync_enabled();
+        let max_bytes = clipboard::max_image_bytes_from_mb(new_cfg.max_image_mb);
+        {
+            let mut s = self.sync.borrow_mut();
+            s.set_sync(new_cfg.sync);
+            s.set_send_concealed(new_cfg.send_concealed);
+            s.set_images(new_cfg.images);
+            s.set_max_image_bytes(max_bytes);
+        }
+        self.max_image_mb.set(new_cfg.max_image_mb);
+        self.image_cfg.set((new_cfg.images, max_bytes));
+        if new_cfg.sync && (!was_enabled || self.reader_task.borrow().is_none()) {
+            self.start_backend(link_ctx);
+        } else if !new_cfg.sync && (was_enabled || self.reader_task.borrow().is_some()) {
+            self.stop_backend();
+        }
+    }
+
+    fn send_to_backend(&self, text: String) {
+        if let Some(ref tx) = *self.cmd_tx.borrow() {
+            let _ = tx.send(ClipboardCmd::Text(text));
+        }
+    }
+
+    fn update_peer_active(&self, registry: &Rc<RefCell<Registry>>) {
+        #[cfg(target_os = "macos")]
+        if let Some(ref tx) = *self.peer_active_tx.borrow() {
+            let active = registry.borrow().has_connected_clipboard_peer();
+            tx.send_if_modified(|cur| {
+                if *cur == active {
+                    false
+                } else {
+                    *cur = active;
+                    true
+                }
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = registry;
+    }
+
+    fn handle_event(&self, ev: ClipboardEvent, link_ctx: &Rc<LinkContext>) {
+        match ev {
+            ClipboardEvent::Incoming { content } => {
+                let to_set = self.sync.borrow_mut().on_remote(&content);
+                if let Some(text) = to_set {
+                    self.send_to_backend(text);
+                }
+            }
+            ClipboardEvent::IncomingConnect { content, timestamp } => {
+                let to_set = self
+                    .sync
+                    .borrow_mut()
+                    .on_remote_connect(&content, timestamp);
+                if let Some(text) = to_set {
+                    self.send_to_backend(text);
+                }
+            }
+            ClipboardEvent::IncomingFile {
+                device_id,
+                peer_ip,
+                cert_der,
+                packet,
+            } => {
+                let (should_fetch, max_bytes) = {
+                    let s = self.sync.borrow();
+                    let filename = packet.body_str("filename").unwrap_or("");
+                    (s.should_fetch_image(filename), s.max_image_bytes())
+                };
+                if !should_fetch {
+                    return;
+                }
+                let client_cfg = Arc::clone(&link_ctx.client_cfg);
+                let limits = self.payload_state.limits;
+                let sync = Rc::clone(&self.sync);
+                let cmd_tx = self.cmd_tx.borrow().clone();
+                tokio::task::spawn_local(async move {
+                    let bytes = match payload::fetch(
+                        client_cfg, peer_ip, &cert_der, &packet, max_bytes, &limits,
+                    )
+                    .await
+                    {
+                        Ok(b) => b,
+                        Err(e) => {
+                            debug!("clipboard: image fetch from {device_id} failed: {e}");
+                            return;
+                        }
+                    };
+                    let byte_len = bytes.len();
+                    let to_set = sync.borrow_mut().on_remote_image(bytes);
+                    if let Some(png) = to_set {
+                        clipboard::log_received_image(byte_len, &device_id);
+                        if let Some(tx) = cmd_tx {
+                            let _ = tx.send(ClipboardCmd::Image(png));
+                        }
+                    }
+                });
+            }
+            ClipboardEvent::PeerReady(dev_id) => {
+                let pkt = self.sync.borrow().on_link();
+                if let Some(pkt) = pkt {
+                    let content_len = pkt.body_str("content").map_or(0, str::len);
+                    if link_ctx
+                        .registry
+                        .borrow()
+                        .send_to_peer_if_capable(&dev_id, &pkt)
+                    {
+                        clipboard::log_sent(content_len, &[dev_id]);
+                    }
+                }
+                self.update_peer_active(&link_ctx.registry);
+            }
+            ClipboardEvent::PeersChanged => {
+                self.update_peer_active(&link_ctx.registry);
+            }
+        }
+    }
+}
+
+fn handle_local_change(
+    change: clipboard::Change,
+    sync: &Rc<RefCell<clipboard::Sync>>,
+    link_ctx: &Rc<LinkContext>,
+    payload_state: &Rc<PayloadState>,
+) {
+    if let Some(text) = change.text {
+        let pkt = sync
+            .borrow_mut()
+            .on_local_change(&text, change.concealed, packet::now_millis());
+        if let Some(pkt) = pkt {
+            let sent = link_ctx.registry.borrow().send_to_capable_peers(&pkt);
+            clipboard::log_sent(text.len(), &sent);
+        }
+    } else if let Some(png) = change.image_png {
+        let offered =
+            sync.borrow_mut()
+                .on_local_image(&png, change.concealed, packet::now_millis());
+        if let Some((pkt, bytes)) = offered {
+            let peers = link_ctx
+                .registry
+                .borrow()
+                .capable_peers(packet::TYPE_CLIPBOARD_FILE);
+            for (peer_id, peer_ip, cert_der, tx) in peers {
+                let server_cfg = Arc::clone(&link_ctx.server_cfg);
+                let ps = Rc::clone(payload_state);
+                let pkt_clone = pkt.clone();
+                let bytes_clone = Rc::clone(&bytes);
+                let byte_len = bytes.len();
+                tokio::task::spawn_local(async move {
+                    let target = payload::OfferTarget {
+                        peer_ip,
+                        cert_der,
+                        tx,
+                    };
+                    match payload::offer(server_cfg, &ps, target, pkt_clone, bytes_clone).await {
+                        Ok(()) => {
+                            clipboard::log_sent_image(byte_len, &[peer_id]);
+                        }
+                        Err(e) => {
+                            debug!("clipboard: image offer to {peer_id} failed: {e}");
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
+async fn run_clipboard_backend(
+    mut backend: ClipboardBackend,
+    sync: Rc<RefCell<clipboard::Sync>>,
+    link_ctx: Rc<LinkContext>,
+    payload_state: Rc<PayloadState>,
+    mut cmd_rx: mpsc::UnboundedReceiver<ClipboardCmd>,
+    #[cfg(target_os = "macos")] mut peer_active_rx: watch::Receiver<bool>,
+) {
+    #[cfg(target_os = "macos")]
+    loop {
+        let active = *peer_active_rx.borrow();
+        if !active {
+            backend.reset_poll_interval();
+        }
+        tokio::select! {
+            change = backend.next_change(), if active => {
+                handle_local_change(change, &sync, &link_ctx, &payload_state);
+            }
+            msg = cmd_rx.recv() => {
+                match msg {
+                    Some(ClipboardCmd::Text(text)) => backend.set_text(&text),
+                    Some(ClipboardCmd::Image(png)) => backend.set_image(&png),
+                    None => break,
+                }
+            }
+            res = peer_active_rx.changed() => {
+                if res.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    loop {
+        tokio::select! {
+            change = backend.next_change() => {
+                handle_local_change(change, &sync, &link_ctx, &payload_state);
+            }
+            msg = cmd_rx.recv() => {
+                match msg {
+                    Some(ClipboardCmd::Text(text)) => backend.set_text(&text),
+                    Some(ClipboardCmd::Image(png)) => backend.set_image(&png),
+                    None => break,
+                }
+            }
+        }
+    }
+}
