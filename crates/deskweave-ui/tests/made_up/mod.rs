@@ -109,6 +109,7 @@ pub const NAMES: &[&str] = &[
     "coming",
     "not-sent",
     "received",
+    "copied",
     "problem",
     "nothing-on",
     "paused",
@@ -197,6 +198,23 @@ pub fn situation(name: &str) -> Option<(Known, Open)> {
         }
         "not-sent" => {
             known.rest = vec![sending(0.0)];
+            mac()
+        }
+        "copied" => {
+            use deskweave_ui::words as w;
+            known.devices[0].copied = vec![Line {
+                name: w::TEXT.into(),
+                text: "The meeting moves to Thursday, 14:30, in the small room. \
+                    https://example.org/a-very-long-address-without-any-place-to-break-it/2026/12"
+                    .into(),
+                kind: LineKind::Button,
+                press: Press {
+                    text: w::HIDE.into(),
+                    act: Act::Copied,
+                    ..Press::default()
+                },
+                ..Line::default()
+            }];
             mac()
         }
         "received" => {

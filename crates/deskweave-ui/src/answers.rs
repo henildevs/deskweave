@@ -281,6 +281,32 @@ fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line>
     all.filter_map(line).take(5).collect()
 }
 
+/// What was copied last, if it came from this device. The text itself comes only when asked for.
+fn copied(last: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line> {
+    let size = |key| last[key].as_u64().unwrap_or(0);
+    let name = match last["kind"].as_str() {
+        _ if last["device"] != id => return Vec::new(),
+        Some("text") => w::TEXT.into(),
+        Some("image") => w::image(size("width"), size("height")),
+        Some("hidden") => w::HIDDEN.into(),
+        Some("other") => w::OTHER_KIND.into(),
+        _ => return Vec::new(),
+    };
+    let mut line = Line {
+        name: name.into(),
+        text: when(&last["at"]).into(),
+        ..Line::default()
+    };
+    if last["kind"] == "text" {
+        line.kind = LineKind::Button;
+        line.press = Press {
+            main: false,
+            ..press(w::SHOW, Act::Copied, "show")
+        };
+    }
+    vec![line]
+}
+
 /// `now`: the seconds since 1970.
 pub fn known(all: &Value, now: u64) -> Known {
     let (status, settings, kvm) = (&all["status"], &all["settings"], &all["kvm"]);
@@ -310,6 +336,7 @@ pub fn known(all: &Value, now: u64) -> Known {
                 && !is_on(device, "control"),
             turning_off: false,
             problem: problem(all, device),
+            copied: copied(&all["clipboard"]["last"], &id, when),
             received: received(all, &id, when),
             id,
         }
@@ -608,6 +635,32 @@ mod tests {
             mac(&mut emulate)["features"]["kvm-receive"] = json!("on");
             assert_eq!(wrong(&emulate), (title.into(), button.into()));
         }
+    }
+
+    #[test]
+    fn what_was_copied_last() {
+        let mut all = all();
+        let mut line = |last: Value| {
+            all["clipboard"]["last"] = last;
+            let mut lines = known(&all, NOW).device("mac")?.copied.clone();
+            assert!(lines.len() < 2);
+            lines.pop()
+        };
+        let text = line(json!({ "kind": "text", "device": "mac", "at": NOW - 120 }));
+        let text = text.expect("a line");
+        assert_eq!((&*text.name, &*text.text), (w::TEXT, "2 minutes ago"));
+        assert_eq!(text.press.act, Act::Copied);
+        let image = json!({ "kind": "image", "device": "mac", "width": 1280, "height": 720 });
+        let image = line(image).expect("a line");
+        assert_eq!(
+            (&*image.name, image.press.act),
+            ("Image, 1280 by 720", Act::None)
+        );
+        let secret = line(json!({ "kind": "hidden", "device": "mac" })).expect("a line");
+        assert_eq!(secret.press.act, Act::None);
+        assert!(line(json!({ "kind": "text", "device": "phone" })).is_none());
+        assert!(line(json!({ "kind": "text", "device": null })).is_none());
+        assert!(line(json!({ "kind": "none", "device": null })).is_none());
     }
 
     #[test]

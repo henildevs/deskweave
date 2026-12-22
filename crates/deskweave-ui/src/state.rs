@@ -65,6 +65,8 @@ pub struct Device {
     pub problem: Option<Problem>,
     /// The last files that came from it.
     pub received: Vec<Line>,
+    /// What was copied last, if it came from there.
+    pub copied: Vec<Line>,
 }
 
 #[derive(Clone)]
@@ -149,6 +151,7 @@ pub struct Other {
 pub struct Part {
     pub said: Said,
     pub lines: Vec<Line>,
+    pub copied: Vec<Line>,
     pub received: Vec<Line>,
     pub files: Vec<File>,
     pub presses: Vec<Press>,
@@ -418,6 +421,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
 fn one(known: &Known, device: &Device) -> Part {
     let name = w::shown(&device.name);
     let said = |title, text: String| Part {
+        copied: device.copied.clone(),
         received: device.received.clone(),
         ..said(title, text)
     };

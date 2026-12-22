@@ -426,6 +426,15 @@ pub fn size(bytes: u64) -> String {
 // This computer
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
+pub const COPIED: &str = "Last copied";
+pub const TEXT: &str = "Text";
+pub const HIDDEN: &str = "Something secret";
+pub const OTHER_KIND: &str = "Something that cannot be shown";
+pub const HIDE: &str = "Hide";
+pub const NOT_COPIED: &str = "Something else was copied since then.";
+pub fn image(width: u64, height: u64) -> String {
+    format!("Image, {width} by {height}")
+}
 pub const RECEIVED: &str = "Received files";
 pub const CHANGE: &str = "Change";
 pub const LOOK: &str = "Look";

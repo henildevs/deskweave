@@ -12,7 +12,8 @@ use daemon::{Answers, Away, News, No, Steps};
 use deskweave_ui::{App, Do, Look, show, state::*, window, words as w};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
-use slint::winit_030::{WinitWindowAccessor, winit::window::UserAttentionType};
+use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
+use slint::winit_030::{EventResult, WinitWindowAccessor};
 use std::cell::RefCell;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ const SEEN: Duration = Duration::from_millis(500);
 /// How long "Forget" can be taken back.
 const TAKE_BACK: Duration = Duration::from_secs(6);
 /// After a change a link starts again, which takes one to two seconds.
+const READABLE: Duration = Duration::from_secs(20);
 const LINK_AGAIN: Duration = Duration::from_secs(3);
 
 /// A switch that was pressed.
@@ -64,6 +66,8 @@ struct Desk {
     map: Value,
     /// What the last one that was forgotten could do, for taking it back.
     rights: Value,
+    /// The text of another device that is shown for a moment, and since when.
+    copied: Option<(String, Instant)>,
     /// The lost connection that was put away.
     lost: Value,
     /// When the last one was forgotten.
@@ -143,6 +147,13 @@ fn open() -> Result<App, slint::PlatformError> {
         .on_act(|act, of| with(|desk| desk.act(act, &of)));
     app.global::<Do>()
         .on_placed(|id, place| with(|desk| desk.put(&id, place)));
+    app.window().on_winit_window_event(|_, event| {
+        // Whoever looks at another window does not look at the text.
+        if *event == WindowEvent::Focused(false) {
+            in_window(|desk| desk.copied = None);
+        }
+        EventResult::Propagate
+    });
     app.window().on_close_requested(|| {
         quit();
         slint::CloseRequestResponse::HideWindow
@@ -296,6 +307,7 @@ impl Desk {
             undo: None,
             map: Value::Null,
             rights: Value::Null,
+            copied: None,
             lost: Value::Null,
             forgot: Instant::now(),
             hidden: Vec::new(),
@@ -366,6 +378,9 @@ impl Desk {
                 // While a press is on its way the map is as the user wants it.
                 || self.pending > 0 && command == "kvm";
             if answer.is_object() && !is_old {
+                if command == "clipboard" && answer["last"] != self.all[command]["last"] {
+                    self.copied = None;
+                }
                 self.all[command] = answer;
             }
         }
@@ -592,6 +607,7 @@ impl Desk {
     /// Something else was opened. Leaving the question means that the codes differ.
     fn entered(&mut self, was: &Open) {
         use Step::*;
+        self.copied = None;
         self.turn += 1;
         self.turned = Instant::now();
         let turn = self.turn;
@@ -768,6 +784,28 @@ impl Desk {
                 chooser::reveal(path, |is_there| {
                     let text = if is_there { lies } else { w::GONE.into() };
                     in_window(|desk| desk.say(text));
+                });
+            }
+            Act::Copied if of == "hide" => self.copied = None,
+            Act::Copied => {
+                let steps = vec![("clipboard", json!({ "show": true }))];
+                self.press(steps, move |desk, said| {
+                    let answer = said.into_iter().next().and_then(Result::ok);
+                    let answer = answer.unwrap_or_default();
+                    // Here somebody else may have copied something, or the page has changed.
+                    if desk.open != Open::Device(id.clone()) {
+                        return;
+                    }
+                    match answer["text"].as_str() {
+                        Some(text) if answer["last"]["device"] == *id => {
+                            let now = Instant::now();
+                            desk.copied = Some((text.into(), now));
+                            later(READABLE, move |desk| {
+                                desk.copied.take_if(|copied| copied.1 == now);
+                            });
+                        }
+                        _ => desk.say(w::NOT_COPIED.into()),
+                    }
                 });
             }
             Act::Stop => {
@@ -1199,6 +1237,12 @@ impl Desk {
             how: String::new(),
         });
         known.rest = rest.collect();
+        if let Some((text, _)) = &self.copied {
+            for line in known.devices.iter_mut().flat_map(|d| &mut d.copied) {
+                (line.text, line.press.text) = (text.into(), w::HIDE.into());
+                line.press.of = "hide".into();
+            }
+        }
         known.theme = self.look.unwrap_or(known.theme);
         known.undo.clone_from(&self.undo);
         let version = &self.all["status"]["version"];
@@ -1622,6 +1666,29 @@ mod tests {
             let bar = desk.bar.expect("it says so").text;
             assert!(bar.starts_with(text), "{bar}");
         }
+    }
+
+    #[test]
+    fn a_text_is_hidden_again() {
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        let mut desk = desk(Step::Looking, device);
+        desk.open = Open::Device("b".into());
+        let last = |at: u64| json!({ "last": { "kind": "text", "device": "b", "at": at } });
+        desk.all["clipboard"] = last(1);
+        let line = |desk: &Desk| view(&desk.known(), &desk.shown()).right.copied.remove(0);
+        for by in ["the button", "another page", "another text"] {
+            desk.copied = Some(("secret".into(), Instant::now()));
+            assert_eq!(line(&desk).text, "secret");
+            match by {
+                "the button" => desk.act(Act::Copied, &line(&desk).press.of),
+                "another page" => desk.entered(&Open::Map),
+                _ => desk.take(Answers(Instant::now(), vec![("clipboard", last(2))])),
+            }
+            assert_ne!(line(&desk).text, "secret");
+        }
+        desk.act(Act::Copied, &line(&desk).press.of);
+        assert_eq!(desk.tried, [("clipboard", json!({ "show": true }))]);
     }
 
     #[test]

@@ -156,7 +156,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
     let index = of.parse::<usize>().unwrap_or(0);
     let mut switched = false;
     match act {
-        Act::None | Act::Rest | Act::Reveal => {}
+        Act::None | Act::Rest | Act::Reveal | Act::Copied => {}
         Act::Close => slint::quit_event_loop().expect("the loop runs"),
         Act::Map | Act::Cancel | Act::Done => {
             w.known.pointer.clear();
