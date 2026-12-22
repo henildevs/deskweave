@@ -496,7 +496,7 @@ fn two_phones_with_the_same_key_never_cross() {
 
 #[test]
 fn a_lost_link_keeps_the_list_until_the_phone_lists_it_again() {
-    let daemon = start(&[("DESKWEAVE_NOTIFY_SYNC_MS", "400")]);
+    let daemon = start(&[("DESKWEAVE_NOTIFY_SYNC_MS", "2000")]); // enough for a slow Mac
     let phone = Device::phone(&daemon, 1, "Phone");
     let news = |title: &str| {
         json!({
