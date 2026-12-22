@@ -206,6 +206,7 @@ fn problem(all: &Value, device: &Value) -> Option<Problem> {
 /// A word of the daemon in the words of the window. One that it does not know: what the daemon said.
 pub fn explain(why: &str, said: &str) -> Problem {
     let (title, text) = w::why(why).unwrap_or((w::DID_NOT_WORK, said));
+    let text = if text.is_empty() { said } else { text };
     Problem {
         title: title.into(),
         text: text.into(),
@@ -641,6 +642,7 @@ mod tests {
             (&*problem.title, &*problem.text),
             (w::DID_NOT_WORK, "a sentence")
         );
+        assert_eq!(explain("not_possible", "a sentence").text, "a sentence");
     }
 
     /// Whatever stands anywhere in the answers: nothing breaks.

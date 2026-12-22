@@ -240,6 +240,9 @@ pub fn left(seconds: u64) -> String {
     };
     format!("{many} {what}{} left", if many == 1 { "" } else { "s" })
 }
+pub fn cannot_read(file: &str) -> String {
+    format!("{file} cannot be read")
+}
 pub fn sent_to(it: &str) -> String {
     format!("Sent to {}.", the(it))
 }
@@ -345,9 +348,17 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "Choose another one in the settings.",
         ),
         "is_folder" => ("A folder cannot be sent", "Choose the files in it."),
-        "cannot_read" => ("A file cannot be read", ""),
+        "cannot_read" => (
+            "A file cannot be read",
+            "Is it still there, and may you open it?",
+        ),
+        // Of the daemon it is `no_answer` too, but there it is about an address.
+        "not_fetched" => (
+            "The files were not fetched",
+            "A firewall on this computer may block Deskweave.",
+        ),
         "left_out" => ("Some files were left out", ""),
-        "peer_refused" => ("It was refused there", ""),
+        "peer_refused" => ("It was refused there", "Allow it there too."),
         "broken_off" => (
             "Files were on their way",
             "The rest of them may not have arrived.",

@@ -346,7 +346,8 @@ impl Desk {
             Some("cancelled") => self.say(w::stopped_by(&it)),
             Some("failed") => {
                 let [why, said] = ["why", "error"].map(|key| answers::text(&sent[key]));
-                self.explain(&why, &said);
+                let files = self.sent.take().map_or(Vec::new(), |sent| sent.1);
+                self.explain_files(&why, &said, &files);
             }
             _ => return,
         }
@@ -600,7 +601,20 @@ impl Desk {
 
     fn explain(&mut self, why: &str, said: &str) {
         let problem = answers::explain(why, said);
-        self.say(format!("{}. {}", problem.title, problem.text));
+        let text = format!("{}. {}", problem.title, problem.text);
+        self.say(text.trim_end().into());
+    }
+
+    /// The same for files that were sent.
+    fn explain_files(&mut self, why: &str, said: &str, files: &[(String, u64)]) {
+        match (why, files.iter().find(|file| said.contains(&file.0))) {
+            ("cannot_read", Some((name, _))) => {
+                let text = w::why(why).map_or("", |why| why.1);
+                self.say(format!("{}. {text}", w::cannot_read(name)));
+            }
+            ("no_answer", _) => self.explain("not_fetched", said),
+            _ => self.explain(why, said),
+        }
     }
 
     fn say(&mut self, text: String) {
@@ -932,13 +946,15 @@ impl Desk {
         };
         let steps = vec![("send", json!({ "id": id, "paths": paths }))];
         self.press(steps, |desk, said| {
-            if let Some(Ok(answer)) = said.first() {
-                let name = |path: PathBuf| Some(path.file_name()?.to_string_lossy().into_owned());
-                let files = files.into_iter();
-                let files = files.map(|(path, bytes)| (name(path).unwrap_or_default(), bytes));
-                desk.sent = Some((answer["transfer"].clone(), files.collect()));
+            let name = |path: PathBuf| Some(path.file_name()?.to_string_lossy().into_owned());
+            let files = files.into_iter();
+            let files = files.map(|(path, bytes)| (name(path).unwrap_or_default(), bytes));
+            let files = files.collect();
+            match said.into_iter().next() {
+                Some(Ok(answer)) => desk.sent = Some((answer["transfer"].clone(), files)),
+                Some(Err(no)) => desk.explain_files(&no.why, &no.text, &files),
+                None => {}
             }
-            desk.complain(said);
             // A small file may have arrived already.
             desk.sending();
         });
@@ -1335,6 +1351,40 @@ mod tests {
             assert_eq!(desk.bar.take().expect("it says so").text, text);
             go(&mut desk, state, 1 << 30);
             assert!(desk.bar.is_none(), "only once");
+        }
+    }
+
+    #[test]
+    fn what_went_wrong_with_files() {
+        let files = [("a.txt".into(), 1), ("b c.txt".into(), 2)];
+        for (why, said, text) in [
+            (
+                "cannot_read",
+                "'/x/b c.txt': No such file",
+                "b c.txt cannot be read. Is it ",
+            ),
+            ("cannot_read", "something", "A file cannot be read. Is it "),
+            (
+                "no_answer",
+                "",
+                "The files were not fetched. A firewall on this computer ",
+            ),
+            (
+                "peer_refused",
+                "",
+                "It was refused there. Allow it there too.",
+            ),
+            (
+                "left_out",
+                "3 left out",
+                "Some files were left out. 3 left out",
+            ),
+            ("policy_locked", "", "Your administrator turned this off."),
+        ] {
+            let mut desk = desk(Step::Looking, asks(""));
+            desk.explain_files(why, said, &files);
+            let bar = desk.bar.expect("it says so").text;
+            assert!(bar.starts_with(text), "{bar}");
         }
     }
 
