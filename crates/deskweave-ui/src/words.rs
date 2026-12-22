@@ -452,6 +452,13 @@ pub fn size(bytes: u64) -> String {
 // This computer
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
+pub const MESSAGES: &str = "Notifications";
+pub const OPEN: &str = "Open";
+pub const YOUR_ANSWER: &str = "Your answer";
+pub const SEND_IT: &str = "Send";
+pub const REMOVE: &str = "Remove";
+pub const ANSWERED: &str = "Your answer is on its way.";
+pub const CHANGED: &str = "Too late: this has changed meanwhile. Nothing was done.";
 pub const COPIED: &str = "Last copied";
 pub const TEXT: &str = "Text";
 pub const HIDDEN: &str = "Something secret";

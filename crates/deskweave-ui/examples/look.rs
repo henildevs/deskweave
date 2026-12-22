@@ -149,14 +149,17 @@ fn act_on(world: &Shared, act: Act, on: &str) {
     }
     let was = w.open.clone();
     let id = match &w.open {
-        Open::Device(id) | Open::Edit(id) | Open::Forget(id) => id.clone(),
+        Open::Device(id)
+        | Open::Edit(id)
+        | Open::Forget(id)
+        | Open::Message(Message { device: id, .. }) => id.clone(),
         _ => String::new(),
     };
     let of = on.to_string();
     let index = of.parse::<usize>().unwrap_or(0);
     let mut switched = false;
     match act {
-        Act::None | Act::Rest | Act::Reveal | Act::Copied => {}
+        Act::None | Act::Rest | Act::Reveal | Act::Copied | Act::Message | Act::Answer => {}
         Act::Close => slint::quit_event_loop().expect("the loop runs"),
         Act::Map | Act::Cancel | Act::Done => {
             w.known.pointer.clear();

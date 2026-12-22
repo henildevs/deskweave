@@ -288,6 +288,22 @@ fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line>
     all.filter_map(line).take(5).collect()
 }
 
+/// The last notifications of a device, the newest first.
+fn messages(all: &Value, id: &str) -> Vec<Message> {
+    let of_it = list(&all["notifications"]["items"]).filter(|m| m["device"] == id);
+    let message = |m: &Value| Message {
+        device: id.into(),
+        n: m["n"].as_u64().unwrap_or(0),
+        version: text(&m["version"]),
+        title: first_of([&m["title"], &m["app"]]),
+        text: text(&m["text"]),
+        buttons: list(&m["buttons"]).map(text).collect(),
+        can_reply: m["canReply"] == true,
+        typed: String::new(),
+    };
+    of_it.take(3).map(message).collect()
+}
+
 /// What was copied last, if it came from this device. The text itself comes only when asked for.
 fn copied(last: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line> {
     let size = |key| last[key].as_u64().unwrap_or(0);
@@ -343,6 +359,7 @@ pub fn known(all: &Value, now: u64) -> Known {
                 && ended["device"] == id
                 && !is_on(device, "control"),
             problem: problem(all, device),
+            messages: messages(all, &id),
             // Without the switch the daemon does not say it either.
             copied: if is_paused || !is_on(device, "clipboard") {
                 Vec::new()

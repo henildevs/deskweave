@@ -124,7 +124,12 @@ fn new_enough(mut line: Line) -> Result<Line, No> {
 fn fetch(commands: &[&'static str]) -> io::Result<Answers> {
     let mut line = short()?;
     let asked = Instant::now();
-    let answer = |cmd: &&'static str| Some((*cmd, line.ask(cmd, &json!({})).ok()?));
+    // `peek`: that this window looks does not count as "the user has seen them" for the CLI.
+    let args = |cmd| match cmd {
+        "notifications" => json!({ "peek": true }),
+        _ => json!({}),
+    };
+    let answer = |cmd: &&'static str| Some((*cmd, line.ask(cmd, &args(*cmd)).ok()?));
     Ok(Answers(asked, commands.iter().filter_map(answer).collect()))
 }
 
@@ -231,6 +236,7 @@ fn commands(topic: &Value) -> &'static [&'static str] {
         Some("files") => &["files"],
         Some("clipboard") => &["clipboard"],
         Some("kvm") => &["kvm"],
+        Some("notifications") => &["notifications"],
         Some("settings") => &["devices", "features", "settings", "status"],
         _ => &[],
     }
