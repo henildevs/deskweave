@@ -608,7 +608,7 @@ fn a_pairing_that_we_asked_for_needs_our_yes() {
     assert!(
         cli(&d, &["devices"])
             .1
-            .contains("said yes to pairing (code ")
+            .contains("If the code was the same there, type:")
     );
 
     let id = &peer.id;
@@ -738,13 +738,17 @@ fn who_was_unpaired_while_away_hears_it_at_the_next_link() {
     let yes = json!({ "id": b.device_id, "code": code });
     let answer = call(&a, "accept", yes).expect("yes");
     assert_eq!(answer["pair_state"], "paired", "A cannot know it yet");
+    connect_again(&a, &b);
+    not_paired(&a, &b.device_id);
+}
+
+fn connect_again(a: &DaemonGuard, b: &DaemonGuard) {
     let addr = format!("127.0.0.1:{}", b.tcp_port);
     wait_until("the next link", || {
         a.run_cli(&["connect", &addr]); // not at once: B takes one call in 500 ms
         b.find_device(&a.device_id)
             .is_some_and(|d| d["connected"] == true)
     });
-    not_paired(&a, &b.device_id);
 }
 
 #[test]
@@ -893,6 +897,75 @@ fn who_asks_again_and_again_is_ignored() {
         log.contains("ignoring pair request from locked out address")
     });
     assert_eq!(state(&d, &peer.id), "not_paired");
+}
+
+/// The link is dead, but nobody has noticed it yet: our no never arrives. The other side sends
+/// nothing by itself, so we say it again at the next link.
+#[test]
+fn a_no_that_is_lost_with_the_link_is_said_again() {
+    for no in ["unpair", "reject"] {
+        let (a, mut b) = start_pair();
+        connect_and_wait(&a, &b);
+        let ask = json!({ "id": b.device_id, "confirm": true });
+        let code = call(&a, "pair", ask).expect("asked")["verification"].clone();
+        wait_until("B hears it", || {
+            state(&b, &a.device_id) == "requested_by_peer"
+        });
+        let yes = json!({ "id": a.device_id, "code": code });
+        call(&b, "accept", yes).expect("yes");
+        wait_until("A hears it", || {
+            state(&a, &b.device_id) == "accepted_by_peer"
+        });
+        let args = json!({ "id": b.device_id });
+        if no == "unpair" {
+            call(&a, "accept", args.clone()).expect("yes");
+        }
+        // It does not read any more, and then it is gone.
+        b.signal("-STOP");
+        call(&a, no, args).expect("no");
+        b.signal("-KILL");
+        let dirs = (
+            b.config_dir.clone(),
+            b.data_dir.clone(),
+            b.runtime_dir.clone(),
+        );
+        wait_until("the link is gone", || {
+            let device = a.find_device(&b.device_id);
+            device.is_none_or(|d| d["connected"] == false)
+        });
+        let tmp = DaemonGuard::new_temp();
+        let options = DaemonOptions::default();
+        let b2 = DaemonGuard::start_with_dirs(tmp, options, dirs.0, dirs.1, dirs.2);
+        assert_eq!(state(&b2, &a.device_id), "paired", "it believes so");
+        connect_again(&a, &b2);
+        not_paired(&b2, &a.device_id);
+        b.stop();
+    }
+}
+
+/// Our request ends with its link while the yes is on its way.
+#[test]
+fn who_may_have_said_yes_on_a_lost_link_hears_our_no() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    let mut peer = stranger(&d);
+    call(&d, "pair", json!({ "id": peer.id })).expect("asked");
+    wait_until("our request", || heard(&peer) == [true]);
+    peer.hang_up();
+    wait_until("it is gone", || state(&d, &peer.id) == "gone");
+    peer.connect_again(&d);
+    wait_until("our no", || heard(&peer) == [false]);
+
+    // But a new request is not ended by an old no.
+    call(&d, "pair", json!({ "id": peer.id })).expect("asked");
+    call(&d, "reject", json!({ "id": peer.id })).expect("rejected");
+    accepted(&d, &peer);
+    call(&d, "accept", json!({ "id": peer.id })).expect("yes");
+    peer.connect_again(&d);
+    peer.send(&Packet::ping(None));
+    wait_until("a ping counts", || {
+        d.find_device(&peer.id).expect("listed")["pings_received"] == 1
+    });
+    assert_eq!(heard(&peer), [false; 0]);
 }
 
 /// Each question to the daemon wakes it, so nobody asks here.

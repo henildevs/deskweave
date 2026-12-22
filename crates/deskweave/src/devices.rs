@@ -165,9 +165,10 @@ pub struct Registry {
     /// Our requests to be called back that no link has followed: the same limit is good for them.
     pub call_backs: PairFailures,
     next_link_id: u64,
-    /// Who could not hear our no, as there was no link: they believe that we are paired. The ID and
-    /// the certificate, as anybody can come with the ID of another one.
-    unheard: Vec<(String, Vec<u8>)>,
+    /// Who may still believe that we are paired, and hears our no at the next link. The ID and the
+    /// certificate, as anybody can come with the ID of another one. Only devices that our user has
+    /// asked or paired, so strangers cannot fill it.
+    may_believe: Vec<(String, Vec<u8>)>,
     our_spki: Vec<u8>,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
     /// Only while receiving or sending files is on.
@@ -232,7 +233,7 @@ impl Registry {
             pair_failures: PairFailures::new(),
             call_backs: PairFailures::new(),
             next_link_id: 1,
-            unheard: Vec::new(),
+            may_believe: Vec::new(),
             our_spki: identity.spki_der.clone(),
             clipboard_tx: None,
             files_tx: None,
@@ -495,7 +496,7 @@ impl Registry {
             warn!("certificate changed for {}, it is not paired", meta.id);
             entry.pairing = PairingMachine::new(false);
             let old = std::mem::take(&mut entry.cert_der);
-            self.unheard.push((meta.id.clone(), old));
+            self.may_believe.push((meta.id.clone(), old));
         }
         entry.name = meta.name.clone();
         entry.device_type = meta.device_type.clone();
@@ -508,9 +509,9 @@ impl Registry {
         entry.incoming_capabilities = meta.incoming_capabilities;
         entry.outgoing_capabilities = meta.outgoing_capabilities;
 
-        let unheard = self.unheard.iter().position(|d| *d == device);
-        if let Some(at) = unheard {
-            self.unheard.swap_remove(at);
+        let believes = self.may_believe.iter().position(|d| *d == device);
+        if let Some(at) = believes {
+            self.may_believe.swap_remove(at);
             let _ = tx.send(LinkMsg::Send(Packet::pair_reject()));
         }
 
@@ -593,6 +594,11 @@ impl Registry {
             let ip = address.ip().to_canonical();
             self.pair_failures.record(ip, Instant::now());
         }
+        // Its yes can be on the way.
+        if entry.pairing.state() == PairState::Requested {
+            let device = (entry.id.clone(), entry.cert_der.clone());
+            self.may_believe.push(device);
+        }
         let waits = entry.pairing.state() == PairState::AcceptedByPeer;
         entry.link = None;
         // Our yes, which may still come, saves the address.
@@ -661,14 +667,22 @@ impl Registry {
                         let _ = link.tx.send(LinkMsg::Send(pkt));
                     } else {
                         // Only our no after their yes can come without a link.
-                        let gone = self.devices.remove(device_id);
-                        self.unheard.extend(gone.map(|d| (d.id, d.cert_der)));
+                        self.devices.remove(device_id);
+                    }
+                }
+                PairEffect::MayBelieve => {
+                    if let Some(d) = self.devices.get(device_id) {
+                        self.may_believe.push((d.id.clone(), d.cert_der.clone()));
                     }
                 }
                 PairEffect::StartTimer | PairEffect::StopTimer => {
                     if let Some(entry) = self.devices.get_mut(device_id) {
                         entry.clocks_differ = false;
                         entry.request_ends = None;
+                        // Whoever is asked anew, or asks, must not hear the old no later.
+                        let is_it =
+                            |d: &(String, Vec<u8>)| d.0 == entry.id && d.1 == entry.cert_der;
+                        self.may_believe.retain(|d| !is_it(d));
                         self.pair_timer.notify_one();
                     }
                 }
@@ -700,9 +714,6 @@ impl Registry {
                         entry.paired = false;
                         if let Some(ref mut link) = entry.link {
                             link.listed = None;
-                        } else {
-                            self.unheard
-                                .push((entry.id.clone(), entry.cert_der.clone()));
                         }
                     }
                     if let Err(e) = self.trust.remove(device_id) {

@@ -118,11 +118,11 @@ compare the code too (`pair` with `"confirm": true` on the control socket), the 
 - A second yes, a new request from there, or a new link changes neither the code nor the time.
 - Our no, or the end of the time or of the daemon, sends `false`: at once, or when the device links again.
 
-**Who wrongly believes that we are paired** hears `false`: at the start of the next link if we unpaired it while it was
-away. So if a user takes a yes back while there is no link, and ours comes after it, we are paired alone only until the
-next link. If we were started anew since, it hears `false` after its first packet that only a paired device may send. KDE
-Connect answers the same. Also a `false` that we wrote to a link that was already dead, without either side knowing it yet,
-is heard only then.
+**Who wrongly believes that we are paired** hears `false`. A no of ours can be lost: there is no link, or it is dead and nobody has noticed
+it yet, or their yes was on its way when it ended. So after each pairing or request of ours that we end, the next link of
+that device (ID and certificate) starts with `false`, unless one of the two has asked anew before. If a user takes a yes
+back while there is no link, and ours comes after it, we are paired alone only until the next link. If we were started anew since, it hears `false` after its first packet that only a paired device may send. KDE
+Connect answers the same.
 
 ### Ping packet (`kdeconnect.ping`)
 

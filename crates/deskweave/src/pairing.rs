@@ -35,6 +35,9 @@ pub enum PairEffect {
     StopTimer,
     SaveTrust,
     RemoveTrust,
+    /// We end it, but the other side may have said yes, or may not hear our no: a link can be dead
+    /// for a minute before anybody knows.
+    MayBelieve,
     RecordFailure,
     ClearFailures,
     /// A request was refused because the clocks differ too much.
@@ -312,6 +315,7 @@ impl PairingMachine {
                 self.verification = None;
                 Ok(vec![
                     PairEffect::StopTimer,
+                    PairEffect::MayBelieve,
                     PairEffect::Send(Packet::pair_reject()),
                 ])
             }
@@ -336,7 +340,7 @@ impl PairingMachine {
         }
         self.state = PairState::NotPaired;
         self.verification = None;
-        let mut effects = Vec::new();
+        let mut effects = vec![PairEffect::MayBelieve];
         if connected {
             effects.push(PairEffect::Send(Packet::pair_reject()));
         }
@@ -352,7 +356,10 @@ impl PairingMachine {
             PairState::Requested | PairState::AcceptedByPeer => {
                 self.state = PairState::NotPaired;
                 self.verification = None;
-                vec![PairEffect::Send(Packet::pair_reject())]
+                vec![
+                    PairEffect::MayBelieve,
+                    PairEffect::Send(Packet::pair_reject()),
+                ]
             }
             PairState::RequestedByPeer => {
                 self.state = PairState::NotPaired;
