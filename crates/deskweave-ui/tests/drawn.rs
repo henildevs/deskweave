@@ -333,7 +333,7 @@ fn all_screens_have_one_size_and_stand_in_lines() {
         let Some(one) = screens.first() else { return };
         let (w, h) = (one.right - one.x, one.bottom - one.y);
         assert!(
-            (w / h - 1.6).abs() < 0.02 && w > 60.0,
+            (w / h - 1.6).abs() < 0.02 && w > 55.0,
             "{}: {w} by {h}",
             c.what
         );
@@ -348,6 +348,60 @@ fn all_screens_have_one_size_and_stand_in_lines() {
                 near(s.x, one.x) || near(s.y, one.y),
                 "{}: out of line",
                 c.what
+            );
+        }
+    });
+}
+
+#[test]
+fn the_map_keeps_its_distances() {
+    each(&[Theme::Light], |c| {
+        let screens: Vec<Rect> = c.by_id("Standing::glass").iter().map(Rect::of).collect();
+        if screens.is_empty() {
+            return;
+        }
+        let to = if c.app.get_page() == Page::Side {
+            c.side()
+        } else {
+            c.w
+        };
+        let left = screens.iter().map(|s| s.x).fold(f32::MAX, f32::min);
+        let right = screens.iter().map(|s| s.right).fold(0.0, f32::max);
+        assert!(
+            left >= c.m - 0.5 && right <= to - c.m + 0.5,
+            "{}: the row is wider than the margins",
+            c.what
+        );
+        // Beside a margin a screen stands on it, not near it.
+        for off in [left - c.m, to - c.m - right] {
+            assert!(
+                !(0.6..8.0).contains(&off),
+                "{}: {off} px beside the margin",
+                c.what
+            );
+        }
+        if c.w <= 640.0 && c.h >= 600.0 && ["map-3", "map-5"].contains(&c.name) {
+            assert!(
+                near(left, c.m) && near(right, to - c.m),
+                "{}: {left} to {right}",
+                c.what
+            );
+        }
+        let Some(line) = c.by_id("Map::line").first().map(|e| Rect::of(e).y) else {
+            assert_eq!(c.name, "map-1", "without a phone there is no line");
+            return;
+        };
+        for name in c
+            .by_id("Standing::name")
+            .iter()
+            .chain(&c.by_id("Standing::line"))
+        {
+            let bottom = Rect::of(name).bottom;
+            assert!(
+                line - bottom >= 12.0,
+                "{}: a name ends {} px above the line",
+                c.what,
+                line - bottom
             );
         }
     });

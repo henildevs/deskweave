@@ -173,12 +173,15 @@ export component Map inherits Rectangle {
 
     // Every size hangs on this one, so the map fits any window.
     property <length> room: root.height - below.height;
-    property <float> u: Math.max(0.3, Math.min(root.width / (narrow ? 560px : 620px), (room - (narrow ? 152px : 138px)) / 330px, narrow ? 9 : 1.4));
+    property <length> wide: root.width - 2 * m;
+    property <length> loose: narrow ? 14px : m < 28px ? 22px : 30px;
+    property <float> u: Math.max(0.3, Math.min(wide / (504px + 2 * loose), (room - (narrow ? 152px : 138px)) / 330px, narrow ? 9 : 1.4));
     property <length> screen: 168px * u;
-    // In a low window the screens are small and the names need the room between them.
-    property <length> gap: narrow ? Math.max(14px * u, Math.min(38px, (root.width - 3 * screen) / 2 - m)) : (m < 28px ? 22px : 30px) * u;
+    // If the row almost fills the width, it ends exactly on the margins. In a low narrow window the names need room.
+    property <length> full: (wide - 3 * screen) / 2;
+    property <length> gap: full < 48px ? full : narrow ? 40px : loose * u;
     property <length> tall: screen * 0.625 + 52px;
-    property <length> gap-y: Math.max(6px, (room - 8px - 3 * tall) / 4);
+    property <length> gap-y: Math.max(0px, (room - 8px - 3 * tall) / 4);
 
     // While a computer is held, the free places show themselves.
     property <Device> held;
@@ -249,7 +252,7 @@ export component Map inherits Rectangle {
         y: parent.height - self.height;
         height: shelf.length == 0 && said == "" ? 0px : Math.max(88px, content.min-height);
         visible: self.height > 0px;
-        Rectangle { y: 0; height: 1px; background: Look.plain.line; }
+        line := Rectangle { y: 0; height: 1px; background: Look.plain.line; }
         content := VerticalLayout {
             alignment: center;
             padding-top: root.narrow ? 7px : 9px;

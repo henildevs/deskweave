@@ -45,7 +45,7 @@ export component App inherits Window {
     property <bool> narrow: root.width <= 640px;
     property <length> m: narrow ? 18px : root.width <= 860px ? 22px : 28px;
     property <length> side-width: page != Page.side ? 0px : narrow ? root.width : root.width <= 860px ? 340px : 380px;
-    property <length> bar-height: bar.press.text == "" ? 0px : says.min-height + (narrow && page == Page.side ? 14px : 0px);
+    property <length> bar-height: bar.press.text == "" ? 0px : says.min-height + (narrow && page == Page.side ? 14px : 8px);
 
     title: Say.program;
     preferred-width: 1060px;
