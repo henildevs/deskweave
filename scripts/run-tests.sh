@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Runs the tests of the workspace like `cargo test`, but several test programs at a time: most of
-# them wait much longer than they compute. Two run alone: `files` measures the threads and the memory
-# of a daemon that is busy, and `network` changes the addresses of this computer, after which every
-# daemon announces itself again. The output is printed at the end, also when the run is stopped.
+# Runs the tests like `cargo test`, without those of the window, but several test programs at a time:
+# most of them wait much longer than they compute. Two run alone: `files` measures the threads and the
+# memory of a daemon that is busy, and `network` changes the addresses of this computer, after which
+# every daemon announces itself again. The output is printed at the end, also when the run is stopped.
 # For that a CI step must `exec` this script: GitHub tells only the first process of a step to stop.
 set -euo pipefail
 
@@ -16,7 +16,7 @@ finish() {
 trap finish EXIT
 
 # For each test program: the folder of its package, where `cargo test` starts it, a tab, the program.
-cargo test --workspace --locked --no-run --message-format=json-render-diagnostics | python3 -c '
+cargo test --locked --no-run --message-format=json-render-diagnostics | python3 -c '
 import json, os, sys
 for message in map(json.loads, sys.stdin):
     if message.get("executable") and message["profile"]["test"]:
@@ -38,5 +38,5 @@ ALONE='/(files|network)-[^/]*$'
 grep -E "$ALONE" "${OUT}/programs" | at_a_time 1
 grep -vE "$ALONE" "${OUT}/programs" | at_a_time 4
 
-cargo test --workspace --locked --doc
+cargo test --locked --doc
 [[ ! -e "${OUT}/failed" ]]
