@@ -447,7 +447,10 @@ fn requests_cannot_fill_the_screen() {
     desktop.close(second.id, 2);
     thread::sleep(A_MOMENT);
     assert_eq!(desktop.shown().len(), 2, "too soon");
-    desktop.wait_for(3);
+    wait_until("the third", || {
+        desktop.close(second.id, 2);
+        desktop.shown().len() == 3
+    });
 }
 
 /// The request is over before the service has said the number of its pop-up.

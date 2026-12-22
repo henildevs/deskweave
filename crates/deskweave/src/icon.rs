@@ -44,7 +44,8 @@ const PAUSE: Duration = Duration::from_millis(250);
 const MAX_STOPS: usize = 8;
 /// After a failure.
 const AGAIN: Duration = Duration::from_secs(30);
-pub const TIME_TO_LEAVE: Duration = Duration::from_millis(500);
+/// For a desktop that is slow to say the number of a pop-up. Else it takes no time.
+pub const TIME_TO_LEAVE: Duration = Duration::from_millis(1500);
 /// What a panel sends is far smaller. A larger one would need a hundred times its size to read.
 const MAX_BODY: u32 = 16 * 1024;
 /// So that nobody in the network can fill the screen.
