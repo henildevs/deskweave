@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::peer::{RawLinkPeer, make_cert_with_cn, matching_ck, raw_client_cfg};
 use common::{DaemonGuard, DaemonOptions, free_udp_port, wait_until};
-use deskweave::limits::{MAX_CALLS_PER_SENDER, RATE_LIMIT_WINDOW};
+use deskweave::limits::{MAX_CALLS_PER_SENDER, PAIR_FAIL_LIMIT, RATE_LIMIT_WINDOW};
 use deskweave::packet::{self, Packet};
 use serde_json::json;
 
@@ -267,6 +267,38 @@ fn a_request_to_call_back_is_not_answered_with_another_one() {
         }
         drop(Pair::answer(&listener)); // tried once more in any case
     }
+}
+
+/// KDE Connect on a computer also asks to be called back, but it does not say that it was asked.
+#[test]
+fn a_kde_connect_that_cannot_be_called_is_asked_only_a_few_times() {
+    let pair = Pair::new('0');
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    udp.set_nonblocking(true).expect("nonblocking");
+    let asked = |time| {
+        let (mut count, start) = (0, Instant::now());
+        while start.elapsed() < Duration::from_millis(time) {
+            drop(pair.announce_from(&udp, false)); // nobody listens any more: the call fails
+            thread::sleep(Duration::from_millis(20));
+            while udp.recv(&mut [0; 8192]).is_ok() {
+                count += 1;
+            }
+        }
+        count
+    };
+    assert_eq!(asked(7000), PAIR_FAIL_LIMIT);
+
+    let own = make_cert_with_cn(&pair.id);
+    let capabilities = common::capabilities();
+    drop(RawLinkPeer::connect(
+        &pair.daemon,
+        &pair.id,
+        "Peer",
+        capabilities,
+        own,
+    ));
+    wait_until("the end of the link", || pair.log_has("disconnected"));
+    assert!(asked(3000) > 0, "it could be reached meanwhile");
 }
 
 /// A port where every call is handled by `handle`, in a thread of its own.

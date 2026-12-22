@@ -46,7 +46,7 @@ Device names strip `"',;:.!?()[]<>`, truncate to 32 Unicode scalar values, and t
 | `deviceName` | string | Sanitized name |
 | `protocolVersion` | integer | `8` (missing counts as `0`) |
 | `tcpPort` | integer | Listening TCP port (`1716–1764` outside test mode) |
-| `callBack` | boolean | Ours, not KDE Connect's. `true` in the announcement to a device that we could not call. If the call that follows fails too, no such request goes back, or both would ask for ever |
+| `callBack` | boolean | Ours, not KDE Connect's. `true` in the announcement to a device that we could not call. If the call that follows fails too, no such request goes back, or both would ask for ever. KDE Connect asks back without this field, so we ask one address at most 5 times in 10 minutes; a link with it starts the count again |
 
 #### Plain-text connection identity
 

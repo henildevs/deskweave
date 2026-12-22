@@ -132,6 +132,8 @@ pub struct Registry {
     /// above also counts our calls to it.
     pub incoming_id_limiter: RateLimiter<Claim>,
     pub pair_failures: PairFailures,
+    /// Our requests to be called back that no link has followed: the same limit is good for them.
+    pub call_backs: PairFailures,
     next_link_id: u64,
     our_spki: Vec<u8>,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
@@ -186,6 +188,7 @@ impl Registry {
             our_calls: RateLimiter::new(),
             incoming_id_limiter: RateLimiter::new(),
             pair_failures: PairFailures::new(),
+            call_backs: PairFailures::new(),
             next_link_id: 1,
             our_spki: identity.spki_der.clone(),
             clipboard_tx: None,
@@ -345,6 +348,7 @@ impl Registry {
             return None;
         }
 
+        self.call_backs.clear(meta.addr.ip());
         let link_id = self.next_link_id;
         self.next_link_id += 1;
 
