@@ -344,7 +344,7 @@ fn dismissing_takes_it_away_on_the_phone_only_if_the_phone_allows_it() {
 }
 
 #[test]
-fn a_button_sends_the_label_that_was_shown_as_it_came() {
+fn a_button_sends_its_label_as_it_came_and_only_for_what_the_list_said() {
     let daemon = start(&[]);
     cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
@@ -361,14 +361,21 @@ fn a_button_sends_the_label_that_was_shown_as_it_came() {
     assert!(press("1").status.success());
     assert_eq!(phone.received(), [presses(KEY, raw)]);
 
-    // The user has not seen the new ones yet.
-    phone.send(news(json!(["Delete"])));
-    phone.sync();
-    assert!(press("2").status.success());
-    assert_eq!(phone.received(), [presses(KEY, "Mute")]);
-    // The answer to that press showed them.
-    assert!(press("1").status.success());
-    assert_eq!(phone.received(), [presses(KEY, "Delete")]);
+    // The user has not seen this yet, neither other buttons nor another text.
+    let pay = json!({ "id": KEY, "title": "a", "text": "Pay 5000", "actions": ["Delete"] });
+    for change in [news(json!(["Delete"])), pay] {
+        phone.send(change);
+        phone.sync();
+        let refused = error(&daemon, &["notifications", "action", "1", "1"]);
+        assert!(
+            refused.contains("has changed since the last list"),
+            "{refused}"
+        );
+        assert_eq!(phone.received(), []);
+        items(&daemon);
+        assert!(press("1").status.success());
+        assert_eq!(phone.received(), [presses(KEY, "Delete")]);
+    }
     for (button, says) in [("2", "no such button"), ("0", "1, 2 or 3"), ("x", "number")] {
         let out = press(button);
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();

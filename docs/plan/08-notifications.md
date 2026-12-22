@@ -256,8 +256,8 @@ round, but then a long name of an app could push the device out of sight.
   mean something else by now. Instead the current one pops up, also over the limit below, and the
   user decides on what they see. A typed reply is still sent if only the text or the buttons
   changed; if it can be another person, the current one pops up too.
-- Buttons: keys `a0`, `a1`, `a2`. The raw label is sent. In the CLI, a button means the one that the
-  last list showed.
+- Buttons: keys `a0`, `a1`, `a2`. The raw label is sent. In the CLI, a button counts only if the
+  notification still says what the last list showed.
 - Reply: only when the server lists `inline-reply` (Plasma does, GNOME does not). Then the action
   `inline-reply` with the label `Reply`, and the signal `NotificationReplied(id, text)`. Without
   it there is no reply button; the CLI replies. After a reply the pop-up is drawn again without it,

@@ -78,6 +78,7 @@ both:
 - `deskweave notifications` lists them, the newest first, each with a number.
 - `deskweave notifications dismiss <number>` takes one away, on the phone too if the phone allows it.
 - `deskweave notifications action <number> <button>` presses its button 1, 2 or 3.
+  If it has changed since you listed it, nothing is sent: list it again.
 - `deskweave notifications reply <number>` sends the text that you type as a reply.
 
 Good to know:

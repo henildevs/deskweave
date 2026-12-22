@@ -82,8 +82,8 @@ struct Entry {
     text: String,
     /// As they came: the phone finds a button by its exact label.
     buttons: Vec<String>,
-    /// The buttons that the last list showed. A press means what the user saw.
-    shown: Vec<String>,
+    /// What the last list showed. A press means what the user saw.
+    listed: Option<u64>,
     reply_id: Option<String>,
     clearable: bool,
     /// Not mentioned since the link began.
@@ -297,7 +297,7 @@ impl Store {
             title,
             text,
             buttons: labels.take(MAX_BUTTONS).map(str::to_owned).collect(),
-            shown: Vec::new(),
+            listed: None,
             reply_id: reply_id.map(str::to_owned),
             clearable: packet.body_bool("isClearable") == Some(true),
             unconfirmed: false,
@@ -319,7 +319,7 @@ impl Store {
             if (&old.app, &old.title) == (&entry.app, &entry.title)
                 && (same_text || !entry.title.is_empty())
             {
-                (entry.n, entry.shown) = (old.n, old.shown);
+                (entry.n, entry.listed) = (old.n, old.listed);
                 if same_text {
                     // Not newer: a phone lists everything again after each connection.
                     entry.time = old.time;
@@ -529,7 +529,7 @@ impl Store {
         let newest = self.entries.iter_mut().rev();
         newest
             .map(|e| {
-                e.shown.clone_from(&e.buttons);
+                e.listed = Some(e.look());
                 json!({
                     "n": e.n,
                     "device": e.device,
@@ -869,7 +869,11 @@ impl Registry {
                 Ok(())
             }
             "action" => {
-                let label = entry.shown.get(button - 1).cloned();
+                if entry.listed != Some(entry.look()) {
+                    let msg = "this notification has changed since the last list: look again";
+                    return refuse(ErrorCode::BadState, msg);
+                }
+                let label = entry.buttons.get(button - 1).cloned();
                 self.answer_notification(n, &Answer::Button(label))
             }
             _ => self.answer_notification(n, &Answer::Reply(text)),
@@ -1183,7 +1187,7 @@ mod tests {
             let mut store = after(&[of("Chat", "Alice")]);
             assert_eq!(numbers(&mut store), [1]);
             put(&mut store, "phone", of(app, title));
-            assert!(store.entries[0].shown.is_empty());
+            assert!(store.entries[0].listed.is_none());
             assert_eq!(numbers(&mut store), [2]);
         }
     }
