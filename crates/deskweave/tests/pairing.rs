@@ -567,6 +567,11 @@ fn not_paired(d: &DaemonGuard, id: &str) {
 fn accepted(d: &DaemonGuard, peer: &RawLinkPeer) -> Value {
     let asked = call(d, "pair", json!({ "id": peer.id, "confirm": true })).expect("asked");
     assert_eq!(asked["pair_state"], "requested");
+    // Asking again without `confirm` does not take our yes out of it.
+    let again = call(d, "pair", json!({ "id": peer.id }));
+    assert_eq!(again, Err(ErrorCode::BadState));
+    let left = d.find_device(&peer.id).expect("listed")["expiresIn"].as_u64();
+    assert!(left.is_some_and(|left| left <= 30), "{left:?}");
     wait_until("our request", || heard(peer).last() == Some(&true));
     peer.send(&Packet::pair_accept());
     wait_until("their yes", || state(d, &peer.id) == "accepted_by_peer");
@@ -633,12 +638,11 @@ fn a_pairing_that_we_asked_for_needs_our_yes() {
 /// Our window is gone, or the user says no: they must not go on believing that we are paired.
 #[test]
 fn without_our_yes_nothing_is_paired_and_they_hear_it() {
-    let options = || DaemonOptions {
-        pair_timeout_ms: Some(1000),
-        ..DaemonOptions::default()
-    };
     for end in ["time", "reject", "unpair", "no", "stop"] {
-        let mut d = DaemonGuard::start(options());
+        let mut d = DaemonGuard::start(DaemonOptions {
+            pair_timeout_ms: (end == "time").then_some(1500),
+            ..DaemonOptions::default()
+        });
         let peer = stranger(&d);
         let code = accepted(&d, &peer);
         let by_code = json!({ "id": peer.id, "code": code });
@@ -659,6 +663,13 @@ fn without_our_yes_nothing_is_paired_and_they_hear_it() {
         }
         if end != "no" {
             wait_until(end, || heard(&peer) == [true, false]);
+        }
+        if end == "reject" {
+            // Without `confirm` their yes is enough, as before.
+            call(&d, "pair", json!({ "id": peer.id, "confirm": false })).expect("asked");
+            wait_until("our request", || heard(&peer).last() == Some(&true));
+            peer.send(&Packet::pair_accept());
+            wait_until("paired", || state(&d, &peer.id) == "paired");
         }
     }
 }
@@ -754,7 +765,7 @@ fn connect_again(a: &DaemonGuard, b: &DaemonGuard) {
 #[test]
 fn the_time_for_our_yes_runs_without_a_link() {
     let d = DaemonGuard::start(DaemonOptions {
-        pair_timeout_ms: Some(1000),
+        pair_timeout_ms: Some(1500),
         ..DaemonOptions::default()
     });
     let mut peer = stranger(&d);
@@ -770,6 +781,14 @@ fn another_certificate_ends_the_pairing_that_waits() {
     let d = DaemonGuard::start(DaemonOptions::default());
     let mut peer = stranger(&d);
     let code = accepted(&d, &peer);
+    until_some("the refusal", || {
+        let (id, cert) = (&peer.id, make_cert_with_cn(&peer.id));
+        let other = RawLinkPeer::try_connect(&d, id, "Phone", common::capabilities(), cert);
+        drop(other);
+        let log = d.stderr_text();
+        log.contains("refusing replacement link").then_some(())
+    });
+    assert_eq!(state(&d, &peer.id), "accepted_by_peer");
     peer.hang_up();
     wait_until("the link is gone", || {
         d.find_device(&peer.id).expect("listed")["connected"] == false
@@ -964,7 +983,7 @@ fn who_may_have_said_yes_on_a_lost_link_hears_our_no() {
 #[test]
 fn a_request_runs_out_while_nobody_looks() {
     let d = DaemonGuard::start(DaemonOptions {
-        pair_timeout_ms: Some(1000),
+        pair_timeout_ms: Some(1500),
         ..DaemonOptions::default()
     });
     let peer = stranger(&d);
@@ -977,7 +996,7 @@ fn a_request_runs_out_while_nobody_looks() {
 #[test]
 fn a_pairing_that_waits_ends_in_time_however_often_the_device_links_again() {
     let d = DaemonGuard::start(DaemonOptions {
-        pair_timeout_ms: Some(1000),
+        pair_timeout_ms: Some(1500),
         ..DaemonOptions::default()
     });
     let mut peer = stranger(&d);
