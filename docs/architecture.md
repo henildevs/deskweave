@@ -207,7 +207,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | X.509 parsing | `x509-cert` | Subject CN and the public key, for pinning and the verification code |
 | Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
-| Notifications | `notify-rust` | |
+| Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS until there is an `.app` | The version that `input-emulation` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | `tray-icon` with the `ksni` backend on Linux | Inside `deskweaved`. Can be turned off. |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
 | Screen capture | `ashpd` + `pipewire` (Wayland), `x11rb` (X11), `screencapturekit` (macOS) | |

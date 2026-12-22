@@ -68,17 +68,33 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
 ## The notifications of your phone
 
 `deskweave notifications receive on` turns it on. In the KDE Connect app on the phone, allow
-"Notification sync". Nothing pops up yet; the commands show what the phone shows:
+"Notification sync".
+
+On Linux each new one pops up on the desktop, with its icon and its buttons. If the desktop has a
+field for replies (KDE Plasma has one, GNOME does not), you can reply there. Closing a pop-up
+changes nothing on the phone. On a Mac nothing pops up yet; use the commands there. They work on
+both:
 
 - `deskweave notifications` lists them, the newest first, each with a number.
 - `deskweave notifications dismiss <number>` takes one away, on the phone too if the phone allows it.
 - `deskweave notifications action <number> <button>` presses its button 1, 2 or 3.
+  If it has changed since you listed it, nothing is sent: list it again.
 - `deskweave notifications reply <number>` sends the text that you type as a reply.
 
 Good to know:
 
 - What the notifications say is kept in memory only, at most 50 for each device, and is never
-  written to a file or a log. Turning it off, or unpairing the phone, forgets them at once.
+  written to a file or a log. Turning it off, or unpairing the phone, forgets them at once. Their
+  icons are files in Deskweave's runtime folder, and go with them. Icons can be missing for what
+  the phone showed before you turned this on.
+- What the lock screen shows is a setting of your desktop.
+- `deskweave notifications` says after `pop-ups:` if they do not work, and why.
+- Many at once: each device can show 5 pop-ups and then one each second. The others are in the list.
+- When only a detail changes, like the progress of a download, the pop-up on screen changes too.
+  GNOME would show it as a new one each time, so there it keeps the old text until there is real
+  news. The list always has the newest.
+- If you press a button on a pop-up that is not up to date any more, nothing is sent. The current
+  one pops up, and you can decide on that one.
 - While it is off here, **the phone still sends every notification to this computer**, which throws
   it away. If you do not want that, turn off "Notification sync" in the app.
 
@@ -110,6 +126,8 @@ Push the pointer against that edge for a moment, and it goes over. Push it back 
 | Right Alt twice, quickly | the pointer comes back |
 | Ctrl+Alt+Super+Esc | the pointer comes back, and `kvm-send` is turned off. On the computer that is driven it only ends that; `kvm-receive` stays on |
 | Scroll Lock | the pointer stays on the computer where it is; again: it is free |
+
+The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
 
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
 

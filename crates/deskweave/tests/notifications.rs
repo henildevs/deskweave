@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux/mesh/test/notifs-pool.js,
-// shared/test/notif-guard.js, shared/test/task-alerts.js
+// shared/test/notif-guard.js, shared/test/task-alerts.js, shared/test/imgsize.js
 
 #![cfg(feature = "notifications")]
 
@@ -206,11 +206,17 @@ fn a_notification_is_listed_until_it_is_gone_on_the_phone() {
         "time": "1", "silent": false, "payloadHash": "00",
     }));
     phone.sync();
+    let list = cli(&daemon, &["notifications"]);
+    let (pop_ups, list) = list.split_once("\n1    ").expect("a number");
+    let reason = if cfg!(target_os = "macos") {
+        "there are none on a Mac yet, only this list"
+    } else {
+        "there is no session bus"
+    };
+    assert_eq!(pop_ups, format!("receive: on\npop-ups: none ({reason})"));
     assert_eq!(
-        cli(&daemon, &["notifications"]),
-        "receive: on\n\
-         pop-ups: none (this version has no pop-ups)\n\
-         1    Phone, Chat: Alice\n     \
+        list,
+        "Phone, Chat: Alice\n     \
          | Hello\n     \
          | there\n     \
          button 1: Mark as read\n     \
@@ -338,7 +344,7 @@ fn dismissing_takes_it_away_on_the_phone_only_if_the_phone_allows_it() {
 }
 
 #[test]
-fn a_button_sends_the_label_that_was_shown_as_it_came() {
+fn a_button_sends_its_label_as_it_came_and_only_for_what_the_list_said() {
     let daemon = start(&[]);
     cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
@@ -355,14 +361,21 @@ fn a_button_sends_the_label_that_was_shown_as_it_came() {
     assert!(press("1").status.success());
     assert_eq!(phone.received(), [presses(KEY, raw)]);
 
-    // The user has not seen the new ones yet.
-    phone.send(news(json!(["Delete"])));
-    phone.sync();
-    assert!(press("2").status.success());
-    assert_eq!(phone.received(), [presses(KEY, "Mute")]);
-    // The answer to that press showed them.
-    assert!(press("1").status.success());
-    assert_eq!(phone.received(), [presses(KEY, "Delete")]);
+    // The user has not seen this yet, neither other buttons nor another text.
+    let pay = json!({ "id": KEY, "title": "a", "text": "Pay 5000", "actions": ["Delete"] });
+    for change in [news(json!(["Delete"])), pay] {
+        phone.send(change);
+        phone.sync();
+        let refused = error(&daemon, &["notifications", "action", "1", "1"]);
+        assert!(
+            refused.contains("has changed since the last list"),
+            "{refused}"
+        );
+        assert_eq!(phone.received(), []);
+        items(&daemon);
+        assert!(press("1").status.success());
+        assert_eq!(phone.received(), [presses(KEY, "Delete")]);
+    }
     for (button, says) in [("2", "no such button"), ("0", "1, 2 or 3"), ("x", "number")] {
         let out = press(button);
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -384,11 +397,11 @@ fn a_reply_id_works_once() {
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(!out.status.success() && stderr.contains(says), "{stderr}");
     };
-    refused(b"", "empty");
-    refused(b" \n\n", "empty");
-    refused("\u{e9}".repeat(5001).as_bytes(), "at most 5000");
-    refused(&[b'x'; 100_000], "at most 5000");
-    refused("\u{1F600}".repeat(6000).as_bytes(), "at most 5000");
+    refused(b"", "1 to 5000");
+    refused(b" \n\n", "1 to 5000");
+    refused("\u{e9}".repeat(5001).as_bytes(), "5000 characters");
+    refused(&[b'x'; 100_000], "5000 characters");
+    refused("\u{1F600}".repeat(6000).as_bytes(), "5000 characters");
     refused(b"\xff\xfe", "UTF-8");
     assert_eq!(phone.received(), []);
 
@@ -440,7 +453,11 @@ fn a_lost_link_keeps_the_list_until_the_phone_lists_it_again() {
     let daemon = start(&[("DESKWEAVE_NOTIFY_SYNC_MS", "400")]);
     cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
-    let news = |title: &str| json!({ "id": title, "title": title, "requestReplyId": title, "actions": ["Open"] });
+    let news = |title: &str| {
+        json!({
+            "id": title, "title": title, "requestReplyId": title, "actions": ["Open"],
+        })
+    };
     phone.send(news("read meanwhile"));
     phone.send(news("still there"));
     phone.sync();
@@ -501,7 +518,7 @@ fn an_icon_that_nobody_wants_does_not_keep_the_phone_waiting() {
     let send = |port: u16| {
         let body = Map::from_iter([("id".to_owned(), json!(KEY))]);
         let mut packet = Packet::new(packet::TYPE_NOTIFICATION, body);
-        packet.with_payload_info(1000, port);
+        packet.with_payload_info(256 * 1024 + 1, port); // too big for an icon
         phone.peer.send(&packet);
         phone.sync();
     };
@@ -791,20 +808,21 @@ fn a_phone_can_answer_the_second_request() {
     assert_eq!(items(&daemon)[0]["n"], 2, "it never went away");
 }
 
-/// Offers of icons that nobody answers hold at most as many sockets as a phone has ports.
+/// Offers of icons that nobody answers hold only a few sockets, and all are in the list.
 #[test]
 #[cfg(target_os = "linux")]
 fn icon_offers_cannot_use_up_the_sockets() {
     let port = free_ports(1);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build();
-    let runtime = runtime.expect("runtime");
-    let _inside = runtime.enter();
-    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
-    socket.bind(([127, 0, 0, 1], port).into()).expect("bind");
-    // Nobody accepts, so the third caller waits.
-    let _full = socket.listen(1).expect("listen");
+    // Takes calls, but never says anything.
+    let silent = TcpListener::bind(("127.0.0.1", port)).expect("bind");
+    let (call, calls) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        while let Ok((stream, _)) = silent.accept() {
+            if call.send((Instant::now(), stream)).is_err() {
+                return;
+            }
+        }
+    });
     let daemon = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(port),
         payload_port_max: Some(port),
@@ -812,15 +830,905 @@ fn icon_offers_cannot_use_up_the_sockets() {
     });
     cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
-    for n in 0..100 {
+    for n in 0..40 {
         let body = Map::from_iter([("id".to_owned(), json!(n))]);
         let mut packet = Packet::new(packet::TYPE_NOTIFICATION, body);
         packet.with_payload_info(1000, port);
         phone.peer.send(&packet);
     }
     phone.sync();
-    let calls = fs::read_to_string("/proc/net/tcp").expect("sockets");
-    let waiting = format!(" 0100007F:{port:04X} 02 ");
-    let waiting = calls.lines().filter(|l| l.contains(&waiting)).count();
-    assert!((20..=26).contains(&waiting), "{waiting} calls");
+    assert_eq!(items(&daemon).len(), 40);
+    // Four at once, until the 3 s are over. Then the 26 that a phone can have open are called to
+    // end its wait, some of them twice.
+    let next = |seconds| calls.recv_timeout(Duration::from_secs(seconds));
+    let first: Vec<_> = (0..5).map(|_| next(10).expect("a call")).collect();
+    let pause = first[4].0 - first[0].0;
+    let as_planned = Duration::from_secs(2)..Duration::from_millis(4500);
+    assert!(
+        as_planned.contains(&pause),
+        "the fifth came after {pause:?}"
+    );
+    let all = 5 + std::iter::from_fn(|| next(1).ok()).count();
+    assert!((26..=52).contains(&all), "{all} calls");
+}
+
+/// Everything that needs a desktop. It is one of the test's own.
+#[cfg(target_os = "linux")]
+mod pop_ups {
+    use std::sync::Arc;
+
+    use tokio::io::AsyncWriteExt;
+    use tokio_rustls::TlsAcceptor;
+
+    use super::common::desktop::{A_MOMENT, Desktop, During, GNOME, PLAIN, PLASMA, Shown};
+    use super::*;
+
+    const TINY_PNG: &[u8] = include_bytes!("fixtures/tiny.png");
+
+    /// With this port and the next one for icons.
+    fn start_on(desktop: &Desktop, icon_port: u16) -> DaemonGuard {
+        let daemon = DaemonGuard::start(DaemonOptions {
+            log_filter: Some("trace".to_owned()),
+            env: vec![
+                ("DBUS_SESSION_BUS_ADDRESS", desktop.address()),
+                // On a slow computer, nothing is asked again and nothing goes in the middle.
+                ("DESKWEAVE_NOTIFY_SYNC_MS", "600000".to_owned()),
+            ],
+            payload_port_min: Some(icon_port),
+            payload_port_max: Some(icon_port + 1),
+            ..Default::default()
+        });
+        cli(&daemon, &ON);
+        daemon
+    }
+
+    fn start(desktop: &Desktop) -> DaemonGuard {
+        start_on(desktop, free_ports(2))
+    }
+
+    fn threads(daemon: &DaemonGuard) -> usize {
+        let tasks = format!("/proc/{}/task", daemon.pid().expect("pid"));
+        fs::read_dir(tasks).expect("tasks").count()
+    }
+
+    fn icons(daemon: &DaemonGuard) -> usize {
+        fs::read_dir(daemon.runtime_dir.join("icons")).map_or(0, Iterator::count)
+    }
+
+    fn pop_ups(daemon: &DaemonGuard) -> String {
+        let list = cli(daemon, &["notifications"]);
+        list.lines().nth(1).expect("two lines").to_owned()
+    }
+
+    impl Device<'_> {
+        /// Like `send`, with an icon at this port.
+        fn offer(&self, body: Value, size: usize, port: u16) {
+            let body = body.as_object().expect("an object").clone();
+            let mut packet = Packet::new(packet::TYPE_NOTIFICATION, body);
+            packet.with_payload_info(size as u64, port);
+            self.peer.send(&packet);
+        }
+
+        /// Gives these bytes to whoever calls first, as the phone does.
+        fn serve(&self, port: u16, bytes: &[u8]) -> thread::JoinHandle<()> {
+            let config = raw_server_cfg(self.peer.cert_der.clone(), self.peer.key_der.clone_key());
+            let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind");
+            let bytes = bytes.to_owned();
+            thread::spawn(move || {
+                let stream = listener.accept().expect("a call").0;
+                stream.set_nonblocking(true).expect("nonblocking");
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                runtime.expect("runtime").block_on(async {
+                    let stream = tokio::net::TcpStream::from_std(stream).expect("stream");
+                    let accept = TlsAcceptor::from(Arc::clone(&config)).accept(stream);
+                    let mut stream = accept.await.expect("tls");
+                    // The daemon hangs up when it has enough.
+                    let _ = stream.write_all(&bytes).await;
+                    let _ = stream.shutdown().await;
+                });
+            })
+        }
+    }
+
+    #[test]
+    fn a_pop_up_has_everything_and_goes_with_its_notification() {
+        let desktop = Desktop::start(PLASMA);
+        let port = free_ports(2);
+        let daemon = start_on(&desktop, port);
+        assert_eq!(pop_ups(&daemon), "pop-ups: dbus");
+        let phone = Device::phone(&daemon, 1, "Phone");
+        phone.send(json!({ "id": "old", "title": "Old", "silent": true }));
+
+        let server = phone.serve(port, TINY_PNG);
+        let body = json!({
+            "id": KEY, "appName": "Chat", "title": "Alice & <Bob>",
+            "text": "Hi <b>you</b> & me\nbye",
+            "actions": ["Mark as read", "Mute"], "requestReplyId": "r1", "payloadHash": "../../x",
+        });
+        phone.offer(body, TINY_PNG.len(), port);
+        let shown = desktop.wait_for(1);
+        server.join().expect("the icon");
+        assert_eq!((shown.replaces, shown.app.as_str()), (0, "Deskweave"));
+        assert_eq!(shown.title, "Alice & <Bob>");
+        assert_eq!(
+            shown.body,
+            "Phone · Chat\nHi &lt;b&gt;you&lt;/b&gt; &amp; me\nbye"
+        );
+        let actions = ["a0", "Mark as read", "a1", "Mute", "inline-reply", "Reply"];
+        assert_eq!(shown.actions, actions);
+        assert_eq!(shown.icon.as_deref(), Some(TINY_PNG));
+        assert_eq!(shown.source_device, "Phone");
+        assert!(shown.resident);
+        wait_until("it is on screen", || items(&daemon)[0]["onScreen"] == true);
+        assert_eq!(items(&daemon)[1]["onScreen"], false);
+        assert_eq!(pop_ups(&daemon), "pop-ups: dbus");
+
+        // Nothing of the phone is in the name of the file, and only the user can read it.
+        let icon = daemon.runtime_dir.join("icons/1.png");
+        assert_eq!(common::read_mode(&icon), 0o600);
+        assert_eq!(common::read_mode(icon.parent().expect("folder")), 0o700);
+        assert_eq!(icons(&daemon), 1);
+
+        phone.send(json!({ "id": KEY, "isCancel": true }));
+        wait_until("it is closed", || desktop.closed() == [shown.id]);
+        wait_until("nothing is left", || {
+            (icons(&daemon), threads(&daemon)) == (0, 1)
+        });
+    }
+
+    #[test]
+    fn a_silent_update_replaces_and_an_alert_pops_up_again() {
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let news = |text: &str, silent: bool| {
+            json!({
+                "id": KEY, "title": "Alice", "text": text, "silent": silent,
+            })
+        };
+        phone.send(news("one", false));
+        assert_eq!(desktop.wait_for(1).id, 1);
+        phone.send(news("one, again", true));
+        let shown = desktop.wait_for(2);
+        assert_eq!((shown.id, shown.replaces), (1, 1));
+        phone.send(news("one, again", false)); // nothing new
+        phone.send(news("two", false));
+        assert_eq!(desktop.wait_for(3).id, 2);
+        assert_eq!(desktop.closed(), [1]);
+
+        desktop.close(2, 1); // timed out
+        wait_until("it timed out", || items(&daemon)[0]["onScreen"] == false);
+        phone.send(news("two, again", true));
+        phone.send(news("three", false));
+        assert_eq!(desktop.wait_for(4).id, 3);
+        assert_eq!(desktop.closed(), [1, 2]);
+        desktop.close(3, 1);
+        wait_until("it timed out", || items(&daemon)[0]["onScreen"] == false);
+        phone.send(json!({ "id": KEY, "isCancel": true }));
+        wait_until("it left the history too", || desktop.closed() == [1, 2, 3]);
+    }
+
+    #[test]
+    fn closing_a_pop_up_changes_nothing_on_the_phone() {
+        let desktop = Desktop::start(GNOME);
+        let daemon = start(&desktop);
+        let phones: Vec<_> = (1..=2)
+            .map(|n| {
+                before_another_call();
+                let phone = Device::phone(&daemon, n, "Phone");
+                for id in 0..5 {
+                    phone.send(json!({ "id": id, "title": "x", "isClearable": true }));
+                }
+                phone
+            })
+            .collect();
+        wait_until("ten pop-ups", || desktop.shown().len() == 10);
+        phones[0].received();
+        phones[1].received();
+        wait_until("all are on screen", || {
+            items(&daemon).iter().all(|e| e["onScreen"] == true)
+        });
+        // As one click on "Clear" in GNOME.
+        for (id, reason) in (1..=10).zip([2, 3, 4, 1, 2].into_iter().cycle()) {
+            desktop.close(id, reason);
+        }
+        wait_until("all are closed", || {
+            items(&daemon).iter().all(|e| e["onScreen"] == false)
+        });
+        assert_eq!(phones[0].received(), []);
+        assert_eq!(phones[1].received(), []);
+        assert_eq!(items(&daemon).len(), 10);
+
+        cli(&daemon, &["notifications", "dismiss", "1"]);
+        assert_eq!(phones[0].received(), [cancels("0")]);
+    }
+
+    #[test]
+    fn a_dismissed_one_leaves_the_screen() {
+        let desktop = Desktop::start(GNOME);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        phone.send(json!({ "id": KEY, "title": "x", "isClearable": true }));
+        phone.send(json!({ "id": "music", "title": "y" }));
+        desktop.wait_for(2);
+        phone.received();
+        cli(&daemon, &["notifications", "dismiss", "1"]);
+        assert_eq!(phone.received(), [cancels(KEY)]);
+        cli(&daemon, &["notifications", "dismiss", "2"]);
+        assert_eq!(phone.received(), [], "it cannot be dismissed there");
+        wait_until("both are closed", || {
+            let mut closed = desktop.closed();
+            closed.sort_unstable();
+            closed == [1, 2]
+        });
+    }
+
+    #[test]
+    fn a_button_sends_only_what_the_user_saw() {
+        let news = |text: &str, title: &str, silent: bool| {
+            json!({
+                "id": KEY, "title": title, "text": text, "actions": ["Approve\u{2063}"],
+                "silent": silent,
+            })
+        };
+        let approves = [presses(KEY, "Approve\u{2063}")];
+        let desktop = Desktop::start(GNOME);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        phone.received();
+        phone.send(news("Pay 5", "Bank", false));
+        assert_eq!(desktop.wait_for(1).actions, ["a0", "Approve"]);
+        phone.send(news("Pay 5000", "Bank", true));
+        phone.sync();
+        desktop.press(1, "a0");
+        assert_eq!(desktop.wait_for(2).body, "Phone\nPay 5000");
+        assert_eq!(phone.received(), []);
+        assert_eq!(desktop.closed(), [1]);
+        let others = [
+            "a1",
+            "a",
+            "default",
+            "inline-reply",
+            "a99999999999999999999",
+        ];
+        for key in others.into_iter().chain(["a0"]) {
+            desktop.press(2, key); // only the last one is there
+        }
+        let pressed = || {
+            let pressed = phone.received();
+            assert!(pressed.is_empty() || pressed == approves);
+            !pressed.is_empty()
+        };
+        wait_until("the press", pressed);
+
+        // From another person. The old message was perhaps not read yet, so it stays.
+        phone.send(news("Pay 5000", "Bob", true));
+        phone.send(json!({ "id": 2, "title": "later" }));
+        assert_eq!(desktop.wait_for(3).title, "later");
+        assert_eq!(desktop.closed(), [1]);
+        desktop.press(2, "a0");
+        assert_eq!(desktop.wait_for(4).title, "Bob");
+        assert_eq!(phone.received(), []);
+
+        // Pressed while it changes.
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        phone.received();
+        phone.send(news("Pay 5", "Bank", false));
+        desktop.wait_for(1);
+        desktop.during(During::Press(1, "a0"));
+        phone.send(news("Pay 5", "Bob", true));
+        let shown = desktop.wait_for(3);
+        assert_eq!((&*shown.title, shown.replaces), ("Bob", 0));
+        assert_eq!(phone.received(), []);
+        desktop.press(shown.id, "a0");
+        wait_until("the press", || phone.received() == approves);
+    }
+
+    /// A reply goes to the person that the pop-up names.
+    #[test]
+    fn a_reply_to_an_older_message() {
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let news = |title: &str, text: &str, silent: bool| {
+            json!({
+                "id": KEY, "title": title, "text": text, "requestReplyId": text, "silent": silent,
+            })
+        };
+        phone.send(news("Alice", "1", false));
+        // So many at once that the next update has to wait for seconds.
+        (0..4).for_each(|n| phone.send(json!({ "id": n, "title": "x" })));
+        desktop.wait_for(5);
+        phone.received();
+        phone.send(news("Alice", "2", true));
+        phone.sync();
+        desktop.reply(1, "to Alice");
+        wait_until("the reply", || {
+            phone.received() == [replies("2", "to Alice")]
+        });
+        phone.send(news("Bob", "3", true));
+        phone.sync();
+        desktop.reply(1, "to Alice");
+        assert_eq!(desktop.wait_for(6).title, "Bob");
+        assert_eq!(phone.received(), []);
+    }
+
+    #[test]
+    fn a_silent_change_never_takes_a_pop_up_away() {
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let on_screen = || {
+            items(&daemon)
+                .iter()
+                .any(|e| e["title"] != "later" && e["onScreen"] == true)
+        };
+        let news = |title: &str| json!({ "id": KEY, "title": title, "silent": title != "+49 123" });
+        phone.send(news("+49 123"));
+        desktop.wait_for(1);
+        phone.send(news("Alice"));
+        let shown = desktop.wait_for(2);
+        assert_eq!((&*shown.title, shown.replaces), ("Alice", 1));
+
+        // The desktop says so too late. It is still the pop-up that we know.
+        desktop.during(During::Wait(Duration::from_millis(3500)));
+        phone.send(news("Bob"));
+        wait_until("no answer", || pop_ups(&daemon).contains("not answering"));
+        phone.send(json!({ "id": 2, "title": "later" }));
+        desktop.wait_for(4);
+        assert!(desktop.closed().is_empty() && on_screen());
+
+        // Another service took over during an update: the old number is not used there.
+        desktop.during(During::Restart);
+        phone.send(news("Carol"));
+        desktop.wait_for(5);
+        wait_until("it is forgotten", || !on_screen());
+        phone.send(json!({ "id": KEY, "title": "Dave" }));
+        assert_eq!(desktop.wait_for(6).replaces, 0);
+        assert!(desktop.closed().is_empty());
+    }
+
+    /// GNOME shows each change like a new pop-up.
+    #[test]
+    fn gnome_gets_only_news() {
+        let desktop = Desktop::start(GNOME);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let news = |text: &str, silent: bool| {
+            json!({
+                "id": KEY, "title": "Alice", "text": text, "requestReplyId": "r1", "silent": silent,
+            })
+        };
+        phone.send(news("one", false));
+        desktop.wait_for(1);
+        phone.send(news("two", true));
+        phone.sync();
+        assert!(reply(&daemon, "1", b"yes").status.success());
+        thread::sleep(Duration::from_millis(1100)); // when an update may come
+        phone.send(news("three", false));
+        assert_eq!(desktop.wait_for(2).body, "Phone\nthree");
+        assert_eq!(desktop.closed(), [1]);
+    }
+
+    /// A download, for example.
+    #[test]
+    fn silent_updates_come_rarely_and_leave_room_for_news() {
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let start = Instant::now();
+        phone.send(json!({ "id": "dl", "title": "Download", "text": "0" }));
+        let update = |n: usize| {
+            phone.send(
+                json!({ "id": "dl", "title": "Download", "text": n.to_string(), "silent": true }),
+            );
+        };
+        while start.elapsed() < Duration::from_millis(2500) {
+            (1..200).for_each(update);
+            phone.sync();
+        }
+        phone.send(json!({ "id": "chat", "title": "Bob" }));
+        let is_there = |title: &str, body: &str| {
+            let shown = desktop.shown();
+            shown.iter().any(|s| s.title == title && s.body == body)
+        };
+        wait_until("Bob", || is_there("Bob", "Phone"));
+        update(200);
+        wait_until("the last one", || is_there("Download", "Phone\n200"));
+        let (shown, seconds) = (desktop.shown().len(), start.elapsed().as_secs() as usize);
+        assert!(shown <= seconds + 3, "{shown} in {seconds} s");
+    }
+
+    #[test]
+    fn a_reply_in_the_pop_up_goes_out_once() {
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let news = |text: &str, id: &str, silent: bool| {
+            json!({
+                "id": KEY, "title": "Alice", "text": text, "requestReplyId": id, "silent": silent,
+            })
+        };
+        phone.send(news("hi", "r1", false));
+        let shown = desktop.wait_for(1);
+        assert_eq!(shown.actions, ["inline-reply", "Reply"]);
+        phone.received();
+        for refused in ["", " \n", &"x".repeat(5001)] {
+            desktop.reply(1, refused);
+        }
+        desktop.reply(1, "h\u{e9}llo");
+        let shown = desktop.wait_for(2);
+        assert_eq!(
+            (shown.id, shown.actions),
+            (1, vec![]),
+            "it takes no other one"
+        );
+        assert_eq!(phone.received(), [replies("r1", "h\u{e9}llo")]);
+        desktop.reply(1, "again");
+        thread::sleep(A_MOMENT);
+        assert_eq!(phone.received(), []);
+
+        phone.send(news("hi", "r2", true));
+        assert_eq!(desktop.wait_for(3).actions, ["inline-reply", "Reply"]);
+        wait_until("on screen", || items(&daemon)[0]["onScreen"] == true);
+        desktop.reply(1, "more");
+        desktop.wait_for(4);
+        assert_eq!(phone.received(), [replies("r2", "more")]);
+    }
+
+    #[test]
+    fn a_desktop_gets_only_what_it_can_do() {
+        let mut desktop = Desktop::start(GNOME);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let news = |text: &str| {
+            json!({
+                "id": KEY, "appName": "Chat", "text": text, "actions": ["Mute"],
+                "requestReplyId": "r1",
+            })
+        };
+        phone.send(news("a < b"));
+        let shown = desktop.wait_for(1);
+        assert_eq!(shown.actions, ["a0", "Mute"], "no field for a reply");
+        assert_eq!(shown.title, "Chat", "without a title, the app");
+        assert_eq!(shown.body, "Phone · Chat\na &lt; b");
+        phone.received();
+        assert!(reply(&daemon, "1", b"from the terminal").status.success());
+        assert_eq!(phone.received(), [replies("r1", "from the terminal")]);
+
+        // Another service: what the first one could and showed is forgotten.
+        desktop.stop_service();
+        desktop.next_id(1);
+        desktop.start_service(PLAIN, true);
+        wait_until("nothing is on screen", || {
+            items(&daemon)[0]["onScreen"] == false
+        });
+        desktop.press(1, "a0");
+        desktop.reply(1, "x");
+        thread::sleep(A_MOMENT);
+        assert_eq!(phone.received(), [], "1 is of another program now");
+        phone.send(news("c < d"));
+        let shown = desktop.wait_for(2);
+        assert_eq!((shown.id, shown.replaces), (1, 0));
+        assert_eq!(
+            (shown.actions, shown.body.as_str()),
+            (vec![], "Phone · Chat\nc < d")
+        );
+        assert!(desktop.closed().is_empty());
+    }
+
+    #[test]
+    fn without_a_service_the_list_works() {
+        let mut desktop = Desktop::without_service();
+        let port = free_ports(2);
+        let daemon = start_on(&desktop, port);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        phone.send(json!({ "id": 1, "title": "1" }));
+        phone.sync();
+        let none = "pop-ups: none (this desktop has no notification service that works)";
+        wait_until("the reason", || pop_ups(&daemon) == none);
+
+        // No icon is fetched for it. The phone does not wait either.
+        let silent = TcpListener::bind(("127.0.0.1", port)).expect("bind");
+        phone.offer(json!({ "id": 1, "title": "1", "text": "x" }), 1000, port);
+        let mut call = silent.accept().expect("a call").0;
+        assert_eq!(call.read(&mut [0; 9]).expect("the end"), 0);
+
+        // One that never answers delays nothing else.
+        desktop.start_service(GNOME, false);
+        phone.send(json!({ "id": 2, "title": "2" }));
+        phone.send(json!({ "id": 3, "title": "3" }));
+        let start = Instant::now();
+        phone.sync();
+        assert_eq!(titles(&daemon), ["3", "2", "1"]);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let none = "pop-ups: none (the notification service of this desktop is not answering)";
+        wait_until("the reason", || pop_ups(&daemon) == none);
+
+        desktop.stop_service();
+        desktop.start_service(GNOME, true);
+        thread::sleep(A_MOMENT);
+        assert_eq!(desktop.shown().len(), 0, "it is not tried again by itself");
+        phone.send(json!({ "id": 4, "title": "4" }));
+        assert_eq!(desktop.wait_for(1).title, "4");
+        wait_until("no reason", || pop_ups(&daemon) == "pop-ups: dbus");
+    }
+
+    /// One pop-up, and what the desktop or another program does before it says that it is there.
+    #[test]
+    fn a_busy_desktop_loses_nothing() {
+        let desktop = Desktop::start(GNOME);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        phone.received();
+        let news = |id: &str| json!({ "id": id, "title": id, "actions": ["Open"] });
+        let works = |id: u32, key: &str| {
+            wait_until("on screen", || items(&daemon)[0]["onScreen"] == true);
+            desktop.press(id, "a0");
+            wait_until("the press", || phone.received() == [presses(key, "Open")]);
+        };
+        // Another service takes over, or the same one again: nobody knows whose number it is.
+        desktop.during(During::Restart);
+        phone.send(news("restart"));
+        desktop.wait_for(1);
+        let refusals = || {
+            daemon
+                .stderr_text()
+                .matches("no pop-up: it was refused")
+                .count()
+        };
+        wait_until("it is given up", || refusals() == 1);
+        assert_eq!(items(&daemon)[0]["onScreen"], false);
+
+        // Another program answers first.
+        desktop.during(During::Forge);
+        phone.send(news("forged"));
+        desktop.wait_for(2);
+        works(2, "forged");
+
+        // One is refused, and the other waits meanwhile.
+        desktop.during(During::Refuse);
+        phone.send(news("refused"));
+        desktop.wait_for(3);
+        phone.send(news("after"));
+        assert_eq!(desktop.wait_for(4).title, "after");
+        works(4, "after");
+        assert_eq!(items(&daemon)[1]["onScreen"], false);
+        assert_eq!(
+            (pop_ups(&daemon), refusals()),
+            ("pop-ups: dbus".to_owned(), 2)
+        );
+
+        // Too late: nobody knows any more what it is, so it is closed.
+        desktop.during(During::Wait(Duration::from_millis(3500)));
+        phone.send(news("late"));
+        wait_until("it is closed", || desktop.closed() == [5]);
+
+        // Turned off while the desktop is busy.
+        desktop.during(During::Wait(Duration::from_millis(2300)));
+        thread::sleep(Duration::from_secs(1));
+        phone.send(news("off"));
+        desktop.wait_for(6);
+        cli(&daemon, &OFF);
+        wait_until("all that it knows are closed", || {
+            let mut closed = desktop.closed();
+            closed.sort_unstable();
+            closed == [2, 4, 5, 6]
+        });
+    }
+
+    #[test]
+    fn a_refused_pop_up_does_not_cost_the_next_one_its_icon() {
+        let desktop = Desktop::start(GNOME);
+        let port = free_ports(2);
+        let daemon = start_on(&desktop, port);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        desktop.during(During::Refuse);
+        phone.send(json!({ "id": 1, "title": "refused" }));
+        wait_until("the refusal", || {
+            daemon.stderr_text().contains("no pop-up: it was refused")
+        });
+        assert_eq!(pop_ups(&daemon), "pop-ups: dbus");
+        let server = phone.serve(port, TINY_PNG);
+        phone.offer(json!({ "id": 2, "title": "x" }), TINY_PNG.len(), port);
+        assert_eq!(desktop.wait_for(2).icon.as_deref(), Some(TINY_PNG));
+        server.join().expect("the icon");
+    }
+
+    #[test]
+    fn nothing_pops_up_after_receiving_was_turned_off() {
+        let desktop = Desktop::start(GNOME);
+        desktop.thinks(Duration::from_millis(1500));
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        phone.send(json!({ "id": 1, "title": "x" }));
+        phone.sync();
+        thread::sleep(A_MOMENT);
+        cli(&daemon, &OFF); // it waits until all is over
+        assert_eq!(desktop.shown().len(), 0);
+    }
+
+    #[test]
+    fn another_bus_and_another_link() {
+        let mut desktop = Desktop::start(GNOME);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let news = json!({ "id": KEY, "title": "x", "actions": ["Open"] });
+        phone.send(news.clone());
+        desktop.wait_for(1);
+        desktop.restart_bus();
+        wait_until("nothing is on screen", || {
+            items(&daemon)[0]["onScreen"] == false
+        });
+        let lost = "pop-ups: none (the connection to the session bus was lost)";
+        assert_eq!(pop_ups(&daemon), lost);
+        desktop.start_service(GNOME, true);
+        phone.send(json!({ "id": 2, "title": "y", "actions": ["Open"] }));
+        assert_eq!(desktop.wait_for(2).id, 2);
+
+        // Without the phone it stays, but its buttons do nothing.
+        wait_until("on screen", || items(&daemon)[0]["onScreen"] == true);
+        let phone = phone.leave();
+        desktop.press(2, "a0");
+        wait_until("the refusal", || {
+            daemon.stderr_text().contains("no answer sent")
+        });
+        assert!(desktop.closed().is_empty());
+        let phone = Device::back(&daemon, phone, phone_types());
+        phone.send(json!({ "id": 2, "isCancel": true }));
+        wait_until("it is closed", || desktop.closed() == [2]);
+        assert_eq!(phone.received(), [asks(true)]);
+    }
+
+    #[test]
+    fn off_takes_everything_from_the_desktop() {
+        let desktop = Desktop::start(GNOME);
+        let port = free_ports(2);
+        let mut daemon = start_on(&desktop, port);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let icon = |id: u32| {
+            let server = phone.serve(port, TINY_PNG);
+            let body = json!({ "id": id, "title": "x", "payloadHash": "h" });
+            phone.offer(body, TINY_PNG.len(), port);
+            server.join().expect("the icon");
+        };
+        icon(1);
+        phone.send(json!({ "id": 2, "title": "y" }));
+        desktop.wait_for(2);
+        assert_eq!((desktop.is_connected(), icons(&daemon)), (true, 1));
+        cli(&daemon, &OFF);
+        wait_until("they are closed", || {
+            let mut closed = desktop.closed();
+            closed.sort_unstable();
+            closed == [1, 2]
+        });
+        assert!(!daemon.runtime_dir.join("icons").exists());
+        wait_until("D-Bus is closed", || !desktop.is_connected());
+        wait_until("one thread", || threads(&daemon) == 1);
+
+        cli(&daemon, &ON);
+        icon(1);
+        assert_eq!(desktop.wait_for(3).id, 3);
+        assert_eq!(icons(&daemon), 1);
+        // The end of the program is the same.
+        drop(phone);
+        daemon.stop();
+        wait_until("it is closed", || desktop.closed().contains(&3));
+        assert!(!daemon.runtime_dir.join("icons").exists());
+    }
+
+    #[test]
+    fn icons_that_a_crash_left_are_deleted() {
+        let tmp = DaemonGuard::new_temp();
+        let icons = tmp.path().join("runtime/icons");
+        fs::create_dir_all(&icons).expect("the folder");
+        fs::write(icons.join("7.png"), TINY_PNG).expect("an icon");
+        let _receiving_is_off = DaemonGuard::start_in(tmp, DaemonOptions::default());
+        assert!(!icons.exists());
+    }
+
+    #[test]
+    fn a_bad_icon_leaves_no_file_and_the_pop_up_comes_without() {
+        let desktop = Desktop::start(GNOME);
+        let port = free_ports(2);
+        let daemon = start_on(&desktop, port);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let mut huge = TINY_PNG.to_vec();
+        huge[16..24].copy_from_slice(&[0, 0, 0xea, 0x60, 0, 0, 0xea, 0x60]); // 60000 x 60000
+        let text = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".as_slice();
+        let half = &TINY_PNG[..TINY_PNG.len() / 2];
+        for (n, (bytes, declared)) in [
+            (huge.as_slice(), huge.len()),
+            (text, text.len()),
+            (half, TINY_PNG.len()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let server = phone.serve(port, bytes);
+            phone.offer(json!({ "id": n, "title": "x" }), declared, port);
+            assert!(desktop.wait_for(n + 1).icon.is_none());
+            server.join().expect("the icon");
+        }
+        phone.offer(json!({ "id": 3, "title": "x" }), 256 * 1024 + 1, port);
+        assert!(desktop.wait_for(4).icon.is_none());
+        phone.offer(json!({ "id": 4, "title": "x" }), 100, port + 2);
+        assert!(desktop.wait_for(5).icon.is_none());
+        assert_eq!(icons(&daemon), 0);
+    }
+
+    #[test]
+    fn icons_that_never_come_hold_up_nobody_else() {
+        let desktop = Desktop::start(GNOME);
+        let port = free_ports(2);
+        let daemon = start_on(&desktop, port);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        before_another_call();
+        let other = Device::phone(&daemon, 2, "Other");
+        let _silent = TcpListener::bind(("127.0.0.1", port)).expect("bind");
+        for n in 0..40 {
+            let title = format!("{n}");
+            phone.offer(json!({ "id": n, "title": title }), 1000, port);
+        }
+        phone.sync();
+        let start = Instant::now();
+        let server = other.serve(port + 1, TINY_PNG);
+        other.offer(
+            json!({ "id": 1, "title": "other" }),
+            TINY_PNG.len(),
+            port + 1,
+        );
+        let shown = desktop.wait_for(1);
+        assert_eq!(
+            (&*shown.title, shown.icon.as_deref()),
+            ("other", Some(TINY_PNG))
+        );
+        server.join().expect("the icon");
+        assert!(start.elapsed() < Duration::from_secs(2));
+        // The limit of one device, after the 3 s that an icon has.
+        wait_until("the pop-ups", || desktop.shown().len() == 6);
+        assert!(desktop.shown()[1..].iter().all(|s| s.icon.is_none()));
+        assert_eq!(items(&daemon).len(), 41);
+
+        // The link ends during the wait: the pop-up comes at once.
+        let late = json!({ "id": 2, "title": "late" });
+        other.offer(late, 1000, port);
+        other.sync();
+        other.leave();
+        assert_eq!(desktop.wait_for(7).title, "late");
+    }
+
+    #[test]
+    fn a_flood_shows_a_few_and_other_programs_cannot_press() {
+        let desktop = Desktop::start(GNOME);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let news = |n: usize| json!({ "id": n, "title": format!("{n}"), "actions": ["Open"] });
+        let start = Instant::now();
+        (0..5).for_each(|n| phone.send(news(n)));
+        desktop.wait_for(5);
+        for n in 5..500 {
+            phone.send(news(n));
+        }
+        phone.sync();
+        assert_eq!(items(&daemon).len(), 50);
+        // The oldest left the list, and so the screen.
+        wait_until("they are closed", || {
+            let closed = desktop.closed();
+            (1..=5).all(|id| closed.contains(&id))
+        });
+        phone.received();
+
+        thread::sleep(Duration::from_millis(1100));
+        phone.send(json!({ "id": "last", "title": "last", "actions": ["Open"] }));
+        let last = || desktop.shown().pop().expect("a pop-up");
+        wait_until("the last one", || last().title == "last");
+        let last = last();
+        let (shown, seconds) = (desktop.shown().len(), start.elapsed().as_secs() as usize);
+        assert!((6..=6 + seconds).contains(&shown), "{shown} in {seconds} s");
+        wait_until("on screen", || items(&daemon)[0]["onScreen"] == true);
+        desktop.press_from_another_program(last.id, "a0");
+        desktop.another_program_plays_the_bus();
+        desktop.press(last.id + 1, "a0"); // of another program
+        desktop.close(last.id + 1, 2);
+        thread::sleep(A_MOMENT);
+        assert_eq!(phone.received(), []);
+        assert_eq!(items(&daemon)[0]["onScreen"], true);
+        desktop.press(last.id, "a0");
+        thread::sleep(A_MOMENT);
+        assert_eq!(phone.received(), [presses("last", "Open")]);
+    }
+
+    #[test]
+    fn hostile_text_stays_text_on_the_desktop() {
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let evil = "<a href=\"http://x\">&amp;</a><img src=\"file:///etc/passwd\">";
+        phone.send(json!({
+            "id": "1", "appName": evil, "title": evil, "text": evil, "actions": [evil],
+        }));
+        let Shown {
+            title,
+            body,
+            actions,
+            ..
+        } = desktop.wait_for(1);
+        assert_eq!(title, evil, "never markup");
+        let escaped = "&lt;a href=\"http://x\"&gt;&amp;amp;&lt;/a&gt;\
+                       &lt;img src=\"file:///etc/passwd\"&gt;";
+        assert_eq!(body, format!("Phone · {escaped}\n{escaped}"));
+        assert_eq!(actions, ["a0", &format!("{}…", &evil[..39])]);
+        phone.send(json!({ "id": "2", "appName": "a\u{202e}b\nc", "title": "\u{1b}[1m\r\nx" }));
+        let shown = desktop.wait_for(2);
+        assert_eq!(
+            (shown.title.as_str(), shown.body.as_str()),
+            ("[1m x", "Phone · ab c")
+        );
+    }
+
+    /// zbus can write whole messages to a log.
+    #[test]
+    fn no_word_of_a_pop_up_is_logged() {
+        const MARK: &str = "xyzzy";
+        let desktop = Desktop::start(PLASMA);
+        let mut daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let mark = |what: &str| format!("{MARK}-{what}");
+        phone.send(json!({
+            "id": mark("id"), "appName": mark("app"), "title": mark("title"), "text": mark("text"),
+            "actions": [mark("button")], "requestReplyId": mark("reply"),
+            "payloadHash": mark("hash"),
+        }));
+        assert!(desktop.wait_for(1).body.contains(MARK));
+        wait_until("on screen", || items(&daemon)[0]["onScreen"] == true);
+        desktop.press(1, "a0");
+        desktop.reply(1, MARK);
+        desktop.wait_for(2);
+        desktop.reply(1, MARK);
+        wait_until("the refusal", || {
+            daemon.stderr_text().contains("no answer sent")
+        });
+        cli(&daemon, &OFF);
+        daemon.stop();
+        let log = daemon.stderr_text();
+        assert!(!log.contains(MARK), "{log}");
+    }
+
+    /// The budget of plan 08: with a pop-up on screen the daemon stays one thread, asleep.
+    #[test]
+    fn a_pop_up_costs_little() {
+        let desktop = Desktop::start(GNOME);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        phone.send(json!({ "id": 1, "title": "x", "silent": true }));
+        phone.sync();
+        items(&daemon);
+        let before = own_memory_kib(&daemon);
+        phone.send(json!({ "id": 2, "title": "x", "text": "y" }));
+        desktop.wait_for(1);
+        phone.sync();
+        items(&daemon);
+        let grown = own_memory_kib(&daemon).saturating_sub(before);
+        let cpu = || {
+            let stat = format!("/proc/{}/stat", daemon.pid().expect("pid"));
+            let stat = fs::read_to_string(stat).expect("stat");
+            let fields = stat.rsplit(')').next().expect("fields").split_whitespace();
+            let ticks = fields
+                .skip(11)
+                .take(2)
+                .map(|t| t.parse::<u64>().expect("ticks"));
+            ticks.sum::<u64>()
+        };
+        let before = cpu();
+        thread::sleep(Duration::from_secs(1));
+        let used = cpu() - before;
+        println!("the first pop-up: {grown} KiB, {used} ticks in the next second");
+        assert!(grown <= 128, "{grown} KiB");
+        assert!(threads(&daemon) == 1 && used <= 1, "{used} ticks");
+    }
 }

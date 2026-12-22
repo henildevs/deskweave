@@ -305,6 +305,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "x11rb",
  "x509-cert",
+ "zbus",
 ]
 
 [[package]]

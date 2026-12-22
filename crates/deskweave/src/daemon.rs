@@ -388,7 +388,7 @@ async fn change_section(
         #[cfg(feature = "notifications")]
         "notifications" => {
             let on = app.features.config().notifications.receive;
-            notify::switch(&app.link_ctx, app.payload_limits, on);
+            notify::switch(&app.link_ctx, app.payload_limits, on).await;
         }
         _ => {}
     }
@@ -1107,7 +1107,8 @@ async fn serve(
         &link_ctx,
         cfg.payload_limits,
         user_cfg.notifications.receive,
-    );
+    )
+    .await;
 
     let initial_adapters = netif::adapters();
     let initial_key_set = netwatch::adapter_key_set(&initial_adapters);
@@ -1244,6 +1245,8 @@ async fn serve(
     }
     #[cfg(feature = "clipboard")]
     app.clipboard.stop().await;
+    #[cfg(feature = "notifications")]
+    notify::switch(&app.link_ctx, app.payload_limits, false).await;
     #[cfg(feature = "mdns")]
     {
         let mdns = app.mdns.take();

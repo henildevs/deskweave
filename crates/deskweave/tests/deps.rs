@@ -32,6 +32,7 @@ const ALLOWED: &[&str] = &[
     "input-capture",
     "futures-core",
     "core-graphics",
+    "zbus",
 ];
 
 fn is_dependencies_header(line: &str) -> bool {
@@ -103,4 +104,12 @@ fn no_aws_lc_or_cmake_in_lockfile() {
             );
         }
     }
+}
+
+/// `input-emulation` brings one too. Another version here would link a second D-Bus stack.
+#[test]
+fn the_lockfile_has_one_zbus() {
+    let lock_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    let contents = fs::read_to_string(&lock_path).expect("read Cargo.lock");
+    assert_eq!(contents.matches("name = \"zbus\"\n").count(), 1);
 }

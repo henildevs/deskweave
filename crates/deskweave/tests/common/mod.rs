@@ -2,6 +2,8 @@
 
 #![allow(dead_code)] // Shared across multiple integration test binaries; each uses a subset.
 
+#[cfg(all(target_os = "linux", feature = "notifications"))]
+pub mod desktop;
 pub mod peer;
 
 use std::fs;
@@ -384,7 +386,8 @@ static STARTING: Mutex<()> = Mutex::new(());
 
 pub fn spawn(cmd: &mut Command) -> Child {
     let _alone = STARTING.lock();
-    cmd.spawn().expect("start a program")
+    let started = cmd.spawn();
+    started.unwrap_or_else(|e| panic!("this test needs {:?}: {e}", cmd.get_program()))
 }
 
 /// The first of `count` ports that are free, on TCP and UDP. They lie below those that the system

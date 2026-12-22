@@ -24,7 +24,7 @@ kvm = [
 ]
 # GNOME and KDE on Wayland. Does nothing on macOS.
 kvm-portal = ["kvm", "input-emulation/libei", "input-capture/libei"]
-notifications = []
+notifications = ["dep:zbus"]
 
 [dependencies]
 deskweave-core = { path = "../deskweave-core", version = "0.1.0" }
@@ -60,6 +60,9 @@ input-emulation = { optional = true, git = "https://github.com/feschber/lan-mous
 input-capture = { optional = true, git = "https://github.com/feschber/lan-mouse", rev = "e2b0f9b423b23bf9e9603422eda9872f4dd577ee", version = "=0.4.0", default-features = false }
 # Already in the tree; `input-capture` is a stream, and this has the trait.
 futures-core = { version = "=0.3.34", optional = true, default-features = false }
+
+# Already in the tree. One version for both, or two D-Bus stacks are linked.
+zbus = { version = "=5.19.0", optional = true, default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Already in the tree through `input-emulation`.

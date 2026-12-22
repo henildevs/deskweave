@@ -243,12 +243,18 @@ struct Desk {
 
 impl Desk {
     fn new() -> Self {
+        Self::with(Vec::new())
+    }
+
+    /// With more variables for the driver.
+    fn with(env: Vec<(&'static str, String)>) -> Self {
         let (a, b) = (Screen::new(), Screen::new());
-        let on = |screen: &Screen| DaemonOptions {
+        let on = |screen: &Screen, env| DaemonOptions {
             x_display: Some(screen.display.clone()),
+            env,
             ..DaemonOptions::default()
         };
-        let (driver, driven) = pair(on(&a), on(&b));
+        let (driver, driven) = pair(on(&a, env), on(&b, Vec::new()));
         let received = kvm(&driven, json!({"receive": true}));
         assert_eq!(received["backend"], "x11", "{received}");
         let place = json!({"device": driven.device_id, "edge": "right"});
@@ -357,6 +363,27 @@ fn capture_1_cross_and_drive() {
     let (clicks, keys) = b.presses();
     assert_eq!((clicks, keys), (1, 1), "each once");
     assert_eq!(a.presses(), (0, 0), "nothing of it on A");
+}
+
+#[test]
+#[cfg(feature = "notifications")]
+fn the_first_crossing_says_how_to_come_back() {
+    if !mode_is("the_first_crossing_says_how_to_come_back", "x11") {
+        return;
+    }
+    use common::desktop::{Desktop, GNOME};
+    let desktop = Desktop::start(GNOME);
+    let desk = Desk::with(vec![("DBUS_SESSION_BUS_ADDRESS", desktop.address())]);
+    desk.drive();
+    let shown = desktop.wait_for(1);
+    let name = desk.driver.find_device(&desk.driven.device_id);
+    let name = name.expect("device")["name"]
+        .as_str()
+        .expect("name")
+        .to_owned();
+    assert_eq!(shown.title, format!("The pointer is on {name}"));
+    assert_eq!(shown.body, "Press Right Alt twice to come back.");
+    assert!(shown.actions.is_empty() && shown.icon.is_none());
 }
 
 #[test]
