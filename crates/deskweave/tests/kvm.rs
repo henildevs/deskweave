@@ -739,6 +739,15 @@ fn kvm_x11_a_device_that_loses_the_right_loses_the_lane() {
         daemon.choose("allow", id, &["be-controlled"]);
         peer.connect_again(&daemon);
     }
+
+    // After the last one, nothing runs.
+    daemon.choose("deny", &other.id, &["be-controlled"]);
+    assert_ne!(get_kvm_status(&daemon)["lanePort"], 0);
+    assert!(daemon.run_cli(&["unpair", id]).status.success());
+    wait_until("the lane and the backend are closed", || {
+        let status = get_kvm_status(&daemon);
+        (&status["lanePort"], &status["backend"]) == (&json!(0), &json!("none"))
+    });
     let _ = daemon.stop();
 }
 

@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/test/consent.test.js,
+// shared/test/modules.js, shared/test/lazy-features.js
+
+//! What each paired device may use: `allow`, `deny`, and the switches of older versions.
+
+mod common;
+
+use std::fs;
+use std::io::ErrorKind;
+use std::net::UdpSocket;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::peer::{RawLinkPeer, make_cert_with_cn, raw_server_cfg, write_trusted};
+use common::{DaemonGuard, DaemonOptions, capabilities, wait_until};
+use deskweave::packet::{self, Packet};
+use deskweave_core::ipc::ErrorCode;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsAcceptor;
+
+const ID: &str = "0123456789abcdef0123456789abcdef";
+const OTHER: &str = "fedcba9876543210fedcba9876543210";
+
+fn call(d: &DaemonGuard, cmd: &str, args: Value) -> Result<Value, (ErrorCode, String)> {
+    let answer = d.ipc_call(cmd, args.as_object().expect("an object").clone());
+    let error = answer.error.map(|e| (e.code, e.message));
+    answer.result.ok_or_else(|| error.expect("an error"))
+}
+
+fn choose(d: &DaemonGuard, verb: &str, id: &str, words: &[&str]) -> Value {
+    let args = json!({ "id": id, "features": words });
+    call(d, verb, args).expect("a result")
+}
+
+fn fails(d: &DaemonGuard, verb: &str, args: Value) -> (ErrorCode, String) {
+    call(d, verb, args).expect_err("it must fail")
+}
+
+/// What an identity of ours says that we take and send, without `ping`, which is always there.
+fn lists(identity: &Packet) -> (Vec<String>, Vec<String>) {
+    let list = |name| {
+        let mut all = identity.body_string_list(name);
+        assert!(all.contains(&packet::TYPE_PING.to_owned()));
+        all.retain(|t| t != packet::TYPE_PING);
+        all
+    };
+    (list("incomingCapabilities"), list("outgoingCapabilities"))
+}
+
+fn state(d: &DaemonGuard, id: &str) -> String {
+    let list = call(d, "features", json!({})).expect("features");
+    let mut all = list["features"].as_array().expect("list").iter();
+    let entry = all.find(|e| e["id"] == id).expect("an entry");
+    entry["state"].as_str().expect("state").to_owned()
+}
+
+const NOTHING: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+
+#[cfg(all(feature = "clipboard", feature = "files"))]
+#[test]
+fn each_device_sees_only_what_it_may_use() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    let cert = make_cert_with_cn(ID);
+    let mut one = RawLinkPeer::connect(&d, ID, "One", capabilities(), cert);
+    assert_eq!(lists(&one.listed), NOTHING, "a stranger");
+    one.pair(&d);
+    assert!(!one.is_closed(), "pairing changes nothing");
+    assert_eq!(
+        d.find_device(ID).expect("it")["features"]["clipboard"],
+        "off"
+    );
+    let mut other = RawLinkPeer::connect_and_pair(&d, OTHER, "Other");
+
+    choose(&d, "allow", ID, &["clipboard"]);
+    wait_until("the link ends", || one.is_closed());
+    one.connect_again(&d);
+    let clipboard = [
+        packet::TYPE_CLIPBOARD,
+        packet::TYPE_CLIPBOARD_CONNECT,
+        packet::TYPE_CLIPBOARD_FILE,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert_eq!(lists(&one.listed), (clipboard.clone(), clipboard));
+
+    let entry = choose(&d, "allow", OTHER, &["files"]);
+    assert_eq!(entry["id"], OTHER);
+    assert_eq!(
+        (
+            &entry["features"]["files-send"],
+            &entry["features"]["clipboard"]
+        ),
+        (&json!("on"), &json!("off"))
+    );
+    other.connect_again(&d);
+    let share = [packet::TYPE_SHARE, packet::TYPE_SHARE_UPDATE].map(str::to_owned);
+    assert_eq!(lists(&other.listed), (share.to_vec(), share[..1].to_vec()));
+
+    // A device keeps its link while another one changes, and when nothing changes for it.
+    choose(&d, "allow", ID, &["clipboard"]);
+    choose(&d, "deny", ID, &["files", "notifications"]);
+    thread::sleep(Duration::from_millis(1500));
+    assert!(!one.is_closed() && !other.is_closed());
+
+    choose(&d, "deny", ID, &["clipboard"]);
+    wait_until("the link ends", || one.is_closed());
+    one.connect_again(&d);
+    assert_eq!(lists(&one.listed), NOTHING);
+    assert!(!other.is_closed());
+    assert_eq!(state(&d, "clipboard"), "off");
+    assert_eq!(state(&d, "files-receive"), "on", "for the other device");
+}
+
+/// The rest of TwinDesk's rules for a choice: what is wrong changes nothing.
+#[cfg(feature = "files")]
+#[test]
+fn a_wrong_request_changes_nothing() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    let cert = make_cert_with_cn(ID);
+    let peer = RawLinkPeer::connect(&d, ID, "One", capabilities(), cert);
+    d.wait_for_link(ID);
+    let files = json!({ "id": ID, "features": ["files"] });
+    for verb in ["allow", "deny"] {
+        let expected = (ErrorCode::BadState, "not paired".to_owned());
+        assert_eq!(fails(&d, verb, files.clone()), expected);
+    }
+    peer.pair(&d);
+    for (args, code, says) in [
+        (json!({ "features": ["files"] }), ErrorCode::BadArgs, "'id'"),
+        (json!({ "id": ID }), ErrorCode::BadArgs, "clipboard, files"),
+        (
+            json!({ "id": ID, "features": [] }),
+            ErrorCode::BadArgs,
+            "clipboard, files",
+        ),
+        (
+            json!({ "id": ID, "features": "files" }),
+            ErrorCode::BadArgs,
+            "clipboard, files",
+        ),
+        (
+            json!({ "id": ID, "features": ["files", 1] }),
+            ErrorCode::BadArgs,
+            "clipboard, files",
+        ),
+        (
+            json!({ "id": ID, "features": ["files", "x"] }),
+            ErrorCode::NotFound,
+            "'x'",
+        ),
+        (
+            json!({ "id": ID, "features": ["files", "mdns"] }),
+            ErrorCode::BadArgs,
+            "'mdns'",
+        ),
+        (
+            json!({ "id": OTHER, "features": ["files"] }),
+            ErrorCode::NotFound,
+            "device",
+        ),
+    ] {
+        for verb in ["allow", "deny"] {
+            let error = fails(&d, verb, args.clone());
+            assert!(
+                error.0 == code && error.1.contains(says),
+                "{args}: {error:?}"
+            );
+        }
+    }
+    assert_eq!(d.saved_choice(ID), json!([]));
+    let out = d.run_cli(&["allow", ID]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("one or more of: clipboard, files"),
+        "{stderr}"
+    );
+
+    // Double ones are saved once.
+    let twice = ["files", "files-send", "files"];
+    choose(&d, "allow", ID, &twice);
+    assert_eq!(d.saved_choice(ID), json!(["files-receive", "files-send"]));
+    choose(&d, "allow", ID, &twice);
+    choose(&d, "deny", ID, &["files-send"]);
+    assert_eq!(d.saved_choice(ID), json!(["files-receive"]));
+}
+
+/// Our lists are out already, but the link is not there yet, so there is none to close.
+#[cfg(feature = "files")]
+#[test]
+fn a_change_while_a_link_starts_is_not_lost() {
+    let tmp = DaemonGuard::new_temp();
+    let data = tmp.path().join("data");
+    let (cert, key) = write_trusted(&data, ID, "desktop", Some(json!(["files-send"])));
+    let d = DaemonGuard::start_in(tmp, DaemonOptions::default());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let config = raw_server_cfg(cert.clone(), key.clone_key());
+    runtime.block_on(async {
+        let mut tcp = TcpStream::connect(("127.0.0.1", d.tcp_port))
+            .await
+            .expect("connect");
+        let plain = Packet::connection_identity(ID, "Peer", None);
+        tcp.write_all(&packet::encode(&plain)).await.expect("write");
+        let mut tls = BufReader::new(TlsAcceptor::from(config).accept(tcp).await.expect("tls"));
+        let mut line = Vec::new();
+        tls.read_until(b'\n', &mut line)
+            .await
+            .expect("their identity");
+        let old = packet::decode(&line).expect("an identity");
+        assert_eq!(lists(&old).0, [""; 0]);
+
+        choose(&d, "allow", ID, &["files-receive"]);
+        let ours = Packet::encrypted_identity(ID, "Peer", "desktop", &capabilities());
+        tls.write_all(&packet::encode(&ours)).await.expect("write");
+        tls.flush().await.expect("flush");
+        d.wait_for_link(ID);
+        // It has the old lists, so it ends a moment later.
+        let end = tls.read_to_end(&mut line);
+        let end = tokio::time::timeout(Duration::from_secs(3), end).await;
+        let _ = end.expect("the link ends");
+    });
+    let mut peer = common::until_some("a new link", || {
+        RawLinkPeer::try_connect(
+            &d,
+            ID,
+            "Peer",
+            capabilities(),
+            (cert.clone(), key.clone_key()),
+        )
+    });
+    assert!(
+        lists(&peer.listed)
+            .0
+            .contains(&packet::TYPE_SHARE.to_owned())
+    );
+
+    d.wait_for_link(ID);
+
+    // Paired again on the same link: that one was made for the choice of before.
+    assert!(d.run_cli(&["unpair", ID]).status.success());
+    wait_until("nothing runs any more", || {
+        state(&d, "files-receive") == "off"
+    });
+    peer.pair(&d);
+    assert!(!peer.is_closed());
+    assert_eq!(d.saved_choice(ID), json!([]), "it starts with nothing");
+    choose(&d, "allow", ID, &["files"]);
+    wait_until("the link ends", || peer.is_closed());
+    peer.connect_again(&d);
+    assert!(
+        lists(&peer.listed)
+            .0
+            .contains(&packet::TYPE_SHARE.to_owned())
+    );
+}
+
+/// The device whose link was closed is called once, and only it. One that is back is not.
+#[cfg(feature = "files")]
+#[test]
+fn the_device_is_called_once_after_a_change() {
+    let ear = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
+    ear.set_read_timeout(Some(Duration::from_millis(2500)))
+        .expect("timeout");
+    let d = DaemonGuard::start(DaemonOptions {
+        discovery_targets: ear.local_addr().expect("address").to_string(),
+        ..DaemonOptions::default()
+    });
+    let mut peer = RawLinkPeer::connect_and_pair(&d, ID, "One");
+    let hears = || match ear.recv(&mut [0; 8192]) {
+        Ok(_) => true,
+        Err(e) if e.kind() == ErrorKind::WouldBlock => false,
+        Err(e) => panic!("{e}"),
+    };
+    // What it says at its start is over when it is silent for this long.
+    while hears() {}
+
+    let start = Instant::now();
+    choose(&d, "allow", ID, &["files"]);
+    assert!(hears());
+    let wait = start.elapsed();
+    assert!(
+        wait >= Duration::from_millis(1100),
+        "a phone needs the pause: {wait:?}"
+    );
+    assert!(!hears(), "once");
+
+    peer.connect_again(&d);
+    choose(&d, "deny", ID, &["files-send"]);
+    peer.connect_again(&d);
+    assert!(!hears(), "it is back by itself");
+    choose(&d, "deny", ID, &["files-send"]);
+    assert!(!hears() && !peer.is_closed(), "nothing has changed");
+}
+
+// The switches of older versions. Each device had them all.
+
+/// A folder with the settings of an older version.
+struct Old {
+    outer: tempfile::TempDir,
+}
+
+impl Old {
+    fn new(config: Value) -> Self {
+        let outer = DaemonGuard::new_temp();
+        let old = Self { outer };
+        old.switch(config);
+        old
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.outer.path().join(name)
+    }
+
+    /// Writes `config.json`, as the older version does.
+    fn switch(&self, mut config: Value) {
+        config["mdns"] = json!(false);
+        fs::create_dir_all(self.path("config")).expect("mkdir");
+        fs::write(self.path("config/config.json"), config.to_string()).expect("write");
+    }
+
+    fn start(&self, policy: Option<&Path>) -> DaemonGuard {
+        let options = DaemonOptions {
+            mdns: true, // keeps the helper from writing its own config
+            policy: policy.map(Path::to_owned),
+            ..DaemonOptions::default()
+        };
+        let [config, data, run] = ["config", "data", "run"].map(|n| self.path(n));
+        DaemonGuard::start_with_dirs(DaemonGuard::new_temp(), options, config, data, run)
+    }
+
+    fn device(&self, id: &str, kind: &str, allow: Option<Value>) {
+        write_trusted(&self.path("data"), id, kind, allow);
+    }
+
+    /// Whether `config.json` still has a switch that is on.
+    fn has_switches(&self) -> bool {
+        let text = fs::read_to_string(self.path("config/config.json")).expect("config");
+        let config: Value = serde_json::from_str(&text).expect("json");
+        let on = |section: &str, switch: &str| config[section][switch] == true;
+        on("clipboard", "sync")
+            || on("clipboard", "images")
+            || on("files", "receive")
+            || on("files", "send")
+            || on("kvm", "receive")
+            || on("kvm", "send")
+            || on("notifications", "receive")
+    }
+}
+
+fn all_on() -> Value {
+    json!({
+        "clipboard": { "sync": true, "images": true, "sendConcealed": true },
+        "files": { "receive": true, "send": false },
+        "kvm": { "receive": true, "send": true, "neighbours": { "right": ID } },
+        "notifications": { "receive": true },
+        "something": { "new": 1 },
+    })
+}
+
+#[test]
+fn what_worked_before_the_choice_still_works() {
+    let old = Old::new(all_on());
+    let [phone, empty, damaged, unknown] = ["1", "2", "3", "4"].map(|n| n.repeat(32));
+    old.device(ID, "laptop", None);
+    old.device(&phone, "phone", None);
+    old.device(&empty, "desktop", Some(json!([])));
+    old.device(&damaged, "desktop", Some(json!({ "clipboard": true })));
+    let odd = json!(["files-receive", "from-the-future", 7, "files-receive"]);
+    old.device(&unknown, "desktop", Some(odd));
+    let mut d = old.start(None);
+
+    let common = ["clipboard", "clipboard-images", "files-receive"];
+    let computer = [
+        &common[..],
+        &["kvm-receive", "kvm-send", "notifications-receive"],
+    ]
+    .concat();
+    assert_eq!(
+        d.saved_choice(ID),
+        json!(computer),
+        "a computer keeps notifications"
+    );
+    // They did nothing for a phone.
+    let expected = [&common[..], &["notifications-receive"]].concat();
+    assert_eq!(d.saved_choice(&phone), json!(expected));
+    for id in [&empty, &damaged] {
+        let device = d.find_device(id).expect("still paired");
+        assert_eq!(device["paired"], true);
+        let features = device["features"].as_object().expect("features");
+        assert!(features.values().all(|state| state != "on"), "{features:?}");
+    }
+    assert!(!old.has_switches());
+    let text = fs::read_to_string(old.path("config/config.json")).expect("config");
+    let config: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(
+        config["clipboard"]["sendConcealed"], true,
+        "not a choice for a device"
+    );
+    assert_eq!(config["kvm"]["neighbours"]["right"], ID);
+    assert_eq!(config["something"]["new"], 1);
+
+    // An ID of a later version is kept, and does nothing.
+    if cfg!(feature = "files") {
+        choose(&d, "allow", &unknown, &["files-receive"]);
+        choose(&d, "deny", &unknown, &["files-receive"]);
+        assert_eq!(d.saved_choice(&unknown), json!(["from-the-future"]));
+    }
+    choose(
+        &d,
+        "deny",
+        ID,
+        &[
+            "clipboard",
+            "files",
+            "control",
+            "be-controlled",
+            "notifications",
+        ],
+    );
+    let phone_words = ["clipboard", "files", "notifications"];
+    choose(&d, "deny", &phone, &phone_words);
+    assert_eq!(d.saved_choice(ID), json!([]));
+    for id in [
+        "clipboard",
+        "kvm-receive",
+        "kvm-send",
+        "notifications-receive",
+    ] {
+        assert!(state(&d, id) != "on", "{id}");
+    }
+
+    // The older program again: it dropped the choice of one device, and turned something on.
+    d.stop();
+    old.device(ID, "laptop", None);
+    old.switch(json!({ "files": { "receive": true } }));
+    let mut d = old.start(None);
+    assert_eq!(d.saved_choice(ID), json!(["files-receive"]));
+    assert_eq!(
+        d.saved_choice(&phone),
+        json!([]),
+        "a choice is never changed by this"
+    );
+    assert!(!old.has_switches());
+
+    // It dropped the choice, and all its switches are off.
+    d.stop();
+    old.device(ID, "laptop", None);
+    let d = old.start(None);
+    assert_eq!(d.saved_choice(ID), json!([]));
+}
+
+#[test]
+fn old_switches_without_a_device_are_turned_off() {
+    let old = Old::new(all_on());
+    let d = old.start(None);
+    assert!(!old.has_switches());
+    assert!(
+        d.stderr_text()
+            .contains("the switches of 'clipboard' are off now")
+    );
+    drop(d);
+    old.device(ID, "laptop", None);
+    let d = old.start(None);
+    assert_eq!(d.saved_choice(ID), json!([]));
+}
+
+#[cfg(feature = "files")]
+#[test]
+fn a_device_file_that_cannot_be_saved_leaves_the_old_switches() {
+    let old = Old::new(json!({ "files": { "receive": true } }));
+    old.device(ID, "laptop", None);
+    old.device(OTHER, "laptop", None);
+    // The new file is written here first.
+    let in_the_way = old.path(&format!("data/trusted/{ID}.json.tmp"));
+    fs::create_dir(&in_the_way).expect("mkdir");
+    let config = || fs::read(old.path("config/config.json")).expect("config");
+    let before = config();
+    let mut d = old.start(None);
+    assert!(d.stderr_text().contains("the next start tries again"));
+    for id in [ID, OTHER] {
+        let device = d.find_device(id).expect("it");
+        assert_eq!(device["features"]["files-receive"], "on", "{id}");
+    }
+    assert_eq!(d.saved_choice(ID), Value::Null);
+    assert_eq!(d.saved_choice(OTHER), json!(["files-receive"]));
+    assert_eq!(config(), before, "it stays as it was");
+    choose(&d, "deny", OTHER, &["files"]);
+    d.stop();
+
+    fs::remove_dir(&in_the_way).expect("rmdir");
+    let mut d = old.start(None);
+    assert_eq!(d.saved_choice(ID), json!(["files-receive"]));
+    assert_eq!(d.saved_choice(OTHER), json!([]), "a new choice stays");
+    assert!(!old.has_switches());
+    d.stop();
+}
+
+/// Harmless: all devices have their choice by then.
+#[cfg(feature = "files")]
+#[test]
+fn old_switches_that_cannot_be_turned_off_change_nothing_more() {
+    let old = Old::new(json!({ "files": { "receive": true } }));
+    old.device(ID, "laptop", None);
+    let in_the_way = old.path("config/config.json.tmp");
+    fs::create_dir(&in_the_way).expect("mkdir");
+    let mut d = old.start(None);
+    assert!(
+        d.stderr_text()
+            .contains("cannot save that the old switches are off")
+    );
+    assert_eq!(d.saved_choice(ID), json!(["files-receive"]));
+    choose(&d, "deny", ID, &["files"]);
+    assert_eq!(state(&d, "files-receive"), "off");
+    d.stop();
+    let d = old.start(None);
+    assert_eq!(state(&d, "files-receive"), "off");
+}
+
+/// `allow` promises something, so it needs the disk. The pairing itself only warns.
+#[cfg(feature = "files")]
+#[test]
+fn a_pairing_that_was_not_saved_may_do_nothing_and_says_so() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    common::break_trust(&d);
+    let _peer = RawLinkPeer::connect_and_pair(&d, ID, "One");
+    let (code, says) = fails(&d, "allow", json!({ "id": ID, "features": ["files"] }));
+    assert!(
+        code == ErrorCode::BadState && says.contains("could not be saved"),
+        "{says}"
+    );
+    assert!(call(&d, "features", json!({})).is_ok());
+    assert_eq!(state(&d, "files-receive"), "off");
+}

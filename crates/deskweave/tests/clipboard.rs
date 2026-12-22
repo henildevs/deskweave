@@ -1090,11 +1090,21 @@ fn allowed_and_denied_while_connected() {
     peer.send(&Packet::clipboard("after-turning-on"));
     wait_for_clipboard(&mode, "after-turning-on", Duration::from_secs(2));
 
+    let backend = || {
+        let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+        status["backend"].as_str().expect("backend").to_owned()
+    };
     d.choose("deny", &peer.id, &["clipboard"]);
+    assert_eq!(backend(), "none", "it was the last device");
     peer.connect_again(&d);
     peer.send(&Packet::clipboard("after-turning-off"));
     thread::sleep(Duration::from_millis(300));
     assert_ne!(read_system_clipboard(&mode), "after-turning-off");
+
+    d.choose("allow", &peer.id, &["clipboard"]);
+    assert_ne!(backend(), "none");
+    assert!(d.run_cli(&["unpair", &peer.id]).status.success());
+    wait_until("nothing runs after unpairing", || backend() == "none");
     d.stop();
 }
 

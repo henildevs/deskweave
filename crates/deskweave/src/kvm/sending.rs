@@ -765,6 +765,18 @@ mod tests {
         assert_eq!(h.rig.sent()[0].1["route"], 2);
     }
 
+    /// TwinDesk, peer-kvm-auth.js. Else each push would hold the pointer until the wait is over.
+    #[tokio::test]
+    async fn only_a_computer_that_lets_us_opens_an_edge() {
+        let mut h = Home::new().await;
+        h.rig.link_with(PEER, 2, None, false).await;
+        assert_eq!(h.capture.watched.borrow().open, []);
+        h.push(Edge::Right).await;
+        assert_eq!((h.state(), h.rig.sent()), ("home".to_owned(), vec![]));
+        h.rig.link_with(PEER, 3, None, true).await;
+        assert_eq!(h.capture.watched.borrow().open, [Edge::Right]);
+    }
+
     #[tokio::test]
     async fn without_the_grab_nothing_crosses() {
         let mut h = Home::new().await;

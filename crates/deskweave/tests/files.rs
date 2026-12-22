@@ -1711,9 +1711,14 @@ fn sending_goes_on_without_receiving() {
     let id = computer.send(&phone.peer.id, &[&computer.long_file()]);
     let mut stream = phone.fetch(&phone.share_number(0));
     stream.read(1000);
-    computer
-        .daemon
-        .choose("deny", &phone.peer.id, &["files-receive"]);
+    let deny = ["deny", &phone.peer.id, "files-receive"];
+    let out = computer.daemon.run_cli(&deny);
+    let says = String::from_utf8([out.stdout, out.stderr].concat()).expect("text");
+    let expected = [
+        "Phone may now use: files (without files-receive)",
+        "warning: files were on their way",
+    ];
+    assert!(expected.iter().all(|part| says.contains(part)), "{says}");
     assert_eq!(computer.transfer(id)["state"], "running");
     assert!(stream.rest().1);
     wait_until("the end", || computer.transfer(id)["state"] == "done");
