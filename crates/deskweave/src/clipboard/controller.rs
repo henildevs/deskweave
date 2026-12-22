@@ -519,6 +519,59 @@ async fn run_clipboard_backend(
 mod tests {
     use super::*;
     use crate::payload::PayloadLimits;
+    use crate::tls;
+    use crate::trust::{TrustStore, tests::device};
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    /// The device had the right when the offer came in.
+    #[tokio::test]
+    async fn an_offer_that_waited_here_needs_the_right_too() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+        let ours = ours.expect("identity");
+        let credentials = || (ours.cert_der.clone(), ours.key_der.clone_key());
+        let (cert, key) = credentials();
+        let server_cfg = tls::build_server_config(cert, key).expect("server");
+        let (cert, key) = credentials();
+        let client_cfg = tls::build_client_config(cert, key).expect("client");
+        let mut trust = TrustStore::load(tmp.path()).expect("load");
+        trust.keep(device(ID, &["clipboard"])).expect("save");
+        let registry = Registry::new(trust, &ours, Rc::default());
+        let ctx = Rc::new(LinkContext {
+            registry: Rc::new(RefCell::new(registry)),
+            identity: Rc::new(ours),
+            server_cfg,
+            client_cfg,
+            pair_timeout: std::time::Duration::from_secs(1),
+            test_mode: true,
+        });
+        let cfg = identity::ClipboardConfig {
+            sync: true,
+            images: true,
+            ..identity::ClipboardConfig::default()
+        };
+        let state = Rc::new(PayloadState::new(PayloadLimits::default()));
+        let ctrl = ClipboardController::new(cfg, state);
+        let local = tokio::task::LocalSet::new();
+        let _in_it = local.enter();
+        for on in [false, true] {
+            let saved = (ctx.registry.borrow_mut().trust).set_allowed(
+                ID,
+                &[features::CLIPBOARD_IMAGES],
+                on,
+            );
+            saved.expect("save");
+            let offer = ClipboardEvent::IncomingFile {
+                device_id: ID.to_owned(),
+                peer_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+                cert_der: Vec::new(),
+                packet: packet::Packet::clipboard_file("1.png"),
+            };
+            ctrl.handle_event(offer, &ctx);
+            assert_eq!(ctrl.fetches.borrow().contains_key(ID), on);
+        }
+    }
 
     #[tokio::test]
     async fn stopping_ends_every_task_and_waits_for_it() {
