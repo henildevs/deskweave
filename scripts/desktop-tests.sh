@@ -51,9 +51,9 @@ group clipboard-x11 env DESKWEAVE_TEST_CLIPBOARD=x11 \
   xvfb-run -a -n 91 "${desktop_test[@]}" --test clipboard "${one_at_a_time[@]}"
 group kvm-x11 env DESKWEAVE_TEST_KVM=x11 \
   xvfb-run -a -n 101 -s "-screen 0 640x480x24" "${desktop_test[@]}" --test kvm "${one_at_a_time[@]}"
-# It starts its own two displays.
+# Each of these tests starts its own two displays, so they do not have to wait for each other.
 group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
-  "${desktop_test[@]}" --test kvm_capture "${one_at_a_time[@]}"
+  "${desktop_test[@]}" --test kvm_capture -- --nocapture --test-threads=4
 group wayland env XDG_RUNTIME_DIR="$OUT" WAYLAND_DISPLAY="$WL_SOCK" SWAYSOCK="$SWAY_SOCK" \
   DESKWEAVE_TEST_CLIPBOARD=wayland DESKWEAVE_TEST_KVM=wayland \
   "${desktop_test[@]}" --test clipboard --test kvm --test kvm_capture "${one_at_a_time[@]}"
