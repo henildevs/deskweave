@@ -37,13 +37,14 @@ The PR is marked ready only when all of the following hold:
 
 | The change touches | Reviewers |
 |---|---|
-| anything that handles the network, pairing, keys, clipboard, input, files from others, permissions or the policy; `unsafe` code; a new feature | all four |
+| anything that handles the network, pairing, keys, clipboard, input, files from others, the control socket, file modes, limits, permissions or the policy; what is logged; `unsafe` code; a new feature | all four |
 | other program code | correctness, tests |
 | a dependency, thread, timer, background task or buffer | lightness, security |
-| CI, build or release scripts | tests, security |
-| only tests | tests |
+| CI, build or release scripts, build profiles, the toolchain, `deny.toml` | tests, security |
+| rules: this file, `AGENTS.md`, `docs/architecture.md`, `docs/protocol.md` | security |
+| only tests | tests; also security if a check is removed or loosened |
 | only a plan | gate 0 is its review |
-| only other text, and no rule changes | none: gates 1 and 5 are enough |
+| only other text | none: gates 1 and 5 are enough |
 
 - The PR body names the rows. A reviewer or the architect may add reviewers, never remove any.
 - A small preparation is reviewed together with the change it prepares, in one PR.
@@ -89,6 +90,10 @@ what was accepted as a known limitation. The PR is squash-merged only when:
 - `all-checks` is green on the final commit;
 - the branch is up to date with `main`;
 - every finding is fixed or listed as accepted.
+
+A pull request from a stranger: after reading all of it, push its final commit to a branch of our
+own and let CI pass there, in a new PR. Runs of a fork can leave prepared files in the cache of
+their own PR.
 
 ## 6. Hands-on checkpoints
 
