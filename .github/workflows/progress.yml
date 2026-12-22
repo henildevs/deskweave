@@ -17,15 +17,14 @@ permissions:
   pull-requests: read
   statuses: read
 
-concurrency:
-  group: progress
-
 jobs:
   progress:
     # Not after the CI of a fork: strangers could make this run at will.
     if: >-
       github.event_name != 'workflow_run' ||
       github.event.workflow_run.head_repository.full_name == github.repository
+    concurrency: # on the job, so that a skipped run never replaces a waiting one
+      group: progress
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:

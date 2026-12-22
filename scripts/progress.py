@@ -45,7 +45,7 @@ def when(text):
 
 def clean(text):
     """Titles are written by whoever opens the pull request: no markup, no links."""
-    return re.sub(r"[^\w .,:()+/-]|://|www\.", "", text)[:90]
+    return re.sub(r"://|www\.", " ", re.sub(r"[^\w .,:()+/-]", "", text))[:90]
 
 
 def tests_at(commit):
@@ -53,9 +53,11 @@ def tests_at(commit):
     return len(out.splitlines())
 
 
-def result(conclusion):
-    """A run that a newer push replaced says nothing about the code."""
-    return {"success": "passed", "cancelled": "replaced"}.get(conclusion, "failed")
+def result(conclusion, jobs):
+    """A run that a newer push replaced says nothing about the code, unless a job had failed by then."""
+    if conclusion == "cancelled" and "failure" not in jobs:
+        return "replaced"
+    return "passed" if conclusion == "success" else "failed"
 
 
 def ci_on_main(commit):
@@ -71,8 +73,10 @@ def ci_on_main(commit):
         if job["name"] == "linux":
             rows = budget(run("gh", "run", "view", "-R", REPO, "--job", str(job["id"]), "--log", check=False))
     # A failure that a second try hides is still a failure.
-    first = json.loads(run("gh", "api", f"repos/{REPO}/actions/runs/{runs[-1]['id']}/attempts/1"))
-    return result(first["conclusion"]), rows
+    path = f"repos/{REPO}/actions/runs/{runs[-1]['id']}/attempts/1"
+    first = json.loads(run("gh", "api", path))["conclusion"]
+    jobs = json.loads(run("gh", "api", path + "/jobs"))["jobs"]
+    return result(first, [job["conclusion"] for job in jobs]), rows
 
 
 def checks(results):
@@ -94,10 +98,12 @@ def merged_steps(saved):
             continue
         step = saved.get(str(pr["number"]), {})
         commit = pr["mergeCommit"]["oid"]
-        if step.get("main") not in ("passed", "failed", "replaced") or not step.get("budget"):
+        if step.get("main") not in ("passed", "failed", "replaced"):
+            step["main"] = None
+        if not step["main"] or not step.get("budget"):
             main, rows = ci_on_main(commit)
             # GitHub forgets old runs; what was saved stays.
-            step["main"] = step.get("main") or main
+            step["main"] = step["main"] or main
             step["budget"] = rows or step.get("budget", {})
         step.update(number=pr["number"], id=match[1], title=clean(pr["title"]),
                     opened=pr["createdAt"], merged=pr["mergedAt"], tests=tests_at(commit))
@@ -251,7 +257,7 @@ def page(steps, entries, working, now):
     for s, seconds in reversed(list(zip(steps, took))):
         lines.append(f"| [{s['title']}](https://github.com/{REPO}/pull/{s['number']}) | {when(s['merged']):%d %b %H:%M} "
                      f"| {hours(seconds)} | {s['tests']} | {cell(s, 'rss', KIB_PER_MB, '{:.1f} MB')} "
-                     f"| {cell(s, 'cpu', 1, '{:.0f} ms')} | {cell(s, 'size', 1e6, '{:.1f} MB')} | {s['main'] or 'no CI run'} |")
+                     f"| {cell(s, 'cpu', 1, '{:.0f} ms')} | {cell(s, 'size', 1e6, '{:.1f} MB')} | {s['main'] or 'no result yet'} |")
     lines += ["", "## Roadmap", "", "| | Entry | State |", "|---|---|---|"]
     lines += [f"| {i} | {title} | {state} |" for i, title, state in entries]
     panels = [
@@ -267,8 +273,9 @@ def self_test():
     text = "### 01 First\nx\n### 04 Mouse (KVM)\nParts: 04a, 04b\n### 05 Later\n"
     assert [e[2] for e in roadmap(text, {"01", "04a"})] == ["done", "started", "open"]
     assert roadmap(text, {"01", "04a", "04b"})[1] == ("04", "Mouse (KVM)", "done")
-    assert "http://" not in clean("05: http://a.b") and "www." not in clean("05: www.a.b")
-    assert [result(c) for c in ("success", "cancelled", "timed_out")] == ["passed", "replaced", "failed"]
+    assert "http://" not in clean("05: http://a.b") and "www." not in clean("05: ww<w.a.b")
+    assert [result(c, ["success"]) for c in ("success", "cancelled", "timed_out")] == ["passed", "replaced", "failed"]
+    assert result("cancelled", ["failure", "cancelled"]) == "failed"
     assert checks(["SUCCESS", "SKIPPED"]) == "passing" and checks(["SUCCESS", "CANCELLED"]) == "failing"
     assert checks(["SUCCESS", ""]) == "running" and checks([]) == "none yet"
     assert "<" not in clean("01: <img src=x> [a](http://b) | c") and "|" not in clean("a | b")
