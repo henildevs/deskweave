@@ -21,6 +21,7 @@ use crate::devices::{LinkMeta, LinkMsg, Registry};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
+use crate::limits::RATE_LIMIT_WINDOW;
 use crate::packet::{self, Capabilities, Packet};
 use crate::tls;
 
@@ -106,17 +107,39 @@ pub fn configure_tcp(stream: &TcpStream) {
 
 /// Calls a device that announced itself. If this returns `false`, use [`call_again`].
 pub async fn call(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, version: u16) -> bool {
-    let (target, now) = (Some((id.to_owned(), version)), Instant::now());
-    if (ctx.registry.borrow().incoming_id_limiter).recent(&id.to_owned(), now) {
+    let claim = (id.to_owned(), addr.ip().to_canonical());
+    let is_elsewhere = {
+        let (reg, now) = (ctx.registry.borrow(), Instant::now());
+        reg.our_calls.elsewhere(&claim, now) || reg.incoming_id_limiter.elsewhere(&claim, now)
+    };
+    if is_elsewhere && other_call_wins(ctx, id).await {
+        return true;
+    }
+    let now = Instant::now();
+    if (ctx.registry.borrow().incoming_id_limiter).recent(&claim, now) {
         return true; // it has called us since we heard of it
     }
-    let _ = (ctx.registry.borrow_mut().our_calls).limited(id.to_owned(), now);
+    let _ = (ctx.registry.borrow_mut().our_calls).limited(claim.clone(), now);
+    let target = Some((id.to_owned(), version));
     let answered = connect_outgoing(Rc::clone(ctx), addr, target).await;
     if !answered {
         // The device may be calling us, and there is no call of ours any more that it could cross.
-        (ctx.registry.borrow_mut().our_calls).forget(id, now);
+        (ctx.registry.borrow_mut().our_calls).forget(&claim, now);
     }
     answered
+}
+
+/// For a call while there is one from or to another address with the same ID. That is the same
+/// device in a second network, or somebody who only says so and must not keep the device out. Gives
+/// the other call one window of time, and returns whether it has brought a link.
+async fn other_call_wins(ctx: &LinkContext, id: &str) -> bool {
+    tokio::time::sleep(RATE_LIMIT_WINDOW).await;
+    let reg = ctx.registry.borrow();
+    reg.devices.get(id).is_some_and(|device| {
+        // An older link may be dead without our knowing it.
+        let is_new = |at: Instant| at.elapsed() < 2 * RATE_LIMIT_WINDOW;
+        device.link.is_some() && device.last_connected.is_some_and(is_new)
+    })
 }
 
 /// A firewall can end our call, while the device's own call was refused because of ours. So after a
@@ -128,7 +151,8 @@ pub async fn call_again(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, versi
     tokio::time::sleep(CALL_AGAIN_AFTER * turn).await;
     let may_call = {
         let mut reg = ctx.registry.borrow_mut();
-        let is_calling = reg.device_id_limiter.limited(id.to_owned(), Instant::now());
+        let claim = (id.to_owned(), addr.ip().to_canonical());
+        let is_calling = reg.device_id_limiter.limited(claim, Instant::now());
         !is_calling && !reg.has_link(id)
     };
     if may_call {
@@ -185,8 +209,8 @@ pub async fn connect_outgoing(
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
             let crossed = target.as_ref().is_some_and(|(id, _)| {
-                let reg = ctx.registry.borrow();
-                reg.incoming_id_limiter.recent(id, Instant::now())
+                let claim = (id.clone(), addr.ip().to_canonical());
+                (ctx.registry.borrow().incoming_id_limiter).recent(&claim, Instant::now())
             });
             if crossed {
                 debug!("our call to {addr} was refused; the device has called us");
@@ -303,18 +327,22 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
         return;
     };
 
-    let refused = {
+    let (refused, is_elsewhere) = {
         let (mut reg, now) = (ctx.registry.borrow_mut(), Instant::now());
         // Two computers that find each other call each other at the same time. Exactly one call may
         // survive: the one from the lower ID. A call by address, without a target, always gives way,
         // because its caller does not know that it is calling this device.
-        let _ = reg.device_id_limiter.limited(device_id.clone(), now);
-        let calling = reg.our_calls.recent(&device_id, now);
+        let claim = (device_id.clone(), ip);
+        let _ = reg.device_id_limiter.limited(claim.clone(), now);
         let targeted = pkt.body.contains_key("targetDeviceId");
-        let gives_way = calling && (ctx.identity.device_id < device_id || !targeted);
-        gives_way || reg.incoming_id_limiter.limited(device_id.clone(), now)
+        let gives_way = ctx.identity.device_id < device_id || !targeted;
+        let is_elsewhere = reg.incoming_id_limiter.elsewhere(&claim, now)
+            || (gives_way && reg.our_calls.elsewhere(&claim, now));
+        let refused = (gives_way && reg.our_calls.recent(&claim, now))
+            || reg.incoming_id_limiter.limited(claim, now);
+        (refused, is_elsewhere)
     };
-    if refused {
+    if refused || (is_elsewhere && other_call_wins(&ctx, &device_id).await) {
         debug!("rate-limiting incoming connection from device {device_id}");
         return;
     }

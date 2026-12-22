@@ -527,7 +527,7 @@ impl MdnsService {
                     let mut reg = ctx.registry.borrow_mut();
                     if reg
                         .device_id_limiter
-                        .limited(svc.device_id.clone(), Instant::now())
+                        .limited((svc.device_id.clone(), IpAddr::V4(svc.ip)), Instant::now())
                     {
                         continue;
                     }

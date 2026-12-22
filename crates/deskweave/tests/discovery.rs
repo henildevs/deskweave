@@ -7,7 +7,7 @@ use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::peer::{RawLinkPeer, make_cert_with_cn};
+use common::peer::{RawLinkPeer, make_cert_with_cn, matching_ck, raw_client_cfg};
 use common::{DaemonGuard, DaemonOptions, free_udp_port, wait_until};
 use deskweave::packet::{self, Packet};
 use serde_json::json;
@@ -123,7 +123,8 @@ impl Pair {
     }
 
     fn announce_from(&self, udp: &UdpSocket, call_back: bool) -> TcpListener {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let ip = udp.local_addr().expect("address").ip();
+        let listener = TcpListener::bind((ip, 0)).expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().expect("address").port();
         let kind = if call_back {
@@ -424,4 +425,103 @@ fn a_device_that_is_calling_is_not_called_back() {
     let listener = pair.announce();
     thread::sleep(Duration::from_millis(300));
     assert!(listener.accept().is_err());
+}
+
+/// A second address of this computer. macOS has none on loopback.
+#[cfg(target_os = "linux")]
+const ELSEWHERE: (&str, u16) = ("127.0.0.2", 0);
+
+#[cfg(target_os = "linux")]
+fn connect_from_elsewhere(pair: &Pair) -> TcpStream {
+    use socket2::{Domain, Socket, Type};
+    use std::net::SocketAddr;
+
+    let call = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
+    let address = |ip, port| SocketAddr::from((ip, port)).into();
+    call.bind(&address([127, 0, 0, 2], 0)).expect("bind");
+    call.connect(&address([127, 0, 0, 1], pair.daemon.tcp_port))
+        .expect("connect");
+    let call = TcpStream::from(call);
+    call.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    call
+}
+
+/// Takes a call of the daemon as the device `id`. The link is open as long as the returned value.
+fn link(mut call: TcpStream, id: &str) -> impl Sized + use<> {
+    call.set_nonblocking(false).expect("blocking");
+    let mut byte = [0; 1];
+    while byte != *b"\n" {
+        call.read_exact(&mut byte).expect("the daemon's identity");
+    }
+    let (cert, key) = make_cert_with_cn(id);
+    let name = deskweave::tls::peer_server_name(call.peer_addr().expect("address").ip());
+    let config = raw_client_cfg(matching_ck(cert, key));
+    let tls = rustls::ClientConnection::new(config, name).expect("tls");
+    let mut tls = rustls::StreamOwned::new(tls, call);
+    let identity = Packet::encrypted_identity(id, "Peer", "phone", &common::capabilities());
+    tls.write_all(&packet::encode(&identity)).expect("identity");
+    tls
+}
+
+/// A computer in two networks, or with a cable and Wi-Fi in one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_device_with_two_addresses_gets_one_link() {
+    let pair = Pair::new('z');
+    let first = pair.announce();
+    let second = pair.announce_from(&UdpSocket::bind(ELSEWHERE).expect("bind"), false);
+    let call = Pair::answer(&first);
+    let mut its_call = connect_from_elsewhere(&pair);
+    let _link = link(call, &pair.id);
+    assert!(!pair.is_accepted(&mut its_call, true));
+    thread::sleep(Duration::from_millis(1000));
+    assert!(second.accept().is_err());
+    assert!(pair.log_has("connected \"Peer\"") && !pair.log_has("disconnected"));
+}
+
+/// Everybody in the network can learn the ID of a paired device, and say that he is that device.
+#[cfg(target_os = "linux")]
+#[test]
+fn somebody_who_uses_the_id_of_a_device_cannot_keep_it_out() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let pair = Pair::new('z');
+    let udp = UdpSocket::bind(ELSEWHERE).expect("bind");
+    let silent = TcpListener::bind(ELSEWHERE).expect("bind");
+    let port = silent.local_addr().expect("address").port();
+    let announcement = packet::encode(&Packet::udp_announcement(&pair.id, "False", port));
+    let identity = packet::encode(&Packet::connection_identity(&pair.id, "False", None));
+    let (done, calls_us) = (AtomicBool::new(false), AtomicBool::new(false));
+    thread::scope(|s| {
+        s.spawn(|| {
+            let mut open = Vec::new();
+            let start = Instant::now();
+            while !done.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(20) {
+                if calls_us.load(Ordering::Relaxed) {
+                    let mut call = connect_from_elsewhere(&pair);
+                    let _ = call.write_all(&identity);
+                    open.push(call);
+                } else {
+                    udp.send_to(&announcement, ("127.0.0.1", pair.udp_port))
+                        .expect("announce");
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let results: Vec<_> = [false, true]
+            .into_iter()
+            .map(|with_calls| {
+                calls_us.store(with_calls, Ordering::Relaxed);
+                thread::sleep(Duration::from_millis(1200));
+                let accepted = pair.is_accepted(&mut pair.connect(), true);
+                thread::sleep(Duration::from_millis(1200));
+                let listener = pair.announce();
+                thread::sleep(Duration::from_millis(1000));
+                (accepted, listener.accept().is_ok())
+            })
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        assert_eq!(results, [(true, true); 2], "(accepted, called)");
+    });
 }

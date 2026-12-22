@@ -79,6 +79,20 @@ impl<K: Eq + Hash> RateLimiter<K> {
     }
 }
 
+/// A device ID, and the address that says it has it. An ID is not a secret, so whoever uses the one
+/// of another device must use up only a limit of his own.
+pub type Claim = (String, IpAddr);
+
+impl RateLimiter<Claim> {
+    /// Whether another address was let through with the same ID less than one window ago.
+    pub fn elsewhere(&self, (id, ip): &Claim, now: Instant) -> bool {
+        self.seen.iter().any(|((other_id, other_ip), last)| {
+            let is_recent = now.saturating_duration_since(*last) < self.window;
+            is_recent && other_id == id && other_ip != ip
+        })
+    }
+}
+
 /// Tracks failed pairing attempts per peer IP address.
 /// Locks an address when 5 failures fall within the last 10 minutes.
 /// Tracks at most 1024 IPs; when full, evicts the IP whose newest failure is oldest.

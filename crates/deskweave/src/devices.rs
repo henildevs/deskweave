@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
-use crate::limits::{PairFailures, RateLimiter};
+use crate::limits::{Claim, PairFailures, RateLimiter};
 use crate::netif::{is_private, is_usable_link_local};
 #[cfg(feature = "notifications")]
 use crate::notify::Notifications;
@@ -124,12 +124,12 @@ pub struct Registry {
     pub trust: TrustStore,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
     pub tcp_ip_limiter: RateLimiter<IpAddr>,
-    pub device_id_limiter: RateLimiter<String>,
+    pub device_id_limiter: RateLimiter<Claim>,
     /// Our own calls that have not failed.
-    pub our_calls: RateLimiter<String>,
+    pub our_calls: RateLimiter<Claim>,
     /// Only calls from the device, and of these not the refused half of two crossed calls. The one
     /// above also counts our calls to it.
-    pub incoming_id_limiter: RateLimiter<String>,
+    pub incoming_id_limiter: RateLimiter<Claim>,
     pub pair_failures: PairFailures,
     next_link_id: u64,
     our_spki: Vec<u8>,

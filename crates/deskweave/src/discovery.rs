@@ -161,7 +161,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
             let mut reg = ctx.registry.borrow_mut();
             if reg
                 .device_id_limiter
-                .limited(device_id.clone(), Instant::now())
+                .limited((device_id.clone(), sender_ip), Instant::now())
             {
                 continue;
             }
