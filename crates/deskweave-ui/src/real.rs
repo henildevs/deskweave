@@ -153,10 +153,10 @@ fn one() {
 
         // An address where nobody is, then the other computer by itself.
         press(Act::Look, "");
-        press(Act::Name, "127.0.0.1:9");
+        press(Act::Name, "127.0.0.9:9");
         until(
             "no answer there",
-            |d| matches!(step(&d.open), Step::Stopped(_, what, _, Some(a)) if what == "No answer there" && a == "127.0.0.1:9"),
+            |d| matches!(step(&d.open), Step::Stopped(_, what, _, Some(a)) if what == "No answer there" && a == "127.0.0.9:9"),
         );
         wait_for("other is there");
         press(Act::Add, "");

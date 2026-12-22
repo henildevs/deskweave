@@ -43,6 +43,13 @@ pub fn entries(all: &Value) -> impl Iterator<Item = &Value> {
     list(&all["devices"]["devices"])
 }
 
+/// Who is connected from this address. The ports differ when it called us.
+pub fn at(all: &Value, address: &str) -> Option<String> {
+    let ip = |address: &str| address.rsplit_once(':').map(|(ip, _)| ip.to_owned());
+    let is_it = |d: &&Value| d["connected"] == true && ip(&text(&d["address"])) == ip(address);
+    entries(all).find(is_it).map(|d| text(&d["id"]))
+}
+
 /// Null if there is no such device.
 pub fn entry<'a>(all: &'a Value, id: &str) -> &'a Value {
     entries(all).find(|d| d["id"] == id).unwrap_or(&Value::Null)
@@ -339,6 +346,15 @@ mod tests {
     fn wrong(all: &Value) -> (String, String) {
         let problem = side(all, "mac").said.problem;
         (problem.title.into(), problem.press.text.into())
+    }
+
+    #[test]
+    fn a_computer_is_known_by_its_address() {
+        let device = |on| json!({ "id": "a", "address": "10.0.0.7:41000", "connected": on });
+        let all = |on| json!({ "devices": { "devices": [device(on)] } });
+        assert_eq!(at(&all(true), "10.0.0.7:1716"), Some("a".into()));
+        assert_eq!(at(&all(true), "10.0.0.70:1716"), None);
+        assert_eq!(at(&all(false), "10.0.0.7:1716"), None);
     }
 
     #[test]

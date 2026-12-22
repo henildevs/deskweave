@@ -349,6 +349,8 @@ impl Desk {
                 self.open = Open::Pair(Stopped(it, what, w::NO_YES_WHY.into(), None));
             }
             Found(_) if device["connected"] != true => self.open = Open::Pair(Looking),
+            // Why the typed address did not work stays, whoever else is found.
+            Stopped(.., Some(typed)) if !typed.is_empty() => {}
             Looking | Found(_) | Stopped(.., Some(_)) => {
                 let clock = self.found(|d| d["why"] == "clock");
                 let there = self.found(|d| d["connected"] == true && !answers::is_phone(d));
@@ -643,18 +645,23 @@ impl Desk {
         self.open = Open::Pair(Step::Looking);
         self.press(
             vec![("connect", json!({ "address": address }))],
-            |desk, said| match said.into_iter().next() {
-                _ if desk.open != Open::Pair(Step::Looking) => {}
-                Some(Ok(answer)) => {
-                    let id = answers::text(&answer["id"]);
-                    desk.open = if entry(&desk.all, &id)["paired"] == true {
-                        Open::Device(id)
-                    } else {
-                        Open::Pair(Step::Found(answers::other(&desk.all, &id)))
-                    };
+            move |desk, said| {
+                if desk.open != Open::Pair(Step::Looking) {
+                    return;
                 }
-                Some(Err(no)) => desk.stopped(Other::default(), &no.why, &no.text, Some(typed)),
-                None => {}
+                let id = match said.into_iter().next() {
+                    Some(Ok(answer)) => Ok(answers::text(&answer["id"])),
+                    // It is refused as well when that computer is there already.
+                    Some(Err(no)) => answers::at(&desk.all, &address).ok_or(no),
+                    None => return,
+                };
+                desk.open = match id {
+                    Ok(id) if entry(&desk.all, &id)["paired"] == true => Open::Device(id),
+                    Ok(id) => Open::Pair(Step::Found(answers::other(&desk.all, &id))),
+                    Err(no) => {
+                        return desk.stopped(Other::default(), &no.why, &no.text, Some(typed));
+                    }
+                };
             },
         );
     }
@@ -975,6 +982,23 @@ mod tests {
         desk.follow();
         let title = w::why("clock").expect("a known word").0;
         assert!(matches!(&desk.open, Open::Pair(Step::Stopped(_, what, ..)) if what == title));
+    }
+
+    #[test]
+    fn why_an_address_did_not_work_stays() {
+        let device = json!({ "id": "b", "name": "b", "type": "laptop", "paired": false,
+            "connected": true, "pair_state": "not_paired" });
+        let stopped = |typed: &str| {
+            let (it, typed) = (Other::default(), Some(typed.into()));
+            let mut desk = desk(
+                Step::Stopped(it, "".into(), "".into(), typed),
+                device.clone(),
+            );
+            desk.follow();
+            desk.open
+        };
+        assert!(matches!(stopped("10.0.0.9"), Open::Pair(Step::Stopped(..))));
+        assert!(matches!(stopped(""), Open::Pair(Step::Found(_))));
     }
 
     #[test]
