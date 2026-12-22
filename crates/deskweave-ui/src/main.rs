@@ -611,6 +611,7 @@ impl Desk {
                 }
                 _ => self.set("pause", json!({ "on": false })),
             },
+            Act::Pause => self.set("pause", json!({ "on": true })),
             Act::Theme => {
                 self.look = THEMES.get(index).copied();
                 // An older daemon does not keep it; then it counts until the window closes.

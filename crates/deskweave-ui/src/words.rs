@@ -244,6 +244,9 @@ pub const EMERGENCY: &str = "Mouse and keyboard are off";
 pub const EMERGENCY_WHY: &str = "You pressed Ctrl+Alt+Super+Esc.";
 pub const IS_OFF: &str = "Deskweave is off. Nothing is shared.";
 pub const ON_AGAIN: &str = "Turn on again";
+pub const OFF_FOR_NOW: &str = "Turn off for now";
+pub const UNTIL_ON_AGAIN: &str = "Nothing is shared until you turn it on again";
+pub const TURN_OFF: &str = "Turn off";
 
 pub const OK: &str = "OK";
 pub const NOT_RUNNING: &str = "Deskweave does not run. Nothing is shared.";

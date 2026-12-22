@@ -304,7 +304,8 @@ fn one() {
                 d.all["settings"]["name"] == "New desk"
             });
             until("connected with it", |d| d.it().is_some_and(|it| it.here));
-            assert!(cli(&["pause", "on"]));
+            press(Act::Settings, "");
+            press(Act::Pause, "");
             until("turned off", |d| {
                 view(&d.known(), &Open::Map).bar.text == w::IS_OFF && !d.away.is_some()
             });

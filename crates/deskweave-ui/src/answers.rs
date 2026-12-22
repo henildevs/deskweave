@@ -485,7 +485,7 @@ mod tests {
         let mut all = all();
         all["kvm"]["lastEnd"] = json!({ "why": "lost", "device": "mac", "at": NOW });
         assert_eq!(wrong(&all).0, w::LOST);
-        all["kvm"]["lastEnd"]["why"] = json!("quit");
+        all["kvm"]["lastEnd"]["why"] = json!("a new word");
         assert_eq!(wrong(&all).0, "");
     }
 

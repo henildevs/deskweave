@@ -237,6 +237,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
             None => {}
         },
         Act::Resume => w.known.paused = false,
+        Act::Pause => w.known.paused = true,
         // The system's own dialog comes with 06c.
         Act::Folder => {
             w.known.folder = if w.known.folder == "Downloads" {

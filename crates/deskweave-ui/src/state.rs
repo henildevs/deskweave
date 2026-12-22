@@ -555,6 +555,12 @@ fn settings(known: &Known) -> Part {
         Act::AtLogin,
     ));
     lines.extend(switch(w::ICON, w::ICON_SHOWS, known.icon, Act::Icon));
+    if !known.paused {
+        lines.push(Line {
+            press: press(w::TURN_OFF, Act::Pause),
+            ..line(w::OFF_FOR_NOW, w::UNTIL_ON_AGAIN, LineKind::Button)
+        });
+    }
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
     Part {
         lines,
@@ -814,6 +820,17 @@ mod tests {
             let view = view(&known, &Open::Map);
             assert_eq!(view.devices[0].line, w::come_back(back));
             assert!(!view.devices[0].pointer && view.devices[1].pointer);
+        }
+    }
+
+    #[test]
+    fn it_can_be_turned_off_only_while_it_is_on() {
+        let mut known = known();
+        for paused in [false, true] {
+            known.paused = paused;
+            let view = view(&known, &Open::Settings);
+            let off = view.right.lines.iter().any(|l| l.press.act == Act::Pause);
+            assert_eq!((off, view.bar.press.act == Act::Resume), (!paused, paused));
         }
     }
 
