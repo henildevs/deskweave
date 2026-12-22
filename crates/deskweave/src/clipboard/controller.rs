@@ -3,6 +3,7 @@
 //! The daemon's side of the clipboard: settings, the backend task, and the links' events.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(not(target_os = "macos"))]
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 #[cfg(target_os = "macos")]
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 #[cfg(not(target_os = "macos"))]
 use tokio::time::Instant;
 
@@ -44,6 +45,8 @@ pub struct ClipboardController {
     payload_state: Rc<PayloadState>,
     /// Images on their way in or out.
     transfers: Tasks,
+    /// By device, the image that comes in or was the last one. A new one ends it.
+    fetches: RefCell<HashMap<String, AbortHandle>>,
     /// Content that a program on this computer is still reading from us (Wayland).
     writes: Tasks,
     backend_name: RefCell<&'static str>,
@@ -106,6 +109,7 @@ impl ClipboardController {
             image_cfg: Rc::new(Cell::new((cfg.images, max_bytes))),
             payload_state,
             transfers: Tasks::default(),
+            fetches: RefCell::default(),
             writes: Tasks::default(),
             backend_name: RefCell::new("none"),
             backend_reason: RefCell::new(if cfg.sync {
@@ -304,7 +308,8 @@ impl ClipboardController {
                 let sync = Rc::clone(&self.sync);
                 let cmd_tx = self.cmd_tx.borrow().clone();
                 let name = device_name(link_ctx, &device_id);
-                self.transfers.spawn(async move {
+                let id = device_id.clone();
+                let fetch = self.transfers.spawn(async move {
                     let bytes = match payload::fetch(
                         client_cfg, peer_ip, &cert_der, &packet, max_bytes, &limits,
                     )
@@ -340,6 +345,9 @@ impl ClipboardController {
                         }
                     }
                 });
+                if let Some(old) = self.fetches.borrow_mut().insert(id, fetch) {
+                    old.abort();
+                }
             }
             ClipboardEvent::PeerReady(dev_id) => {
                 let pkt = self.sync.borrow().on_link();
