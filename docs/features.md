@@ -49,9 +49,10 @@ example `deskweave deny "My phone" clipboard-images`:
 | `kvm-receive` | lets the device control the mouse and keyboard here | `be-controlled` |
 | `notifications-receive` | receives the notifications of the device | `notifications` |
 | `mdns` | finds other devices on networks that filter broadcasts | none, see below |
+| `icon` | shows an icon in the Linux panel, and who wants to connect | none, see below |
 
-`mdns` belongs to no device and is on from the start. `deskweave feature off mdns` turns it off for
-the whole computer, `deskweave feature on mdns` on again.
+`mdns` and `icon` belong to no device and are on from the start. `deskweave feature off icon` turns
+the icon off for the whole computer, `deskweave feature on icon` on again.
 
 A feature that no paired device may use opens no connection, uses no processor time, does not touch
 your clipboard, mouse or keyboard, and gives its memory back. One exception: if you take away only
@@ -65,13 +66,14 @@ files         (off)
 control       MacBook
 be-controlled (off)
 mdns          (on)
+icon          (on)
 Fits none of your devices: notifications
 ```
 
 | It says | Meaning |
 |---|---|
 | names | these devices may use it. If two have the same name, the start of the ID is behind it |
-| `(off)` | no paired device may use it (`mdns`: you turned it off) |
+| `(off)` | no paired device may use it (`mdns` and `icon`: you turned it off) |
 | `(locked off)` | your administrator turned it off. If only a part is locked, the line ends with, for example, `; files-send is locked off` |
 | `(not built in)` | this program was built without it |
 | `(off for now)` | you turned everything off with `pause on` |
@@ -80,7 +82,8 @@ Fits none of your devices: notifications
 
 `deskweave pause on` turns everything off for all devices, also what is on its way. They stay paired
 and connected, but may do nothing. `deskweave pause off` brings back what each one may use. A pause
-lasts over a restart. What you `allow` during a pause works after it.
+lasts over a restart. What you `allow` during a pause works after it. The icon stays: its menu ends
+the pause too.
 
 ## Coming from an older version
 
@@ -91,6 +94,33 @@ away what it does not need. If you go back to an older version, everything is of
 
 The commands `clipboard on`, `clipboard images on`, `kvm receive on`, `kvm send on` and
 `notifications receive on` are gone. They now name the new one.
+
+## The icon in the panel (Linux)
+
+Its picture tells how things are: nobody is here, connected, the pointer is on another computer,
+another computer uses this one, something is on its way, or turned off for now. The menu says the
+same in words. There you can bring the pointer back, stop what is being sent or received, turn
+everything off for now and on again, open the window, and quit. After you quit, no device can reach
+this computer until Deskweave starts again.
+
+When a device wants to connect, a pop-up says how it calls itself. Anybody can choose any name, so
+the pop-up has no "yes": compare the code first. At most one comes in 10 seconds.
+
+KDE Plasma and most other desktops show such icons. GNOME needs the extension "AppIndicator and
+KStatusNotifierItem Support", which Ubuntu has already. Without it there is no icon, but the pop-up
+still comes. On a Mac there is neither yet.
+
+## Starting when you log in
+
+`deskweave login on` starts Deskweave each time you log in, `deskweave login off` ends that, and
+`deskweave login` shows how it is. This changes one file and nothing else, and counts from the next login:
+
+- Linux: `~/.config/autostart/deskweave.desktop`
+- macOS: `~/Library/LaunchAgents/io.github.henildevs.deskweave.plist`
+
+It is "on" only if the file starts the copy of Deskweave that runs now. So after you have moved the
+program, turn it on again. On a Mac, a copy that runs from a disk image cannot be chosen: move it to
+Applications first. This is no feature, so the policy file below does not lock it.
 
 ## Receiving files
 
@@ -254,3 +284,4 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 | `kvm` | `kvm-receive`, `kvm-send` |
 | `kvm-portal` | control of GNOME and KDE on Wayland; needs `kvm` |
 | `notifications` | `notifications-receive` |
+| `icon` | `icon`; does nothing on macOS |

@@ -156,8 +156,9 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   KDE Connect's settings: first probe after 30 s idle, then every 10 s, drop after 3 failed
   probes, plus `TCP_USER_TIMEOUT` 60 s on Linux. This follows TwinDesk's quiet links
   (`shared/quiet.js`).
-- **Lazy features.** Every feature except mDNS is off on a new install (without mDNS, computers
-  do not find each other on networks that filter broadcasts). A feature runs only if at least one
+- **Lazy features.** Every feature except mDNS and the icon is off on a new install (without mDNS,
+  computers do not find each other on networks that filter broadcasts; without the icon, a closed
+  window would leave nothing to see). A feature runs only if at least one
   paired device may use it (plan 05c). One that is off starts no task, opens no socket and loads nothing heavy. This follows TwinDesk's
   `shared/test/lazy-features.js` rule.
 - **Features, in three layers (plans 05 and 05c).** Every feature is listed once in
@@ -165,7 +166,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   - left out of the build with its Cargo feature (saves size and code memory; official builds
     include all);
   - allowed by the user for each paired device, nothing at first (what no device may use costs no
-    CPU and no allocated memory). Only `mdns` belongs to no device and has a switch;
+    CPU and no allocated memory). Only `mdns` and `icon` belong to no device (`global` in their
+    row) and have a switch;
   - locked off by an administrator in a root-owned policy file. A policy can only turn
     features off.
 
@@ -173,10 +175,12 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   each payload, the UDP lane, the lists of a link and what runs at all (`Features::config`). The
   choice is in the trust file of the device, and `set_allowed` in `daemon.rs` is the only place that
   changes it. A change closes the link of the device, so all that belongs to a link ends in the way
-  it always does. For users: [features.md](features.md).
+  it always does. Starting at login is a command and no feature: it only writes or deletes one file,
+  and a policy does not lock it. For users: [features.md](features.md).
 
   A pause (`set_paused`, plan 06a) wins over every choice and forgets none: `allows` says no to
-  everything, and each link starts again with only ping. It lasts over a restart.
+  everything, and each link starts again with only ping. It lasts over a restart. Only the icon
+  stays, because its menu is the way back.
 
   The core cannot be switched off: identity, discovery broadcast, links, pairing and the
   control socket. Payload transfer is built when a feature that uses it is built.
@@ -238,7 +242,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS until there is an `.app` | The version that `input-emulation` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
-| Tray | `tray-icon` with the `ksni` backend on Linux | Inside `deskweaved`. Can be turned off. |
+| Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. None on macOS yet. |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
 | Screen capture | `ashpd` + `pipewire` (Wayland), `x11rb` (X11), `screencapturekit` (macOS) | |
 | Video | `gpu-video` (MIT folder only), with `openh264` loaded at runtime as fallback | H.264 by default; no FFmpeg |

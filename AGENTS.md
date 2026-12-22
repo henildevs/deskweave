@@ -46,12 +46,13 @@ something") instead of deciding.
 - Files holding keys or trust data are created with mode `0600`, their folders `0700`.
 - Tests use only loopback networking and temporary folders. No real hardware, no internet, no
   sleeping longer than the plan allows.
-- Features are off by default; `mdns` is the only exception. A feature that is off starts no task, opens no socket and loads
+- Features are off by default; only `mdns` and `icon` are on from the start. A feature that is off starts no task, opens no socket and loads
   no heavy library.
 - Every feature has one row in `crates/deskweave/src/features.rs`, a Cargo feature, and is allowed by
   the user for each paired device; the policy file can lock it off (plans 05 and 05c). Its packet
   types stand in that row, so that the one gate (`Features::allows`) covers them. Code for a
   feature sits behind its Cargo feature at module level. A feature without all three will not be merged.
+  A row with `global` belongs to no device: it has a switch for the whole computer instead.
 
 ## When the plan does not cover something
 
