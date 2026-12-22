@@ -236,7 +236,7 @@ mod tests {
             "not-an-ip".to_owned(),
             "999.1.1.1:1716".to_owned(),
         ]);
-        let last_seen = ["10.0.0.7", "10.0.0.7", "10.0.1.7", "8.8.8.8"];
+        let last_seen = ["10.0.0.200", "10.0.0.200", "10.0.1.7", "8.8.8.8"];
         let last_seen = last_seen.iter().map(|ip| ip.parse().expect("ip"));
         let targets = announce_targets(&adapters, &extra, last_seen);
         let expected: Vec<SocketAddrV4> = [
@@ -245,7 +245,7 @@ mod tests {
             "10.0.0.255:1716",
             "100.100.1.10:1716",
             "100.64.86.80:1720",
-            "10.0.0.7:1716",
+            "10.0.0.200:1716",
         ]
         .into_iter()
         .map(|s| s.parse().expect("valid addr"))

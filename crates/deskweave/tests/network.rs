@@ -9,6 +9,11 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use common::{DaemonGuard, DaemonOptions, free_udp_port};
+#[cfg(target_os = "linux")]
+use deskweave::{
+    identity,
+    trust::{TrustStore, TrustedDevice},
+};
 use deskweave::{mdns, netif};
 use serde_json::Value;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -132,14 +137,34 @@ fn network_change_linux_announces_on_new_dummy_interface() {
         }
     }
 
+    // Two phones paired earlier: one was last seen in the network that comes up, one elsewhere.
+    let tmp = DaemonGuard::new_temp();
+    let mut trust = TrustStore::load(&tmp.path().join("data")).expect("trust store");
+    for address in [[10, 77, 0, 7], [10, 78, 0, 7]] {
+        let (device_id, _, cert_pem, _) = identity::generate_self_signed().expect("certificate");
+        let cert_der = identity::parse_cert_pem(&cert_pem).expect("parse");
+        let phone = TrustedDevice {
+            device_id,
+            device_name: "Phone".to_owned(),
+            device_type: "phone".to_owned(),
+            protocol_version: 8,
+            cert_der: cert_der.to_vec(),
+            cert_pem,
+            paired_at: 0,
+            last_address: Some(address.into()),
+        };
+        trust.save(phone).expect("save");
+    }
+
     let mdns_port = free_udp_port();
-    let d = DaemonGuard::start(DaemonOptions {
+    let options = DaemonOptions {
         mdns: true,
         mdns_port: Some(mdns_port),
         discovery_targets_unset: true,
         log_filter: Some("deskweave=debug".to_owned()),
         ..DaemonOptions::default()
-    });
+    };
+    let d = DaemonGuard::start_in(tmp, options);
 
     let _cleanup = DummyGuard;
     for args in [
@@ -157,7 +182,11 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let log = d.stderr_text();
-        if log.contains("network changed") && log.contains("10.77.0.255:1716") {
+        if log.contains("network changed")
+            && log.contains("10.77.0.255:1716")
+            && log.contains("10.77.0.7:1716")
+        {
+            assert!(!log.contains("10.78.0.7:1716"), "not in our network: {log}");
             break;
         }
         if Instant::now() >= deadline {

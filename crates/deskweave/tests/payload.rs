@@ -477,7 +477,7 @@ fn short_payload_errors_and_extra_bytes_are_stopped() {
 
         // Extra bytes: receiver stops at payloadSize and ignores the rest.
         {
-            let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmin))
+            let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmax))
                 .await
                 .expect("bind");
             let srv = Arc::clone(&srv_cfg);
@@ -490,7 +490,7 @@ fn short_payload_errors_and_extra_bytes_are_stopped() {
                 let _ = tls_s.shutdown().await;
             });
             let mut pkt = Packet::clipboard_file("extra.png");
-            pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
+            pkt.with_payload_info(TINY_PNG.len() as u64, pmax);
             let got = payload::fetch(
                 cli_cfg,
                 IpAddr::V4(Ipv4Addr::LOCALHOST),
