@@ -371,7 +371,7 @@ fn the_first_crossing_says_how_to_come_back() {
     if !mode_is("the_first_crossing_says_how_to_come_back", "x11") {
         return;
     }
-    use common::desktop::{A_MOMENT, Desktop, GNOME};
+    use common::desktop::{Desktop, GNOME};
     let desktop = Desktop::start(GNOME);
     let desk = Desk::with(vec![("DBUS_SESSION_BUS_ADDRESS", desktop.address())]);
     desk.drive();
@@ -384,11 +384,6 @@ fn the_first_crossing_says_how_to_come_back() {
     assert_eq!(shown.title, format!("The pointer is on {name}"));
     assert_eq!(shown.body, "Press Right Alt twice to come back.");
     assert!(shown.actions.is_empty() && shown.icon.is_none());
-    desk.push_back();
-    sleep(ms(600));
-    desk.drive();
-    sleep(A_MOMENT);
-    assert_eq!(desktop.shown().len(), 1);
 }
 
 #[test]

@@ -372,7 +372,7 @@ pub struct KvmManager {
     sending: Sending,
     /// Told when the emergency keys have turned sending off, so that this can be saved.
     pub emergency: Rc<Notify>,
-    /// Called once, with the ID of the first device that this computer drives.
+    /// Called once, with the ID of the first device that lets this computer drive it.
     pub on_first_crossing: Option<FirstCrossing>,
 }
 

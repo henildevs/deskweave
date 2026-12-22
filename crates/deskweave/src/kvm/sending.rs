@@ -351,9 +351,6 @@ impl KvmManager {
         let body = json!({ "edge": edge.opposite(), "position": position, "lanePort": port });
         self.send_tls(&device, &Packet::kvm(packet::TYPE_KVM_ENTER, route, body));
         info!("kvm: driving {device}");
-        if let Some(call) = self.on_first_crossing.take() {
-            call(&device);
-        }
         self.sending.driving = Some(Driving {
             device,
             edge,
@@ -456,6 +453,9 @@ impl KvmManager {
                 let ip = peer.map(|peer| peer.peer_ip).filter(|ip| ip.is_ipv4());
                 d.lane_addr = ip.zip(port).map(SocketAddr::from);
                 d.drive.accepted(d.lane_addr.is_some(), now);
+                if let Some(call) = self.on_first_crossing.take() {
+                    call(device);
+                }
             }
             packet::TYPE_KVM_RETURN if ours => {
                 let position = pkt.body.get("position").and_then(Value::as_f64);
@@ -951,6 +951,28 @@ mod tests {
         h.captured(Captured::Event(click)).await;
         assert!(matches!(h.datagram().await, LaneBody::Events { events, .. } if events.len() == 1));
         assert_eq!(h.sent_types(), ["events"]);
+    }
+
+    #[tokio::test]
+    async fn the_user_is_told_once_and_only_when_the_pointer_is_there() {
+        let mut h = Home::new().await;
+        let told = Rc::new(std::cell::Cell::new(0));
+        let count = Rc::clone(&told);
+        h.rig.mgr.on_first_crossing = Some(Box::new(move |_| count.set(count.get() + 1)));
+        // The other computer refuses the first one.
+        for (route, accepts, expected) in [(1, false, 0), (2, true, 1), (3, true, 1)] {
+            h.now += Duration::from_secs(1);
+            h.push(Edge::Right).await;
+            assert_eq!(h.state(), "driving");
+            if accepts {
+                let body = json!({"route": route, "lanePort": 1});
+                h.rig.packet(packet::TYPE_KVM_LANE, body).await;
+            }
+            assert_eq!(told.get(), expected, "crossing {route}");
+            let back = json!({"route": route});
+            h.rig.packet(packet::TYPE_KVM_RETURN, back).await;
+            assert_eq!(h.state(), "home");
+        }
     }
 
     #[tokio::test]
