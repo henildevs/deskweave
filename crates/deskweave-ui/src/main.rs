@@ -409,6 +409,14 @@ impl Desk {
         }
     }
 
+    /// A request does not take these pages away: a line on top says it.
+    fn says_on_top(&self) -> bool {
+        match &self.open {
+            Open::Pair(step) => matches!(step, Step::Stopped(.., Some(_))),
+            _ => true,
+        }
+    }
+
     /// Another device wants to connect with this one.
     fn asking(&self) -> Option<Value> {
         let asks =
@@ -424,11 +432,12 @@ impl Desk {
         }
         let all = &self.all;
         let is_waiting = |d: &&Value| d["verification"].is_string();
-        // Only from here: elsewhere somebody may be typing. There a line on top says it.
+        // Elsewhere somebody may be typing. There a line on top says it.
         let is_free = match &self.open {
             Open::Map => true,
             Open::Pair(step) => {
                 !matches!(step, Code(..) | Waiting(..) | What(_) | There(_) | Try(_))
+                    && !matches!(step, Stopped(.., Some(_)))
             }
             _ => false,
         };
@@ -473,13 +482,16 @@ impl Desk {
             Stopped(.., Some(typed)) if !typed.is_empty() => {}
             Looking | Found(_) | Stopped(.., Some(_)) => {
                 let clock = self.found(|d| d["why"] == "clock");
-                let there = self.found(|d| d["connected"] == true && !answers::is_phone(d));
-                if let Some(it) = clock {
-                    self.stopped(it, "clock", "", None);
-                } else if !matches!(step, Found(_))
-                    && let Some(it) = there
-                {
+                let there = self.found(|d| {
+                    let is_free = d["why"] != "clock" && d["pair_state"] != "requested_by_peer";
+                    d["connected"] == true && is_free && !answers::is_phone(d)
+                });
+                if matches!(step, Found(_)) {
+                    // It stays, whatever others do.
+                } else if let Some(it) = there {
                     self.open = Open::Pair(Found(it));
+                } else if let Some(it) = clock {
+                    self.stopped(it, "clock", "", None);
                 }
             }
             There(it) => {
@@ -838,8 +850,8 @@ impl Desk {
 
     /// Looks again. The one that was found was not the right one, or the address gets another try.
     fn look(&mut self, found: String) {
-        if let Some(device) = self.asking()
-            && !matches!(self.open, Open::Pair(_))
+        if self.says_on_top()
+            && let Some(device) = self.asking()
         {
             self.asked = false;
             return self.code(device);
@@ -1183,7 +1195,7 @@ impl Desk {
             }
             None => self
                 .asking()
-                .filter(|_| !matches!(self.open, Open::Pair(_)))
+                .filter(|_| self.says_on_top())
                 .map(|device| Problem {
                     press: answers::press(w::SEE_IT, Act::Look, ""),
                     ..bar(w::wants(&answers::text(&device["name"])), "", "")
@@ -1283,6 +1295,28 @@ mod tests {
         desk.follow();
         let title = w::why("clock").expect("a known word").0;
         assert!(matches!(&desk.open, Open::Pair(Step::Stopped(_, what, ..)) if what == title));
+        // One with a wrong clock is not in the way of another.
+        let good = json!({ "id": "c", "name": "studio", "type": "laptop", "paired": false,
+            "connected": true, "pair_state": "not_paired" });
+        let devices = desk.all["devices"]["devices"].as_array_mut();
+        devices.expect("a list").push(good);
+        for _ in 0..2 {
+            desk.open = Open::Pair(Step::Looking);
+            desk.follow();
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == "c"));
+        }
+    }
+
+    #[test]
+    fn a_request_does_not_take_the_address_away() {
+        let typed = Step::Stopped(Other::default(), "".into(), "".into(), Some("".into()));
+        let mut desk = desk(typed.clone(), asks("9B4F21C7"));
+        desk.follow();
+        assert!(desk.open == Open::Pair(typed));
+        let look = desk.known().bar.expect("a line on top").press;
+        desk.act(look.act, &look.of);
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
     }
 
     #[test]
