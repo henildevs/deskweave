@@ -11,7 +11,10 @@ use common::{DaemonGuard, DaemonOptions};
 use deskweave_core::ipc::ErrorCode;
 use serde_json::{Map, Value, json};
 
-#[cfg(any(feature = "clipboard", all(feature = "kvm", target_os = "linux")))]
+#[cfg(any(
+    feature = "clipboard",
+    all(any(feature = "kvm", feature = "icon"), target_os = "linux")
+))]
 const ID: &str = "0123456789abcdef0123456789abcdef";
 
 fn state(d: &DaemonGuard, id: &str) -> String {
@@ -89,6 +92,51 @@ fn mdns_turns_off_and_on_while_running() {
     assert_eq!(state(&d, "mdns"), "paused");
     assert!(cli(&d, "pause off").0);
     assert!(running());
+}
+
+/// Coming from an older version, a switch that is on from the start must not be taken for an old one.
+#[test]
+#[cfg(all(feature = "icon", target_os = "linux"))]
+fn the_icon_stays_on_and_is_no_right_of_a_device() {
+    let tmp = DaemonGuard::new_temp();
+    let [config, data, run] = ["config", "data", "run"].map(|d| tmp.path().join(d));
+    common::peer::write_trusted(&data, ID, "desktop", None);
+    fs::create_dir(&config).expect("mkdir");
+    let old = json!({ "mdns": true, "clipboard": { "sync": true } });
+    fs::write(config.join("config.json"), old.to_string()).expect("write config");
+    let start = |tmp| {
+        let opts = DaemonOptions {
+            mdns: true, // keeps the helper from writing its own config
+            mdns_port: Some(common::free_udp_port()),
+            ..DaemonOptions::default()
+        };
+        DaemonGuard::start_with_dirs(tmp, opts, config.clone(), data.clone(), run.clone())
+    };
+    let mut d = start(tmp);
+    let own = std::mem::replace(&mut d.tmp, DaemonGuard::new_temp());
+    d.stop();
+    let d = start(DaemonGuard::new_temp());
+    assert_eq!(state(&d, "icon"), "on");
+    assert_eq!(d.saved_choice(ID), json!(["clipboard"]));
+    assert_eq!(
+        d.find_device(ID).expect("it")["features"]["icon"],
+        json!(null)
+    );
+    let (ok, text) = cli(&d, &format!("allow {ID} icon"));
+    assert_eq!(
+        (ok, text.as_str()),
+        (false, "error: 'icon' is not for one device")
+    );
+
+    assert_eq!(cli(&d, "feature off icon"), (true, "icon off".to_owned()));
+    let saved = fs::read_to_string(config.join("config.json")).expect("read");
+    let saved: Value = serde_json::from_str(&saved).expect("json");
+    assert_eq!(
+        (&saved["icon"], &saved["mdns"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(cli(&d, "feature on icon"), (true, "icon on".to_owned()));
+    drop((d, own));
 }
 
 /// A daemon that knows one paired computer, which is away.
@@ -185,6 +233,7 @@ fn a_policy_locks_features_off() {
     let policy = policy.join("policy.json");
     let off = [
         "mdns",
+        "icon",
         "clipboard",
         "files-receive",
         "files-send",
@@ -244,6 +293,10 @@ fn a_policy_locks_features_off() {
     let status = d.ipc_call("status", Map::new()).result.expect("status");
     assert_eq!(status["clipboard"]["sync"], false);
     assert_eq!(status["mdns"], false);
+    if cfg!(all(feature = "icon", target_os = "linux")) {
+        let expected = format!("error: feature 'icon' {locked}");
+        assert_eq!(cli(&d, "feature on icon"), (false, expected));
+    }
     assert!(
         d.stderr_text()
             .contains("unknown feature: \"from-the-future\"")

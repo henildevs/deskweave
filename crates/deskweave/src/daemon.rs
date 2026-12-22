@@ -664,7 +664,7 @@ fn with_warning(mut result: Value, warning: Option<Reason>) -> Value {
     result
 }
 
-/// The `feature` command: takes a feature from all devices, or turns `mdns` on or off.
+/// The `feature` command: takes a feature from all devices, or turns a global one on or off.
 async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value, Refusal> {
     let bad_args = |name| Refusal(ErrorCode::BadArgs, missing(name), None);
     let id = req.args.get("id").and_then(Value::as_str);
@@ -673,15 +673,16 @@ async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value
     let on = on.ok_or_else(|| bad_args("on"))?;
 
     let registry = &app.link_ctx.registry;
-    let warning = if id == features::MDNS {
+    let global = features::find(id).ok().filter(|f| f.global);
+    let warning = if let Some(f) = global {
         if on {
             app.features.check(id)?;
         }
         let switch = |config: &mut Config| {
-            config.mdns = on;
+            *(f.switch)(config) = on;
             Ok(())
         };
-        change_section(app, id, on, &switch).await?
+        change_section(app, f.section, on, &switch).await?
     } else {
         let ids = app.features.choose(id, on)?;
         if on {

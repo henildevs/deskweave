@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use deskweave::features::{PHONES, WORDS, Word};
+use deskweave::features::{self, PHONES, WORDS, Word};
 use deskweave::packet::sanitize_name;
 use deskweave_core::ipc::{self, ErrorCode, Request, Response};
 use deskweave_core::paths;
@@ -48,6 +48,7 @@ Commands:
   features [--json]                 Show which devices may use what
   feature off <word>                Take a feature away from all devices
   feature on|off mdns               Turn finding devices by mDNS on or off
+  feature on|off icon               Turn the icon in the Linux panel on or off
   pause on|off                      Turn everything off for now, or on again
 With a phone:
   allow <device> notifications      show its notifications here
@@ -1109,7 +1110,9 @@ fn who_may(result: &Value, devices: &[Value]) -> Option<String> {
         }
         lines.push(line);
     }
-    lines.push(format!("{:<13} ({})", "mdns", feature_state(entry("mdns"))));
+    for id in features::global() {
+        lines.push(format!("{id:<13} ({})", feature_state(entry(id))));
+    }
     if !fits_none.is_empty() {
         let why = if paired.is_empty() {
             "No device is paired yet for"
@@ -1128,7 +1131,7 @@ fn cmd_feature(sock_path: &Path, id: &str, on: bool) -> ExitCode {
         Ok(r) => r,
         Err(code) => return code,
     };
-    if id != "mdns" {
+    if !features::global().any(|global| global == id) {
         println!("no device may use {id} now");
         return ExitCode::SUCCESS;
     }
@@ -1523,7 +1526,7 @@ mod tests {
                 .map(|id| json!({ "id": id, "state": state(id) }))
                 .collect();
             all[1]["needs"] = json!(["clipboard"]);
-            all.push(json!({ "id": "mdns", "state": "on" }));
+            all.extend(features::global().map(|id| json!({ "id": id, "state": "on" })));
             json!({ "features": all, "choices": [] })
         };
         let words = ["clipboard", "files", "control", "be-controlled"];
@@ -1540,6 +1543,7 @@ mod tests {
              control       MacBook\n\
              be-controlled (off)\n\
              mdns          (on)\n\
+             icon          (on)\n\
              Fits none of your devices: notifications"
         );
         // An administrator looks here whether a lock works.
@@ -1553,12 +1557,13 @@ mod tests {
              control       (off)\n\
              be-controlled (not built in)\n\
              notifications (locked off)\n\
-             mdns          (on)"
+             mdns          (on)\n\
+             icon          (on)"
         );
         let nobody = who_may(&list(&[]), &devices[2..]).expect("lines");
-        assert!(
-            nobody.starts_with("mdns          (on)\nNo device is paired yet for: clipboard, files")
-        );
+        let lines =
+            "mdns          (on)\nicon          (on)\nNo device is paired yet for: clipboard, files";
+        assert!(nobody.starts_with(lines), "{nobody}");
 
         // A name cannot look like a state, and devices with one name can be told apart.
         let mut same = ["locked off", "Twin", "twin"].map(|name| device(name, &words, &both[..2]));

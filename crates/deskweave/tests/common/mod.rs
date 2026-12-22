@@ -38,6 +38,8 @@ pub struct DaemonOptions {
     pub discovery_targets_unset: bool,
     pub mdns: bool,
     pub mdns_port: Option<u16>,
+    /// The icon in the panel. Off, so that its pop-ups are not in the way of other tests.
+    pub icon: bool,
     pub log_filter: Option<String>,
     pub test_mode: bool,
     pub pair_timeout_ms: Option<u64>,
@@ -67,6 +69,7 @@ impl Default for DaemonOptions {
             // never bind port 5353 or collide with the parallel budget.sh run.
             mdns: false,
             mdns_port: None,
+            icon: false,
             log_filter: None,
             test_mode: true,
             pair_timeout_ms: None,
@@ -124,6 +127,9 @@ impl DaemonGuard {
             }
             if !opts.mdns {
                 body.insert("mdns".to_owned(), serde_json::json!(false));
+            }
+            if !opts.icon {
+                body.insert("icon".to_owned(), serde_json::json!(false));
             }
             fs::write(
                 config_dir.join("config.json"),
