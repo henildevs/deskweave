@@ -12,6 +12,8 @@ use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
 use crate::limits::{PairFailures, RateLimiter};
+#[cfg(feature = "notifications")]
+use crate::notify::Notifications;
 use crate::packet::{self, Packet};
 use crate::pairing::{PairEffect, PairingMachine};
 use crate::tls;
@@ -132,6 +134,8 @@ pub struct Registry {
     /// Only while receiving or sending files is on.
     files_tx: Option<UnboundedSender<FilesEvent>>,
     kvm_tx: Option<UnboundedSender<KvmEvent>>,
+    #[cfg(feature = "notifications")]
+    pub notifications: Notifications,
     /// The packet types we take, for as long as the program runs.
     incoming_types: Vec<&'static str>,
 }
@@ -172,6 +176,8 @@ impl Registry {
             clipboard_tx: None,
             files_tx: None,
             kvm_tx: None,
+            #[cfg(feature = "notifications")]
+            notifications: Notifications::default(),
             incoming_types,
         }
     }
@@ -390,6 +396,8 @@ impl Registry {
             if let Some(ref tx) = self.clipboard_tx {
                 let _ = tx.send(ClipboardEvent::PeerReady(meta.id.clone()));
             }
+            #[cfg(feature = "notifications")]
+            self.notifications_ready(&meta.id);
             if let Some(ref tx) = self.kvm_tx {
                 let _ = tx.send(KvmEvent::PeerReady {
                     device_id: meta.id,
@@ -421,6 +429,8 @@ impl Registry {
         if !entry.paired {
             self.devices.remove(device_id);
         }
+        #[cfg(feature = "notifications")]
+        self.notifications.link_lost(device_id);
         if let Some(ref tx) = self.clipboard_tx {
             let _ = tx.send(ClipboardEvent::PeersChanged);
         }
@@ -494,6 +504,8 @@ impl Registry {
                     {
                         let _ = tx.send(ready);
                     }
+                    #[cfg(feature = "notifications")]
+                    self.notifications_ready(device_id);
                 }
                 PairEffect::RemoveTrust => {
                     if let Some(entry) = self.devices.get_mut(device_id) {
@@ -502,6 +514,8 @@ impl Registry {
                     if let Err(e) = self.trust.remove(device_id) {
                         warn!("failed to remove trust file for {device_id}: {e}");
                     }
+                    #[cfg(feature = "notifications")]
+                    self.notifications.forget(device_id);
                     if let Some(ref tx) = self.clipboard_tx {
                         let _ = tx.send(ClipboardEvent::PeersChanged);
                     }
@@ -661,6 +675,8 @@ impl Registry {
                     debug!("files: ignoring a packet from {device_id}, files are off");
                 }
             }
+            #[cfg(feature = "notifications")]
+            packet::TYPE_NOTIFICATION => self.notifications.on_packet(device_id, peer_ip, &pkt),
             other if other.starts_with(packet::KVM_PREFIX) => {
                 if let Some(ref tx) = self.kvm_tx {
                     let _ = tx.send(KvmEvent::IncomingPacket {

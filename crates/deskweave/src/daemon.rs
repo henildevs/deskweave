@@ -37,9 +37,11 @@ use crate::link::{self, LinkContext, ReadLine, read_line_limited};
 use crate::mdns::{self, Mdns};
 use crate::netif::{self, Adapter};
 use crate::netwatch;
+#[cfg(feature = "notifications")]
+use crate::notify;
 use crate::packet::{self, Packet};
 use crate::pairing::PairState;
-#[cfg(any(feature = "clipboard", feature = "files"))]
+#[cfg(any(feature = "clipboard", feature = "files", feature = "notifications"))]
 use crate::payload::PayloadLimits;
 use crate::policy;
 use crate::tls;
@@ -58,7 +60,7 @@ struct DaemonConfig {
     discovery_targets_override: Option<Vec<SocketAddr>>,
     test_mode: bool,
     pair_timeout: Duration,
-    #[cfg(any(feature = "clipboard", feature = "files"))]
+    #[cfg(any(feature = "clipboard", feature = "files", feature = "notifications"))]
     payload_limits: PayloadLimits,
 }
 
@@ -117,7 +119,7 @@ fn parse_env_config() -> Result<DaemonConfig, String> {
         DEFAULT_PAIR_TIMEOUT_MS
     };
 
-    #[cfg(any(feature = "clipboard", feature = "files"))]
+    #[cfg(any(feature = "clipboard", feature = "files", feature = "notifications"))]
     let payload_limits = PayloadLimits::from_env(test_mode)?;
 
     Ok(DaemonConfig {
@@ -128,7 +130,7 @@ fn parse_env_config() -> Result<DaemonConfig, String> {
         discovery_targets_override,
         test_mode,
         pair_timeout: Duration::from_millis(pair_timeout_ms),
-        #[cfg(any(feature = "clipboard", feature = "files"))]
+        #[cfg(any(feature = "clipboard", feature = "files", feature = "notifications"))]
         payload_limits,
     })
 }
@@ -221,6 +223,8 @@ struct AppState {
     /// Runs also while sending and receiving are off, but not if both are locked off.
     #[cfg(feature = "kvm")]
     kvm: Result<KvmService, Refusal>,
+    #[cfg(feature = "notifications")]
+    payload_limits: PayloadLimits,
 }
 
 fn current_targets(app: &AppState) -> Vec<SocketAddr> {
@@ -378,6 +382,11 @@ async fn change_section(
             if let Ok(kvm) = &app.kvm {
                 kvm.apply(app.features.config().kvm, turns_on).await;
             }
+        }
+        #[cfg(feature = "notifications")]
+        "notifications" => {
+            let on = app.features.config().notifications.receive;
+            notify::switch(&app.link_ctx, app.payload_limits, on);
         }
         _ => {}
     }
@@ -592,6 +601,27 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
     }
     let stopping = || Refusal(ErrorCode::BadState, "daemon is stopping".to_owned());
     let status = kvm.status().await.ok_or_else(stopping)?;
+    Ok(with_warning(status, warning))
+}
+
+/// The `notifications` command: changes one thing if asked to, and returns the list.
+#[cfg(feature = "notifications")]
+async fn notifications_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let id = features::NOTIFICATIONS_RECEIVE;
+    app.features.check(id)?;
+    if req.args.len() > 1 {
+        let msg = "change one thing per request".to_owned();
+        return Err(Refusal(ErrorCode::BadArgs, msg));
+    }
+    let registry = &app.link_ctx.registry;
+    let mut warning = None;
+    if let [Some(on)] = switches(req, ["receive"])? {
+        let switch = |config: &mut Config| app.features.switch(config, id, on).map(|_| ());
+        warning = change_section(app, "notifications", on, switch).await?;
+    } else if let Some((what, value)) = req.args.iter().next() {
+        registry.borrow_mut().change_notification(what, value)?;
+    }
+    let status = registry.borrow_mut().notifications.status();
     Ok(with_warning(status, warning))
 }
 
@@ -852,6 +882,16 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             let missing = app.features.check(features::FILES_SEND);
             (answer(req.id, missing.map(|_| Value::Null)), false)
         }
+        #[cfg(feature = "notifications")]
+        "notifications" => (
+            answer(req.id, notifications_command(req, &app).await),
+            false,
+        ),
+        #[cfg(not(feature = "notifications"))]
+        "notifications" => {
+            let missing = app.features.check(features::NOTIFICATIONS_RECEIVE);
+            (answer(req.id, missing.map(|_| Value::Null)), false)
+        }
         #[cfg(not(feature = "files"))]
         "files" | "files-text" => {
             let missing = app.features.check(features::FILES_RECEIVE);
@@ -1060,6 +1100,12 @@ async fn serve(
         .check(features::KVM_RECEIVE)
         .or_else(|refusal| features.check(features::KVM_SEND).map_err(|_| refusal))
         .map(|_| KvmService::start(&link_ctx.registry, user_cfg.kvm));
+    #[cfg(feature = "notifications")]
+    notify::switch(
+        &link_ctx,
+        cfg.payload_limits,
+        user_cfg.notifications.receive,
+    );
 
     let initial_adapters = netif::adapters();
     let initial_key_set = netwatch::adapter_key_set(&initial_adapters);
@@ -1096,6 +1142,8 @@ async fn serve(
         files,
         #[cfg(feature = "kvm")]
         kvm,
+        #[cfg(feature = "notifications")]
+        payload_limits: cfg.payload_limits,
     });
 
     let start_targets = current_targets(&app);

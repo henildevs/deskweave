@@ -18,9 +18,11 @@ pub mod link;
 pub mod mdns;
 pub mod netif;
 pub mod netwatch;
+#[cfg(feature = "notifications")]
+pub mod notify;
 pub mod packet;
 pub mod pairing;
-#[cfg(any(feature = "clipboard", feature = "files"))]
+#[cfg(any(feature = "clipboard", feature = "files", feature = "notifications"))]
 pub mod payload;
 pub mod policy;
 pub mod tls;

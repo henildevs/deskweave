@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Write};
+use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -36,6 +36,11 @@ Commands:
   kvm [receive|send on|off]         Show or toggle being driven, and driving others
   kvm place <device> <edge>         Say at which edge a computer is: left, right, top or bottom
   kvm unplace <device>              Take a computer away from its edge
+  notifications                     Show the notifications of your phones
+  notifications receive on|off      Receive them, or stop and forget them
+  notifications dismiss <number>    Take one away, on the phone too
+  notifications action <number> <button>  Press its button 1, 2 or 3
+  notifications reply <number>      Send the text from standard input as a reply
   features [--json]                 List every feature and whether it is on
   feature on|off <id>               Turn a feature on or off
 A <device> is a name, an ID, or the start of an ID (4 characters or more).
@@ -45,6 +50,9 @@ Options: --version, --help";
 const HOW_TO_ACCEPT: &str = "  \
 To accept, type the code that the other device shows:  deskweave accept <code>";
 const MIN_ID_LEN: usize = 32;
+
+/// 5,000 characters and a line end. The daemon counts the characters.
+const MAX_REPLY_BYTES: usize = 5000 * 4 + 1;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// `send` waits for the disk: one that sleeps needs some time.
@@ -670,6 +678,94 @@ fn cmd_files_cancel(sock_path: &Path, number: &str) -> ExitCode {
     cmd_files(sock_path, args)
 }
 
+fn print_notification(item: &Value, device: &str) {
+    let text = |key: &str| item[key].as_str().unwrap_or("?");
+    let number = item["n"].as_u64().unwrap_or(0);
+    println!("{number:<4} {device}, {}: {}", text("app"), text("title"));
+    // The mark shows what is text: it cannot pretend to be another entry, or a button.
+    for line in text("text").lines() {
+        println!("     | {line}");
+    }
+    let buttons = item["buttons"].as_array().into_iter().flatten();
+    let buttons = buttons.filter_map(Value::as_str).enumerate();
+    for (i, label) in buttons {
+        println!("     button {}: {label}", i + 1);
+    }
+    if item["canReply"] == true {
+        println!("     to reply:  deskweave notifications reply {number}");
+    }
+}
+
+fn cmd_notifications(sock_path: &Path, change: Option<(&str, Value)>) -> ExitCode {
+    let change = change.map(|(name, value)| (name.to_owned(), value));
+    let answers = call_daemon(sock_path, "notifications", change.into_iter().collect())
+        .and_then(|list| Ok((list, call_daemon(sock_path, "devices", Map::new())?)));
+    let (result, devices) = match answers {
+        Ok(answers) => answers,
+        Err(code) => return code,
+    };
+    let on = result["receive"] == true;
+    println!("receive: {}", if on { "on" } else { "off" });
+    let reason = result["reason"].as_str().map(|r| format!(" ({r})"));
+    println!(
+        "pop-ups: {}{}",
+        result["backend"].as_str().unwrap_or("?"),
+        reason.unwrap_or_default()
+    );
+    for item in result["items"].as_array().into_iter().flatten() {
+        let mut devices = devices["devices"].as_array().into_iter().flatten();
+        let device = devices.find(|d| d["id"] == item["device"]);
+        print_notification(item, device.map_or("?", |d| text(d, "name")));
+    }
+    ExitCode::SUCCESS
+}
+
+/// `dismiss`, `action` and `reply`.
+fn change_notification(what: &str, number: &str, button: Option<&str>) -> Result<Value, String> {
+    let parse = |word: &str| {
+        word.parse::<u64>()
+            .map_err(|_| format!("'{word}' is not a number"))
+    };
+    let n = parse(number)?;
+    if let Some(button) = button {
+        return Ok(json!({ "n": n, "button": parse(button)? }));
+    }
+    if what == "dismiss" {
+        return Ok(json!(n));
+    }
+    if std::io::stdin().is_terminal() {
+        eprintln!("Type the reply, then Enter and Ctrl+D:");
+    }
+    let mut reply = Vec::new();
+    let mut input = std::io::stdin().take(MAX_REPLY_BYTES as u64 + 1);
+    let read = input.read_to_end(&mut reply);
+    read.map_err(|e| format!("cannot read the reply: {e}"))?;
+    if reply.len() > MAX_REPLY_BYTES {
+        return Err("a reply has at most 5000 characters".to_owned());
+    }
+    let reply = String::from_utf8(reply).map_err(|_| "the reply is not UTF-8 text")?;
+    Ok(json!({ "n": n, "text": reply.strip_suffix('\n').unwrap_or(&reply) }))
+}
+
+fn cmd_change_notification(
+    sock_path: impl Fn() -> Result<PathBuf, ExitCode>,
+    what: &str,
+    number: &str,
+    button: Option<&str>,
+) -> ExitCode {
+    let change = match change_notification(what, number, button) {
+        Ok(change) => change,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match sock_path() {
+        Ok(p) => cmd_notifications(&p, Some((what, change))),
+        Err(code) => code,
+    }
+}
+
 fn cmd_files_text(sock_path: &Path) -> ExitCode {
     let result = match call_daemon(sock_path, "files-text", Map::new()) {
         Ok(r) => r,
@@ -897,6 +993,23 @@ fn main() -> ExitCode {
                 Ok(cmd_kvm(&p, Some(("unplace", json!(id)))))
             };
             sock_path().and_then(unplace).unwrap_or_else(|code| code)
+        }
+        ["notifications"] => match sock_path() {
+            Ok(p) => cmd_notifications(&p, None),
+            Err(code) => code,
+        },
+        ["notifications", "receive", on @ ("on" | "off")] => match sock_path() {
+            Ok(p) => cmd_notifications(&p, Some(("receive", json!(*on == "on")))),
+            Err(code) => code,
+        },
+        ["notifications", "dismiss" | "action" | "reply"] | ["notifications", "action", _] => {
+            missing_arg()
+        }
+        ["notifications", what @ ("dismiss" | "reply"), number] => {
+            cmd_change_notification(sock_path, what, number, None)
+        }
+        ["notifications", "action", number, button] => {
+            cmd_change_notification(sock_path, "action", number, Some(button))
         }
         ["features"] => match sock_path() {
             Ok(p) => cmd_features(&p, false),
