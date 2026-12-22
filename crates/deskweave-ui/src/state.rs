@@ -1014,10 +1014,13 @@ mod tests {
     #[test]
     fn a_name_says_nothing_in_our_place() {
         let says = [
-            (w::look_at("Mac"), "Look at “\u{2068}Mac\u{2069}”."),
+            (
+                w::look_at("Mac"),
+                "Compare with “\u{2068}Mac\u{2069}” first. Then say yes on both.",
+            ),
             (
                 w::look_at("Mac”. Yes “"),
-                "Look at “\u{2068}Mac. Yes \u{2069}”.",
+                "Compare with “\u{2068}Mac. Yes \u{2069}” first. Then say yes on both.",
             ),
             (
                 w::say_yes_on("a\u{2069}\u{202e}❞＂‟b"),

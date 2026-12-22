@@ -377,6 +377,11 @@ impl Desk {
         let side = |open: &Open| !matches!(open, Open::Pair(_));
         let id = opened(&self.open);
         let was = answers::other(&self.all, &id).name;
+        let paired = entries(&self.all).filter(|d| d["paired"] == true);
+        let paired: Vec<_> = paired
+            .map(|d| answers::other(&self.all, &answers::text(&d["id"])))
+            .map(|it| (it.id, it.name))
+            .collect();
         for (command, answer) in answers {
             let is_old = asked < self.since && ["devices", "kvm"].contains(&command)
                 // While a press is on its way the map is as the user wants it.
@@ -391,6 +396,14 @@ impl Desk {
         if !id.is_empty() && side(&self.open) && entry(&self.all, &id)["paired"] != true {
             self.open = Open::Map;
             self.say(w::forgot_us(&was));
+        } else if self.open == Open::Map {
+            // Nobody has its page open, but it does not go without a word.
+            let is_gone = |(id, _): &&(String, String)| {
+                entry(&self.all, id)["paired"] != true && !self.hidden.contains(id)
+            };
+            if let Some((_, name)) = paired.iter().find(is_gone) {
+                self.say(w::forgot_us(name));
+            }
         }
         let running = answers::transfer(&self.all).filter(|t| t["state"] == "running");
         self.speed = running.and_then(|t| {
@@ -1567,6 +1580,19 @@ mod tests {
         desk.open = Open::Map;
         desk.follow();
         assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
+    }
+
+    #[test]
+    fn a_device_does_not_go_without_a_word() {
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        for (hidden, says) in [(vec![], true), (vec!["b".to_owned()], false)] {
+            let mut desk = desk(Step::Looking, device.clone());
+            (desk.open, desk.hidden) = (Open::Map, hidden);
+            let none = vec![("devices", json!({ "devices": [] }))];
+            desk.take(Answers(Instant::now(), none));
+            assert_eq!(desk.bar.is_some(), says);
+        }
     }
 
     #[test]

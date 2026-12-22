@@ -108,7 +108,8 @@ pub fn no_yes(it: &str) -> String {
     format!("No yes from {}", the(it))
 }
 pub fn look_at(it: &str) -> String {
-    format!("Look at {}.", stranger(it))
+    // Over there the code goes away with its yes.
+    format!("Compare with {} first. Then say yes on both.", stranger(it))
 }
 pub fn not_yours(it: &str) -> String {
     format!("That was not your {}", stranger(it))
@@ -335,7 +336,7 @@ pub const START: &str = "Start it";
 pub const SILENT: &str = "Deskweave does not answer";
 pub const NOT_BESIDE: &str = "The program deskweaved does not lie beside this one.";
 pub const NOT_STARTED: &str = "Deskweave could not be started.";
-pub const OTHER_VERSION: &str = "Another version of Deskweave still runs. It has to start again.";
+pub const OTHER_VERSION: &str = "Another version of Deskweave still runs.";
 pub const START_AGAIN: &str = "Start again";
 pub const NEW_NAME: &str = "Others see the new name when Deskweave has started again.";
 pub const FILES_FIRST: &str = "That can be done when the files have arrived.";

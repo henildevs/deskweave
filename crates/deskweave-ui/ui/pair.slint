@@ -32,7 +32,7 @@ component Art inherits Rectangle {
             letter-spacing: -0.01 * self.font-size;
         }
     }
-    if part.pointer: Pointer {
+    if part.pointer && root.height >= 50px: Pointer {
         size: root.narrow ? 38px : 54px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -49,7 +49,7 @@ export component Pair inherits Rectangle {
     property <bool> alone: narrow && left.only-name;
     property <length> above: alone ? 0px : left-text.min-height;
     property <length> art: narrow
-        ? Math.clamp(root.height - above - right-text.min-height, right.lines.length > 0 ? 70px : 96px, 150px)
+        ? Math.clamp(root.height - above - right-text.min-height, right.lines.length > 0 ? 24px : 96px, 150px)
         // However long the texts are, the code stays in sight.
         : Math.max(left.code == "" ? 0px : root.code-size + 30px, root.height - Math.max(left-text.min-height, right-text.min-height, Math.min(356px, root.height - 110px)));
 
