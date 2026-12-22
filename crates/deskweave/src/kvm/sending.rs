@@ -166,7 +166,7 @@ impl KvmManager {
         let connected = |edge: &Edge| {
             let device = self.sending.neighbour(*edge);
             let peer = device.and_then(|device| self.peers.get(device));
-            peer.is_some_and(|peer| peer.paired)
+            peer.is_some_and(|peer| peer.takes_enter)
         };
         let free = self.sending.driving.is_none() && self.sending.driven.is_none();
         let open = placed.iter().copied().filter(connected);
@@ -201,7 +201,7 @@ impl KvmManager {
     }
 
     pub(super) async fn capture_failed(&mut self, reason: String) {
-        log::warn!("kvm: input capture stopped working: {reason}; turn sending on again to retry");
+        log::warn!("kvm: input capture stopped working: {reason}; to retry, allow control again");
         self.sending.failed = true;
         self.go_home("the input capture ended", None).await;
         self.close_capture(reason).await;
@@ -291,7 +291,7 @@ impl KvmManager {
                 if let Some(d) = &self.sending.driving {
                     let route = d.drive.route();
                     let lock = Packet::kvm(packet::TYPE_KVM_LOCK, route, json!({ "on": on }));
-                    self.send_tls(&d.device, &lock);
+                    self.send_tls(&d.device, lock);
                 }
             }
             None => {}
@@ -339,7 +339,7 @@ impl KvmManager {
             (self.lane_socket, self.lane_port) = (Some(socket), port);
         }
         let peer = self.peers.get_mut(&device).ok_or("no link")?;
-        // Routes only go up on a link, also after unpairing and pairing again.
+        // Routes only go up on a link.
         peer.last_sent_route += 1;
         let route = peer.last_sent_route;
         if let Err(e) = self.sending.capture.start().await {
@@ -349,7 +349,7 @@ impl KvmManager {
         let position = position.unwrap_or(0.5);
         let port = self.lane_port;
         let body = json!({ "edge": edge.opposite(), "position": position, "lanePort": port });
-        self.send_tls(&device, &Packet::kvm(packet::TYPE_KVM_ENTER, route, body));
+        self.send_tls(&device, Packet::kvm(packet::TYPE_KVM_ENTER, route, body));
         info!("kvm: driving {device}");
         self.sending.driving = Some(Driving {
             device,
@@ -369,7 +369,7 @@ impl KvmManager {
         };
         info!("kvm: the pointer is back: {why}");
         let leave = Packet::kvm(packet::TYPE_KVM_LEAVE, d.drive.route(), json!({}));
-        self.send_tls(&d.device, &leave);
+        self.send_tls(&d.device, leave);
         let position = position.unwrap_or(d.position);
         self.sending.capture.stop(d.edge, position).await;
         self.sending.crossing.arrived(Some(d.edge), Instant::now());
@@ -406,7 +406,7 @@ impl KvmManager {
                         self.send_lane(&device, to, &body);
                     }
                 }
-                Out::Tls(packet) => self.send_tls(&d.device, &packet),
+                Out::Tls(packet) => self.send_tls(&d.device, packet),
                 Out::Home(why) => self.go_home(why, None).await,
             }
         }
@@ -588,10 +588,10 @@ impl KvmManager {
         self.check_driven().await;
     }
 
-    pub(super) fn send_tls(&self, device: &str, packet: &Packet) {
+    pub(super) fn send_tls(&self, device: &str, packet: Packet) {
         let peer = self.peers.get(device);
         if let Some(tx) = peer.and_then(|peer| peer.tx.upgrade()) {
-            let _ = tx.send(crate::devices::LinkMsg::Send(packet::encode(packet)));
+            let _ = tx.send(crate::devices::LinkMsg::Send(packet));
         } else {
             debug!("kvm: {} not sent, no link", packet.packet_type);
         }
@@ -612,7 +612,6 @@ impl KvmManager {
         };
         let lane_up = s.driving.as_ref().is_some_and(|d| d.drive.lane_up());
         status["send"] = json!(s.config.send);
-        status["neighbours"] = json!(s.config.neighbours);
         status["crossModifier"] = json!(s.config.cross_modifier);
         status["state"] = json!(state);
         status["device"] = json!(device);
@@ -750,19 +749,36 @@ mod tests {
             (&json!(PEER), &json!("down"))
         );
 
-        // Each session has the next route, also after pairing again.
+        // Each session has the next route.
         h.rig.mgr.go_home("test", None).await;
-        h.rig.mgr.on_unpaired(PEER).await;
+        h.rig.sent();
+        h.push(Edge::Right).await;
+        assert_eq!(h.rig.sent()[0].1["route"], 2);
+
+        // Until the device is unpaired. A new link starts again.
+        h.rig.mgr.on_link_lost(PEER).await;
         assert_eq!(h.capture.watched.borrow().open, [], "not paired");
         assert_eq!(
             h.capture.watched.borrow().placed,
             [Edge::Right],
             "but placed"
         );
-        h.rig.link(PEER, 1, None).await;
+        h.rig.link(PEER, None).await;
         h.rig.sent();
         h.push(Edge::Right).await;
-        assert_eq!(h.rig.sent()[0].1["route"], 2);
+        assert_eq!(h.rig.sent()[0].1["route"], 1);
+    }
+
+    /// TwinDesk, peer-kvm-auth.js. Else each push would hold the pointer until the wait is over.
+    #[tokio::test]
+    async fn only_a_computer_that_lets_us_opens_an_edge() {
+        let mut h = Home::new().await;
+        h.rig.link_with(PEER, None, false).await;
+        assert_eq!(h.capture.watched.borrow().open, []);
+        h.push(Edge::Right).await;
+        assert_eq!((h.state(), h.rig.sent()), ("home".to_owned(), vec![]));
+        h.rig.link_with(PEER, None, true).await;
+        assert_eq!(h.capture.watched.borrow().open, [Edge::Right]);
     }
 
     #[tokio::test]
@@ -827,11 +843,7 @@ mod tests {
 
         let mut h = Home::driving().await;
         h.rig.mgr.on_link_lost(PEER).await;
-        h.assert_home_once("link lost", true, right);
-
-        let mut h = Home::driving().await;
-        h.rig.mgr.on_unpaired(PEER).await;
-        h.assert_home_once("unpaired", true, right);
+        h.assert_home_once("link lost or unpaired", true, right);
 
         let mut h = Home::driving().await;
         h.rig.mgr.apply_config(settings("left")).await;
@@ -1209,7 +1221,7 @@ mod tests {
         let mut h = Home::new().await;
         h.now += Duration::from_secs(1);
         h.push_by(Edge::Right, 100.0).await;
-        h.rig.mgr.on_unpaired(PEER).await;
+        h.rig.mgr.on_link_lost(PEER).await;
         h.now += Duration::from_millis(100);
         h.push_by(Edge::Right, 100.0).await;
         assert_eq!((h.state().as_str(), h.rig.sent()), ("home", vec![]));
@@ -1245,7 +1257,7 @@ mod tests {
     #[tokio::test]
     async fn the_last_computer_to_come_drives() {
         let mut h = Home::driven().await;
-        h.rig.link("other", 2, None).await;
+        h.rig.link("other", None).await;
         let enter = json!({"route": 1, "edge": "top", "position": 0.5});
         let body = enter.as_object().expect("object").clone();
         let enter = Packet::new(packet::TYPE_KVM_ENTER, body);

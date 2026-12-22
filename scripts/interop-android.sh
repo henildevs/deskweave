@@ -511,7 +511,14 @@ wait_for "Send ping action available (step 9)" 15 has_send_ping_in_device_or_men
 
 # Step 10: The phone shares a text and a file
 echo "Step 10: Phone shares a text and a file with deskweave"
-"$CLI_BIN" feature on files-receive
+# A change ends the link. A phone takes no other one within a second.
+allow() {
+  "$CLI_BIN" allow "$PHONE_ID" "$@"
+  sleep 2
+  "$CLI_BIN" connect 127.0.0.1:17160
+  wait_for "the link after allowing: $*" 20 step7_ok
+}
+allow files-receive
 adb forward tcp:1739 tcp:1739  # the app offers a file on its first free port from here
 SHARE="$(adb shell cmd package query-activities --brief -a android.intent.action.SEND \
   -t text/plain "$KDE_PKG" | tr -d ' \r' | grep -m1 -i "^${KDE_PKG}/.*share")"
@@ -537,7 +544,7 @@ fi
 
 # Step 11: Deskweave sends files to the phone
 echo "Step 11: deskweave sends three files to the phone"
-"$CLI_BIN" feature on files-send
+allow files-send
 adb forward --remove tcp:1739  # deskweaved listens there now, and the phone connects to it
 adb reverse tcp:1739 tcp:1739
 adb shell "rm -f /sdcard/Download/to-phone-*"  # of an earlier run: the app would rename the new ones
@@ -560,7 +567,7 @@ fi
 
 # Step 12: A notification of the phone
 echo "Step 12: Listing and dismissing a notification of the phone"
-"$CLI_BIN" feature on notifications-receive
+allow notifications
 adb shell cmd notification post -t interop-title interop-tag interop-body
 step12_number() { "$CLI_BIN" notifications | sed -n 's/^\([0-9]*\) .*: interop-title$/\1/p'; }
 step12_listed() { [[ -n "$(step12_number)" ]]; }

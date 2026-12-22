@@ -1,41 +1,83 @@
-# Turning features on and off
+# What a device may use
 
-`deskweave features` lists every feature and its state. `deskweave feature on <id>` and
-`deskweave feature off <id>` change it, at once and for good. No restart is needed.
+A paired device may do nothing until you allow it. Each device has its own choice, and it counts
+for this computer only: the other device has its own settings.
 
-| Id | What it does | On a new install |
+```sh
+deskweave allow "My phone" clipboard files      # it may use these now
+deskweave deny "My phone" files                 # and this no more
+deskweave feature off files                     # no device may use it any more
+```
+
+| Word | What it allows | Useful for |
 |---|---|---|
-| `mdns` | finds other devices on networks that filter broadcasts | on |
-| `clipboard` | shares copied text | off |
-| `clipboard-images` | shares copied images; needs `clipboard` | off |
-| `files-receive` | receives files, links and texts that a paired device shares with this computer | off |
-| `files-send` | sends files and links that you choose to a paired device | off |
-| `kvm-receive` | lets a paired computer control the mouse and keyboard here | off |
-| `kvm-send` | moves the mouse and keyboard here over to a paired computer (Linux) | off |
-| `notifications-receive` | receives the notifications of your phones | off |
+| `clipboard` | share copied text and images, both ways | all |
+| `files` | send it files and links, and receive them | all |
+| `control` | use this mouse and keyboard on it (Linux) | computers |
+| `be-controlled` | let it control the mouse and keyboard **here** | computers |
+| `notifications` | show its notifications here | phones |
 
-A feature that is off opens no connection, uses no processor time, does not touch your clipboard,
-mouse or keyboard, and gives its memory back. One exception: if you turn off only
+- A change counts at once and for good. The device is away for a second or two then: it has to
+  connect again to learn the new choice. If files are on their way, the rest may not arrive.
+- A device that is offline can be changed too.
+- Each `allow` and `deny` prints all that the device may use now. `deskweave devices --json` has it for
+  all devices.
+- Unpairing forgets the choice. A device that is paired again starts with nothing.
+- `deskweave allow <device> be-controlled` is a big step: that device can then type here. Allow it
+  only for a computer of your own.
+
+`clipboard` and `files` have two halves. Name one of these ids to change only that half, for
+example `deskweave deny "My phone" clipboard-images`:
+
+| Id | What it does | Word |
+|---|---|---|
+| `clipboard` | shares copied text | `clipboard` |
+| `clipboard-images` | shares copied images; needs `clipboard` | `clipboard` |
+| `files-receive` | receives files, links and texts that the device shares with this computer | `files` |
+| `files-send` | sends files and links that you choose to the device | `files` |
+| `kvm-send` | moves the mouse and keyboard here over to the device | `control` |
+| `kvm-receive` | lets the device control the mouse and keyboard here | `be-controlled` |
+| `notifications-receive` | receives the notifications of the device | `notifications` |
+| `mdns` | finds other devices on networks that filter broadcasts | none, see below |
+
+`mdns` belongs to no device and is on from the start. `deskweave feature off mdns` turns it off for
+the whole computer, `deskweave feature on mdns` on again.
+
+A feature that no paired device may use opens no connection, uses no processor time, does not touch
+your clipboard, mouse or keyboard, and gives its memory back. One exception: if you take away only
 `clipboard-images`, the last image stays on your clipboard until you copy something else.
+
+`deskweave features` lists every feature and its state on this computer:
 
 | State | Meaning |
 |---|---|
-| `on`, `off` | as you set it |
-| `off (needs clipboard)` | you turned it on, but what it needs is off or locked |
+| `on` | at least one paired device may use it |
+| `off` | no paired device may use it (`mdns`: you turned it off) |
+| `off (needs clipboard)` | a device may use it, but not what it needs, or that is locked |
 | `locked off` | your administrator turned it off |
 | `not built in` | this program was built without it |
 
+## Coming from an older version
+
+There, one switch counted for all devices. At the first start, each paired device may use what was
+on for all until then, so what worked goes on working. Only the two halves of mouse and keyboard
+are left out for phones, which cannot use them. Look at the choice of each device once, and take
+away what it does not need. If you go back to an older version, everything is off there.
+
+The commands `clipboard on`, `clipboard images on`, `kvm receive on`, `kvm send on` and
+`notifications receive on` are gone. They now name the new one.
+
 ## Receiving files
 
-`deskweave feature on files-receive` turns it on. Then share something with this computer in the
-KDE Connect app of your phone, or on another computer.
+`deskweave allow <device> files` allows it, and sending too. Then share something with this computer
+in the KDE Connect app of your phone, or on the other computer.
 
 - Files go to your Downloads folder, or to the one you choose with `deskweave files folder <path>`.
   If that folder is gone (a drive that is unplugged), they go to Downloads meanwhile.
 - **Nothing is ever opened by itself**, and nothing pops up yet. `deskweave files` lists what came.
 - A file never replaces another one: the second `photo.jpg` becomes `photo 2.jpg`.
-- Links and texts are also copied to your clipboard while `clipboard` is on. `deskweave files text`
-  prints the last text.
+- A link or text that a device shares is copied to your clipboard only if this device may use
+  `clipboard`. `deskweave files text` prints the last text in any case.
 - `deskweave files cancel <number>` stops it, and all else that this device is sending
   now. The incomplete file is deleted.
 - "Size unknown" means that the sender did not say how large the file is, so it may be incomplete.
@@ -43,13 +85,14 @@ KDE Connect app of your phone, or on another computer.
 
 ## Sending files
 
-`deskweave feature on files-send` turns it on. Then:
+After `deskweave allow <device> files`:
 
 ```sh
 deskweave send "My phone" photo.jpg notes.pdf https://example.org/
 ```
 
-- The device is its name, its ID, or the start of its ID. It must be paired and connected.
+- The device is its name, its ID, or the start of its ID. It must be paired and
+  connected, and allowed to use `files`.
 - What starts with `http://` or `https://` is a link. After `--`, everything is a file.
 - If one file is missing, or is a folder, nothing at all is sent. Folders cannot be sent yet.
 - **"Sent" means that all bytes left this computer.** The other device does not confirm that it has
@@ -58,16 +101,16 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
   `deskweave files cancel <number>` stops it. With `--no-wait`, the command returns at once.
 - One selection after the other goes to a device; up to 16 more wait. If a file fails, those behind
   it in the same selection are not sent.
-- On Linux, each paired device also gets an entry `Send to <name> (Deskweave)` in Files (under
-  Scripts), Caja (Scripts), Nemo and Dolphin, if they are installed. Turning the feature off removes
-  the entries. Only files with the line `# Made by Deskweave` are ever changed or removed. An error
+- On Linux, each device that may use `files` also gets an entry `Send to <name> (Deskweave)`
+  in Files (under Scripts), Caja (Scripts), Nemo and Dolphin, if they are installed. Taking `files` away removes
+  the entry. Only files with the line `# Made by Deskweave` are ever changed or removed. An error
   is not shown there; `deskweave files` lists transfers that failed.
-- "... did not fetch the file": a firewall on this computer may block `deskweaved`, or receiving
-  files is off on the other device.
+- "... did not fetch the file": a firewall on this computer may block `deskweaved`, or the
+  other device does not allow it.
 
 ## The notifications of your phone
 
-`deskweave notifications receive on` turns it on. In the KDE Connect app on the phone, allow
+`deskweave allow <phone> notifications` allows it. In the KDE Connect app on the phone, allow
 "Notification sync".
 
 On Linux each new one pops up on the desktop, with its icon and its buttons. If the desktop has a
@@ -84,9 +127,9 @@ both:
 Good to know:
 
 - What the notifications say is kept in memory only, at most 50 for each device, and is never
-  written to a file or a log. Turning it off, or unpairing the phone, forgets them at once. Their
+  written to a file or a log. Taking it away, or unpairing the phone, forgets them at once. Their
   icons are files in Deskweave's runtime folder, and go with them. Icons can be missing for what
-  the phone showed before you turned this on.
+  the phone showed before you allowed this.
 - What the lock screen shows is a setting of your desktop.
 - `deskweave notifications` says after `pop-ups:` if they do not work, and why.
 - Many at once: each device can show 5 pop-ups and then one each second. The others are in the list.
@@ -95,17 +138,16 @@ Good to know:
   news. The list always has the newest.
 - If you press a button on a pop-up that is not up to date any more, nothing is sent. The current
   one pops up, and you can decide on that one.
-- While it is off here, **the phone still sends every notification to this computer**, which throws
-  it away. If you do not want that, turn off "Notification sync" in the app.
+- A phone that may not use it is told so when it connects, and sends no notifications.
 
 ## When a setting cannot be saved
 
-If the setting cannot be saved, turning off still works, with a warning that the feature will be
-on again after a restart. Turning on fails.
+If a choice cannot be saved, `deny` still works, with a warning that it will be on again after a
+restart. `allow` fails.
 
-If a copied image does not arrive, look at `deskweave clipboard` on both computers. It says if images
-are off on that computer. On the computer that sent the image, it says after 30 seconds if the image
-was not fetched.
+If a copied image does not arrive, type `deskweave allow <device> clipboard` on both computers: each must
+allow it to the other one, and the word brings the images. On the computer that sent the image,
+`deskweave clipboard` says after 30 seconds if the image was not fetched.
 
 An image or a file is fetched from the computer that sends it. If a firewall there blocks incoming
 connections, it does not arrive. Text, pairing, and mouse and keyboard still work if that computer
@@ -116,16 +158,20 @@ the owner or administrator of the computer can allow `deskweaved`. After that, t
 ## Using one mouse and keyboard for two computers
 
 1. Pair the two computers.
-2. On the computer that you want to drive: `deskweave kvm receive on`.
-3. On the computer with the mouse: `deskweave kvm place <device> right` (or `left`, `top`,
-   `bottom`), where `<device>` is the name of the other one. Then `deskweave kvm send on`.
+2. On the computer that you want to drive: `deskweave allow <device> be-controlled`, where
+   `<device>` is the name of the one with the mouse.
+3. On the computer with the mouse: `deskweave allow <device> control`, and
+   `deskweave kvm place <device> right` (or `left`, `top`, `bottom`), where `<device>` is the name of
+   the other one.
+
+An edge opens only when both computers allow it, so the pointer never gets stuck there.
 
 Push the pointer against that edge for a moment, and it goes over. Push it back the same way, or:
 
 | Keys | What they do |
 |---|---|
 | Right Alt twice, quickly | the pointer comes back |
-| Ctrl+Alt+Super+Esc | the pointer comes back, and `kvm-send` is turned off. On the computer that is driven it only ends that; `kvm-receive` stays on |
+| Ctrl+Alt+Super+Esc | the pointer comes back, and `control` is taken away from every device, until you allow it again. On the computer that is driven it only ends that; `be-controlled` stays allowed |
 | Scroll Lock | the pointer stays on the computer where it is; again: it is free |
 
 The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
@@ -133,8 +179,8 @@ The first time after each start, a pop-up on Linux says where the pointer is and
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
 
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the
-desktop does not pass them on. GNOME and KDE ask for permission each time `kvm send` is turned on or
-Deskweave starts.
+desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:
+when the first device gets it, and when Deskweave starts.
 
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
 `control`, `alt`, `shift` or `super`, and restart Deskweave.
@@ -159,7 +205,8 @@ Create this file as root. Deskweave reads it when it starts, so restart it after
   with `deskweave features`: it must say `locked off`.
 - **If the file is there but something is wrong with it, every feature is turned off.** The log
   says why. The same happens if others can write to the folder.
-- The user's own settings are not changed. They count again when the lock is gone.
+- The choices of the user are not changed. They count again when the lock is gone. What is locked
+  can be taken away from a device, but not allowed.
 
 A policy binds the installed program. Somebody who may run other programs can run another build of
 Deskweave, or start this one in a sandbox that hides the file, unless you also control which

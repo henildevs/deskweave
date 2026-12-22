@@ -319,16 +319,12 @@ sys.exit(1)
     rm -rf "${TMP_ROOT}/dw-cfg" "${TMP_ROOT}/dw-data" "${TMP_ROOT}/dw-rt"
     mkdir -p "${TMP_ROOT}/dw-cfg" "${TMP_ROOT}/dw-data" "${TMP_ROOT}/dw-rt"
     chmod 700 "${TMP_ROOT}/dw-rt"
-    printf "{\"mdns\":false,\"clipboard\":{\"sync\":true}}\n" > "${TMP_ROOT}/dw-cfg/config.json"
+    printf "{\"mdns\":false}\n" > "${TMP_ROOT}/dw-cfg/config.json"
 
     export DISPLAY=:94
     unset WAYLAND_DISPLAY || true
     start_deskweaved
     echo "  DW_ID (step 14)=$DW_ID"
-
-    clip_out="$("$CLI_BIN" clipboard)"
-    echo "  deskweave clipboard: $clip_out"
-    grep -q "backend x11" <<<"$clip_out"
 
     "$CLI_BIN" connect 127.0.0.1:1716
     step14_connected() {
@@ -347,7 +343,18 @@ sys.exit(1)
         [[ "$(dw_device_field "$KDE_ID" pair_state)" == "paired" ]]
     }
     wait_for "step 14 both paired" 10 step14_paired
-    sleep 0.5
+    # A change ends the link. kdeconnectd takes no other one right away.
+    allow() {
+      "$CLI_BIN" allow "$KDE_ID" "$@"
+      sleep 1.5
+      "$CLI_BIN" connect 127.0.0.1:1716
+      wait_for "the link after allowing: $*" 10 step14_connected
+      sleep 0.5
+    }
+    allow clipboard
+    clip_out="$("$CLI_BIN" clipboard)"
+    echo "  deskweave clipboard: $clip_out"
+    grep -q "sync on, images on, .*backend x11" <<<"$clip_out"
 
     # KDE -> Deskweave
     KDE_TEXT="from-kde-to-deskweave-14"
@@ -367,9 +374,6 @@ sys.exit(1)
 
     echo "Step 15: Clipboard image interop with kdeconnectd"
     FIXTURE="${REPO_ROOT}/crates/deskweave/tests/fixtures/tiny.png"
-    img_out="$("$CLI_BIN" clipboard images on)"
-    echo "  deskweave clipboard: $img_out"
-    grep -q "images on" <<<"$img_out"
 
     # KDE -> Deskweave: copy tiny.png on KDE display (:93).
     # kdeconnectd re-encodes the QImage with QImage::save(..., "PNG", 100) (clipboardplugin.cpp),
@@ -465,7 +469,7 @@ assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
     fi
 
     echo "Step 16: KDE Connect shares files, a link and a text with Deskweave"
-    "$CLI_BIN" feature on files-receive
+    allow files-receive
     # The empty file is the last one: kdeconnectd 25.12 sends nothing after it.
     head -c 3000000 /dev/urandom > "${TMP_ROOT}/share one.bin"
     echo "second" > "${TMP_ROOT}/share-two.txt"
@@ -489,7 +493,7 @@ assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
     "$CLI_BIN" files
 
     echo "Step 17: Deskweave sends three files to KDE Connect"
-    "$CLI_BIN" feature on files-send
+    allow files-send
     head -c 3000000 /dev/urandom > "${TMP_ROOT}/sent one.bin"
     echo "second" > "${TMP_ROOT}/sent-two.txt"
     : > "${TMP_ROOT}/sent-empty.txt"
@@ -508,7 +512,7 @@ assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
     fi
 
     echo "Step 18: KDE Connect sends a notification of its desktop to Deskweave"
-    "$CLI_BIN" feature on notifications-receive
+    allow notifications
     gdbus call --session --dest org.kde.kdeconnect \
       --object-path "/modules/kdeconnect/devices/${DW_ID}" \
       --method org.kde.kdeconnect.device.setPluginEnabled kdeconnect_sendnotifications true

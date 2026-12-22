@@ -22,6 +22,7 @@ use tokio::time::Instant;
 use super::{Backend as ClipboardBackend, Tasks};
 use crate::clipboard;
 use crate::devices::{ClipboardEvent, Registry};
+use crate::features;
 use crate::identity;
 use crate::link::LinkContext;
 use crate::packet;
@@ -152,8 +153,8 @@ impl ClipboardController {
             map.insert("reason".to_owned(), json!(reason));
         }
         let mut sync = self.sync.borrow_mut();
-        let is_paired = |id: &str| registry.devices.get(id).is_some_and(|d| d.paired);
-        sync.notes.retain(|id, _| is_paired(id));
+        let gets_images = |id: &str| registry.allows(id, features::CLIPBOARD_IMAGES);
+        sync.notes.retain(|id, _| gets_images(id));
         obj["notes"] = json!(sync.notes.values().collect::<Vec<_>>());
         obj
     }
@@ -232,9 +233,14 @@ impl ClipboardController {
             return self.stop_backend().await;
         }
         if !new_cfg.images {
-            self.transfers.stop().await;
+            self.end_transfers().await;
         }
         self.start_backend(link_ctx);
+    }
+
+    /// Ends all images on their way, from and to every device, and waits for that.
+    pub async fn end_transfers(&self) {
+        self.transfers.stop().await;
     }
 
     fn send_to_backend(&self, text: String) {
@@ -288,21 +294,12 @@ impl ClipboardController {
                     let filename = packet.body_str("filename").unwrap_or("");
                     (s.should_fetch_image(filename), s.max_image_bytes())
                 };
-                if !should_fetch {
-                    let mut sync = self.sync.borrow_mut();
-                    if sync.sync_enabled() && !sync.images_enabled() {
-                        let name = device_name(link_ctx, &device_id);
-                        let note = format!(
-                            "{name} sent an image, but images are off here. To turn them on, \
-                             type:  deskweave feature on clipboard-images"
-                        );
-                        // One line in the log, not one for each image.
-                        if sync.notes.insert(device_id.clone(), note).is_none() {
-                            info!("clipboard: {device_id} sends images, but they are off here");
-                        }
-                    }
+                // It may have waited here while the device lost the right.
+                let registry = link_ctx.registry.borrow();
+                if !should_fetch || !registry.allows(&device_id, features::CLIPBOARD_IMAGES) {
                     return;
                 }
+                drop(registry);
                 let client_cfg = Arc::clone(&link_ctx.client_cfg);
                 let limits = self.payload_state.limits;
                 let sync = Rc::clone(&self.sync);
@@ -424,8 +421,7 @@ fn handle_local_change(
                             info!("clipboard: {peer_id} did not fetch an image");
                             let note = format!(
                                 "{name} did not fetch the last image. A firewall on this computer \
-                                 may block deskweaved. Or images are off there: then type there:  \
-                                 deskweave feature on clipboard-images"
+                                 may block deskweaved."
                             );
                             sync.borrow_mut().notes.insert(peer_id, note);
                         }
@@ -523,6 +519,59 @@ async fn run_clipboard_backend(
 mod tests {
     use super::*;
     use crate::payload::PayloadLimits;
+    use crate::tls;
+    use crate::trust::{TrustStore, tests::device};
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    /// The device had the right when the offer came in.
+    #[tokio::test]
+    async fn an_offer_that_waited_here_needs_the_right_too() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+        let ours = ours.expect("identity");
+        let credentials = || (ours.cert_der.clone(), ours.key_der.clone_key());
+        let (cert, key) = credentials();
+        let server_cfg = tls::build_server_config(cert, key).expect("server");
+        let (cert, key) = credentials();
+        let client_cfg = tls::build_client_config(cert, key).expect("client");
+        let mut trust = TrustStore::load(tmp.path()).expect("load");
+        trust.keep(device(ID, &["clipboard"])).expect("save");
+        let registry = Registry::new(trust, &ours, Rc::default());
+        let ctx = Rc::new(LinkContext {
+            registry: Rc::new(RefCell::new(registry)),
+            identity: Rc::new(ours),
+            server_cfg,
+            client_cfg,
+            pair_timeout: std::time::Duration::from_secs(1),
+            test_mode: true,
+        });
+        let cfg = identity::ClipboardConfig {
+            sync: true,
+            images: true,
+            ..identity::ClipboardConfig::default()
+        };
+        let state = Rc::new(PayloadState::new(PayloadLimits::default()));
+        let ctrl = ClipboardController::new(cfg, state);
+        let local = tokio::task::LocalSet::new();
+        let _in_it = local.enter();
+        for on in [false, true] {
+            let saved = (ctx.registry.borrow_mut().trust).set_allowed(
+                ID,
+                &[features::CLIPBOARD_IMAGES],
+                on,
+            );
+            saved.expect("save");
+            let offer = ClipboardEvent::IncomingFile {
+                device_id: ID.to_owned(),
+                peer_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+                cert_der: Vec::new(),
+                packet: packet::Packet::clipboard_file("1.png"),
+            };
+            ctrl.handle_event(offer, &ctx);
+            assert_eq!(ctrl.fetches.borrow().contains_key(ID), on);
+        }
+    }
 
     #[tokio::test]
     async fn stopping_ends_every_task_and_waits_for_it() {

@@ -44,6 +44,14 @@ fn connect_and_wait(a: &DaemonGuard, b: &DaemonGuard) {
     });
 }
 
+fn says_paired(name: &str, device: &DaemonGuard) -> String {
+    format!(
+        "{name} is paired. It may do nothing yet. To allow something:\n  \
+         deskweave allow {} clipboard files\n",
+        device.device_id
+    )
+}
+
 #[test]
 fn connect_lists_both_devices_with_names() {
     let (a, b) = start_pair();
@@ -118,7 +126,10 @@ fn pair_accept_saves_private_trust_files_and_logs() {
     assert!(!cli(&b, &["accept", &a.device_id[..8]]).0);
     let state = b.find_device(&a.device_id).expect("A")["pair_state"].clone();
     assert_eq!(state, "requested_by_peer");
-    assert_eq!(cli(&b, &["accept", &code_a]), (true, "paired\n".to_owned()));
+    assert_eq!(
+        cli(&b, &["accept", &code_a]),
+        (true, says_paired("Alpha", &a))
+    );
 
     wait_until("both paired", || {
         a.find_device(&b.device_id)
@@ -133,6 +144,7 @@ fn pair_accept_saves_private_trust_files_and_logs() {
     assert!(trust_b.exists());
     assert_eq!(read_mode(&trust_a), 0o600);
     assert_eq!(read_mode(&trust_b), 0o600);
+    assert_eq!(b.saved_choice(&a.device_id), serde_json::json!([]));
     assert_eq!(read_mode(&a.data_dir.join("trusted")), 0o700);
     assert_eq!(read_mode(&b.data_dir.join("trusted")), 0o700);
     assert!(a.stderr_text().contains("paired with"));
@@ -207,7 +219,10 @@ fn peer_initiated_pair_accepted_with_pair_command() {
 
     let out = a.run_cli(&["pair", &b.device_id]);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "paired");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        says_paired("Beta", &b)
+    );
 
     wait_until("both paired", || {
         a.find_device(&b.device_id)

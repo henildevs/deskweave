@@ -152,6 +152,7 @@ fn network_change_linux_announces_on_new_dummy_interface() {
             cert_pem,
             paired_at: 0,
             last_address: Some(address.into()),
+            allow: Some(Vec::new()),
         };
         trust.save(phone).expect("save");
     }

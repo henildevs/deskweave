@@ -47,9 +47,10 @@ something") instead of deciding.
   sleeping longer than the plan allows.
 - Features are off by default; `mdns` is the only exception. A feature that is off starts no task, opens no socket and loads
   no heavy library.
-- Every feature has one row in `crates/deskweave/src/features.rs`, a Cargo feature, and a
-  runtime switch that the policy file can lock off (plan 05). Code for a feature sits behind its
-  Cargo feature at module level. A feature without all three will not be merged.
+- Every feature has one row in `crates/deskweave/src/features.rs`, a Cargo feature, and is allowed by
+  the user for each paired device; the policy file can lock it off (plans 05 and 05c). Its packet
+  types stand in that row, so that the one gate (`Features::allows`) covers them. Code for a
+  feature sits behind its Cargo feature at module level. A feature without all three will not be merged.
 
 ## When the plan does not cover something
 

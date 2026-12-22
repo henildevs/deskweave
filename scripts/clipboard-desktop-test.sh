@@ -188,9 +188,19 @@ run_pair_test() {
   }
   wait_for "A and B paired ($mode)" 10 both_paired
 
+  dw_cli A allow "$ID_B" clipboard
+  dw_cli B allow "$ID_A" clipboard
+  sleep 1  # each change ends the link, and a second one within 0.5 s is refused
+  dw_cli B connect "127.0.0.1:${PORT_A}" >/dev/null
+  both_connected() {
+    dw_cli A devices --json | grep -q '"connected":true' &&
+      dw_cli B devices --json | grep -q '"connected":true'
+  }
+  wait_for "A and B connected again ($mode)" 10 both_connected
+
   local out_a out_b
-  out_a="$(dw_cli A clipboard on)"
-  out_b="$(dw_cli B clipboard on)"
+  out_a="$(dw_cli A clipboard)"
+  out_b="$(dw_cli B clipboard)"
   echo "  A: $out_a"
   echo "  B: $out_b"
   if [[ "$mode" == "x11" ]]; then
@@ -247,9 +257,7 @@ run_pair_test() {
     exit 1
   fi
 
-  # Enable images on both sides and test PNG round trip A -> B -> A.
-  out_a="$(dw_cli A clipboard images on)"
-  out_b="$(dw_cli B clipboard images on)"
+  # PNG round trip A -> B -> A.
   grep -q "images on" <<<"$out_a"
   grep -q "images on" <<<"$out_b"
 

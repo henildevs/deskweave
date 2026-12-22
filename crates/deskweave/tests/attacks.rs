@@ -674,9 +674,12 @@ fn a_locked_feature_is_not_advertised() {
         policy: Some(folder.join("policy.json")),
         ..DaemonOptions::default()
     };
-    let a = DaemonGuard::start_in(tmp, opts);
     let peer_id = "55555555555555555555555555555555";
-    let (cert, key) = make_cert_with_cn(peer_id);
+    let ids = deskweave::features::WORDS.iter().flat_map(|(_, ids)| *ids);
+    let all = serde_json::json!(ids.collect::<Vec<_>>());
+    let data = tmp.path().join("data");
+    let (cert, key) = common::peer::write_trusted(&data, peer_id, "desktop", Some(all));
+    let a = DaemonGuard::start_in(tmp, opts);
     let acceptor = TlsAcceptor::from(raw_server_cfg(matching_ck(cert, key)));
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
     let line = rt().block_on(async move {

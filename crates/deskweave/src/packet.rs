@@ -38,6 +38,7 @@ pub const TYPE_KVM_PING: &str = "deskweave.kvm.ping";
 pub const TYPE_KVM_PONG: &str = "deskweave.kvm.pong";
 
 /// The packet types that we list in our identity packet.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Capabilities {
     pub incoming: Vec<&'static str>,
     pub outgoing: Vec<&'static str>,

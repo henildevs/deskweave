@@ -69,19 +69,32 @@ on_error() {
 trap 'on_error $LINENO "$BASH_COMMAND"' ERR
 trap cleanup EXIT
 
-# start <name> <config JSON> [number]: a daemon with its own folders. With a number it also gets
-# its own discovery ports, so that the daemons never meet; without one it uses the real ports.
+# start <name> [number]: a daemon with its own folders. With a number it also gets its own
+# discovery ports, so that the daemons never meet; without one it uses the real ports.
 start() {
   local dir="${TMP}/$1"
-  mkdir -p "${dir}/config"
-  printf '%s\n' "$2" > "${dir}/config/config.json"
+  mkdir -p "${dir}"
   env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE -u DBUS_SESSION_BUS_ADDRESS \
     DESKWEAVE_RUNTIME_DIR="${dir}/run" DESKWEAVE_CONFIG_DIR="${dir}/config" \
     DESKWEAVE_DATA_DIR="${dir}/data" DESKWEAVE_DISCOVERY_TARGETS="" \
-    ${3:+DESKWEAVE_UDP_PORT="$((17160 + $3))"} ${3:+DESKWEAVE_MDNS_PORT="$((15353 + $3))"} \
+    ${2:+DESKWEAVE_UDP_PORT="$((17160 + $2))"} ${2:+DESKWEAVE_MDNS_PORT="$((15353 + $2))"} \
     "$DAEMON_BIN" > "${dir}/log" 2>&1 &
   echo $! > "${dir}/pid"
   DAEMONS="${DAEMONS} $1"
+}
+
+ready() { grep -q "ready socket=" "${TMP}/$1/log"; }
+its() { sed -n "s/.*ready .* $2=\\([^ ]*\\).*/\\1/p" "${TMP}/$1/log"; }  # its <name> device|tcp
+
+# away <name> <features as JSON>: this daemon, which starts next, is paired with `idle`, which may
+# use these features but never connects. Without a device that may use it, a feature does not run.
+away() {
+  local id cert
+  id="$(its idle device)"
+  cert="$(awk '{ printf "%s\\n", $0 }' "${TMP}/idle/data/identity/cert.pem")"
+  mkdir -p "${TMP}/$1/data/trusted"
+  printf '{"deviceId":"%s","deviceName":"Away","deviceType":"laptop","protocolVersion":8,"certificate":"%s","pairedAt":1,"allow":%s}\n' \
+    "$id" "$cert" "$2" > "${TMP}/$1/data/trusted/${id}.json"
 }
 
 # cli <name> <args...>: the command-line program, talking to that daemon
@@ -147,18 +160,22 @@ if [[ "$OS" == "Linux" && -z "$MINIMAL" ]]; then
   wait_for "Xvfb" test -S "/tmp/.X11-unix/X97"
 fi
 
-start idle '{}'
+start idle
+wait_for "daemon 'idle'" ready idle
 if [[ -z "$MINIMAL" ]]; then
-  start clipboard '{"clipboard":{"sync":true}}' 2
-  start files '{"files":{"receive":true,"send":true}}' 4
-  start notifications '{"notifications":{"receive":true}}' 5
+  away clipboard '["clipboard"]'
+  start clipboard 2
+  away files '["files-receive","files-send"]'
+  start files 4
+  away notifications '["notifications-receive"]'
+  start notifications 5
   if [[ "$OS" == "Linux" ]]; then  # CI cannot give a Mac the permission to inject input
-    start kvm '{"kvm":{"receive":true}}' 3
-    start driving '{"kvm":{"send":true}}' 6
+    start kvm 3
+    start driving 6
   fi
 fi
 for name in $DAEMONS; do
-  wait_for "daemon '${name}'" grep -q "ready socket=" "${TMP}/${name}/log"
+  wait_for "daemon '${name}'" ready "$name"
 done
 name=""
 cli idle status >/dev/null
@@ -170,15 +187,20 @@ if [[ -z "$MINIMAL" ]]; then
   wait_for "clipboard sync" says clipboard "sync on" clipboard
   if [[ "$OS" == "Linux" ]]; then
     wait_for "the X11 clipboard" says clipboard "backend x11" clipboard
-    wait_for "the X11 input backend" says kvm "backend x11" kvm
-    # The neighbour is the daemon above. A pushed pointer would have to cross to it.
-    port="$(sed -n 's/.*ready .* tcp=\([0-9]*\).*/\1/p' "${TMP}/kvm/log")"
-    kvm_id="$(sed -n 's/.*ready .* device=\([^ ]*\).*/\1/p' "${TMP}/kvm/log")"
-    driving_id="$(sed -n 's/.*ready .* device=\([^ ]*\).*/\1/p' "${TMP}/driving/log")"
+    # These two are connected. A pushed pointer would have to cross from one to the other.
+    port="$(its kvm tcp)"
+    kvm_id="$(its kvm device)"
+    driving_id="$(its driving device)"
     cli driving connect "127.0.0.1:${port}" >/dev/null
     wait_for "the link" cli driving pair "$kvm_id"
     wait_for "the pairing request" cli kvm accept "$driving_id"
-    wait_for "the pairing" cli driving kvm place "$kvm_id" right
+    wait_for "the pairing" cli driving allow "$kvm_id" control
+    cli kvm allow "$driving_id" be-controlled >/dev/null
+    sleep 1  # each change ends the link, and a second one within 0.5 s is refused
+    cli driving connect "127.0.0.1:${port}" >/dev/null
+    cli driving kvm place "$kvm_id" right >/dev/null
+    wait_for "the link with the new choice" says driving "connected" devices
+    wait_for "the X11 input backend" says kvm "backend x11" kvm
     wait_for "the X11 input capture" says driving "send on, capture x11, home" kvm
   else
     wait_for "the macOS clipboard" says clipboard "backend macos" clipboard
@@ -197,11 +219,11 @@ check "\`deskweave\` file size" "$(wc -c < "$CLI_BIN" | tr -d '[:space:]')" "<="
 for name in $DAEMONS; do
   case "$name" in
     idle) when="idle" ;;
-    clipboard) when="clipboard sync on" ;;
-    files) when="receiving and sending files on" ;;
-    notifications) when="receiving notifications on" ;;
-    kvm) when="receiving input on" ;;
-    driving) when="driving a neighbour on, pointer at home" ;;
+    clipboard) when="clipboard for a device that is away" ;;
+    files) when="files for a device that is away" ;;
+    notifications) when="notifications of a device that is away" ;;
+    kvm) when="a connected computer may control this one" ;;
+    driving) when="this one may control a connected neighbour, pointer at home" ;;
   esac
   pid="$(pid_of "$name")"
   check "CPU time over 30 s, ${when}" "$(($(read_cpu_ms "$pid") - $(cat "${TMP}/${name}/cpu")))" "<=" "$MAX_CPU_MS" ms

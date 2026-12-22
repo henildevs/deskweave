@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The build without any optional feature (`--no-default-features`).
 
-#![cfg(not(any(feature = "mdns", feature = "clipboard", feature = "kvm")))]
+#![cfg(not(any(
+    feature = "mdns",
+    feature = "clipboard",
+    feature = "files",
+    feature = "kvm",
+    feature = "notifications",
+)))]
 
 mod common;
 
 use std::fs;
 
+use common::peer::write_trusted;
 use common::{DaemonGuard, DaemonOptions};
 use deskweave_core::ipc::ErrorCode;
 use serde_json::{Map, Value, json};
@@ -24,6 +31,8 @@ fn missing_features_say_so_and_keep_their_settings() {
         "kvm": { "receive": true },
         "notifications": { "receive": true },
     });
+    let id = "0123456789abcdef0123456789abcdef";
+    write_trusted(&data_dir, id, "desktop", None);
     let config_file = config_dir.join("config.json");
     fs::write(&config_file, config.to_string()).expect("write config");
 
@@ -54,8 +63,41 @@ fn missing_features_say_so_and_keep_their_settings() {
         }
     }
 
+    let args = json!({ "id": id, "features": ["clipboard"] });
+    let args = args.as_object().expect("object").clone();
+    let err = d.ipc_call("allow", args).error.expect("error");
+    let expected = "feature 'clipboard' is not built into this program";
+    assert_eq!(
+        (err.code, err.message.as_str()),
+        (ErrorCode::BadState, expected)
+    );
+
+    // The switches of an older version became the choice of the device that was paired then.
+    let expected = [
+        "clipboard",
+        "clipboard-images",
+        "kvm-receive",
+        "notifications-receive",
+    ];
+    assert_eq!(d.saved_choice(id), json!(expected));
+    d.choose("deny", id, &["be-controlled"]);
+    assert_eq!(
+        d.saved_choice(id),
+        json!(["clipboard", "clipboard-images", "notifications-receive"])
+    );
     assert_eq!(d.stop().code(), Some(0));
     let saved = fs::read_to_string(&config_file).expect("read config");
     let saved: Value = serde_json::from_str(&saved).expect("parse config");
-    assert_eq!(saved, config);
+    assert_eq!(
+        (&saved["deviceName"], &saved["mdns"]),
+        (&json!("Small"), &json!(true))
+    );
+    for (section, switch) in [
+        ("clipboard", "sync"),
+        ("clipboard", "images"),
+        ("kvm", "receive"),
+        ("notifications", "receive"),
+    ] {
+        assert_eq!(saved[section][switch], false, "{section} {switch}");
+    }
 }

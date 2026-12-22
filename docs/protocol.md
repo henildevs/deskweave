@@ -75,11 +75,23 @@ Sent by both sides immediately after the TLS handshake completes.
 
 #### Capability lists
 
-The lists in the table are those of a program with every feature. `kdeconnect.ping` is always
-there. The types of a feature are there when it can be turned on: it is built into the program and
-the administrator's policy does not lock it, and the same holds for what it needs. Whether it is
-on at the moment does not matter, because a peer learns the lists only when a link starts. While
-a feature is off, its packets are dropped.
+The lists in the table are the longest ones, with every feature. **Each device gets its own**: the
+types of the features that it may use (plan 05c), if they are built in and the administrator's
+policy does not lock them. `kdeconnect.ping` is always there, and it is all that a device gets which
+is not paired. The lists are only in the identity inside TLS, where the certificate of the peer is
+known; the one before it, which anybody can read, has none.
+
+A peer reads the lists only when a link starts. So what a device may do is fixed for as long as a
+link lives: a change closes the link, and about a second later Deskweave announces itself to that
+device, once, to get a new one. The pause is for the Android app: a new connection within 300 ms
+replaces the old one there without loading the plugins again. If a paired device ends its link, we do
+the same after two seconds, unless there is a new link by then: a firewall here may have stopped its
+announcement. After pairing on a link that is open,
+the lists stay the same, as a device that was just paired may do nothing yet.
+
+Lists are only a hint for the peer. Whatever it sends, a packet of a feature that it may not use is
+dropped, and so is one of ours before it is written. The same holds for a payload and for the UDP
+lane, which exists only for a device that may use `kvm-receive` or `kvm-send`.
 
 ### Pairing packet (`kdeconnect.pair`)
 
@@ -131,7 +143,7 @@ A packet carrying a payload adds two top-level fields next to `id`, `type`, and 
 
 ### Clipboard packets
 
-Accepted only from paired devices. Ignored while clipboard sync is off (the default).
+Accepted only from paired devices. Ignored from a device that may not use `clipboard` (the default).
 Clipboard text, image bytes, and file names are **never** logged; `debug` logs record only
 byte counts and device IDs.
 
@@ -140,7 +152,7 @@ byte counts and device IDs.
 
 #### `kdeconnect.clipboard`
 
-Sent on each local clipboard change when sync is on.
+Sent on each local clipboard change to the devices that may use `clipboard`.
 
 | Body field | Type | Notes |
 |---|---|---|
@@ -148,7 +160,7 @@ Sent on each local clipboard change when sync is on.
 
 #### `kdeconnect.clipboard.connect`
 
-Sent once per newly connected or newly paired capable peer when sync is on and a last text is set.
+Sent once per newly connected or newly paired capable peer that may use `clipboard`, if a last text is set.
 (Note: the upstream KDE Connect `protocol.md` example mistakenly writes `"type": "kdeconnect.clipboard"`;
 the real packet type on the wire is `kdeconnect.clipboard.connect`.)
 
@@ -159,8 +171,7 @@ the real packet type on the wire is `kdeconnect.clipboard.connect`.)
 
 #### `kdeconnect.clipboard.file`
 
-Used for clipboard images (separate switch `"images": false` by default, up to `"maxImageMB": 10`
-in `config.json`). In `kdeconnect-kde` (`plugins/clipboard/clipboardplugin.cpp`), the packet is
+Used for clipboard images (the feature `clipboard-images`, up to `"maxImageMB": 10` in `config.json`). In `kdeconnect-kde` (`plugins/clipboard/clipboardplugin.cpp`), the packet is
 sent only when the peer lists `kdeconnect.clipboard.file` in `incomingCapabilities`, images are
 encoded as PNG (`CLIPBOARD_IMAGE_EXTENSION` is `".PNG"`), the default `maxClipboardFileSizeMB` is
 `50`, and received files are saved to a temporary folder and placed on the clipboard as a file
@@ -178,15 +189,15 @@ Deskweave rules for images:
 - A clipboard manager may take over a copied image and offer the same picture with other bytes. So a
   copied image is sent 300 ms after it appeared (on Linux), and only the newest one. An image as wide and high
   as the one that a device sent less than 2 s ago is not sent back.
-- When `images` is off, incoming `kdeconnect.clipboard.file` packets are ignored without fetching.
-  `deskweave clipboard` then says so there. On the sender it says after 30 s that the image was not
+- From a device that may not use `clipboard-images`, `kdeconnect.clipboard.file` packets are ignored
+  without fetching. On the sender, `deskweave clipboard` says after 30 s that the image was not
   fetched.
 
 #### Concealed items and loop prevention
 
 - Deskweave remembers the last text sent or received; a local change equal to it is not sent (preventing echo loops).
 - Empty text is not sent.
-- Concealed items are skipped by default (`"clipboard": {"sync": false, "sendConcealed": false, "images": false, "maxImageMB": 10}` in `config.json`):
+- Concealed items are skipped by default (`"clipboard": {"sendConcealed": false, "maxImageMB": 10}` in `config.json`):
   - Linux (X11 and Wayland): `x-kde-passwordManagerHint` with value `secret`.
   - macOS: `org.nspasteboard.ConcealedType`, `org.nspasteboard.TransientType`, or `org.nspasteboard.AutoGeneratedType`. Items carrying `com.apple.is-remote-clipboard` (Universal Clipboard) are always skipped.
 
@@ -202,7 +213,7 @@ adb shell pm grant org.kde.kdeconnect_tp android.permission.READ_LOGS
 
 ### Share packets (`kdeconnect.share.request`)
 
-Received while `files-receive` is on, sent while `files-send` is on. What counts in a received one,
+Received from a device that may use `files-receive`, sent to one that may use `files-send`. What counts in a received one,
 in this order: a payload or `filename`, then `text`, then `url`. Nothing is ever opened; `open` is
 ignored.
 
@@ -240,7 +251,7 @@ Sending:
 
 ### Notification packets
 
-Received only, while `notifications-receive` is on, and only from paired devices.
+Received only, from paired devices that may use `notifications-receive`.
 
 #### `kdeconnect.notification`
 
@@ -276,8 +287,8 @@ Only to devices that list the type.
 
 | Packet | Body | When |
 |---|---|---|
-| `kdeconnect.notification.request` | `{"request": true}` | receiving is on and a paired link begins, or a linked device was just paired, or receiving is turned on: the phone answers with everything it shows. Phones are asked again 5 s later |
-| `kdeconnect.notification.request` | `{"request": false}` | receiving is turned off. The app ignores it today |
+| `kdeconnect.notification.request` | `{"request": true}` | a link begins with a device that may use `notifications-receive`: the phone answers with everything it shows. Phones are asked again 5 s later |
+| `kdeconnect.notification.request` | `{"request": false}` | Deskweave stops. The app ignores it today |
 | `kdeconnect.notification.request` | `{"cancel": "<id>"}` | the user dismissed a clearable one |
 | `kdeconnect.notification.action` | `{"key": "<id>", "action": "<label>"}` | the user pressed a button. The label is sent exactly as it came, and is the one that the user last saw |
 | `kdeconnect.notification.reply` | `{"requestReplyId": "<id>", "message": "<text>"}` | the user replied, with at most 5 000 characters. Each reply ID works once |
@@ -363,10 +374,11 @@ browse.
 
 ## Mouse and keyboard (`deskweave.kvm.*` and input lane)
 
-The **sender** has the mouse and keyboard in use and drives the **receiver**. Both are off by
-default (`"kvm": {"receive": false, "send": false}` in `config.json`). While receiving is off, no
-backend is opened, and the packets for a receiver are dropped with a `debug` log. Unpaired devices
-are always ignored.
+The **sender** has the mouse and keyboard in use and drives the **receiver**. The receiver
+must allow `kvm-receive` to the sender, and the sender `kvm-send` to the receiver. No device may use
+either at first. While no device may use `kvm-receive`, no backend is opened. The packets of a device
+that may not are dropped with a `debug` log. Unpaired devices are always ignored. The sender opens
+the edge to a receiver only if that one lists `deskweave.kvm.enter` in `incomingCapabilities`.
 
 The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `ping`, and sends
 `lane`, `return` and `pong`. The feature `kvm-send` is the other way round. See "Capability lists".
@@ -394,7 +406,7 @@ JSON `Event` form (codes are Linux evdev codes on every platform, e.g. `BTN_LEFT
 - Smooth scroll: `{"seq": u32, "moveSeq": u32, "fence": [dx, dy], "scrollSmooth": {"axis": "vertical"\|"horizontal", "value": f64}}`
 
 The edge in `enter` is also the way back. When the pointer pushes out through it, or somebody uses
-the mouse of the receiver itself, or receiving is turned off there, the receiver sends `return`.
+the mouse of the receiver itself, or it takes `kvm-receive` away there, the receiver sends `return`.
 
 One sender drives a receiver at a time. A new `enter` from another one ends the session of the
 first with `return`. A computer that drives another one ignores `enter`.
@@ -420,8 +432,9 @@ Call rustls `export_keying_material` on the link's TLS session with label
 - Bytes `0..32`: AES-256-GCM key for datagrams sent by the **TLS client**.
 - Bytes `32..64`: AES-256-GCM key for datagrams sent by the **TLS server**.
 
-Only TLS 1.3 links have a lane. Keys, sequence numbers and the replay window live exactly as long
-as the link: unpairing and pairing again on the same link continues them and never starts them again.
+Only TLS 1.3 links have a lane. Keys, sequence numbers and the replay window live as long as the
+link, or until the device is unpaired. After that, the lane of this link is never used again: a device
+that is paired again on it gets one with its next link.
 
 #### Datagram format (at most `1 200` bytes)
 
