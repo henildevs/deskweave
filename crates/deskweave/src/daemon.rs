@@ -220,6 +220,9 @@ struct AppState {
     watchers: Rc<()>,
     /// Tells the watcher that is a window to come to the front. Gone with that watcher.
     window: RefCell<Weak<Notify>>,
+    /// The program of the window that we have started.
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    window_runs: std::cell::Cell<bool>,
     /// The settings that the modules have now.
     applied: RefCell<Config>,
     tcp_port: u16,
@@ -1336,9 +1339,13 @@ fn window_program() -> Option<PathBuf> {
 }
 
 #[cfg(all(feature = "icon", target_os = "linux"))]
-fn open_window(app: &AppState) {
+fn open_window(app: &Rc<AppState>) {
     if let Some(window) = app.window.borrow().upgrade() {
         window.notify_one();
+        return;
+    }
+    // It has not said yet that it is there.
+    if app.window_runs.get() {
         return;
     }
     let Some(program) = window_program() else {
@@ -1351,10 +1358,13 @@ fn open_window(app: &AppState) {
     let started = signal(SignalKind::child()).and_then(|ended| Ok((ended, command.spawn()?)));
     match started {
         Ok((mut ended, mut window)) => {
+            app.window_runs.set(true);
+            let app = Rc::clone(app);
             tokio::task::spawn_local(async move {
                 while matches!(window.try_wait(), Ok(None)) {
                     ended.recv().await;
                 }
+                app.window_runs.set(false);
             });
         }
         Err(e) => warn!("cannot open the window: {e}"),
@@ -1832,6 +1842,8 @@ async fn serve(
         started: Instant::now(),
         config_dir,
         login: Login::new(cfg.test_mode),
+        #[cfg(all(feature = "icon", target_os = "linux"))]
+        window_runs: std::cell::Cell::new(false),
         features,
         changing: tokio::sync::Mutex::new(()),
         watchers: Rc::default(),

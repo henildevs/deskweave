@@ -300,13 +300,16 @@ fn each_part_of_the_menu_can_be_asked_for() {
     one(77, "label").expect_err("there is none");
 }
 
-/// A copy of the daemon with a window next to it, that notes each start.
+/// A copy of the daemon with a window next to it, that notes each start, and stays while there is a
+/// file `deskweave-ui.stay`.
 fn with_window(desktop: &Desktop) -> (DaemonGuard, PathBuf) {
     let tmp = DaemonGuard::new_temp();
     let program = tmp.path().join("deskweaved");
     fs::copy(DAEMON_BIN, &program).expect("copy");
     let window = tmp.path().join("deskweave-ui");
-    fs::write(&window, "#!/bin/sh\necho start >> \"$0.log\"\n").expect("write");
+    let script =
+        "#!/bin/sh\necho start >> \"$0.log\"\nwhile [ -e \"$0.stay\" ]; do sleep 0.1; done\n";
+    fs::write(&window, script).expect("write");
     fs::set_permissions(&window, fs::Permissions::from_mode(0o755)).expect("chmod");
     let options = DaemonOptions {
         program: Some(program),
@@ -325,9 +328,19 @@ fn the_window_is_opened_and_its_end_noticed() {
         panel.labels(),
         ["Nobody is here", OFF, "Open Deskweave", QUIT]
     );
+    let stay = log.with_extension("stay");
+    fs::write(&stay, "").expect("write");
     panel.click("Open Deskweave");
     let starts = || fs::read_to_string(&log).unwrap_or_default().lines().count();
     wait_until("the window", || starts() == 1);
+    panel.click("Open Deskweave");
+    thread::sleep(A_MOMENT);
+    assert_eq!(starts(), 1, "it is still starting");
+    let pid = daemon.pid().expect("it runs");
+    let children = format!("/proc/{pid}/task/{pid}/children");
+    let has_no_child = || fs::read_to_string(&children).expect("children").is_empty();
+    fs::remove_file(stay).expect("remove");
+    wait_until("no dead child is left", has_no_child);
     // A click on the icon itself.
     let answer = panel.call(ITEM_PATH, ITEM, "Activate", &(0, 0));
     answer.expect("an answer");
@@ -339,11 +352,7 @@ fn the_window_is_opened_and_its_end_noticed() {
     let front = json!({ "front": true });
     wait_until("it is called", || window.line().as_ref() == Some(&front));
     assert_eq!(starts(), 2);
-    let pid = daemon.pid().expect("it runs");
-    let children = format!("/proc/{pid}/task/{pid}/children");
-    wait_until("no dead child is left", || {
-        fs::read_to_string(&children).expect("children").is_empty()
-    });
+    wait_until("no dead child is left", has_no_child);
 }
 
 #[test]
