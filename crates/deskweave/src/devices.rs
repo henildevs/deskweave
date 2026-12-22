@@ -792,7 +792,7 @@ mod tests {
         let [home, work] = [Ipv4Addr::new(10, 0, 0, 7), Ipv4Addr::new(192, 168, 1, 7)];
         assert_eq!(connect("10.0.0.7"), Some(home));
         assert_eq!(connect("192.168.1.7"), Some(work));
-        assert_eq!(connect("100.64.0.7"), Some(work), "one of Tailscale is no use");
+        assert_eq!(connect("100.64.0.7"), Some(work), "of Tailscale");
         assert_eq!(connect("[fd00::7]"), Some(work));
 
         fs::remove_dir_all(tmp.path().join("trusted")).expect("remove");
