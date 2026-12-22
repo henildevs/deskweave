@@ -937,6 +937,10 @@ fn turning_off_does_not_wait_for_ever_for_the_disk() {
         let answer = scope.spawn(|| computer.daemon.ipc_call("deny", off));
         thread::sleep(Duration::from_millis(300));
         answers_at_once(&computer);
+        assert!(
+            phone.peer.is_closed(),
+            "the link does not wait for the disk"
+        );
         let answer = answer.join().expect("answer").result.expect("result");
         assert!(
             answer["warning"]
@@ -948,6 +952,23 @@ fn turning_off_does_not_wait_for_ever_for_the_disk() {
     // The job that was running deletes its file when it ends.
     thread::sleep(Duration::from_secs(4));
     wait_until("no partial file", || computer.names().is_empty());
+}
+
+/// A file that waits to be fetched can send on the link, too.
+#[test]
+fn a_change_ends_the_link_also_while_a_file_is_offered() {
+    let computer = Computer::sending(&[]);
+    let phone = computer.device(0);
+    computer.send(&phone.peer.id, &[&computer.file("a", b"content")]);
+    phone.share_number(0);
+    let start = Instant::now();
+    let id = &phone.peer.id;
+    computer.daemon.choose("deny", id, &["files-receive"]);
+    // Before the offer ends by itself, after 1.5 s.
+    while !phone.peer.is_closed() {
+        assert!(start.elapsed() < Duration::from_millis(700), "still open");
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
