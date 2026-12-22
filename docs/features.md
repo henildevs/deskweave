@@ -114,7 +114,8 @@ Push the pointer against that edge for a moment, and it goes over. Push it back 
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
 
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the
-desktop does not pass them on. GNOME and KDE ask for permission each time `kvm send` is turned on.
+desktop does not pass them on. GNOME and KDE ask for permission each time `kvm send` is turned on or
+Deskweave starts.
 
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
 `control`, `alt`, `shift` or `super`, and restart Deskweave.

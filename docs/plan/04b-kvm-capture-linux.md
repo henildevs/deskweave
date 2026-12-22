@@ -147,7 +147,7 @@ plus button and modifier state. These are TwinDesk's rules (`capture.c`):
     resistance and dwell are met.
   - From `Begin`, feed motion into `crossing` **without forwarding anything**.
   - When it crosses, start driving.
-  - When the push stops, with a 300 ms gap, an inward move, a button held or the cross modifier
+  - When the push stops, with the gap above, an inward move, a button held or the cross modifier
     missing, call `release()`. The pointer goes back 1 px inside.
 
 ### Driving

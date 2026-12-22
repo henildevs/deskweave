@@ -283,7 +283,8 @@ compatible with that.
   - On GNOME and KDE every change of the layout, and every change of the edge a driven computer is
     entered through, can bring the permission dialog again: `input-capture` starts a new portal
     session for each.
-  - On GNOME and KDE the permission is asked again each time sending is turned on. Remembering it
+  - On GNOME and KDE the permission is asked again each time sending is turned on or Deskweave
+    starts. Remembering it
     needs version 2 of the InputCapture portal and a newer `input-capture` (plan 04d).
   - Touchpad gestures with three and four fingers stay on the computer with the touchpad: the
     InputCapture portal has no gestures (plan 04d).

@@ -216,7 +216,7 @@ impl Backend {
     }
 
     /// Where along `edge` the pointer is now, `Some(None)` if it is not at that edge. `None` where
-    /// the capture reports the edge instead.
+    /// the capture reports the edge instead, or if the system did not answer.
     pub fn at_edge(&self, edge: Edge) -> Option<Option<f64>> {
         #[cfg(target_os = "macos")]
         if let Self::Macos(b) = self {

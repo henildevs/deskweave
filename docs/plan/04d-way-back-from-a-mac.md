@@ -25,8 +25,9 @@ At `100434394f6740c200fc1f88b385e0f10cad5e7e`, in `mac-helper/Sources/macshare-h
 2. `on_injected` in `sending.rs` runs on every system already: it feeds inward motion to the rules.
    For a motion towards the edge back it now asks the backend where the pointer is (`at_edge`).
 3. `kvm/macos.rs` asks macOS for the pointer and the active displays. Both are in points, and so is
-   the motion, so Retina needs nothing. They are asked each time, so a display that is moved or
-   unplugged needs nothing either. Neither question needs a permission.
+   the motion, so Retina needs nothing. They are asked for every motion towards that edge, wherever
+   the pointer is, so a display that is moved or unplugged should need nothing either. That is not
+   tried on a Mac yet. Neither question needs a permission.
 4. `at_outer_edge` in `crossing.rs` answers, without any macOS type: where along the edge the
    pointer is, or that it is not at an outer edge.
 5. At the edge, the motion goes to `on_push_back`, like `Captured::Push` on Linux: distance, dwell,
@@ -43,12 +44,14 @@ At `100434394f6740c200fc1f88b385e0f10cad5e7e`, in `mac-helper/Sources/macshare-h
 | `PUSH_GAP` | 300 ms | 600 ms |
 | `DWELL` | 150 ms | 150 ms |
 
-A finger that is lifted and put down again is one push now. The dwell still stops a quick flick.
-The values count on every system and in both directions.
+A finger that is lifted and put down again is one push now. A pause
+counts as pushing for 50 ms only: with TwinDesk's rule, a flick, a pause and one more pixel would
+cross, and the longer `PUSH_GAP` would make that common. The values count on every system and in
+both directions.
 
 What depends on `PUSH_GAP`: on Wayland the capture holds the pointer during a push and lets go when
 no motion came for that long. A pointer that only touches the edge is now held for up to 600 ms.
-A click or a key ends that at once, as before. On X11 nothing waits for it.
+A click or a key ends that at once, as before, and now scrolling does, too. On X11 nothing waits for it.
 
 ## Tests
 
@@ -58,8 +61,9 @@ A click or a key ends that at once, as before. On X11 nothing waits for it.
   at another edge, not while locked; a display that appears beyond the edge moves the edge.
 - `macos.rs`: the pointer is on one of the displays. Only asks, moves nothing.
 - `tests/kvm.rs`, `kvm_macos_a_push_at_the_edge_gives_the_pointer_back`: a real daemon on the Intel
-  Mac in CI. It moves the pointer, so it needs `DESKWEAVE_TEST_KVM=macos`. Without the
-  Accessibility permission it prints `SKIPPED`: read the log before counting it as proof.
+  Mac in CI. It moves the pointer, so it needs `DESKWEAVE_TEST_KVM=macos`. It fails
+  without the Accessibility permission. It checks the middle, the left, right and bottom edges, and
+  the position.
 
 ## Known limits
 
@@ -69,7 +73,8 @@ A click or a key ends that at once, as before. On X11 nothing waits for it.
   portal knows keyboard, pointer and touchscreen only, also in version 2, and the pinned
   `input-capture` has no such event. Newer `libei` has gesture events, but the portal does not offer
   them.
-- **The permission question on GNOME and KDE** comes each time `kvm send` is turned on. Remembering
+- **The permission question on GNOME and KDE** comes each time `kvm send` is turned on or Deskweave
+  starts. Remembering
   it needs version 2 of the portal: `xdg-desktop-portal` 1.21.1 and a desktop part that supports it.
   `xdg-desktop-portal-gnome` has that after version 49. Ubuntu 24.04 has 1.18.4 and 46.2. The pinned
   `input-capture` uses the version 1 call and hides the session, so it has to change as well.

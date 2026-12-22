@@ -538,6 +538,7 @@ impl KvmManager {
     /// The motion that this computer just injected. Moving away from the edge ends the arrival
     /// guard, and on Wayland and macOS this is also the only motion there is to see at the edge.
     pub(super) async fn on_injected(&mut self, ops: &[InjectOp], now: Instant) {
+        let mut asked = None;
         for op in ops {
             let InjectOp::Move { dx, dy } = *op else {
                 continue;
@@ -548,9 +549,10 @@ impl KvmManager {
             let outward = outward(edge, dx, dy);
             let from_edge = driven.from_edge.map(|px| (px - outward).max(0.0));
             driven.from_edge = from_edge.filter(|px| *px < ARRIVAL_INWARD_PX);
-            // Asked only on the way out, so that other motion costs nothing.
+            // Asked for motion towards the edge, wherever the pointer is, and once for all `ops`,
+            // because they were all injected before.
             let place = if outward > 0.0 {
-                self.backend.at_edge(edge)
+                *asked.get_or_insert_with(|| self.backend.at_edge(edge))
             } else {
                 None
             };
@@ -1078,6 +1080,13 @@ mod tests {
         moves(&mut h, -10.0, 0.0).await;
         assert_eq!(h.rig.sent(), back);
         assert_eq!(h.state(), "home");
+
+        // A step back in between.
+        let mut h = driven().await;
+        moves(&mut h, -10.0, 0.0).await;
+        moves(&mut h, 2.0, 10.0).await;
+        moves(&mut h, -10.0, 0.0).await;
+        assert_eq!(h.state(), "driven", "50 px: the push started again");
 
         // A second display appears beyond the edge during the push: the desktop goes on there.
         let mut h = driven().await;

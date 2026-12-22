@@ -21,8 +21,8 @@ fn event_source() -> Result<CGEventSource, String> {
 }
 
 /// The displays and the pointer now, in points: the unit of the injected motion, too. Asked anew
-/// each time, so a display that was moved or unplugged needs no handling. Neither question needs
-/// a permission.
+/// each time, so that a display that was moved or unplugged needs no handling; not tried on a Mac
+/// yet. Neither question needs a permission.
 fn displays_and_pointer(source: &CGEventSource) -> Option<(Vec<ScreenRect>, f64, f64)> {
     let pointer = CGEvent::new(source.clone()).ok()?.location();
     let displays = CGDisplay::active_displays().ok()?;
