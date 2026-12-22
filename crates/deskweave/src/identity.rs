@@ -101,14 +101,6 @@ pub struct NotificationsConfig {
     pub receive: bool,
 }
 
-fn is_default_notifications(v: &NotificationsConfig) -> bool {
-    *v == NotificationsConfig::default()
-}
-
-fn is_default_files(v: &FilesConfig) -> bool {
-    *v == FilesConfig::default()
-}
-
 pub const LOOKS: [&str; 3] = ["system", "light", "dark"];
 
 #[derive(Clone, PartialEq)]
@@ -151,15 +143,7 @@ fn default_max_image_mb() -> u32 {
     DEFAULT_MAX_IMAGE_MB
 }
 
-fn is_true(v: &bool) -> bool {
-    *v
-}
-
-fn is_false(v: &bool) -> bool {
-    !v
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 struct ClipboardConfigFile {
     #[serde(default)]
     sync: bool,
@@ -182,33 +166,24 @@ impl Default for ClipboardConfigFile {
     }
 }
 
-fn is_default_clipboard(v: &ClipboardConfigFile) -> bool {
-    !v.sync && !v.send_concealed && !v.images && v.max_image_mb == DEFAULT_MAX_IMAGE_MB
-}
-
-fn is_default_kvm(v: &KvmConfig) -> bool {
-    *v == KvmConfig::default()
-}
-
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct ConfigFile {
     #[serde(rename = "deviceName")]
     device_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     look: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default)]
     paused: bool,
-    #[serde(rename = "announceTo", default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "announceTo", default)]
     announce_to: Vec<String>,
-    #[serde(default = "default_mdns", skip_serializing_if = "is_true")]
+    #[serde(default = "default_mdns")]
     mdns: bool,
-    #[serde(default, skip_serializing_if = "is_default_clipboard")]
+    #[serde(default)]
     clipboard: ClipboardConfigFile,
-    #[serde(default, skip_serializing_if = "is_default_files")]
+    #[serde(default)]
     files: FilesConfig,
-    #[serde(default, skip_serializing_if = "is_default_kvm")]
+    #[serde(default)]
     kvm: KvmConfig,
-    #[serde(default, skip_serializing_if = "is_default_notifications")]
+    #[serde(default)]
     notifications: NotificationsConfig,
 }
 
@@ -302,30 +277,20 @@ fn default_device_name() -> String {
     }
 }
 
-fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), IdentityError> {
+fn load_or_create_config(config_dir: &Path) -> Result<Config, IdentityError> {
     let cfg_path = config_dir.join("config.json");
     if !cfg_path.exists() {
-        let name = default_device_name();
-        let cfg = ConfigFile {
-            device_name: Some(name.clone()),
-            look: None,
-            paused: false,
-            announce_to: Vec::new(),
-            mdns: true,
-            clipboard: ClipboardConfigFile::default(),
-            files: FilesConfig::default(),
-            kvm: KvmConfig::default(),
-            notifications: NotificationsConfig::default(),
+        let config = Config {
+            name: default_device_name(),
+            ..Config::default()
         };
-        let bytes = serde_json::to_vec_pretty(&cfg)
-            .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
-        fsutil::write_private(&cfg_path, &bytes)
-            .map_err(|e| IdentityError(format!("failed to write {}: {e}", cfg_path.display())))?;
-        return Ok((name, Config::default()));
+        save_section(config_dir, &config, "deviceName")?;
+        return Ok(config);
     }
 
     // A mistake in the file must not end a pause.
     let unread = |paused| Config {
+        name: default_device_name(),
         paused,
         ..Config::default()
     };
@@ -336,7 +301,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
                 "failed to read {}: {e}; using default name",
                 cfg_path.display()
             );
-            return Ok((default_device_name(), unread(true)));
+            return Ok(unread(true));
         }
     };
     let parsed: ConfigFile = match serde_json::from_str(&content) {
@@ -346,15 +311,16 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
                 "invalid JSON in {}: {e}; using default name",
                 cfg_path.display()
             );
-            return Ok((
-                default_device_name(),
-                unread(content.contains("\"paused\"")),
-            ));
+            return Ok(unread(content.contains("\"paused\"")));
         }
     };
     let look = parsed.look.filter(|look| LOOKS.contains(&look.as_str()));
-    let user_cfg = Config {
-        name: String::new(),
+    let mut config = Config {
+        name: parsed
+            .device_name
+            .as_deref()
+            .map(packet::sanitize_name)
+            .unwrap_or_default(),
         look: look.unwrap_or_else(|| LOOKS[0].to_owned()),
         paused: parsed.paused,
         announce_to: parsed.announce_to,
@@ -369,19 +335,14 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
         kvm: parsed.kvm,
         notifications: parsed.notifications,
     };
-    let clean = parsed
-        .device_name
-        .as_deref()
-        .map(packet::sanitize_name)
-        .unwrap_or_default();
-    if clean.is_empty() {
+    if config.name.is_empty() {
         warn!(
             "missing or empty deviceName in {}; using default name",
             cfg_path.display()
         );
-        return Ok((default_device_name(), user_cfg));
+        config.name = default_device_name();
     }
-    Ok((clean, user_cfg))
+    Ok(config)
 }
 
 /// Saves one section of the settings in `config.json` atomically (`0600`), preserving every other
@@ -497,19 +458,18 @@ pub fn load_or_create_with_config(
             cert_path.display()
         )));
     }
-    let (device_name, mut cfg) = load_or_create_config(config_dir)?;
-    cfg.name.clone_from(&device_name);
+    let config = load_or_create_config(config_dir)?;
 
     Ok((
         Identity {
             device_id,
-            device_name,
+            device_name: config.name.clone(),
             device_type: DEVICE_TYPE,
             cert_der,
             key_der,
             spki_der,
         },
-        cfg,
+        config,
     ))
 }
 
@@ -599,7 +559,7 @@ mod tests {
         for (look, expected) in [("dark", "dark"), ("pink", "system")] {
             let body = format!(r#"{{"deviceName": "Desk", "look": "{look}"}}"#);
             fs::write(tmp.path().join("config.json"), body).expect("write config");
-            let (_, config) = load_or_create_config(tmp.path()).expect("load");
+            let config = load_or_create_config(tmp.path()).expect("load");
             assert_eq!(config.look, expected);
         }
     }
@@ -633,7 +593,7 @@ mod tests {
             (r#"{"look": "dark",}"#, false),
         ] {
             fs::write(tmp.path().join("config.json"), body).expect("write config");
-            let (_, config) = load_or_create_config(tmp.path()).expect("load");
+            let config = load_or_create_config(tmp.path()).expect("load");
             assert_eq!(config.paused, expected, "{body}");
         }
     }

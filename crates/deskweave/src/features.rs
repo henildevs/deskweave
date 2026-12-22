@@ -291,9 +291,10 @@ impl Features {
     /// The gate: whether this paired device may use a feature. It is built, not locked and allowed,
     /// and so is all it needs, and nothing is paused. Everything that comes from a device or goes to it asks this.
     pub fn allows(&self, device: &TrustedDevice, id: &str) -> bool {
-        self.check(id).is_ok_and(|f| {
-            has(device, f.id) && f.needs.iter().all(|need| self.allows(device, need))
-        })
+        !self.is_paused()
+            && self.usable(id).is_ok_and(|f| {
+                has(device, f.id) && f.needs.iter().all(|need| self.allows(device, need))
+            })
     }
 
     /// Whether we take this packet type from the device. One that is in no feature: never.

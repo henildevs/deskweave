@@ -237,12 +237,14 @@ impl Sync {
             _ => "other",
         };
         // Wayland reports what we put there ourselves, and clipboard managers copy it again.
-        let is_same = match (kind, &change.image_png) {
+        let is_same = || match (kind, &change.image_png) {
             ("text", _) => self.last == change.text,
-            ("image", Some(png)) => self.current.kind == kind && self.knows_image(png),
+            ("image", Some(png)) => {
+                self.current.pixels == image_pixels(png) && self.knows_image(png)
+            }
             _ => false,
         };
-        if self.current.kind == kind && is_same {
+        if self.current.kind == kind && is_same() {
             return;
         }
         self.set_current(Current {
@@ -393,7 +395,7 @@ impl Sync {
     }
 
     fn knows_image(&self, png: &[u8]) -> bool {
-        self.is_last_image(png) || self.is_saved_again(png)
+        self.is_saved_again(png) || self.is_last_image(png)
     }
 
     pub fn is_last_image(&self, png: &[u8]) -> bool {

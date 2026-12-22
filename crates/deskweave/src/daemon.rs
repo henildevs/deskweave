@@ -352,7 +352,7 @@ async fn change_section(
     app: &AppState,
     section: &str,
     turns_on: bool,
-    edit: impl FnOnce(&mut Config) -> Result<(), Refusal>,
+    edit: &dyn Fn(&mut Config) -> Result<(), Refusal>,
 ) -> Result<Option<Reason>, Refusal> {
     let _one_at_a_time = app.changing.lock().await;
     let mut config = app.features.stored();
@@ -430,8 +430,8 @@ async fn set_allowed(
     ids: &[&'static str],
     on: bool,
 ) -> Result<Option<Reason>, Refusal> {
-    let mut notes = Vec::new();
     let change = |registry: &mut Registry| {
+        let mut notes = Vec::new();
         for device in devices {
             if let Err(e) = registry.trust.set_allowed(device, ids, on) {
                 notes.push(not_saved(on, &e.to_string())?);
@@ -443,7 +443,7 @@ async fn set_allowed(
         }
         Ok(notes)
     };
-    change_rights(app, devices, ids, on, change).await
+    change_rights(app, devices, ids, on, &change).await
 }
 
 /// Turns everything off for now, or on again: for all devices what [`set_allowed`] does for one.
@@ -463,7 +463,7 @@ async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reason>, 
         app.features.store(config);
         Ok(notes)
     };
-    change_rights(app, &devices, &ids, !paused, change).await
+    change_rights(app, &devices, &ids, !paused, &change).await
 }
 
 /// What cannot be saved is not turned on. Turning off works, with a warning.
@@ -483,7 +483,7 @@ async fn change_rights(
     devices: &[String],
     ids: &[&'static str],
     on: bool,
-    change: impl FnOnce(&mut Registry) -> Result<Vec<Reason>, Refusal>,
+    change: &dyn Fn(&mut Registry) -> Result<Vec<Reason>, Refusal>,
 ) -> Result<Option<Reason>, Refusal> {
     #[cfg(feature = "clipboard")]
     let mut lost_images = false;
@@ -673,7 +673,7 @@ async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value
             config.mdns = on;
             Ok(())
         };
-        change_section(app, id, on, switch).await?
+        change_section(app, id, on, &switch).await?
     } else {
         let ids = app.features.choose(id, on)?;
         if on {
@@ -761,7 +761,7 @@ async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, 
             config.clipboard.send_concealed = on;
             Ok(())
         };
-        warning = change_section(app, "clipboard", on, switch).await?;
+        warning = change_section(app, "clipboard", on, &switch).await?;
     }
     let registry = app.link_ctx.registry.borrow();
     let mut status = app.clipboard.status_json(&registry);
@@ -802,7 +802,7 @@ async fn change_folder(app: &AppState, folder: &Value) -> Result<(), Refusal> {
         let msg = "there is no such folder".to_owned();
         return Err(Refusal(ErrorCode::BadArgs, msg, Some("folder_missing")));
     }
-    change_section(app, "files", true, |config| {
+    change_section(app, "files", true, &|config| {
         folder.clone_into(&mut config.files.folder);
         Ok(())
     })
@@ -817,32 +817,37 @@ async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Value, R
         return Err(bad_args("change one setting per request".to_owned()));
     }
     if let Some((what, value)) = req.args.iter().next() {
-        match (what.as_str(), value.as_str().map(str::trim)) {
-            ("name", Some(name)) if !name.is_empty() && packet::sanitize_name(name) == name => {
-                change_section(app, "deviceName", true, |config| {
-                    name.clone_into(&mut config.name);
-                    Ok(())
-                })
-                .await?;
-            }
-            ("name", _) => {
+        let text = value.as_str().unwrap_or_default().trim();
+        let section = match what.as_str() {
+            "name" if !text.is_empty() && packet::sanitize_name(text) == text => "deviceName",
+            "look" if identity::LOOKS.contains(&text) => "look",
+            "name" => {
                 let msg = "a name has 1 to 32 characters, and none of \" ' , ; : . ! ? ( ) [ ] < >";
                 return Err(bad_args(msg.to_owned()));
             }
-            ("look", Some(look)) if identity::LOOKS.contains(&look) => {
-                change_section(app, "look", true, |config| {
-                    look.clone_into(&mut config.look);
-                    Ok(())
-                })
-                .await?;
-            }
-            ("look", _) => {
+            "look" => {
                 let looks = identity::LOOKS.join(", ");
                 return Err(bad_args(format!("'look' must be one of: {looks}")));
             }
             #[cfg(feature = "files")]
-            ("folder", _) => change_folder(app, value).await?,
+            "folder" => "files",
             _ => return Err(bad_args(format!("unknown setting '{what}'"))),
+        };
+        #[cfg(feature = "files")]
+        if section == "files" {
+            change_folder(app, value).await?;
+        }
+        if section != "files" {
+            change_section(app, section, true, &|config| {
+                let old = if section == "look" {
+                    &mut config.look
+                } else {
+                    &mut config.name
+                };
+                text.clone_into(old);
+                Ok(())
+            })
+            .await?;
         }
     }
     let config = app.features.stored();
@@ -915,7 +920,7 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
             let msg = "device is not paired".to_owned();
             return Err(Refusal(ErrorCode::NotFound, msg, None));
         }
-        change_section(app, "kvm", true, |config| {
+        change_section(app, "kvm", true, &|config| {
             let neighbours = &mut config.kvm.neighbours;
             neighbours.retain(|_, placed| placed != device);
             neighbours.insert(edge.to_owned(), device.to_owned());
@@ -935,7 +940,7 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
     if let Some(device) = unplace {
         let device = device.as_str();
         let device = device.ok_or_else(|| bad_args("'unplace' must be a device ID"))?;
-        warning = change_section(app, "kvm", false, |config| {
+        warning = change_section(app, "kvm", false, &|config| {
             let neighbours = &mut config.kvm.neighbours;
             let before = neighbours.len();
             neighbours.retain(|_, placed| placed != device);
@@ -958,7 +963,7 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
         if adds {
             app.features.check(features::KVM_SEND)?;
         }
-        warning = change_section(app, "kvm", adds, |config| {
+        warning = change_section(app, "kvm", adds, &|config| {
             let registry = app.link_ctx.registry.borrow();
             config.kvm.neighbours = checked_places(places, &config.kvm.neighbours, &registry)?;
             Ok(())
