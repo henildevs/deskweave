@@ -17,6 +17,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # A cache download can hang. After this time a job goes on without it; the default is 10 minutes.
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: 2
+
 jobs:
   # Which jobs have something new to check? See scripts/ci_plan.py. The last step of each job notes
   # that it passed with these files.
@@ -36,6 +40,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
 
   lint:
     needs: plan
@@ -419,17 +424,18 @@ jobs:
           path: rust-toolchain.toml
           key: ${{ fromJSON(needs.plan.outputs.todo)['android'] }}
 
-  # The only check that `main` requires. A new job goes into this list.
+  # `main` must require this check: `plan`, `features` and `minimal` count only through it. A new job
+  # goes into this list, and into scripts/ci_plan.py.
   all-checks:
     needs: [plan, deny, lint, features, minimal, linux, linux-tests, macos-intel, macos-tests, interop, android]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # `plan` and `deny` always run. Another job may be skipped: `plan` decided that.
+      # Every job has passed, or `plan` said that it has nothing new to check.
       - run: |
-          test "$ALWAYS" = "success success"
-          for r in $RESULTS; do test "$r" = success || test "$r" = skipped; done
+          jq -e '(.plan.outputs.todo | fromjson) as $todo | to_entries | all(.key as $job
+            | .value.result == "success" or (.value.result == "skipped"
+              and ($job | IN("plan", "deny") | not) and ($todo | has($job) | not)))' <<< "$NEEDS"
         env:
-          ALWAYS: ${{ needs.plan.result }} ${{ needs.deny.result }}
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}

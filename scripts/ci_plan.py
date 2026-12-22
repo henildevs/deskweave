@@ -3,13 +3,16 @@
 
 A job that passed leaves an empty cache entry named after the job and a hash of every file it
 depends on. If that entry exists, the job already passed with exactly these files and is skipped.
-Runs on main, and "Re-run all jobs", check everything.
+Everything runs on main, for pull requests from forks (a stranger could save the entry of a job that
+never passed), and after "Re-run all jobs". Known limit: an entry stays valid when only the runner
+or a package on it changes; main finds that after the merge.
 
 Prints {"job": "name of its entry"} for the jobs to run. Test: ci_plan.py --self-test
 """
 import hashlib
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -29,7 +32,7 @@ JOBS = {
 ALL = set(JOBS)
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
-    (r"docs/|[^/]*\.md$|LICENSE$|\.gitignore$|\.github/pull_request_template\.md$", set()),
+    (r"docs/.*\.md$|[^/]*\.md$|LICENSE$|\.gitignore$|\.github/pull_request_template\.md$", set()),
     (r"scripts/progress\.py$|\.github/workflows/progress\.yml$", set()),
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
     (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel"}),
@@ -37,9 +40,9 @@ RULES = [
     (r"scripts/desktop-tests\.sh$", {"linux-tests"}),
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
-    (r"crates/deskweave/tests/", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
-    (r"crates/deskweave/src/\w+/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
-    (r"crates/deskweave/src/\w+/(x11|wayland)\.rs$", ALL - {"macos-intel", "macos-tests"}),
+    (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
+    (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
+    (r"crates/deskweave/src/(clipboard|kvm)/(x11|wayland)\.rs$", ALL - {"macos-intel", "macos-tests"}),
 ]
 
 
@@ -58,6 +61,11 @@ def plan(files, passed):
     return todo
 
 
+def everything(env):
+    """Whether to run all jobs, whatever passed before."""
+    return (env["GITHUB_EVENT_NAME"], env["GITHUB_RUN_ATTEMPT"], env["SAME_REPO"]) != ("pull_request", "1", "true")
+
+
 def entries(ref):
     url = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/caches?key=passed-&ref={ref}&per_page=100"
     out = subprocess.run(["gh", "api", url, "--jq", ".actions_caches[].key"], capture_output=True, text=True)
@@ -67,31 +75,69 @@ def entries(ref):
 
 
 def self_test():
-    def line(path, content="1"):
-        return f"100644 blob {content}\t{path}"
+    # What each kind of file runs. Written out again, so that a wrong rule does not go unnoticed.
+    tests = {"lint", "features", "minimal", "linux-tests", "macos-tests"}
+    on_linux = {"lint", "features", "minimal", "linux", "linux-tests", "interop", "android"}
+    expected = {
+        "docs/a.md": set(), "README.md": set(), "LICENSE": set(), "deny.toml": set(),
+        "scripts/progress.py": set(), ".github/workflows/progress.yml": set(),
+        "scripts/budget.sh": {"minimal", "linux", "macos-intel"},
+        "scripts/clipboard-desktop-test.sh": {"linux"},
+        "scripts/desktop-tests.sh": {"linux-tests"},
+        "scripts/interop-kdeconnect.sh": {"interop"},
+        "scripts/interop-android.sh": {"android"},
+        "crates/deskweave/tests/kvm.rs": tests,
+        "crates/deskweave/tests/common/mod.rs": tests,
+        "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
+        "crates/deskweave/src/kvm/x11.rs": on_linux,
+        "crates/deskweave/src/clipboard/wayland.rs": on_linux,
+        "crates/deskweave/tests/fixtures/tiny.png": ALL,  # the desktop and interop scripts use it
+        "crates/deskweave/src/daemon.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
+        "crates/deskweave/src/README.md": ALL, "docs/x.rs": ALL, "something/new": ALL,
+        "Cargo.lock": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
+    }
 
-    paths = ["Cargo.toml", "docs/a.md", "README.md", "scripts/budget.sh", "crates/deskweave/src/kvm/x11.rs",
-             "crates/deskweave/src/kvm/macos.rs", "crates/deskweave/tests/kvm.rs", "deny.toml"]
-    before = [line(p) for p in paths]
-    first = plan(before, [])
-    assert set(first) == ALL
+    def tree(path=None, line="100644 blob 2"):
+        return [f"{line if p == path else '100644 blob 1'}\t{p}" for p in expected]
+
+    first = plan(tree(), [])
+    assert set(first) == ALL and len(set(first.values())) == len(ALL)
     passed = [name + end for job, name in first.items() for end in JOBS[job]]
-    assert plan(before, passed) == {}
+    assert plan(tree(), passed) == {}
+    for path, jobs in expected.items():
+        others = [line for line in tree() if not line.endswith("\t" + path)]
+        changes = {"content": tree(path), "mode": tree(path, "100755 blob 1"), "deleted": others,
+                   "added": tree() + [f"100644 blob 1\t{path}2"], "renamed": others + [f"100644 blob 1\t{path}2"]}
+        for change, files in changes.items():
+            want = {"added": jobs_of(path + "2"), "renamed": jobs | jobs_of(path + "2")}.get(change, jobs)
+            assert set(plan(files, passed)) == want, f"{path}: {change}"
+    for end in JOBS["features"]:
+        half = [name for name in passed if not name.endswith(end)]
+        assert set(plan(tree(), half)) == {"features"}, "both systems must have passed"
 
-    def reruns(path):
-        return set(plan([line(p, "2" if p == path else "1") for p in paths], passed))
+    usual = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_RUN_ATTEMPT": "1", "SAME_REPO": "true"}
+    assert not everything(usual)
+    for other in [{"GITHUB_EVENT_NAME": "push"}, {"GITHUB_RUN_ATTEMPT": "2"}, {"SAME_REPO": "false"}]:
+        assert everything(usual | other), other
 
-    assert reruns("docs/a.md") == reruns("README.md") == set()
-    assert reruns("Cargo.toml") == ALL
-    assert reruns("scripts/budget.sh") == {"minimal", "linux", "macos-intel"}
-    assert reruns("crates/deskweave/src/kvm/x11.rs") == ALL - {"macos-intel", "macos-tests"}
-    assert "linux" not in reruns("crates/deskweave/src/kvm/macos.rs")
-    assert "android" not in reruns("crates/deskweave/tests/kvm.rs")
-    assert set(plan(before + [line("something/new")], passed)) == ALL, "a new file concerns every job"
-    assert set(plan(before[1:], passed)) == ALL, "so does a deleted one"
-    assert jobs_of("crates/deskweave/src/README.md") == ALL, "only .md files at the top are just text"
-    half = [n for n in passed if not n.endswith("-macos-26-intel")]
-    assert set(plan(before, half)) == {"features"}, "both systems must have passed"
+    # The workflow and this file must name the same jobs, or one would be skipped for ever.
+    root = pathlib.Path(__file__).parent.parent
+    workflow = (root / ".github/workflows/ci.yml").read_text()
+    jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("\njobs:\n")[1]))
+    always = {"plan", "deny", "macos-arm-tests", "all-checks"}
+    assert set(jobs) - always == ALL, set(jobs) ^ always ^ ALL
+    for job, ends in JOBS.items():
+        uses = re.findall(r"^    if: fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\]$", jobs[job], re.M)
+        saves = re.findall(r"^          key: \$\{\{ fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\] \}\}", jobs[job], re.M)
+        assert uses == saves == [job], job
+        assert ("matrix:" in jobs[job]) == (len(ends) > 1), job
+    systems = re.search(r"os: \[(.*)\]", jobs["features"])[1].split(", ")
+    assert ["-" + system for system in systems] == JOBS["features"]
+    assert set(re.search(r"needs: \[(.*)\]", jobs["all-checks"])[1].split(", ")) == ALL | {"plan", "deny"}
+
+    # Text is only text as long as no code includes it.
+    for source in (root / "crates").rglob("*.rs"):
+        assert not re.search(r'include\w*!\([^)]*(\.md"|docs/)', source.read_text()), source
     print("ok")
 
 
@@ -100,6 +146,5 @@ if __name__ == "__main__":
         self_test()
         sys.exit()
     tree = subprocess.run(["git", "ls-tree", "-r", "HEAD"], check=True, capture_output=True, text=True)
-    full = os.environ["GITHUB_EVENT_NAME"] != "pull_request" or os.environ["GITHUB_RUN_ATTEMPT"] != "1"
-    known = [] if full else entries(os.environ["GITHUB_REF"]) + entries("refs/heads/main")
+    known = [] if everything(os.environ) else entries(os.environ["GITHUB_REF"]) + entries("refs/heads/main")
     print(json.dumps(plan(tree.stdout.splitlines(), known)))
