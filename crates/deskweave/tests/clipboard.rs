@@ -1652,7 +1652,8 @@ fn an_unpaired_device_cannot_fetch_its_image_any_more() {
         let image = peer.recv_matching(Duration::from_secs(3), is_image);
         image.expect("an image").payload_port().expect("a port")
     });
-    let is_open = || std::net::TcpListener::bind(("127.0.0.1", port)).is_err();
+    // The same address as the offer has: a Mac lets others listen on a narrower one beside it.
+    let is_open = || std::net::TcpListener::bind(("0.0.0.0", port)).is_err();
     assert!(is_open());
     assert!(d.run_cli(&["unpair", &peers[0].id]).status.success());
     wait_until("the image is not offered any more", || !is_open());
