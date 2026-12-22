@@ -97,9 +97,22 @@ fn pair_accept_saves_private_trust_files_and_logs() {
     // The short ways never accept a request without its code.
     let accept = format!("deskweave accept {code_a}");
     assert!(asked.contains(&accept), "{asked}");
-    assert!(cli(&b, &["devices"]).1.contains(&accept));
+    assert!(asked.contains(&format!("({})", b.device_id)), "{asked}");
+    // This side does not offer the finished command: the code has to be read on the other one.
+    let (_, list) = cli(&b, &["devices"]);
+    assert!(list.contains(&code_a) && !list.contains(&accept), "{list}");
     let (ok, answer) = cli(&b, &["pair", &a.device_id[..8]]);
-    assert!(!ok && answer.contains(&accept), "{answer}");
+    assert!(!ok && answer.contains(&code_a), "{answer}");
+    assert!(
+        answer.contains("already asks") && !answer.contains(&accept),
+        "{answer}"
+    );
+    // The request changed after the look at it.
+    for (cmd, seen) in [("pair", Value::Null), ("accept", json!("00000000"))] {
+        let args = json!({ "id": a.device_id, "code": seen });
+        let answer = b.ipc_call(cmd, args.as_object().expect("args").clone());
+        assert_eq!(answer.error.expect("error").code, ErrorCode::BadState);
+    }
     assert!(!cli(&b, &["accept", "00000000"]).0);
     assert!(!cli(&b, &["accept", &a.device_id[..8]]).0);
     let state = b.find_device(&a.device_id).expect("A")["pair_state"].clone();
@@ -446,4 +459,24 @@ fn connect_to_already_linked_address_is_refused() {
         b.find_device(&a.device_id)
             .is_some_and(|d| d["connected"] == true)
     );
+}
+
+#[test]
+fn nothing_is_sent_if_two_devices_have_the_name() {
+    let start = |name: &str| {
+        DaemonGuard::start(DaemonOptions {
+            device_name: Some(name.to_owned()),
+            ..DaemonOptions::default()
+        })
+    };
+    let (a, b, c) = (start("Alpha"), start("Living Room"), start("Living Room"));
+    connect_and_wait(&a, &b);
+    connect_and_wait(&c, &a);
+    let (ok, answer) = cli(&a, &["pair", "living", "room"]);
+    assert!(!ok);
+    for other in [&b, &c] {
+        assert!(answer.contains(&other.device_id), "{answer}");
+        let state = a.find_device(&other.device_id).expect("device")["pair_state"].clone();
+        assert_eq!(state, "not_paired");
+    }
 }

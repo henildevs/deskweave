@@ -88,6 +88,14 @@ impl PairingMachine {
         self.state
     }
 
+    /// The code of the request that waits for an answer.
+    pub fn pending_code(&self) -> Option<&str> {
+        match self.state {
+            PairState::Requested | PairState::RequestedByPeer => self.verification(),
+            PairState::NotPaired | PairState::Paired => None,
+        }
+    }
+
     pub fn verification(&self) -> Option<&str> {
         self.verification.as_deref()
     }

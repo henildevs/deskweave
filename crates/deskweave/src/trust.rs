@@ -107,7 +107,7 @@ impl TrustStore {
                 rec.device_id.clone(),
                 TrustedDevice {
                     device_id: rec.device_id,
-                    device_name: rec.device_name,
+                    device_name: packet::sanitize_name(&rec.device_name),
                     device_type: rec.device_type,
                     protocol_version: rec.protocol_version,
                     cert_der: cert_der.as_ref().to_vec(),

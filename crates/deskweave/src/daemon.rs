@@ -315,6 +315,13 @@ fn handle_device_cmd(
             "device is not connected",
         ));
     }
+    // Between the user's look at the code and this command, another request may have come.
+    if let Some(seen) = req.args.get("code")
+        && seen.as_str() != entry.pairing.pending_code()
+    {
+        let message = "the pairing request has changed; look at: deskweave devices";
+        return Err(ipc::err(req.id, ErrorCode::BadState, message));
+    }
     Ok((dev_id, connected))
 }
 
@@ -634,8 +641,10 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             {
                 Ok(effects) => {
                     let state = entry.pairing.state().as_str();
+                    let code = entry.pairing.pending_code().map(str::to_owned);
                     reg.apply_effects(&dev_id, effects);
-                    (ipc::ok(req.id, json!({ "pair_state": state })), false)
+                    let result = json!({ "pair_state": state, "verification": code });
+                    (ipc::ok(req.id, result), false)
                 }
                 Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
             }

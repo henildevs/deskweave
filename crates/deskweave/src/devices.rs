@@ -13,7 +13,7 @@ use crate::identity::Identity;
 use crate::kvm::lane::RawLaneKeys;
 use crate::limits::{PairFailures, RateLimiter};
 use crate::packet::{self, Packet};
-use crate::pairing::{PairEffect, PairState, PairingMachine};
+use crate::pairing::{PairEffect, PairingMachine};
 use crate::tls;
 use crate::trust::{TrustStore, TrustedDevice, der_to_cert_pem};
 
@@ -682,12 +682,6 @@ impl Registry {
                 let addr = d
                     .peer_addr
                     .map(|a| format!("{}:{}", a.ip().to_canonical(), a.port()));
-                let verification = match d.pairing.state() {
-                    PairState::Requested | PairState::RequestedByPeer => {
-                        d.pairing.verification().map(str::to_owned)
-                    }
-                    PairState::NotPaired | PairState::Paired => None,
-                };
                 json!({
                     "id": d.id,
                     "name": d.name,
@@ -696,7 +690,7 @@ impl Registry {
                     "connected": d.link.is_some(),
                     "address": addr,
                     "pair_state": d.pairing.state().as_str(),
-                    "verification": verification,
+                    "verification": d.pairing.pending_code(),
                     "pings_received": d.pings_received,
                 })
             })
