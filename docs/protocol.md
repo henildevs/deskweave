@@ -174,7 +174,12 @@ Deskweave rules for images:
 - PNG bytes are passed through unchanged; on macOS, `public.tiff` is converted to PNG via AppKit `NSBitmapImageRep` when no `public.png` or string type is present.
 - Incoming payloads must start with the 8-byte PNG signature `89 50 4E 47 0D 0A 1A 0A`.
 - Loop prevention tracks the SHA-256 of the last image sent or received alongside the text guard.
+- A clipboard manager may take over a copied image and offer the same picture with other bytes. So a
+  copied image is sent 300 ms after it appeared (on Linux), and only the newest one. An image as wide and high
+  as the one that a device sent less than 2 s ago is not sent back.
 - When `images` is off, incoming `kdeconnect.clipboard.file` packets are ignored without fetching.
+  `deskweave clipboard` then says so there. On the sender it says after 30 s that the image was not
+  fetched.
 
 #### Concealed items and loop prevention
 

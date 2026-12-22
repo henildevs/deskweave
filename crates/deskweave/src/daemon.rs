@@ -473,7 +473,8 @@ async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, 
         })
         .await?;
     }
-    Ok(with_warning(app.clipboard.status_json(), warning))
+    let status = app.clipboard.status_json(&app.link_ctx.registry.borrow());
+    Ok(with_warning(status, warning))
 }
 
 /// The `files` command: changes the folder or cancels a transfer if asked to, and returns the status.

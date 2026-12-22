@@ -5,14 +5,18 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(not(target_os = "macos"))]
+use std::{pin::pin, time::Duration};
 
 use deskweave_core::ipc;
-use log::debug;
+use log::{debug, info};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 #[cfg(target_os = "macos")]
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+#[cfg(not(target_os = "macos"))]
+use tokio::time::Instant;
 
 use super::{Backend as ClipboardBackend, Tasks};
 use crate::clipboard;
@@ -20,7 +24,13 @@ use crate::devices::{ClipboardEvent, Registry};
 use crate::identity;
 use crate::link::LinkContext;
 use crate::packet;
-use crate::payload::{self, PayloadLimits, PayloadState};
+use crate::payload::{self, PayloadError, PayloadLimits, PayloadState};
+
+/// A clipboard manager (GPaste) takes a copied image over at once and offers it with other bytes.
+/// Only what is there after this time is sent, so that it is not sent twice.
+// ponytail: fixed time; a manager that needs longer, for a huge image, still causes a second copy.
+#[cfg(not(target_os = "macos"))]
+const IMAGE_SETTLES: Duration = Duration::from_millis(300);
 
 enum ClipboardCmd {
     Text(String),
@@ -121,7 +131,7 @@ impl ClipboardController {
         }
     }
 
-    pub fn status_json(&self) -> Value {
+    pub fn status_json(&self, registry: &Registry) -> Value {
         let cfg = self.config();
         let backend = *self.backend_name.borrow();
         let mut obj = json!({
@@ -137,6 +147,10 @@ impl ClipboardController {
         {
             map.insert("reason".to_owned(), json!(reason));
         }
+        let mut sync = self.sync.borrow_mut();
+        let is_paired = |id: &str| registry.devices.get(id).is_some_and(|d| d.paired);
+        sync.notes.retain(|id, _| is_paired(id));
+        obj["notes"] = json!(sync.notes.values().collect::<Vec<_>>());
         obj
     }
 
@@ -206,6 +220,7 @@ impl ClipboardController {
             s.set_send_concealed(new_cfg.send_concealed);
             s.set_images(new_cfg.images);
             s.set_max_image_bytes(max_bytes);
+            s.notes.clear();
         }
         self.max_image_mb.set(new_cfg.max_image_mb);
         self.image_cfg.set((new_cfg.images, max_bytes));
@@ -270,6 +285,18 @@ impl ClipboardController {
                     (s.should_fetch_image(filename), s.max_image_bytes())
                 };
                 if !should_fetch {
+                    let mut sync = self.sync.borrow_mut();
+                    if sync.sync_enabled() && !sync.images_enabled() {
+                        let name = device_name(link_ctx, &device_id);
+                        let note = format!(
+                            "{name} sent an image, but images are off here. To turn them on, \
+                             type:  deskweave feature on clipboard-images"
+                        );
+                        // One line in the log, not one for each image.
+                        if sync.notes.insert(device_id.clone(), note).is_none() {
+                            info!("clipboard: {device_id} sends images, but they are off here");
+                        }
+                    }
                     return;
                 }
                 let client_cfg = Arc::clone(&link_ctx.client_cfg);
@@ -290,6 +317,7 @@ impl ClipboardController {
                     };
                     let byte_len = bytes.len();
                     let to_set = sync.borrow_mut().on_remote_image(bytes);
+                    sync.borrow_mut().notes.remove(&device_id);
                     if let Some(png) = to_set {
                         clipboard::log_received_image(byte_len, &device_id);
                         if let Some(tx) = cmd_tx {
@@ -317,6 +345,12 @@ impl ClipboardController {
             }
         }
     }
+}
+
+fn device_name(link_ctx: &LinkContext, id: &str) -> String {
+    let registry = link_ctx.registry.borrow();
+    let device = registry.devices.get(id);
+    device.map_or_else(|| id.to_owned(), |d| d.name.clone())
 }
 
 fn handle_local_change(
@@ -348,7 +382,9 @@ fn handle_local_change(
                 let ps = Rc::clone(payload_state);
                 let pkt_clone = pkt.clone();
                 let bytes_clone = Rc::clone(&bytes);
+                let offered = Rc::clone(&bytes);
                 let byte_len = bytes.len();
+                let (sync, name) = (Rc::clone(sync), device_name(link_ctx, &peer_id));
                 transfers.spawn(async move {
                     let target = payload::OfferTarget {
                         peer_ip,
@@ -357,7 +393,17 @@ fn handle_local_change(
                     };
                     match payload::offer(server_cfg, &ps, target, pkt_clone, bytes_clone).await {
                         Ok(()) => {
+                            sync.borrow_mut().notes.remove(&peer_id);
                             clipboard::log_sent_image(byte_len, &[peer_id]);
+                        }
+                        // A newer image may have arrived meanwhile.
+                        Err(PayloadError::Timeout) if sync.borrow().is_last_image(&offered) => {
+                            info!("clipboard: {peer_id} did not fetch an image");
+                            let note = format!(
+                                "{name} did not fetch the last image. If images are off there, \
+                                 type there:  deskweave feature on clipboard-images"
+                            );
+                            sync.borrow_mut().notes.insert(peer_id, note);
                         }
                         Err(e) => {
                             debug!("clipboard: image offer to {peer_id} failed: {e}");
@@ -403,19 +449,48 @@ async fn run_clipboard_backend(
         }
     }
 
+    // The newest image, and when to send it: a moment after the first one.
+    #[cfg(not(target_os = "macos"))]
+    let mut held: Option<(clipboard::Change, Instant)> = None;
     #[cfg(not(target_os = "macos"))]
     loop {
-        tokio::select! {
-            change = backend.next_change() => {
-                handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
-            }
-            msg = cmd_rx.recv() => {
-                match msg {
-                    Some(ClipboardCmd::Text(text)) => backend.set_text(&text),
-                    Some(ClipboardCmd::Image(png)) => backend.set_image(&png),
-                    None => break,
+        let cmd = {
+            // One future until something changes: on Wayland, content that is read half-way would
+            // be lost if the timer ended it.
+            let mut next_change = pin!(backend.next_change());
+            loop {
+                let due = held.as_ref().map(|h| h.1);
+                let settled = tokio::time::sleep_until(due.unwrap_or_else(Instant::now));
+                tokio::select! {
+                    change = &mut next_change => {
+                        if change.image_png.is_some() {
+                            let due = due.unwrap_or_else(|| Instant::now() + IMAGE_SETTLES);
+                            held = Some((change, due));
+                            break None;
+                        }
+                        if change.text.is_some() {
+                            held = None;
+                        }
+                        handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
+                        break None;
+                    }
+                    () = settled, if due.is_some() => {
+                        if let Some((image, _)) = held.take() {
+                            handle_local_change(image, &sync, &link_ctx, &payload_state, &transfers);
+                        }
+                    }
+                    cmd = cmd_rx.recv() => break Some(cmd),
                 }
             }
+        };
+        let Some(cmd) = cmd else {
+            continue;
+        };
+        held = None; // what a device sent is newer
+        match cmd {
+            Some(ClipboardCmd::Text(text)) => backend.set_text(&text),
+            Some(ClipboardCmd::Image(png)) => backend.set_image(&png),
+            None => break,
         }
     }
 }
