@@ -1145,7 +1145,7 @@ fn a_switch_belongs_to_the_device_it_was_pressed_for() {
     send(WindowEvent::PointerReleased { position, button });
     assert_eq!(heard.take(), [""; 0]);
     c.click(x, y);
-    assert_eq!(heard.take(), ["Choice control"]);
+    assert_eq!(heard.take(), ["Choice control off"]);
 
     // A window that has just been opened turns its first page.
     let (known, open) = made_up::situation("code").unwrap();
