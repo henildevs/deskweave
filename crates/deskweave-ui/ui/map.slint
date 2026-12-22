@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Where the computers stand, all in one size, and below them what has no place.
-import { Look, Device, Tone, Kind, Place, Act, Do, Say } from "tokens.slint";
-import { Words, Icon, Ribbon, Pointer, Pressable } from "parts.slint";
+import { Look, Device, Tone, Kind, Place, Act, Do, Say, Now } from "tokens.slint";
+import { Words, Icon, Ribbon, Pointer, Pressable, Button } from "parts.slint";
 
 // A drawn screen: a frame, and in it the piece of the picture that belongs to its place.
 component Glass inherits Rectangle {
@@ -38,7 +38,7 @@ component Glass inherits Rectangle {
         height: small ? 3px : 5px;
         border-radius: self.height / 2;
         background: #ffffff66;
-        Rectangle { x: 0; width: parent.width * root.device.part; border-radius: parent.border-radius; background: white; }
+        Rectangle { x: 0; width: parent.width * Now.part; border-radius: parent.border-radius; background: white; }
     }
     if root.device.pointer: Pointer {
         x: parent.width * 0.55 - 1px;
@@ -142,11 +142,11 @@ component Standing inherits Rectangle {
         ink: root.device.here ? Look.plain.text : Look.plain.second;
     }
     if device.place != Place.middle: Dot { x: name.x - 14px; y: name.y + (name.height - self.height) / 2; device: root.device; }
-    if device.line != "": line := Words {
+    if device.moving || device.line != "": line := Words {
         x: (root.width - self.width) / 2;
         y: name.y + 18px;
         width: Math.min(self.preferred-width, root.width + root.gap);
-        text: root.device.line;
+        text: root.device.moving ? Now.left : root.device.line;
         font-size: root.small;
         font-weight: root.device.needs-you ? 600 : 400;
         ink: root.device.needs-you ? Look.plain.main : Look.plain.second;
@@ -170,17 +170,12 @@ component Toast inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            Pressable {
+            Button {
                 once: true;
-                border-radius: 8px;
-                background: Look.plain.surface.with-alpha(self.hover ? 28% : 20%);
-                clicked => { Do.act(Act.undo, ""); }
-                HorizontalLayout {
-                    padding: 5px;
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    Words { text: root.said == "" ? "" : Say.undo; ink: Look.plain.surface; font-weight: 600; }
-                }
+                tall: 28px;
+                pad: 12px;
+                press: { text: root.said == "" ? "" : Say.undo, act: Act.undo };
+                ink: { text: Look.plain.surface, main: Look.plain.surface, button: Look.plain.surface.with-alpha(20%) };
             }
         }
     }
@@ -334,7 +329,7 @@ export component Map inherits Rectangle {
                                 VerticalLayout {
                                     alignment: center;
                                     Words { text: device.name; max-width: root.narrow ? 104px : 180px; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.here ? 600 : 500; ink: device.here ? Look.plain.text : Look.plain.second; }
-                                    Words { text: device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : Look.plain.second; }
+                                    Words { text: device.moving ? Now.left : device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : Look.plain.second; }
                                 }
                             }
                         }

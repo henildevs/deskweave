@@ -144,6 +144,9 @@ pub struct View {
     pub said: String,
     pub bar: Problem,
     pub can_edit: bool,
+    /// How much of the files is sent, from 0 to 1, and how long the rest takes.
+    pub sent: f32,
+    pub remains: String,
     pub left: Part,
     /// The right half while connecting, else the side.
     pub right: Part,
@@ -216,6 +219,10 @@ fn page(known: &Known, open: &Open) -> View {
     }
     view.shelf.sort_by_key(|s| !s.here);
     view.said = known.moved();
+    if let Some(sending) = &known.sending {
+        view.sent = sending.part;
+        view.remains = w::left(sending.seconds);
+    }
     if known.paused {
         view.bar = problem("", w::IS_OFF, press(w::ON_AGAIN, Act::Resume));
     }
@@ -349,7 +356,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let sending = known.sending.as_ref().filter(|s| s.to == device.id && here);
     let needs_you = here && device.emergency;
     let line = match sending {
-        Some(sending) => w::left(sending.seconds),
+        Some(_) => String::new(),
         // On the map the dot says it.
         None if place != Place::Nowhere => String::new(),
         None if !here => w::NOT_HERE.into(),
@@ -368,7 +375,6 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         open,
         pointer: known.pointer == device.id && !known.paused,
         moving: sending.is_some(),
-        part: sending.map_or(0.0, |s| s.part),
     }
 }
 
@@ -418,7 +424,6 @@ fn one(known: &Known, device: &Device) -> Part {
             });
             there -= *bytes as f64;
         }
-        part.said.running = w::left(sending.seconds).into();
         part.said.stop = press(w::STOP, Act::Stop);
     } else if is("files") == Some(Switch::On) {
         part.said.send = main(w::SEND, Act::Send);

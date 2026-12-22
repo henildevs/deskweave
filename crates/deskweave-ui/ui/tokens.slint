@@ -22,7 +22,7 @@ export enum Act {
 export struct Press { text: string, act: Act, of: string, main: bool }
 export struct Device {
     id: string, name: string, line: string, tone: Tone, kind: Kind, place: Place,
-    here: bool, needs-you: bool, open: bool, pointer: bool, moving: bool, part: float,
+    here: bool, needs-you: bool, open: bool, pointer: bool, moving: bool,
 }
 export struct Line { name: string, text: string, kind: LineKind, icon: string, value: string, index: int, state: Switch, press: Press }
 export struct File { name: string, size: string, part: float }
@@ -30,7 +30,7 @@ export struct Problem { title: string, text: string, press: Press }
 export struct Part {
     // `only-name`: this half has nothing to say, it is there for the picture.
     title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,
-    send: Press, stop: Press, running: string, problem: Problem,
+    send: Press, stop: Press, problem: Problem,
     lines: [Line], files: [File], presses: [Press],
 }
 
@@ -54,6 +54,13 @@ export global Say {
     in property <[string]> places;
     in property <[string]> looks;
     in property <[string]> spots;
+}
+
+// What changes many times a second while files are sent. By itself, because a change in a struct
+// draws everything again that reads any part of it.
+export global Now {
+    in property <float> part;
+    in property <string> left;
 }
 
 export global Do {

@@ -4,7 +4,11 @@ slint::include_modules!();
 pub mod state;
 pub mod words;
 
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{
+    Color, ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel,
+};
+use std::cell::RefCell;
+use zeno::{Mask, Stroke, Transform};
 
 /// A window with the words that never change.
 pub fn window() -> Result<App, slint::PlatformError> {
@@ -23,7 +27,83 @@ pub fn window() -> Result<App, slint::PlatformError> {
     say.set_places(list(words::PLACES));
     say.set_looks(list(words::LOOKS));
     say.set_spots(list(words::SPOTS));
+    // The last pictures: all computers of the map, or both halves, in one size and the one before.
+    let made = RefCell::new(Vec::<((Shades, i32, i32, [f32; 4]), Image)>::new());
+    app.global::<Pictures>()
+        .on_ribbon(move |shades, width, height, x, y, wide, high| {
+            let key = (shades, width, height, [x, y, wide, high]);
+            let mut made = made.borrow_mut();
+            if let Some(there) = made.iter().find(|m| m.0 == key) {
+                return there.1.clone();
+            }
+            let image = ribbon(&key.0, width, height, key.3);
+            made.truncate(11);
+            made.insert(0, (key, image.clone()));
+            image
+        });
     Ok(app)
+}
+
+/// Five bands, each with a darker edge. The renderer of the window would draw them anew at every change.
+fn ribbon(shades: &Shades, width: i32, height: i32, [x, y, wide, high]: [f32; 4]) -> Image {
+    let (width, height) = (width.max(1) as u32, height.max(1) as u32);
+    let place =
+        Transform::translation(-x, -y).then_scale(width as f32 / wide, height as f32 / high);
+    let mut picture = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+    let rgb = |c: Color| [c.red(), c.green(), c.blue()];
+    let edge = rgb(shades.darkest);
+    let pixels = picture.make_mut_slice();
+    pixels.fill(edge.into());
+    let mut cover = vec![0; pixels.len()];
+    for (way, thick, tone) in [
+        (
+            "M-80 400C120 250 300 500 520 350S860 150 1100 290",
+            118.0,
+            shades.dark,
+        ),
+        (
+            "M-80 250C160 430 330 140 540 290S840 470 1100 350",
+            84.0,
+            shades.light,
+        ),
+        (
+            "M330-80C470 90 380 250 500 320S640 520 560 720",
+            96.0,
+            shades.dark,
+        ),
+        (
+            "M640-80C520 120 640 220 520 330S380 520 470 720",
+            60.0,
+            shades.lightest,
+        ),
+        (
+            "M-80 330C200 330 300 330 520 320S800 300 1100 320",
+            34.0,
+            shades.lightest,
+        ),
+    ] {
+        for (thick, tone, share) in [(thick + 9.0, edge, 89), (thick, rgb(tone), 255)] {
+            cover.fill(0);
+            Mask::new(way)
+                .style(Stroke::new(thick))
+                .transform(Some(place))
+                .size(width, height)
+                .render_into(&mut cover, None);
+            for (pixel, cover) in pixels.iter_mut().zip(&cover) {
+                let new = u32::from(*cover) * share / 255;
+                let mix = |old: u8, tone: u8| {
+                    ((u32::from(old) * (255 - new) + u32::from(tone) * new) / 255) as u8
+                };
+                *pixel = [
+                    mix(pixel.r, tone[0]),
+                    mix(pixel.g, tone[1]),
+                    mix(pixel.b, tone[2]),
+                ]
+                .into();
+            }
+        }
+    }
+    Image::from_rgb8(picture)
 }
 
 fn list(words: &[&str]) -> ModelRc<slint::SharedString> {
@@ -39,6 +119,9 @@ pub fn show(app: &App, view: state::View) {
     {
         app.global::<Do>().set_held(Default::default());
     }
+    let now = app.global::<Now>();
+    now.set_part(view.sent);
+    now.set_left(view.remains.into());
     app.set_page(view.page);
     app.set_devices(filled(app.get_devices(), view.devices));
     app.set_shelf(filled(app.get_shelf(), view.shelf));

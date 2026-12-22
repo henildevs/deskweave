@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // One device, this computer, or one half while connecting: always the same order.
-import { Part, Ink, Look, Act, Do, Say } from "tokens.slint";
+import { Now, Part, Ink, Look, Act, Do, Say } from "tokens.slint";
 import { Words, Button, Back, IconButton, Icons, Lines, FileView, ProblemView } from "parts.slint";
 
 export component PartView inherits VerticalLayout {
@@ -42,7 +42,7 @@ export component PartView inherits VerticalLayout {
         HorizontalLayout {
             padding-top: 5px;
             spacing: 16px;
-            Words { horizontal-stretch: 1; text: root.part.running; ink: root.ink.second; vertical-alignment: center; }
+            Words { horizontal-stretch: 1; text: Now.left; ink: root.ink.second; vertical-alignment: center; }
             Button { tall: 34px; pad: 14px; once: true; press: root.part.stop; ink: root.ink; }
         }
     }

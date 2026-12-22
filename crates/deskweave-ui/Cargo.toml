@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit-x11", "backend-winit-wayland", "renderer-software", "software-renderer-path"] }
+zeno = "=0.3.3" # what the software renderer draws curves with
 
 [build-dependencies]
 slint-build = "=1.19.1"

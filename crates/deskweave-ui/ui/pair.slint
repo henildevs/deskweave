@@ -11,6 +11,8 @@ component Art inherits Rectangle {
     in property <bool> narrow;
     in property <length> code-size;
     Ribbon {
+        width: 100%;
+        height: 100%;
         shades: Look.shades(root.part.tone);
         scale: Math.max(self.width / 265px, self.height / 116px);
         middle-x: 610 + (root.right ? 1 : -1) * self.width / 2px / self.scale;

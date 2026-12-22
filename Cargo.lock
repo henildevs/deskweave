@@ -982,6 +982,7 @@ dependencies = [
  "png",
  "slint",
  "slint-build",
+ "zeno",
 ]
 
 [[package]]

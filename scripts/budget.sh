@@ -190,6 +190,7 @@ if [[ "$KIND" == "window" ]]; then
   sleep 3
   check "Window: memory (PSS)" "$(awk '$1 == "Pss:" {print $2}' "/proc/${pid}/smaps_rollup")" "<=" 20480 KiB
   before="$(read_cpu_ms "$pid")"
+  check "Window: CPU time to start" "$before" "<=" 200 ms
   sleep 10
   check "Window: CPU time over 10 s, at rest" "$(($(read_cpu_ms "$pid") - before))" "<=" 20 ms
   xdotool mousemove 869 177 click 1  # "Send files": four steps a second, for 11 s
@@ -197,9 +198,9 @@ if [[ "$KIND" == "window" ]]; then
   before="$(read_cpu_ms "$pid")"
   sleep 10
   sending="$(($(read_cpu_ms "$pid") - before))"
-  check "Window: CPU time over 10 s, sending files" "$sending" "<=" 400 ms
+  check "Window: CPU time over 10 s, sending files" "$sending" "<=" 200 ms
   # A press beside the button would look wonderfully light.
-  if (( sending < 30 )); then echo "error: the window did not send" >&2; exit 1; fi
+  if (( sending < 20 )); then echo "error: the window did not send" >&2; exit 1; fi
   xdotool mousemove 1024 28 click 1  # closing ends the program, with exit code 0
   wait_for "the end of the window" bash -c "! kill -0 $pid"
   wait "$pid"

@@ -72,47 +72,21 @@ export component Pointer inherits Path {
     stroke-line-join: round;
 }
 
-// One curve of the ribbon with its darker edge. `scale` is how large one step of the world is drawn.
-component Band inherits Rectangle {
-    in property <string> way;
-    in property <float> wide;
-    in property <color> tone;
-    in property <color> edge;
-    in property <float> scale;
-    in property <float> from-x;
-    in property <float> from-y;
-    for more in [9, 0]: Path {
-        property <length> line: (root.wide + more) * root.scale * 1px;
-        x: -self.line / 2;
-        y: -self.line / 2;
-        width: root.width + self.line;
-        height: root.height + self.line;
-        viewbox-x: root.from-x;
-        viewbox-y: root.from-y;
-        viewbox-width: root.width / 1px / root.scale;
-        viewbox-height: root.height / 1px / root.scale;
-        commands: root.way;
-        stroke: more > 0 ? root.edge : root.tone;
-        stroke-width: self.line;
-    }
+export global Pictures {
+    // lib.rs draws it and keeps it, because drawing the curves takes long.
+    pure callback ribbon(shades: Shades, width: int, height: int, x: float, y: float, wide: float, high: float) -> image;
 }
 
-// The piece of the one picture around `x`, `y` of its world.
-export component Ribbon inherits Rectangle {
+// The piece of the one picture around `middle-x`, `middle-y` of its world. `scale` is how large one step there is drawn.
+export component Ribbon inherits Image {
     in property <Shades> shades;
     in property <float> scale;
     in property <float> middle-x;
     in property <float> middle-y;
-    property <float> from-x: middle-x - root.width / 2px / scale;
-    property <float> from-y: middle-y - root.height / 2px / scale;
-    property <color> edge: shades.darkest.with-alpha(35%);
-    background: shades.darkest;
-    clip: true;
-    Band { way: "M-80 400C120 250 300 500 520 350S860 150 1100 290"; wide: 118; tone: shades.dark; edge: edge; scale: scale; from-x: from-x; from-y: from-y; }
-    Band { way: "M-80 250C160 430 330 140 540 290S840 470 1100 350"; wide: 84; tone: shades.light; edge: edge; scale: scale; from-x: from-x; from-y: from-y; }
-    Band { way: "M330-80C470 90 380 250 500 320S640 520 560 720"; wide: 96; tone: shades.dark; edge: edge; scale: scale; from-x: from-x; from-y: from-y; }
-    Band { way: "M640-80C520 120 640 220 520 330S380 520 470 720"; wide: 60; tone: shades.lightest; edge: edge; scale: scale; from-x: from-x; from-y: from-y; }
-    Band { way: "M-80 330C200 330 300 330 520 320S800 300 1100 320"; wide: 34; tone: shades.lightest; edge: edge; scale: scale; from-x: from-x; from-y: from-y; }
+    property <float> wide: self.width / 1px / scale;
+    property <float> high: self.height / 1px / scale;
+    image-fit: fill;
+    source: Pictures.ribbon(shades, Math.round(self.width / 1phx), Math.round(self.height / 1phx), middle-x - wide / 2, middle-y - high / 2, wide, high);
 }
 
 // Anything that can be pressed, by mouse and by keyboard. The ring appears only for the keyboard.

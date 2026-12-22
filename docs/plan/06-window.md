@@ -351,7 +351,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 | Memory (PSS) with the map open | 20 MiB | 12.7 MB |
 | Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
 | CPU at rest, 10 s | 20 ms | 0 ms |
-| CPU while a transfer runs, 10 s | 400 ms | 100 ms at four steps a second |
+| CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
 | Processes after closing | none | |
 | Daemon with 06a and 06d | the limits of today | under 60 KiB more is expected |
 
@@ -363,8 +363,7 @@ measuring it again.
 
 **Corrected in 06b**, measured with the real drawing (`examples/look.rs`, release, X11): 13.3 MiB, 16.4 MB of memory
 (17.6 MB at 1400 wide), 0 ms at rest. A transfer takes 150 ms in 9 s, at 1400 wide 180 ms, and up to 340 ms if the
-machine builds something at the same time. So 200 ms would fail by chance. The limit is now 400 ms, in a CI job without
-other work beside it.
+machine builds something at the same time. So 200 ms would fail by chance.
 
 **Smaller after the review:** 8.65 MiB in place of 13.3, measured on Linux. 3.0 MB were word lists for breaking
 lines in Chinese, Japanese, Thai, Lao, Khmer and Burmese (`vendor/icu_segmenter_data/README.md`), 1.6 MB came from
@@ -372,8 +371,13 @@ lines in Chinese, Japanese, Thai, Lao, Khmer and Burmese (`vendor/icu_segmenter_
 unchanged. The price: a Thai, Lao, Khmer or Burmese name can break inside a word. Chinese and Japanese break as before.
 The limits are now 9.5 MiB, for 10 % more with what 06c brings, and 20 MiB of memory.
 
+**A transfer draws less.** Its progress and time left are by themselves (`Now`), because a change in a struct draws
+everything again that reads any part of it. And the ribbon is a picture that is drawn once for each colour, place and
+size, with `zeno`, which the renderer uses too. A transfer takes 50 to 60 ms in 10 s on a busy machine, so its limit is
+200 ms again. The time until it is drawn first is not measured, only the processor time of the start: 30 to 50 ms.
+
 **CI.** One new job, `window`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
-`crates/deskweave-ui`, `crates/deskweave-core`, `Cargo.lock` or the daemon's `daemon.rs` changes, because it also
+`crates/deskweave-ui`, `vendor`, `crates/deskweave-core`, `Cargo.lock` or the daemon's `daemon.rs` changes, because it also
 tests the window with a real daemon. `ci_plan.py` gets this row, and `crates/deskweave-ui/` runs no other job. The
 other jobs never build Slint, so they stay as fast as they are.
 
