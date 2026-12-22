@@ -265,7 +265,12 @@ impl Desk {
             }
             News::Answers(answers) => {
                 self.away = None;
+                let is_first = self.all["devices"].is_null();
                 self.take(answers);
+                // Who has nothing connected yet starts with that.
+                if is_first && !entries(&self.all).any(|d| d["paired"] == true) {
+                    self.open = Open::Pair(Step::Looking);
+                }
                 self.follow();
             }
         }
