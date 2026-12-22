@@ -251,6 +251,7 @@ pub const START: &str = "Start it";
 pub const NOT_STARTED: &str = "Deskweave could not be started.";
 pub const OTHER_VERSION: &str = "Another version of Deskweave still runs. It has to start again.";
 pub const START_AGAIN: &str = "Start again";
+pub const NEW_NAME: &str = "Others see the new name when Deskweave has started again.";
 pub const ASK_AGAIN: &str = "Ask again";
 pub const DID_NOT_WORK: &str = "That did not work";
 pub const LOCKED: &str = "The pointer stays here";

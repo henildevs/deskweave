@@ -152,7 +152,7 @@ fn problem(all: &Value, device: &Value) -> Option<Problem> {
     if list(&device["offers"]).next().is_none() {
         let mut whys = list(&all["features"]["features"]).map(|f| &f["why"]);
         return whys
-            .find(|why| is_text(why))
+            .find(|why| text(why).starts_with("policy"))
             .map(|why| explain(&text(why), ""));
     }
     if kvm["state"] == "driven" && kvm["device"] == *id {
@@ -241,7 +241,10 @@ pub fn known(all: &Value, now: u64) -> Known {
     let port = status["tcp_port"].as_u64().filter(|port| *port != 1716);
     let address = text(&status["addresses"][0]);
     Known {
-        name: first_of([&settings["name"], &status["device_name"]]),
+        name: match first_of([&settings["newName"], &settings["name"]]) {
+            name if name.is_empty() => text(&status["device_name"]),
+            name => name,
+        },
         address: match port {
             Some(port) if !address.is_empty() => format!("{address}:{port}"),
             _ => address,
@@ -272,5 +275,350 @@ pub fn known(all: &Value, now: u64) -> Known {
             }
         }),
         ..Known::default()
+    }
+}
+
+/// One test for each situation that the answers of the daemon can cause: from its JSON to what the
+/// window shows.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const NOW: u64 = 1_766_100_000;
+
+    /// A laptop on the right with everything on, a phone, and a computer that is away.
+    fn all() -> Value {
+        let on = json!({ "clipboard": "on", "clipboard-images": "on", "files-receive": "on",
+            "files-send": "on", "kvm-receive": "off", "kvm-send": "on", "notifications-receive": "off" });
+        let offers = json!(["clipboard", "files", "control", "be-controlled"]);
+        json!({
+            "status": { "version": "0.1.0", "ipc": 3, "device_name": "desk", "tcp_port": 1716,
+                "addresses": ["192.168.1.14", "10.0.0.2"], "paused": false },
+            "settings": { "name": "desk", "look": "dark", "folder": "", "paused": false },
+            "features": { "features": [{ "id": "kvm-send", "why": null }], "choices": [] },
+            "files": { "receive": true, "folder": "/home/me/Downloads", "why": null, "transfers": [] },
+            "clipboard": { "sync": true, "backend": "x11" },
+            "kvm": { "state": "home", "device": null, "neighbours": { "right": "mac", "top": "gone" },
+                "locked": false, "lastEnd": null },
+            "devices": { "paused": false, "devices": [
+                { "id": "away", "name": "attic", "type": "desktop", "paired": true, "connected": false,
+                  "features": on, "offers": offers, "label": null, "colour": null,
+                  "pairedAt": NOW - 200, "lastSeen": NOW - 7200 },
+                { "id": "mac", "name": "MacBook", "type": "laptop", "paired": true, "connected": true,
+                  "features": on, "offers": offers, "label": null, "colour": null,
+                  "pairedAt": NOW - 90_000, "lastSeen": null,
+                  "theyAllow": ["clipboard", "files-send", "kvm-send"] },
+                { "id": "phone", "name": "Pixel", "type": "phone", "paired": true, "connected": true,
+                  "features": { "notifications-receive": "on" }, "colour": "coral",
+                  "offers": ["clipboard", "files", "notifications"], "label": "My phone",
+                  "pairedAt": NOW - 100, "theyAllow": ["notifications-receive"] },
+                { "id": "new", "name": "stranger", "type": "desktop", "paired": false,
+                  "connected": true, "pair_state": "not_paired" },
+            ] },
+        })
+    }
+
+    /// The laptop.
+    fn mac(all: &mut Value) -> &mut Value {
+        &mut all["devices"]["devices"][1]
+    }
+
+    fn side(all: &Value, id: &str) -> Part {
+        view(&known(all, NOW), &Open::Device(id.into())).right
+    }
+
+    /// What stands in the frame for problems, and its button.
+    fn wrong(all: &Value) -> (String, String) {
+        let problem = side(all, "mac").said.problem;
+        (problem.title.into(), problem.press.text.into())
+    }
+
+    #[test]
+    fn everyday() {
+        let known = known(&all(), NOW);
+        assert_eq!(
+            (known.name.as_str(), known.address.as_str()),
+            ("desk", "192.168.1.14")
+        );
+        assert_eq!(known.folder, "/home/me/Downloads");
+        assert!(known.theme == Theme::Dark && !known.paused && known.pointer.is_empty());
+        let ids: Vec<_> = known.devices.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["mac", "away", "phone"],
+            "in the order of pairing, without strangers"
+        );
+
+        let mac = &known.devices[0];
+        assert!(mac.here && mac.kind == Kind::Laptop && mac.place == Place::Right);
+        assert_eq!(mac.added, "1 day ago");
+        let expected = [
+            ("control", Switch::On),
+            ("clipboard", Switch::On),
+            ("files", Switch::On),
+            ("be-controlled", Switch::Off),
+        ];
+        assert_eq!(mac.choices, expected);
+        assert_eq!(side(&all(), "mac").said.text, w::go_past("right"));
+        assert_eq!(wrong(&all()).0, "");
+    }
+
+    #[test]
+    fn a_phone_and_a_label() {
+        let known = known(&all(), NOW);
+        let phone = known.device("phone").expect("it is there");
+        assert_eq!(phone.name, "My phone");
+        assert!(phone.kind == Kind::Phone && phone.place == Place::Nowhere);
+        assert_eq!(phone.choices[0], ("notifications", Switch::On));
+    }
+
+    #[test]
+    fn colours_are_chosen_or_the_first_free_ones() {
+        let known = known(&all(), NOW);
+        let tones: Vec<_> = known.devices.iter().map(|d| d.tone).collect();
+        assert_eq!(tones, [Tone::Leaf, Tone::Sand, Tone::Coral]);
+        assert_eq!(other(&all(), "new").tone, Tone::Sky);
+        assert_eq!(other(&all(), "mac").tone, Tone::Leaf);
+    }
+
+    #[test]
+    fn not_here() {
+        let side = side(&all(), "away");
+        assert_eq!(side.said.text, w::not_here("2 hours ago"));
+        assert!(side.lines.is_empty());
+    }
+
+    #[test]
+    fn nobody_here() {
+        let mut all = all();
+        for device in all["devices"]["devices"].as_array_mut().expect("a list") {
+            device["connected"] = json!(false);
+        }
+        assert!(known(&all, NOW).devices.iter().all(|d| !d.here));
+    }
+
+    #[test]
+    fn nothing_on() {
+        let mut all = all();
+        mac(&mut all)["features"] = json!({ "clipboard": "off", "kvm-send": "off" });
+        assert_eq!(side(&all, "mac").said.text, w::NOTHING_ON);
+    }
+
+    #[test]
+    fn allowed_on_one_side_only() {
+        let mut all = all();
+        mac(&mut all)["theyAllow"] = json!(["files-send"]);
+        let mac = known(&all, NOW).devices.swap_remove(0);
+        assert_eq!(mac.choices[0], ("control", Switch::Half));
+        assert_eq!(mac.choices[1], ("clipboard", Switch::Half));
+        assert_eq!(mac.choices[2], ("files", Switch::On));
+        assert_eq!(mac.choices[3], ("be-controlled", Switch::Off));
+    }
+
+    #[test]
+    fn no_place_yet() {
+        let mut all = all();
+        all["kvm"]["neighbours"] = json!({});
+        assert_eq!(side(&all, "mac").said.text, w::DRAG_IT);
+        assert_eq!(view(&known(&all, NOW), &Open::Map).shelf.len(), 3);
+    }
+
+    #[test]
+    fn the_pointer_is_over_there() {
+        let mut all = all();
+        (all["kvm"]["state"], all["kvm"]["device"]) = (json!("driving"), json!("mac"));
+        assert_eq!(known(&all, NOW).pointer, "mac");
+        assert_eq!(side(&all, "mac").said.text, w::you_control("left"));
+    }
+
+    #[test]
+    fn driven_by_the_other_one() {
+        let mut all = all();
+        (all["kvm"]["state"], all["kvm"]["device"]) = (json!("driven"), json!("mac"));
+        assert_eq!(known(&all, NOW).pointer, "");
+        assert_eq!(wrong(&all).0, w::DRIVEN);
+        assert!(known(&all, NOW).devices[1].problem.is_none());
+    }
+
+    #[test]
+    fn kept_by_scroll_lock() {
+        let mut all = all();
+        all["kvm"]["locked"] = json!(true);
+        assert_eq!(wrong(&all).0, w::LOCKED);
+    }
+
+    #[test]
+    fn after_the_emergency_keys() {
+        let mut all = all();
+        all["kvm"]["lastEnd"] = json!({ "why": "emergency", "device": "mac", "at": NOW });
+        assert_eq!(wrong(&all).0, "", "it was turned on again since");
+        mac(&mut all)["features"]["kvm-send"] = json!("off");
+        assert_eq!(wrong(&all), (w::EMERGENCY.into(), w::TURN_ON.into()));
+    }
+
+    #[test]
+    fn lost_while_the_pointer_was_there() {
+        let mut all = all();
+        all["kvm"]["lastEnd"] = json!({ "why": "lost", "device": "mac", "at": NOW });
+        assert_eq!(wrong(&all).0, w::LOST);
+        all["kvm"]["lastEnd"]["why"] = json!("quit");
+        assert_eq!(wrong(&all).0, "");
+    }
+
+    #[test]
+    fn paused() {
+        let mut all = all();
+        all["devices"]["paused"] = json!(true);
+        for state in mac(&mut all)["features"]
+            .as_object_mut()
+            .expect("states")
+            .values_mut()
+        {
+            *state = json!("paused");
+        }
+        let known = known(&all, NOW);
+        assert!(known.paused);
+        assert_eq!(
+            known.devices[0].choices[0].1,
+            Switch::On,
+            "the choices stay"
+        );
+        assert_eq!(view(&known, &Open::Map).bar.text, w::IS_OFF);
+    }
+
+    #[test]
+    fn two_with_one_name() {
+        let mut all = all();
+        all["devices"]["devices"][0]["name"] = json!("MacBook");
+        let known = known(&all, NOW);
+        assert_eq!(known.devices[0].name, known.devices[1].name);
+        assert_ne!(known.devices[0].tone, known.devices[1].tone);
+        assert!(known.devices[0].here && !known.devices[1].here);
+    }
+
+    #[test]
+    fn what_the_desktop_says() {
+        for (why, button) in [
+            ("portal_asks", ""),
+            ("portal_refused", w::ASK_AGAIN),
+            ("no_permission", ""),
+            ("not_possible", ""),
+        ] {
+            let title = w::why(why).expect("a known word").0;
+            let mut capture = all();
+            capture["kvm"]["captureWhy"] = json!(why);
+            capture["kvm"]["captureReason"] = json!("a sentence for the terminal");
+            assert_eq!(wrong(&capture), (title.into(), button.into()));
+            let mut emulate = all();
+            emulate["kvm"]["why"] = json!(why);
+            assert_eq!(wrong(&emulate).0, "", "it may not control this computer");
+            mac(&mut emulate)["features"]["kvm-receive"] = json!("on");
+            assert_eq!(wrong(&emulate), (title.into(), button.into()));
+        }
+    }
+
+    #[test]
+    fn what_the_administrator_says() {
+        for why in ["policy_locked", "policy_unreadable"] {
+            let mut all = all();
+            all["features"]["features"][0]["why"] = json!(why);
+            assert_eq!(wrong(&all).0, "", "one locked feature is just not offered");
+            mac(&mut all)["offers"] = json!([]);
+            assert_eq!(wrong(&all).0, w::why(why).expect("a known word").0);
+        }
+    }
+
+    #[test]
+    fn clipboard_and_files_in_trouble() {
+        let mut all = all();
+        all["files"]["why"] = json!("folder_missing");
+        assert_eq!(wrong(&all).0, w::why("folder_missing").expect("known").0);
+        all["clipboard"]["why"] = json!("image_failed");
+        assert_eq!(wrong(&all).0, w::why("image_failed").expect("known").0);
+    }
+
+    #[test]
+    fn files_on_their_way() {
+        let mut all = all();
+        all["files"]["transfers"] = json!([
+            { "id": 4, "direction": "in", "state": "running", "kind": "file", "device": "phone" },
+            { "id": 3, "direction": "out", "state": "running", "kind": "file", "device": "mac",
+              "name": "a.zip", "bytes": 48_000_000, "bytesDone": 12_000_000 },
+        ]);
+        let side = side(&all, "mac");
+        assert_eq!(
+            (&*side.files[0].name, &*side.files[0].size),
+            ("a.zip", "48.0 MB")
+        );
+        assert_eq!(side.files[0].part, 0.25);
+    }
+
+    #[test]
+    fn a_new_name_and_another_port() {
+        let mut all = all();
+        all["settings"]["newName"] = json!("Studio");
+        all["status"]["tcp_port"] = json!(1717);
+        let known = known(&all, NOW);
+        assert_eq!(
+            (known.name.as_str(), known.address.as_str()),
+            ("Studio", "192.168.1.14:1717")
+        );
+    }
+
+    /// Every word of the plan has words here, and an unknown one shows what the daemon said.
+    #[test]
+    fn every_why() {
+        for why in
+            "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
+            not_possible policy_locked policy_unreadable paused disk_full folder_missing is_folder \
+            cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open"
+                .split_whitespace()
+        {
+            assert!(w::why(why).is_some(), "{why}");
+        }
+        let problem = explain("something_new", "a sentence");
+        assert_eq!(
+            (&*problem.title, &*problem.text),
+            (w::DID_NOT_WORK, "a sentence")
+        );
+    }
+
+    /// Whatever stands anywhere in the answers: nothing breaks.
+    #[test]
+    fn nothing_unknown_breaks_it() {
+        fn paths(value: &Value, at: String, all: &mut Vec<String>) {
+            match value {
+                Value::Object(map) => map
+                    .iter()
+                    .for_each(|(k, v)| paths(v, format!("{at}/{k}"), all)),
+                Value::Array(list) => (0..)
+                    .zip(list)
+                    .for_each(|(i, v)| paths(v, format!("{at}/{i}"), all)),
+                _ => {}
+            }
+            all.push(at);
+        }
+        let mut places = Vec::new();
+        paths(&all(), String::new(), &mut places);
+        assert!(places.len() > 80);
+        for place in places {
+            for strange in [
+                json!(null),
+                json!(7),
+                json!("new"),
+                json!([1]),
+                json!({ "a": [] }),
+            ] {
+                let mut all = all();
+                *all.pointer_mut(&place).expect("it is there") = strange;
+                let known = known(&all, NOW);
+                for open in [Open::Map, Open::Device("mac".into()), Open::Settings] {
+                    view(&known, &open);
+                }
+                other(&all, "new");
+            }
+        }
+        assert!(known(&Value::Null, NOW).devices.is_empty());
     }
 }

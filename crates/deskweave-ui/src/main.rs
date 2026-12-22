@@ -51,6 +51,9 @@ struct Desk {
     jobs: Vec<JoinHandle<()>>,
     busy: Vec<Busy>,
     undo: Option<Undo>,
+    /// The map before the last move, for taking it back.
+    map: Value,
+    /// When the last one was forgotten.
     forgot: Instant,
     /// Forgotten here, but the daemon may not know it yet.
     hidden: Vec<String>,
@@ -80,27 +83,7 @@ fn main() -> Result<(), slint::PlatformError> {
 fn open() -> Result<App, slint::PlatformError> {
     let app = window()?;
     let (start, wanted) = channel();
-    DESK.set(Some(Desk {
-        app: app.as_weak(),
-        start,
-        all: json!({}),
-        away: Some(Away::Starting),
-        open: Open::Map,
-        turn: 0,
-        pending: 0,
-        since: Instant::now(),
-        jobs: Vec::new(),
-        busy: Vec::new(),
-        undo: None,
-        forgot: Instant::now(),
-        hidden: Vec::new(),
-        bar: None,
-        look: None,
-        asked: false,
-        ends: None,
-        skip: Vec::new(),
-        speed: None,
-    }));
+    DESK.set(Some(Desk::new(app.as_weak(), start)));
     app.global::<Do>()
         .on_act(|act, of| with(|desk| desk.act(act, &of)));
     app.global::<Do>()
@@ -193,18 +176,51 @@ fn opened(open: &Open) -> String {
     }
 }
 
-/// The whole map in the words of the daemon.
-fn places<'a>(devices: impl Iterator<Item = (&'a str, Place)>) -> Value {
-    let mut map = json!({});
-    for (id, place) in devices {
-        if let Some(edge) = EDGES.iter().find(|e| e.1 == place) {
-            map[edge.0] = json!(id);
+/// The map with a device at a place. Who stood there gets its old place. Everything else stays as
+/// the daemon said it, also what this window does not know.
+fn moved(all: &Value, id: &str, place: Place) -> Value {
+    let map = all["kvm"]["neighbours"].as_object();
+    let mut map = map.cloned().unwrap_or_default();
+    let edge = |place| EDGES.iter().find(|e| e.1 == place).map(|e| e.0);
+    let there = edge(place).and_then(|edge| map.remove(edge));
+    if let Some(old) = edge(answers::place(all, id)) {
+        map.remove(old);
+        if let Some(there) = there {
+            map.insert(old.into(), there);
         }
+    }
+    if let Some(edge) = edge(place) {
+        map.insert(edge.into(), json!(id));
     }
     json!({ "places": map })
 }
 
 impl Desk {
+    fn new(app: slint::Weak<App>, start: Sender<()>) -> Self {
+        Self {
+            app,
+            start,
+            all: json!({}),
+            away: Some(Away::Starting),
+            open: Open::Map,
+            turn: 0,
+            pending: 0,
+            since: Instant::now(),
+            jobs: Vec::new(),
+            busy: Vec::new(),
+            undo: None,
+            map: Value::Null,
+            forgot: Instant::now(),
+            hidden: Vec::new(),
+            bar: None,
+            look: None,
+            asked: false,
+            ends: None,
+            skip: Vec::new(),
+            speed: None,
+        }
+    }
+
     fn hear(&mut self, news: News) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -491,7 +507,17 @@ impl Desk {
                 }
             }
             Act::Name => match self.open {
-                Open::Settings => self.set("settings", json!({ "name": of })),
+                Open::Settings => {
+                    let steps = vec![("settings", json!({ "name": of }))];
+                    self.press(steps, |desk, said| {
+                        let answer = said.first().and_then(|said| said.as_ref().ok());
+                        if answer.is_some_and(|answer| answer["newName"].is_string()) {
+                            let text = w::NEW_NAME.into();
+                            desk.bar = Some(bar(text, w::START_AGAIN, "restart"));
+                        }
+                        desk.complain(said);
+                    });
+                }
                 Open::Pair(_) => self.call(of),
                 _ => self.set("device", json!({ "id": id, "label": of })),
             },
@@ -518,10 +544,7 @@ impl Desk {
                 });
             }
             Act::Undo => match self.undo.take() {
-                Some(Undo::Moved(_, was)) => {
-                    let places = places(was.iter().map(|d| (d.id.as_str(), d.place)));
-                    self.set("kvm", places);
-                }
+                Some(Undo::Moved(..)) => self.set("kvm", json!({ "places": self.map })),
                 Some(Undo::Forgot(device)) => self.hidden.retain(|id| *id != device.id),
                 None => {}
             },
@@ -654,8 +677,7 @@ impl Desk {
                 .is_some_and(|o| o.contains(&json!("control")))
             && let Some(place) = place
         {
-            let others = known.devices.iter().map(|d| (d.id.as_str(), d.place));
-            steps.push(("kvm", places(others.chain([(id.as_str(), place)]))));
+            steps.push(("kvm", moved(&self.all, &id, place)));
         }
         self.open = Open::Pair(Step::There(answers::other(&self.all, &id)));
         self.press(steps, move |desk, said| {
@@ -722,18 +744,14 @@ impl Desk {
                 w::stands_now(&device.name, w::PLACES[at])
             }
         };
-        let moved = was.iter().map(|d| match d.id.as_str() {
-            it if it == id => (it, place),
-            it if there.is_some_and(|there| there.id == it) => (it, device.place),
-            it => (it, d.place),
-        });
-        let steps = vec![("kvm", places(moved))];
+        let steps = vec![("kvm", moved(&self.all, id, place))];
+        let map = self.all["kvm"]["neighbours"].clone();
         self.press(steps, |desk, said| {
             let worked = said.iter().all(Result::is_ok);
             desk.complain(said);
             if worked {
                 desk.forget();
-                desk.undo = Some(Undo::Moved(what, was));
+                (desk.undo, desk.map) = (Some(Undo::Moved(what, was)), map);
             }
         });
     }
@@ -828,4 +846,129 @@ fn tick(turn: u32) {
             tick(turn);
         }
     });
+}
+
+/// What needs no daemon and no display. Nothing here may press: that would call the real one.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn desk(open: Step, device: Value) -> Desk {
+        let mut desk = Desk::new(slint::Weak::default(), channel().0);
+        desk.away = None;
+        desk.open = Open::Pair(open);
+        desk.all["devices"] = json!({ "devices": [device] });
+        desk
+    }
+    fn asks(code: &str) -> Value {
+        json!({ "id": "b", "name": "laptop", "type": "laptop", "paired": false, "connected": true,
+            "pair_state": "requested_by_peer", "verification": code, "expiresIn": 15 })
+    }
+
+    #[test]
+    fn who_asks_is_shown_with_the_code() {
+        let mut desk = desk(Step::Looking, asks("9B4F21C7"));
+        desk.follow();
+        let Open::Pair(Step::Code(it, one, two)) = &desk.open else {
+            panic!("no code");
+        };
+        assert_eq!((&*it.name, &**one, &**two), ("laptop", "9B4F", "21C7"));
+        // Another request came in its place: this one was not seen yet.
+        desk.all["devices"]["devices"][0] = asks("00000000");
+        desk.follow();
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, _)) if one == "0000"));
+        assert!(!desk.asked);
+        desk.all["devices"]["devices"][0]["verification"] = json!(null);
+        desk.follow();
+        assert!(matches!(&desk.open, Open::Pair(Step::Stopped(.., None))));
+    }
+
+    #[test]
+    fn a_request_never_hides_another_question() {
+        let mut desk = desk(Step::What(Other::default()), asks("9B4F21C7"));
+        let mine = json!({ "id": "", "paired": true, "connected": true });
+        let devices = desk.all["devices"]["devices"].as_array_mut();
+        devices.expect("a list").push(mine);
+        desk.follow();
+        assert!(matches!(desk.open, Open::Pair(Step::What(_))));
+    }
+
+    #[test]
+    fn the_clocks_differ() {
+        let device = json!({ "id": "b", "name": "laptop", "type": "laptop", "paired": false,
+            "connected": true, "pair_state": "not_paired", "why": "clock" });
+        let mut desk = desk(Step::Looking, device);
+        desk.follow();
+        let title = w::why("clock").expect("a known word").0;
+        assert!(matches!(&desk.open, Open::Pair(Step::Stopped(_, what, ..)) if what == title));
+    }
+
+    #[test]
+    fn a_phone_is_not_another_computer() {
+        let device = json!({ "id": "b", "name": "Pixel", "type": "phone", "paired": false,
+            "connected": true, "pair_state": "not_paired" });
+        let mut desk = desk(Step::Looking, device);
+        desk.follow();
+        assert!(desk.open == Open::Pair(Step::Looking));
+    }
+
+    /// The link starts again after a change; until then nothing flickers.
+    #[test]
+    fn a_switch_keeps_the_device_here() {
+        let device = json!({ "id": "b", "name": "laptop", "type": "laptop", "paired": true,
+            "connected": false, "offers": ["files"], "features": { "files-send": "on" } });
+        let mut desk = desk(Step::Add, device);
+        let busy = |until| Busy {
+            id: "b".into(),
+            word: "files".into(),
+            they: json!(["files-send"]),
+            until,
+        };
+        assert!(!desk.known().devices[0].here);
+        desk.busy = vec![busy(None)];
+        assert!(desk.known().devices[0].here);
+        assert_eq!(desk.known().devices[0].choices[0].1, Switch::Working);
+        desk.busy = vec![busy(Some(Instant::now()))];
+        assert!(desk.known().devices[0].here);
+        assert_eq!(desk.known().devices[0].choices[0].1, Switch::On);
+        desk.away = Some(Away::Stopped);
+        assert!(!desk.known().devices[0].here);
+    }
+
+    #[test]
+    fn a_move_changes_only_who_moves() {
+        let all =
+            json!({ "kvm": { "neighbours": { "left": "a", "top": "b", "bottom": "unpaired" } } });
+        for (id, place, map) in [
+            (
+                "a",
+                Place::Right,
+                json!({ "right": "a", "top": "b", "bottom": "unpaired" }),
+            ),
+            (
+                "a",
+                Place::Above,
+                json!({ "top": "a", "left": "b", "bottom": "unpaired" }),
+            ),
+            (
+                "a",
+                Place::Left,
+                json!({ "left": "a", "top": "b", "bottom": "unpaired" }),
+            ),
+            (
+                "a",
+                Place::Nowhere,
+                json!({ "top": "b", "bottom": "unpaired" }),
+            ),
+            (
+                "c",
+                Place::Left,
+                json!({ "left": "c", "top": "b", "bottom": "unpaired" }),
+            ),
+        ] {
+            assert_eq!(moved(&all, id, place), json!({ "places": map }));
+        }
+        let first = moved(&json!({}), "a", Place::Right);
+        assert_eq!(first, json!({ "places": { "right": "a" } }));
+    }
 }
