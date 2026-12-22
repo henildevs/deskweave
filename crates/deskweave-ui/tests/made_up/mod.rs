@@ -73,7 +73,7 @@ fn message(from: &str) -> Message {
         text: "Do we still meet tomorrow at eight? I would like to bring somebody along.".into(),
         buttons: vec!["Mark as read".into(), "Mute".into()],
         can_reply: true,
-        typed: String::new(),
+        ..Message::default()
     }
 }
 
@@ -264,7 +264,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         "phone" => Open::Device("phone".into()),
         "messages" => {
             let phone = known.devices.iter_mut().find(|d| d.id == "phone")?;
-            phone.messages = vec![message(it), message("Post office")];
+            phone.message = Some(message(it));
             Open::Device("phone".into())
         }
         "message" => Open::Message(Message {

@@ -289,19 +289,24 @@ fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line>
 }
 
 /// The last notifications of a device, the newest first.
-fn messages(all: &Value, id: &str) -> Vec<Message> {
-    let of_it = list(&all["notifications"]["items"]).filter(|m| m["device"] == id);
-    let message = |m: &Value| Message {
-        device: id.into(),
+/// The newest message that is meant, as text that is safe to show.
+pub fn message(all: &Value, is_meant: impl Fn(&Value) -> bool) -> Option<Message> {
+    let m = list(&all["notifications"]["items"]).find(|m| is_meant(m))?;
+    let clean = |value| w::clean(&text(value));
+    let title = [clean(&m["title"]), clean(&m["app"])]
+        .into_iter()
+        .find(|t| !t.is_empty());
+    let lines: Vec<_> = text(&m["text"]).lines().map(w::clean).collect();
+    Some(Message {
+        device: text(&m["device"]),
         n: m["n"].as_u64().unwrap_or(0),
         version: text(&m["version"]),
-        title: first_of([&m["title"], &m["app"]]),
-        text: text(&m["text"]),
-        buttons: list(&m["buttons"]).map(text).collect(),
+        title: title.unwrap_or(w::A_MESSAGE.into()),
+        text: lines.join("\n"),
+        buttons: list(&m["buttons"]).map(clean).collect(),
         can_reply: m["canReply"] == true,
-        typed: String::new(),
-    };
-    of_it.take(3).map(message).collect()
+        ..Message::default()
+    })
 }
 
 /// What was copied last, if it came from this device. The text itself comes only when asked for.
@@ -359,8 +364,12 @@ pub fn known(all: &Value, now: u64) -> Known {
                 && ended["device"] == id
                 && !is_on(device, "control"),
             problem: problem(all, device),
-            messages: messages(all, &id),
-            // Without the switch the daemon does not say it either.
+            // Without the switches the daemon does not say these either.
+            message: if is_paused || !is_on(device, "notifications") {
+                None
+            } else {
+                message(all, |m| m["device"] == id)
+            },
             copied: if is_paused || !is_on(device, "clipboard") {
                 Vec::new()
             } else {

@@ -28,7 +28,7 @@ export component PartView inherits VerticalLayout {
             // Five lines, and six below: some signs are so wide that a name of 32 would push the buttons out.
             height: Math.min(self.preferred-height, 5.4 * self.font-size); low: self.preferred-height > self.height + 0.5px;
         }
-        if root.part.text != "": Words { text: root.part.text; ink: root.ink.second; wrap: word-wrap; height: Math.min(self.preferred-height, 120px); low: self.preferred-height > self.height + 0.5px; }
+        if root.part.text != "": Words { text: root.part.text; ink: root.ink.second; wrap: word-wrap; height: self.preferred-height; }
     }
     if part.time > 0: Rectangle {
         height: 6px;

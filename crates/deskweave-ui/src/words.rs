@@ -154,15 +154,25 @@ pub fn phone_steps(me: &str) -> [(&'static str, String); 3] {
 /// A name as it is shown. The daemon has cleaned it already; what turns the direction of a text and
 /// what breaks a line does no harm here either.
 pub fn shown(name: &str) -> String {
-    let name: String = name
+    let name = clean(name);
+    if name.is_empty() {
+        NO_NAME.into()
+    } else {
+        name
+    }
+}
+
+/// One line of another device's text, made safe as above. Empty if nobody would see anything of it.
+pub fn clean(line: &str) -> String {
+    let line: String = line
         .chars()
         .filter(|c| !matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
         .map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c })
         .collect();
-    if name.chars().all(draws_nothing) {
-        NO_NAME.into()
+    if line.chars().all(draws_nothing) {
+        String::new()
     } else {
-        name
+        line
     }
 }
 
@@ -452,7 +462,8 @@ pub fn size(bytes: u64) -> String {
 // This computer
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
-pub const MESSAGES: &str = "Notifications";
+pub const MESSAGES: &str = "Last notification";
+pub const A_MESSAGE: &str = "A notification";
 pub const OPEN: &str = "Open";
 pub const YOUR_ANSWER: &str = "Your answer";
 pub const SEND_IT: &str = "Send";

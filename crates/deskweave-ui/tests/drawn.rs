@@ -268,7 +268,7 @@ fn no_row_is_stretched() {
         for row in c.any("LineView") {
             rows.set(rows.get() + 1);
             // A text of another device needs as many lines as it needs.
-            let most = if c.what.contains("copied") {
+            let most = if c.what.contains("copied") || c.what.contains("messages") {
                 200.0
             } else {
                 100.0
@@ -877,6 +877,15 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
             for file in known.devices.iter_mut().flat_map(|d| &mut d.received) {
                 file.name = words::shown(name).into();
             }
+            let messages = known.devices.iter_mut().filter_map(|d| d.message.as_mut());
+            for message in messages.chain(match &mut open {
+                Open::Message(message) => Some(message),
+                _ => None,
+            }) {
+                message.title = words::shown(name);
+                message.text = words::clean(name);
+                message.buttons = vec![words::clean(name); 3];
+            }
             for &size in sizes {
                 let mut c = open_this(situation, &known, &open, Theme::Light, size);
                 c.what += &format!(" with {name:?}");
@@ -1007,6 +1016,19 @@ fn a_field_hands_over_its_text_before_the_press() {
         let heard = c.heard();
         c.key(Key::Escape);
         assert_eq!(heard.take(), ["Cancel "]);
+        // Each sign of an answer is kept, and only Return and its button send it.
+        let c = open("message", Theme::Light, size);
+        press_on(&c, &Rect::of(&c.some("Field")[0]));
+        let heard = c.heard();
+        c.key("x");
+        assert!(heard.borrow()[0].starts_with("Name "));
+        assert!(heard.take()[0].contains('x'));
+        c.key(Key::Tab);
+        c.key(Key::Backtab);
+        press_on(&c, &Rect::of(&c.some("LineView")[0]));
+        let heard = elsewhere(&c);
+        c.key(Key::Return);
+        assert_eq!(heard.take(), ["Answer 9f3c2a7b1d5e6f80 reply"]);
         let colour = |c: &Case| {
             let round = |e: &ElementHandle| e.size().width == 28.0 && e.size().height == 28.0;
             Rect::of(c.some("Pressable").iter().find(|e| round(e)).unwrap())
@@ -1243,6 +1265,28 @@ fn a_double_click_does_not_reach_what_moves_up() {
         show(&c.app, view(&known, &on));
         click();
         assert_eq!(heard.take().len(), 1, "{}", c.what);
+    }
+}
+
+#[test]
+fn the_longest_notification_has_room() {
+    let title = "W".repeat(200);
+    let text = "Wide words\n\n".repeat(83);
+    for situation in ["messages", "message"] {
+        let (mut known, mut open) = made_up::situation(situation).unwrap();
+        let of_it = known.devices.iter_mut().filter_map(|d| d.message.as_mut());
+        for message in of_it.chain(match &mut open {
+            Open::Message(message) => Some(message),
+            _ => None,
+        }) {
+            (message.title, message.text) = (title.clone(), text.clone());
+            message.buttons = vec!["W".repeat(40); 3];
+        }
+        for size in SIZES {
+            let c = open_this(situation, &known, &open, Theme::Light, size);
+            c.nothing_leaves();
+            assert!(c.app.window().size().width == size.0, "{}", c.what);
+        }
     }
 }
 

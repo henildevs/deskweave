@@ -66,7 +66,7 @@ pub struct Device {
     /// The last files that came from it.
     pub received: Vec<Line>,
     /// The last ones, the newest first.
-    pub messages: Vec<Message>,
+    pub message: Option<Message>,
     /// What was copied last, if it came from there.
     pub copied: Vec<Line>,
 }
@@ -105,6 +105,8 @@ pub struct Message {
     pub can_reply: bool,
     /// The answer, so far.
     pub typed: String,
+    /// A press of its page is on its way.
+    pub busy: bool,
 }
 
 /// What the user looks at. A `String` is the ID of a device.
@@ -445,7 +447,8 @@ fn answer(message: &Message) -> Part {
     if message.can_reply {
         lines.push(Line {
             value: message.typed.as_str().into(),
-            ..line(w::YOUR_ANSWER, "", LineKind::Name)
+            press: on("reply", press(w::SEND_IT, Act::Answer)),
+            ..line(w::YOUR_ANSWER, "", LineKind::Answer)
         });
         presses.push(on("reply", main(w::SEND_IT, Act::Answer)));
     }
@@ -497,9 +500,9 @@ fn one(known: &Known, device: &Device) -> Part {
     let mut part = said(name, text);
     let message = |m: &Message| Line {
         press: on(&m.version, press(w::OPEN, Act::Message)),
-        ..line(&m.title, &m.text, LineKind::Button)
+        ..line(&m.title, m.text.replace('\n', " "), LineKind::Button)
     };
-    part.messages = device.messages.iter().map(message).collect();
+    part.messages = device.message.iter().map(message).collect();
     if let Some(problem) = &device.problem {
         part.said.problem = problem.clone();
     }

@@ -311,6 +311,9 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 - **Clipboard:** "Text" or "Image, 1280 by 720", from where and when; "Show" fetches the text and hides it after 20 s,
   or when the window loses the focus.
 - **Phone:** its last message, reply in place, and "too late" keeps what was typed.
+  A page of its own holds the message as it was read, with the field for the answer: a newer one changes
+  nothing there until something is pressed. Only Return and "Send" send. With the switch off there is no
+  message in the window, and an open page of one closes.
 
 ## 06d: icon, login, pop-up
 

@@ -441,6 +441,12 @@ impl Desk {
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
         self.sending();
+        if let Open::Message(Message { device, .. }) = &self.open
+            && !answers::is_on(entry(&self.all, device), "notifications")
+        {
+            self.open = Open::Device(device.clone());
+            self.say(w::CHANGED.into());
+        }
         if self.known().devices.iter().all(|d| d.copied.is_empty()) {
             self.hide();
         }
@@ -912,7 +918,7 @@ impl Desk {
             }
             Act::Message => {
                 let known = self.known();
-                let mut messages = known.devices.into_iter().flat_map(|d| d.messages);
+                let mut messages = known.devices.into_iter().filter_map(|d| d.message);
                 if let Some(message) = messages.find(|m| m.version == of) {
                     self.open = Open::Message(message);
                 }
@@ -979,16 +985,17 @@ impl Desk {
 
     /// `of`: the version of the message, and what to do with it.
     fn answer(&mut self, of: &str) {
-        let Open::Message(message) = &self.open else {
+        let Open::Message(message) = &mut self.open else {
             return;
         };
         let Some((version, what)) = of.split_once(' ') else {
             return;
         };
         let (typed, n) = (message.typed.trim(), message.n);
-        if version != message.version || what == "reply" && typed.is_empty() {
+        if message.busy || version != message.version || what == "reply" && typed.is_empty() {
             return;
         }
+        message.busy = true;
         let mut args = json!({ "n": n, "version": version });
         let command = match what {
             "reply" => {
@@ -1005,11 +1012,11 @@ impl Desk {
         self.press(
             vec![("notifications", json!({ command: args }))],
             move |desk, said| {
-                let is_same = |m: &Message| m.n == n;
                 let open = match &mut desk.open {
-                    Open::Message(message) if is_same(message) => message,
+                    Open::Message(message) if message.n == n => message,
                     _ => return desk.complain(said),
                 };
+                open.busy = false;
                 let no = match said.first() {
                     Some(Err(no)) => no.why.clone(),
                     _ => {
@@ -1025,8 +1032,7 @@ impl Desk {
                 }
                 // What was typed stays. If the message is still there, the next press is for the new one.
                 let typed = std::mem::take(&mut open.typed);
-                let mut now = desk.known().devices.into_iter().flat_map(|d| d.messages);
-                let now = now.find(is_same);
+                let now = answers::message(&desk.all, |m| m["n"] == n);
                 if let Open::Message(message) = &mut desk.open {
                     *message = now.unwrap_or(message.clone());
                     message.typed = typed;
@@ -2185,29 +2191,52 @@ mod tests {
         assert!(nothing(&desk));
     }
 
+    /// The page of a message, opened as the user opens it.
+    fn with_a_message(text: &str) -> Desk {
+        let mut desk = beside();
+        let on = json!({ "notifications-receive": "on" });
+        desk.all["devices"]["devices"][0]["features"] = on;
+        desk.all["notifications"] = one("v2", text);
+        let known = desk.known();
+        let press = &view(&known, &desk.shown()).right.messages[0].press;
+        desk.act(press.act, &press.of);
+        desk
+    }
+    fn one(version: &str, text: &str) -> Value {
+        let one = |n: u64, version: &str, text: &str| {
+            json!({ "n": n, "version": version, "device": "b", "app": "Chat", "title": "Anna",
+                "text": text, "buttons": ["Mark as read"], "canReply": true })
+        };
+        json!({ "items": [one(2, version, text), one(1, "v1", "Older")] })
+    }
+    fn no(why: &str) -> Result<Value, No> {
+        Err(No {
+            why: why.into(),
+            text: String::new(),
+        })
+    }
+
     #[test]
     fn an_answer_goes_to_the_message_that_was_read() {
-        let mut device = asks("");
-        device["paired"] = json!(true);
-        let mut desk = desk(Step::Looking, device);
-        desk.open = Open::Device("b".into());
-        let one = |n: u64, version: &str| {
-            json!({ "n": n, "version": version, "device": "b", "app": "Chat", "title": "Anna",
-                "text": "At eight?", "buttons": ["Mark as read"], "canReply": true })
-        };
-        desk.all["notifications"] = json!({ "items": [one(3, "v3"), one(2, "v2")] });
-        let open = desk.known();
-        let line = &view(&open, &desk.shown()).right.messages[1];
-        desk.act(line.press.act, &line.press.of);
-        // A newer one comes on top while somebody types.
+        let mut desk = with_a_message("At eight?");
+        desk.act(Act::Answer, "v2 reply");
+        desk.act(Act::Name, " ");
+        desk.act(Act::Answer, "v2 reply");
+        assert_eq!(desk.tried, [], "nothing was typed");
+        // It changes while somebody types.
         desk.act(Act::Name, "yes");
-        desk.all["notifications"] = json!({ "items": [one(4, "v4"), one(2, "v2b")] });
+        desk.all["notifications"] = one("v3", "At nine?");
         let right = view(&desk.known(), &desk.shown()).right;
+        assert_eq!(right.said.text, "At eight?");
         assert_eq!(right.lines[0].value, "yes");
+        assert_eq!(right.lines[0].press.of, right.presses[0].of);
         for press in &right.presses[..3] {
             desk.act(press.act, &press.of);
+            // The second one of a double press.
+            desk.act(press.act, &press.of);
+            answer(&mut desk, no("offline"));
         }
-        desk.act(Act::Answer, "v4 reply");
+        desk.act(Act::Answer, "v3 reply");
         let command = |args| ("notifications", args);
         let expected = [
             command(json!({ "reply": { "n": 2, "version": "v2", "text": "yes" } })),
@@ -2215,9 +2244,55 @@ mod tests {
             command(json!({ "dismiss": { "n": 2, "version": "v2" } })),
         ];
         assert_eq!(desk.tried, expected);
-        desk.act(Act::Name, " ");
+        // Too late: the new one is there, with what was typed.
+        let newest = json!({ "n": 3, "version": "v1", "device": "b", "title": "Bob" });
+        let items = desk.all["notifications"]["items"].as_array_mut().unwrap();
+        items.insert(0, newest);
         desk.act(Act::Answer, "v2 reply");
-        assert_eq!(desk.tried.len(), 3, "nothing was typed");
+        answer(&mut desk, no("bad_state"));
+        let right = view(&desk.known(), &desk.shown()).right;
+        assert_eq!(right.said.text, "At nine?");
+        assert_eq!(right.lines[0].value, "yes");
+        // It is gone: nothing is lost either.
+        desk.act(Act::Answer, "v3 reply");
+        desk.all["notifications"] = json!({ "items": [] });
+        answer(&mut desk, no("not_found"));
+        let right = view(&desk.known(), &desk.shown()).right;
+        assert_eq!(right.lines[0].value, "yes");
+        desk.act(Act::Answer, "v3 reply");
+        answer(&mut desk, Ok(json!({})));
+        assert!(desk.open == Open::Device("b".into()));
+    }
+
+    #[test]
+    fn no_message_without_the_switch() {
+        for state in ["off", "locked", "not-built"] {
+            let mut desk = with_a_message("At eight?");
+            desk.act(Act::Name, "ye");
+            assert!(desk.known().devices[0].message.is_some());
+            let mut devices = desk.all["devices"].clone();
+            devices["devices"][0]["features"]["notifications-receive"] = json!(state);
+            desk.take(Answers(Instant::now(), vec![("devices", devices)]));
+            assert!(desk.known().devices[0].message.is_none());
+            assert!(desk.open == Open::Device("b".into()), "{state}");
+            assert!(
+                desk.bar.is_some(),
+                "what was typed does not go without a word"
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_is_safe_to_show() {
+        let desk = with_a_message("one\n\u{202e}two\u{2028}\u{7}\n\nthree");
+        let right = view(&desk.known(), &desk.shown()).right;
+        assert_eq!(right.said.text, "one\ntwo  \n\nthree");
+        let mut all = desk.all.clone();
+        let item = &mut all["notifications"]["items"][0];
+        (item["title"], item["text"]) = (json!("\u{3164}"), json!(""));
+        let known = answers::known(&all, 0);
+        let message = known.devices[0].message.as_ref().unwrap();
+        assert_eq!((&*message.title, &*message.text), ("Chat", ""));
     }
 
     #[test]
