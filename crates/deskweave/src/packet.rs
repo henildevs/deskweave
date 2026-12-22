@@ -206,7 +206,7 @@ impl Packet {
             .and_then(|v| u16::try_from(v).ok())
     }
 
-    pub fn with_payload_info(&mut self, size: usize, port: u16) {
+    pub fn with_payload_info(&mut self, size: u64, port: u16) {
         self.payload_size = i64::try_from(size).ok();
         let mut info = Map::new();
         info.insert("port".to_owned(), json!(port));

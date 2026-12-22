@@ -14,6 +14,7 @@ use rustls::{ClientConfig, ServerConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio_rustls::client::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::devices::LinkMsg;
@@ -127,12 +128,12 @@ pub enum PayloadError {
     NoPortAvailable,
     LinkClosed,
     InvalidSize,
-    TooLarge { size: usize, limit: usize },
+    TooLarge { size: u64, limit: u64 },
     InvalidPort(Option<u16>),
     Timeout,
     MissingCert,
     CertMismatch,
-    Truncated { expected: usize, got: usize },
+    Truncated { expected: u64, got: u64 },
     Io(std::io::Error),
 }
 
@@ -181,15 +182,9 @@ pub fn parse_payload_fields(
     if raw_size <= 0 {
         return Err(PayloadError::InvalidSize);
     }
-    let size = usize::try_from(raw_size).map_err(|_| PayloadError::TooLarge {
-        size: usize::MAX,
-        limit: max_bytes,
-    })?;
-    if size > max_bytes {
-        return Err(PayloadError::TooLarge {
-            size,
-            limit: max_bytes,
-        });
+    let (size, limit) = (raw_size.unsigned_abs(), max_bytes as u64);
+    if size > limit {
+        return Err(PayloadError::TooLarge { size, limit });
     }
     let port = packet
         .payload_port()
@@ -197,7 +192,8 @@ pub fn parse_payload_fields(
     if port < limits.port_min || port > limits.port_max {
         return Err(PayloadError::InvalidPort(Some(port)));
     }
-    Ok((size, port))
+    // Not above `max_bytes`, so it fits.
+    Ok((size as usize, port))
 }
 
 fn bind_payload_listener(limits: &PayloadLimits) -> Result<(TcpListener, u16), PayloadError> {
@@ -245,7 +241,7 @@ pub async fn offer(
         }
     };
 
-    packet.with_payload_info(bytes.len(), port);
+    packet.with_payload_info(bytes.len() as u64, port);
     if target
         .tx
         .send(LinkMsg::Send(packet::encode(&packet)))
@@ -330,20 +326,16 @@ pub async fn offer(
     }
 }
 
-/// Fetches a KDE Connect payload over a pinned TLS client socket.
+/// Opens the TLS client connection to a payload port of the peer.
 ///
-/// Refuses missing/zero/oversized `payloadSize` and out-of-range ports before connecting,
-/// verifies the TLS server certificate byte-for-byte against `link_cert`, and reads at most
-/// `payloadSize` bytes within `limits.timeout` as a single overall deadline.
-pub async fn fetch(
+/// The stream is returned only after the server certificate matched `link_cert` byte for byte.
+async fn dial(
     client_cfg: Arc<ClientConfig>,
     link_peer_ip: IpAddr,
+    port: u16,
     link_cert: &[u8],
-    packet: &Packet,
-    max_bytes: usize,
-    limits: &PayloadLimits,
-) -> Result<Vec<u8>, PayloadError> {
-    let (expected_len, port) = parse_payload_fields(packet, max_bytes, limits)?;
+    handshake_timeout: Duration,
+) -> Result<TlsStream<TcpStream>, PayloadError> {
     let ip = link_peer_ip.to_canonical();
     let addr = SocketAddr::new(ip, port);
 
@@ -363,8 +355,8 @@ pub async fn fetch(
 
     let connector = TlsConnector::from(client_cfg);
     let server_name = tls::peer_server_name(ip);
-    let mut tls_stream =
-        match tokio::time::timeout(HANDSHAKE_TIMEOUT, connector.connect(server_name, stream)).await
+    let tls_stream =
+        match tokio::time::timeout(handshake_timeout, connector.connect(server_name, stream)).await
         {
             Ok(Ok(s)) => s,
             Ok(Err(e)) => {
@@ -386,6 +378,25 @@ pub async fn fetch(
         return Err(PayloadError::CertMismatch);
     }
 
+    Ok(tls_stream)
+}
+
+/// Fetches a KDE Connect payload over a pinned TLS client socket.
+///
+/// Refuses missing/zero/oversized `payloadSize` and out-of-range ports before connecting,
+/// verifies the TLS server certificate byte-for-byte against `link_cert`, and reads at most
+/// `payloadSize` bytes within `limits.timeout` as a single overall deadline.
+pub async fn fetch(
+    client_cfg: Arc<ClientConfig>,
+    link_peer_ip: IpAddr,
+    link_cert: &[u8],
+    packet: &Packet,
+    max_bytes: usize,
+    limits: &PayloadLimits,
+) -> Result<Vec<u8>, PayloadError> {
+    let (expected_len, port) = parse_payload_fields(packet, max_bytes, limits)?;
+    let mut tls_stream = dial(client_cfg, link_peer_ip, port, link_cert, HANDSHAKE_TIMEOUT).await?;
+
     let result = tokio::time::timeout(limits.timeout, async {
         let mut out = Vec::with_capacity(expected_len.min(64 * 1024));
         let mut chunk = [0u8; 16 * 1024];
@@ -394,8 +405,8 @@ pub async fn fetch(
             let n = tls_stream.read(&mut chunk[..want]).await?;
             if n == 0 {
                 return Err(PayloadError::Truncated {
-                    expected: expected_len,
-                    got: out.len(),
+                    expected: expected_len as u64,
+                    got: out.len() as u64,
                 });
             }
             out.extend_from_slice(&chunk[..n]);

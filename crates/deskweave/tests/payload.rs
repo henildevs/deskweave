@@ -472,7 +472,7 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
     });
 
     let mut pkt = Packet::clipboard_file("1700000000001.png");
-    pkt.with_payload_info(data.len(), pmin);
+    pkt.with_payload_info(data.len() as u64, pmin);
     peer.send(&pkt);
 
     wait_until("daemon received 1 MiB image payload", || {
@@ -822,7 +822,7 @@ fn short_payload_errors_and_extra_bytes_are_stopped() {
                 tls_s.shutdown().await.expect("shutdown");
             });
             let mut pkt = Packet::clipboard_file("short.png");
-            pkt.with_payload_info(TINY_PNG.len(), pmin);
+            pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
             let err = payload::fetch(
                 Arc::clone(&cli_cfg),
                 IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -852,7 +852,7 @@ fn short_payload_errors_and_extra_bytes_are_stopped() {
                 let _ = tls_s.shutdown().await;
             });
             let mut pkt = Packet::clipboard_file("extra.png");
-            pkt.with_payload_info(TINY_PNG.len(), pmin);
+            pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
             let got = payload::fetch(
                 cli_cfg,
                 IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -915,7 +915,7 @@ fn oversized_declaration_and_out_of_range_port_not_fetched() {
     let cli_cfg = tls::build_client_config(cli_cert, cli_key).expect("cli");
     for bad_port in [0u16, 1738, 1765, 25000] {
         let mut p = Packet::clipboard_file("port.png");
-        p.with_payload_info(TINY_PNG.len(), bad_port);
+        p.with_payload_info(TINY_PNG.len() as u64, bad_port);
         let err = rt
             .block_on(payload::fetch(
                 Arc::clone(&cli_cfg),
@@ -1090,7 +1090,7 @@ fn fetch_refuses_payload_server_with_other_valid_cert() {
     });
 
     let mut pkt = Packet::clipboard_file("1700000000003.png");
-    pkt.with_payload_info(data.len(), pmin);
+    pkt.with_payload_info(data.len() as u64, pmin);
     peer.send(&pkt);
     srv_thread.join().expect("server thread joined");
     thread::sleep(Duration::from_millis(500));

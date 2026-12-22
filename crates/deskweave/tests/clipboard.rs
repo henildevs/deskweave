@@ -509,7 +509,7 @@ impl RawPeer {
             });
         });
         let mut pkt = Packet::clipboard_file(filename);
-        pkt.with_payload_info(size, port);
+        pkt.with_payload_info(size as u64, port);
         self.send(&pkt);
         h
     }
@@ -1516,7 +1516,7 @@ fn images_off_ignores_local_and_incoming_image() {
     .expect("bind");
     listener.set_nonblocking(true).expect("nonblock");
     let mut pkt = Packet::clipboard_file("123456.png");
-    pkt.with_payload_info(TINY_PNG.len(), pmin);
+    pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
     peer.send(&pkt);
 
     let deadline = Instant::now() + Duration::from_millis(500);
@@ -1683,7 +1683,7 @@ fn non_png_incoming_filename_ignored_without_fetch() {
     listener.set_nonblocking(true).expect("nonblock");
 
     let mut pkt = Packet::clipboard_file("private-notes.txt");
-    pkt.with_payload_info(TINY_PNG.len(), pmin);
+    pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
     peer.send(&pkt);
 
     wait_until("daemon logs ignored non-image clipboard file", || {
@@ -1751,7 +1751,7 @@ fn short_payload_leaves_clipboard_unchanged() {
         });
     });
     let mut pkt = Packet::clipboard_file("short.png");
-    pkt.with_payload_info(TINY_PNG.len(), pmin);
+    pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
     peer.send(&pkt);
     h.join().expect("short server joined");
 
