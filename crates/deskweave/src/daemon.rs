@@ -55,7 +55,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const UNKNOWN_CMD_LIMIT: usize = 64;
 const MAX_WATCHERS: usize = 4;
-/// The command `connect` waits this long for the device, and the attempt goes on after it.
+/// The command `connect` waits this long for the device, and then ends the attempt.
 const CONNECT_ANSWER: Duration = Duration::from_secs(5);
 const DEFAULT_PAIR_TIMEOUT_MS: u64 = 30_000;
 
