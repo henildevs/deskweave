@@ -204,6 +204,8 @@ impl Backend {
         let closed = async {
             match self {
                 #[cfg(target_os = "linux")]
+                Self::X11(b) => b.shutdown(),
+                #[cfg(target_os = "linux")]
                 Self::Wayland(b) => b.shutdown().await,
                 #[cfg(target_os = "macos")]
                 Self::Macos(b) => b.shutdown().await,

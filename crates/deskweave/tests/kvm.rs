@@ -729,6 +729,122 @@ fn kvm_x11_receive_off_works_even_if_it_cannot_be_saved() {
     let _ = daemon.stop();
 }
 
+#[cfg(target_os = "linux")]
+fn hold_key_a(peer: &mut PairedPeer, route: u32) {
+    let Value::Object(evs) = json!({"route": route, "events": [
+        {"seq": 1, "moveSeq": 0, "fence": [0, 0], "key": {"code": 30, "pressed": true}},
+    ]}) else {
+        unreachable!()
+    };
+    peer.send_packet(&Packet::new(packet::TYPE_KVM_EVENTS, evs));
+    wait_until("KEY_A is held on X11", || x11_key_pressed(30));
+}
+
+// Release everything also when the program ends: nobody else will.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_stopping_the_daemon_releases_held_keys() {
+    if !require_specific("kvm_x11_stop", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    // Xvfb resets, and forgets held keys, when its last client leaves.
+    let _x11 = x11rb::rust_connection::RustConnection::connect(None).expect("x11");
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    set_kvm_receive(&daemon, true);
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "6123456789abcdef0123456789abcdef");
+    peer.enter_and_get_lane_port(1, "left", 0.5);
+    hold_key_a(&mut peer, 1);
+    assert_eq!(daemon.stop().code(), Some(0));
+    wait_until("KEY_A is released by stopping", || !x11_key_pressed(30));
+}
+
+// A link gets its keys once. Off must not forget how far its numbers went.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_receive_off_and_on_keeps_the_lane_counters() {
+    if !require_specific("kvm_x11_off_on", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    set_kvm_receive(&daemon, true);
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "7123456789abcdef0123456789abcdef");
+    let port = peer.enter_and_get_lane_port(1, "left", 0.5);
+    assert_eq!(peer.ping(port), 1);
+    hold_key_a(&mut peer, 1);
+    set_kvm_receive(&daemon, false);
+    assert!(!x11_key_pressed(30));
+    set_kvm_receive(&daemon, true);
+    let port = peer.enter_and_get_lane_port(2, "left", 0.5);
+    assert_eq!(peer.ping(port), 2, "a nonce was used twice");
+    let _ = daemon.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_enter_is_answered_on_the_link_it_came_from() {
+    if !require_specific("kvm_x11_two_peers", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    set_kvm_receive(&daemon, true);
+    let mut a = PairedPeer::connect_and_pair(&daemon, "8123456789abcdef0123456789abcdef");
+    std::thread::sleep(Duration::from_millis(600)); // one connection per address per 500 ms
+    let mut b = PairedPeer::connect_and_pair(&daemon, "9123456789abcdef0123456789abcdef");
+    assert!(a.enter_and_get_lane_port(1, "left", 0.5) > 0);
+    assert!(b.enter_and_get_lane_port(1, "left", 0.5) > 0);
+    let _ = daemon.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_silence_releases_a_held_key() {
+    if !require_specific("kvm_x11_silence", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    set_kvm_receive(&daemon, true);
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "a123456789abcdef0123456789abcdef");
+    peer.enter_and_get_lane_port(1, "left", 0.5);
+    hold_key_a(&mut peer, 1);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while x11_key_pressed(30) {
+        assert!(Instant::now() < deadline, "silence did not release KEY_A");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = daemon.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_receive_on_survives_a_restart() {
+    if !require_specific("kvm_x11_restart", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let tmp = DaemonGuard::new_temp();
+    let dirs = ["config", "data", "run"].map(|n| tmp.path().join(n));
+    let [c, d, r] = dirs;
+    fs::create_dir_all(&c).expect("mkdir");
+    fs::write(
+        c.join("config.json"),
+        r#"{"deviceName":"K","mdns":false,"kvm":{"receive":true}}"#,
+    )
+    .expect("config");
+    let opts = DaemonOptions {
+        mdns: true,
+        ..DaemonOptions::default()
+    };
+    let mut daemon = DaemonGuard::start_with_dirs(tmp, opts, c, d, r);
+    wait_until("the X11 backend is open", || {
+        get_kvm_status(&daemon)["backend"] == "x11"
+    });
+    let _ = daemon.stop();
+}
+
 // A TLS 1.2 link gets no lane: its exporter does not reliably bind to the session. TLS still works.
 #[cfg(target_os = "linux")]
 #[test]
