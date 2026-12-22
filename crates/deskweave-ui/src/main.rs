@@ -422,7 +422,7 @@ impl Desk {
     /// Both said yes.
     fn agreed(&mut self, it: Other) {
         let device = entry(&self.all, &it.id);
-        let nothing = device["offers"].as_array().is_none_or(Vec::is_empty);
+        let nothing = together(&self.known(), &it.id).is_empty();
         let is_phone = answers::is_phone(device);
         // So that it keeps its colour when another one is forgotten.
         if let Some((colour, _)) = TONES.iter().find(|t| t.1 == it.tone)
@@ -727,24 +727,22 @@ impl Desk {
         }
     }
 
-    /// Everything that is offered. The one who asked gets the other computer on the right, the
+    /// Everything that the page names. The one who asked gets the other computer on the right, the
     /// other one on the left, so that both agree.
     fn all_three(&mut self, id: String) {
-        let offers = entry(&self.all, &id)["offers"].clone();
-        let mut steps = vec![("allow", json!({ "id": id, "features": offers }))];
+        let known = self.known();
+        let words = together(&known, &id);
+        let mut steps = vec![("allow", json!({ "id": id, "features": words }))];
         let first = if self.asked {
             Place::Right
         } else {
             Place::Left
         };
-        let known = self.known();
         let is_free = |place: &Place| known.devices.iter().all(|d| d.place != *place);
         let place = [first].into_iter().chain(PLACES).find(is_free);
         let has_none = known.device(&id).is_some_and(|d| d.place == Place::Nowhere);
         if has_none
-            && offers
-                .as_array()
-                .is_some_and(|o| o.contains(&json!("control")))
+            && words.contains(&"control")
             && let Some(place) = place
         {
             steps.push(("kvm", moved(&self.all, &id, place)));

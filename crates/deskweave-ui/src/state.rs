@@ -592,6 +592,14 @@ fn index<T: PartialEq>(all: &[T], one: T) -> i32 {
     all.iter().position(|a| *a == one).map_or(-1, |i| i as i32)
 }
 
+/// What a new device gets with one press. Never messages, and nothing that this window does not know.
+pub fn together(known: &Known, id: &str) -> Vec<&'static str> {
+    let all = ["control", "be-controlled", "clipboard", "files"];
+    let choices = known.device(id).map_or(&[][..], |d| &d.choices);
+    let words = choices.iter().map(|c| c.0);
+    words.filter(|word| all.contains(word)).collect()
+}
+
 /// Both halves. The left one is this computer, the right one the other.
 fn pair(known: &Known, step: &Step) -> (Part, Part) {
     let mut other = &Other::default();
@@ -694,15 +702,16 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         }
         Step::What(it) => {
             other = it;
+            let (names, mouse, turn_on) = w::these(&together(known, &it.id));
             let presses = vec![
-                on(&it.id, main(w::TURN_ON_ALL, Act::All)),
+                on(&it.id, main(turn_on, Act::All)),
                 on(&it.id, press(w::CHOOSE, Act::Choose)),
             ];
             (
                 said(w::WHAT_WORKS, w::ALL_OFF),
                 Part {
                     presses,
-                    ..said(w::ALL_THREE, "")
+                    ..said(names, mouse)
                 },
             )
         }
@@ -821,6 +830,45 @@ mod tests {
             assert_eq!(view.devices[0].line, w::come_back(back));
             assert!(!view.devices[0].pointer && view.devices[1].pointer);
         }
+    }
+
+    #[test]
+    fn one_press_turns_on_what_it_says_and_never_messages() {
+        let mut known = known();
+        let mut page = |words: &[&'static str]| {
+            known.devices[0].choices = words.iter().map(|w| (*w, Switch::Off)).collect();
+            let what = Step::What(Other {
+                id: "mac".into(),
+                ..Other::default()
+            });
+            let part = view(&known, &Open::Pair(what)).right;
+            let button = part.presses[0].text.to_string();
+            (
+                together(&known, "mac"),
+                part.said.title,
+                part.said.text,
+                button,
+            )
+        };
+        let all = [
+            "control",
+            "notifications",
+            "clipboard",
+            "files",
+            "be-controlled",
+        ];
+        let (words, title, text, button) = page(&all);
+        assert_eq!(words, ["control", "clipboard", "files", "be-controlled"]);
+        assert_eq!(title, "Mouse, clipboard and\u{a0}files");
+        assert_eq!(text, "Each can use the other's mouse and keyboard.");
+        assert_eq!(button, "Turn on all three");
+        let (_, title, text, button) = page(&["notifications", "clipboard", "files"]);
+        assert_eq!((&*title, &*text), ("Clipboard and\u{a0}files", ""));
+        assert_eq!(button, "Turn on both");
+        let (_, title, text, button) = page(&["be-controlled"]);
+        assert_eq!((&*title, &*button), ("Mouse", "Turn it on"));
+        assert_eq!(text, "Its mouse and keyboard work here too.");
+        assert_eq!(page(&["notifications"]).0, Vec::<&str>::new());
     }
 
     #[test]

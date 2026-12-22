@@ -44,8 +44,37 @@ pub const WAITING: &str = "Waiting for you";
 pub const CANCEL: &str = "Cancel";
 pub const WHAT_WORKS: &str = "What should work between\u{a0}them?";
 pub const ALL_OFF: &str = "Everything is off until you say so.";
-pub const ALL_THREE: &str = "Mouse, clipboard and\u{a0}files";
-pub const TURN_ON_ALL: &str = "Turn on all three";
+/// What one press turns on: its names, what that means, and the button.
+pub fn these(words: &[&str]) -> (String, &'static str, &'static str) {
+    let has = |word| words.contains(&word);
+    let (there, here) = (has("control"), has("be-controlled"));
+    let names = [
+        ("Mouse", there || here),
+        ("Clipboard", has("clipboard")),
+        ("Files", has("files")),
+    ];
+    let names: Vec<_> = names.iter().filter(|n| n.1).map(|n| n.0).collect();
+    let mouse = match (there, here) {
+        (true, true) => "Each can use the other's mouse and keyboard.",
+        (true, false) => "Your mouse and keyboard work there too.",
+        (false, true) => "Its mouse and keyboard work here too.",
+        _ => "",
+    };
+    let lower = |i: usize| names[i].to_lowercase();
+    match names.len() {
+        0 => Default::default(),
+        1 => (names[0].into(), mouse, "Turn it on"),
+        2 => (
+            format!("{} and\u{a0}{}", names[0], lower(1)),
+            mouse,
+            "Turn on both",
+        ),
+        _ => {
+            let names = format!("{}, {} and\u{a0}{}", names[0], lower(1), lower(2));
+            (names, mouse, "Turn on all three")
+        }
+    }
+}
 pub const CHOOSE: &str = "Let me choose";
 pub const ASKS_YOU_THERE: &str = "It asks you there.";
 pub const LATER: &str = "Later";
