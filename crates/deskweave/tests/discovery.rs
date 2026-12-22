@@ -100,7 +100,7 @@ impl Pair {
     }
 
     /// Also with the port for mDNS answers.
-    #[cfg(all(feature = "mdns", target_os = "linux"))]
+    #[cfg(feature = "mdns")]
     fn with_mdns(id: char) -> (Self, u16) {
         let port = free_udp_port();
         let options = DaemonOptions {
@@ -296,9 +296,9 @@ fn a_kde_connect_that_cannot_be_called_is_asked_only_a_few_times() {
     let pair = Pair::new('0');
     let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
     udp.set_nonblocking(true).expect("nonblocking");
-    let asked = |time| {
+    let asked = |time, enough| {
         let (mut count, start) = (0, Instant::now());
-        while start.elapsed() < Duration::from_millis(time) {
+        while start.elapsed() < Duration::from_millis(time) && count < enough {
             drop(pair.announce_from(&udp, false)); // nobody listens any more: the call fails
             thread::sleep(Duration::from_millis(20));
             while udp.recv(&mut [0; 8192]).is_ok() {
@@ -307,7 +307,7 @@ fn a_kde_connect_that_cannot_be_called_is_asked_only_a_few_times() {
         }
         count
     };
-    assert_eq!(asked(7000), PAIR_FAIL_LIMIT);
+    assert_eq!(asked(7000, usize::MAX), PAIR_FAIL_LIMIT);
 
     let own = make_cert_with_cn(&pair.id);
     let capabilities = common::capabilities();
@@ -319,7 +319,7 @@ fn a_kde_connect_that_cannot_be_called_is_asked_only_a_few_times() {
         own,
     ));
     wait_until("the end of the link", || pair.log_has("disconnected"));
-    assert!(asked(3000) > 0, "it could be reached meanwhile");
+    assert!(asked(3000, 1) > 0, "it could be reached meanwhile");
 }
 
 /// A port where every call is handled by `handle`, in a thread of its own.
@@ -436,33 +436,57 @@ fn announcements_cannot_make_us_flood_an_address_with_calls() {
     assert!((1..=most).contains(&calls), "{calls} calls");
 }
 
-/// One packet can name many devices, and nobody has to answer our calls.
-#[cfg(feature = "mdns")]
-#[test]
-fn made_up_devices_cannot_make_us_call_without_end() {
-    let mdns_port = free_udp_port();
-    let _daemon = DaemonGuard::start(DaemonOptions {
-        mdns: true,
-        mdns_port: Some(mdns_port),
-        ..DaemonOptions::default()
-    });
+/// Made-up devices with one address, and nobody has to answer our calls. `announce` gets the ID and
+/// the port of each. A call counts until it ends, and not any longer.
+fn only_a_few_calls_stay_open(devices: u64, time: Duration, announce: impl Fn(&str, u16)) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.set_nonblocking(true).expect("nonblocking");
     let port = listener.local_addr().expect("address").port();
-    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
-    for n in 0..50 {
-        let id = format!("{n:032}");
-        let answer = deskweave::mdns::build_response(&id, "Peer", "phone", port, &[], 120);
-        udp.send_to(&answer, ("127.0.0.1", mdns_port))
-            .expect("announce");
-    }
     let mut calls = Vec::new();
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(1000) {
+    for n in 0..devices {
+        announce(&format!("{n:032}"), port);
+        thread::sleep(time / u32::try_from(devices).expect("small"));
         calls.extend(listener.accept());
-        thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(calls.len(), MAX_CALLS_PER_SENDER);
+
+    drop(calls);
+    let last = "z".repeat(32);
+    wait_until("a call to the last device", || {
+        announce(&last, port);
+        thread::sleep(Duration::from_millis(100));
+        listener.accept().is_ok_and(|(mut call, _)| {
+            call.set_nonblocking(false).expect("blocking");
+            let mut identity = [0; 1024];
+            let len = call.read(&mut identity).expect("an identity");
+            String::from_utf8_lossy(&identity[..len]).contains(&last)
+        })
+    });
+}
+
+#[test]
+fn made_up_devices_cannot_make_us_call_without_end() {
+    let pair = Pair::new('0');
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    // One announcement per address in 500 ms.
+    only_a_few_calls_stay_open(7, Duration::from_millis(3600), |id, port| {
+        let announcement = packet::encode(&Packet::udp_announcement(id, "Peer", port));
+        udp.send_to(&announcement, ("127.0.0.1", pair.udp_port))
+            .expect("announce");
+    });
+}
+
+/// One packet can name many devices.
+#[cfg(feature = "mdns")]
+#[test]
+fn made_up_devices_in_mdns_cannot_make_us_call_without_end() {
+    let (_pair, mdns_port) = Pair::with_mdns('0');
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    only_a_few_calls_stay_open(150, Duration::from_millis(1500), |id, port| {
+        let answer = deskweave::mdns::build_response(id, "Peer", "phone", port, &[], 120);
+        udp.send_to(&answer, ("127.0.0.1", mdns_port))
+            .expect("announce");
+    });
 }
 
 /// They also must not fill the list of the devices that we have just called.
@@ -641,6 +665,24 @@ fn gets_in(pair: &Pair, mut attack: impl FnMut() + Send) -> (bool, bool) {
         done.store(true, Ordering::Relaxed);
         (accepted, listener.accept().is_ok())
     })
+}
+
+/// The device has gone without a word, for example because its Wi-Fi is off.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_old_link_does_not_help_a_false_device_to_keep_the_real_one_out() {
+    let pair = Pair::new('z');
+    let own = make_cert_with_cn(&pair.id);
+    let _dead = link(pair.daemon_calls(), &pair.id, own);
+    wait_until("the link", || pair.log_has("connected \"Peer\""));
+    thread::sleep(3 * RATE_LIMIT_WINDOW);
+    let mut false_one = connect_from_elsewhere(&pair);
+    let identity = Packet::connection_identity(&pair.id, "False", None);
+    false_one
+        .write_all(&packet::encode(&identity))
+        .expect("send");
+    thread::sleep(Duration::from_millis(100));
+    assert!(pair.is_accepted(&mut pair.connect(), true));
 }
 
 /// Everybody in the network can learn the ID of a paired device, and say that he is that device.
