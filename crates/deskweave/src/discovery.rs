@@ -173,7 +173,13 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
         let ctx_clone = Rc::clone(&ctx);
 
         tokio::task::spawn_local(async move {
-            if !link::call(&ctx_clone, connect_addr, &device_id, proto).await {
+            if link::call(&ctx_clone, connect_addr, &device_id, proto).await {
+                return;
+            }
+            // Rarely: if no call works in either direction, each side would ask the other for ever.
+            let asked = (ctx_clone.registry.borrow_mut().asked_back)
+                .limited((sender_ip, device_id.clone()), Instant::now());
+            if !asked {
                 let pkt = Packet::udp_announcement(
                     &ctx_clone.identity.device_id,
                     &ctx_clone.identity.device_name,
@@ -183,8 +189,8 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
                 if let Err(e) = sock_clone.send_to(&payload, reverse_addr).await {
                     debug!("failed to send reverse-connection announcement to {reverse_addr}: {e}");
                 }
-                link::call_again(&ctx_clone, connect_addr, &device_id, proto).await;
             }
+            link::call_again(&ctx_clone, connect_addr, &device_id, proto).await;
         });
     }
 }

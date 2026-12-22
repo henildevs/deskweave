@@ -119,11 +119,14 @@ impl Pair {
 
     /// Announces the device. The daemon calls the returned listener.
     fn announce(&self) -> TcpListener {
+        self.announce_from(&UdpSocket::bind("127.0.0.1:0").expect("bind"))
+    }
+
+    fn announce_from(&self, udp: &UdpSocket) -> TcpListener {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().expect("address").port();
         let announcement = packet::encode(&Packet::udp_announcement(&self.id, "Peer", port));
-        let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
         udp.send_to(&announcement, ("127.0.0.1", self.udp_port))
             .expect("announce");
         listener
@@ -167,12 +170,15 @@ const CALLED_US: &str = "the device has called us";
 #[test]
 fn of_two_crossed_calls_the_one_from_the_lower_id_stays() {
     let lower = Pair::new('0');
-    let its_call = lower.daemon_calls();
+    let listener = lower.announce();
+    let its_call = Pair::answer(&listener);
     let mut call = lower.connect(); // open until the end: losing it is a warning too
     assert!(lower.is_accepted(&mut call, true));
     drop(its_call); // refused by the device: no reason for a warning
     wait_until("the end of the daemon's call", || lower.log_has(CALLED_US));
     assert!(!lower.log_has(FAILED));
+    thread::sleep(Duration::from_millis(1300));
+    assert!(listener.accept().is_err(), "it did not fail");
 
     let higher = Pair::new('z');
     let its_call = higher.daemon_calls();
@@ -194,18 +200,25 @@ fn after_a_failed_call_the_device_may_call_at_once() {
 #[test]
 fn a_failed_call_is_tried_once_more() {
     // If both are calling, the higher ID goes first.
-    for (id, wait) in [('0', 500), ('z', 1100)] {
+    let tried = |id, wait| {
         let pair = Pair::new(id);
         let listener = pair.announce();
         let start = Instant::now();
         drop(Pair::answer(&listener));
         drop(Pair::answer(&listener));
         assert!(start.elapsed() >= Duration::from_millis(wait), "{id}");
-        thread::sleep(Duration::from_millis(1500));
+        thread::sleep(Duration::from_millis(2500));
         assert!(listener.accept().is_err(), "a third call");
-    }
+    };
+    thread::scope(|s| {
+        s.spawn(|| tried('0', 1000));
+        s.spawn(|| tried('z', 2100));
+    });
+}
 
-    // Not if the device has called in between. A firewall may keep our call open until then.
+/// A firewall may keep our call open until the device has called.
+#[test]
+fn a_device_that_has_called_is_not_called_once_more() {
     let pair = Pair::new('0');
     let listener = pair.announce();
     let call = Pair::answer(&listener);
@@ -216,8 +229,67 @@ fn a_failed_call_is_tried_once_more() {
     thread::sleep(Duration::from_millis(600)); // the failure is no longer that of a crossed call
     drop(call);
     wait_until("the failed call", || pair.log_has(FAILED));
-    thread::sleep(Duration::from_millis(900));
+    thread::sleep(Duration::from_millis(1300));
     assert!(listener.accept().is_err());
+}
+
+/// A firewall may also let the call through and stay silent.
+#[test]
+fn a_call_without_an_answer_is_tried_once_more() {
+    let pair = Pair::new('0');
+    let listener = pair.announce();
+    let _silent = Pair::answer(&listener);
+    drop(Pair::answer(&listener));
+}
+
+/// Else two devices that both cannot be called would ask each other for ever.
+#[test]
+fn a_device_is_asked_to_call_us_only_once_in_a_while() {
+    let pair = Pair::new('0');
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    udp.set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("read timeout");
+    let listener = pair.announce_from(&udp);
+    drop(Pair::answer(&listener));
+    assert!(udp.recv(&mut [0; 8192]).is_ok(), "asked");
+    drop(Pair::answer(&listener));
+    thread::sleep(Duration::from_millis(600)); // one call to a device in 500 ms
+    drop(Pair::answer(&pair.announce_from(&udp)));
+    assert!(udp.recv(&mut [0; 8192]).is_err(), "asked again");
+}
+
+/// Two real daemons. The firewall of the one with the higher ID ends every call to it.
+#[test]
+fn a_firewall_on_one_side_does_not_keep_two_daemons_apart() {
+    let mut pair = [(); 2].map(|()| {
+        let udp_port = free_udp_port();
+        let daemon = DaemonGuard::start(DaemonOptions {
+            udp_port: udp_port.to_string(),
+            ..DaemonOptions::default()
+        });
+        (daemon, udp_port)
+    });
+    pair.sort_by(|a, b| a.0.device_id.cmp(&b.0.device_id));
+    let [(low, low_udp), (high, high_udp)] = pair;
+    let firewall = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let firewall_port = firewall.local_addr().expect("address").port();
+    thread::spawn(move || firewall.incoming().for_each(drop));
+
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    for (id, tcp_port, to) in [
+        (&high.device_id, firewall_port, low_udp),
+        (&low.device_id, low.tcp_port, high_udp),
+    ] {
+        let announcement = packet::encode(&Packet::udp_announcement(id, "Peer", tcp_port));
+        udp.send_to(&announcement, ("127.0.0.1", to))
+            .expect("announce");
+    }
+    wait_until("both are connected", || {
+        [(&low, &high), (&high, &low)].iter().all(|(a, b)| {
+            a.find_device(&b.device_id)
+                .is_some_and(|d| d["connected"] == true)
+        })
+    });
 }
 
 /// The end of an old call says nothing about the one that runs now.
@@ -265,7 +337,7 @@ fn announcements_cannot_make_us_flood_an_address_with_calls() {
 
     let mut calls = 0;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(2500) {
+    while start.elapsed() < Duration::from_millis(3000) {
         announce().expect("announce");
         thread::sleep(Duration::from_millis(1));
         // Each call fails at once.

@@ -27,8 +27,9 @@ use crate::tls;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const IDENTITY_TIMEOUT: Duration = Duration::from_secs(1);
-/// Longer than [`crate::limits::RATE_LIMIT_WINDOW`], here and on the device.
-const CALL_AGAIN_AFTER: Duration = Duration::from_millis(600);
+/// Longer than any device refuses another call: 500 ms here, 1 s on Android
+/// (`MILLIS_DELAY_BETWEEN_CONNECTIONS_TO_SAME_DEVICE`).
+const CALL_AGAIN_AFTER: Duration = Duration::from_millis(1100);
 
 pub enum ReadLine {
     Eof,
@@ -106,6 +107,9 @@ pub fn configure_tcp(stream: &TcpStream) {
 /// Calls a device that announced itself. If this returns `false`, use [`call_again`].
 pub async fn call(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, version: u16) -> bool {
     let (target, now) = (Some((id.to_owned(), version)), Instant::now());
+    if (ctx.registry.borrow().incoming_id_limiter).recent(&id.to_owned(), now) {
+        return true; // it has called us since we heard of it
+    }
     let _ = (ctx.registry.borrow_mut().our_calls).limited(id.to_owned(), now);
     let answered = connect_outgoing(Rc::clone(ctx), addr, target).await;
     if !answered {
