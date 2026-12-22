@@ -22,11 +22,16 @@ pub const TYPE_CLIPBOARD_CONNECT: &str = "kdeconnect.clipboard.connect";
 pub const TYPE_CLIPBOARD_FILE: &str = "kdeconnect.clipboard.file";
 pub const TYPE_SHARE: &str = "kdeconnect.share.request";
 pub const TYPE_SHARE_UPDATE: &str = "kdeconnect.share.request.update";
+pub const KVM_PREFIX: &str = "deskweave.kvm.";
 pub const TYPE_KVM_ENTER: &str = "deskweave.kvm.enter";
 pub const TYPE_KVM_LEAVE: &str = "deskweave.kvm.leave";
 pub const TYPE_KVM_EVENTS: &str = "deskweave.kvm.events";
 pub const TYPE_KVM_MOVE: &str = "deskweave.kvm.move";
 pub const TYPE_KVM_LANE: &str = "deskweave.kvm.lane";
+pub const TYPE_KVM_RETURN: &str = "deskweave.kvm.return";
+pub const TYPE_KVM_LOCK: &str = "deskweave.kvm.lock";
+pub const TYPE_KVM_PING: &str = "deskweave.kvm.ping";
+pub const TYPE_KVM_PONG: &str = "deskweave.kvm.pong";
 
 /// The packet types that we list in our identity packet.
 pub struct Capabilities {
@@ -194,10 +199,14 @@ impl Packet {
         Self::new(TYPE_CLIPBOARD_FILE, body)
     }
 
-    pub fn kvm_lane(lane_port: u16) -> Self {
-        let mut body = Map::new();
-        body.insert("lanePort".to_owned(), json!(lane_port));
-        Self::new(TYPE_KVM_LANE, body)
+    /// A `deskweave.kvm.*` packet for `route`, with the other fields in `body`.
+    pub fn kvm(packet_type: &str, route: u32, mut body: Value) -> Self {
+        body["route"] = json!(route);
+        let body = match body {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        Self::new(packet_type, body)
     }
 
     pub fn payload_port(&self) -> Option<u16> {

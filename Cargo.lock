@@ -279,7 +279,9 @@ version = "0.1.0"
 dependencies = [
  "deskweave-core",
  "env_logger",
+ "futures-core",
  "if-addrs",
+ "input-capture",
  "input-emulation",
  "input-event",
  "libc",
@@ -636,6 +638,35 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown",
+]
+
+[[package]]
+name = "input-capture"
+version = "0.4.0"
+source = "git+https://github.com/feschber/lan-mouse?rev=e2b0f9b423b23bf9e9603422eda9872f4dd577ee#e2b0f9b423b23bf9e9603422eda9872f4dd577ee"
+dependencies = [
+ "ashpd",
+ "async-trait",
+ "bitflags",
+ "core-foundation",
+ "core-foundation-sys",
+ "core-graphics",
+ "futures",
+ "futures-core",
+ "input-event",
+ "keycode",
+ "libc",
+ "log",
+ "once_cell",
+ "reis",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "windows",
 ]
 
 [[package]]
@@ -1390,6 +1421,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
+ "tokio",
+]
+
+[[package]]
+name = "tokio-util"
+version = "0.7.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ae9cec805b01e8fc3fd2fe289f89149a9b66dd16786abd8b19cfa7b48cb0098"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "futures-sink",
+ "pin-project-lite",
  "tokio",
 ]
 

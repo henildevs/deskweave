@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,7 +30,9 @@ Commands:
   files folder <path>|default       Choose the folder for received files
   files cancel <number>             Stop a transfer
   files text                        Print the last received text
-  kvm [receive on|off]              Show or toggle mouse and keyboard receiving
+  kvm [receive|send on|off]         Show or toggle being driven, and driving others
+  kvm place <device> <edge>         Say at which edge a computer is: left, right, top or bottom
+  kvm unplace <device>              Take a computer away from its edge
   features [--json]                 List every feature and whether it is on
   feature on|off <id>               Turn a feature on or off
 A <device> is a name, an ID, or the start of an ID (4 characters or more).
@@ -165,6 +167,31 @@ fn device_args(dev: &Value, word: &str) -> Map<String, Value> {
     Map::from_iter([field("id", "id"), field("code", "verification")])
 }
 
+const SAME_CODE: &str = "several requests have this code: reject them all and ask again";
+const SAME_NAME: &str = "several devices match; use the whole ID:";
+
+fn ambiguous(error: &str, devices: &[&Value]) -> ExitCode {
+    eprintln!("error: {error}");
+    for dev in devices {
+        eprintln!("  {}  {}", text(dev, "id"), text(dev, "name"));
+    }
+    ExitCode::from(1)
+}
+
+/// The ID of the device that the user means, for `kvm place` (only a paired one) and `kvm
+/// unplace`. What fits none goes to the daemon as it is, which says what is wrong.
+fn device_id(sock_path: &Path, cmd: &str, word: &str) -> Result<String, ExitCode> {
+    let result = call_daemon(sock_path, "devices", Map::new())?;
+    let devices = result["devices"].as_array().into_iter().flatten();
+    let devices = devices.filter(|d| cmd == "unplace" || d["paired"] == true);
+    let devices: Vec<Value> = devices.cloned().collect();
+    match find(&devices, cmd, word)[..] {
+        [] => Ok(word.to_owned()),
+        [dev] => Ok(text(dev, "id").to_owned()),
+        ref several => Err(ambiguous(SAME_NAME, several)),
+    }
+}
+
 /// `pair`, `accept`, `reject`, `unpair` and `ping`.
 fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
     let by_code = matches!(cmd, "accept" | "reject");
@@ -181,18 +208,7 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
         [] => &Value::Null, // the daemon says what is wrong
         [dev] => dev,
         ref several => {
-            eprintln!(
-                "error: {}",
-                if by_code {
-                    "several requests have this code: reject them all and ask again"
-                } else {
-                    "several devices match; use the whole ID:"
-                }
-            );
-            for dev in several {
-                eprintln!("  {}  {}", text(dev, "id"), text(dev, "name"));
-            }
-            return ExitCode::from(1);
+            return ambiguous(if by_code { SAME_CODE } else { SAME_NAME }, several);
         }
     };
     if !dev.is_null() && text(dev, "id") != word {
@@ -401,12 +417,9 @@ fn cmd_clipboard(sock_path: &Path, set_sync: Option<bool>, set_images: Option<bo
     }
 }
 
-fn cmd_kvm(sock_path: &Path, set_receive: Option<bool>) -> ExitCode {
-    let mut args = Map::new();
-    if let Some(enabled) = set_receive {
-        args.insert("receive".to_owned(), json!(enabled));
-    }
-    let result = match call_daemon(sock_path, "kvm", args) {
+fn cmd_kvm(sock_path: &Path, change: Option<(&str, Value)>) -> ExitCode {
+    let change = change.map(|(name, value)| (name.to_owned(), value));
+    let result = match call_daemon(sock_path, "kvm", change.into_iter().collect()) {
         Ok(r) => r,
         Err(code) => return code,
     };
@@ -427,12 +440,29 @@ fn cmd_kvm(sock_path: &Path, set_receive: Option<bool>) -> ExitCode {
                 "receive {recv_str}, backend {backend_name}{reason}, lane port {port}, sessions {}",
                 sess.len()
             );
+            print_kvm_send(&result);
             ExitCode::SUCCESS
         }
         _ => {
             eprintln!("error: bad response from deskweaved");
             ExitCode::from(1)
         }
+    }
+}
+
+fn print_kvm_send(result: &Value) {
+    let text = |name: &str| result.get(name).and_then(Value::as_str);
+    let send = if result["send"] == true { "on" } else { "off" };
+    let reason = text("captureReason").map(|r| format!(" ({r})"));
+    println!(
+        "send {send}, capture {}{}, {}",
+        text("capture").unwrap_or("none"),
+        reason.unwrap_or_default(),
+        text("state").unwrap_or("home"),
+    );
+    let neighbours = result.get("neighbours").and_then(Value::as_object);
+    for (edge, device) in neighbours.into_iter().flatten() {
+        println!("  {edge}: {}", device.as_str().unwrap_or_default());
     }
 }
 
@@ -716,14 +746,25 @@ fn main() -> ExitCode {
             Ok(p) => cmd_kvm(&p, None),
             Err(code) => code,
         },
-        ["kvm", "receive", "on"] => match sock_path() {
-            Ok(p) => cmd_kvm(&p, Some(true)),
+        ["kvm", switch @ ("receive" | "send"), on @ ("on" | "off")] => match sock_path() {
+            Ok(p) => cmd_kvm(&p, Some((switch, json!(*on == "on")))),
             Err(code) => code,
         },
-        ["kvm", "receive", "off"] => match sock_path() {
-            Ok(p) => cmd_kvm(&p, Some(false)),
-            Err(code) => code,
-        },
+        ["kvm", "place", device @ .., edge] if !device.is_empty() => {
+            let place = |p: PathBuf| {
+                let place =
+                    json!({ "device": device_id(&p, "place", &device.join(" "))?, "edge": edge });
+                Ok(cmd_kvm(&p, Some(("place", place))))
+            };
+            sock_path().and_then(place).unwrap_or_else(|code| code)
+        }
+        ["kvm", "unplace", device @ ..] if !device.is_empty() => {
+            let unplace = |p: PathBuf| {
+                let id = device_id(&p, "unplace", &device.join(" "))?;
+                Ok(cmd_kvm(&p, Some(("unplace", json!(id)))))
+            };
+            sock_path().and_then(unplace).unwrap_or_else(|code| code)
+        }
         ["features"] => match sock_path() {
             Ok(p) => cmd_features(&p, false),
             Err(code) => code,

@@ -16,6 +16,17 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
+# The libraries for the desktop's portals and for Wayland input: small instead of fast saves
+# 300 KB. They carry at most some hundred small messages in a second.
+[profile.release.package]
+ashpd.opt-level = "s"
+input-capture.opt-level = "s"
+input-emulation.opt-level = "s"
+reis.opt-level = "s"
+zbus.opt-level = "s"
+zbus_names.opt-level = "s"
+zvariant.opt-level = "s"
+
 # For CI jobs that check behaviour, not size or speed: builds in a fraction of the time.
 [profile.interop]
 inherits = "release"

@@ -1280,9 +1280,8 @@ fn enable_clipboard_images(daemon: &DaemonGuard, mode: &str) {
 }
 
 fn free_payload_port_range() -> (u16, u16) {
-    let first = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe");
-    let base = first.local_addr().expect("probe addr").port();
-    (base, base.saturating_add(4))
+    let base = common::free_ports(5);
+    (base, base + 4)
 }
 
 #[cfg(target_os = "linux")]

@@ -29,6 +29,8 @@ use crate::files::Files;
 use crate::fsutil;
 use crate::identity::{self, Config};
 #[cfg(feature = "kvm")]
+use crate::kvm::parse_edge;
+#[cfg(feature = "kvm")]
 use crate::kvm::service::KvmService;
 use crate::link::{self, LinkContext, ReadLine, read_line_limited};
 #[cfg(feature = "mdns")]
@@ -216,7 +218,7 @@ struct AppState {
     clipboard: Rc<ClipboardController>,
     #[cfg(feature = "files")]
     files: Result<Rc<Files>, Refusal>,
-    /// Runs also while receiving is off, but not if it is locked off.
+    /// Runs also while sending and receiving are off, but not if both are locked off.
     #[cfg(feature = "kvm")]
     kvm: Result<KvmService, Refusal>,
 }
@@ -374,7 +376,7 @@ async fn change_section(
         #[cfg(feature = "kvm")]
         "kvm" => {
             if let Ok(kvm) = &app.kvm {
-                kvm.set_receive(app.features.config().kvm.receive).await;
+                kvm.apply(app.features.config().kvm, turns_on).await;
             }
         }
         _ => {}
@@ -505,23 +507,87 @@ async fn files_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refu
     Ok(files.status().await)
 }
 
-/// The `kvm` command: turns receiving on or off if asked to, and returns the status.
+/// The `kvm` command: changes one setting if asked to, and returns the status.
 #[cfg(feature = "kvm")]
 async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
-    let [receive] = switches(req, ["receive"])?;
+    let bad_args = |msg: &str| Refusal(ErrorCode::BadArgs, msg.to_owned());
+    let [receive, send] = switches(req, ["receive", "send"])?;
+    let (place, unplace) = (req.args.get("place"), req.args.get("unplace"));
+    let given = [
+        receive.is_some(),
+        send.is_some(),
+        place.is_some(),
+        unplace.is_some(),
+    ];
+    if given.iter().filter(|given| **given).count() > 1 {
+        return Err(bad_args("change one setting per request"));
+    }
     let kvm = app.kvm.as_ref().map_err(Clone::clone)?;
     let mut warning = None;
-    if let Some(on) = receive {
-        warning = change_section(app, "kvm", on, |config| {
-            app.features
-                .switch(config, features::KVM_RECEIVE, on)
-                .map(|_| ())
+    for (id, on) in [(features::KVM_RECEIVE, receive), (features::KVM_SEND, send)] {
+        if let Some(on) = on {
+            let switch = |config: &mut Config| app.features.switch(config, id, on).map(|_| ());
+            warning = change_section(app, "kvm", on, switch).await?;
+        }
+    }
+    if let Some(place) = place {
+        let text = |name| place.get(name).and_then(Value::as_str);
+        let device = text("device").ok_or_else(|| bad_args("missing or invalid 'device'"))?;
+        let edge = text("edge").filter(|edge| parse_edge(edge).is_some());
+        let edge = edge.ok_or_else(|| bad_args("'edge' must be left, right, top or bottom"))?;
+        app.features.check(features::KVM_SEND)?;
+        let registry = &app.link_ctx.registry;
+        if !registry
+            .borrow()
+            .devices
+            .get(device)
+            .is_some_and(|d| d.paired)
+        {
+            let msg = "device is not paired".to_owned();
+            return Err(Refusal(ErrorCode::NotFound, msg));
+        }
+        change_section(app, "kvm", true, |config| {
+            let neighbours = &mut config.kvm.neighbours;
+            neighbours.retain(|_, placed| placed != device);
+            neighbours.insert(edge.to_owned(), device.to_owned());
+            Ok(())
+        })
+        .await?;
+    }
+    if let Some(device) = unplace {
+        let device = device.as_str();
+        let device = device.ok_or_else(|| bad_args("'unplace' must be a device ID"))?;
+        warning = change_section(app, "kvm", false, |config| {
+            let neighbours = &mut config.kvm.neighbours;
+            let before = neighbours.len();
+            neighbours.retain(|_, placed| placed != device);
+            if neighbours.len() == before {
+                let msg = "this device is at no edge".to_owned();
+                return Err(Refusal(ErrorCode::NotFound, msg));
+            }
+            Ok(())
         })
         .await?;
     }
     let stopping = || Refusal(ErrorCode::BadState, "daemon is stopping".to_owned());
     let status = kvm.status().await.ok_or_else(stopping)?;
     Ok(with_warning(status, warning))
+}
+
+/// Saves that the emergency keys turned sending off.
+#[cfg(feature = "kvm")]
+async fn save_emergencies(app: Rc<AppState>) {
+    let Ok(kvm) = &app.kvm else { return };
+    loop {
+        kvm.emergency().await;
+        let off = |config: &mut Config| {
+            config.kvm.send = false;
+            Ok(())
+        };
+        if let Ok(Some(warning)) = change_section(&app, "kvm", false, off).await {
+            warn!("kvm: sending is off, but {warning}");
+        }
+    }
 }
 
 async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, bool) {
@@ -958,7 +1024,8 @@ async fn serve(
     #[cfg(feature = "kvm")]
     let kvm = features
         .check(features::KVM_RECEIVE)
-        .map(|_| KvmService::start(&link_ctx.registry, user_cfg.kvm.receive));
+        .or_else(|refusal| features.check(features::KVM_SEND).map_err(|_| refusal))
+        .map(|_| KvmService::start(&link_ctx.registry, user_cfg.kvm));
 
     let initial_adapters = netif::adapters();
     let initial_key_set = netwatch::adapter_key_set(&initial_adapters);
@@ -1036,6 +1103,9 @@ async fn serve(
             }
         }));
     }
+
+    #[cfg(feature = "kvm")]
+    tokio::task::spawn_local(save_emergencies(Rc::clone(&app)));
 
     let shutdown = ShutdownSignal::default();
 

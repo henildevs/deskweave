@@ -69,8 +69,8 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Deskweave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping"]` |
 
 #### Capability lists
 
@@ -297,11 +297,13 @@ browse.
 
 ## Mouse and keyboard (`deskweave.kvm.*` and input lane)
 
-Receiving is off by default (`"kvm": {"receive": false}` in `config.json`). While off, no input
-lane socket is bound, no backend is opened, and incoming `deskweave.kvm.*` packets are dropped
-with a `debug` log. Unpaired devices are always ignored.
+The **sender** has the mouse and keyboard in use and drives the **receiver**. Both are off by
+default (`"kvm": {"receive": false, "send": false}` in `config.json`). While receiving is off, no
+backend is opened, and the packets for a receiver are dropped with a `debug` log. Unpaired devices
+are always ignored.
 
-All `deskweave.kvm.*` types belong to the feature `kvm-receive`. See "Capability lists".
+The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `ping`, and sends
+`lane`, `return` and `pong`. The feature `kvm-send` is the other way round. See "Capability lists".
 
 ### Session packets (TLS)
 
@@ -311,7 +313,11 @@ All `deskweave.kvm.*` types belong to the feature `kvm-receive`. See "Capability
 | `deskweave.kvm.leave` | `{"route": u32}` | Ends the active session for `route` and releases every pressed key and button for it. |
 | `deskweave.kvm.events` | `{"route": u32, "events": [Event...]}` | JSON-form events. Every event is sent here, also while the UDP lane works. |
 | `deskweave.kvm.move` | `{"route": u32, "moveSeq": u32, "dx": f64, "dy": f64}` | Move number and running motion totals since `enter`, used while the UDP lane is unavailable. |
-| `deskweave.kvm.lane` | `{"lanePort": u16}` | Receiver's reply to `enter`, reporting its bound UDP input-lane port. `0`: this link has no lane, use TLS only. |
+| `deskweave.kvm.lane` | `{"route": u32, "lanePort": u16}` | Receiver's reply to `enter`: it accepts, and this is its bound UDP input-lane port. `0`: this link has no lane, use TLS only. The first versions sent no `route`. |
+| `deskweave.kvm.return` | `{"route": u32, "position": 0.0..1.0}` | The receiver gives control back and has already released everything. `position` is the place along the edge named in `enter`; it is missing if the pointer did not leave through that edge, or the receiver cannot tell where. |
+| `deskweave.kvm.lock` | `{"route": u32, "on": bool}` | While on, the receiver does not give control back at its edge (the sender's user pressed Scroll Lock). Off again with each `enter`. |
+| `deskweave.kvm.ping` | `{"route": u32}` | Are you there? Sent every `500 ms` while the sender has no working lane. |
+| `deskweave.kvm.pong` | `{"route": u32}` | The answer, only while `route` is active. |
 
 JSON `Event` form (codes are Linux evdev codes on every platform, e.g. `BTN_LEFT = 272`,
 `KEY_A = 30`):
@@ -321,13 +327,22 @@ JSON `Event` form (codes are Linux evdev codes on every platform, e.g. `BTN_LEFT
 - Discrete scroll: `{"seq": u32, "moveSeq": u32, "fence": [dx, dy], "scroll": {"axis": "vertical"\|"horizontal", "v120": i32}}`
 - Smooth scroll: `{"seq": u32, "moveSeq": u32, "fence": [dx, dy], "scrollSmooth": {"axis": "vertical"\|"horizontal", "value": f64}}`
 
+The edge in `enter` is also the way back. When the pointer pushes out through it, or somebody uses
+the mouse of the receiver itself, or receiving is turned off there, the receiver sends `return`.
+
+One sender drives a receiver at a time. A new `enter` from another one ends the session of the
+first with `return`. A computer that drives another one ignores `enter`.
+For one second after somebody used the mouse here to take control back, `enter` is answered with
+`return`.
+
 Pressed keys and buttons are released on `leave`, a new `enter`, link loss, unpairing, receiving
 turned off, daemon shutdown, or after `3 s` in which the sender sent nothing at all. Any
 authenticated lane datagram (PING included, a replay not) and any `deskweave.kvm.*` packet counts.
 
 ### Input lane (UDP)
 
-One UDP socket per daemon, bound to `0.0.0.0:0` only while receiving is active. Datagrams are
+One UDP socket per daemon, bound to `0.0.0.0:0` only while receiving is active or the daemon
+drives another computer. Datagrams are
 accepted only from the canonical IP of a connected paired link; others are dropped without
 decrypting.
 
@@ -400,9 +415,14 @@ The sender:
 - sends **every** event on TLS too, in order, whether the lane works or not;
 - uses a higher `route` for each `enter` on the same link, starting at `1` or above. The receiver
   ignores an `enter` whose route is not higher than all earlier ones on that link;
-- sends something at least every second while it drives, normally a lane PING. If there is no
-  lane, or no PONG comes back, it sends it over TLS, for example the last `deskweave.kvm.move`
-  again.
+- sends a lane PING every `250 ms` while it drives. After 3 without a PONG the lane is down: moves
+  go as `deskweave.kvm.move`, with a `deskweave.kvm.ping` every `500 ms`, until a PONG comes;
+- sends a move at most every `2 ms`, and the last one again after `8` and `24 ms` and with each
+  PING for `3 s`;
+- repeats a held key itself, after `500 ms` and then every `33 ms`, as another press of that key.
+  A receiver whose system repeats held keys ignores these;
+- gives up when `lane` does not come within `1 s`, or when it hears nothing for `2 s`. Any PONG
+  and any `deskweave.kvm.*` packet of the receiver counts.
 
 #### Normative test vectors
 

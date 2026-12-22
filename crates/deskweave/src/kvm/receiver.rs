@@ -26,44 +26,34 @@ pub enum Edge {
     Bottom,
 }
 
+pub const EDGES: [Edge; 4] = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
+
+impl Edge {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenRect {
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
-}
-
-/// Computes the X11 warp coordinate on `edge` at fraction `position` (`0.0..=1.0`), 1 pixel inside.
-pub fn edge_warp_point(rect: ScreenRect, edge: Edge, position: f64) -> (i32, i32) {
-    if rect.width == 0 || rect.height == 0 {
-        return (rect.x, rect.y);
-    }
-    let pos = if position.is_finite() {
-        position.clamp(0.0, 1.0)
-    } else {
-        0.5
-    };
-    let w = i32::try_from(rect.width).unwrap_or(i32::MAX);
-    let h = i32::try_from(rect.height).unwrap_or(i32::MAX);
-    let max_x = rect.x.saturating_add(w - 1);
-    let max_y = rect.y.saturating_add(h - 1);
-
-    let along_y = rect
-        .y
-        .saturating_add((pos * f64::from(h - 1)).round() as i32)
-        .clamp(rect.y, max_y);
-    let along_x = rect
-        .x
-        .saturating_add((pos * f64::from(w - 1)).round() as i32)
-        .clamp(rect.x, max_x);
-
-    match edge {
-        Edge::Left => (rect.x.saturating_add(1).min(max_x), along_y),
-        Edge::Right => (max_x.saturating_sub(1).max(rect.x), along_y),
-        Edge::Top => (along_x, rect.y.saturating_add(1).min(max_y)),
-        Edge::Bottom => (along_x, max_y.saturating_sub(1).max(rect.y)),
-    }
 }
 
 /// Operations emitted by [`Receiver`] for a platform input backend to execute.
@@ -230,6 +220,10 @@ impl Receiver {
 
     pub fn has_pressed(&self) -> bool {
         self.pressed_count() > 0
+    }
+
+    pub fn holds_button(&self) -> bool {
+        !self.pressed_buttons.is_empty()
     }
 
     /// Deadline for the 3 s silence release, if any keys or buttons are held.
@@ -785,27 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn edge_warp_and_code_mappings() {
-        let rect = ScreenRect {
-            x: 0,
-            y: 0,
-            width: 640,
-            height: 480,
-        };
-        assert_eq!(edge_warp_point(rect, Edge::Left, 0.5), (1, 240));
-        assert_eq!(edge_warp_point(rect, Edge::Right, 0.0), (638, 0));
-        assert_eq!(edge_warp_point(rect, Edge::Top, 1.0), (639, 1));
-        assert_eq!(edge_warp_point(rect, Edge::Bottom, 0.5), (320, 478));
-
-        // Offset virtual screen union.
-        let multi = ScreenRect {
-            x: 100,
-            y: -50,
-            width: 1000,
-            height: 500,
-        };
-        assert_eq!(edge_warp_point(multi, Edge::Left, 0.5), (101, 200));
-
+    fn code_mappings() {
         assert_eq!(evdev_button_to_x11(272), Some(1));
         assert_eq!(evdev_button_to_x11(273), Some(3));
         assert_eq!(evdev_button_to_x11(274), Some(2));

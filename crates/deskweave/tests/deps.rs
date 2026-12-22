@@ -29,6 +29,8 @@ const ALLOWED: &[&str] = &[
     "objc2-app-kit",
     "input-event",
     "input-emulation",
+    "input-capture",
+    "futures-core",
 ];
 
 fn is_dependencies_header(line: &str) -> bool {

@@ -768,6 +768,7 @@ fn kvm_x11_receive_off_and_on_keeps_the_lane_counters() {
     hold_key_a(&mut peer, 1);
     set_kvm_receive(&daemon, false);
     assert!(!x11_key_pressed(30));
+    assert_eq!(peer.read_packet().packet_type, packet::TYPE_KVM_RETURN);
     set_kvm_receive(&daemon, true);
     let port = peer.enter_and_get_lane_port(2, "left", 0.5);
     assert_eq!(peer.ping(port), 2, "a nonce was used twice");
@@ -1109,4 +1110,111 @@ fn without_portal_support_a_wayland_session_says_so() {
     assert_eq!(status["backend"], "none", "{status}");
     let reason = status["reason"].as_str().unwrap_or("");
     assert!(reason.contains("built without portal support"), "{status}");
+}
+
+// The spike of plan 04b: capture relies on XFixes barriers with XI 2.3 events, and the way back on
+// our own injected motion hitting one.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_a_barrier_reports_injected_motion_and_can_be_released() {
+    use deskweave::kvm::receiver::InjectOp;
+    use deskweave::kvm::x11::X11Backend;
+    use x11rb::connection::{Connection as _, RequestConnection as _};
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xfixes::{self, BarrierDirections, ConnectionExt as _};
+    use x11rb::protocol::xinput::{
+        self, BarrierHitEvent, BarrierReleasePointerInfo, ConnectionExt as _, EventMask,
+        XIEventMask,
+    };
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    if !require_specific("kvm_x11_a_barrier_reports_injected_motion", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let (conn, screen_num) = x11rb::rust_connection::RustConnection::connect(None).expect("x11");
+    let root = conn.setup().roots[screen_num].root;
+    let (w, h) = x11_screen_size();
+    assert!(
+        conn.extension_information(xfixes::X11_EXTENSION_NAME)
+            .expect("query")
+            .is_some()
+    );
+    conn.xfixes_query_version(5, 0)
+        .expect("xfixes")
+        .reply()
+        .expect("xfixes 5");
+    let xi = conn
+        .xinput_xi_query_version(2, 3)
+        .expect("xinput")
+        .reply()
+        .expect("xinput 2.3");
+    assert_eq!((xi.major_version, xi.minor_version), (2, 3));
+    let mask = EventMask {
+        deviceid: xinput::Device::ALL_MASTER.into(),
+        mask: vec![XIEventMask::BARRIER_HIT | XIEventMask::BARRIER_LEAVE],
+    };
+    conn.xinput_xi_select_events(root, &[mask]).expect("select");
+
+    let barrier = |x: i32| {
+        let id = conn.generate_id().expect("id");
+        let (x, h) = (x as u16, h as u16);
+        // It lets only motion to the left pass.
+        let pass = BarrierDirections::NEGATIVE_X;
+        conn.xfixes_create_pointer_barrier(id, root, x, 0, x, h, pass, &[])
+            .expect("create")
+            .check()
+            .expect("barrier");
+        id
+    };
+    let place = |x: i32| {
+        conn.warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, x as i16, (h / 2) as i16)
+            .expect("warp");
+        conn.sync().expect("sync");
+    };
+    let next_hit = || -> Option<BarrierHitEvent> {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < deadline {
+            if let Some(Event::XinputBarrierHit(hit)) = conn.poll_for_event().expect("poll") {
+                return Some(hit);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        None
+    };
+    let mut inject = X11Backend::open().expect("backend");
+    let mut push = |dx: f64| {
+        inject
+            .apply(InjectOp::Move { dx, dy: 0.0 })
+            .expect("inject")
+    };
+    let dx = |hit: &BarrierHitEvent| hit.dx.integral;
+
+    // The edge of the desktop: the server stops the pointer there anyway, but still reports.
+    let edge = barrier(w);
+    place(w - 1);
+    for _ in 0..2 {
+        push(30.0);
+        let hit = next_hit().expect("a hit at the edge");
+        assert_eq!((hit.barrier, dx(&hit)), (edge, 30));
+    }
+
+    // Letting go is seen only where the pointer could move on.
+    let middle = barrier(w / 2);
+    place(w / 2 - 1);
+    push(30.0);
+    let hit = next_hit().expect("a hit in the middle");
+    assert_eq!((hit.barrier, dx(&hit)), (middle, 30));
+    assert_eq!(x11_mouse_location().0, w / 2 - 1, "held");
+    conn.xinput_xi_barrier_release_pointer(&[BarrierReleasePointerInfo {
+        deviceid: hit.deviceid,
+        barrier: middle,
+        eventid: hit.eventid,
+    }])
+    .expect("release");
+    conn.sync().expect("sync");
+    push(30.0);
+    assert!(next_hit().is_none(), "released");
+    assert_eq!(x11_mouse_location().0, w / 2 + 29);
 }

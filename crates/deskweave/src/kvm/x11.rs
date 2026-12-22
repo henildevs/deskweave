@@ -6,21 +6,67 @@ use x11rb::connection::Connection;
 use x11rb::protocol::randr;
 use x11rb::protocol::xproto::{
     BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
-    MOTION_NOTIFY_EVENT, Window,
+    MOTION_NOTIFY_EVENT, Screen, Window,
 };
 use x11rb::protocol::xtest;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+use super::crossing::entry_point;
 use super::receiver::{
-    Edge, InjectOp, ScreenRect, ScrollAccum, edge_warp_point, evdev_button_to_x11, evdev_key_to_x11,
+    Edge, InjectOp, ScreenRect, ScrollAccum, evdev_button_to_x11, evdev_key_to_x11,
 };
+
+pub(super) fn whole_screen(screen: &Screen) -> ScreenRect {
+    ScreenRect {
+        x: 0,
+        y: 0,
+        width: u32::from(screen.width_in_pixels),
+        height: u32::from(screen.height_in_pixels),
+    }
+}
+
+/// All monitors, or the whole `screen` as one where the server does not tell them.
+pub(super) fn monitors(conn: &RustConnection, root: Window, screen: ScreenRect) -> Vec<ScreenRect> {
+    let reply = randr::get_monitors(conn, root, true).ok();
+    let mut monitors: Vec<ScreenRect> = reply
+        .and_then(|cookie| cookie.reply().ok())
+        .into_iter()
+        .flat_map(|reply| reply.monitors)
+        .filter(|m| m.width > 0 && m.height > 0)
+        .map(|m| ScreenRect {
+            x: i32::from(m.x),
+            y: i32::from(m.y),
+            width: u32::from(m.width),
+            height: u32::from(m.height),
+        })
+        .collect();
+    if monitors.is_empty() {
+        monitors.push(screen);
+    }
+    monitors
+}
+
+/// Where the pointer goes when it comes in at `position` of `edge`: 1 pixel inside, so that
+/// nothing that lies in wait at the edge itself notices it.
+pub(super) fn landing_point(
+    monitors: &[ScreenRect],
+    edge: Edge,
+    position: f64,
+) -> Option<(i32, i32)> {
+    let (x, y) = entry_point(monitors, edge, position)?;
+    Some(match edge {
+        Edge::Left => (x + 1, y),
+        Edge::Right => (x - 1, y),
+        Edge::Top => (x, y + 1),
+        Edge::Bottom => (x, y - 1),
+    })
+}
 
 pub struct X11Backend {
     conn: RustConnection,
     root: Window,
-    fallback_screen: ScreenRect,
-    has_randr: bool,
+    screen: ScreenRect,
     rem_x: f64,
     rem_y: f64,
     scroll: ScrollAccum,
@@ -36,12 +82,7 @@ impl X11Backend {
             .get(screen_num)
             .ok_or_else(|| "X11 screen not found".to_owned())?;
         let root = screen.root;
-        let fallback_screen = ScreenRect {
-            x: 0,
-            y: 0,
-            width: u32::from(screen.width_in_pixels),
-            height: u32::from(screen.height_in_pixels),
-        };
+        let screen_rect = whole_screen(screen);
 
         let xt = xtest::get_version(&conn, 2, 1)
             .map_err(|e| format!("XTest query failed: {e}"))?
@@ -52,62 +93,14 @@ impl X11Backend {
             xt.major_version, xt.minor_version
         );
 
-        let has_randr = randr::query_version(&conn, 1, 5)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .is_some();
-
         Ok(Self {
             conn,
             root,
-            fallback_screen,
-            has_randr,
+            screen: screen_rect,
             rem_x: 0.0,
             rem_y: 0.0,
             scroll: ScrollAccum::new(),
         })
-    }
-
-    fn screen_union(&self) -> ScreenRect {
-        if !self.has_randr {
-            return self.fallback_screen;
-        }
-        let Ok(cookie) = randr::get_monitors(&self.conn, self.root, true) else {
-            return self.fallback_screen;
-        };
-        let Ok(reply) = cookie.reply() else {
-            return self.fallback_screen;
-        };
-        if reply.monitors.is_empty() {
-            return self.fallback_screen;
-        }
-        let mut min_x = i32::MAX;
-        let mut min_y = i32::MAX;
-        let mut max_x = i32::MIN;
-        let mut max_y = i32::MIN;
-        for m in &reply.monitors {
-            let mx = i32::from(m.x);
-            let my = i32::from(m.y);
-            let mw = i32::from(m.width);
-            let mh = i32::from(m.height);
-            if mw == 0 || mh == 0 {
-                continue;
-            }
-            min_x = min_x.min(mx);
-            min_y = min_y.min(my);
-            max_x = max_x.max(mx.saturating_add(mw));
-            max_y = max_y.max(my.saturating_add(mh));
-        }
-        if min_x >= max_x || min_y >= max_y {
-            return self.fallback_screen;
-        }
-        ScreenRect {
-            x: min_x,
-            y: min_y,
-            width: u32::try_from(max_x.saturating_sub(min_x)).unwrap_or(self.fallback_screen.width),
-            height: u32::try_from(max_y.saturating_sub(min_y))
-                .unwrap_or(self.fallback_screen.height),
-        }
     }
 
     /// Queues one XTest event; [`Self::flush`] sends it.
@@ -138,7 +131,10 @@ impl X11Backend {
             .map_err(|e| e.to_string())?
             .is_some()
         {}
-        let (x, y) = edge_warp_point(self.screen_union(), edge, position);
+        let monitors = monitors(&self.conn, self.root, self.screen);
+        let Some((x, y)) = landing_point(&monitors, edge, position) else {
+            return Ok(());
+        };
         self.rem_x = 0.0;
         self.rem_y = 0.0;
         let to_i16 = |v: i32| i16::try_from(v).unwrap_or(if v < 0 { i16::MIN } else { i16::MAX });

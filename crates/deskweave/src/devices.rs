@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use log::{debug, info, warn};
 use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
@@ -65,6 +65,8 @@ pub enum KvmEvent {
         peer_ip: IpAddr,
         /// `None`: this link has no lane, or its keys were handed over before.
         lane_keys: Option<RawLaneKeys>,
+        /// Weak: the link ends when the registry drops its sender.
+        tx: WeakUnboundedSender<LinkMsg>,
     },
     /// Unpaired; the link itself may stay open, and the device may pair again on it.
     Unpaired {
@@ -362,6 +364,7 @@ impl Registry {
         entry.incoming_capabilities = meta.incoming_capabilities;
 
         let mut lane_keys = meta.lane_keys;
+        let weak_tx = tx.downgrade();
         // Dropping the old ActiveLink closes the old sender channel so the old task exits.
         entry.link = Some(ActiveLink {
             id: link_id,
@@ -389,6 +392,7 @@ impl Registry {
                     link_id,
                     peer_ip: meta.addr.ip().to_canonical(),
                     lane_keys,
+                    tx: weak_tx,
                 });
             }
         }
@@ -465,21 +469,23 @@ impl Registry {
                         }
                         if let Some(ref mut link) = entry.link {
                             let peer_ip = link.addr.ip().to_canonical();
-                            kvm_ready = Some((link.id, peer_ip, link.lane_keys.take()));
+                            let lane_keys = link.lane_keys.take();
+                            kvm_ready = Some(KvmEvent::PeerReady {
+                                device_id: device_id.to_owned(),
+                                link_id: link.id,
+                                peer_ip,
+                                lane_keys,
+                                tx: link.tx.downgrade(),
+                            });
                         }
                     }
                     if let Some(ref tx) = self.clipboard_tx {
                         let _ = tx.send(ClipboardEvent::PeerReady(device_id.to_owned()));
                     }
-                    if let Some((link_id, peer_ip, lane_keys)) = kvm_ready
+                    if let Some(ready) = kvm_ready
                         && let Some(ref tx) = self.kvm_tx
                     {
-                        let _ = tx.send(KvmEvent::PeerReady {
-                            device_id: device_id.to_owned(),
-                            link_id,
-                            peer_ip,
-                            lane_keys,
-                        });
+                        let _ = tx.send(ready);
                     }
                 }
                 PairEffect::RemoveTrust => {
@@ -648,10 +654,7 @@ impl Registry {
                     debug!("files: ignoring a packet from {device_id}, receiving is off");
                 }
             }
-            packet::TYPE_KVM_ENTER
-            | packet::TYPE_KVM_LEAVE
-            | packet::TYPE_KVM_EVENTS
-            | packet::TYPE_KVM_MOVE => {
+            other if other.starts_with(packet::KVM_PREFIX) => {
                 if let Some(ref tx) = self.kvm_tx {
                     let _ = tx.send(KvmEvent::IncomingPacket {
                         device_id: device_id.to_owned(),

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -62,9 +63,25 @@ impl Default for ClipboardConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct KvmConfig {
     pub receive: bool,
+    pub send: bool,
+    /// Edge to device ID.
+    pub neighbours: BTreeMap<String, String>,
+    pub cross_modifier: String,
+}
+
+impl Default for KvmConfig {
+    fn default() -> Self {
+        Self {
+            receive: false,
+            send: false,
+            neighbours: BTreeMap::new(),
+            cross_modifier: "none".to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -140,14 +157,8 @@ fn is_default_clipboard(v: &ClipboardConfigFile) -> bool {
     !v.sync && !v.send_concealed && !v.images && v.max_image_mb == DEFAULT_MAX_IMAGE_MB
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-struct KvmConfigFile {
-    #[serde(default)]
-    receive: bool,
-}
-
-fn is_default_kvm(v: &KvmConfigFile) -> bool {
-    !v.receive
+fn is_default_kvm(v: &KvmConfig) -> bool {
+    *v == KvmConfig::default()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -163,7 +174,7 @@ struct ConfigFile {
     #[serde(default, skip_serializing_if = "is_default_files")]
     files: FilesConfig,
     #[serde(default, skip_serializing_if = "is_default_kvm")]
-    kvm: KvmConfigFile,
+    kvm: KvmConfig,
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -266,7 +277,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
             mdns: true,
             clipboard: ClipboardConfigFile::default(),
             files: FilesConfig::default(),
-            kvm: KvmConfigFile::default(),
+            kvm: KvmConfig::default(),
         };
         let bytes = serde_json::to_vec_pretty(&cfg)
             .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
@@ -305,9 +316,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
             max_image_mb: parsed.clipboard.max_image_mb,
         },
         files: parsed.files.clone(),
-        kvm: KvmConfig {
-            receive: parsed.kvm.receive,
-        },
+        kvm: parsed.kvm,
     };
     let clean = parsed
         .device_name
@@ -340,7 +349,7 @@ pub fn save_section(
             "maxImageMB": config.clipboard.max_image_mb,
         }),
         "files" => serde_json::json!(config.files),
-        "kvm" => serde_json::json!({ "receive": config.kvm.receive }),
+        "kvm" => serde_json::json!(config.kvm),
         _ => return Err(IdentityError(format!("no settings called '{section}'"))),
     };
 

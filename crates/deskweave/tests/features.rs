@@ -139,8 +139,15 @@ fn a_policy_locks_features_off() {
     let saved = json!({ "mdns": true, "clipboard": { "sync": true }, "kvm": { "receive": true } });
     fs::write(config.join("config.json"), saved.to_string()).expect("write config");
     let policy = policy.join("policy.json");
-    let off =
-        json!({ "off": ["mdns", "clipboard", "files-receive", "kvm-receive", "from-the-future"] });
+    let off = [
+        "mdns",
+        "clipboard",
+        "files-receive",
+        "kvm-receive",
+        "kvm-send",
+        "from-the-future",
+    ];
+    let off = json!({ "off": off });
     fs::write(&policy, off.to_string()).expect("write policy");
     fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
     let opts = DaemonOptions {
@@ -196,6 +203,35 @@ fn a_policy_locks_features_off() {
     let after: Value = serde_json::from_str(&text).expect("parse config");
     assert_eq!(after["clipboard"]["sync"], true);
     assert_eq!(after["kvm"]["receive"], true);
+}
+
+/// Driving others and being driven are locked one by one.
+#[test]
+#[cfg(all(feature = "kvm", target_os = "linux"))]
+fn a_policy_locks_one_half_of_kvm() {
+    for (locked, other) in [("receive", "send"), ("send", "receive")] {
+        let tmp = DaemonGuard::new_temp();
+        let folder = tmp.path().join("policy");
+        fs::create_dir(&folder).expect("mkdir");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let policy = folder.join("policy.json");
+        let off = json!({ "off": [format!("kvm-{locked}")] });
+        fs::write(&policy, off.to_string()).expect("write policy");
+        fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
+        let opts = DaemonOptions {
+            policy: Some(policy),
+            ..DaemonOptions::default()
+        };
+        let d = DaemonGuard::start_in(tmp, opts);
+        let (ok, text) = cli(&d, &format!("kvm {locked} on"));
+        assert!(
+            !ok && text.contains("turned off by your administrator"),
+            "{text}"
+        );
+        let (ok, text) = cli(&d, &format!("kvm {other} on"));
+        assert!(ok && text.contains(&format!("{other} on")), "{text}");
+        assert!(text.contains(&format!("{locked} off")), "{text}");
+    }
 }
 
 #[test]

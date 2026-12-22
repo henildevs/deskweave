@@ -18,11 +18,12 @@ clipboard = [
 ]
 files = []
 kvm = [
-    "dep:x11rb", "x11rb/xtest", "x11rb/randr",
+    "dep:x11rb", "x11rb/xtest", "x11rb/randr", "x11rb/xfixes", "x11rb/xinput",
     "dep:wayland-client", "dep:input-event", "dep:input-emulation", "input-emulation/wlroots",
+    "dep:input-capture", "input-capture/layer_shell", "dep:futures-core",
 ]
 # GNOME and KDE on Wayland. Does nothing on macOS.
-kvm-portal = ["kvm", "input-emulation/libei"]
+kvm-portal = ["kvm", "input-emulation/libei", "input-capture/libei"]
 
 [dependencies]
 deskweave-core = { path = "../deskweave-core", version = "0.1.0" }
@@ -55,6 +56,9 @@ wayland-client = { version = "=0.31.15", optional = true }
 wayland-protocols = { version = "=0.32.13", optional = true, features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "=0.3.12", optional = true, features = ["client"] }
 input-emulation = { optional = true, git = "https://github.com/feschber/lan-mouse", rev = "e2b0f9b423b23bf9e9603422eda9872f4dd577ee", version = "=0.4.0", default-features = false }
+input-capture = { optional = true, git = "https://github.com/feschber/lan-mouse", rev = "e2b0f9b423b23bf9e9603422eda9872f4dd577ee", version = "=0.4.0", default-features = false }
+# Already in the tree; `input-capture` is a stream, and this has the trait.
+futures-core = { version = "=0.3.34", optional = true, default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "=0.6.5", optional = true }
