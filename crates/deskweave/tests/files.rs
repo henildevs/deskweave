@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/test/received.js, received-names.js,
-// drop.js, drop-async.js, fastfile.js, fastfile-regressions.js, fx2.js, file-shelf.js, asked-send.js,
-// outbox.js
+// drop.js, drop-async.js, fastfile.js, fastfile-regressions.js, fx2.js, file-shelf.js,
+// asked-send.js, outbox.js
 
 #![cfg(feature = "files")]
 

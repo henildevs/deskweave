@@ -201,8 +201,8 @@ fn ambiguous(error: &str, devices: &[&Value]) -> ExitCode {
     ExitCode::from(1)
 }
 
-/// The ID of the device that the user means, for `kvm place` and `send` (only a paired one) and `kvm
-/// unplace`. What fits none goes to the daemon as it is, which says what is wrong.
+/// The ID of the device that the user means, for `kvm place` and `send` (only a paired one) and
+/// `kvm unplace`. What fits none goes to the daemon as it is, which says what is wrong.
 fn device_id(sock_path: &Path, cmd: &str, word: &str) -> Result<String, ExitCode> {
     let result = call_daemon(sock_path, "devices", Map::new())?;
     let devices = result["devices"].as_array().into_iter().flatten();
