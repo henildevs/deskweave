@@ -22,6 +22,9 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// How long the daemon waits for a yes.
 const ANSWER_TIME: f32 = 30.0;
+/// Nobody compares a code faster. A yes before that was meant for what stood there before: another
+/// code, or "Connect" in a double click.
+const READ: Duration = Duration::from_secs(1);
 /// How long "Forget" can be taken back.
 const TAKE_BACK: Duration = Duration::from_secs(6);
 /// After a change a link starts again, which takes one to two seconds.
@@ -63,6 +66,8 @@ struct Desk {
     look: Option<Theme>,
     /// We asked the other computer, not it us.
     asked: bool,
+    /// Since when the code is shown.
+    code_since: Instant,
     /// When a request to connect ends.
     ends: Option<Instant>,
     /// Found, but not the one that was looked for.
@@ -235,6 +240,7 @@ impl Desk {
             bar: None,
             look: None,
             asked: false,
+            code_since: Instant::now(),
             ends: None,
             skip: Vec::new(),
             speed: None,
@@ -395,6 +401,7 @@ impl Desk {
 
     fn code(&mut self, device: Value) {
         self.until(&device);
+        self.code_since = Instant::now();
         let code = answers::text(&device["verification"]);
         let (one, two) = code.split_at_checked(4).unwrap_or((&code, ""));
         let it = answers::other(&self.all, &answers::text(&device["id"]));
@@ -519,6 +526,9 @@ impl Desk {
         use Step::*;
         let id = opened(&self.open);
         let index = of.parse::<usize>().unwrap_or(0);
+        if matches!(act, Act::Connect | Act::Same | Act::All) && !self.offers(act, of) {
+            return;
+        }
         self.bar = None;
         match act {
             Act::None => {}
@@ -618,6 +628,13 @@ impl Desk {
         }
     }
 
+    /// Whether the window still shows what was pressed: another device may have taken its place.
+    fn offers(&self, act: Act, of: &str) -> bool {
+        let view = view(&self.known(), &self.shown());
+        let mut presses = view.left.presses.iter().chain(&view.right.presses);
+        presses.any(|press| press.act == act && press.of == of)
+    }
+
     /// Looks again. The one that was found was not the right one, or the address gets another try.
     fn look(&mut self, found: String) {
         if let Open::Pair(Step::Stopped(.., Some(typed))) = &self.open
@@ -692,6 +709,9 @@ impl Desk {
         let Open::Pair(Step::Code(it, one, two)) = self.open.clone() else {
             return;
         };
+        if self.code_since.elapsed() < READ {
+            return;
+        }
         if self.asked && entry(&self.all, &it.id)["paired"] == true {
             return self.agreed(it);
         }
@@ -982,6 +1002,35 @@ mod tests {
         desk.follow();
         let title = w::why("clock").expect("a known word").0;
         assert!(matches!(&desk.open, Open::Pair(Step::Stopped(_, what, ..)) if what == title));
+    }
+
+    fn yes(desk: &Desk) -> String {
+        let presses = view(&desk.known(), &desk.shown()).right.presses;
+        let yes = presses.into_iter().find(|press| press.act == Act::Same);
+        yes.expect("the question is open").of.to_string()
+    }
+
+    #[test]
+    fn a_yes_before_the_code_was_read_does_not_count() {
+        let mut desk = desk(Step::Looking, asks("9B4F21C7"));
+        desk.follow();
+        desk.act(Act::Same, &yes(&desk));
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
+    }
+
+    #[test]
+    #[ignore = "state.rs does not say yet which device and code a press is for"]
+    fn a_yes_counts_only_for_the_one_that_was_shown() {
+        let mut desk = desk(Step::Looking, asks("9B4F21C7"));
+        desk.follow();
+        let first = yes(&desk);
+        let other = &mut desk.all["devices"]["devices"][0];
+        (other["id"], other["verification"]) = (json!("c"), json!("00000000"));
+        desk.follow();
+        desk.follow();
+        desk.code_since -= READ;
+        desk.act(Act::Same, &first);
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(it, ..)) if it.id == "c"));
     }
 
     #[test]

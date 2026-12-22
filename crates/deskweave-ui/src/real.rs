@@ -39,8 +39,19 @@ fn look<T: Send + 'static>(at: impl FnOnce(&Desk) -> T + Send + 'static) -> T {
 }
 
 fn press(act: Act, of: &str) {
-    let of = of.to_owned();
+    let mut of = of.to_owned();
+    if act == Act::Same {
+        sleep(READ);
+    }
     let _ = slint::invoke_from_event_loop(move || {
+        // As a click does it: with what the button is for.
+        DESK.with_borrow(|desk| {
+            let desk = desk.as_ref().expect("a window");
+            let shown = view(&desk.known(), &desk.shown()).right.presses;
+            if let Some(press) = shown.iter().find(|press| press.act == act && of.is_empty()) {
+                of = press.of.to_string();
+            }
+        });
         let app = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade());
         app.expect("a window")
             .global::<Do>()
