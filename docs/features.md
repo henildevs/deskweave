@@ -12,6 +12,7 @@
 | `files-send` | sends files and links that you choose to a paired device | off |
 | `kvm-receive` | lets a paired computer control the mouse and keyboard here | off |
 | `kvm-send` | moves the mouse and keyboard here over to a paired computer (Linux) | off |
+| `notifications-receive` | receives the notifications of your phones | off |
 
 A feature that is off opens no connection, uses no processor time, does not touch your clipboard,
 mouse or keyboard, and gives its memory back. One exception: if you turn off only
@@ -63,6 +64,23 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
   is not shown there; `deskweave files` lists transfers that failed.
 - "... did not fetch the file": a firewall on this computer may block `deskweaved`, or receiving
   files is off on the other device.
+
+## The notifications of your phone
+
+`deskweave notifications receive on` turns it on. In the KDE Connect app on the phone, allow
+"Notification sync". Nothing pops up yet; the commands show what the phone shows:
+
+- `deskweave notifications` lists them, the newest first, each with a number.
+- `deskweave notifications dismiss <number>` takes one away, on the phone too if the phone allows it.
+- `deskweave notifications action <number> <button>` presses its button 1, 2 or 3.
+- `deskweave notifications reply <number>` sends the text that you type as a reply.
+
+Good to know:
+
+- What the notifications say is kept in memory only, at most 50 for each device, and is never
+  written to a file or a log. Turning it off, or unpairing the phone, forgets them at once.
+- While it is off here, **the phone still sends every notification to this computer**, which throws
+  it away. If you do not want that, turn off "Notification sync" in the app.
 
 ## When a setting cannot be saved
 
@@ -140,3 +158,4 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 | `files` | `files-receive`, `files-send` |
 | `kvm` | `kvm-receive`, `kvm-send` |
 | `kvm-portal` | control of GNOME and KDE on Wayland; needs `kvm` |
+| `notifications` | `notifications-receive` |

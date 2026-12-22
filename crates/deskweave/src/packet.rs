@@ -22,6 +22,10 @@ pub const TYPE_CLIPBOARD_CONNECT: &str = "kdeconnect.clipboard.connect";
 pub const TYPE_CLIPBOARD_FILE: &str = "kdeconnect.clipboard.file";
 pub const TYPE_SHARE: &str = "kdeconnect.share.request";
 pub const TYPE_SHARE_UPDATE: &str = "kdeconnect.share.request.update";
+pub const TYPE_NOTIFICATION: &str = "kdeconnect.notification";
+pub const TYPE_NOTIFICATION_REQUEST: &str = "kdeconnect.notification.request";
+pub const TYPE_NOTIFICATION_REPLY: &str = "kdeconnect.notification.reply";
+pub const TYPE_NOTIFICATION_ACTION: &str = "kdeconnect.notification.action";
 pub const KVM_PREFIX: &str = "deskweave.kvm.";
 pub const TYPE_KVM_ENTER: &str = "deskweave.kvm.enter";
 pub const TYPE_KVM_LEAVE: &str = "deskweave.kvm.leave";
@@ -73,7 +77,11 @@ pub enum PacketError {
 impl fmt::Display for PacketError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PacketError::InvalidJson(e) => write!(f, "invalid packet JSON: {e}"),
+            // Only the place: the message of `e` can quote a value, and this is logged.
+            PacketError::InvalidJson(e) => {
+                let (line, column) = (e.line(), e.column());
+                write!(f, "invalid packet JSON at {line}:{column}")
+            }
             PacketError::BodyNotObject => f.write_str("packet body must be a JSON object"),
         }
     }
@@ -301,12 +309,20 @@ pub fn is_valid_device_id(s: &str) -> bool {
         .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Removes forbidden punctuation characters, keeps the first 32 Unicode scalar
-/// values, and trims leading/trailing whitespace.
+/// Characters that control a terminal, turn text around or hide in it. Scripts and emoji need the
+/// joiners and marks U+200C to U+200F.
+pub(crate) fn is_harmful(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+}
+
+/// Removes forbidden punctuation, control and text direction characters, keeps the first 32 Unicode
+/// scalar values, and trims leading/trailing whitespace.
 pub fn sanitize_name(s: &str) -> String {
     let truncated: String = s
         .chars()
-        .filter(|c| !c.is_control() && !FORBIDDEN_NAME_CHARS.contains(c))
+        .filter(|&c| !is_harmful(c) && !FORBIDDEN_NAME_CHARS.contains(&c))
         .take(32)
         .collect();
     truncated.trim().to_owned()
@@ -341,6 +357,7 @@ mod tests {
         assert_eq!(sanitize_name("..."), "");
         // A name is printed in terminals.
         assert_eq!(sanitize_name("a\u{1b}\n\u{9b}b"), "ab");
+        assert_eq!(sanitize_name("a\u{202e}b\u{2066}c"), "abc");
         assert_eq!(sanitize_name("  hello  "), "hello");
 
         // 31 ASCII chars + 1 multi-byte char + trailing chars -> keeps exactly 32 chars.

@@ -19,6 +19,7 @@ pub const FILES_RECEIVE: &str = "files-receive";
 pub const FILES_SEND: &str = "files-send";
 pub const KVM_RECEIVE: &str = "kvm-receive";
 pub const KVM_SEND: &str = "kvm-send";
+pub const NOTIFICATIONS_RECEIVE: &str = "notifications-receive";
 
 pub struct Feature {
     pub id: &'static str,
@@ -114,6 +115,19 @@ static FEATURES: &[Feature] = &[
         incoming: KVM_DRIVEN_TYPES,
         outgoing: KVM_DRIVE_TYPES,
         switch: |c| &mut c.kvm.send,
+    },
+    Feature {
+        id: NOTIFICATIONS_RECEIVE,
+        section: "notifications",
+        built: cfg!(feature = "notifications"),
+        needs: &[],
+        incoming: &[packet::TYPE_NOTIFICATION],
+        outgoing: &[
+            packet::TYPE_NOTIFICATION_REQUEST,
+            packet::TYPE_NOTIFICATION_REPLY,
+            packet::TYPE_NOTIFICATION_ACTION,
+        ],
+        switch: |c| &mut c.notifications.receive,
     },
 ];
 
@@ -454,6 +468,14 @@ mod tests {
         if find(KVM_SEND).expect("feature").built {
             incoming.extend(driven);
             outgoing.extend(drive);
+        }
+        if cfg!(feature = "notifications") {
+            incoming.push("kdeconnect.notification");
+            outgoing.extend([
+                "kdeconnect.notification.request",
+                "kdeconnect.notification.reply",
+                "kdeconnect.notification.action",
+            ]);
         }
         let all = features(&[], &[]).capabilities();
         assert_eq!(all.outgoing, outgoing);

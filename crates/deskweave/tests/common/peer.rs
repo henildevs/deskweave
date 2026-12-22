@@ -260,6 +260,7 @@ impl RawLinkPeer {
         peer
     }
 
+    /// Only the link. With the certificate of an earlier one it is the same device.
     pub fn connect(
         daemon: &DaemonGuard,
         id: &str,
@@ -356,12 +357,11 @@ impl RawLinkPeer {
         }
     }
 
-    fn pair(&self, daemon: &DaemonGuard) {
-        let peer = self;
-        peer.send(&Packet::pair_request(packet::now_secs()));
+    pub fn pair(&self, daemon: &DaemonGuard) {
+        self.send(&Packet::pair_request(packet::now_secs()));
         wait_until("daemon sees requested_by_peer", || {
             daemon
-                .find_device(&peer.id)
+                .find_device(&self.id)
                 .and_then(|d| {
                     d.get("pair_state")
                         .and_then(serde_json::Value::as_str)
@@ -370,11 +370,11 @@ impl RawLinkPeer {
                 .as_deref()
                 == Some("requested_by_peer")
         });
-        let out = daemon.run_cli(&["accept", &peer.id]);
+        let out = daemon.run_cli(&["accept", &self.id]);
         assert!(out.status.success());
         wait_until("daemon marks peer paired", || {
             daemon
-                .find_device(&peer.id)
+                .find_device(&self.id)
                 .and_then(|d| d.get("paired").and_then(serde_json::Value::as_bool))
                 == Some(true)
         });

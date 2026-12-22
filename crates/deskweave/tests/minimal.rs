@@ -22,6 +22,7 @@ fn missing_features_say_so_and_keep_their_settings() {
         "mdns": true,
         "clipboard": { "sync": true, "images": true },
         "kvm": { "receive": true },
+        "notifications": { "receive": true },
     });
     let config_file = config_dir.join("config.json");
     fs::write(&config_file, config.to_string()).expect("write config");
@@ -42,6 +43,7 @@ fn missing_features_say_so_and_keep_their_settings() {
         ("files", "receive", "files-receive"),
         ("send", "paths", "files-send"),
         ("kvm", "receive", "kvm-receive"),
+        ("notifications", "receive", "notifications-receive"),
     ] {
         for args in [json!({}), json!({ setting: false })] {
             let args = args.as_object().expect("object").clone();

@@ -95,6 +95,16 @@ pub struct FilesConfig {
     pub folder: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct NotificationsConfig {
+    #[serde(default)]
+    pub receive: bool,
+}
+
+fn is_default_notifications(v: &NotificationsConfig) -> bool {
+    *v == NotificationsConfig::default()
+}
+
 fn is_default_files(v: &FilesConfig) -> bool {
     *v == FilesConfig::default()
 }
@@ -106,6 +116,7 @@ pub struct Config {
     pub clipboard: ClipboardConfig,
     pub files: FilesConfig,
     pub kvm: KvmConfig,
+    pub notifications: NotificationsConfig,
 }
 
 impl Default for Config {
@@ -116,6 +127,7 @@ impl Default for Config {
             clipboard: ClipboardConfig::default(),
             files: FilesConfig::default(),
             kvm: KvmConfig::default(),
+            notifications: NotificationsConfig::default(),
         }
     }
 }
@@ -177,6 +189,8 @@ struct ConfigFile {
     files: FilesConfig,
     #[serde(default, skip_serializing_if = "is_default_kvm")]
     kvm: KvmConfig,
+    #[serde(default, skip_serializing_if = "is_default_notifications")]
+    notifications: NotificationsConfig,
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -280,6 +294,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
             clipboard: ClipboardConfigFile::default(),
             files: FilesConfig::default(),
             kvm: KvmConfig::default(),
+            notifications: NotificationsConfig::default(),
         };
         let bytes = serde_json::to_vec_pretty(&cfg)
             .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
@@ -319,6 +334,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
         },
         files: parsed.files.clone(),
         kvm: parsed.kvm,
+        notifications: parsed.notifications,
     };
     let clean = parsed
         .device_name
@@ -352,6 +368,7 @@ pub fn save_section(
         }),
         "files" => serde_json::json!(config.files),
         "kvm" => serde_json::json!(config.kvm),
+        "notifications" => serde_json::json!(config.notifications),
         _ => return Err(IdentityError(format!("no settings called '{section}'"))),
     };
 

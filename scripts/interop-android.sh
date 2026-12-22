@@ -323,6 +323,9 @@ echo "  APK SHA-256 verified: ${ACTUAL_SHA}"
 echo "  Installing APK and granting POST_NOTIFICATIONS"
 adb install -r "$APK_PATH"
 adb shell pm grant "$KDE_PKG" android.permission.POST_NOTIFICATIONS
+# Before the phone connects: the app looks for this permission when a link begins.
+adb shell cmd notification allow_listener \
+  "${KDE_PKG}/org.kde.kdeconnect.plugins.notifications.NotificationReceiver"
 
 echo "  Launching ${KDE_PKG}"
 adb logcat -c || true
@@ -555,8 +558,32 @@ if ! wait_for "the phone receives three files" 20 step11_files; then
   exit 1
 fi
 
-# Step 12: Stop daemon
-echo "Step 12: Stopping deskweaved"
+# Step 12: A notification of the phone
+echo "Step 12: Listing and dismissing a notification of the phone"
+"$CLI_BIN" feature on notifications-receive
+adb shell cmd notification post -t interop-title interop-tag interop-body
+step12_number() { "$CLI_BIN" notifications | sed -n 's/^\([0-9]*\) .*: interop-title$/\1/p'; }
+step12_listed() { [[ -n "$(step12_number)" ]]; }
+if ! wait_for "deskweave lists the notification" 15 step12_listed; then
+  "$CLI_BIN" notifications >&2
+  exit 1
+fi
+"$CLI_BIN" notifications
+step12_on_phone() { [[ "$(adb shell cmd notification list)" == *interop-tag* ]]; }
+step12_on_phone || { echo "error: the phone does not show its notification" >&2; exit 1; }
+"$CLI_BIN" notifications dismiss "$(step12_number)" >/dev/null
+step12_gone() {
+  local list
+  list=$(adb shell cmd notification list) && [[ "$list" != *interop-tag* ]]
+}
+wait_for "the notification is gone on the phone" 10 step12_gone
+if grep -q "interop-title\|interop-body\|interop-tag" "$DW_LOG"; then
+  echo "error: a notification leaked into deskweaved logs" >&2
+  exit 1
+fi
+
+# Step 13: Stop daemon
+echo "Step 13: Stopping deskweaved"
 "$CLI_BIN" stop
 wait "$DW_PID" || true
 DW_PID=""
