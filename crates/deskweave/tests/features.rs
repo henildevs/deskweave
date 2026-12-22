@@ -99,25 +99,33 @@ fn a_feature_brings_what_it_needs() {
     // So it is saved if the old switches were like this.
     let d = with_a_device(json!(["clipboard-images"]));
     let (_, list) = cli(&d, "features");
-    assert!(
-        list.contains("clipboard-images   off (needs clipboard)"),
-        "{list}"
-    );
+    assert!(list.starts_with("clipboard     off\n"), "{list}");
+    let (_, list) = cli(&d, "devices");
+    assert!(list.ends_with("\n  may: nothing yet"), "{list}");
 
     let (ok, text) = cli(&d, &format!("allow {ID} clipboard-images"));
-    assert_eq!((ok, text.as_str()), (true, "Peer may now use: clipboard"));
+    let may = "Peer may now:\n  clipboard     share copied text and images, both ways";
+    assert_eq!((ok, text.as_str()), (true, may));
     let states = || [state(&d, "clipboard"), state(&d, "clipboard-images")];
     assert_eq!(states(), ["on", "on"]);
     let (ok, text) = cli(&d, &format!("deny {ID} clipboard-images"));
-    let left = "Peer may now use: clipboard (without clipboard-images)";
-    assert_eq!((ok, text.as_str()), (true, left));
+    let left = "clipboard (without clipboard-images)";
+    let says = format!("Peer may no longer:\n  clipboard-images\nIt may still use: {left}");
+    assert_eq!((ok, text), (true, says));
+    let (_, list) = cli(&d, "devices");
+    assert!(list.ends_with(&format!("\n  may: {left}")), "{list}");
+    let (_, list) = cli(&d, "features");
+    let line = "clipboard     Peer (without clipboard-images)\n";
+    assert!(list.starts_with(line), "{list}");
     assert_eq!(states(), ["on", "off"]);
 
     // The word stands for both.
     let (ok, text) = cli(&d, &format!("allow {ID} clipboard"));
-    assert_eq!((ok, text.as_str()), (true, "Peer may now use: clipboard"));
+    assert_eq!((ok, text.as_str()), (true, may));
     let (ok, text) = cli(&d, &format!("deny {ID} clipboard"));
-    assert_eq!((ok, text.as_str()), (true, "Peer may now use: nothing"));
+    let says = "Peer may no longer:\n  clipboard     share copied text and images, both ways\n\
+                It may do nothing now.";
+    assert_eq!((ok, text.as_str()), (true, says));
     assert_eq!(states(), ["off", "off"]);
     assert_eq!(d.saved_choice(ID), json!([]));
 }
@@ -203,7 +211,12 @@ fn a_policy_locks_features_off() {
         assert_eq!(cli(&d, line), (false, expected), "{line}");
     }
     let (_, list) = cli(&d, "features");
-    assert!(list.contains("clipboard          locked off"), "{list}");
+    assert!(list.starts_with("clipboard     locked off\n"), "{list}");
+    let (_, list) = cli(&d, &format!("allow {ID}"));
+    assert!(
+        list.ends_with("Nothing can be allowed here: deskweave features"),
+        "{list}"
+    );
     let status = d.ipc_call("status", Map::new()).result.expect("status");
     assert_eq!(status["clipboard"]["sync"], false);
     assert_eq!(status["mdns"], false);
@@ -260,6 +273,10 @@ fn a_policy_locks_one_half_of_kvm_and_files() {
             "{text}"
         );
         assert!(cli(&d, &format!("allow {ID} {other_word}")).0);
+        // What is locked is in no list.
+        let offers = d.find_device(ID).expect("it")["offers"].clone();
+        let offers = offers.as_array().expect("offers");
+        assert!(offers.contains(&json!(other_word)) && !offers.contains(&json!(word)));
         let (ok, text) = cli(&d, "kvm");
         assert!(ok && text.contains(&format!("{other} on")), "{text}");
         assert!(text.contains(&format!("{locked} off")), "{text}");

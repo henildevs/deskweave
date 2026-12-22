@@ -675,7 +675,7 @@ fn a_locked_feature_is_not_advertised() {
         ..DaemonOptions::default()
     };
     let peer_id = "55555555555555555555555555555555";
-    let ids = deskweave::features::WORDS.iter().flat_map(|(_, ids)| *ids);
+    let ids = deskweave::features::WORDS.iter().flat_map(|w| w.features);
     let all = serde_json::json!(ids.collect::<Vec<_>>());
     let data = tmp.path().join("data");
     let (cert, key) = common::peer::write_trusted(&data, peer_id, "desktop", Some(all));

@@ -237,6 +237,23 @@ impl Registry {
         self.features.capabilities(device)
     }
 
+    /// The words of these features that a connected device does not allow on its side yet: it takes
+    /// nothing of what we would send for them.
+    pub fn not_there(&self, device_id: &str, ids: &[&str]) -> Vec<&'static str> {
+        let device = self.devices.get(device_id).filter(|d| d.link.is_some());
+        let Some(device) = device else {
+            return Vec::new();
+        };
+        let takes = |id: &&str| {
+            let mut types = features::find(id).into_iter().flat_map(|f| f.outgoing);
+            types.any(|t| device.incoming_capabilities.contains(*t))
+        };
+        let words = features::WORDS.iter().filter(|w| {
+            w.features.iter().any(|id| ids.contains(id)) && !w.features.iter().any(takes)
+        });
+        words.map(|w| w.word).collect()
+    }
+
     /// Closes the link of a paired device if it was sent other lists than the device should have
     /// now, and returns its address. What a device may do is fixed for as long as a link lives.
     pub fn close_outdated_link(&mut self, device_id: &str) -> Option<SocketAddr> {
@@ -810,6 +827,7 @@ impl Registry {
         });
         if let Some(device) = self.trust.get(&d.id) {
             entry["features"] = self.features.of_device(device);
+            entry["offers"] = json!(self.features.offers(device));
         }
         entry
     }

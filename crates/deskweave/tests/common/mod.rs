@@ -470,7 +470,7 @@ pub fn read_mode(path: &Path) -> u32 {
 
 /// What a daemon with every feature of this build lists for a device that may use them all.
 pub fn capabilities() -> Capabilities {
-    let ids = features::WORDS.iter().flat_map(|(_, ids)| *ids);
+    let ids = features::WORDS.iter().flat_map(|w| w.features);
     let device = TrustedDevice {
         device_id: "a".repeat(32),
         device_name: "Device".to_owned(),
