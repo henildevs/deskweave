@@ -381,15 +381,14 @@ size, with `zeno`, which the renderer uses too. A transfer takes 50 to 60 ms in 
 200 ms again. The time until it is drawn first is not measured, only the processor time of the start: 30 to 50 ms.
 
 **CI.** One new job, `window`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
-`crates/deskweave-ui`, `vendor`, `crates/deskweave-core`, `Cargo.lock` or the daemon's `daemon.rs` changes, because it also
-tests the window with a real daemon. `ci_plan.py` gets this row, and `crates/deskweave-ui/` runs no other job. The
+`crates/deskweave-ui`, `vendor`, `crates/deskweave-core`, `crates/deskweave/src` or `Cargo.lock` changes, because it
+also tests the window with a real daemon. Its artifact is the folder to try: the window, the daemon and the CLI. `ci_plan.py` gets this row, and `crates/deskweave-ui/` runs no other job. The
 other jobs never build Slint, so they stay as fast as they are.
 
 ## Tests
 
-- **`state.rs`:** one test for each situation in the table, from the JSON that the daemon sends. The JSON comes from
-  files in `crates/deskweave-core` (so a change there runs the tests of both sides) that a test of the daemon compares
-  (without times and IDs), and writes only when told to, so the two cannot drift apart.
+- **`state.rs`, `answers.rs`, `main.rs`:** one test for each situation in the table, from the JSON that the daemon
+  sends, and what each press sends. The test with a real daemon below keeps the two from drifting apart.
 - **Drawn** (`tests/drawn.rs`, the testing backend and the software renderer, no display): each situation in light and
   dark at 1400, 1060, 760, 600 and 380 wide. Checked: nothing leaves the window or its area; no text is cut that
   should not be; no two names touch; everything starts and ends on the margin; the two halves are equal; all screens
@@ -461,6 +460,7 @@ other jobs never build Slint, so they stay as fast as they are.
 - No files can be dropped on the window. On Wayland it cannot bring itself to the front.
 - A new name of this computer counts from the next start of Deskweave.
 - When the other side changes its choice, the window shows "Not here" for one to two seconds.
+- A text of another device is hidden after 20 s. The time in which this computer sleeps does not count.
 - "Forget" waits 6 s for "Undo". If the window is killed in this time, the device is not forgotten.
 - Before the `.app` (18) a Mac has no icon and no pop-ups, and Deskweave is started from its folder.
 - The window shows at most five computers on the map, as one computer stands at each edge. More in a row comes with
