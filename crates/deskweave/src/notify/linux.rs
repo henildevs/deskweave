@@ -289,7 +289,8 @@ fn method(name: &str, body: &(impl Serialize + DynamicType)) -> zbus::Result<Mes
 
 /// The specification allows markup in the body only, and only some desktops read it.
 fn body(from: &str, text: &str, markup: bool) -> String {
-    let body = format!("{from}\n{text}");
+    let mut body = format!("{from}\n{text}");
+    body.truncate(body.trim_end().len());
     if !markup {
         return body;
     }
@@ -309,6 +310,6 @@ mod tests {
         assert_eq!(body(from, text, false), plain);
         let escaped = "Chat &lt;b&gt; · Phone\na &amp; b\n&lt;a href=\"x\"&gt;&amp;amp;&lt;/a&gt;";
         assert_eq!(body(from, text, true), escaped);
-        assert_eq!(body("Chat", "", true).trim_end(), "Chat");
+        assert_eq!(body("Chat", "", true), "Chat");
     }
 }

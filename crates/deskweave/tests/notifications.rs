@@ -1354,7 +1354,7 @@ mod pop_ups {
         let shown = desktop.wait_for(2);
         assert_eq!(
             (shown.title.as_str(), shown.body.as_str()),
-            ("[1m x", "ab c · Phone\n")
+            ("[1m x", "ab c · Phone")
         );
     }
 

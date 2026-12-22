@@ -302,7 +302,7 @@ impl Store {
                     // Not newer: a phone lists everything again after each connection.
                     entry.time = old.time;
                     place = Some(at);
-                    is_new = old.buttons != entry.buttons;
+                    is_new = false;
                 }
             }
             (entry.on_desktop, entry.draw) = (old.on_desktop, old.draw);
