@@ -109,14 +109,17 @@ across the edge between computers, progress and cancel.
 Parts: 08a, 08b, 08c, 08d
 
 Split into 08a (list, dismiss, buttons and reply in the CLI), 08b (pop-ups and icons), 08c (this
-computer's notifications to other devices; `08-notifications.md`) and 08d (the small phone
-features, with a plan of their own).
-Notifications both ways with replies and actions; battery, find my phone, ping, media control,
-volume, presenter, phone as touchpad and keyboard, lock, run command, Wake-on-LAN.
-- Behaviour: `linux/notifs.js`, `linux/phone.js`, `linux/wake.js`, `linux/system.js`
+computer's notifications to other devices; `08-notifications.md`) and the small phone features
+(`08d-phone-features.md`): 08d1 (battery, ring, ping), 08d2 (the phone controls the players of a
+Linux computer), 08d3 (the phone starts commands from a list) and 08d4 (phone as touchpad and
+presenter). Proposed to leave out, with reasons in the plan: disconnect alerts, the phone's players
+from here, system volume, a keyboard on the phone, locking, keep awake and Wake-on-LAN.
+- Behaviour: `linux/notifs.js`, `linux/phone.js`, `linux/wake.js`, `linux/system.js`,
+  `shared/battery-alerts.js`, `shared/pcnow.js`, `shared/mpris.js`, `shared/deck.js`,
+  `shared/phone-remote.js`
 - Tests: `notif-from-apps.js`, `notif-guard.js`, `notif-look.js`, `battery-alerts.js`,
   `disconnect-alerts.js`, `mediatray.js`, `phone-remote-pad.js`, `phonetype.js`,
-  `trackpad-cue.js`, `locksync.js`, `keepawake.js`, `task-alerts.js`
+  `trackpad-cue.js`, `locksync.js`, `keepawake.js`, `task-alerts.js`, `pcnow.js`, `deck.js`
 
 ### 09 Messages, calls and contacts
 SMS and MMS conversations and replies, call alerts, contacts. Answering and ending calls
