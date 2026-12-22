@@ -1270,6 +1270,7 @@ impl Desk {
         known.theme = self.look.unwrap_or(known.theme);
         known.undo.clone_from(&self.undo);
         let version = &self.all["status"]["version"];
+        let is_pairing = matches!(self.open, Open::Pair(_));
         known.bar = match &self.away {
             Some(Away::Starting) => None,
             Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
@@ -1286,7 +1287,7 @@ impl Desk {
             // These have a line of their own.
             None if known.paused || matches!(known.undo, Some(Undo::Forgot(_))) => None,
             None => self.on_top().or_else(|| {
-                known.new_name.as_ref()?;
+                known.new_name.as_ref().filter(|_| !is_pairing)?;
                 Some(bar(w::NEW_NAME.into(), w::START_AGAIN, "restart"))
             }),
         };
@@ -1404,7 +1405,8 @@ mod tests {
         desk.follow();
         assert!(desk.open == Open::Pair(typed));
         let press = |desk: &mut Desk| {
-            let press = desk.known().bar.expect("a line on top").press;
+            let press = view(&desk.known(), &desk.shown()).bar.press;
+            assert_eq!(press.text, w::SEE_IT);
             desk.act(press.act, &press.of);
             desk.follow();
         };

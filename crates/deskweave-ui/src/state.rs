@@ -202,6 +202,7 @@ fn page(known: &Known, open: &Open) -> View {
             bar: known.bar(),
             left,
             right,
+            bar: known.bar.clone().unwrap_or_default(),
             ..View::default()
         };
     }
