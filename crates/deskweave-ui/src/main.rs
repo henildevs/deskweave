@@ -409,12 +409,40 @@ impl Desk {
         }
     }
 
-    /// A request does not take these pages away: a line on top says it.
-    fn says_on_top(&self) -> bool {
-        match &self.open {
-            Open::Pair(step) => matches!(step, Step::Stopped(.., Some(_))),
-            _ => true,
-        }
+    fn can_be_connected(&self) -> Option<Other> {
+        self.found(|d| {
+            let is_free = d["why"] != "clock" && d["pair_state"] != "requested_by_peer";
+            d["connected"] == true && is_free && !answers::is_phone(d)
+        })
+    }
+
+    fn has_another_time(&self) -> Option<Other> {
+        self.found(|d| d["why"] == "clock")
+    }
+
+    /// Who comes along does not take a page away where somebody may be typing.
+    fn on_top(&self) -> Option<Problem> {
+        let of = match &self.open {
+            Open::Pair(Step::Stopped(it, .., Some(_))) => Some(&it.id),
+            Open::Pair(_) => return None,
+            _ => None,
+        };
+        let (text, what) = if let Some(device) = self.asking() {
+            (w::wants(&answers::text(&device["name"])), "asks")
+        } else if let Some(it) = of.and_then(|_| self.can_be_connected()) {
+            (w::is_there(&it.name), "there")
+        } else {
+            let it = of.and_then(|_| self.has_another_time())?;
+            // The page itself says it.
+            if of == Some(&it.id) {
+                return None;
+            }
+            (w::other_clock(&it.name), "there")
+        };
+        Some(Problem {
+            press: answers::press(w::SEE_IT, Act::Look, what),
+            ..bar(text, "", "")
+        })
     }
 
     /// Another device wants to connect with this one.
@@ -478,20 +506,11 @@ impl Desk {
                 self.open = Open::Pair(Stopped(it, what, w::NO_YES_WHY.into(), None));
             }
             Found(_) if device["connected"] != true => self.open = Open::Pair(Looking),
-            // Why the typed address did not work stays, whoever else is found.
-            Stopped(.., Some(typed)) if !typed.is_empty() => {}
-            Looking | Found(_) | Stopped(.., Some(_)) => {
-                let clock = self.found(|d| d["why"] == "clock");
-                let there = self.found(|d| {
-                    let is_free = d["why"] != "clock" && d["pair_state"] != "requested_by_peer";
-                    d["connected"] == true && is_free && !answers::is_phone(d)
-                });
-                if matches!(step, Found(_)) {
-                    // It stays, whatever others do.
-                } else if let Some(it) = there {
+            Looking => {
+                if let Some(it) = self.can_be_connected() {
                     self.open = Open::Pair(Found(it));
-                } else if let Some(it) = clock {
-                    self.stopped(it, "clock", "", None);
+                } else if let Some(it) = self.has_another_time() {
+                    self.stopped(it, "clock", "", Some(String::new()));
                 }
             }
             There(it) => {
@@ -717,7 +736,7 @@ impl Desk {
             Act::Add => self.open = Open::Pair(Add),
             Act::Phone => self.open = Open::Pair(PhoneSteps),
             Act::Choose => self.open = Open::Device(id),
-            Act::Look => self.look(id),
+            Act::Look => self.look(id, of),
             Act::Connect => self.connect(id),
             Act::Same => self.same(),
             Act::Differ => {
@@ -849,14 +868,17 @@ impl Desk {
     }
 
     /// Looks again. The one that was found was not the right one, or the address gets another try.
-    fn look(&mut self, found: String) {
-        if self.says_on_top()
-            && let Some(device) = self.asking()
-        {
-            self.asked = false;
-            return self.code(device);
+    fn look(&mut self, found: String, of: &str) {
+        if of == "asks" {
+            // It may have been taken back just now.
+            if let Some(device) = self.asking() {
+                self.asked = false;
+                self.code(device);
+            }
+            return;
         }
-        if let Open::Pair(Step::Stopped(.., Some(typed))) = &self.open
+        if of.is_empty()
+            && let Open::Pair(Step::Stopped(.., Some(typed))) = &self.open
             && !typed.is_empty()
         {
             return self.call(&typed.clone());
@@ -1196,13 +1218,7 @@ impl Desk {
             None if known.new_name.is_some() => {
                 Some(bar(w::NEW_NAME.into(), w::START_AGAIN, "restart"))
             }
-            None => self
-                .asking()
-                .filter(|_| self.says_on_top())
-                .map(|device| Problem {
-                    press: answers::press(w::SEE_IT, Act::Look, ""),
-                    ..bar(w::wants(&answers::text(&device["name"])), "", "")
-                }),
+            None => self.on_top(),
         };
         // It would break them off.
         if let Some(bar) = known.bar.as_mut().filter(|bar| bar.press.of == "restart")
@@ -1317,9 +1333,43 @@ mod tests {
         let mut desk = desk(typed.clone(), asks("9B4F21C7"));
         desk.follow();
         assert!(desk.open == Open::Pair(typed));
-        let look = desk.known().bar.expect("a line on top").press;
-        desk.act(look.act, &look.of);
+        let press = |desk: &mut Desk| {
+            let press = desk.known().bar.expect("a line on top").press;
+            desk.act(press.act, &press.of);
+            desk.follow();
+        };
+        press(&mut desk);
         assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
+
+        // "Try again" under an address calls that one, whoever asks.
+        let typed = |it: Other, typed: &str| {
+            Open::Pair(Step::Stopped(it, "".into(), "".into(), Some(typed.into())))
+        };
+        desk.open = typed(Other::default(), "10.0.0.9");
+        desk.act(Act::Look, "");
+        assert_eq!(desk.tried[0].0, "connect");
+        desk.pending = 0;
+
+        // Whoever connects or has another time does not take it away either.
+        let b = |desk: &mut Desk, state: &str, why: Value| {
+            let b = &mut desk.all["devices"]["devices"][0];
+            (b["pair_state"], b["why"]) = (json!(state), why);
+        };
+        b(&mut desk, "not_paired", Value::Null);
+        for text in ["", "10.0.0.9"] {
+            desk.open = typed(Other::default(), text);
+            desk.follow();
+            assert!(desk.open == typed(Other::default(), text));
+            press(&mut desk);
+            assert!(matches!(&desk.open, Open::Pair(Step::Found(_))));
+        }
+        b(&mut desk, "not_paired", json!("clock"));
+        desk.open = typed(Other::default(), "");
+        desk.follow();
+        assert!(desk.open == typed(Other::default(), ""));
+        press(&mut desk);
+        assert!(matches!(&desk.open, Open::Pair(Step::Stopped(it, .., Some(_))) if it.id == "b"));
+        assert!(desk.known().bar.is_none(), "the page says it already");
     }
 
     #[test]
@@ -1698,27 +1748,10 @@ mod tests {
             let mut desk = desk(step, device("b"));
             let devices = desk.all["devices"]["devices"].as_array_mut();
             devices.expect("a list").push(device("c"));
-            desk.look("b".into());
+            desk.look("b".into(), "");
             desk.follow();
             assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == next));
         }
-    }
-
-    #[test]
-    fn why_an_address_did_not_work_stays() {
-        let device = json!({ "id": "b", "name": "b", "type": "laptop", "paired": false,
-            "connected": true, "pair_state": "not_paired" });
-        let stopped = |typed: &str| {
-            let (it, typed) = (Other::default(), Some(typed.into()));
-            let mut desk = desk(
-                Step::Stopped(it, "".into(), "".into(), typed),
-                device.clone(),
-            );
-            desk.follow();
-            desk.open
-        };
-        assert!(matches!(stopped("10.0.0.9"), Open::Pair(Step::Stopped(..))));
-        assert!(matches!(stopped(""), Open::Pair(Step::Found(_))));
     }
 
     #[test]
@@ -1735,7 +1768,7 @@ mod tests {
             devices.expect("a list").push(device(id, "laptop"));
         }
         for id in ["a", "b", "a", "b"] {
-            desk.look(opened(&desk.open));
+            desk.look(opened(&desk.open), "");
             desk.follow();
             assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == id));
         }

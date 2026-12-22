@@ -468,6 +468,12 @@ pub fn comes_back(it: &str) -> String {
 pub fn wants(it: &str) -> String {
     format!("A device that calls itself {it} wants to connect.")
 }
+pub fn is_there(it: &str) -> String {
+    format!("A device that calls itself {it} is there.")
+}
+pub fn other_clock(it: &str) -> String {
+    format!("A device that calls itself {it} is there, but its clock differs from this one.")
+}
 pub fn forgotten(it: &str) -> String {
     format!("{} is forgotten", start(&the(it)))
 }
