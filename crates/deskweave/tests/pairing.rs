@@ -878,6 +878,18 @@ fn who_asks_again_and_again_is_ignored() {
     assert_eq!(state(&d, &peer.id), "not_paired");
 }
 
+/// Each question to the daemon wakes it, so nobody asks here.
+#[test]
+fn a_request_runs_out_while_nobody_looks() {
+    let d = DaemonGuard::start(DaemonOptions {
+        pair_timeout_ms: Some(1000),
+        ..DaemonOptions::default()
+    });
+    let peer = stranger(&d);
+    peer.send(&Packet::pair_request(packet::now_secs()));
+    wait_until("our no", || heard(&peer) == [false]);
+}
+
 /// Each new link replaces the last one while a pairing waits. The time that is left goes on, or a
 /// stranger could make its request last for ever.
 #[test]
