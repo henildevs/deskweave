@@ -245,6 +245,7 @@ deskweave commands remove <number>
 **The two switches are apart:**
 - The backend is open while `kvm-receive` **or** `kvm-phone` is on. Neither turns the other on or off; with
   `kvm-phone` on, `stop_receiving` ends the sessions but no longer closes the backend.
+  `shutdown` closes it itself then; today it does so only through `stop_receiving`.
 - `deskweave.kvm.*` counts, and the socket of the input lane is open, only with `kvm-receive`;
   `kdeconnect.mousepad.request` counts only with `kvm-phone`. So with `kvm-phone` alone no paired device can press a
   letter, also not with a changed app.
@@ -371,6 +372,9 @@ each of the first three. Changed by one of them: `notify/linux.rs`, `kvm/service
 `docs/features.md`, `docs/protocol.md`.
 
 ## Questions for the owner
+
+08d3 and 08d4 give a phone control over the computer: they are not built before questions 1 and 2 are answered.
+08d1 and 08d2 do not wait.
 
 1. **Commands from the phone (08d3)?** Handy for lock, suspend and volume. But whoever holds the unlocked phone, and
    any app on it that learns the address, can start them, and so can every paired device, also a computer.
