@@ -52,8 +52,8 @@ was not fetched.
 
 1. Pair the two computers.
 2. On the computer that you want to drive: `deskweave kvm receive on`.
-3. On the computer with the mouse: `deskweave kvm place <id> right` (or `left`, `top`, `bottom`),
-   where `<id>` is the other one's, from `deskweave devices`. Then `deskweave kvm send on`.
+3. On the computer with the mouse: `deskweave kvm place <device> right` (or `left`, `top`,
+   `bottom`), where `<device>` is the name of the other one. Then `deskweave kvm send on`.
 
 Push the pointer against that edge for a moment, and it goes over. Push it back the same way, or:
 

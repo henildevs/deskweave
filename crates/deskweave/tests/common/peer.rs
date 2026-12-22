@@ -2,7 +2,7 @@
 
 //! A device that speaks the protocol without our own code, so that it can also misbehave.
 
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -230,30 +230,8 @@ pub fn matching_ck(
 }
 
 pub fn pick_free_port_range(count: u16) -> (u16, u16) {
-    let mut listeners = Vec::new();
-    for _ in 0..32 {
-        listeners.clear();
-        let first = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe");
-        let base = first.local_addr().expect("probe addr").port();
-        if base > u16::MAX - count {
-            continue;
-        }
-        let mut ok = true;
-        for offset in 1..count {
-            match std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, base + offset))
-            {
-                Ok(l) => listeners.push(l),
-                Err(_) => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if ok {
-            return (base, base + count - 1);
-        }
-    }
-    panic!("could not reserve contiguous free port range of length {count}");
+    let base = super::free_ports(count);
+    (base, base + count - 1)
 }
 
 pub struct RawLinkPeer {

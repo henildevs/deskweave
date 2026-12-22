@@ -10,6 +10,7 @@ use std::net::UdpSocket;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -373,9 +374,26 @@ pub fn wait_until<F: FnMut() -> bool>(desc: &str, mut cond: F) {
     panic!("timed out waiting for: {desc}");
 }
 
+/// The first of `count` ports that are free, on TCP and UDP. They lie below those that the system
+/// hands out by itself, and one test program gets each only once.
+pub fn free_ports(count: u16) -> u16 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let start = std::process::id().wrapping_mul(127);
+    loop {
+        let next = start.wrapping_add(NEXT.fetch_add(u32::from(count), Ordering::Relaxed));
+        let base = 20_000 + u16::try_from(next % 12_000).expect("small");
+        let is_free = |port| {
+            UdpSocket::bind(("127.0.0.1", port)).is_ok()
+                && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+        };
+        if (base..base + count).all(is_free) {
+            return base;
+        }
+    }
+}
+
 pub fn free_udp_port() -> u16 {
-    let s = UdpSocket::bind("127.0.0.1:0").expect("bind free udp port");
-    s.local_addr().expect("udp local addr").port()
+    free_ports(1)
 }
 
 pub fn read_mode(path: &Path) -> u32 {

@@ -559,7 +559,8 @@ fn capture_layout_commands() {
     for (device, edge) in [("nobody", "left"), (id, "middle")] {
         assert!(!run(&["kvm", "place", device, edge]).status.success());
     }
-    assert!(run(&["kvm", "unplace", id]).status.success());
+    // Whatever names one device is enough.
+    assert!(run(&["kvm", "unplace", &id[..8]]).status.success());
     assert_eq!(neighbours(), json!({}));
     assert_eq!(status(&desk.driver)["capture"], "none", "nothing to watch");
 }
@@ -716,6 +717,8 @@ fn a_button_held_when_control_returns() {
     wait_until("A is free again", || desk.a.grabbed() == FREE);
 }
 
+/// Its library comes with the clipboard.
+#[cfg(feature = "clipboard")]
 mod virtual_pointer {
     use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
     use wayland_client::{
@@ -760,6 +763,7 @@ mod virtual_pointer {
     }
 }
 
+#[cfg(feature = "clipboard")]
 #[test]
 fn wayland_cross_and_come_home() {
     if !mode_is("wayland_cross_and_come_home", "wayland") {
