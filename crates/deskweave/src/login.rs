@@ -246,7 +246,12 @@ mod tests {
     #[test]
     fn a_path_that_does_not_work_everywhere_is_refused() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        for c in NOT_IN_PATH.iter().chain(&['\n', '\u{7f}']) {
+        let on_linux = if cfg!(target_os = "macos") {
+            ""
+        } else {
+            "%$\"`\\"
+        };
+        for c in "\n\u{7f}".chars().chain(on_linux.chars()) {
             let login = login(tmp.path(), &format!("/opt/a{c}b/deskweaved"));
             let error = login.set(true).expect_err("refused");
             assert!(error.contains("a character"), "{error}");
