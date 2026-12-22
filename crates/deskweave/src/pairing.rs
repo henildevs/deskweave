@@ -646,10 +646,12 @@ mod tests {
             Err(BadStateError("not paired"))
         );
 
-        // Our own request is taken back, and a late yes is only a new question.
+        // Our own request is taken back: a late yes does nothing, and a new request is a question.
         let _ = m.cmd_pair(NOW, &a, &b, NAME, ID).expect("pair");
         let fx = m.cmd_unpair(true, NAME, ID).expect("take back");
         assert!(fx.iter().any(|e| matches!(e, PairEffect::Send(_))));
+        let _ = m.on_pair_packet(true, None, NOW, false, &a, &b, NAME, ID);
+        assert_eq!(m.state(), PairState::NotPaired);
         let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
         assert_eq!(m.state(), PairState::RequestedByPeer);
 
