@@ -204,7 +204,6 @@ impl TrustStore {
         self.keep(dev)
     }
 
-    /// Like [`Self::save`], but the change counts until the next start also if it cannot be saved.
     /// It was here until now. Only in memory: a device that leaves must not wait for the disk.
     pub fn seen(&mut self, device_id: &str) {
         if let Some(device) = self.devices.get_mut(device_id) {
@@ -226,6 +225,7 @@ impl TrustStore {
         }
     }
 
+    /// Like [`Self::save`], but the change counts until the next start also if it cannot be saved.
     pub fn keep(&mut self, dev: TrustedDevice) -> io::Result<()> {
         self.devices.insert(dev.device_id.clone(), dev.clone());
         self.save(dev)

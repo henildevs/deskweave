@@ -346,7 +346,7 @@ fn multiple_requests_and_errors_on_one_connection() {
     let r3 = ipc::decode_response(line.as_bytes()).expect("decode r3");
     assert_eq!(r3.id, 2);
     assert!(r3.ok);
-    // PLAN-QUESTION: See status_and_status_json above regarding IPC_VERSION = 2.
+    // PLAN-QUESTION: See status_and_status_json above regarding IPC_VERSION.
     assert_eq!(r3.result.expect("result")["ipc"], 3);
 }
 

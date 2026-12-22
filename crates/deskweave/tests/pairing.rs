@@ -457,7 +457,7 @@ fn error_codes_and_order() {
 }
 
 #[test]
-fn status_json_reports_ipc_v2_device_id_and_tcp_port() {
+fn status_json_reports_ipc_version_device_id_and_tcp_port() {
     let a = DaemonGuard::start(DaemonOptions::default());
     let out = a.run_cli(&["status", "--json"]);
     assert!(out.status.success());
