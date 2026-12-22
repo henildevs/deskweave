@@ -139,6 +139,16 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **Lazy features.** Every feature is off on a new install. A feature that is off starts no
   task, opens no socket and loads nothing heavy. This follows TwinDesk's
   `shared/test/lazy-features.js` rule.
+- **Feature switches, in three layers (plan 05).** Every feature is listed once in
+  `features.rs`. It can be:
+  - left out of the build with its Cargo feature (saves size and code memory; official builds
+    include all);
+  - switched on or off by the user at runtime (saves CPU and allocated memory; off by default);
+  - locked off by an administrator in a root-owned policy file. A policy can only turn
+    features off.
+
+  The core cannot be switched off: identity, discovery broadcast, links, pairing, the control
+  socket and payload transfer.
 - **Command-line parsing** by hand over `std::env::args`. No `clap`.
 - **Logging:** `log` plus `env_logger` (no default features), filter from the environment
   variable `DESKWEAVE_LOG`, default `info`, to stderr.
