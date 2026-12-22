@@ -98,8 +98,7 @@ pub const THREE_STEPS: &str = "Three steps, one minute.";
 
 pub const NOTHING: &str = "Nothing found yet";
 pub const NOTHING_WHY: &str = if cfg!(target_os = "macos") {
-    "Both have to be in the same network. In the System Settings, under Privacy, Deskweave has to be \
-     allowed to use the local network."
+    "Both have to be in the same network, and allowed to use it: System Settings, Privacy, Local Network."
 } else {
     "Both have to be in the same network."
 };
