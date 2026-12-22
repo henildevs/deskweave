@@ -5,10 +5,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::debug;
 use tokio::net::UnixStream;
@@ -17,7 +18,7 @@ use zbus::address::transport::{Transport, UnixSocket};
 use zbus::connection::Builder;
 use zbus::export::futures_core::Stream;
 use zbus::export::serde::Serialize;
-use zbus::message::{Flags, Type};
+use zbus::message::Type;
 use zbus::zvariant::{DynamicType, Value};
 use zbus::{Address, Message, MessageStream};
 
@@ -25,10 +26,8 @@ use super::{Event, Job, PopUp};
 use crate::devices::Registry;
 
 const NAME: &str = "org.freedesktop.Notifications";
-const PATH: &str = "/org/freedesktop/Notifications";
 const BUS_NAME: &str = "org.freedesktop.DBus";
-const BUS_PATH: &str = "/org/freedesktop/DBus";
-const TIMEOUT: Duration = Duration::from_secs(5);
+const TIMEOUT: Duration = Duration::from_secs(3);
 /// Only what the service itself sends, and when another one takes its place.
 const RULES: [&str; 2] = [
     "type='signal',sender='org.freedesktop.Notifications',path='/org/freedesktop/Notifications',\
@@ -71,12 +70,14 @@ pub async fn run(registry: Rc<RefCell<Registry>>, wake: Rc<Notify>, path: PathBu
         let job = registry.borrow_mut().next_pop_up_job();
         let result = match (job, &mut bus) {
             (Job::Stop, _) => return,
-            (Job::Wait, None) => {
+            (Job::Wait(_), None) => {
                 wake.notified().await;
                 Ok(())
             }
-            (Job::Wait, Some(bus)) => tokio::select! {
+            (Job::Wait(turn), Some(bus)) => tokio::select! {
                 () = wake.notified() => Ok(()),
+                () = tokio::time::sleep_until(turn.unwrap_or_else(Instant::now).into()),
+                    if turn.is_some() => Ok(()),
                 event = bus.event() => event.map(&mut on_event),
             },
             (Job::Close(_), None) => Ok(()),
@@ -90,7 +91,7 @@ pub async fn run(registry: Rc<RefCell<Registry>>, wake: Rc<Notify>, path: PathBu
             if problem == LOST {
                 bus = None;
             }
-            (registry.borrow_mut()).pop_up_failed(problem, bus.is_none());
+            (registry.borrow_mut()).pop_up_failed(problem, problem == REFUSED, bus.is_none());
         }
     }
 }
@@ -126,8 +127,20 @@ async fn show(
 struct Bus {
     /// Everything that arrives, in order: an answer never overtakes a signal.
     stream: MessageStream,
-    /// The unique name of the service, and what it can do. `None`: not asked yet.
-    service: Option<(String, Vec<String>)>,
+    /// `None`: not asked yet, or another one took over.
+    service: Option<Service>,
+    /// The numbers of the questions that were not answered in time.
+    late: Vec<NonZeroU32>,
+}
+
+/// What we know about the notification service.
+#[derive(Clone, Default)]
+struct Service {
+    /// The unique name of its connection. Nobody else ever gets it.
+    name: String,
+    markup: bool,
+    actions: bool,
+    replies: bool,
 }
 
 impl Bus {
@@ -138,11 +151,10 @@ impl Bus {
             let mut bus = Self {
                 stream: connection.await.map_err(|_| NO_BUS)?.into(),
                 service: None,
+                late: Vec::new(),
             };
             for rule in RULES {
-                let add = Message::method_call(BUS_PATH, "AddMatch");
-                let add = add.and_then(|m| m.destination(BUS_NAME)?.build(&rule));
-                bus.call(add, &mut |_| ()).await?;
+                bus.call(to_bus("AddMatch", &rule), &mut |_| ()).await?;
             }
             Ok(bus)
         };
@@ -159,24 +171,36 @@ impl Bus {
     /// Sends one call and waits for its answer. What happens meanwhile goes to `on_event`.
     async fn call(
         &mut self,
-        message: zbus::Result<Message>,
+        message: Call,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<Message, Problem> {
         let message = message.map_err(|_| REFUSED)?;
         self.send(&message).await?;
         let serial = message.primary_header().serial_num();
+        let to = message.header().destination().map(ToString::to_string);
         let answer = async {
             loop {
                 let message = self.next().await?;
-                if message.header().reply_serial() == Some(serial) {
-                    let is_error = message.message_type() == Type::Error;
-                    return if is_error { Err(REFUSED) } else { Ok(message) };
+                let header = message.header();
+                // Any program can send us an answer that nobody asked it for.
+                let sender = header.sender().map(|s| s.as_str());
+                if header.reply_serial() == Some(serial)
+                    && (sender == Some(BUS_NAME) || sender == to.as_deref())
+                {
+                    match message.message_type() {
+                        Type::MethodReturn => return Ok(message),
+                        Type::Error => return Err(REFUSED),
+                        _ => {}
+                    }
                 }
                 self.read(&message).into_iter().for_each(&mut *on_event);
             }
         };
         let answer = tokio::time::timeout(TIMEOUT, answer).await;
-        answer.unwrap_or(Err(NOT_ANSWERING))
+        answer.unwrap_or_else(|_| {
+            self.late.push(serial);
+            Err(NOT_ANSWERING)
+        })
     }
 
     async fn send(&self, message: &Message) -> Result<(), Problem> {
@@ -187,17 +211,26 @@ impl Bus {
     }
 
     fn read(&mut self, message: &Message) -> Option<Event> {
-        if message.message_type() != Type::Signal {
-            return None;
-        }
         let (header, body) = (message.header(), message.body());
-        let (sender, member) = (header.sender()?.as_str(), header.member()?.as_str());
-        if member == "NameOwnerChanged" && sender == BUS_NAME {
-            self.service = None;
+        let (sender, kind) = (header.sender()?.as_str(), message.message_type());
+        let member = header.member().map_or("", |m| m.as_str());
+        if (kind, member, sender) == (Type::Signal, "NameOwnerChanged", BUS_NAME) {
+            (self.service, self.late) = (None, Vec::new());
             return Some(Event::NewService);
         }
         // Any program can send us a signal, without the rules above.
-        if self.service.as_ref().is_none_or(|(name, _)| name != sender) {
+        if self.service.as_ref().is_none_or(|s| s.name != sender) {
+            return None;
+        }
+        if kind == Type::MethodReturn {
+            let serial = header.reply_serial()?;
+            let at = self.late.iter().position(|late| *late == serial)?;
+            self.late.swap_remove(at);
+            // Only the answer of `Notify` is a number.
+            let id = body.deserialize().ok()?;
+            return Some(Event::TooLate { id });
+        }
+        if kind != Type::Signal {
             return None;
         }
         match member {
@@ -207,7 +240,8 @@ impl Bus {
                 Some(Event::Pressed { id, button })
             }
             "NotificationReplied" => {
-                let (id, text) = body.deserialize().ok()?;
+                let (id, text) = body.deserialize::<(u32, &str)>().ok()?;
+                let text = text.to_owned();
                 Some(Event::Replied { id, text })
             }
             "NotificationClosed" => {
@@ -229,34 +263,94 @@ impl Bus {
         }
     }
 
+    /// Finds out which program is the notification service, and what it can do.
+    async fn ask(&mut self, on_event: &mut dyn FnMut(Event)) -> Result<Service, Problem> {
+        // Some desktops start it only when it is needed. It can run and refuse this.
+        let start = to_bus("StartServiceByName", &(NAME, 0u32));
+        let _ = self.call(start, on_event).await;
+        let name = self.call(to_bus("GetNameOwner", &NAME), on_event).await?;
+        let name: String = name.body().deserialize().map_err(|_| REFUSED)?;
+        self.service = Some(Service {
+            name: name.clone(),
+            ..Service::default()
+        });
+        let can = to_service(&name, "GetCapabilities", &());
+        let can = self.call(can, on_event).await?;
+        let can: Vec<String> = can.body().deserialize().map_err(|_| REFUSED)?;
+        let can = |what| can.iter().any(|c| c == what);
+        let about = to_service(&name, "GetServerInformation", &());
+        let about = self.call(about, on_event).await?;
+        let about: (String, String, String, String) =
+            about.body().deserialize().map_err(|_| REFUSED)?;
+        let service = Service {
+            name,
+            markup: can("body-markup"),
+            actions: can("actions"),
+            replies: can("actions") && can("inline-reply"),
+        };
+        on_event(Event::Service {
+            replies: service.replies,
+            // GNOME shows each change like a new one.
+            updates: about.0 != "gnome-shell",
+        });
+        if self.service.is_some() {
+            self.service = Some(service.clone());
+        }
+        Ok(service)
+    }
+
     /// Returns the number that the desktop gave it.
     async fn show(
         &mut self,
         pop_up: &PopUp,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<u32, Problem> {
-        if self.service.is_none() {
-            let answer = self.call(method("GetCapabilities", &()), on_event).await?;
-            let name = answer.header().sender().map(ToString::to_string);
-            let can: Vec<String> = answer.body().deserialize().map_err(|_| REFUSED)?;
-            self.service = Some((name.unwrap_or_default(), can));
+        let mut replaces = pop_up.replaces;
+        let mut shown = None;
+        for _ in 0..3 {
+            let service = match &self.service {
+                Some(service) => service.clone(),
+                None => match self.ask(on_event).await {
+                    Ok(service) => service,
+                    Err(problem) => {
+                        self.service = None;
+                        return Err(problem);
+                    }
+                },
+            };
+            if let Some((by, id)) = shown.take()
+                && by == service.name
+            {
+                return Ok(id);
+            }
+            let result = self.notify(&service, replaces, pop_up, on_event).await;
+            if self.service.is_some() {
+                return result;
+            }
+            // Another service took over meanwhile, or the same one again. Whose number is it?
+            shown = result.ok().map(|id| (service.name, id));
+            replaces = 0;
         }
-        let can = |what| {
-            self.service
-                .iter()
-                .any(|(_, all)| all.iter().any(|c| c == what))
-        };
+        Err(REFUSED)
+    }
 
-        let body = body(&pop_up.from, &pop_up.text, can("body-markup"));
+    async fn notify(
+        &mut self,
+        service: &Service,
+        replaces: u32,
+        pop_up: &PopUp,
+        on_event: &mut dyn FnMut(Event),
+    ) -> Result<u32, Problem> {
+        let body = body(&pop_up.from, &pop_up.text, service.markup);
         let labels: Vec<String> = pop_up.buttons.iter().map(|b| super::button(b)).collect();
         let mut actions = Vec::new();
-        if can("actions") {
+        if service.actions {
             for (key, label) in ["a0", "a1", "a2"].into_iter().zip(&labels) {
                 actions.extend([key, label]);
             }
-            if pop_up.can_reply && can("inline-reply") {
-                actions.extend(["inline-reply", "Reply"]);
-            }
+        }
+        if pop_up.can_reply && service.replies {
+            actions.extend(["inline-reply", "Reply"]);
         }
         let mut hints = HashMap::from([
             ("urgency", Value::U8(1)),
@@ -274,7 +368,7 @@ impl Bus {
         let (app, icon, expires) = (super::OWN_APP, "", -1);
         let arguments = (
             app,
-            pop_up.replaces,
+            replaces,
             icon,
             &pop_up.title,
             &body,
@@ -282,25 +376,32 @@ impl Bus {
             hints,
             expires,
         );
-        let answer = self.call(method("Notify", &arguments), on_event).await?;
+        let notify = to_service(&service.name, "Notify", &arguments);
+        let answer = self.call(notify, on_event).await?;
         answer.body().deserialize().map_err(|_| REFUSED)
     }
 
     /// Does not wait: the answer says nothing that we need.
     async fn close(&mut self, id: u32) -> Result<(), Problem> {
-        let message = Message::method_call(PATH, "CloseNotification")
-            .and_then(|m| {
-                m.with_flags(Flags::NoReplyExpected)?
-                    .with_flags(Flags::NoAutoStart)
-            })
-            .and_then(|m| m.destination(NAME)?.interface(NAME)?.build(&id));
-        self.send(&message.map_err(|_| REFUSED)?).await
+        let Some(service) = &self.service else {
+            return Ok(());
+        };
+        let message = to_service(&service.name, "CloseNotification", &id).map_err(|_| REFUSED)?;
+        self.send(&message).await
     }
 }
 
-fn method(name: &str, body: &(impl Serialize + DynamicType)) -> zbus::Result<Message> {
-    let message = Message::method_call(PATH, name)?;
-    message.destination(NAME)?.interface(NAME)?.build(body)
+type Call = zbus::Result<Message>;
+
+fn to_bus(method: &str, body: &(impl Serialize + DynamicType)) -> Call {
+    let message = Message::method_call("/org/freedesktop/DBus", method)?;
+    message.destination(BUS_NAME)?.build(body)
+}
+
+/// To its unique name, so that no other service gets what belongs to this one.
+fn to_service(name: &str, method: &str, body: &(impl Serialize + DynamicType)) -> Call {
+    let message = Message::method_call("/org/freedesktop/Notifications", method)?;
+    message.destination(name)?.interface(NAME)?.build(body)
 }
 
 /// The specification allows markup in the body only, and only some desktops read it.

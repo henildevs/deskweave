@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -23,6 +24,7 @@ const PATH: &str = "/org/freedesktop/Notifications";
 
 /// What the desktops say that they can do.
 pub const PLASMA: &[&str] = &["body", "body-markup", "actions", "inline-reply"];
+/// Its service has the name of the real one, which shows each `Notify` like something new.
 pub const GNOME: &[&str] = &["body", "body-markup", "actions"];
 pub const PLAIN: &[&str] = &["body"];
 
@@ -48,6 +50,20 @@ struct Log {
     last_id: u32,
     /// The program that asked for the last pop-up.
     caller: String,
+    during: Option<During>,
+}
+
+/// What happens once, after a pop-up is shown and before the daemon hears that.
+pub enum During {
+    Wait(Duration),
+    /// The user presses a button.
+    Press(u32, &'static str),
+    /// The service leaves the bus and comes back.
+    Restart,
+    /// Another program answers first.
+    Forge,
+    /// It is not shown after all.
+    Refuse,
 }
 
 enum Order {
@@ -82,22 +98,21 @@ impl Desktop {
         );
         let file = dir.path().join("bus.conf");
         fs::write(&file, config).expect("write bus.conf");
-        let bus = Command::new("dbus-daemon")
-            .arg(format!("--config-file={}", file.display()))
-            .args(["--nofork", "--nopidfile"])
-            .env_remove("DBUS_SESSION_BUS_ADDRESS")
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("this test needs dbus-daemon");
-        let desktop = Self {
+        Self {
+            bus: bus(dir.path()),
             dir,
-            bus,
             log: Arc::default(),
             service: None,
-        };
-        let socket = desktop.dir.path().join("bus");
-        wait_until("the bus", || socket.exists());
-        desktop
+        }
+    }
+
+    /// Nobody keeps a connection.
+    pub fn restart_bus(&mut self) {
+        self.stop_service();
+        let _ = self.bus.kill();
+        let _ = self.bus.wait();
+        let _ = fs::remove_file(self.dir.path().join("bus"));
+        self.bus = bus(self.dir.path());
     }
 
     pub fn start(can: &'static [&'static str]) -> Self {
@@ -131,6 +146,11 @@ impl Desktop {
     /// The next service begins with this number.
     pub fn next_id(&self, id: u32) {
         self.log.lock().expect("lock").last_id = id - 1;
+    }
+
+    /// For the next pop-up.
+    pub fn during(&self, during: During) {
+        self.log.lock().expect("lock").during = Some(during);
     }
 
     pub fn shown(&self) -> Vec<Shown> {
@@ -169,19 +189,65 @@ impl Desktop {
 
     /// What another program on the bus can try, straight to the daemon.
     pub fn press_from_another_program(&self, id: u32, key: &str) {
-        let caller = self.log.lock().expect("lock").caller.clone();
-        let message = signal("ActionInvoked", Some(caller), &(id, key));
-        let address = self.address();
+        self.send_from_another_program(&signal("ActionInvoked", Some(self.caller()), &(id, key)));
+    }
+
+    /// As if the service was gone.
+    pub fn another_program_plays_the_bus(&self) {
+        let bus = "org.freedesktop.DBus";
+        let message = Message::signal("/org/freedesktop/DBus", bus, "NameOwnerChanged");
+        let message = message.and_then(|m| m.destination(self.caller())?.build(&(NAME, "x", "")));
+        self.send_from_another_program(&message.expect("a signal"));
+    }
+
+    fn caller(&self) -> String {
+        self.log.lock().expect("lock").caller.clone()
+    }
+
+    fn send_from_another_program(&self, message: &Message) {
         runtime().block_on(async {
-            let builder = Builder::address(address.as_str()).expect("the address");
-            let connection = builder.build().await.expect("the bus");
-            connection.send(&message).await.expect("send");
-            // An answer, so the bus has the one before.
-            let bus = "org.freedesktop.DBus";
-            let ping = connection.call_method(Some(bus), "/", None::<&str>, "GetId", &());
-            let _ = ping.await;
+            let connection = connect(&self.address()).await.expect("the bus");
+            connection.send(message).await.expect("send");
+            ask_bus(&connection, "GetId", &()).await.expect("an answer"); // it has the one before
         });
     }
+
+    /// Whether the daemon still has the connection that it showed the last pop-up with.
+    pub fn is_connected(&self) -> bool {
+        runtime().block_on(async {
+            let connection = connect(&self.address()).await.expect("the bus");
+            let answer = ask_bus(&connection, "NameHasOwner", &self.caller()).await;
+            let answer = answer.expect("an answer");
+            answer.body().deserialize().expect("yes or no")
+        })
+    }
+}
+
+/// Returns when it takes connections.
+fn bus(dir: &Path) -> Child {
+    let bus = Command::new("dbus-daemon")
+        .arg(format!("--config-file={}", dir.join("bus.conf").display()))
+        .args(["--nofork", "--nopidfile"])
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("this test needs dbus-daemon");
+    let address = format!("unix:path={}/bus", dir.display());
+    wait_until("the bus", || runtime().block_on(connect(&address)).is_ok());
+    bus
+}
+
+async fn connect(address: &str) -> zbus::Result<Connection> {
+    Builder::address(address)?.build().await
+}
+
+async fn ask_bus<B>(connection: &Connection, method: &str, body: &B) -> zbus::Result<Message>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    let bus = "org.freedesktop.DBus";
+    let call = connection.call_method(Some(bus), "/", None::<&str>, method, body);
+    call.await
 }
 
 impl Drop for Desktop {
@@ -233,7 +299,7 @@ async fn serve(
             message = next => {
                 let Some(Ok(message)) = message else { return };
                 if message.message_type() == Type::MethodCall && answers {
-                    handle(&connection, &log, can, &message).await;
+                    handle(&connection, &log, can, &address, &message).await;
                 }
             }
             order = orders.recv() => match order {
@@ -255,11 +321,22 @@ type Arguments = (
     i32,
 );
 
-async fn handle(connection: &Connection, log: &Mutex<Log>, can: &[&str], message: &Message) {
+async fn handle(
+    connection: &Connection,
+    log: &Mutex<Log>,
+    can: &[&str],
+    address: &str,
+    message: &Message,
+) {
     let (header, body) = (message.header(), message.body());
     let member = header.member().map(|m| m.to_string()).unwrap_or_default();
     match member.as_str() {
         "GetCapabilities" => connection.reply(&header, &can).await.expect("reply"),
+        "GetServerInformation" => {
+            let name = if can == GNOME { "gnome-shell" } else { "test" };
+            let about = (name, "", "1", "1.2");
+            connection.reply(&header, &about).await.expect("reply");
+        }
         "Notify" => {
             let arguments: Arguments = body.deserialize().expect("the arguments of Notify");
             let (app, replaces, icon_name, title, text, actions, hints, expires) = arguments;
@@ -274,7 +351,7 @@ async fn handle(connection: &Connection, log: &Mutex<Log>, can: &[&str], message
                     .get("urgency")
                     .is_some_and(|u| u.downcast_ref::<u8>() == Ok(1))
             );
-            let id = {
+            let (id, during) = {
                 let mut log = log.lock().expect("lock");
                 if replaces == 0 {
                     log.last_id += 1;
@@ -294,8 +371,35 @@ async fn handle(connection: &Connection, log: &Mutex<Log>, can: &[&str], message
                         .get("resident")
                         .is_some_and(|r| r.downcast_ref() == Ok(true)),
                 });
-                id
+                (id, log.during.take())
             };
+            // To try the tests with a slow desktop.
+            if let Ok(ms) = std::env::var("DESKWEAVE_TEST_SLOW_DESKTOP") {
+                tokio::time::sleep(Duration::from_millis(ms.parse().expect("ms"))).await;
+            }
+            match during {
+                None => {}
+                Some(During::Wait(time)) => tokio::time::sleep(time).await,
+                Some(During::Press(id, key)) => {
+                    let press = signal("ActionInvoked", None, &(id, key));
+                    connection.send(&press).await.expect("send");
+                }
+                Some(During::Restart) => {
+                    connection.release_name(NAME).await.expect("release");
+                    connection.request_name(NAME).await.expect("request");
+                }
+                Some(During::Forge) => {
+                    let other = connect(address).await.expect("the bus");
+                    other.reply(&header, &(id + 1)).await.expect("send");
+                    ask_bus(&other, "GetId", &()).await.expect("an answer");
+                }
+                Some(During::Refuse) => {
+                    tokio::time::sleep(A_MOMENT).await;
+                    let (name, why) = ("org.example.No", &"no");
+                    let refusal = connection.reply_error(&header, name, why);
+                    return refusal.await.expect("reply");
+                }
+            }
             connection.reply(&header, &id).await.expect("reply");
         }
         "CloseNotification" => {

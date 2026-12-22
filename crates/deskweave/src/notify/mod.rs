@@ -56,14 +56,15 @@ const MAX_ICON_CALLS: usize = 4;
 const MAX_ICON_BYTES: usize = 256 * 1024;
 const MAX_ICON_PIXELS: u32 = 1024;
 const MAX_HASH_BYTES: usize = 64;
-/// All icons together.
+/// All icons of one device together.
 const MAX_ICONS_BYTES: usize = 4 * 1024 * 1024;
 /// A pop-up waits this long for its icon.
 const ICON_WAIT: Duration = Duration::from_secs(3);
 /// Each device can show this many pop-ups at once, and then one more for each second.
 const MAX_BURST: u32 = 5;
-/// For closing the pop-ups when receiving is turned off.
-const STOP_WAIT: Duration = Duration::from_secs(2);
+/// For closing the pop-ups when receiving is turned off. Longer than one question to the
+/// desktop may take, and shorter than the 5 s that the command waits.
+const STOP_WAIT: Duration = Duration::from_secs(4);
 /// This long after its link began, a phone is asked again. After twice that, what it did not list
 /// is gone there too.
 const SYNC_STEP: Duration = Duration::from_secs(5);
@@ -96,7 +97,7 @@ struct Entry {
 }
 
 /// What the desktop still has to do for an entry.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(PartialEq)]
 enum Draw {
     Nothing,
     /// Change the pop-up that is there. The user has seen it.
@@ -113,7 +114,16 @@ struct OnDesktop {
     /// Our number of what it says. An update can be from another person.
     n: u64,
     buttons: Vec<String>,
+    can_reply: bool,
     look: u64,
+}
+
+impl OnDesktop {
+    /// Whether the user would see another pop-up. `replies`: the desktop has a field for a reply.
+    fn differs(&self, entry: &Entry, replies: bool) -> bool {
+        let field = replies && self.can_reply != entry.reply_id.is_some();
+        self.is_open && (field || self.look != entry.look())
+    }
 }
 
 struct Icon {
@@ -137,20 +147,12 @@ impl Drop for IconFile {
 }
 
 impl Entry {
-    /// The same number: a pop-up of it would look the same.
+    /// The same number: a pop-up of it would look the same, but for the field for a reply.
     fn look(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         let icon = self.icon.as_ref().map(|i| i.number);
-        let can_reply = self.reply_id.is_some();
-        (
-            &self.app,
-            &self.title,
-            &self.text,
-            &self.buttons,
-            can_reply,
-            icon,
-        )
-            .hash(&mut hasher);
+        let texts = (&self.app, &self.title, &self.text);
+        (texts, &self.buttons, icon).hash(&mut hasher);
         hasher.finish()
     }
 }
@@ -179,8 +181,8 @@ pub struct PopUp {
 pub enum Job {
     Close(u32),
     Show(Box<PopUp>),
-    /// Nothing for now.
-    Wait,
+    /// Nothing for now, or until then.
+    Wait(Option<Instant>),
     /// Receiving is off.
     Stop,
 }
@@ -199,8 +201,19 @@ pub enum Event {
         id: u32,
         timed_out: bool,
     },
+    /// The desktop showed it, but too late: nobody knows any more what it is.
+    TooLate {
+        id: u32,
+    },
     /// Another notification service took over. It never heard of our pop-ups.
     NewService,
+    /// What the service does.
+    Service {
+        /// Its pop-ups have a field for a reply.
+        replies: bool,
+        /// It can change a pop-up without showing it as a new one.
+        updates: bool,
+    },
 }
 
 enum Answer<'a> {
@@ -212,7 +225,8 @@ enum Answer<'a> {
 /// What a packet asks for.
 struct Applied {
     n: u64,
-    draw: Draw,
+    /// The user has not seen this, and may be disturbed.
+    is_news: bool,
     /// The number of the icon to fetch.
     fetch: Option<u64>,
 }
@@ -226,6 +240,11 @@ struct Store {
     entries: Vec<Entry>,
     /// The desktop's numbers of pop-ups without an entry.
     to_close: Vec<u32>,
+    /// For each device, see `may_show`.
+    next_pop_up: HashMap<String, Instant>,
+    /// See `Event::Service`.
+    replies: bool,
+    updates: bool,
     /// Told when there may be something to do on the desktop.
     wake: Rc<Notify>,
 }
@@ -321,15 +340,7 @@ impl Store {
                 file: None,
             });
         }
-        let is_changed = |p: &OnDesktop| p.is_open && p.look != entry.look();
-        let draw = if is_new && packet.body_bool("silent") != Some(true) {
-            Draw::Alert
-        } else if entry.on_desktop.as_ref().is_some_and(is_changed) {
-            Draw::Update
-        } else {
-            Draw::Nothing
-        };
-
+        let is_news = is_new && packet.body_bool("silent") != Some(true);
         let n = entry.n;
         self.last_n = self.last_n.max(n);
         let place = place.unwrap_or_else(|| {
@@ -346,7 +357,7 @@ impl Store {
                 return None;
             }
         }
-        Some(Applied { n, draw, fetch })
+        Some(Applied { n, is_news, fetch })
     }
 
     /// Returns the last one of them.
@@ -360,32 +371,53 @@ impl Store {
         last
     }
 
-    /// Lets the desktop show what `apply` found, if the device may.
-    fn draw(&mut self, applied: &Applied, allowed: bool) {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.n == applied.n) else {
+    /// Lets the desktop show what `apply` found.
+    fn draw(&mut self, applied: &Applied, now: Instant) {
+        let Some(at) = self.entries.iter().position(|e| e.n == applied.n) else {
             return;
         };
-        if allowed {
-            entry.draw = entry.draw.max(applied.draw);
-        } else if entry.on_desktop.as_ref().is_some_and(|p| p.n != entry.n) {
-            // It may show the message of another person, so it cannot stay as it is.
-            self.to_close.extend(entry.on_desktop.take().map(|p| p.id));
+        let device = self.entries[at].device.clone();
+        let next = self.next_pop_up.entry(device).or_insert(now);
+        if applied.is_news && may_show(next, MAX_BURST, now) {
+            self.entries[at].draw = Draw::Alert;
+        } else {
+            self.update(at, now);
+        }
+    }
+
+    /// Lets the pop-up of this entry change, if there is one that says something else.
+    fn update(&mut self, at: usize, now: Instant) {
+        let entry = &mut self.entries[at];
+        let Some(shown) = entry.on_desktop.as_ref() else {
+            return;
+        };
+        if entry.draw == Draw::Alert {
+            return;
+        }
+        let next = self.next_pop_up.get(&entry.device);
+        let is_its_turn = next.is_none_or(|next| *next <= now);
+        if shown.n != entry.n && !(self.updates && shown.is_open && is_its_turn) {
+            // It shows the message of another person, so it cannot stay as it is.
+            self.to_close.push(shown.id);
+            (entry.on_desktop, entry.draw) = (None, Draw::Nothing);
+        } else if self.updates && shown.differs(entry, self.replies) {
+            entry.draw = Draw::Update;
         }
     }
 
     /// `None`: the icon did not come, or cannot be used.
     fn icon_arrived(&mut self, number: u64, bytes: Option<&[u8]>, folder: &Path) {
         self.wake.notify_one();
-        let files = self
-            .entries
-            .iter()
-            .filter_map(|e| e.icon.as_ref()?.file.as_ref());
-        let used: usize = files.map(|f| f.size).sum();
-        let is_it = |e: &&mut Entry| e.icon.as_ref().is_some_and(|i| i.number == number);
+        let is_it = |e: &Entry| e.icon.as_ref().is_some_and(|i| i.number == number);
         // Without an entry, the phone took the notification back meanwhile.
-        let Some(entry) = self.entries.iter_mut().find(is_it) else {
+        let Some(at) = self.entries.iter().position(is_it) else {
             return;
         };
+        let device = self.entries[at].device.clone();
+        let files = self
+            .of(&device)
+            .filter_map(|e| e.icon.as_ref()?.file.as_ref());
+        let used: usize = files.map(|f| f.size).sum();
         let bytes = bytes.filter(|b| is_small_png(b) && used + b.len() <= MAX_ICONS_BYTES);
         let file = bytes.and_then(|bytes| {
             let file = IconFile {
@@ -398,47 +430,56 @@ impl Store {
                 .map(|()| file)
                 .ok()
         });
-        match (&mut entry.icon, file) {
+        match (&mut self.entries[at].icon, file) {
             (Some(icon), Some(file)) => icon.file = Some(file),
             (icon, _) => *icon = None,
         }
     }
 
-    fn next_job(&mut self, name_of: impl Fn(&str) -> String) -> Option<Job> {
+    fn next_job(&mut self, name_of: impl Fn(&str) -> String, now: Instant) -> Job {
         if let Some(id) = self.to_close.pop() {
-            return Some(Job::Close(id));
+            return Job::Close(id);
         }
+        let mut turn: Option<Instant> = None;
         for e in &mut self.entries {
             let icon = e.icon.as_ref().map(|i| i.file.as_ref());
             if e.draw == Draw::Nothing || matches!(icon, Some(None)) {
                 continue;
             }
-            // Plasma does not show a pop-up again that timed out, so an alert gets a new one.
-            let old = if e.draw == Draw::Alert {
+            let mut replaces = 0;
+            if e.draw == Draw::Alert {
+                // Plasma does not show a pop-up again that timed out, so an alert gets a new one.
                 if let Some(old) = e.on_desktop.take() {
-                    return Some(Job::Close(old.id));
+                    return Job::Close(old.id);
                 }
-                0
             } else {
-                let old = e.on_desktop.as_ref().filter(|p| p.is_open);
-                old.map_or(0, |p| p.id)
-            };
-            if std::mem::replace(&mut e.draw, Draw::Nothing) == Draw::Update && old == 0 {
-                continue; // closed meanwhile
+                let old = e.on_desktop.as_ref();
+                let Some(old) = old.filter(|p| p.differs(e, self.replies)) else {
+                    e.draw = Draw::Nothing; // closed meanwhile, or as it was
+                    continue;
+                };
+                // Only with a full account, so that updates never take the place of news.
+                let next = self.next_pop_up.entry(e.device.clone()).or_insert(now);
+                if !may_show(next, 1, now) {
+                    turn = Some(turn.map_or(*next, |turn| turn.min(*next)));
+                    continue;
+                }
+                replaces = old.id;
             }
+            e.draw = Draw::Nothing;
             let device_name = name_of(&e.device);
             let from = match e.app.as_str() {
                 "" => device_name.clone(),
-                app => format!("{app} · {device_name}"),
+                app => format!("{device_name} · {app}"),
             };
             // A phone can be told to leave out everything but the name of the app.
             let mut titles = [&e.title, &e.app].into_iter().filter(|t| !t.is_empty());
-            return Some(Job::Show(Box::new(PopUp {
+            return Job::Show(Box::new(PopUp {
                 device: e.device.clone(),
                 key: e.key.clone(),
                 n: e.n,
                 look: e.look(),
-                replaces: old,
+                replaces,
                 title: titles.next().unwrap_or(&device_name).clone(),
                 from,
                 text: e.text.clone(),
@@ -446,28 +487,27 @@ impl Store {
                 can_reply: e.reply_id.is_some(),
                 icon: icon.flatten().map(|f| f.path.clone()),
                 device_name,
-            })));
+            }));
         }
-        None
+        Job::Wait(turn)
     }
 
     /// The desktop shows it, as `id`.
-    fn is_shown(&mut self, id: u32, pop_up: PopUp) {
-        let is_it = |e: &&mut Entry| e.device == pop_up.device && e.key == pop_up.key;
-        let Some(entry) = self.entries.iter_mut().find(is_it) else {
+    fn is_shown(&mut self, id: u32, pop_up: PopUp, now: Instant) {
+        let is_it = |e: &Entry| e.device == pop_up.device && e.key == pop_up.key;
+        let Some(at) = self.entries.iter().position(is_it) else {
             self.to_close.push(id); // gone meanwhile
             return;
         };
-        if entry.look() != pop_up.look {
-            entry.draw = entry.draw.max(Draw::Update); // changed meanwhile
-        }
-        entry.on_desktop = Some(OnDesktop {
+        self.entries[at].on_desktop = Some(OnDesktop {
             id,
             is_open: true,
             n: pop_up.n,
             buttons: pop_up.buttons,
+            can_reply: pop_up.can_reply,
             look: pop_up.look,
         });
+        self.update(at, now); // changed meanwhile
     }
 
     fn forget_desktop(&mut self) {
@@ -528,12 +568,13 @@ fn is_small_png(bytes: &[u8]) -> bool {
         .all(|size| size.is_some_and(|s| (1..=MAX_ICON_PIXELS).contains(&s)))
 }
 
-/// Whether a device may show one more pop-up. `next` is when it has none in its account.
-fn may_show(next: &mut Option<Instant>, now: Instant) -> bool {
-    let from = next.map_or(now, |next| next.max(now));
-    let allowed = from <= now + Duration::from_secs(1) * (MAX_BURST - 1);
+/// Whether a device may show one more pop-up, if it can show `burst` at once. Its account is full
+/// again at `next`.
+fn may_show(next: &mut Instant, burst: u32, now: Instant) -> bool {
+    let from = (*next).max(now);
+    let allowed = from <= now + Duration::from_secs(1) * (burst - 1);
     if allowed {
-        *next = Some(from + Duration::from_secs(1));
+        *next = from + Duration::from_secs(1);
     }
     allowed
 }
@@ -548,8 +589,6 @@ struct Running {
     sync_step: Duration,
     /// For each device with a link. They end with the link.
     tasks: HashMap<String, Tasks>,
-    /// For `may_show`.
-    next_pop_up: HashMap<String, Option<Instant>>,
     /// `None`: there is no desktop to show them.
     pop_ups: Option<JoinHandle<()>>,
     client_cfg: Arc<ClientConfig>,
@@ -599,27 +638,42 @@ impl Notifications {
         let call = call.filter(|_| tasks.all.len() < MAX_TASKS);
 
         let fits = payload::parse_payload_fields(&packet, MAX_ICON_BYTES, &limits).is_ok();
-        let can_fetch = call.is_some() && fits && running.pop_ups.is_some();
-        let applied = self.store.apply(device, &packet, can_fetch);
-        if let Some(applied) = &applied
-            && applied.draw != Draw::Nothing
-        {
-            let next = running.next_pop_up.entry(device.to_owned()).or_default();
-            self.store.draw(applied, may_show(next, Instant::now()));
+        // Without a notification service, nothing would show them.
+        let shows = running.pop_ups.is_some() && self.problem.is_none();
+        let applied = (self.store).apply(device, &packet, call.is_some() && fits && shows);
+        if let Some(applied) = &applied {
+            self.store.draw(applied, Instant::now());
         }
         self.store.wake.notify_one();
 
         let Some((ip, port)) = call else { return };
         packet.body.clear();
-        let fetch = applied.and_then(|a| a.fetch).map(|number| Fetch {
-            registry: Weak::clone(&running.registry),
-            client_cfg: Arc::clone(&running.client_cfg),
-            cert,
-            packet,
-            limits,
-            number,
-        });
-        let icon = icon(ip, port, Rc::clone(&tasks.calls), fetch);
+        let number = applied.and_then(|a| a.fetch);
+        let (registry, calls) = (Weak::clone(&running.registry), Rc::clone(&tasks.calls));
+        let cfg = Arc::clone(&running.client_cfg);
+        // A phone gives each icon a port and waits there, so if we do not want it or it is too
+        // slow, we call once and hang up.
+        let icon = async move {
+            if let Some(number) = number {
+                let bytes = async {
+                    let _call = calls.acquire().await;
+                    payload::fetch(cfg, ip, &cert, &packet, MAX_ICON_BYTES, &limits).await
+                };
+                let bytes = tokio::time::timeout(ICON_WAIT, bytes).await;
+                let bytes = bytes.ok().and_then(Result::ok);
+                if let Some(registry) = registry.upgrade() {
+                    let all = &mut registry.borrow_mut().notifications;
+                    if let Some(running) = &all.running {
+                        (all.store).icon_arrived(number, bytes.as_deref(), &running.icons);
+                    }
+                }
+                if bytes.is_some() {
+                    return;
+                }
+            }
+            let _call = calls.acquire().await;
+            let _ = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((ip, port))).await;
+        };
         tasks.all.spawn_local(Box::pin(icon) as Task);
     }
 
@@ -635,6 +689,7 @@ impl Notifications {
     pub fn forget(&mut self, device: &str) {
         self.link_lost(device);
         self.store.remove(|e| e.device == device);
+        self.store.next_pop_up.remove(device);
     }
 
     /// The answer of the control command.
@@ -654,43 +709,6 @@ impl Notifications {
             "items": self.store.list(),
         })
     }
-}
-
-/// What is needed to fetch an icon.
-struct Fetch {
-    registry: Weak<RefCell<Registry>>,
-    client_cfg: Arc<ClientConfig>,
-    cert: Vec<u8>,
-    /// Only where the icon is.
-    packet: Packet,
-    limits: PayloadLimits,
-    number: u64,
-}
-
-/// Fetches an icon. A phone gives each one a port and waits there, so if we do not want it or it is
-/// too slow, we call once and hang up.
-async fn icon(ip: IpAddr, port: u16, calls: Rc<Semaphore>, fetch: Option<Fetch>) {
-    if let Some(f) = fetch {
-        let bytes = async {
-            let _call = calls.acquire().await;
-            let cfg = Arc::clone(&f.client_cfg);
-            payload::fetch(cfg, ip, &f.cert, &f.packet, MAX_ICON_BYTES, &f.limits).await
-        };
-        let bytes = tokio::time::timeout(ICON_WAIT, bytes).await;
-        let bytes = bytes.ok().and_then(Result::ok);
-        if let Some(registry) = f.registry.upgrade() {
-            let all = &mut registry.borrow_mut().notifications;
-            if let Some(running) = &all.running {
-                all.store
-                    .icon_arrived(f.number, bytes.as_deref(), &running.icons);
-            }
-        }
-        if bytes.is_some() {
-            return;
-        }
-    }
-    let _call = calls.acquire().await;
-    let _ = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((ip, port))).await;
 }
 
 /// The phone answers a request with everything it shows. The first one can come too early for it.
@@ -722,13 +740,16 @@ fn packet_with(packet_type: &str, fields: &[(&str, Value)]) -> Packet {
 /// Turns receiving on or off. Off forgets everything at once.
 pub async fn switch(ctx: &LinkContext, limits: PayloadLimits, on: bool) {
     let registry = &ctx.registry;
-    if on == registry.borrow().notifications.running.is_some() {
-        return;
-    }
     let icons = paths::runtime_dir().map(|dir| dir.join("icons"));
     let icons = icons.unwrap_or_default(); // the daemon does not start without one
-    if on {
+    let is_on = registry.borrow().notifications.running.is_some();
+    if !is_on {
         let _ = fs::remove_dir_all(&icons); // after a crash
+    }
+    if on == is_on {
+        return;
+    }
+    if on {
         start(ctx, limits, icons);
         return;
     }
@@ -745,7 +766,8 @@ pub async fn switch(ctx: &LinkContext, limits: PayloadLimits, on: bool) {
     {
         task.abort();
     }
-    registry.borrow_mut().notifications.store.to_close = Vec::new();
+    let store = &mut registry.borrow_mut().notifications.store;
+    (store.to_close, store.next_pop_up) = (Vec::new(), HashMap::new());
     let _ = fs::remove_dir_all(&icons);
 }
 
@@ -778,7 +800,6 @@ fn start(ctx: &LinkContext, limits: PayloadLimits, icons: PathBuf) {
         limits,
         sync_step,
         tasks: HashMap::new(),
-        next_pop_up: HashMap::new(),
         pop_ups,
         client_cfg: Arc::clone(&ctx.client_cfg),
         icons,
@@ -822,12 +843,6 @@ impl Registry {
                 _ => return refuse(ErrorCode::BadArgs, "'button' must be 1, 2 or 3"),
             },
             "reply" => match value["text"].as_str() {
-                Some(text) if text.trim().is_empty() => {
-                    return refuse(ErrorCode::BadArgs, "the reply is empty");
-                }
-                Some(text) if text.chars().count() > MAX_REPLY => {
-                    return refuse(ErrorCode::BadArgs, "a reply has at most 5000 characters");
-                }
                 Some(text) => (&value["n"], 0, text),
                 None => return refuse(ErrorCode::BadArgs, "'text' must be a string"),
             },
@@ -879,6 +894,10 @@ impl Registry {
                 packet_with(packet::TYPE_NOTIFICATION_ACTION, &fields)
             }
             Answer::Reply(text) => {
+                if text.trim().is_empty() || text.chars().count() > MAX_REPLY {
+                    let msg = "a reply has 1 to 5000 characters";
+                    return Err(Refusal(ErrorCode::BadArgs, msg.to_owned()));
+                }
                 let Some(id) = &entry.reply_id else {
                     let msg = "this notification takes no reply, or it was answered already";
                     return refuse(msg);
@@ -894,7 +913,7 @@ impl Registry {
             let store = &mut self.notifications.store;
             // The phone takes each reply ID once. The pop-up loses its field for it.
             store.entries[at].reply_id = None;
-            store.entries[at].draw = store.entries[at].draw.max(Draw::Update);
+            store.update(at, Instant::now());
             store.wake.notify_one();
         }
         Ok(())
@@ -902,27 +921,28 @@ impl Registry {
 
     pub fn next_pop_up_job(&mut self) -> Job {
         let name = |id: &str| self.devices.get(id).map_or("?", |d| &d.name).to_owned();
-        match self.notifications.store.next_job(name) {
-            Some(job) => job,
-            None if self.notifications.running.is_some() => Job::Wait,
-            None => Job::Stop,
+        match self.notifications.store.next_job(name, Instant::now()) {
+            Job::Wait(_) if self.notifications.running.is_none() => Job::Stop,
+            job => job,
         }
     }
 
     pub fn pop_up_is_shown(&mut self, id: u32, pop_up: PopUp) {
         self.notifications.problem = None;
-        self.notifications.store.is_shown(id, pop_up);
+        self.notifications
+            .store
+            .is_shown(id, pop_up, Instant::now());
     }
 
-    /// The other ones that wait would fail too. They stay in the list.
-    pub fn pop_up_failed(&mut self, problem: &'static str, lost_desktop: bool) {
+    /// `refused`: only this one failed. Else those that wait would fail too. They stay in the list.
+    pub fn pop_up_failed(&mut self, problem: &'static str, refused: bool, lost_desktop: bool) {
         debug!("notifications: no pop-up: {problem}");
         let all = &mut self.notifications;
         all.problem = Some(problem);
-        all.store
-            .entries
-            .iter_mut()
-            .for_each(|e| e.draw = Draw::Nothing);
+        if !refused {
+            let entries = all.store.entries.iter_mut();
+            entries.for_each(|e| e.draw = Draw::Nothing);
+        }
         if lost_desktop {
             all.store.forget_desktop();
         }
@@ -932,6 +952,11 @@ impl Registry {
         let store = &mut self.notifications.store;
         let (id, button, text) = match event {
             Event::NewService => return store.forget_desktop(),
+            Event::Service { replies, updates } => {
+                (store.replies, store.updates) = (replies, updates);
+                return;
+            }
+            Event::TooLate { id } => return store.to_close.push(id),
             Event::Pressed { id, button } => (id, Some(button), String::new()),
             Event::Replied { id, text } => (id, None, text),
             Event::Closed { id, timed_out } => {
@@ -954,10 +979,6 @@ impl Registry {
         let answer = match button {
             // What the user saw, also when the phone has other buttons now.
             Some(button) => Answer::Button(shown.buttons.get(button).cloned()),
-            None if text.trim().is_empty() || text.chars().count() > MAX_REPLY => {
-                debug!("notifications: ignoring a reply that is empty or too long");
-                return;
-            }
             None => Answer::Reply(&text),
         };
         if let Err(refusal) = self.answer_notification(n, &answer) {
@@ -1204,29 +1225,44 @@ mod tests {
         assert_eq!(can_reply(&mut all), [false]);
     }
 
-    /// Like a packet that the device may show, and what the desktop has to do then.
+    /// Like a packet long after the last one, and what the desktop has to do then.
     fn jobs(store: &mut Store, body: Value, icon_offered: bool) -> Vec<Job> {
+        store.next_pop_up.clear();
         if let Some(applied) = store.apply("phone", &packet(body), icon_offered) {
-            store.draw(&applied, true);
+            store.draw(&applied, Instant::now());
         }
-        all_jobs(store)
+        all_jobs(store, Instant::now())
     }
 
-    fn all_jobs(store: &mut Store) -> Vec<Job> {
-        std::iter::from_fn(|| store.next_job(|_| "Phone".to_owned())).collect()
+    fn all_jobs(store: &mut Store, now: Instant) -> Vec<Job> {
+        let next = || match store.next_job(|_| "Phone".to_owned(), now) {
+            Job::Wait(_) => None,
+            job => Some(job),
+        };
+        std::iter::from_fn(next).collect()
     }
 
-    /// The desktop shows what is asked for with these numbers. Returns what it was.
+    /// Of a desktop that can do everything.
+    fn plasma() -> Store {
+        Store {
+            replies: true,
+            updates: true,
+            ..Store::default()
+        }
+    }
+
+    /// The desktop shows what is asked for with this number, slowly. Returns what it was.
     fn show(store: &mut Store, jobs: Vec<Job>, id: u32) -> String {
+        store.next_pop_up.clear();
         let mut done = Vec::new();
         for job in jobs {
             match job {
                 Job::Close(id) => done.push(format!("close {id}")),
                 Job::Show(pop_up) => {
                     done.push(format!("{} at {}", pop_up.title, pop_up.replaces));
-                    store.is_shown(id, *pop_up);
+                    store.is_shown(id, *pop_up, Instant::now());
                 }
-                Job::Wait | Job::Stop => {}
+                _ => {}
             }
         }
         done.join(", ")
@@ -1236,13 +1272,24 @@ mod tests {
     fn only_news_pops_up_and_a_silent_update_replaces() {
         let news =
             |title: &str, silent: bool| json!({ "id": "a", "title": title, "silent": silent });
-        let mut store = after(&[]);
+        let mut store = plasma();
         for (body, id, expected) in [
             (news("1", true), 0, ""),
             (news("1", false), 0, ""), // listed already
             (news("2", false), 7, "2 at 0"),
             (news("2", false), 0, ""),
             (news("3", true), 7, "3 at 7"),
+            // Other buttons alone are no news.
+            (
+                json!({ "id": "a", "title": "3", "actions": ["x"] }),
+                7,
+                "3 at 7",
+            ),
+            (
+                json!({ "id": "a", "title": "3", "actions": ["x"], "requestReplyId": "r" }),
+                7,
+                "3 at 7",
+            ),
             (news("4", false), 8, "close 7, 4 at 0"),
             (json!({ "id": "a", "isCancel": true }), 0, "close 8"),
             (json!({ "id": "a", "isCancel": true }), 0, ""),
@@ -1254,59 +1301,83 @@ mod tests {
         let todo = jobs(&mut store, news("5", false), false);
         show(&mut store, todo, 9);
         store.entries[0].on_desktop.as_mut().expect("shown").is_open = false;
-        assert!(jobs(&mut store, news("6", true), false).is_empty());
+        let silent = json!({ "id": "a", "title": "5", "text": "x", "silent": true });
+        assert!(jobs(&mut store, silent, false).is_empty());
         assert_eq!(store.list()[0]["onScreen"], false);
         let todo = jobs(&mut store, news("7", false), false);
         assert_eq!(show(&mut store, todo, 10), "close 9, 7 at 0");
         store.remove(|_| true);
-        assert!(matches!(all_jobs(&mut store)[..], [Job::Close(10)]));
+        let todo = all_jobs(&mut store, Instant::now());
+        assert_eq!(show(&mut store, todo, 0), "close 10");
     }
 
     #[test]
     fn what_changes_while_the_desktop_is_busy_is_not_lost() {
         let news = |title: &str| json!({ "id": "a", "title": title, "silent": true });
-        let mut store = after(&[]);
+        let mut store = plasma();
         let first = json!({ "id": "a", "title": "Alice" });
         let todo = jobs(&mut store, first.clone(), false);
         assert!(jobs(&mut store, news("Bob"), false).is_empty());
         assert_eq!(show(&mut store, todo, 7), "Alice at 0");
         let shown = store.entries[0].on_desktop.as_ref().expect("shown");
         assert_ne!(shown.n, store.entries[0].n, "a press on it is not for Bob");
-        let todo = all_jobs(&mut store);
+        let todo = all_jobs(&mut store, Instant::now());
         assert_eq!(show(&mut store, todo, 7), "Bob at 7");
         // Taken back.
         let todo = jobs(&mut store, first, false);
         put(&mut store, "phone", json!({ "id": "a", "isCancel": true }));
         assert_eq!(show(&mut store, todo, 8), "close 7, Alice at 0");
-        assert!(matches!(all_jobs(&mut store)[..], [Job::Close(8)]));
+        let todo = all_jobs(&mut store, Instant::now());
+        assert_eq!(show(&mut store, todo, 0), "close 8");
     }
 
     #[test]
-    fn over_the_limit_a_pop_up_stays_unless_it_is_from_another_person() {
-        let mut store = after(&[]);
+    fn over_the_limit_a_pop_up_changes_later_or_leaves_if_it_is_from_another_person() {
+        let mut store = plasma();
         let news = |title: &str, text: &str| json!({ "id": "a", "title": title, "text": text });
         let todo = jobs(&mut store, news("Alice", "1"), false);
         show(&mut store, todo, 7);
-        let mut refused = |body: Value| {
-            let applied = store
-                .apply("phone", &packet(body), false)
-                .expect("an entry");
-            store.draw(&applied, false);
-            all_jobs(&mut store)
+        let (now, second) = (Instant::now(), Duration::from_secs(1));
+        store
+            .next_pop_up
+            .insert("phone".to_owned(), now + 5 * second);
+        let mut send = |body: Value, at: Instant| {
+            let applied = store.apply("phone", &packet(body), false);
+            store.draw(&applied.expect("an entry"), at);
+            store.next_job(|_| "Phone".to_owned(), at)
         };
-        assert!(refused(news("Alice", "2")).is_empty());
-        assert!(matches!(refused(news("Bob", "2"))[..], [Job::Close(7)]));
+        for text in ["2", "3"] {
+            let job = send(news("Alice", text), now);
+            assert!(matches!(job, Job::Wait(Some(at)) if at == now + 5 * second));
+        }
+        assert!(matches!(send(news("Bob", "2"), now), Job::Close(7)));
+
+        let todo = jobs(&mut store, news("Alice", "4"), false);
+        show(&mut store, todo, 8);
+        store
+            .next_pop_up
+            .insert("phone".to_owned(), now + 5 * second);
+        let last = packet(news("Alice", "5"));
+        let applied = store.apply("phone", &last, false).expect("an entry");
+        store.draw(&applied, now);
+        assert!(all_jobs(&mut store, now + 4 * second).is_empty());
+        let todo = all_jobs(&mut store, now + 5 * second);
+        assert_eq!(show(&mut store, todo, 8), "Alice at 8", "the last text");
     }
 
     #[test]
     fn five_pop_ups_at_once_and_then_one_each_second() {
-        let (mut next, start) = (None, Instant::now());
-        let mut allowed = |ms: u64| {
+        let start = Instant::now();
+        let mut next = start;
+        let mut allowed = |ms: u64, burst: u32| {
             let now = start + Duration::from_millis(ms);
-            (0..10).filter(|_| may_show(&mut next, now)).count()
+            (0..10).filter(|_| may_show(&mut next, burst, now)).count()
         };
-        let counts = [0, 900, 1000, 1500, 3000, 60_000].map(&mut allowed);
+        let counts = [0, 900, 1000, 1500, 3000, 60_000].map(|ms| allowed(ms, 5));
         assert_eq!(counts, [5, 0, 1, 0, 2, 5]);
+        // An update needs a full account, and leaves room for four.
+        assert_eq!(allowed(64_900, 1), 0);
+        assert_eq!((allowed(65_000, 1), allowed(65_000, 5)), (1, 4));
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
@@ -1350,13 +1421,13 @@ mod tests {
                 "id": "a", "title": "x", "text": text, "payloadHash": hash,
             })
         };
-        let mut store = after(&[]);
+        let mut store = plasma();
         assert!(
             jobs(&mut store, news("1", json!("h1")), true).is_empty(),
             "it waits"
         );
         store.icon_arrived(1, Some(&png(9, 9)), folder.path());
-        let Some(Job::Show(pop_up)) = all_jobs(&mut store).pop() else {
+        let Some(Job::Show(pop_up)) = all_jobs(&mut store, Instant::now()).pop() else {
             panic!("no pop-up");
         };
         let path = pop_up.icon.expect("an icon");
@@ -1397,7 +1468,7 @@ mod tests {
     }
 
     #[test]
-    fn all_icons_together_have_a_limit() {
+    fn all_icons_of_a_device_together_have_a_limit() {
         let folder = tempfile::tempdir().expect("a folder");
         let mut store = after(&[]);
         let mut big = png(9, 9);
@@ -1408,6 +1479,9 @@ mod tests {
         }
         let with_icon = store.entries.iter().filter(|e| e.icon.is_some());
         assert_eq!(with_icon.count(), 16);
+        store.apply("tablet", &packet(json!({ "id": 0 })), true);
+        store.icon_arrived(store.last_icon, Some(&big), folder.path());
+        assert!(store.of("tablet").all(|e| e.icon.is_some()));
         store.remove(|_| true);
         assert_eq!(fs::read_dir(folder.path()).expect("list").count(), 0);
     }
