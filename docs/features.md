@@ -92,6 +92,8 @@ Good to know:
 - When only a detail changes, like the progress of a download, the pop-up on screen changes too.
   GNOME would show it as a new one each time, so there it keeps the old text until there is real
   news. The list always has the newest.
+- If you press a button on a pop-up that is not up to date any more, nothing is sent. The current
+  one pops up, and you can decide on that one.
 - While it is off here, **the phone still sends every notification to this computer**, which throws
   it away. If you do not want that, turn off "Notification sync" in the app.
 

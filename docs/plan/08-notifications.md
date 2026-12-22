@@ -249,26 +249,33 @@ round, but then a long name of an app could push the device out of sight.
   updates: its pop-up keeps the old text, and the next one that alerts shows the newest. We know it
   by the name `gnome-shell` in `GetServerInformation`. For every desktop: nothing is sent if the
   user would see no change.
-- A pop-up knows which of our numbers it shows. While it still shows the message of one person and
-  the entry is already from another, a press or a reply there does nothing. If it cannot be drawn
-  again at once, it is closed.
-- Buttons: keys `a0`, `a1`, `a2`. The entry remembers which raw labels were **shown**. A press
-  after the phone changed the buttons sends what the user saw, not what is there now.
+- **A silent change never takes a pop-up away**, also not one of the title: the user may not have
+  read it yet. It is replaced where updates work, and stays as it is on GNOME.
+- **A pop-up is outdated** when its title, text or buttons are not those of the entry any more, or
+  when a change of it was not confirmed. A button on it sends nothing to the phone: "Approve" could
+  mean something else by now. Instead the current one pops up, also over the limit below, and the
+  user decides on what they see. A typed reply is still sent if only the text or the buttons
+  changed; if it can be another person, the current one pops up too.
+- Buttons: keys `a0`, `a1`, `a2`. The raw label is sent. In the CLI, a button means the one that the
+  last list showed.
 - Reply: only when the server lists `inline-reply` (Plasma does, GNOME does not). Then the action
   `inline-reply` with the label `Reply`, and the signal `NotificationReplied(id, text)`. Without
   it there is no reply button; the CLI replies. After a reply the pop-up is drawn again without it,
   because the reply ID is used up.
 - What the server can do is asked once for each connection, and again when the server changes. We
   ask the bus for its unique name (`GetNameOwner`) and send everything there, so a number of one
-  server never reaches another. If the server changes during a `Notify`, we look again whose number
-  the answer is. An answer counts only from that name or from the bus itself.
+  server never reaches another. If the server changes during a `Notify`, nobody knows whose number
+  the answer is, so the notification is only in the list. An answer counts only from that name or
+  from the bus itself.
 
 One task sends pop-ups, one after the other, always the newest state of an entry. It never waits for
 one icon while others could be shown. A call that takes over 3 s is given up, and `status` says that
 the service is not answering. That pop-up and those that waited are not tried again; the next
-notification is. If the answer still comes, that pop-up is closed. If the service refuses one, only
-that one is lost. `CloseNotification` is sent without waiting for an answer. Turning off waits up to
-4 s for all this, less than the 5 s of the command.
+notification is. If the answer still comes, that pop-up is closed, unless it was an update of one
+that we know. If the service refuses one, only that one is lost, and `status` stays `dbus`. If
+receiving is turned off while we ask what the service can do, nothing is shown any more.
+`CloseNotification` is sent without waiting for an answer. Turning off waits up to 4 s for all this,
+less than the 5 s of the command.
 
 Signals are matched with sender `org.freedesktop.Notifications`, the path and the interface:
 
@@ -504,8 +511,8 @@ and of 3 the `dismiss` part. 08b: the rest.
    ID and closes the old one. `isCancel` closes it, also after a time-out.
 3. Closed for any reason, also ten at once after a click on GNOME: no `cancel`. `dismiss` sends exactly
    one, with the ID as a string; for one that is not clearable it only removes the entry.
-4. A button sends the raw label, with U+2063 inside. A press after the labels changed sends the old
-   label.
+4. A button sends the raw label, with U+2063 inside. A press after the text or the
+   labels changed sends nothing, and the current one pops up.
 5. An inline reply sends the reply ID and the text; a second reply fails until an update comes.
    A server without `inline-reply` gets no reply button, and the CLI reply works.
 6. The daemon sends `request` on connect, after a first pairing on an open link, and when receiving
@@ -600,6 +607,10 @@ the name of Script Editor.
   until the settings window (06) can offer it.
 - Icons can be missing for what the phone showed before receiving was turned on.
 - A reply typed into a pop-up while the phone has no link is lost; the log says so.
+- On GNOME a pop-up can show an old text or name, if the phone changed it silently. Its buttons then
+  bring the current one.
+- If the notification service is replaced in the moment when it shows a pop-up, that one can stay
+  without working buttons.
 - A desktop that hangs for longer than 4 s while receiving is turned off keeps its pop-ups. The same
   after a crash of Deskweave.
 - Read in source only, not tried: `UNUserNotificationCenter` from a signed bundle.
