@@ -283,6 +283,8 @@ struct PopUp {
     shown: Option<(u32, String)>,
     /// That program is the notification service.
     is_sure: bool,
+    /// It is closed as soon as we know its number.
+    is_over: bool,
 }
 
 impl Icon {
@@ -371,12 +373,15 @@ impl Icon {
             serial: notify.primary_header().serial_num(),
             shown: None,
             is_sure: false,
+            is_over: false,
         });
         self.send(notify);
     }
 
     fn close_pop_up(&mut self) {
-        if let Some((id, service)) = self.pop_up.take().and_then(|pop_up| pop_up.shown) {
+        if let Some(pop_up) = self.pop_up.as_mut().filter(|p| p.shown.is_none()) {
+            pop_up.is_over = true;
+        } else if let Some((id, service)) = self.pop_up.take().and_then(|pop_up| pop_up.shown) {
             let close = Message::method_call(NOTIFICATIONS_PATH, "CloseNotification")
                 .and_then(|m| m.with_flags(Flags::NoReplyExpected))
                 .and_then(|m| m.destination(service)?.interface(NOTIFICATIONS));
@@ -402,7 +407,9 @@ impl Icon {
             (Some(_), _) => pop_up.is_sure = false,
             (None, [Value::U32(id)]) if is_answer => {
                 pop_up.shown = Some((*id, sender.to_owned()));
-                if let Ok(ask) = to_bus("GetNameOwner", &NOTIFICATIONS) {
+                if pop_up.is_over {
+                    self.close_pop_up();
+                } else if let Ok(ask) = to_bus("GetNameOwner", &NOTIFICATIONS) {
                     pop_up.serial = ask.primary_header().serial_num();
                     self.out.push(ask);
                 }

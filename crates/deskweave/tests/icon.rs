@@ -501,6 +501,18 @@ fn requests_cannot_fill_the_screen() {
     assert_eq!(desktop.shown().len(), 2, "too soon");
 }
 
+/// The request is over before the service has said the number of its pop-up.
+#[test]
+fn a_pop_up_that_comes_too_late_is_closed() {
+    let desktop = Desktop::start(PLASMA);
+    let daemon = DaemonGuard::start(options(&desktop));
+    desktop.during(During::Wait(Duration::from_millis(1500)));
+    let peer = ask(&daemon, "a", "Desk");
+    let shown = desktop.wait_for(1);
+    drop(peer);
+    wait_until("it is closed", || desktop.closed() == [shown.id]);
+}
+
 /// Another program answers in place of the notification service, and says that "Look" was pressed.
 #[test]
 fn an_answer_that_is_not_from_the_service_opens_nothing() {
