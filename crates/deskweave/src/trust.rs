@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
@@ -9,9 +9,8 @@ use std::path::{Path, PathBuf};
 use log::warn;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{fsutil, packet, tls};
 
@@ -59,43 +58,21 @@ struct TrustRecord {
     certificate: String,
     #[serde(rename = "pairedAt")]
     paired_at: i64,
+    // What cannot be read in these costs the field, and not the pairing.
     #[serde(
         rename = "lastAddress",
         default,
-        deserialize_with = "read_or_none",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Value::is_null"
     )]
-    last_address: Option<Ipv4Addr>,
+    last_address: Value,
     #[serde(default, deserialize_with = "list_or_nothing")]
     allow: Option<Vec<String>>,
-    #[serde(
-        default,
-        deserialize_with = "read_or_none",
-        skip_serializing_if = "Option::is_none"
-    )]
-    label: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "read_or_none",
-        skip_serializing_if = "Option::is_none"
-    )]
-    colour: Option<String>,
-    #[serde(
-        rename = "lastSeen",
-        default,
-        deserialize_with = "read_or_none",
-        skip_serializing_if = "Option::is_none"
-    )]
-    last_seen: Option<i64>,
-}
-
-/// What cannot be read costs this field, and not the pairing.
-fn read_or_none<'de, D, T>(from: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    Ok(serde_json::from_value(Value::deserialize(from)?).ok())
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    label: Value,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    colour: Value,
+    #[serde(rename = "lastSeen", default, skip_serializing_if = "Value::is_null")]
+    last_seen: Value,
 }
 
 /// What is not a list allows nothing, and the device stays paired.
@@ -110,6 +87,8 @@ fn list_or_nothing<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Vec<Stri
 pub struct TrustStore {
     dir: PathBuf,
     devices: BTreeMap<String, TrustedDevice>,
+    /// Those whose `last_seen` is not on the disk yet.
+    seen: BTreeSet<String>,
 }
 
 impl TrustStore {
@@ -182,19 +161,24 @@ impl TrustStore {
                     cert_der: cert_der.as_ref().to_vec(),
                     cert_pem: rec.certificate,
                     paired_at: rec.paired_at,
-                    last_address: rec.last_address,
+                    last_address: serde_json::from_value(rec.last_address).ok(),
                     allow: rec.allow,
-                    label: rec
-                        .label
-                        .map(|label| packet::sanitize_name(&label))
+                    label: (rec.label.as_str())
+                        .map(packet::sanitize_name)
                         .filter(|label| !label.is_empty()),
-                    colour: rec.colour.filter(|c| COLOURS.contains(&c.as_str())),
-                    last_seen: rec.last_seen,
+                    colour: (rec.colour.as_str())
+                        .filter(|c| COLOURS.contains(c))
+                        .map(str::to_owned),
+                    last_seen: rec.last_seen.as_i64(),
                 },
             );
         }
 
-        Ok(Self { dir, devices })
+        Ok(Self {
+            dir,
+            devices,
+            seen: BTreeSet::new(),
+        })
     }
 
     pub fn get(&self, device_id: &str) -> Option<&TrustedDevice> {
@@ -221,6 +205,27 @@ impl TrustStore {
     }
 
     /// Like [`Self::save`], but the change counts until the next start also if it cannot be saved.
+    /// It was here until now. Only in memory: a device that leaves must not wait for the disk.
+    pub fn seen(&mut self, device_id: &str) {
+        if let Some(device) = self.devices.get_mut(device_id) {
+            device.last_seen = Some(packet::now_secs());
+            self.seen.insert(device_id.to_owned());
+        }
+    }
+
+    /// When the daemon stops.
+    pub fn save_seen(&mut self) {
+        for id in std::mem::take(&mut self.seen) {
+            // A file that somebody took away to end the trust must not come back.
+            if let Some(device) = self.devices.get(&id).cloned()
+                && self.device_path(&id).exists()
+                && let Err(e) = self.save(device)
+            {
+                warn!("failed to save when {id} was here: {e}");
+            }
+        }
+    }
+
     pub fn keep(&mut self, dev: TrustedDevice) -> io::Result<()> {
         self.devices.insert(dev.device_id.clone(), dev.clone());
         self.save(dev)
@@ -235,12 +240,12 @@ impl TrustStore {
             protocol_version: dev.protocol_version,
             certificate: dev.cert_pem.clone(),
             paired_at: dev.paired_at,
-            last_address: dev.last_address,
+            last_address: json!(dev.last_address),
             // Always there, so that the old switches count only once.
             allow: Some(dev.allow.clone().unwrap_or_default()),
-            label: dev.label.clone(),
-            colour: dev.colour.clone(),
-            last_seen: dev.last_seen,
+            label: json!(dev.label),
+            colour: json!(dev.colour),
+            last_seen: json!(dev.last_seen),
         };
         let bytes = serde_json::to_vec_pretty(&rec)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
