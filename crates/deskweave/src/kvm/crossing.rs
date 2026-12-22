@@ -10,12 +10,14 @@ use serde::{Deserialize, Serialize};
 
 use super::receiver::{Edge, ScreenRect};
 
-/// Default outward motion, in pixels, before a push crosses.
-const RESISTANCE_PX: f64 = 120.0;
+/// Default outward motion, in pixels, before a push crosses. TwinDesk uses 120, and 300 ms for
+/// [`PUSH_GAP`]. On a touchpad that took seconds: a slow push needs several strokes, and each one
+/// started it again when the finger was lifted. [`DWELL`] is what stops a flick, not the distance.
+const RESISTANCE_PX: f64 = 60.0;
 /// A push must last this long. The end of a quick flick that hits the edge is over by then.
 pub const DWELL: Duration = Duration::from_millis(150);
 /// A longer pause than this starts the push again.
-pub const PUSH_GAP: Duration = Duration::from_millis(300);
+pub const PUSH_GAP: Duration = Duration::from_millis(600);
 /// No new crossing this soon after the last one, in either direction.
 pub const COOLDOWN: Duration = Duration::from_millis(250);
 /// After arriving, the edge the pointer came through is ignored for this long, or until the
@@ -373,9 +375,9 @@ mod tests {
     #[test]
     fn resistance_needs_the_full_distance() {
         let mut r = rig();
-        assert_eq!(r.push(0, 60.0), Step::Pushing);
-        assert_eq!(r.push(200, 59.0), Step::Pushing, "119 px, long enough");
-        assert_eq!(r.push(210, 1.0), Step::Cross, "120 px");
+        assert_eq!(r.push(0, 30.0), Step::Pushing);
+        assert_eq!(r.push(200, 29.0), Step::Pushing, "59 px, long enough");
+        assert_eq!(r.push(210, 1.0), Step::Cross, "60 px");
     }
 
     // capture.c dwelt().
@@ -387,24 +389,24 @@ mod tests {
         assert_eq!(r.push(150, 1.0), Step::Cross);
     }
 
-    // capture.c on_motion: `now - lastPush > 300`.
+    // capture.c on_motion: `now - lastPush > 300`, 600 here.
     #[test]
-    fn a_pause_over_300_ms_starts_the_push_again() {
+    fn a_pause_over_600_ms_starts_the_push_again() {
         let mut r = rig();
-        r.push(0, 100.0);
-        assert_eq!(r.push(300, 20.0), Step::Cross, "300 ms is still one push");
+        r.push(0, 50.0);
+        assert_eq!(r.push(600, 10.0), Step::Cross, "600 ms is still one push");
 
         let mut r = rig();
-        r.push(0, 40.0);
-        r.push(290, 40.0);
-        let step = r.push(580, 40.0);
+        r.push(0, 20.0);
+        r.push(590, 20.0);
+        let step = r.push(1180, 20.0);
         assert_eq!(step, Step::Cross, "the pause counts from the last motion");
 
         let mut r = rig();
-        r.push(0, 100.0);
-        assert_eq!(r.push(301, 119.0), Step::Pushing, "distance starts again");
-        assert_eq!(r.push(450, 1.0), Step::Pushing, "so does the dwell");
-        assert_eq!(r.push(451, 1.0), Step::Cross);
+        r.push(0, 50.0);
+        assert_eq!(r.push(601, 59.0), Step::Pushing, "distance starts again");
+        assert_eq!(r.push(750, 1.0), Step::Pushing, "so does the dwell");
+        assert_eq!(r.push(751, 1.0), Step::Cross);
     }
 
     // capture.c on_motion: `outward <= 0`; for 0 we differ, see the next test.
@@ -412,9 +414,9 @@ mod tests {
     fn a_push_ends_when_it_goes_back() {
         for px in [-0.5, f64::NAN] {
             let mut r = rig();
-            r.push(0, 119.0);
+            r.push(0, 59.0);
             assert_eq!(r.push(160, px), Step::Idle, "{px}");
-            assert_eq!(r.push(170, 119.0), Step::Pushing, "{px}: starts again");
+            assert_eq!(r.push(170, 59.0), Step::Pushing, "{px}: starts again");
         }
     }
 
@@ -427,13 +429,13 @@ mod tests {
             let outward = if ms % 5 == 0 { 1.0 } else { 0.0 };
             r.push(*ms, outward) == Step::Cross
         });
-        assert_eq!(crossed, Some(600), "120 reports of 1 px");
+        assert_eq!(crossed, Some(300), "60 reports of 1 px");
 
         let mut r = rig();
-        r.push(0, 119.0);
-        assert_eq!(r.push(300, 0.0), Step::Pushing);
-        assert_eq!(r.push(301, 0.0), Step::Idle, "it does not extend the push");
-        assert_eq!(r.push(302, 1.0), Step::Pushing, "which starts again");
+        r.push(0, 59.0);
+        assert_eq!(r.push(600, 0.0), Step::Pushing);
+        assert_eq!(r.push(601, 0.0), Step::Idle, "it does not extend the push");
+        assert_eq!(r.push(602, 1.0), Step::Pushing, "which starts again");
     }
 
     // capture.c on_motion, rule 6.
@@ -447,7 +449,7 @@ mod tests {
         assert_eq!(r.crosses(0, 1000, button), None);
         assert_eq!(r.held(1050, 100.0, button), Step::Idle);
 
-        r.push(1100, 119.0);
+        r.push(1100, 59.0);
         assert_eq!(r.held(1300, 50.0, button), Step::Idle);
         assert_eq!(r.push(1310, 50.0), Step::Pushing, "the push starts again");
     }
@@ -470,9 +472,9 @@ mod tests {
     #[test]
     fn arriving_forgets_the_push_before_it() {
         let mut r = rig();
-        r.push(0, 119.0);
+        r.push(0, 59.0);
         r.arrived(1, None);
-        assert_eq!(r.push(251, 100.0), Step::Pushing, "else 219 px in 251 ms");
+        assert_eq!(r.push(251, 59.0), Step::Pushing, "else 118 px in 251 ms");
     }
 
     // capture.c may_cross(): GUARD_MS. The same on both sides: at home after a return, and on the
@@ -524,10 +526,10 @@ mod tests {
             let now = r.at(ms);
             [Edge::Right, Edge::Top].map(|e| r.crossing.motion(e, px, FREE, now))
         };
-        assert_eq!(both(0, 60.0), [Step::Pushing; 2], "into a corner");
-        assert_eq!(both(150, 40.0), [Step::Pushing; 2], "100 px each, not 200");
+        assert_eq!(both(0, 30.0), [Step::Pushing; 2], "into a corner");
+        assert_eq!(both(150, 20.0), [Step::Pushing; 2], "50 px each, not 100");
         assert_eq!(
-            both(160, 20.0),
+            both(160, 10.0),
             [Step::Cross, Step::Idle],
             "only one crosses"
         );
@@ -582,9 +584,9 @@ mod tests {
         // Letting go of the key ends the push.
         let (modifier, held) = keys[0];
         let mut r = Rig::new(modifier);
-        r.held(0, 119.0, held);
+        r.held(0, 59.0, held);
         assert_eq!(r.push(100, 1.0), Step::Idle);
-        assert_eq!(r.held(200, 100.0, held), Step::Pushing);
+        assert_eq!(r.held(200, 59.0, held), Step::Pushing);
     }
 
     // crossing-all-platforms.js C.modifier(): the names that are allowed. The config names are ours.
