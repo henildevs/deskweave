@@ -235,8 +235,8 @@ fn bar(text: String, button: &str, of: &str) -> Problem {
 }
 
 /// Files as they are shown: name and size.
-fn named(files: &[(PathBuf, u64)]) -> Vec<(String, String)> {
-    let file = |(path, bytes): &(PathBuf, u64)| (w::file(&file_name(path)), w::size(*bytes));
+fn named(files: &[(PathBuf, u64)]) -> Vec<(String, u64)> {
+    let file = |(path, bytes): &(PathBuf, u64)| (w::file(&file_name(path)), *bytes);
     files.iter().map(file).collect()
 }
 
@@ -1231,12 +1231,14 @@ impl Desk {
         let mut known = answers::known(&all, now);
         known.devices.retain(|d| !self.hidden.contains(&d.id));
         for busy in self.busy.iter().filter(|b| b.until.is_none()) {
-            let Some(device) = known.devices.iter_mut().find(|d| d.id == busy.id) else {
-                continue;
-            };
-            for choice in device.choices.iter_mut().filter(|c| c.0 == busy.word) {
-                device.turning_off = busy.off;
-                choice.1 = Switch::Working;
+            let device = known.devices.iter_mut().find(|d| d.id == busy.id);
+            let choices = device.into_iter().flat_map(|d| &mut d.choices);
+            for choice in choices.filter(|c| c.0 == busy.word) {
+                choice.1 = if busy.off {
+                    Switch::Stopping
+                } else {
+                    Switch::Working
+                };
             }
         }
         if let (Some(sending), Some((_, since, before))) = (&mut known.sending, self.speed) {
@@ -1253,12 +1255,6 @@ impl Desk {
             if let Some(Sent { files, .. }) =
                 sent.find(|sent| sent.number.as_ref() == Some(&transfer["id"]))
             {
-                let bytes = |f: &(PathBuf, u64)| f.1 as f64;
-                let there = transfer["filesDone"].as_u64().unwrap_or(0) as usize;
-                let sum: f64 = files.iter().take(there).map(bytes).sum();
-                let now = files.get(there).map_or(1.0, bytes).max(1.0);
-                let now = ((done - sum) / now).clamp(0.0, 1.0);
-                sending.part = ((there as f64 + now) / files.len() as f64) as f32;
                 sending.files = named(files);
             }
         }
@@ -1792,7 +1788,8 @@ mod tests {
         let mut desk = desk(Step::Looking, device);
         desk.open = Open::Device("b".into());
         desk.act(Act::Choice, "files off");
-        assert!(desk.known().devices[0].turning_off);
+        let choices = &desk.known().devices[0].choices;
+        assert!(choices.contains(&("files", Switch::Stopping)));
         let there = &mut desk.all["devices"]["devices"][0];
         (there["connected"], there["theyAllow"]) = (json!(false), Value::Null);
         desk.act(Act::Choice, "clipboard off");

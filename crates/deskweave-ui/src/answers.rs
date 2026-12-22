@@ -339,7 +339,6 @@ pub fn known(all: &Value, now: u64) -> Known {
             emergency: ended["why"] == "emergency"
                 && ended["device"] == id
                 && !is_on(device, "control"),
-            turning_off: false,
             problem: problem(all, device),
             // Without the switch the daemon does not say it either.
             copied: if is_paused || !is_on(device, "clipboard") {
@@ -354,6 +353,13 @@ pub fn known(all: &Value, now: u64) -> Known {
     let port = status["tcp_port"].as_u64().filter(|port| *port != 1716);
     let address = text(&status["addresses"][0]);
     Known {
+        controls: list(&all["features"]["features"]).any(|f| {
+            let is_off = ["not-built", "locked"]
+                .map(Value::from)
+                .contains(&f["state"]);
+            // There is no such part for a Mac yet.
+            f["id"] == "kvm-send" && !is_off && !cfg!(target_os = "macos")
+        }),
         name: first_of([&settings["name"], &status["device_name"]]),
         new_name: settings["newName"].as_str().map(str::to_owned),
         address: match port {
@@ -375,7 +381,7 @@ pub fn known(all: &Value, now: u64) -> Known {
         devices: devices.collect(),
         sending: transfer(all).map(|t| {
             let (all, done) = (t["bytes"].as_f64(), t["bytesDone"].as_f64());
-            let bytes = t["bytes"].as_u64().map_or(String::new(), w::size);
+            let bytes = t["bytes"].as_u64().unwrap_or(0);
             let [files, done_files] =
                 ["files", "filesDone"].map(|key| t[key].as_u64().unwrap_or(0));
             Sending {
@@ -758,6 +764,16 @@ mod tests {
         assert_eq!(known(&all, NOW).at_login, None);
         all["settings"]["startAtLogin"] = json!(false);
         assert_eq!(known(&all, NOW).at_login, Some(false));
+    }
+
+    #[test]
+    fn who_can_control_others() {
+        let mut all = all();
+        assert_eq!(known(&all, NOW).controls, !cfg!(target_os = "macos"));
+        for state in ["not-built", "locked"] {
+            all["features"]["features"][0]["state"] = json!(state);
+            assert!(!known(&all, NOW).controls);
+        }
     }
 
     #[test]

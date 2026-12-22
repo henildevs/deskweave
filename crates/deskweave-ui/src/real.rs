@@ -232,7 +232,7 @@ fn one() {
             d.choice("clipboard") == Some(Switch::On)
         });
         press(Act::Choice, "clipboard off");
-        assert_eq!(look(|d| d.choice("clipboard")), Some(Switch::Working));
+        assert_eq!(look(|d| d.choice("clipboard")), Some(Switch::Stopping));
         until("off", |d| d.choice("clipboard") == Some(Switch::Off));
         assert!(
             look(|d| d.it().is_some_and(|it| it.here)),

@@ -254,7 +254,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             mac()
         }
         "coming" => {
-            let files = vec![("3 of 12: IMG_2041.jpg".into(), "48 MB".into())];
+            let files = vec![("3 of 12: IMG_2041.jpg".into(), 48_000_000)];
             known.sending = Some(Sending {
                 files,
                 incoming: true,
