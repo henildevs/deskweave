@@ -11,6 +11,7 @@ pub const TAG_LEN: usize = 16;
 pub const MAX_DATAGRAM_LEN: usize = 1200;
 pub const MAX_EVENTS_PER_PACKET: usize = 8;
 pub const REPLAY_WINDOW: u64 = 64;
+const MOVE_BODY_LEN: usize = 28;
 
 pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-deskweave-input-lane-v1";
 pub const EXPORTER_LEN: usize = 64;
@@ -63,6 +64,8 @@ pub enum EventKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputEvent {
     pub seq: u32,
+    /// Number and running totals of the last move sent before this event.
+    pub fence_move: u32,
     pub fence_dx: f64,
     pub fence_dy: f64,
     pub kind: EventKind,
@@ -70,10 +73,25 @@ pub struct InputEvent {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LaneBody {
-    Move { route: u32, dx: f64, dy: f64 },
-    Events { route: u32, events: Vec<InputEvent> },
-    Ping { t_us: u64 },
-    Pong { t_us: u64 },
+    Move {
+        route: u32,
+        /// This move's number, counting from 1 within the route.
+        move_seq: u32,
+        /// Number of the last event sent before this move (0: none).
+        event_seq: u32,
+        dx: f64,
+        dy: f64,
+    },
+    Events {
+        route: u32,
+        events: Vec<InputEvent>,
+    },
+    Ping {
+        t_us: u64,
+    },
+    Pong {
+        t_us: u64,
+    },
 }
 
 impl LaneBody {
@@ -94,8 +112,10 @@ pub enum TlsRole {
     Server,
 }
 
-/// Directional AES-256-GCM keys derived from a 64-byte TLS exporter output.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Directional AES-256-GCM keys derived from a 64-byte TLS exporter output. Deliberately not `Copy`
+/// or `Clone`: they move once from the link to the KVM manager, so no second lane can start under
+/// the same keys.
+#[derive(PartialEq, Eq)]
 pub struct RawLaneKeys {
     pub tx: [u8; 32],
     pub rx: [u8; 32],
@@ -272,35 +292,42 @@ impl ReplayWindow {
     }
 }
 
-pub fn encode_move(route: u32, dx: f64, dy: f64) -> Option<Vec<u8>> {
+pub fn encode_move(route: u32, move_seq: u32, event_seq: u32, dx: f64, dy: f64) -> Option<Vec<u8>> {
     if !dx.is_finite() || !dy.is_finite() {
         return None;
     }
-    let mut out = Vec::with_capacity(20);
+    let mut out = Vec::with_capacity(MOVE_BODY_LEN);
     out.extend_from_slice(&route.to_le_bytes());
+    out.extend_from_slice(&move_seq.to_le_bytes());
+    out.extend_from_slice(&event_seq.to_le_bytes());
     out.extend_from_slice(&dx.to_le_bytes());
     out.extend_from_slice(&dy.to_le_bytes());
     Some(out)
 }
 
-pub fn decode_move(bytes: &[u8]) -> Option<(u32, f64, f64)> {
-    if bytes.len() != 20 {
+pub fn decode_move(bytes: &[u8]) -> Option<LaneBody> {
+    if bytes.len() != MOVE_BODY_LEN {
         return None;
     }
-    let route = read_u32(bytes, 0)?;
-    let dx = read_f64(bytes, 4)?;
-    let dy = read_f64(bytes, 12)?;
+    let dx = read_f64(bytes, 12)?;
+    let dy = read_f64(bytes, 20)?;
     if !dx.is_finite() || !dy.is_finite() {
         return None;
     }
-    Some((route, dx, dy))
+    Some(LaneBody::Move {
+        route: read_u32(bytes, 0)?,
+        move_seq: read_u32(bytes, 4)?,
+        event_seq: read_u32(bytes, 8)?,
+        dx,
+        dy,
+    })
 }
 
 pub fn encode_events(route: u32, events: &[InputEvent]) -> Option<Vec<u8>> {
     if events.is_empty() || events.len() > MAX_EVENTS_PER_PACKET {
         return None;
     }
-    let mut out = Vec::with_capacity(5 + events.len() * 30);
+    let mut out = Vec::with_capacity(5 + events.len() * 34);
     out.extend_from_slice(&route.to_le_bytes());
     out.push(u8::try_from(events.len()).ok()?);
     for ev in events {
@@ -308,6 +335,7 @@ pub fn encode_events(route: u32, events: &[InputEvent]) -> Option<Vec<u8>> {
             return None;
         }
         out.extend_from_slice(&ev.seq.to_le_bytes());
+        out.extend_from_slice(&ev.fence_move.to_le_bytes());
         out.extend_from_slice(&ev.fence_dx.to_le_bytes());
         out.extend_from_slice(&ev.fence_dy.to_le_bytes());
         match ev.kind {
@@ -352,13 +380,14 @@ pub fn decode_events(bytes: &[u8]) -> Option<(u32, Vec<InputEvent>)> {
     let mut events = Vec::with_capacity(count);
     for _ in 0..count {
         let seq = read_u32(bytes, off)?;
-        let fence_dx = read_f64(bytes, off + 4)?;
-        let fence_dy = read_f64(bytes, off + 12)?;
+        let fence_move = read_u32(bytes, off + 4)?;
+        let fence_dx = read_f64(bytes, off + 8)?;
+        let fence_dy = read_f64(bytes, off + 16)?;
         if !fence_dx.is_finite() || !fence_dy.is_finite() {
             return None;
         }
-        let kind_byte = *bytes.get(off + 20)?;
-        off += 21;
+        let kind_byte = *bytes.get(off + 24)?;
+        off += 25;
         let kind = match kind_byte {
             EVENT_BUTTON => {
                 let code = read_u16(bytes, off)?;
@@ -391,6 +420,7 @@ pub fn decode_events(bytes: &[u8]) -> Option<(u32, Vec<InputEvent>)> {
         };
         events.push(InputEvent {
             seq,
+            fence_move,
             fence_dx,
             fence_dy,
             kind,
@@ -404,7 +434,13 @@ pub fn decode_events(bytes: &[u8]) -> Option<(u32, Vec<InputEvent>)> {
 
 pub fn encode_body(body: &LaneBody) -> Option<Vec<u8>> {
     match body {
-        LaneBody::Move { route, dx, dy } => encode_move(*route, *dx, *dy),
+        LaneBody::Move {
+            route,
+            move_seq,
+            event_seq,
+            dx,
+            dy,
+        } => encode_move(*route, *move_seq, *event_seq, *dx, *dy),
         LaneBody::Events { route, events } => encode_events(*route, events),
         LaneBody::Ping { t_us } | LaneBody::Pong { t_us } => Some(t_us.to_le_bytes().to_vec()),
     }
@@ -412,10 +448,7 @@ pub fn encode_body(body: &LaneBody) -> Option<Vec<u8>> {
 
 pub fn decode_body(msg_type: u8, bytes: &[u8]) -> Option<LaneBody> {
     match msg_type {
-        TYPE_MOVE => {
-            let (route, dx, dy) = decode_move(bytes)?;
-            Some(LaneBody::Move { route, dx, dy })
-        }
+        TYPE_MOVE => decode_move(bytes),
         TYPE_EVENTS => {
             let (route, events) = decode_events(bytes)?;
             Some(LaneBody::Events { route, events })
@@ -512,6 +545,9 @@ mod tests {
             let body = match name {
                 "move" => LaneBody::Move {
                     route: u32::try_from(v["route"].as_u64().expect("route")).expect("u32"),
+                    move_seq: u32::try_from(v["moveSeq"].as_u64().expect("moveSeq")).expect("u32"),
+                    event_seq: u32::try_from(v["eventSeq"].as_u64().expect("eventSeq"))
+                        .expect("u32"),
                     dx: v["dx"].as_f64().expect("dx"),
                     dy: v["dy"].as_f64().expect("dy"),
                 },
@@ -521,6 +557,8 @@ mod tests {
                         route: u32::try_from(v["route"].as_u64().expect("route")).expect("u32"),
                         events: vec![InputEvent {
                             seq: u32::try_from(ev["seq"].as_u64().expect("ev seq")).expect("u32"),
+                            fence_move: u32::try_from(ev["moveSeq"].as_u64().expect("moveSeq"))
+                                .expect("u32"),
                             fence_dx: ev["fence"][0].as_f64().expect("fence dx"),
                             fence_dy: ev["fence"][1].as_f64().expect("fence dy"),
                             kind: EventKind::Key {
@@ -648,6 +686,7 @@ mod tests {
         let events = vec![
             InputEvent {
                 seq: 1,
+                fence_move: 6,
                 fence_dx: 1.5,
                 fence_dy: -2.0,
                 kind: EventKind::Button {
@@ -657,6 +696,7 @@ mod tests {
             },
             InputEvent {
                 seq: 2,
+                fence_move: 6,
                 fence_dx: 1.5,
                 fence_dy: -2.0,
                 kind: EventKind::Key {
@@ -666,6 +706,7 @@ mod tests {
             },
             InputEvent {
                 seq: 3,
+                fence_move: 6,
                 fence_dx: 0.0,
                 fence_dy: 0.0,
                 kind: EventKind::Scroll {
@@ -675,6 +716,7 @@ mod tests {
             },
             InputEvent {
                 seq: 4,
+                fence_move: 6,
                 fence_dx: 0.0,
                 fence_dy: 0.0,
                 kind: EventKind::ScrollSmooth {
@@ -702,11 +744,22 @@ mod tests {
         zero_count[4] = 9;
         assert!(decode_events(&zero_count).is_none());
 
+        // A count of 9 is refused even when all nine events are really there.
+        let mut nine_body = encode_events(1, &events[..1]).expect("encode one");
+        let one_event = nine_body[5..].to_vec();
+        for _ in 0..8 {
+            nine_body.extend_from_slice(&one_event);
+        }
+        nine_body[4] = 8;
+        assert!(decode_events(&nine_body[..5 + 8 * one_event.len()]).is_some());
+        nine_body[4] = 9;
+        assert!(decode_events(&nine_body).is_none());
+
         // Non-finite values rejected.
-        assert!(encode_move(1, f64::NAN, 0.0).is_none());
-        assert!(encode_move(1, 0.0, f64::INFINITY).is_none());
-        let mut bad_move = encode_move(1, 0.0, 0.0).expect("move");
-        bad_move[4..12].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert!(encode_move(1, 1, 0, f64::NAN, 0.0).is_none());
+        assert!(encode_move(1, 1, 0, 0.0, f64::INFINITY).is_none());
+        let mut bad_move = encode_move(1, 1, 0, 0.0, 0.0).expect("move");
+        bad_move[12..20].copy_from_slice(&f64::NAN.to_le_bytes());
         assert!(decode_move(&bad_move).is_none());
 
         // Seq past 32 bits round-trips cleanly.
@@ -717,6 +770,8 @@ mod tests {
                 big_seq,
                 &LaneBody::Move {
                     route: 3,
+                    move_seq: 1,
+                    event_seq: 0,
                     dx: 10.5,
                     dy: -4.25,
                 },

@@ -28,7 +28,10 @@ if [[ "$OS" == "Linux" ]]; then
   # Linux links the RemoteDesktop portal stack (zbus/ashpd via input-emulation),
   # which adds ~1.1 MiB over macOS (kept at 4 MiB).
   MAX_DAEMON_BYTES=6291456
-  MAX_RSS_KIB=6144
+  # Total RSS is mostly code pages shared with the page cache, and swings by several 100 KiB from
+  # run to run: a backstop. What the daemon allocates itself is the strict, repeatable limit.
+  MAX_RSS_KIB=7168
+  MAX_ANON_KIB=1024
 elif [[ "$OS" == "Darwin" ]]; then
   MAX_DAEMON_BYTES=4194304
   MAX_RSS_KIB=8192
@@ -129,6 +132,8 @@ step "status (first daemon)"; run_cli "status (first daemon)" "$CLI_BIN" status 
 
 sleep 10
 rss_kib="$(ps -o rss= -p "$DAEMON_PID" | tr -d '[:space:]')"
+anon_kib=""
+[[ "$OS" == "Linux" ]] && anon_kib="$(awk '/^RssAnon:/ {print $2}' "/proc/${DAEMON_PID}/status")"
 
 cpu_before="$(read_cpu_ms "$DAEMON_PID")"
 sleep 30
@@ -157,6 +162,10 @@ check_le() {
   rows+=("| ${label} | ${measured} ${unit} | <= ${limit} ${unit} | ${status} |")
 }
 
+check_anon() {  # check_anon <label> <pid>; Linux only
+  check_le "$1" "$(awk '/^RssAnon:/ {print $2}' "/proc/$2/status")" "$MAX_ANON_KIB" "KiB"
+}
+
 check_eq() {
   local label="$1" measured="$2" expected="$3"
   local status="ok"
@@ -172,6 +181,7 @@ check_le "\`deskweave\` file size" "$cli_bytes" "$MAX_CLI_BYTES" "bytes"
 check_le "\`deskweaved\` RSS after 10 s idle" "$rss_kib" "$MAX_RSS_KIB" "KiB"
 check_le "\`deskweaved\` CPU time over 30 s idle" "$cpu_delta_ms" "$MAX_CPU_MS" "ms"
 if [[ "$OS" == "Linux" ]]; then
+  check_le "\`deskweaved\` own memory after 10 s idle" "$anon_kib" "$MAX_ANON_KIB" "KiB"
   check_eq "\`deskweaved\` thread count" "$threads" 1
 else
   rows+=("| \`deskweaved\` thread count | n/a | not checked | ok |")
@@ -273,6 +283,7 @@ if [[ -n "${CLIP_DAEMON_PID:-}" ]]; then
     clip_rss_kib="$(ps -o rss= -p "$CLIP_DAEMON_PID" | tr -d '[:space:]')"
     clip_threads="$(awk '/^Threads:/ {print $2}' "/proc/${CLIP_DAEMON_PID}/status")"
     check_le "RSS with clipboard sync on, no peers" "$clip_rss_kib" "$MAX_RSS_KIB" "KiB"
+    check_anon "Own memory with clipboard sync on, no peers" "$CLIP_DAEMON_PID"
     check_eq "\`deskweaved\` thread count (clipboard sync on)" "$clip_threads" 1
   else
     clip_cpu_before="$(read_cpu_ms "$CLIP_DAEMON_PID")"
@@ -305,7 +316,7 @@ if [[ "$OS" == "Linux" ]]; then
       [[ -S "/tmp/.X11-unix/X96" ]] && break
       sleep 0.05
     done
-    env -u WAYLAND_DISPLAY DISPLAY="$KVM_DISP" \
+    env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE -u DBUS_SESSION_BUS_ADDRESS DISPLAY="$KVM_DISP" \
       DESKWEAVE_RUNTIME_DIR="$KVM_RT" \
       DESKWEAVE_CONFIG_DIR="$KVM_CFG" \
       DESKWEAVE_DATA_DIR="$KVM_DATA" \
@@ -330,15 +341,21 @@ if [[ "$OS" == "Linux" ]]; then
 
     wait_ready "${DAEMON_LOG}.kvm" "$KVM_DAEMON_PID"
     step "kvm (receive-on daemon)"
-    kvm_status="$(DESKWEAVE_RUNTIME_DIR="$KVM_RT" DESKWEAVE_CONFIG_DIR="$KVM_CFG" DESKWEAVE_DATA_DIR="$KVM_DATA" "$CLI_BIN" kvm)" || {
-      echo "error: CLI command failed: deskweave kvm (receive-on daemon)" >&2
-      exit 1
-    }
+    for _ in $(seq 1 50); do  # the backend opens in the background
+      kvm_status="$(DESKWEAVE_RUNTIME_DIR="$KVM_RT" DESKWEAVE_CONFIG_DIR="$KVM_CFG" DESKWEAVE_DATA_DIR="$KVM_DATA" "$CLI_BIN" kvm)" || {
+        echo "error: CLI command failed: deskweave kvm (receive-on daemon)" >&2
+        exit 1
+      }
+      [[ "$kvm_status" == *"backend x11"* ]] && break
+      sleep 0.1
+    done
     echo "receive-on kvm: ${kvm_status}" >&2
+    [[ "$kvm_status" == *"backend x11"* ]] || { echo "error: receiving did not start" >&2; exit 1; }
     sleep 10
     kvm_rss_kib="$(ps -o rss= -p "$KVM_DAEMON_PID" | tr -d '[:space:]')"
     kvm_threads="$(awk '/^Threads:/ {print $2}' "/proc/${KVM_DAEMON_PID}/status")"
     check_le "RSS with mouse and keyboard receiving on, no session" "$kvm_rss_kib" "$MAX_RSS_KIB" "KiB"
+    check_anon "Own memory with mouse and keyboard receiving on, no session" "$KVM_DAEMON_PID"
     check_eq "\`deskweaved\` thread count (KVM receive on)" "$kvm_threads" 1
 
     run_cli "stop (kvm-on daemon)" env DESKWEAVE_RUNTIME_DIR="$KVM_RT" DESKWEAVE_CONFIG_DIR="$KVM_CFG" DESKWEAVE_DATA_DIR="$KVM_DATA" "$CLI_BIN" stop >/dev/null

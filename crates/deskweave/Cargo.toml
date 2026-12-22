@@ -37,7 +37,7 @@ x11rb = { version = "=0.14.0", default-features = false, features = ["xfixes", "
 wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
-input-emulation = { git = "https://github.com/feschber/lan-mouse", rev = "e2b0f9b423b23bf9e9603422eda9872f4dd577ee", version = "=0.4.0", default-features = false, features = ["wlroots", "libei", "remote_desktop_portal"] }
+input-emulation = { git = "https://github.com/feschber/lan-mouse", rev = "e2b0f9b423b23bf9e9603422eda9872f4dd577ee", version = "=0.4.0", default-features = false, features = ["wlroots", "libei"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"

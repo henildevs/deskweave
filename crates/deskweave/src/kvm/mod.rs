@@ -19,7 +19,7 @@ use input_event::{Event, KeyboardEvent, PointerEvent};
 use log::{debug, warn};
 use serde_json::{Value, json};
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use crate::devices::LinkMsg;
 use crate::packet::{self, Packet};
@@ -28,7 +28,18 @@ use self::lane::{
     EventKind, InputEvent, LaneBody, LaneKey, MAX_DATAGRAM_LEN, RawLaneKeys, ReplayWindow,
     ScrollAxis,
 };
-use self::receiver::{Edge, InjectOp, Receiver};
+use self::receiver::{Edge, InjectOp, MoveTotals, Receiver, Via};
+
+/// Requests to the daemon's main loop, which owns the [`KvmManager`].
+pub enum KvmCtl {
+    Status(oneshot::Sender<Value>),
+    SetReceive {
+        enable: bool,
+        reply: oneshot::Sender<Value>,
+    },
+    /// The backend that [`KvmManager::start_receiving`] opened in the background.
+    BackendOpened(Backend),
+}
 
 pub fn bind_lane_socket() -> std::io::Result<(Rc<UdpSocket>, u16)> {
     let std_sock = std::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))?;
@@ -75,6 +86,16 @@ pub enum Backend {
     None {
         reason: String,
     },
+    #[cfg(test)]
+    Recording(tests::Recorder),
+}
+
+/// Which input systems to try: `(Wayland, X11)`. In a Wayland session X11 means Xwayland, where
+/// injected input reaches only X11 windows, so it is not a fallback for a failed Wayland backend.
+#[cfg(target_os = "linux")]
+fn systems_to_try(wayland_set: bool, x11_set: bool, session: Option<&str>) -> (bool, bool) {
+    let wayland = wayland_set || session == Some("wayland");
+    (wayland, x11_set && (!wayland || session == Some("x11")))
 }
 
 impl Backend {
@@ -98,38 +119,25 @@ impl Backend {
 
         #[cfg(target_os = "linux")]
         {
-            let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-            let mut wl_err_msg = None;
-            if has_wayland {
+            let is_set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+            let (try_wayland, try_x11) = systems_to_try(
+                is_set("WAYLAND_DISPLAY"),
+                is_set("DISPLAY"),
+                std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+            );
+            let mut reason = "no display".to_owned();
+            if try_wayland {
                 match wayland::WaylandBackend::open().await {
                     Ok(b) => return Self::Wayland(b),
-                    Err(e) => {
-                        debug!("kvm: Wayland input emulation unavailable ({e}); trying X11");
-                        wl_err_msg = Some(e);
-                    }
+                    Err(e) => reason = format!("no Wayland input emulation available ({e})"),
                 }
             }
-
-            let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
-            if has_x11 {
+            if try_x11 {
                 match x11::X11Backend::open() {
                     Ok(b) => return Self::X11(Box::new(b)),
-                    Err(e) => {
-                        let reason = format!("X11 input emulation unavailable: {e}");
-                        warn!("kvm: {reason}");
-                        return Self::None { reason };
-                    }
+                    Err(e) => reason = format!("X11 input emulation unavailable: {e}"),
                 }
             }
-
-            let reason = match wl_err_msg {
-                Some(err) => {
-                    format!(
-                        "no Wayland input emulation protocol available ({err}) and no X11 display"
-                    )
-                }
-                None => "no display".to_owned(),
-            };
             warn!("kvm: {reason}");
             Self::None { reason }
         }
@@ -151,6 +159,8 @@ impl Backend {
             #[cfg(target_os = "macos")]
             Self::Macos(_) => "macos",
             Self::None { .. } => "none",
+            #[cfg(test)]
+            Self::Recording(_) => "recording",
         }
     }
 
@@ -161,7 +171,8 @@ impl Backend {
         }
     }
 
-    pub async fn apply(&mut self, op: InjectOp) {
+    /// Injects one operation. An error means the backend no longer works.
+    pub async fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         match self {
             #[cfg(target_os = "linux")]
             Self::X11(b) => b.apply(op),
@@ -169,7 +180,9 @@ impl Backend {
             Self::Wayland(b) => b.apply(op).await,
             #[cfg(target_os = "macos")]
             Self::Macos(b) => b.apply(op).await,
-            Self::None { .. } => {}
+            Self::None { .. } => Ok(()),
+            #[cfg(test)]
+            Self::Recording(r) => r.apply(op),
         }
     }
 
@@ -195,6 +208,7 @@ impl Backend {
 pub fn parse_json_event(val: &Value) -> Option<InputEvent> {
     let obj = val.as_object()?;
     let seq = u32::try_from(obj.get("seq")?.as_u64()?).ok()?;
+    let fence_move = u32::try_from(obj.get("moveSeq")?.as_u64()?).ok()?;
     let fence = obj.get("fence")?.as_array()?;
     if fence.len() != 2 {
         return None;
@@ -229,6 +243,7 @@ pub fn parse_json_event(val: &Value) -> Option<InputEvent> {
 
     Some(InputEvent {
         seq,
+        fence_move,
         fence_dx,
         fence_dy,
         kind,
@@ -253,146 +268,198 @@ pub fn parse_edge(s: &str) -> Option<Edge> {
     }
 }
 
-pub struct PeerLaneState {
-    pub peer_ip: IpAddr,
-    pub tx_key: LaneKey,
-    pub rx_key: LaneKey,
-    pub tx_seq: u64,
-    pub replay: ReplayWindow,
-    pub receiver: Receiver,
+fn body_u32(pkt: &Packet, name: &str) -> Option<u32> {
+    u32::try_from(pkt.body.get(name)?.as_u64()?).ok()
 }
 
-impl PeerLaneState {
-    pub fn new(peer_ip: IpAddr, raw: RawLaneKeys) -> Self {
+/// A link's input lane. It lives exactly as long as the link: the keys come from the link's TLS
+/// session, so starting `tx_seq` or `replay` again under them would reuse AES-GCM nonces and
+/// accept recorded input.
+struct Lane {
+    tx_key: LaneKey,
+    rx_key: LaneKey,
+    tx_seq: u64,
+    replay: ReplayWindow,
+}
+
+impl Lane {
+    fn new(raw: &RawLaneKeys) -> Self {
         Self {
-            peer_ip,
             tx_key: LaneKey::new(&raw.tx),
             rx_key: LaneKey::new(&raw.rx),
             tx_seq: 0,
             replay: ReplayWindow::new(),
-            receiver: Receiver::new(),
         }
     }
+}
 
-    pub fn next_tx_seq(&mut self) -> u64 {
-        self.tx_seq = self.tx_seq.wrapping_add(1).max(1);
-        self.tx_seq
-    }
+struct PeerState {
+    link_id: u64,
+    /// Cleared when the device is unpaired; set again if it pairs on the same link.
+    paired: bool,
+    peer_ip: IpAddr,
+    /// `None`: everything goes over TLS.
+    lane: Option<Lane>,
+    receiver: Receiver,
 }
 
 /// Manages KVM receiving state across paired peers, the UDP input lane socket, and injection backend.
 pub struct KvmManager {
-    pub receive: bool,
-    pub backend: Backend,
+    receive: bool,
+    backend: Backend,
+    /// A backend is being opened in the background; its result comes as `BackendOpened`.
+    opening: bool,
+    /// Answers to `receive on`, held until the backend is open.
+    waiting: Vec<oneshot::Sender<Value>>,
+    ctl_tx: UnboundedSender<KvmCtl>,
     pub lane_socket: Option<Rc<UdpSocket>>,
-    pub lane_port: u16,
-    pub peers: HashMap<String, PeerLaneState>,
+    lane_port: u16,
+    peers: HashMap<String, PeerState>,
 }
 
 impl KvmManager {
-    pub fn new(receive: bool) -> Self {
+    pub fn new(ctl_tx: UnboundedSender<KvmCtl>) -> Self {
         Self {
-            receive,
-            backend: Backend::none(if receive {
-                "not started"
-            } else {
-                "receive off"
-            }),
+            receive: false,
+            backend: Backend::none("receive off"),
+            opening: false,
+            waiting: Vec::new(),
+            ctl_tx,
             lane_socket: None,
             lane_port: 0,
             peers: HashMap::new(),
         }
     }
 
-    pub async fn start_receiving(&mut self) {
-        if self.backend.name() != "none" && self.lane_socket.is_some() {
+    pub async fn handle_ctl(&mut self, ctl: KvmCtl) {
+        match ctl {
+            KvmCtl::Status(reply) => {
+                let _ = reply.send(self.status_json());
+            }
+            KvmCtl::SetReceive { enable, reply } => {
+                if enable {
+                    self.start_receiving();
+                } else {
+                    self.stop_receiving().await;
+                }
+                self.waiting.push(reply);
+            }
+            KvmCtl::BackendOpened(backend) => self.on_backend_opened(backend).await,
+        }
+        if !self.opening || !self.receive {
+            for reply in std::mem::take(&mut self.waiting) {
+                let _ = reply.send(self.status_json());
+            }
+        }
+    }
+
+    /// Turns receiving on. The backend opens in its own task: on GNOME and KDE that waits for the
+    /// user to answer a permission dialog, and the daemon must go on meanwhile.
+    pub fn start_receiving(&mut self) {
+        self.receive = true;
+        if self.opening || self.is_active() {
             return;
         }
-        let backend = Backend::open().await;
-        if backend.name() == "none" {
-            self.backend = backend;
-            self.lane_socket = None;
-            self.lane_port = 0;
+        self.opening = true;
+        self.backend = Backend::none("starting; the desktop may be asking for permission");
+        let ctl_tx = self.ctl_tx.clone();
+        tokio::task::spawn_local(async move {
+            let _ = ctl_tx.send(KvmCtl::BackendOpened(Backend::open().await));
+        });
+    }
+
+    async fn on_backend_opened(&mut self, backend: Backend) {
+        self.opening = false;
+        if !self.receive {
+            // Turned off while the dialog was open.
+            backend.shutdown().await;
+            return;
+        }
+        self.backend = backend;
+        if self.backend.name() == "none" {
             return;
         }
         match bind_lane_socket() {
             Ok((sock, port)) => {
                 debug!(
                     "kvm: listening on UDP lane port {port} with backend {}",
-                    backend.name()
+                    self.backend.name()
                 );
-                self.backend = backend;
                 self.lane_socket = Some(sock);
                 self.lane_port = port;
             }
             Err(e) => {
                 let reason = format!("failed to bind input lane UDP socket: {e}");
                 warn!("kvm: {reason}");
-                backend.shutdown().await;
-                self.backend = Backend::none(reason);
-                self.lane_socket = None;
-                self.lane_port = 0;
+                self.close_backend(reason).await;
             }
         }
     }
 
     pub async fn stop_receiving(&mut self) {
-        let mut ops = Vec::new();
-        for peer in self.peers.values_mut() {
-            ops.extend(peer.receiver.on_receive_off());
-        }
+        self.receive = false;
+        let ops = self.end_sessions();
         self.apply_ops(ops).await;
-        self.backend.clear_scroll();
+        self.close_backend("receive off".to_owned()).await;
+    }
 
-        let old = std::mem::replace(&mut self.backend, Backend::none("receive off"));
-        old.shutdown().await;
+    fn end_sessions(&mut self) -> Vec<InjectOp> {
+        self.backend.clear_scroll();
+        self.peers
+            .values_mut()
+            .flat_map(|peer| peer.receiver.end_session())
+            .collect()
+    }
+
+    async fn close_backend(&mut self, reason: String) {
         self.lane_socket = None;
         self.lane_port = 0;
+        std::mem::replace(&mut self.backend, Backend::none(reason))
+            .shutdown()
+            .await;
     }
 
-    pub async fn set_receive(&mut self, enable: bool) {
-        let changed = self.receive != enable;
-        self.receive = enable;
-        if enable && (changed || self.backend.name() == "none" || self.lane_socket.is_none()) {
-            self.start_receiving().await;
-        } else if !enable {
-            self.stop_receiving().await;
+    fn is_active(&self) -> bool {
+        self.receive && self.lane_socket.is_some()
+    }
+
+    /// The device is connected and paired. Pairing again on the same link carries on with the
+    /// same state (see [`Lane`]).
+    pub async fn on_peer_ready(
+        &mut self,
+        device_id: String,
+        link_id: u64,
+        peer_ip: IpAddr,
+        lane_keys: Option<RawLaneKeys>,
+    ) {
+        match self.peers.get_mut(&device_id) {
+            Some(peer) if peer.link_id == link_id => peer.paired = true,
+            _ => {
+                self.on_link_lost(&device_id).await;
+                let peer = PeerState {
+                    link_id,
+                    paired: true,
+                    peer_ip,
+                    lane: lane_keys.as_ref().map(Lane::new),
+                    receiver: Receiver::new(),
+                };
+                self.peers.insert(device_id, peer);
+            }
         }
     }
 
-    pub fn is_active(&self) -> bool {
-        self.receive && self.backend.name() != "none" && self.lane_socket.is_some()
-    }
-
-    pub async fn register_peer_keys(
-        &mut self,
-        device_id: String,
-        peer_ip: IpAddr,
-        raw: RawLaneKeys,
-    ) {
-        if let Some(existing) = self.peers.get_mut(&device_id) {
-            let ops = existing.receiver.on_link_loss();
-            self.apply_ops(ops).await;
+    pub async fn on_unpaired(&mut self, device_id: &str) {
+        if let Some(peer) = self.peers.get_mut(device_id) {
+            peer.paired = false;
+            let ops = peer.receiver.end_session();
             self.backend.clear_scroll();
-            if let Some(existing) = self.peers.get_mut(&device_id) {
-                existing.peer_ip = peer_ip;
-                existing.tx_key = LaneKey::new(&raw.tx);
-                existing.rx_key = LaneKey::new(&raw.rx);
-                existing.tx_seq = 0;
-                existing.replay = ReplayWindow::new();
-            }
-        } else {
-            self.peers
-                .insert(device_id, PeerLaneState::new(peer_ip, raw));
+            self.apply_ops(ops).await;
         }
     }
 
     pub async fn on_link_lost(&mut self, device_id: &str) {
-        if let Some(mut peer) = self.peers.remove(device_id) {
-            let ops = peer.receiver.on_link_loss();
-            self.apply_ops(ops).await;
-            self.backend.clear_scroll();
-        }
+        self.on_unpaired(device_id).await;
+        self.peers.remove(device_id);
     }
 
     pub async fn handle_packet(
@@ -401,32 +468,25 @@ impl KvmManager {
         pkt: Packet,
         reply_tx: Option<UnboundedSender<LinkMsg>>,
     ) {
-        if !self.receive {
-            debug!(
-                "kvm: dropping {} from {device_id} (receive off)",
-                pkt.packet_type
-            );
-            return;
-        }
         if !self.is_active() {
             debug!(
-                "kvm: dropping {} from {device_id} (backend unavailable)",
+                "kvm: dropping {} from {device_id} (not receiving)",
                 pkt.packet_type
             );
             return;
         }
+        let Some(peer) = self.peers.get_mut(device_id).filter(|p| p.paired) else {
+            debug!("kvm: ignoring {} without link keys", pkt.packet_type);
+            return;
+        };
+        let Some(route) = body_u32(&pkt, "route") else {
+            debug!("kvm: ignoring {} without a valid route", pkt.packet_type);
+            return;
+        };
         let now = Instant::now();
-        match pkt.packet_type.as_str() {
+        peer.receiver.heard(now);
+        let ops = match pkt.packet_type.as_str() {
             packet::TYPE_KVM_ENTER => {
-                let Some(route) = pkt
-                    .body
-                    .get("route")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
-                else {
-                    debug!("kvm: ignoring enter without valid route from {device_id}");
-                    return;
-                };
                 let Some(edge) = pkt.body_str("edge").and_then(parse_edge) else {
                     debug!("kvm: ignoring enter without valid edge from {device_id}");
                     return;
@@ -435,90 +495,50 @@ impl KvmManager {
                     .body
                     .get("position")
                     .and_then(Value::as_f64)
-                    .filter(|p| p.is_finite())
                     .unwrap_or(0.5)
                     .clamp(0.0, 1.0);
-                let _peer_lane_port = pkt.body_u16("lanePort");
-
-                let Some(peer) = self.peers.get_mut(device_id) else {
-                    debug!("kvm: ignoring enter from {device_id} without link keys");
+                let Some(ops) = peer.receiver.on_enter(route, edge, position, now) else {
+                    debug!("kvm: ignoring enter with used route {route} from {device_id}");
                     return;
                 };
-                let ops = peer.receiver.on_enter(route, edge, position, now);
                 self.backend.clear_scroll();
-                self.apply_ops(ops).await;
-
                 if let Some(tx) = reply_tx {
-                    let reply = Packet::kvm_lane(self.lane_port);
+                    let reply = Packet::kvm_lane(if peer.lane.is_some() {
+                        self.lane_port
+                    } else {
+                        0
+                    });
                     let _ = tx.send(LinkMsg::Send(packet::encode(&reply)));
                 }
                 debug!("kvm: entered route {route} from {device_id}");
+                ops
             }
             packet::TYPE_KVM_LEAVE => {
-                let Some(route) = pkt
-                    .body
-                    .get("route")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
-                else {
-                    return;
-                };
-                let Some(peer) = self.peers.get_mut(device_id) else {
-                    return;
-                };
-                let ops = peer.receiver.on_leave(route);
-                if !ops.is_empty() {
-                    self.backend.clear_scroll();
-                }
-                self.apply_ops(ops).await;
                 debug!("kvm: left route {route} from {device_id}");
+                self.backend.clear_scroll();
+                peer.receiver.on_leave(route)
             }
             packet::TYPE_KVM_MOVE => {
-                let Some(route) = pkt
-                    .body
-                    .get("route")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
+                let number = |name: &str| pkt.body.get(name).and_then(Value::as_f64);
+                let (Some(move_seq), Some(dx), Some(dy)) =
+                    (body_u32(&pkt, "moveSeq"), number("dx"), number("dy"))
                 else {
                     return;
                 };
-                let Some(dx) = pkt.body.get("dx").and_then(Value::as_f64) else {
-                    return;
-                };
-                let Some(dy) = pkt.body.get("dy").and_then(Value::as_f64) else {
-                    return;
-                };
-                let Some(peer) = self.peers.get_mut(device_id) else {
-                    return;
-                };
-                let ops = peer.receiver.on_move(route, dx, dy, None, now);
-                self.apply_ops(ops).await;
+                let totals = MoveTotals { move_seq, dx, dy };
+                peer.receiver.on_move(route, None, totals)
             }
             packet::TYPE_KVM_EVENTS => {
-                let Some(route) = pkt
-                    .body
-                    .get("route")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
-                else {
-                    return;
-                };
                 let Some(raw_events) = pkt.body.get("events").and_then(Value::as_array) else {
                     return;
                 };
                 let events: Vec<InputEvent> =
                     raw_events.iter().filter_map(parse_json_event).collect();
-                if events.is_empty() {
-                    return;
-                }
-                let Some(peer) = self.peers.get_mut(device_id) else {
-                    return;
-                };
-                let ops = peer.receiver.on_events(route, &events, now);
-                self.apply_ops(ops).await;
+                peer.receiver.on_events(route, &events, Via::Tls)
             }
-            _ => {}
-        }
+            _ => return,
+        };
+        self.apply_ops(ops).await;
     }
 
     pub async fn handle_datagram(&mut self, data: &[u8], from: SocketAddr) {
@@ -529,77 +549,79 @@ impl KvmManager {
         let now = Instant::now();
 
         // Only try keys of connected paired peers matching the source IP.
-        let mut matched: Option<(String, u64, LaneBody)> = None;
-        for (id, peer) in &self.peers {
-            if peer.peer_ip != src_ip {
-                continue;
-            }
-            if let Some((seq, body)) = peer.rx_key.open_body(data) {
-                matched = Some((id.clone(), seq, body));
-                break;
-            }
-        }
-        let Some((peer_id, seq, body)) = matched else {
+        let Some((receiver, lane, (seq, body))) = self
+            .peers
+            .values_mut()
+            .filter(|peer| peer.paired && peer.peer_ip == src_ip)
+            .find_map(|peer| {
+                let lane = peer.lane.as_mut()?;
+                let opened = lane.rx_key.open_body(data)?;
+                Some((&mut peer.receiver, lane, opened))
+            })
+        else {
             return;
         };
-
-        let Some(peer) = self.peers.get_mut(&peer_id) else {
-            return;
-        };
-        if !peer.replay.check_and_mark(seq) {
+        if !lane.replay.check_and_mark(seq) {
             return;
         }
+        receiver.heard(now);
 
         let ops = match body {
-            LaneBody::Move { route, dx, dy } => {
-                peer.receiver.on_move(route, dx, dy, Some(seq), now)
+            LaneBody::Move {
+                route,
+                move_seq,
+                event_seq,
+                dx,
+                dy,
+            } => {
+                let totals = MoveTotals { move_seq, dx, dy };
+                receiver.on_move(route, Some(event_seq), totals)
             }
-            LaneBody::Events { route, events } => peer.receiver.on_events(route, &events, now),
+            LaneBody::Events { route, events } => receiver.on_events(route, &events, Via::Lane),
             LaneBody::Ping { t_us } => {
-                if let Some(ref sock) = self.lane_socket {
-                    let tx_seq = peer.next_tx_seq();
-                    if let Some(pong) = peer.tx_key.seal_body(tx_seq, &LaneBody::Pong { t_us }) {
-                        let _ = sock.send_to(&pong, from).await;
-                    }
+                lane.tx_seq += 1;
+                if let Some(sock) = &self.lane_socket
+                    && let Some(pong) = lane.tx_key.seal_body(lane.tx_seq, &LaneBody::Pong { t_us })
+                {
+                    let _ = sock.send_to(&pong, from).await;
                 }
-                Vec::new()
+                return;
             }
-            LaneBody::Pong { .. } => Vec::new(),
+            LaneBody::Pong { .. } => return,
         };
         self.apply_ops(ops).await;
     }
 
     pub fn next_timer_deadline(&self) -> Option<Instant> {
-        let mut earliest: Option<Instant> = None;
-        for peer in self.peers.values() {
-            for candidate in [
-                peer.receiver.next_gap_deadline(),
-                peer.receiver.next_silence_deadline(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                earliest = Some(match earliest {
-                    Some(cur) => cur.min(candidate),
-                    None => candidate,
-                });
-            }
-        }
-        earliest
+        self.peers
+            .values()
+            .filter_map(|peer| peer.receiver.next_silence_deadline())
+            .min()
     }
 
     pub async fn on_tick(&mut self) {
-        let now = Instant::now();
-        let mut ops = Vec::new();
-        for peer in self.peers.values_mut() {
-            ops.extend(peer.receiver.on_tick(now));
-        }
+        self.tick(Instant::now()).await;
+    }
+
+    async fn tick(&mut self, now: Instant) {
+        let ops = self
+            .peers
+            .values_mut()
+            .flat_map(|peer| peer.receiver.on_tick(now))
+            .collect();
         self.apply_ops(ops).await;
     }
 
     async fn apply_ops(&mut self, ops: Vec<InjectOp>) {
         for op in ops {
-            self.backend.apply(op).await;
+            if let Err(e) = self.backend.apply(op).await {
+                // The display server or the portal session is gone, and every held key with it.
+                let reason = format!("{} input stopped working: {e}", self.backend.name());
+                warn!("kvm: {reason}; turn receiving on again to retry");
+                self.end_sessions();
+                self.close_backend(reason).await;
+                return;
+            }
         }
     }
 
@@ -637,14 +659,296 @@ impl KvmManager {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
     use super::*;
+
+    /// Backend that writes down what it is asked to inject, until it is told to fail.
+    #[derive(Clone, Default)]
+    pub struct Recorder {
+        ops: Rc<RefCell<Vec<InjectOp>>>,
+        broken: Rc<Cell<bool>>,
+    }
+
+    impl Recorder {
+        pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
+            if self.broken.get() {
+                return Err("connection closed".to_owned());
+            }
+            self.ops.borrow_mut().push(op);
+            Ok(())
+        }
+
+        fn take(&self) -> Vec<InjectOp> {
+            self.ops.take()
+        }
+    }
+
+    const PEER: &str = "peer";
+    const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    const TX: [u8; 32] = [1; 32];
+    const RX: [u8; 32] = [2; 32];
+
+    fn keys() -> Option<RawLaneKeys> {
+        Some(RawLaneKeys { tx: TX, rx: RX })
+    }
+
+    /// A receiving manager with one paired peer on link 1, driven like the daemon's loop does.
+    struct Rig {
+        mgr: KvmManager,
+        rec: Recorder,
+        peer_sock: UdpSocket,
+    }
+
+    impl Rig {
+        async fn new() -> Self {
+            let (ctl_tx, _) = tokio::sync::mpsc::unbounded_channel();
+            let mut mgr = KvmManager::new(ctl_tx);
+            let rec = Recorder::default();
+            mgr.receive = true;
+            mgr.on_backend_opened(Backend::Recording(rec.clone())).await;
+            assert!(mgr.is_active());
+            mgr.on_peer_ready(PEER.to_owned(), 1, LOCALHOST, keys())
+                .await;
+            let peer_sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
+            Self {
+                mgr,
+                rec,
+                peer_sock,
+            }
+        }
+
+        async fn packet(&mut self, packet_type: &str, body: Value) {
+            let Value::Object(body) = body else {
+                panic!("object")
+            };
+            let pkt = Packet::new(packet_type, body);
+            self.mgr.handle_packet(PEER, pkt, None).await;
+        }
+
+        async fn hold_key(&mut self, route: u32) {
+            self.packet(
+                packet::TYPE_KVM_ENTER,
+                json!({"route": route, "edge": "left", "position": 0.5}),
+            )
+            .await;
+            let press = json!({"seq": 1, "moveSeq": 0, "fence": [0, 0],
+                "key": {"code": 30, "pressed": true}});
+            self.packet(
+                packet::TYPE_KVM_EVENTS,
+                json!({"route": route, "events": [press]}),
+            )
+            .await;
+            assert_eq!(self.rec.take().last(), Some(&key(true)));
+        }
+
+        async fn lane(&mut self, seq: u64, body: &LaneBody) {
+            let dg = LaneKey::new(&RX).seal_body(seq, body).expect("seal");
+            let from = self.peer_sock.local_addr().expect("addr");
+            self.mgr.handle_datagram(&dg, from).await;
+        }
+
+        /// Sends PING with this lane number; the number of the PONG, if one comes back.
+        async fn ping(&mut self, seq: u64) -> Option<u64> {
+            self.lane(seq, &LaneBody::Ping { t_us: 5 }).await;
+            let mut buf = [0u8; 64];
+            let wait = Duration::from_millis(200);
+            let (n, _) = tokio::time::timeout(wait, self.peer_sock.recv_from(&mut buf))
+                .await
+                .ok()?
+                .expect("recv");
+            let (seq, body) = LaneKey::new(&TX).open_body(&buf[..n]).expect("open");
+            assert_eq!(body, LaneBody::Pong { t_us: 5 });
+            Some(seq)
+        }
+    }
+
+    fn key(pressed: bool) -> InjectOp {
+        InjectOp::Key { code: 30, pressed }
+    }
+
+    // The link's keys survive an unpair, so its counters must too: starting again at 1 would
+    // reuse AES-GCM nonces, and an emptied replay window would accept recorded input.
+    #[tokio::test]
+    async fn pairing_again_on_the_same_link_keeps_the_lane_counters() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        assert_eq!(rig.ping(1).await, Some(1));
+
+        rig.mgr.on_unpaired(PEER).await;
+        assert_eq!(rig.rec.take(), [key(false)], "unpairing releases");
+        assert_eq!(rig.ping(2).await, None, "an unpaired device is ignored");
+        rig.packet(
+            packet::TYPE_KVM_ENTER,
+            json!({"route": 2, "edge": "left", "position": 0.5}),
+        )
+        .await;
+        assert_eq!(rig.rec.take(), []);
+
+        rig.mgr
+            .on_peer_ready(PEER.to_owned(), 1, LOCALHOST, keys())
+            .await;
+        assert_eq!(rig.ping(1).await, None, "a recorded datagram");
+        rig.hold_key(3).await;
+        assert_eq!(rig.ping(3).await, Some(2), "the next nonce, not the first");
+
+        // A new link has new keys, and starts again.
+        rig.mgr
+            .on_peer_ready(PEER.to_owned(), 2, LOCALHOST, keys())
+            .await;
+        assert_eq!(rig.ping(1).await, Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_new_link_or_a_lost_one_releases_held_keys() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        rig.mgr
+            .on_peer_ready(PEER.to_owned(), 2, LOCALHOST, keys())
+            .await;
+        assert_eq!(rig.rec.take(), [key(false)], "replaced link");
+        rig.hold_key(1).await;
+        rig.mgr
+            .on_peer_ready(PEER.to_owned(), 3, LOCALHOST, None)
+            .await;
+        assert_eq!(rig.rec.take(), [key(false)], "replaced by one with no lane");
+        assert_eq!(rig.ping(1).await, None);
+        rig.hold_key(1).await;
+        rig.mgr.on_link_lost(PEER).await;
+        assert_eq!(rig.rec.take(), [key(false)], "lost link");
+        assert_eq!(rig.ping(9).await, None);
+    }
+
+    #[tokio::test]
+    async fn pings_keep_a_held_key_down_and_silence_releases_it() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        let pressed_at = Instant::now();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        rig.ping(1).await;
+        let silence = Duration::from_secs(3);
+        rig.mgr.tick(pressed_at + silence).await;
+        assert_eq!(rig.rec.take(), [], "the PING counts as a sign of life");
+        let deadline = rig.mgr.next_timer_deadline().expect("the loop is woken");
+        assert!(deadline > pressed_at + silence);
+        rig.mgr.tick(Instant::now() + silence).await;
+        assert_eq!(rig.rec.take(), [key(false)]);
+    }
+
+    #[tokio::test]
+    async fn turning_receiving_off_releases_held_keys_and_closes_the_lane() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        rig.mgr.stop_receiving().await;
+        assert_eq!(rig.rec.take(), [key(false)]);
+        assert_eq!(rig.ping(1).await, None);
+        assert_eq!(rig.mgr.status_json()["lanePort"], 0);
+    }
+
+    // TwinDesk tdfast-interop.js: two devices drive this one, each on its own lane.
+    #[tokio::test]
+    async fn two_senders_do_not_disturb_each_other() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        let other = RawLaneKeys {
+            tx: [3; 32],
+            rx: [4; 32],
+        };
+        rig.mgr
+            .on_peer_ready("other".to_owned(), 2, LOCALHOST, Some(other))
+            .await;
+        // Same address, but its lane is found by its key.
+        let ping = LaneKey::new(&[4; 32]).seal_body(1, &LaneBody::Ping { t_us: 9 });
+        let from = rig.peer_sock.local_addr().expect("addr");
+        rig.mgr.handle_datagram(&ping.expect("seal"), from).await;
+        let mut buf = [0u8; 64];
+        let (n, _) = rig.peer_sock.recv_from(&mut buf).await.expect("pong");
+        let pong = LaneKey::new(&[3; 32]).open_body(&buf[..n]).expect("open");
+        assert_eq!(pong, (1, LaneBody::Pong { t_us: 9 }));
+
+        rig.mgr.on_link_lost("other").await;
+        assert_eq!(rig.rec.take(), [], "the first sender still holds its key");
+        assert_eq!(rig.ping(1).await, Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_dead_backend_is_closed_and_reported() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        rig.rec.broken.set(true);
+        let mv = LaneBody::Move {
+            route: 1,
+            move_seq: 1,
+            event_seq: 1,
+            dx: 5.0,
+            dy: 0.0,
+        };
+        rig.lane(1, &mv).await;
+        let status = rig.mgr.status_json();
+        assert_eq!(status["receive"], true, "still wanted: {status}");
+        assert_eq!(status["backend"], "none", "{status}");
+        assert_eq!(status["lanePort"], 0, "{status}");
+        assert_eq!(status["sessions"], json!([]), "{status}");
+        let reason = status["reason"].as_str().expect("reason");
+        assert!(reason.contains("connection closed"), "{reason}");
+        assert!(!rig.mgr.is_active() && !rig.mgr.opening, "on can reopen it");
+    }
+
+    // GNOME and KDE show a permission dialog, which may stay open for minutes.
+    #[tokio::test]
+    async fn status_and_off_are_answered_while_the_backend_opens() {
+        let (ctl_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut mgr = KvmManager::new(ctl_tx);
+        mgr.receive = true;
+        mgr.opening = true;
+        mgr.backend = Backend::none("starting");
+
+        let (reply, mut on) = oneshot::channel();
+        let enable = true;
+        mgr.handle_ctl(KvmCtl::SetReceive { enable, reply }).await;
+        assert!(on.try_recv().is_err(), "held until the backend is open");
+        let (reply, mut status) = oneshot::channel();
+        mgr.handle_ctl(KvmCtl::Status(reply)).await;
+        assert_eq!(status.try_recv().expect("status")["reason"], "starting");
+
+        let (reply, mut off) = oneshot::channel();
+        let enable = false;
+        mgr.handle_ctl(KvmCtl::SetReceive { enable, reply }).await;
+        assert_eq!(off.try_recv().expect("off")["receive"], false);
+        assert_eq!(on.try_recv().expect("on, overtaken")["receive"], false);
+
+        // The dialog is answered after all: nothing may start.
+        let late = Backend::Recording(Recorder::default());
+        mgr.handle_ctl(KvmCtl::BackendOpened(late)).await;
+        assert!(!mgr.is_active() && !mgr.opening);
+        assert_eq!(mgr.status_json()["backend"], "none");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn x11_is_not_a_fallback_inside_a_wayland_session() {
+        assert_eq!(
+            systems_to_try(true, true, Some("wayland")),
+            (true, false),
+            "Xwayland"
+        );
+        assert_eq!(systems_to_try(true, true, None), (true, false));
+        // GNOME's portal works without WAYLAND_DISPLAY.
+        assert_eq!(systems_to_try(false, true, Some("wayland")), (true, false));
+        // A nested compositor on an X11 desktop.
+        assert_eq!(systems_to_try(true, true, Some("x11")), (true, true));
+        assert_eq!(systems_to_try(false, true, None), (false, true));
+        assert_eq!(systems_to_try(false, false, None), (false, false));
+    }
 
     #[test]
     fn parse_json_event_variants() {
         let btn = parse_json_event(&json!({
-            "seq": 1, "fence": [1.0, 2.0], "button": {"code": 272, "pressed": true}
+            "seq": 1, "moveSeq": 4, "fence": [1.0, 2.0], "button": {"code": 272, "pressed": true}
         }))
         .expect("button");
+        assert_eq!((btn.seq, btn.fence_move), (1, 4));
         assert_eq!(
             btn.kind,
             EventKind::Button {
@@ -654,7 +958,7 @@ mod tests {
         );
 
         let key = parse_json_event(&json!({
-            "seq": 2, "fence": [0, 0], "key": {"code": 30, "pressed": false}
+            "seq": 2, "moveSeq": 0, "fence": [0, 0], "key": {"code": 30, "pressed": false}
         }))
         .expect("key");
         assert_eq!(
@@ -666,7 +970,7 @@ mod tests {
         );
 
         let scroll = parse_json_event(&json!({
-            "seq": 3, "fence": [0.0, 0.0], "scroll": {"axis": "vertical", "v120": -120}
+            "seq": 3, "moveSeq": 0, "fence": [0.0, 0.0], "scroll": {"axis": "vertical", "v120": -120}
         }))
         .expect("scroll");
         assert_eq!(
@@ -678,7 +982,7 @@ mod tests {
         );
 
         let smooth = parse_json_event(&json!({
-            "seq": 4, "fence": [0.0, 0.0], "scrollSmooth": {"axis": "horizontal", "value": 12.5}
+            "seq": 4, "moveSeq": 0, "fence": [0.0, 0.0], "scrollSmooth": {"axis": "horizontal", "value": 12.5}
         }))
         .expect("smooth");
         assert_eq!(
@@ -691,13 +995,13 @@ mod tests {
 
         assert!(
             parse_json_event(
-                &json!({"seq": 5, "fence": [0.0], "key": {"code": 30, "pressed": true}})
+                &json!({"seq": 5, "moveSeq": 0, "fence": [0.0], "key": {"code": 30, "pressed": true}})
             )
             .is_none()
         );
         assert!(
             parse_json_event(
-                &json!({"seq": 5, "fence": [0.0, 0.0], "scroll": {"axis": "diag", "v120": 120}})
+                &json!({"seq": 5, "moveSeq": 0, "fence": [0.0, 0.0], "scroll": {"axis": "diag", "v120": 120}})
             )
             .is_none()
         );

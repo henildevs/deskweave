@@ -8,9 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use super::lane::{EventKind, InputEvent, ScrollAxis};
 
-pub const EVENT_GAP_TIMEOUT: Duration = Duration::from_millis(100);
 pub const SILENCE_RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
-pub const MAX_HELD_EVENTS: usize = 256;
+pub const MAX_HELD_EVENTS: u32 = 256;
+/// Most one scroll event may ask for: 100 wheel clicks. A hostile value would otherwise turn into
+/// billions of injected clicks.
+const MAX_SCROLL_V120: i32 = 100 * 120;
+const MAX_SCROLL_SMOOTH: f64 = 100.0 * 40.0;
+/// Largest believable running motion total, in pixels.
+const MAX_MOTION_TOTAL: f64 = 1e9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -155,19 +160,44 @@ impl ScrollAccum {
     }
 }
 
+/// How a packet reached us. TLS delivers in order and carries every event, so an event arriving
+/// there proves that nothing numbered before it is still on its way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    Lane,
+    Tls,
+}
+
+/// Running motion totals, numbered from 1 within a route.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveTotals {
+    pub move_seq: u32,
+    pub dx: f64,
+    pub dy: f64,
+}
+
 /// Per-sender receiving state machine (pure, no display or I/O).
 #[derive(Debug)]
 pub struct Receiver {
     route: Option<u32>,
-    last_dx: f64,
-    last_dy: f64,
-    last_lane_move_seq: u64,
+    /// Highest route entered on this link. Routes only go up, so a late datagram from an earlier
+    /// session can never match the current one.
+    last_route: u32,
+    applied: MoveTotals,
+    /// The newest move that has to wait for an event sent before it: `(event_seq, totals)`.
+    waiting_move: Option<(u32, MoveTotals)>,
     next_event_seq: u32,
-    held_events: BTreeMap<u32, (InputEvent, Instant)>,
+    held_events: BTreeMap<u32, InputEvent>,
     pressed_buttons: BTreeSet<u16>,
     pressed_keys: BTreeSet<u16>,
-    last_input: Option<Instant>,
+    last_heard: Option<Instant>,
 }
+
+const NO_MOTION: MoveTotals = MoveTotals {
+    move_seq: 0,
+    dx: 0.0,
+    dy: 0.0,
+};
 
 impl Default for Receiver {
     fn default() -> Self {
@@ -179,14 +209,14 @@ impl Receiver {
     pub fn new() -> Self {
         Self {
             route: None,
-            last_dx: 0.0,
-            last_dy: 0.0,
-            last_lane_move_seq: 0,
+            last_route: 0,
+            applied: NO_MOTION,
+            waiting_move: None,
             next_event_seq: 1,
             held_events: BTreeMap::new(),
             pressed_buttons: BTreeSet::new(),
             pressed_keys: BTreeSet::new(),
-            last_input: None,
+            last_heard: None,
         }
     }
 
@@ -199,44 +229,43 @@ impl Receiver {
     }
 
     pub fn has_pressed(&self) -> bool {
-        !self.pressed_buttons.is_empty() || !self.pressed_keys.is_empty()
+        self.pressed_count() > 0
     }
 
-    /// Next deadline for the 100 ms event-gap timer, if any events are held back.
-    pub fn next_gap_deadline(&self) -> Option<Instant> {
-        self.held_events
-            .values()
-            .map(|(_, at)| *at)
-            .min()
-            .map(|earliest| earliest + EVENT_GAP_TIMEOUT)
-    }
-
-    /// Next deadline for the 3 s silence-release timer, if any keys or buttons are held.
+    /// Deadline for the 3 s silence release, if any keys or buttons are held.
     pub fn next_silence_deadline(&self) -> Option<Instant> {
         if !self.has_pressed() {
             return None;
         }
-        self.last_input.map(|at| at + SILENCE_RELEASE_TIMEOUT)
+        self.last_heard.map(|at| at + SILENCE_RELEASE_TIMEOUT)
     }
 
-    /// Starts a new route for this sender, releasing any previously pressed keys/buttons first.
+    /// Records that the sender is alive. Any authenticated packet counts, PING included: a key
+    /// held down, or a drag held still, sends nothing else.
+    pub fn heard(&mut self, now: Instant) {
+        if self.route.is_some() {
+            self.last_heard = Some(now);
+        }
+    }
+
+    /// Starts a new route for this sender, releasing any previously pressed keys and buttons first.
+    /// `None` if `route` is not newer than every earlier one on this link.
     pub fn on_enter(
         &mut self,
         route: u32,
         edge: Edge,
         position: f64,
         now: Instant,
-    ) -> Vec<InjectOp> {
-        let mut ops = self.release_all();
+    ) -> Option<Vec<InjectOp>> {
+        if route <= self.last_route {
+            return None;
+        }
+        let mut ops = self.end_session();
         self.route = Some(route);
-        self.last_dx = 0.0;
-        self.last_dy = 0.0;
-        self.last_lane_move_seq = 0;
-        self.next_event_seq = 1;
-        self.held_events.clear();
-        self.last_input = Some(now);
+        self.last_route = route;
+        self.last_heard = Some(now);
         ops.push(InjectOp::Warp { edge, position });
-        ops
+        Some(ops)
     }
 
     /// Ends the session for `route` (if it matches the active route) and releases everything.
@@ -247,189 +276,170 @@ impl Receiver {
         self.end_session()
     }
 
-    /// Handles link loss: ends the session and releases every pressed key and button.
-    pub fn on_link_loss(&mut self) -> Vec<InjectOp> {
-        self.end_session()
-    }
-
-    /// Handles receiving being turned off: ends the session and releases every pressed key and button.
-    pub fn on_receive_off(&mut self) -> Vec<InjectOp> {
-        self.end_session()
-    }
-
-    fn end_session(&mut self) -> Vec<InjectOp> {
-        let ops = self.release_all();
+    /// Ends the session, whatever its route, and releases every pressed key and button.
+    pub fn end_session(&mut self) -> Vec<InjectOp> {
         self.route = None;
-        self.last_dx = 0.0;
-        self.last_dy = 0.0;
-        self.last_lane_move_seq = 0;
+        self.applied = NO_MOTION;
+        self.waiting_move = None;
         self.next_event_seq = 1;
         self.held_events.clear();
-        self.last_input = None;
-        ops
+        self.last_heard = None;
+        self.release_all()
     }
 
     /// Releases every pressed key and button, exactly once each.
     pub fn release_all(&mut self) -> Vec<InjectOp> {
-        let mut ops = Vec::with_capacity(self.pressed_buttons.len() + self.pressed_keys.len());
-        let buttons = std::mem::take(&mut self.pressed_buttons);
         let keys = std::mem::take(&mut self.pressed_keys);
-        for code in keys {
-            ops.push(InjectOp::Key {
-                code,
-                pressed: false,
-            });
-        }
-        for code in buttons {
-            ops.push(InjectOp::Button {
-                code,
-                pressed: false,
-            });
-        }
-        ops
+        let buttons = std::mem::take(&mut self.pressed_buttons);
+        let release_key = |code| InjectOp::Key {
+            code,
+            pressed: false,
+        };
+        let release_button = |code| InjectOp::Button {
+            code,
+            pressed: false,
+        };
+        keys.into_iter()
+            .map(release_key)
+            .chain(buttons.into_iter().map(release_button))
+            .collect()
     }
 
-    /// Applies running motion totals (`dx`, `dy`) for `route`.
-    ///
-    /// For UDP lane datagrams, pass `Some(datagram_seq)` so out-of-order older datagrams are
-    /// ignored. For ordered TLS fallback `deskweave.kvm.move` packets, pass `None`.
+    /// Applies running motion totals for `route`. A move never overtakes a click: one sent after
+    /// event number `after_event` waits until that event has been applied. TLS keeps the order by
+    /// itself and passes `None`.
     pub fn on_move(
         &mut self,
         route: u32,
-        dx: f64,
-        dy: f64,
-        lane_seq: Option<u64>,
-        now: Instant,
+        after_event: Option<u32>,
+        totals: MoveTotals,
     ) -> Vec<InjectOp> {
-        if self.route != Some(route) || !dx.is_finite() || !dy.is_finite() {
-            return Vec::new();
+        let mut ops = Vec::new();
+        if self.route != Some(route) {
+            return ops;
         }
-        self.last_input = Some(now);
-        if let Some(seq) = lane_seq {
-            if seq <= self.last_lane_move_seq {
-                return Vec::new();
+        if let Some(event_seq) = after_event
+            && event_seq >= self.next_event_seq
+        {
+            if self
+                .waiting_move
+                .is_none_or(|(_, w)| totals.move_seq > w.move_seq)
+            {
+                self.waiting_move = Some((event_seq, totals));
             }
-            self.last_lane_move_seq = seq;
+            return ops;
         }
-        let ddx = dx - self.last_dx;
-        let ddy = dy - self.last_dy;
-        self.last_dx = dx;
-        self.last_dy = dy;
-        if ddx == 0.0 && ddy == 0.0 {
-            return Vec::new();
-        }
-        vec![InjectOp::Move { dx: ddx, dy: ddy }]
+        self.apply_totals(totals, &mut ops);
+        ops
     }
 
-    /// Applies a batch of numbered, fenced events for `route`.
-    pub fn on_events(&mut self, route: u32, events: &[InputEvent], now: Instant) -> Vec<InjectOp> {
+    /// Applies a batch of numbered, fenced events for `route`: each once, in order.
+    pub fn on_events(&mut self, route: u32, events: &[InputEvent], via: Via) -> Vec<InjectOp> {
+        let mut ops = Vec::new();
         if self.route != Some(route) {
-            return Vec::new();
+            return ops;
         }
-        self.last_input = Some(now);
         for &ev in events {
             if ev.seq < self.next_event_seq {
                 continue;
             }
-            if !ev.fence_dx.is_finite() || !ev.fence_dy.is_finite() {
-                continue;
+            match via {
+                // Too far ahead to hold: its TLS copy still comes.
+                Via::Lane if ev.seq - self.next_event_seq >= MAX_HELD_EVENTS => continue,
+                Via::Lane => {}
+                // Whatever is missing before it was never sent: go on without it.
+                Via::Tls => {
+                    while let Some(entry) = self.held_events.first_entry()
+                        && *entry.key() < ev.seq
+                    {
+                        let held = entry.remove();
+                        self.apply_event(held, &mut ops);
+                    }
+                    self.next_event_seq = ev.seq;
+                }
             }
-            if ev.seq.saturating_sub(self.next_event_seq) >= MAX_HELD_EVENTS as u32 {
-                continue;
-            }
-            self.held_events.entry(ev.seq).or_insert((ev, now));
-        }
-        let mut ops = Vec::new();
-        self.drain_ready(&mut ops);
-        ops
-    }
-
-    /// Advances timers: skips event gaps older than 100 ms and releases all pressed keys/buttons
-    /// after 3 s of silence.
-    pub fn on_tick(&mut self, now: Instant) -> Vec<InjectOp> {
-        let mut ops = Vec::new();
-
-        // Skip any gap that has been held for at least EVENT_GAP_TIMEOUT.
-        while let Some(earliest) = self.held_events.values().map(|(_, at)| *at).min() {
-            if now.duration_since(earliest) < EVENT_GAP_TIMEOUT {
-                break;
-            }
-            if let Some(&first_seq) = self.held_events.keys().next() {
-                self.next_event_seq = first_seq;
-                self.drain_ready(&mut ops);
-            } else {
-                break;
+            self.held_events.entry(ev.seq).or_insert(ev);
+            while let Some(next) = self.held_events.remove(&self.next_event_seq) {
+                self.next_event_seq = self.next_event_seq.saturating_add(1);
+                self.apply_event(next, &mut ops);
             }
         }
-
-        // Release all pressed keys and buttons after 3 s without lane or TLS input.
-        if self.has_pressed()
-            && self
-                .last_input
-                .is_some_and(|at| now.duration_since(at) >= SILENCE_RELEASE_TIMEOUT)
+        if let Some((event_seq, totals)) = self.waiting_move
+            && event_seq < self.next_event_seq
         {
-            self.held_events.clear();
-            ops.extend(self.release_all());
+            self.waiting_move = None;
+            self.apply_totals(totals, &mut ops);
         }
-
         ops
     }
 
-    fn drain_ready(&mut self, ops: &mut Vec<InjectOp>) {
-        while let Some((ev, _)) = self.held_events.remove(&self.next_event_seq) {
-            self.next_event_seq = self.next_event_seq.saturating_add(1);
-            self.apply_event(ev, ops);
+    /// Releases all pressed keys and buttons after 3 s without a word from the sender.
+    pub fn on_tick(&mut self, now: Instant) -> Vec<InjectOp> {
+        if self.next_silence_deadline().is_some_and(|at| now >= at) {
+            self.held_events.clear();
+            return self.release_all();
+        }
+        Vec::new()
+    }
+
+    /// Moves the pointer to `totals`, unless a newer move has already been applied.
+    fn apply_totals(&mut self, totals: MoveTotals, ops: &mut Vec<InjectOp>) {
+        let believable = |v: f64| v.is_finite() && v.abs() <= MAX_MOTION_TOTAL;
+        if totals.move_seq <= self.applied.move_seq
+            || !believable(totals.dx)
+            || !believable(totals.dy)
+        {
+            return;
+        }
+        let dx = totals.dx - self.applied.dx;
+        let dy = totals.dy - self.applied.dy;
+        self.applied = totals;
+        if dx != 0.0 || dy != 0.0 {
+            ops.push(InjectOp::Move { dx, dy });
         }
     }
 
     fn apply_event(&mut self, ev: InputEvent, ops: &mut Vec<InjectOp>) {
-        // Inject any pending motion up to this event's fence first.
-        let ddx = ev.fence_dx - self.last_dx;
-        let ddy = ev.fence_dy - self.last_dy;
-        if ddx != 0.0 || ddy != 0.0 {
-            self.last_dx = ev.fence_dx;
-            self.last_dy = ev.fence_dy;
-            ops.push(InjectOp::Move { dx: ddx, dy: ddy });
-        }
+        // Its fence first, so that a click lands where the pointer was when it was made.
+        self.apply_totals(
+            MoveTotals {
+                move_seq: ev.fence_move,
+                dx: ev.fence_dx,
+                dy: ev.fence_dy,
+            },
+            ops,
+        );
 
         match ev.kind {
             EventKind::Button { code, pressed } => {
-                if pressed {
-                    if self.pressed_buttons.insert(code) {
-                        ops.push(InjectOp::Button {
-                            code,
-                            pressed: true,
-                        });
-                    }
-                } else if self.pressed_buttons.remove(&code) {
-                    ops.push(InjectOp::Button {
-                        code,
-                        pressed: false,
-                    });
+                let changed = if pressed {
+                    self.pressed_buttons.insert(code)
+                } else {
+                    self.pressed_buttons.remove(&code)
+                };
+                if changed {
+                    ops.push(InjectOp::Button { code, pressed });
                 }
             }
             EventKind::Key { code, pressed } => {
-                if pressed {
-                    if self.pressed_keys.insert(code) {
-                        ops.push(InjectOp::Key {
-                            code,
-                            pressed: true,
-                        });
-                    }
-                } else if self.pressed_keys.remove(&code) {
-                    ops.push(InjectOp::Key {
-                        code,
-                        pressed: false,
-                    });
+                let changed = if pressed {
+                    self.pressed_keys.insert(code)
+                } else {
+                    self.pressed_keys.remove(&code)
+                };
+                if changed {
+                    ops.push(InjectOp::Key { code, pressed });
                 }
             }
             EventKind::Scroll { axis, v120 } => {
+                let v120 = v120.clamp(-MAX_SCROLL_V120, MAX_SCROLL_V120);
                 if v120 != 0 {
                     ops.push(InjectOp::Scroll { axis, v120 });
                 }
             }
             EventKind::ScrollSmooth { axis, value } => {
                 if value.is_finite() && value != 0.0 {
+                    let value = value.clamp(-MAX_SCROLL_SMOOTH, MAX_SCROLL_SMOOTH);
                     ops.push(InjectOp::ScrollSmooth { axis, value });
                 }
             }
@@ -441,21 +451,40 @@ impl Receiver {
 mod tests {
     use super::*;
 
-    fn key_ev(seq: u32, fx: f64, fy: f64, code: u16, pressed: bool) -> InputEvent {
+    fn at(move_seq: u32, dx: f64, dy: f64) -> MoveTotals {
+        MoveTotals { move_seq, dx, dy }
+    }
+
+    fn mv(dx: f64, dy: f64) -> InjectOp {
+        InjectOp::Move { dx, dy }
+    }
+
+    fn key(code: u16, pressed: bool) -> InjectOp {
+        InjectOp::Key { code, pressed }
+    }
+
+    fn button(code: u16, pressed: bool) -> InjectOp {
+        InjectOp::Button { code, pressed }
+    }
+
+    fn enter(r: &mut Receiver, route: u32, now: Instant) -> Vec<InjectOp> {
+        r.on_enter(route, Edge::Left, 0.5, now).expect("new route")
+    }
+
+    fn key_ev(seq: u32, fence: MoveTotals, code: u16, pressed: bool) -> InputEvent {
         InputEvent {
             seq,
-            fence_dx: fx,
-            fence_dy: fy,
+            fence_move: fence.move_seq,
+            fence_dx: fence.dx,
+            fence_dy: fence.dy,
             kind: EventKind::Key { code, pressed },
         }
     }
 
-    fn btn_ev(seq: u32, fx: f64, fy: f64, code: u16, pressed: bool) -> InputEvent {
+    fn btn_ev(seq: u32, fence: MoveTotals, code: u16, pressed: bool) -> InputEvent {
         InputEvent {
-            seq,
-            fence_dx: fx,
-            fence_dy: fy,
             kind: EventKind::Button { code, pressed },
+            ..key_ev(seq, fence, code, pressed)
         }
     }
 
@@ -464,220 +493,278 @@ mod tests {
         let now = Instant::now();
         let mut r = Receiver::new();
         assert_eq!(
-            r.on_enter(1, Edge::Left, 0.5, now),
+            enter(&mut r, 1, now),
             vec![InjectOp::Warp {
                 edge: Edge::Left,
                 position: 0.5
             }]
         );
 
-        // Move 1 lost; move 2 arrives with total (10, -4).
-        assert_eq!(
-            r.on_move(1, 10.0, -4.0, Some(2), now),
-            vec![InjectOp::Move { dx: 10.0, dy: -4.0 }]
+        // Move 1 is lost; move 2 brings the pointer to the right place on its own.
+        let second = at(2, 10.0, -4.0);
+        assert_eq!(r.on_move(1, Some(0), second), vec![mv(10.0, -4.0)]);
+        // A duplicate and a late older move do nothing.
+        assert!(r.on_move(1, Some(0), second).is_empty());
+        assert!(
+            r.on_move(1, Some(0), at(1, 4.0, -2.0)).is_empty(),
+            "late move"
         );
-        // Duplicate move 2 does nothing.
-        assert!(r.on_move(1, 10.0, -4.0, Some(2), now).is_empty());
-        // Late move 1 with smaller lane seq does nothing.
-        assert!(r.on_move(1, 4.0, -2.0, Some(1), now).is_empty());
-        // Move 3 arrives with total (15.5, -1.5).
-        assert_eq!(
-            r.on_move(1, 15.5, -1.5, Some(3), now),
-            vec![InjectOp::Move { dx: 5.5, dy: 2.5 }]
-        );
+        assert_eq!(r.on_move(1, Some(0), at(3, 15.5, -1.5)), vec![mv(5.5, 2.5)]);
         // Another route is ignored.
-        assert!(r.on_move(2, 100.0, 100.0, Some(4), now).is_empty());
+        assert!(r.on_move(2, Some(0), at(4, 100.0, 100.0)).is_empty());
 
-        // TLS fallback move with same running total adds delta.
-        assert_eq!(
-            r.on_move(1, 16.5, -1.5, None, now),
-            vec![InjectOp::Move { dx: 1.0, dy: 0.0 }]
-        );
+        // The TLS fallback continues the same numbers; an older TLS copy never rewinds.
+        assert_eq!(r.on_move(1, None, at(4, 16.5, -1.5)), vec![mv(1.0, 0.0)]);
+        assert!(r.on_move(1, None, at(3, 15.5, -1.5)).is_empty());
 
-        // A new route starts totals from zero.
-        let ops = r.on_enter(2, Edge::Right, 0.25, now);
+        // A new route starts again from zero.
+        enter(&mut r, 2, now);
+        assert_eq!(r.on_move(2, Some(0), at(1, 3.0, 7.0)), vec![mv(3.0, 7.0)]);
+    }
+
+    #[test]
+    fn events_run_once_in_order_after_their_fence() {
+        let now = Instant::now();
+        let mut r = Receiver::new();
+        enter(&mut r, 7, now);
+        let press_key = key_ev(1, at(1, 12.5, -3.25), 30, true);
+        let press_button = btn_ev(2, at(2, 20.0, 0.0), 272, true);
+
+        // Event 2 arrives first: held back until event 1 is there.
+        assert!(r.on_events(7, &[press_button], Via::Lane).is_empty());
         assert_eq!(
-            ops,
-            vec![InjectOp::Warp {
-                edge: Edge::Right,
-                position: 0.25
-            }]
+            r.on_events(7, &[press_key], Via::Lane),
+            vec![
+                mv(12.5, -3.25),
+                key(30, true),
+                mv(7.5, 3.25),
+                button(272, true)
+            ]
         );
+        // The TLS copies change nothing.
+        assert!(
+            r.on_events(7, &[press_key, press_button], Via::Tls)
+                .is_empty()
+        );
+    }
+
+    // A lost lane datagram whose TLS copy is slow (a TCP resend takes 200 ms or more) must not cost
+    // the event: skipping a key release would leave the key stuck.
+    #[test]
+    fn a_late_release_is_still_applied() {
+        let t0 = Instant::now();
+        let mut r = Receiver::new();
+        enter(&mut r, 1, t0);
+        let release = key_ev(2, NO_MOTION, 30, false);
+        let next_press = key_ev(3, NO_MOTION, 31, true);
+        r.on_events(1, &[key_ev(1, NO_MOTION, 30, true)], Via::Lane);
+        assert!(r.on_events(1, &[next_press], Via::Lane).is_empty());
+        assert!(r.on_tick(t0 + Duration::from_millis(900)).is_empty());
         assert_eq!(
-            r.on_move(2, 3.0, 7.0, Some(1), now),
-            vec![InjectOp::Move { dx: 3.0, dy: 7.0 }]
+            r.on_events(1, &[release], Via::Tls),
+            vec![key(30, false), key(31, true)]
         );
     }
 
     #[test]
-    fn events_ordered_fenced_deduped_and_gap_skipped_after_100ms() {
-        let t0 = Instant::now();
+    fn a_gap_on_tls_is_skipped_at_once() {
         let mut r = Receiver::new();
-        r.on_enter(7, Edge::Top, 0.5, t0);
-
-        // Event 2 arrives before event 1 -> held back.
+        enter(&mut r, 1, Instant::now());
+        // The lane brought event 3; TLS goes from nothing to event 5: 1, 2 and 4 never existed.
         assert!(
-            r.on_events(7, &[btn_ev(2, 20.0, 0.0, 272, true)], t0)
+            r.on_events(1, &[key_ev(3, NO_MOTION, 30, true)], Via::Lane)
                 .is_empty()
         );
-        assert!(r.next_gap_deadline().is_some());
-
-        // Event 1 arrives with fence (12.5, -3.25) -> both drain in order with fences first.
-        let ops = r.on_events(7, &[key_ev(1, 12.5, -3.25, 30, true)], t0);
         assert_eq!(
-            ops,
-            vec![
-                InjectOp::Move {
-                    dx: 12.5,
-                    dy: -3.25
-                },
-                InjectOp::Key {
-                    code: 30,
-                    pressed: true
-                },
-                InjectOp::Move { dx: 7.5, dy: 3.25 },
-                InjectOp::Button {
-                    code: 272,
-                    pressed: true
-                },
-            ]
+            r.on_events(1, &[key_ev(5, NO_MOTION, 31, true)], Via::Tls),
+            vec![key(30, true), key(31, true)]
         );
-        assert!(r.next_gap_deadline().is_none());
+    }
 
-        // Re-sending events 1 and 2 does nothing.
-        assert!(
+    #[test]
+    fn far_ahead_lane_events_are_dropped_not_held() {
+        let mut r = Receiver::new();
+        enter(&mut r, 1, Instant::now());
+        let far = key_ev(1 + MAX_HELD_EVENTS, NO_MOTION, 30, true);
+        assert!(r.on_events(1, &[far], Via::Lane).is_empty());
+        assert!(r.held_events.is_empty(), "not held");
+        // The last one inside the bound is held.
+        let near = key_ev(MAX_HELD_EVENTS, NO_MOTION, 30, true);
+        r.on_events(1, &[near], Via::Lane);
+        assert_eq!(r.held_events.len(), 1);
+        // A dropped event is not lost: its TLS copy applies it.
+        assert_eq!(
             r.on_events(
-                7,
-                &[
-                    key_ev(1, 12.5, -3.25, 30, true),
-                    btn_ev(2, 20.0, 0.0, 272, true)
-                ],
-                t0
-            )
-            .is_empty()
+                1,
+                &[key_ev(1 + MAX_HELD_EVENTS, NO_MOTION, 31, true)],
+                Via::Tls
+            ),
+            vec![key(30, true), key(31, true)]
         );
+    }
 
-        // Event 4 arrives (gap at 3). Before 100 ms it stays held.
-        assert!(
-            r.on_events(7, &[key_ev(4, 20.0, 0.0, 30, false)], t0)
-                .is_empty()
-        );
-        assert!(r.on_tick(t0 + Duration::from_millis(99)).is_empty());
+    // TwinDesk inputlane.js: "a click never overtakes a move, and a move never overtakes a click".
+    #[test]
+    fn a_move_waits_for_the_click_before_it_and_never_rewinds() {
+        let mut r = Receiver::new();
+        enter(&mut r, 1, Instant::now());
 
-        // At 100 ms the gap is skipped and event 4 runs.
+        // Move 2 was sent after event 1, but arrives first: it waits, and the newest one wins.
+        assert!(r.on_move(1, Some(1), at(2, 30.0, 0.0)).is_empty());
+        assert!(r.on_move(1, Some(1), at(3, 40.0, 0.0)).is_empty());
+        assert!(r.on_move(1, Some(1), at(2, 30.0, 0.0)).is_empty());
         assert_eq!(
-            r.on_tick(t0 + Duration::from_millis(100)),
-            vec![InjectOp::Key {
-                code: 30,
-                pressed: false
-            }]
+            r.on_events(1, &[btn_ev(1, at(1, 10.0, 0.0), 272, true)], Via::Lane),
+            vec![mv(10.0, 0.0), button(272, true), mv(30.0, 0.0)],
+            "to the click, the click, then on"
         );
-        assert!(r.next_gap_deadline().is_none());
+
+        // An older move after a newer fence does not pull the pointer back.
+        assert_eq!(
+            r.on_events(1, &[btn_ev(2, at(5, 60.0, 0.0), 272, false)], Via::Lane),
+            vec![mv(20.0, 0.0), button(272, false)]
+        );
+        assert!(r.on_move(1, Some(1), at(4, 50.0, 0.0)).is_empty());
+
+        // An event whose fence is older than the last move clicks without moving.
+        r.on_move(1, Some(2), at(6, 90.0, 0.0));
+        assert_eq!(
+            r.on_events(1, &[btn_ev(3, at(5, 60.0, 0.0), 273, true)], Via::Tls),
+            vec![button(273, true)]
+        );
+    }
+
+    #[test]
+    fn routes_only_go_up_so_old_sessions_stay_dead() {
+        let now = Instant::now();
+        let mut r = Receiver::new();
+        enter(&mut r, 7, now);
+        r.on_leave(7);
+        assert!(r.on_enter(7, Edge::Left, 0.5, now).is_none(), "reused");
+        assert!(r.on_enter(6, Edge::Left, 0.5, now).is_none(), "older");
+        assert_eq!(r.active_route(), None);
+        enter(&mut r, 8, now);
+        // A late press from session 7 must not leave a key down in session 8.
+        let stale = key_ev(1, NO_MOTION, 30, true);
+        assert!(r.on_events(7, &[stale], Via::Lane).is_empty());
+        // Refusing an enter leaves the running session alone.
+        r.on_events(8, &[stale], Via::Lane);
+        assert!(r.on_enter(8, Edge::Left, 0.5, now).is_none());
+        assert_eq!((r.active_route(), r.pressed_count()), (Some(8), 1));
     }
 
     #[test]
     fn release_all_in_every_required_case() {
         let t0 = Instant::now();
         let mut r = Receiver::new();
-
-        // Helper: press key 30 and button 272 on route 1.
-        let press_pair = |r: &mut Receiver, route: u32, t: Instant| {
-            r.on_enter(route, Edge::Left, 0.5, t);
-            let ops = r.on_events(
-                route,
-                &[
-                    key_ev(1, 0.0, 0.0, 30, true),
-                    btn_ev(2, 0.0, 0.0, 272, true),
-                ],
-                t,
-            );
-            assert_eq!(ops.len(), 2);
+        let press_pair = |r: &mut Receiver, route: u32| {
+            enter(r, route, t0);
+            let events = [
+                key_ev(1, NO_MOTION, 30, true),
+                btn_ev(2, NO_MOTION, 272, true),
+            ];
+            assert_eq!(r.on_events(route, &events, Via::Lane).len(), 2);
             assert_eq!(r.pressed_count(), 2);
         };
-        let expected_releases = vec![
-            InjectOp::Key {
-                code: 30,
-                pressed: false,
-            },
-            InjectOp::Button {
-                code: 272,
-                pressed: false,
-            },
-        ];
+        let released = vec![key(30, false), button(272, false)];
 
-        // 1. leave
-        press_pair(&mut r, 1, t0);
-        // Leave for another route is ignored.
+        // 1. Leave; for another route it is ignored.
+        press_pair(&mut r, 1);
         assert!(r.on_leave(99).is_empty());
         assert_eq!(r.pressed_count(), 2);
-        assert_eq!(r.on_leave(1), expected_releases);
-        assert_eq!(r.pressed_count(), 0);
-        assert!(r.on_leave(1).is_empty());
+        assert_eq!(r.on_leave(1), released);
+        assert!(r.on_leave(1).is_empty(), "once");
 
-        // 2. new enter
-        press_pair(&mut r, 2, t0);
-        let ops = r.on_enter(3, Edge::Bottom, 0.5, t0);
-        assert_eq!(
-            ops,
-            vec![
-                InjectOp::Key {
-                    code: 30,
-                    pressed: false
-                },
-                InjectOp::Button {
-                    code: 272,
-                    pressed: false
-                },
-                InjectOp::Warp {
-                    edge: Edge::Bottom,
-                    position: 0.5
-                },
-            ]
-        );
-        assert_eq!(r.pressed_count(), 0);
+        // 2. A new enter releases before it moves the pointer.
+        press_pair(&mut r, 2);
+        let ops = enter(&mut r, 3, t0);
+        assert_eq!(ops[..2], released[..]);
+        assert_eq!(ops.len(), 3);
 
-        // 3. link loss
-        press_pair(&mut r, 4, t0);
-        assert_eq!(r.on_link_loss(), expected_releases);
-        assert!(r.on_link_loss().is_empty());
+        // 3. The link is lost, the device is unpaired, or receiving is turned off.
+        press_pair(&mut r, 4);
+        assert_eq!(r.end_session(), released);
+        assert!(r.end_session().is_empty(), "once");
 
-        // 4. receive turned off
-        press_pair(&mut r, 5, t0);
-        assert_eq!(r.on_receive_off(), expected_releases);
-        assert!(r.on_receive_off().is_empty());
-
-        // 5. 3 s of silence with keys/buttons held
-        press_pair(&mut r, 6, t0);
-        assert!(r.next_silence_deadline().is_some());
+        // 4. 3 s of silence.
+        press_pair(&mut r, 5);
         assert!(r.on_tick(t0 + Duration::from_millis(2999)).is_empty());
-        // Input resets the silence timer.
-        r.on_move(6, 1.0, 0.0, Some(1), t0 + Duration::from_millis(2000));
-        assert!(r.on_tick(t0 + Duration::from_millis(4999)).is_empty());
-        assert_eq!(
-            r.on_tick(t0 + Duration::from_millis(5000)),
-            expected_releases
-        );
-        assert_eq!(r.pressed_count(), 0);
+        assert_eq!(r.on_tick(t0 + Duration::from_secs(3)), released);
         assert!(r.next_silence_deadline().is_none());
-        assert!(r.on_tick(t0 + Duration::from_millis(10_000)).is_empty());
+    }
+
+    // Holding Shift, or a drag held still, sends nothing but PINGs.
+    #[test]
+    fn a_held_key_stays_down_while_the_sender_is_heard() {
+        let t0 = Instant::now();
+        let mut r = Receiver::new();
+        enter(&mut r, 1, t0);
+        r.on_events(1, &[key_ev(1, NO_MOTION, 42, true)], Via::Lane);
+        for s in 1..=10 {
+            let now = t0 + Duration::from_secs(s);
+            r.heard(now);
+            assert!(r.on_tick(now).is_empty(), "released after {s} s");
+        }
+        assert_eq!(
+            r.on_tick(t0 + Duration::from_secs(13)),
+            vec![key(42, false)]
+        );
     }
 
     #[test]
     fn wrong_route_and_inactive_receiver_ignored() {
-        let now = Instant::now();
         let mut r = Receiver::new();
-        assert!(r.on_move(1, 5.0, 5.0, Some(1), now).is_empty());
-        assert!(
-            r.on_events(1, &[key_ev(1, 0.0, 0.0, 30, true)], now)
-                .is_empty()
-        );
+        let press = [key_ev(1, NO_MOTION, 30, true)];
+        assert!(r.on_move(1, Some(0), at(1, 5.0, 5.0)).is_empty());
+        assert!(r.on_events(1, &press, Via::Tls).is_empty());
 
-        r.on_enter(1, Edge::Left, 0.5, now);
-        assert!(
-            r.on_events(2, &[key_ev(1, 0.0, 0.0, 30, true)], now)
-                .is_empty()
-        );
+        enter(&mut r, 1, Instant::now());
+        assert!(r.on_events(2, &press, Via::Tls).is_empty());
         assert_eq!(r.pressed_count(), 0);
+    }
+
+    // One packet must never cost more than a moment, whatever a paired device puts in it.
+    #[test]
+    fn absurd_values_are_bounded() {
+        let mut r = Receiver::new();
+        enter(&mut r, 1, Instant::now());
+        let mut acc = ScrollAccum::new();
+        let kinds = [
+            EventKind::ScrollSmooth {
+                axis: ScrollAxis::Vertical,
+                value: 1e300,
+            },
+            EventKind::ScrollSmooth {
+                axis: ScrollAxis::Vertical,
+                value: f64::MIN,
+            },
+            EventKind::Scroll {
+                axis: ScrollAxis::Horizontal,
+                v120: i32::MAX,
+            },
+            EventKind::Scroll {
+                axis: ScrollAxis::Horizontal,
+                v120: i32::MIN,
+            },
+        ];
+        for (seq, kind) in (1..).zip(kinds) {
+            let ev = InputEvent {
+                kind,
+                ..key_ev(seq, NO_MOTION, 0, false)
+            };
+            let clicks = match r.on_events(1, &[ev], Via::Lane)[..] {
+                [InjectOp::Scroll { axis, v120 }] => acc.add_v120(axis, v120),
+                [InjectOp::ScrollSmooth { axis, value }] => acc.add_smooth(axis, value),
+                ref other => panic!("{other:?}"),
+            };
+            assert!((1..=101).contains(&clicks.len()), "{}", clicks.len());
+        }
+
+        // Totals no screen could reach are ignored, and later sane ones still work.
+        for (n, dx) in [(1, 1e308), (2, -1e308), (3, f64::INFINITY), (4, f64::NAN)] {
+            assert!(r.on_move(1, None, at(n, dx, 0.0)).is_empty());
+        }
+        assert_eq!(r.on_move(1, Some(0), at(5, 3.0, 0.0)), vec![mv(3.0, 0.0)]);
     }
 
     #[test]
@@ -735,14 +822,14 @@ mod tests {
     fn motion_totals_under_loss_and_reordering() {
         let t0 = Instant::now();
         let mut r = Receiver::new();
-        r.on_enter(5, Edge::Left, 0.5, t0);
+        enter(&mut r, 5, t0);
 
         let mut sent = Vec::new();
         let mut tx = 0.0;
         let mut ty = 0.0;
-        for i in 0..1000u64 {
-            let dx = (i as f64).sin() * 3.3;
-            let dy = (i as f64 * 0.7).cos() * 2.1;
+        for i in 0..1000u32 {
+            let dx = f64::from(i).sin() * 3.3;
+            let dy = (f64::from(i) * 0.7).cos() * 2.1;
             tx += dx;
             ty += dy;
             sent.push((i + 1, tx, ty));
@@ -764,7 +851,7 @@ mod tests {
         let mut ax = 0.0;
         let mut ay = 0.0;
         for (seq, x, y) in got {
-            for op in r.on_move(5, x, y, Some(seq), t0) {
+            for op in r.on_move(5, Some(0), at(seq, x, y)) {
                 if let InjectOp::Move { dx, dy } = op {
                     ax += dx;
                     ay += dy;

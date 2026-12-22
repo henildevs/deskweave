@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux-helper/src/inject.c
 
-use log::{debug, warn};
+use log::debug;
 use x11rb::connection::Connection;
 use x11rb::protocol::randr;
 use x11rb::protocol::xproto::{
@@ -109,157 +109,102 @@ impl X11Backend {
         }
     }
 
-    fn warp(&mut self, edge: Edge, position: f64) {
-        let rect = self.screen_union();
-        let (x, y) = edge_warp_point(rect, edge, position);
+    /// Queues one XTest event; [`Self::flush`] sends it.
+    fn fake(&self, event: u8, detail: u8, root: Window, x: i16, y: i16) -> Result<(), String> {
+        xtest::fake_input(
+            &self.conn,
+            event,
+            detail,
+            x11rb::CURRENT_TIME,
+            root,
+            x,
+            y,
+            0,
+        )
+        .map(drop)
+        .map_err(|e| e.to_string())
+    }
+
+    fn flush(&self) -> Result<(), String> {
+        self.conn.flush().map_err(|e| e.to_string())
+    }
+
+    fn warp(&mut self, edge: Edge, position: f64) -> Result<(), String> {
+        // Nothing else reads this connection; keyboard changes and errors would pile up in it.
+        while self
+            .conn
+            .poll_for_event()
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {}
+        let (x, y) = edge_warp_point(self.screen_union(), edge, position);
         self.rem_x = 0.0;
         self.rem_y = 0.0;
-        let rx = i16::try_from(x).unwrap_or(if x < 0 { i16::MIN } else { i16::MAX });
-        let ry = i16::try_from(y).unwrap_or(if y < 0 { i16::MIN } else { i16::MAX });
-        if let Err(e) = xtest::fake_input(
-            &self.conn,
-            MOTION_NOTIFY_EVENT,
-            0,
-            x11rb::CURRENT_TIME,
-            self.root,
-            rx,
-            ry,
-            0,
-        ) {
-            warn!("kvm: X11 warp failed: {e}");
-            return;
-        }
-        let _ = self.conn.flush();
+        let to_i16 = |v: i32| i16::try_from(v).unwrap_or(if v < 0 { i16::MIN } else { i16::MAX });
+        self.fake(MOTION_NOTIFY_EVENT, 0, self.root, to_i16(x), to_i16(y))
     }
 
-    fn move_rel(&mut self, dx: f64, dy: f64) {
-        self.rem_x += dx;
-        self.rem_y += dy;
-        let ix = self
-            .rem_x
-            .round()
-            .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
-        let iy = self
-            .rem_y
-            .round()
-            .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
-        self.rem_x -= f64::from(ix);
-        self.rem_y -= f64::from(iy);
-        if ix == 0 && iy == 0 {
-            return;
+    fn move_rel(&mut self, dx: f64, dy: f64) -> Result<(), String> {
+        // Whole pixels now, the fraction with the next move.
+        let step = |rem: &mut f64, d: f64| {
+            let whole = (*rem + d).round();
+            *rem = *rem + d - whole;
+            whole.clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
+        };
+        let (x, y) = (step(&mut self.rem_x, dx), step(&mut self.rem_y, dy));
+        if (x, y) == (0, 0) {
+            return Ok(());
         }
-        if let Err(e) = xtest::fake_input(
-            &self.conn,
-            MOTION_NOTIFY_EVENT,
-            1,
-            x11rb::CURRENT_TIME,
-            x11rb::NONE,
-            ix,
-            iy,
-            0,
-        ) {
-            warn!("kvm: X11 relative motion failed: {e}");
-            return;
-        }
-        let _ = self.conn.flush();
+        self.fake(MOTION_NOTIFY_EVENT, 1, x11rb::NONE, x, y)
     }
 
-    fn button(&self, code: u16, pressed: bool) {
-        let Some(xbtn) = evdev_button_to_x11(code) else {
-            debug!("kvm: ignoring unmapped evdev button {code}");
-            return;
-        };
-        let ev_type = if pressed {
-            BUTTON_PRESS_EVENT
-        } else {
-            BUTTON_RELEASE_EVENT
-        };
-        if let Err(e) = xtest::fake_input(
-            &self.conn,
-            ev_type,
-            xbtn,
-            x11rb::CURRENT_TIME,
-            x11rb::NONE,
-            0,
-            0,
-            0,
-        ) {
-            warn!("kvm: X11 button inject failed: {e}");
-            return;
-        }
-        let _ = self.conn.flush();
-    }
-
-    fn key(&self, code: u16, pressed: bool) {
-        let Some(xkey) = evdev_key_to_x11(code) else {
-            debug!("kvm: ignoring out-of-range evdev key {code}");
-            return;
-        };
-        let ev_type = if pressed {
-            KEY_PRESS_EVENT
-        } else {
-            KEY_RELEASE_EVENT
-        };
-        if let Err(e) = xtest::fake_input(
-            &self.conn,
-            ev_type,
-            xkey,
-            x11rb::CURRENT_TIME,
-            x11rb::NONE,
-            0,
-            0,
-            0,
-        ) {
-            warn!("kvm: X11 key inject failed: {e}");
-            return;
-        }
-        let _ = self.conn.flush();
-    }
-
-    fn wheel_clicks(&self, clicks: &[u8]) {
-        if clicks.is_empty() {
-            return;
-        }
+    fn wheel_clicks(&self, clicks: &[u8]) -> Result<(), String> {
         for &btn in clicks {
-            let _ = xtest::fake_input(
-                &self.conn,
-                BUTTON_PRESS_EVENT,
-                btn,
-                x11rb::CURRENT_TIME,
-                x11rb::NONE,
-                0,
-                0,
-                0,
-            );
-            let _ = xtest::fake_input(
-                &self.conn,
-                BUTTON_RELEASE_EVENT,
-                btn,
-                x11rb::CURRENT_TIME,
-                x11rb::NONE,
-                0,
-                0,
-                0,
-            );
+            self.fake(BUTTON_PRESS_EVENT, btn, x11rb::NONE, 0, 0)?;
+            self.fake(BUTTON_RELEASE_EVENT, btn, x11rb::NONE, 0, 0)?;
         }
-        let _ = self.conn.flush();
+        Ok(())
     }
 
-    pub fn apply(&mut self, op: InjectOp) {
+    /// Injects one operation. An error means the X connection is gone.
+    pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         match op {
-            InjectOp::Warp { edge, position } => self.warp(edge, position),
-            InjectOp::Move { dx, dy } => self.move_rel(dx, dy),
-            InjectOp::Button { code, pressed } => self.button(code, pressed),
-            InjectOp::Key { code, pressed } => self.key(code, pressed),
+            InjectOp::Warp { edge, position } => self.warp(edge, position)?,
+            InjectOp::Move { dx, dy } => self.move_rel(dx, dy)?,
+            InjectOp::Button { code, pressed } => {
+                let Some(btn) = evdev_button_to_x11(code) else {
+                    debug!("kvm: ignoring an unmapped button");
+                    return Ok(());
+                };
+                let event = if pressed {
+                    BUTTON_PRESS_EVENT
+                } else {
+                    BUTTON_RELEASE_EVENT
+                };
+                self.fake(event, btn, x11rb::NONE, 0, 0)?;
+            }
+            InjectOp::Key { code, pressed } => {
+                let Some(key) = evdev_key_to_x11(code) else {
+                    debug!("kvm: ignoring an out-of-range key");
+                    return Ok(());
+                };
+                let event = if pressed {
+                    KEY_PRESS_EVENT
+                } else {
+                    KEY_RELEASE_EVENT
+                };
+                self.fake(event, key, x11rb::NONE, 0, 0)?;
+            }
             InjectOp::Scroll { axis, v120 } => {
                 let clicks = self.scroll.add_v120(axis, v120);
-                self.wheel_clicks(&clicks);
+                self.wheel_clicks(&clicks)?;
             }
             InjectOp::ScrollSmooth { axis, value } => {
                 let clicks = self.scroll.add_smooth(axis, value);
-                self.wheel_clicks(&clicks);
+                self.wheel_clicks(&clicks)?;
             }
         }
+        self.flush()
     }
 
     pub fn clear_scroll(&mut self) {

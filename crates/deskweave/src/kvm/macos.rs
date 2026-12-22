@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use input_emulation::{Backend as EmBackend, EmulationHandle, InputEmulation};
-use log::warn;
 
 use super::receiver::InjectOp;
 
@@ -20,13 +19,14 @@ impl MacosBackend {
         Ok(Self { emulation })
     }
 
-    pub async fn apply(&mut self, op: InjectOp) {
+    pub async fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         let Some(event) = super::op_to_event(op) else {
-            return;
+            return Ok(());
         };
-        if let Err(e) = self.emulation.consume(event, EMULATION_HANDLE).await {
-            warn!("kvm: macos inject failed: {e}");
-        }
+        self.emulation
+            .consume(event, EMULATION_HANDLE)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     pub async fn shutdown(mut self) {

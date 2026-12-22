@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use input_emulation::{Backend as EmBackend, EmulationHandle, InputEmulation};
-use log::{debug, warn};
+use log::debug;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_registry;
@@ -179,13 +179,14 @@ impl WaylandBackend {
         self.name
     }
 
-    pub async fn apply(&mut self, op: InjectOp) {
+    pub async fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         let Some(event) = super::op_to_event(op) else {
-            return;
+            return Ok(());
         };
-        if let Err(e) = self.emulation.consume(event, EMULATION_HANDLE).await {
-            warn!("kvm: {} inject failed: {e}", self.name);
-        }
+        self.emulation
+            .consume(event, EMULATION_HANDLE)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     pub async fn shutdown(mut self) {

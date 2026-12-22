@@ -45,8 +45,14 @@ pub enum ClipboardEvent {
 pub enum KvmEvent {
     PeerReady {
         device_id: String,
+        link_id: u64,
         peer_ip: IpAddr,
-        lane_keys: RawLaneKeys,
+        /// `None`: this link has no lane, or its keys were handed over before.
+        lane_keys: Option<RawLaneKeys>,
+    },
+    /// Unpaired; the link itself may stay open, and the device may pair again on it.
+    Unpaired {
+        device_id: String,
     },
     LinkLost {
         device_id: String,
@@ -61,6 +67,7 @@ pub struct ActiveLink {
     pub id: u64,
     pub tx: UnboundedSender<LinkMsg>,
     pub addr: SocketAddr,
+    /// Taken when the device is first ready for KVM.
     pub lane_keys: Option<RawLaneKeys>,
 }
 
@@ -315,12 +322,13 @@ impl Registry {
         entry.last_connected = Some(Instant::now());
         entry.incoming_capabilities = meta.incoming_capabilities;
 
+        let mut lane_keys = meta.lane_keys;
         // Dropping the old ActiveLink closes the old sender channel so the old task exits.
         entry.link = Some(ActiveLink {
             id: link_id,
             tx,
             addr: meta.addr,
-            lane_keys: meta.lane_keys,
+            lane_keys: if is_paired { None } else { lane_keys.take() },
         });
 
         info!(
@@ -336,11 +344,10 @@ impl Registry {
             if let Some(ref tx) = self.clipboard_tx {
                 let _ = tx.send(ClipboardEvent::PeerReady(meta.id.clone()));
             }
-            if let Some(lane_keys) = meta.lane_keys
-                && let Some(ref tx) = self.kvm_tx
-            {
+            if let Some(ref tx) = self.kvm_tx {
                 let _ = tx.send(KvmEvent::PeerReady {
                     device_id: meta.id,
+                    link_id,
                     peer_ip: meta.addr.ip().to_canonical(),
                     lane_keys,
                 });
@@ -417,20 +424,20 @@ impl Registry {
                         if let Err(e) = self.trust.save(dev) {
                             warn!("failed to save trust file for {device_id}: {e}");
                         }
-                        if let Some(ref link) = entry.link
-                            && let Some(lane_keys) = link.lane_keys
-                        {
-                            kvm_ready = Some((link.addr.ip().to_canonical(), lane_keys));
+                        if let Some(ref mut link) = entry.link {
+                            let peer_ip = link.addr.ip().to_canonical();
+                            kvm_ready = Some((link.id, peer_ip, link.lane_keys.take()));
                         }
                     }
                     if let Some(ref tx) = self.clipboard_tx {
                         let _ = tx.send(ClipboardEvent::PeerReady(device_id.to_owned()));
                     }
-                    if let Some((peer_ip, lane_keys)) = kvm_ready
+                    if let Some((link_id, peer_ip, lane_keys)) = kvm_ready
                         && let Some(ref tx) = self.kvm_tx
                     {
                         let _ = tx.send(KvmEvent::PeerReady {
                             device_id: device_id.to_owned(),
+                            link_id,
                             peer_ip,
                             lane_keys,
                         });
@@ -447,7 +454,7 @@ impl Registry {
                         let _ = tx.send(ClipboardEvent::PeersChanged);
                     }
                     if let Some(ref tx) = self.kvm_tx {
-                        let _ = tx.send(KvmEvent::LinkLost {
+                        let _ = tx.send(KvmEvent::Unpaired {
                             device_id: device_id.to_owned(),
                         });
                     }
