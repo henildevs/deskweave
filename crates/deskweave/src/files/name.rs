@@ -33,9 +33,9 @@ pub fn clean_name(raw: &str) -> String {
 }
 
 /// Characters that hide text or turn it around: `Report<U+202E>fdp.exe` looks like a PDF.
-fn hides_text(c: char) -> bool {
+pub(super) fn hides_text(c: char) -> bool {
     matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+        | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
 }
 
 /// The extension has its dot. It is empty if there is none, or if it is too long to be one.
@@ -77,6 +77,7 @@ mod tests {
             (".bashrc", "_bashrc"),
             (" .bashrc", "_bashrc"),
             ("\u{200B}.bashrc", "_bashrc"),
+            ("\u{206A}.bashrc", "_bashrc"),
             (
                 ".deskweave-0123456789abcdef.part",
                 "_deskweave-0123456789abcdef.part",

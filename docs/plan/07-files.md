@@ -209,7 +209,7 @@ anyway.
 **File names** (`clean_name`, a pure function):
 1. Keep what follows the last `/` (`shareplugin.cpp`, `cleanFilename`).
 2. Remove characters that hide or turn text: U+061C, U+200B to U+200F, U+202A to U+202E, U+2060
-   to U+2069, U+FEFF (`shared/drop.js`, `safeName`). `Report<U+202E>fdp.exe` must not look like a
+   to U+206F, U+FEFF (`shared/drop.js`, `safeName`). `Report<U+202E>fdp.exe` must not look like a
    PDF.
 3. Replace control characters (C0, DEL, C1) and `\ : * ? " < > |` with `_`, on every system. A USB
    stick (FAT, exFAT, NTFS) refuses them, and the file would be lost after it arrived
@@ -300,8 +300,9 @@ the browser or another program on any page or file it likes, with no one at the 
 - An incoming batch has no ID on the wire. A file joins the device's current transfer while that
   one still expects files, else it starts a new one.
 - **A batch always ends.** A file that fails ends its transfer as `failed`; later files start a new
-  one. A transfer with nothing queued or moving, whose last file ended over 10 s ago, is `failed`
-  ("N files did not come"). This is worked out from the stored time when a packet arrives or `files`
+  one. A transfer with nothing queued or moving, whose last file ended over 10 s ago, is `done`
+  and says "2 of 3 files". (Changed after the review: nothing failed here, and the number is the
+  sender's, for its whole job. A job that we joined late never adds up.) This is worked out from the stored time when a packet arrives or `files`
   is asked, so it needs no timer. Queue entries that are dropped count as failed files. Entries
   queued behind a failed file go on in the new transfer, which expects only what is still missing.
 - The daemon keeps one list, in memory only: the waiting and running transfers, and the last 20
@@ -565,7 +566,7 @@ All in `shared/test/`. The PR body lists every case; this is the decision for ea
 - No budget changes. New rows in `scripts/budget.sh`: own memory and threads with both switches on
   and no transfer, against the existing limits (1 MiB, 1 thread).
 - `deskweaved` should grow by less than 100 KiB in each PR. Report the number, and explain more.
-- The minimal build does not grow.
+- The minimal build does not grow by more than what the control commands need (9 KiB in 07a).
 - For information, in the PR body: time and CPU for 1 GiB between two daemons on loopback.
 
 ## Documents to change

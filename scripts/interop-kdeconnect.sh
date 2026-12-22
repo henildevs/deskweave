@@ -469,8 +469,9 @@ assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
     head -c 3000000 /dev/urandom > "${TMP_ROOT}/share one.bin"
     echo "second" > "${TMP_ROOT}/share-two.txt"
     : > "${TMP_ROOT}/share-empty.txt"
-    kdeconnect-cli -d "$DW_ID" --share "${TMP_ROOT}/share one.bin" \
-      --share "${TMP_ROOT}/share-two.txt" --share "${TMP_ROOT}/share-empty.txt"
+    for file in "share one.bin" share-two.txt share-empty.txt; do  # it takes one at a time
+      kdeconnect-cli -d "$DW_ID" --share "${TMP_ROOT}/${file}"
+    done
     step16_files() {
       local name
       for name in "share one.bin" share-two.txt share-empty.txt; do

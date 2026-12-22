@@ -33,9 +33,10 @@ KDE Connect app of your phone, or on another computer.
 - A file never replaces another one: the second `photo.jpg` becomes `photo 2.jpg`.
 - Links and texts are also copied to your clipboard while `clipboard` is on. `deskweave files text`
   prints the last text.
-- `deskweave files cancel <number>` stops a transfer. The incomplete file is deleted.
+- `deskweave files cancel <number>` stops it, and all else that this device is sending
+  now. The incomplete file is deleted.
 - "Size unknown" means that the sender did not say how large the file is, so it may be incomplete.
-- 100 MB of the disk always stay free. A file that needs more is refused.
+- About 100 MB of the disk always stay free. A file that needs more is refused.
 
 ## When a setting cannot be saved
 

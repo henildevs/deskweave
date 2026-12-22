@@ -217,7 +217,7 @@ then `text`, then `url`. Nothing is ever opened; `open` is ignored.
   a TLS `close_notify`. Everything else is deleted.
 - A refused file: we connect and close at once, so that the sender stops waiting.
 - At most 1 024 files wait per device, a file has at most 16 TiB, 30 s of silence end a transfer, and
-  a batch whose next file does not come within 10 s has failed.
+  a batch ends when its next file does not come within 10 s.
 
 ### Limits and timeouts
 

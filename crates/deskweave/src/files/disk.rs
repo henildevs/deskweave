@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 use log::debug;
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc::Sender;
+use tokio::sync::{mpsc::Sender, oneshot};
 
 use super::name::numbered;
 
@@ -68,16 +68,22 @@ fn enter() {
 
 /// Runs a disk job in the blocking pool. `guard` lives until the job has ended.
 pub async fn run<T: Send + 'static>(
-    guard: Sender<()>,
+    guard: Option<Sender<()>>,
     job: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
+    let (tx, rx) = oneshot::channel();
     let job = move || {
         let result = job();
         drop(guard);
-        result
+        let _ = tx.send(result);
     };
-    let joined = tokio::task::spawn_blocking(job).await;
-    joined.unwrap_or_else(|e| Err(io::Error::other(e)))
+    spawn(&Handle::current(), Box::new(job));
+    rx.await.unwrap_or_else(|e| Err(io::Error::other(e)))
+}
+
+/// Boxed, so that tokio's code is in the program once and not once per kind of job (28 KiB).
+pub fn spawn(pool: &Handle, job: Box<dyn FnOnce() + Send>) {
+    pool.spawn_blocking(job);
 }
 
 /// The folder for received files: the chosen one, or Downloads while that is not there.
@@ -225,16 +231,16 @@ impl Partial {
     /// Gives the complete file its name, or the next free one. Never replaces anything.
     pub fn finish(mut self, name: &str, modified: Option<SystemTime>) -> io::Result<PathBuf> {
         enter();
-        if let Some(file) = &self.file {
-            set_modified(file, modified);
-        }
         let (dest, _) = claim_name(&self.folder, name)?;
         // The system made `dest` for us, so this replaces only our own empty file.
         if let Err(e) = fs::rename(&self.path, &dest) {
             let _ = fs::remove_file(&dest);
             return Err(e);
         }
-        self.file = None;
+        // Not earlier: an old partial file is what the clean-up deletes.
+        if let Some(file) = self.file.take() {
+            set_modified(&file, modified);
+        }
         Ok(dest)
     }
 }
@@ -254,7 +260,7 @@ impl Drop for Partial {
             drop(guard);
         };
         if on_daemon_thread() {
-            self.pool.spawn_blocking(delete);
+            spawn(&self.pool, Box::new(delete));
         } else {
             delete();
         }

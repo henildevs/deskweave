@@ -353,7 +353,7 @@ fn print_transfer(t: &Value) {
     let number = |key: &str| t[key].as_u64().unwrap_or(0);
     let what = match t["kind"].as_str() {
         Some("link") => text("url"),
-        Some("text") => format!("text, {} bytes: deskweave files text", number("bytes")),
+        Some("text") => format!("text, {} bytes", number("bytes")),
         _ => {
             let total = t["bytes"].as_u64();
             let total = total.map_or(String::new(), |total| format!(" of {total}"));
@@ -386,6 +386,9 @@ fn cmd_files(sock_path: &Path, args: Map<String, Value>) -> ExitCode {
     println!("folder:  {}", result["folder"].as_str().unwrap_or("none"));
     let transfers = result["transfers"].as_array();
     transfers.into_iter().flatten().for_each(print_transfer);
+    if transfers.into_iter().flatten().any(|t| t["kind"] == "text") {
+        println!("the last text: deskweave files text");
+    }
     ExitCode::SUCCESS
 }
 

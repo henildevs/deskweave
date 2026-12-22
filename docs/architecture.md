@@ -128,7 +128,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      sleeping at 0 CPU.
   2. Linux, RemoteDesktop portal fallback only: zbus may start short-lived tokio blocking-pool
      threads while connecting to D-Bus; X11 and wlroots stay at one thread. (Those threads exit
-     after 10 s idle; the budget's thread check stays as it is.)
+     after 1 s idle; the budget's thread check stays as it is.)
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
      blocking pool: at most one job at a time per transfer. Besides transfers that is the clean-up
      when it is turned on, the check of a chosen folder, and `deskweave files`. A slow disk must
@@ -136,7 +136,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread. The blocking
-  pool is only for exception 3.
+  pool is only for exceptions 2 and 3.
 - **No polling** where an event source exists. No timer ticks faster than once per second
   unless a plan says so. The one planned exception: macOS has no clipboard-change event, so a
   500 ms pasteboard check runs while clipboard sync is on and a clipboard peer is connected

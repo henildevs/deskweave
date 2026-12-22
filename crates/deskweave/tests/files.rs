@@ -429,18 +429,33 @@ fn a_lost_link_does_not_stop_the_file_that_moves() {
 }
 
 #[test]
+fn a_long_transfer_stays_in_the_list_when_it_ends() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    phone.announce("long", 4);
+    let stream = phone.accept();
+    for i in 0..25 {
+        phone.send(packet::TYPE_SHARE, json!({ "text": format!("{i}") }), None);
+    }
+    phone.sync();
+    finish(stream, b"long");
+    wait_until("the long one, last", || {
+        let transfers = computer.transfers();
+        transfers.len() == 20 && transfers[0]["filesDone"] == 1
+    });
+}
+
+#[test]
 fn a_batch_ends_when_its_files_do_not_come() {
     let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "300")]);
     let phone = computer.device(0);
     phone.announce_of(5, "1", 0);
     phone.announce_of(5, "2", 0);
     wait_until("two files", || computer.names().len() == 2);
-    computer.wait_for("failed");
+    let done = computer.wait_for("done"); // nothing that came has failed
+    assert_eq!((&done["files"], &done["filesDone"]), (&json!(5), &json!(2)));
     phone.announce_of(1, "3", 0);
-    computer.wait_for("done");
-    let transfers = computer.transfers();
-    assert_eq!(transfers.len(), 2);
-    assert_eq!(transfers[1]["error"], "3 files did not come");
+    wait_until("a new transfer", || computer.transfers().len() == 2);
 
     // `update` says how many there really are.
     phone.announce_of(9, "4", 0);
@@ -467,7 +482,7 @@ fn files_behind_a_failed_one_still_arrive() {
     assert_eq!((&done["files"], &done["filesDone"]), (&json!(2), &json!(2)));
     let transfers = computer.transfers();
     let states: Vec<_> = transfers.iter().map(|t| t["state"].as_str()).collect();
-    assert_eq!(states, ["done", "done", "failed"].map(Some)); // the text is in the middle
+    assert_eq!(states, ["done", "failed", "done"].map(Some)); // the text ended first
     assert_eq!(computer.names(), ["b", "c"]);
 }
 
@@ -490,6 +505,7 @@ fn links_and_texts_are_listed_and_never_opened() {
     phone.share(json!({ "text": "secret \u{1b}[31m text", "url": "https://example.org/ignored" }));
     for url in [
         "file:///etc/passwd",
+        "https://example.org/\u{202e}gro.live",
         "javascript:alert(1)",
         "https://example.org/\u{1b}[31m",
         "ftp://example.org/",
@@ -632,11 +648,12 @@ fn answers_at_once(computer: &Computer) {
 fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
     let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "500")]);
     let phone = computer.device(0);
-    phone.announce_of(2, "a", 10);
-    phone.announce_of(2, "b", 10);
+    phone.announce_of(3, "a", 10);
+    phone.announce_of(3, "empty", 0);
+    phone.announce_of(3, "b", 10);
     let start = Instant::now();
     finish(phone.accept(), b"0123456789");
-    // The sender waits less for its second file than one write of the first takes.
+    // The sender waits less for its next file than one write of the first takes.
     let second = phone.accept();
     assert!(start.elapsed() < Duration::from_millis(500));
     answers_at_once(&computer);
@@ -645,7 +662,10 @@ fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
         computer.names().contains(&"a".to_owned())
     });
     answers_at_once(&computer);
-    wait_until("both files", || computer.names() == ["a", "b"]);
+    wait_until("the empty file", || {
+        computer.names().contains(&"empty".into())
+    });
+    wait_until("all files", || computer.names() == ["a", "b", "empty"]);
 }
 
 #[test]

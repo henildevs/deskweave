@@ -25,6 +25,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_rustls::client::TlsStream;
 
+use crate::daemon::release_memory;
 use crate::devices::FilesEvent;
 use crate::features::Refusal;
 use crate::identity::FilesConfig;
@@ -43,7 +44,7 @@ const MAX_LISTED_FILES: usize = 20;
 const MAX_BATCH: i64 = 1_000_000;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_URL_BYTES: usize = 8 * 1024;
-/// A batch has failed when its next file does not come for this long.
+/// A batch ends when its next file does not come for this long.
 const BATCH_GAP: Duration = Duration::from_secs(10);
 /// How long turning off, or the end of the program, waits for the disk.
 const OFF_WAIT: Duration = Duration::from_secs(2);
@@ -69,7 +70,7 @@ struct Entry {
     port: Option<u16>,
     peer_ip: IpAddr,
     modified: Option<SystemTime>,
-    /// Only the first waiting entry has one.
+    /// Only the first waiting entry with content has one.
     connection: Option<Connection>,
 }
 
@@ -212,34 +213,30 @@ impl State {
     }
 
     fn end(&mut self, id: u64, progress: Progress, error: Option<String>) {
-        if let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) {
+        let at = self.transfers.iter().position(|t| t.id == id);
+        if let Some(mut t) = at.and_then(|at| self.transfers.remove(at)) {
             t.progress = progress;
             t.error = error;
             if let What::Files(batch) = &mut t.what {
                 batch.name = None;
                 batch.waiting = 0;
             }
+            // The last one that ended is the last one that is forgotten.
+            self.transfers.push_back(t);
         }
         self.forget_old();
     }
 
-    /// Ends the batches whose next file did not come. Called when somebody could notice.
+    /// Ends the batches whose next file did not come. Called when somebody could notice. Nothing
+    /// failed: the number of files is only what the sender said, for its whole job.
     fn end_overdue(&mut self, gap: Duration) {
         let overdue = |t: &Transfer| match &t.what {
-            What::Files(b)
-                if t.progress.is_active() && b.is_idle() && b.last_end.elapsed() >= gap =>
-            {
-                Some((t.id, b.files - b.files_done))
-            }
-            _ => None,
+            What::Files(b) => t.progress.is_active() && b.is_idle() && b.last_end.elapsed() >= gap,
+            _ => false,
         };
-        let overdue: Vec<_> = self.transfers.iter().filter_map(overdue).collect();
-        for (id, missing) in overdue {
-            let error = match missing {
-                1 => "1 file did not come".to_owned(),
-                n => format!("{n} files did not come"),
-            };
-            self.end(id, Progress::Failed, Some(error));
+        let overdue = self.transfers.iter().filter(|t| overdue(t)).map(|t| t.id);
+        for id in overdue.collect::<Vec<_>>() {
+            self.end(id, Progress::Done, None);
         }
     }
 
@@ -361,8 +358,8 @@ impl Files {
 
     pub async fn is_folder(path: &str) -> bool {
         let path = PathBuf::from(path);
-        let check = tokio::task::spawn_blocking(move || disk::is_folder(&path));
-        check.await.is_ok_and(|found| found.unwrap_or(false))
+        let check = disk::run(None, move || disk::is_folder(&path));
+        check.await.unwrap_or(false)
     }
 
     pub async fn stop(&self) {
@@ -377,12 +374,13 @@ impl Files {
         let (tx, mut rx) = mpsc::unbounded_channel();
         self.ctx.registry.borrow_mut().set_files_tx(Some(tx));
         let (chosen, held) = (self.folder.borrow().clone(), guard.clone());
-        tokio::task::spawn_blocking(move || {
+        let clean_up = move || {
             if let Err(e) = disk::folder(&chosen).and_then(|folder| disk::sweep(&folder)) {
                 debug!("files: no look for old partial files: {}", e.kind());
             }
             drop(held);
-        });
+        };
+        disk::spawn(&Handle::current(), Box::new(clean_up));
         let this = Rc::clone(self);
         let events = tokio::task::spawn_local(async move {
             while let Some(event) = rx.recv().await {
@@ -473,7 +471,10 @@ impl Files {
 
     fn add_link(&self, device: &str, url: &str) {
         let is_web = url.starts_with("http://") || url.starts_with("https://");
-        if !is_web || url.len() > MAX_URL_BYTES || url.chars().any(char::is_control) {
+        if !is_web
+            || url.len() > MAX_URL_BYTES
+            || url.chars().any(|c| c.is_control() || name::hides_text(c))
+        {
             warn!("files: a link from {device} is not a web address");
             return;
         }
@@ -549,15 +550,13 @@ impl Files {
     /// Connects for the first waiting file, before its turn: the sender gives up after some seconds
     /// without a connection.
     fn connect_first(&self, device: &str, state: &mut Device) {
-        let Some(entry) = state.waiting.front_mut() else {
+        let first = state.waiting.iter_mut().find(|e| e.size != Some(0));
+        let Some(entry) = first else {
             return;
         };
         let (Some(port), None) = (entry.port, &entry.connection) else {
             return;
         };
-        if entry.size == Some(0) {
-            return;
-        }
         let registry = self.ctx.registry.borrow();
         let Some(cert) = registry.devices.get(device).map(|d| d.cert_der.clone()) else {
             return;
@@ -580,6 +579,7 @@ impl Files {
             }
             self.state.borrow_mut().file_ended(id, result);
         }
+        release_memory();
     }
 
     fn next_file(&self, device: &str) -> Option<Entry> {
@@ -613,7 +613,7 @@ impl Files {
         let chosen = self.folder.borrow().clone();
         if entry.size == Some(0) {
             let job = move || disk::create_empty(&disk::folder(&chosen)?, &name, modified);
-            let path = disk::run(guard.clone(), job).await;
+            let path = disk::run(Some(guard.clone()), job).await;
             return Ok(Received {
                 path: path.map_err(|e| e.to_string())?,
                 bytes: 0,
@@ -633,7 +633,7 @@ impl Files {
         }
         let (size, pool, held) = (entry.size.unwrap_or(0), Handle::current(), guard.clone());
         let create = move || Partial::create(disk::folder(&chosen)?, size, pool, held);
-        let created = disk::run(guard.clone(), create).await;
+        let created = disk::run(Some(guard.clone()), create).await;
         let partial = created.map_err(|e| e.to_string())?;
         let (partial, bytes, closed) = self
             .copy(entry.transfer, &mut stream, partial, guard)
@@ -648,7 +648,7 @@ impl Files {
             return Err(format!("the file is incomplete after {bytes} bytes"));
         }
         let finish = move || partial.finish(&name, modified);
-        let path = disk::run(guard.clone(), finish).await;
+        let path = disk::run(Some(guard.clone()), finish).await;
         Ok(Received {
             path: path.map_err(|e| e.to_string())?,
             bytes,
@@ -688,7 +688,7 @@ impl Files {
                     buffer.clear();
                     Ok((partial, buffer))
                 };
-                (partial, buffer) = disk::run(guard.clone(), write).await?;
+                (partial, buffer) = disk::run(Some(guard.clone()), write).await?;
             }
             if let Some(closed) = end {
                 return Ok((partial, bytes, closed));
@@ -723,8 +723,7 @@ impl Files {
     /// The answer of the control command `files`.
     pub async fn status(&self) -> Value {
         let chosen = self.folder.borrow().clone();
-        let folder = tokio::task::spawn_blocking(move || disk::folder(&chosen)).await;
-        let folder = folder.ok().and_then(Result::ok);
+        let folder = disk::run(None, move || disk::folder(&chosen)).await.ok();
         let mut state = self.state.borrow_mut();
         state.end_overdue(self.batch_gap);
         let transfers: Vec<Value> = state.transfers.iter().rev().map(to_json).collect();

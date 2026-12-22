@@ -379,7 +379,7 @@ async fn change_section(
 }
 
 /// Gives the memory that a feature freed back to the system.
-fn release_memory() {
+pub(crate) fn release_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: `malloc_trim` only returns free memory; it has no other requirements.
     unsafe {

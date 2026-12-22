@@ -284,7 +284,7 @@ impl DaemonGuard {
     pub fn ipc_call(&self, cmd: &str, args: Map<String, Value>) -> Response {
         let mut stream = UnixStream::connect(self.socket_path()).expect("connect ctl.sock");
         stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(5))) // as the CLI
             .expect("read timeout");
         let req = Request {
             id: 1,

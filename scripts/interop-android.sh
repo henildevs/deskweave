@@ -519,10 +519,9 @@ share -t text/plain --es android.intent.extra.TEXT interop-text
 step10_text() { [[ "$("$CLI_BIN" files text)" == "interop-text" ]]; }
 wait_for "deskweave receives the text" 15 step10_text
 head -c 2000000 /dev/urandom > "${TMP_ROOT}/from-phone.bin"
-# The app may read its own folder without a permission.
-PHONE_DIR="/sdcard/Android/data/${KDE_PKG}/files"
-adb shell mkdir -p "$PHONE_DIR"
+PHONE_DIR=/data/local/tmp  # every app may read this folder without a permission
 adb push "${TMP_ROOT}/from-phone.bin" "${PHONE_DIR}/from-phone.bin" >/dev/null
+adb shell chmod 644 "${PHONE_DIR}/from-phone.bin"
 share -t application/octet-stream \
   --eu android.intent.extra.STREAM "file://${PHONE_DIR}/from-phone.bin"
 step10_file() { cmp -s "${TMP_ROOT}/from-phone.bin" "${HOME}/Downloads/from-phone.bin"; }
