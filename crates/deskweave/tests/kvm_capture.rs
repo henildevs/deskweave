@@ -426,10 +426,12 @@ fn capture_4_the_emergency_chord() {
         let config: Value = serde_json::from_str(&config).expect("json");
         config["kvm"]["send"] == false && config["kvm"]["neighbours"]["right"].is_string()
     });
-    assert_eq!(desk.a.grabbed(), FREE);
+    // Else they would reach the program here.
+    assert_eq!(desk.a.grabbed(), (false, true), "until the keys are let go");
     for code in chord {
         desk.a.key(code, false);
     }
+    wait_until("A is free again", || desk.a.grabbed() == FREE);
 }
 
 #[test]
@@ -632,4 +634,249 @@ fn capture_the_compositor_ends() {
     sway.wait().expect("wait for sway");
     wait_until("the capture is closed", || status(&a)["capture"] == "none");
     assert_eq!(status(&a)["send"], true, "still wanted");
+}
+
+#[test]
+fn scroll_lock() {
+    if !mode_is("scroll_lock", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let tap = || {
+        desk.a.key(70, true);
+        sleep(ms(1000));
+        desk.a.key(70, false);
+        sleep(ms(50));
+    };
+    tap();
+    desk.a.put_pointer(WIDTH - 20, HEIGHT / 4);
+    for _ in 0..20 {
+        desk.a.move_by(30, 0);
+        sleep(ms(20));
+    }
+    assert_eq!(desk.state(), "home");
+    tap();
+    desk.cross();
+}
+
+#[test]
+fn every_button_and_the_wheel() {
+    if !mode_is("every_button_and_the_wheel", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    desk.drive();
+    desk.b.presses();
+    for button in 1..=7 {
+        desk.a.fake(BUTTON_PRESS_EVENT, button, 0, 0);
+        desk.a.fake(BUTTON_RELEASE_EVENT, button, 0, 0);
+    }
+    sleep(ms(300));
+    desk.b.conn.sync().expect("sync");
+    let mut got = Vec::new();
+    while let Some(event) = desk.b.conn.poll_for_event().expect("connection") {
+        if let Event::ButtonPress(e) = event {
+            got.push(e.detail);
+        }
+    }
+    assert_eq!(got, [1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn a_key_that_stays_down_is_waited_for_3_s() {
+    if !mode_is("a_key_that_stays_down_is_waited_for_3_s", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    desk.drive();
+    desk.a.key(KEY_A, true);
+    wait_until("held on B", || desk.b.keys_held() == [KEY_A]);
+    desk.push_back();
+    sleep(ms(3300));
+    assert_eq!(desk.a.grabbed(), FREE);
+}
+
+#[test]
+fn a_button_held_when_control_returns() {
+    if !mode_is("a_button_held_when_control_returns", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    desk.drive();
+    desk.a.button(true);
+    wait_until("held on B", || desk.b.button_held());
+    for _ in 0..2 {
+        desk.a.key(100, true);
+        desk.a.key(100, false);
+    }
+    desk.wait_home(ms(500));
+    wait_until("released on B", || !desk.b.button_held());
+    assert_eq!(desk.a.grabbed(), (true, false), "until it is let go");
+    desk.a.button(false);
+    wait_until("A is free again", || desk.a.grabbed() == FREE);
+}
+
+mod virtual_pointer {
+    use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
+    use wayland_client::{
+        Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
+        globals::{GlobalListContents, registry_queue_init},
+    };
+    use wayland_protocols_wlr::virtual_pointer::v1::client::{
+        zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1 as Manager,
+        zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1 as Pointer,
+    };
+    pub struct S;
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for S {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+    delegate_noop!(S: ignore WlSeat);
+    delegate_noop!(S: ignore Manager);
+    delegate_noop!(S: ignore Pointer);
+    pub struct Mouse(EventQueue<S>, Pointer);
+    impl Mouse {
+        pub fn new() -> Self {
+            let conn = Connection::connect_to_env().expect("wayland");
+            let (globals, mut queue) = registry_queue_init::<S>(&conn).expect("registry");
+            let qh = queue.handle();
+            let manager: Manager = globals.bind(&qh, 1..=1, ()).expect("manager");
+            let pointer = manager.create_virtual_pointer(None, &qh, ());
+            queue.roundtrip(&mut S).expect("roundtrip");
+            Self(queue, pointer)
+        }
+        pub fn move_by(&mut self, dx: f64) {
+            self.1.motion(0, dx, 0.0);
+            self.1.frame();
+            self.0.roundtrip(&mut S).expect("roundtrip");
+        }
+    }
+}
+
+#[test]
+fn wayland_cross_and_come_home() {
+    if !mode_is("wayland_cross_and_come_home", "wayland") {
+        return;
+    }
+    let mut mouse = virtual_pointer::Mouse::new();
+    let (a, b) = pair(DaemonOptions::default(), DaemonOptions::default());
+    kvm(
+        &a,
+        json!({"place": {"device": b.device_id, "edge": "right"}}),
+    );
+    assert_eq!(kvm(&a, json!({"send": true}))["capture"], "wayland");
+    wait_until("a surface at the edge", || {
+        a.stderr_text()
+            .contains("adding capture for position right")
+    });
+    sleep(ms(300));
+    for round in 0..2 {
+        for _ in 0..40 {
+            mouse.move_by(-30.0);
+        }
+        let mut crossed = false;
+        for _ in 0..80 {
+            mouse.move_by(30.0);
+            sleep(ms(20));
+            crossed = status(&a)["state"] == "driving";
+            if crossed {
+                break;
+            }
+        }
+        assert!(crossed, "round {round}: {}", a.stderr_text());
+        // B does not receive, so it does not accept.
+        wait_until("home", || status(&a)["state"] == "home");
+        sleep(ms(600));
+    }
+}
+
+#[test]
+fn the_keyboard_is_taken() {
+    if !mode_is("the_keyboard_is_taken", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let (a, now, mode) = (&desk.a, x11rb::CURRENT_TIME, GrabMode::ASYNC);
+    let grab = a.conn.grab_keyboard(false, a.root, now, mode, mode);
+    grab.expect("grab").reply().expect("reply");
+    a.put_pointer(WIDTH - 20, HEIGHT / 4);
+    for _ in 0..20 {
+        a.move_by(30, 0);
+        sleep(ms(20));
+        assert_eq!(desk.state(), "home");
+    }
+    a.conn.ungrab_keyboard(now).expect("ungrab");
+    a.conn.sync().expect("sync");
+    assert_eq!(a.grabbed(), FREE);
+    desk.cross();
+}
+
+#[test]
+fn a_smaller_screen() {
+    if !mode_is("a_smaller_screen", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let resize = "xrandr --newmode m 23.75 640 664 720 800 480 483 487 500 \
+        && xrandr --addmode screen m && xrandr --output screen --mode m";
+    let mut sh = Command::new("sh");
+    sh.args(["-c", resize]).env("DISPLAY", &desk.a.display);
+    assert!(sh.status().expect("xrandr").success());
+    sleep(ms(300));
+    let size = desk
+        .a
+        .conn
+        .get_geometry(desk.a.root)
+        .expect("geometry")
+        .reply()
+        .expect("reply");
+    assert_eq!((size.width, size.height), (640, 480));
+    desk.a.put_pointer(620, 100);
+    for _ in 0..20 {
+        desk.a.move_by(30, 0);
+        sleep(ms(20));
+        if desk.state() == "driving" {
+            return;
+        }
+    }
+    panic!("did not cross at the new edge, at {:?}", desk.a.at());
+}
+
+#[test]
+fn a_window_that_closes_does_not_end_it() {
+    if !mode_is("a_window_that_closes_does_not_end_it", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let a = &desk.a;
+    let window = || {
+        let window = a.conn.generate_id().expect("id");
+        let (class, aux) = (WindowClass::INPUT_OUTPUT, CreateWindowAux::new());
+        let aux = aux.override_redirect(1);
+        let created = a
+            .conn
+            .create_window(0, window, a.root, 0, 0, 9, 9, 0, class, 0, &aux);
+        created.expect("create").check().expect("create");
+        a.conn.map_window(window).expect("map");
+        window
+    };
+    let focus = |window: Window| {
+        let (revert_to, now) = (InputFocus::POINTER_ROOT, x11rb::CURRENT_TIME);
+        let done = a.conn.set_input_focus(revert_to, window, now);
+        done.expect("focus").check().expect("focus");
+    };
+    let (first, next) = (window(), window());
+    focus(first);
+    desk.drive();
+    a.conn.destroy_window(first).expect("destroy");
+    focus(next);
+    sleep(ms(300));
+    assert_eq!(desk.state(), "driving");
 }

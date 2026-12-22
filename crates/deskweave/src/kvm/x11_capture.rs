@@ -15,7 +15,7 @@ use x11rb::protocol::xfixes::{self, BarrierDirections};
 use x11rb::protocol::xinput::{self, DeviceClassData, Fp3232, ValuatorMode, XIEventMask};
 use x11rb::protocol::xproto::{
     ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, GrabStatus, KeyButMask, ModMask,
-    Window, WindowClass,
+    NotifyMode, Window, WindowClass,
 };
 use x11rb::protocol::{Event, randr};
 use x11rb::rust_connection::RustConnection;
@@ -35,16 +35,6 @@ const SCROLL_LOCK: u8 = 78;
 const X11_KEYCODE_OFFSET: u32 = 8;
 const ALL_MASTERS: u16 = 1;
 
-/// Non-owning fd wrapper for `AsyncFd`. Declared before `conn` in [`X11Capture`], so that epoll
-/// lets go of the descriptor before `RustConnection` closes it.
-struct FdRef(RawFd);
-
-impl AsRawFd for FdRef {
-    fn as_raw_fd(&self) -> RawFd {
-        self.0
-    }
-}
-
 /// All input is ours, from [`X11Capture::start`] until everything held is let go.
 struct Grab {
     /// Not the root window, so that losing the grab shows as a focus change of this one.
@@ -62,7 +52,8 @@ struct Device {
 }
 
 pub struct X11Capture {
-    async_fd: AsyncFd<FdRef>,
+    // Declared before `conn`, so that epoll lets go of the descriptor before `conn` closes it.
+    async_fd: AsyncFd<RawFd>,
     conn: RustConnection,
     root: Window,
     screen: ScreenRect,
@@ -104,8 +95,7 @@ impl X11Capture {
 
         // SAFETY: `conn` owns the descriptor and outlives `async_fd`, which is declared first in
         // the struct.
-        let async_fd =
-            unsafe { AsyncFd::register(FdRef(conn.stream().as_raw_fd())) }.map_err(text)?;
+        let async_fd = unsafe { AsyncFd::register(conn.stream().as_raw_fd()) }.map_err(text)?;
         let mut capture = Self {
             async_fd,
             monitors: monitors(&conn, root, screen),
@@ -344,26 +334,24 @@ impl X11Capture {
             if let Some(captured) = self.queue.pop_front() {
                 return captured;
             }
-            let failed = match self.conn.poll_for_event() {
-                Ok(Some(event)) => match self.on_event(event) {
-                    Ok(()) => continue,
-                    Err(e) => Some(e),
-                },
-                Ok(None) => self.conn.flush().err().map(text),
-                Err(e) => Some(text(e)),
-            };
-            if let Some(e) = failed {
+            if let Err(e) = self.step().await {
                 return Captured::Closed(e);
             }
-            let release_by = self.grab.as_ref().and_then(|g| g.release_by);
-            tokio::select! {
-                ready = self.async_fd.readable() => match ready {
-                    Ok(mut ready) => ready.clear_ready(),
-                    Err(e) => return Captured::Closed(text(e)),
-                },
-                () = super::service::wait_deadline(release_by) => self.end_grab(),
-            }
         }
+    }
+
+    /// Handles one event, or waits for more.
+    async fn step(&mut self) -> Result<(), String> {
+        if let Some(event) = self.conn.poll_for_event().map_err(text)? {
+            return self.on_event(event);
+        }
+        self.conn.flush().map_err(text)?;
+        let release_by = self.grab.as_ref().and_then(|g| g.release_by);
+        tokio::select! {
+            ready = self.async_fd.readable() => ready.map_err(text)?.clear_ready(),
+            () = super::service::wait_deadline(release_by) => self.end_grab(),
+        }
+        Ok(())
     }
 
     fn on_event(&mut self, event: Event) -> Result<(), String> {
@@ -398,7 +386,10 @@ impl X11Capture {
             }
             Event::KeyRelease(e) if e.detail == SCROLL_LOCK => self.lock_released = e.time,
             Event::FocusOut(e)
-                if self.driving() && self.grab.as_ref().is_some_and(|g| g.window == e.event) =>
+                // While grabbed: the focus moved between other windows, and the input is still ours.
+                if e.mode != NotifyMode::WHILE_GRABBED
+                    && self.driving()
+                    && self.grab.as_ref().is_some_and(|g| g.window == e.event) =>
             {
                 self.queue
                     .push_back(Captured::Lost("another program took the input"));
@@ -530,9 +521,24 @@ impl X11Capture {
         })
     }
 
-    /// Gives everything back. The server does the rest when the connection closes.
+    /// Gives everything back, but what is still held only when it is let go (see [`Self::stop`]).
+    /// The server does the rest when the connection closes.
     pub fn close(mut self) {
-        self.end_grab();
+        if self.driving() {
+            self.end_grab();
+        }
+        let _ = self.watch(&Watch::default());
+        if self.grab.is_some() {
+            tokio::task::spawn_local(async move {
+                while self.grab.is_some() && self.step().await.is_ok() {}
+                self.sync();
+            });
+        } else {
+            self.sync();
+        }
+    }
+
+    fn sync(&self) {
         if let Err(e) = x11rb::wrapper::ConnectionExt::sync(&self.conn) {
             debug!("kvm: X11: {e}");
         }

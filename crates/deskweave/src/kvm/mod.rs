@@ -41,7 +41,7 @@ use self::lane::{
     EventKind, InputEvent, LaneBody, LaneKey, MAX_DATAGRAM_LEN, RawLaneKeys, ReplayWindow,
     ScrollAxis,
 };
-use self::receiver::{Edge, InjectOp, MoveTotals, Receiver, Via};
+use self::receiver::{EDGES, Edge, InjectOp, MoveTotals, Receiver, Via};
 use self::sending::Sending;
 
 /// Most events in one `deskweave.kvm.events` packet. A TLS line has room for many thousands, and
@@ -297,13 +297,7 @@ fn parse_axis(s: &str) -> Option<ScrollAxis> {
 }
 
 pub fn parse_edge(s: &str) -> Option<Edge> {
-    match s {
-        "left" => Some(Edge::Left),
-        "right" => Some(Edge::Right),
-        "top" => Some(Edge::Top),
-        "bottom" => Some(Edge::Bottom),
-        _ => None,
-    }
+    EDGES.into_iter().find(|edge| edge.name() == s)
 }
 
 fn body_u32(pkt: &Packet, name: &str) -> Option<u32> {
@@ -461,7 +455,7 @@ impl KvmManager {
     pub async fn stop_receiving(&mut self) {
         self.receive = false;
         let ops = self.end_sessions();
-        self.apply_ops(ops).await;
+        self.apply_ops(&ops).await;
         self.close_backend("receive off".to_owned()).await;
         self.check_driven().await;
     }
@@ -549,7 +543,7 @@ impl KvmManager {
             peer.paired = false;
             let ops = peer.receiver.end_session();
             self.backend.clear_scroll();
-            self.apply_ops(ops).await;
+            self.apply_ops(&ops).await;
         }
         self.check_driven().await;
         self.update_capture(false).await;
@@ -598,6 +592,14 @@ impl KvmManager {
                     debug!("kvm: ignoring enter from {device_id}: driving another computer");
                     return;
                 }
+                if self.sending.was_taken_back(now) {
+                    debug!("kvm: refusing enter from {device_id}: this computer is in use");
+                    self.send_tls(
+                        device_id,
+                        &Packet::kvm(packet::TYPE_KVM_RETURN, route, json!({})),
+                    );
+                    return;
+                }
                 let Some(enter) = peer.receiver.on_enter(route, edge, position, now) else {
                     debug!("kvm: ignoring enter with used route {route} from {device_id}");
                     return;
@@ -614,8 +616,10 @@ impl KvmManager {
                     .flat_map(|other| self.end_session(other, None))
                     .collect();
                 ops.extend(enter);
-                self.apply_ops(ops).await;
+                self.apply_ops(&ops).await;
                 self.on_driven(device_id, edge, now).await;
+                // The backend may have failed.
+                self.check_driven().await;
                 return;
             }
             packet::TYPE_KVM_LEAVE => {
@@ -731,21 +735,21 @@ impl KvmManager {
             .peers
             .values_mut()
             .flat_map(|peer| peer.receiver.on_tick(now))
-            .collect();
-        self.apply_ops(ops).await;
+            .collect::<Vec<_>>();
+        self.apply_ops(&ops).await;
         self.drive_tick(now).await;
     }
 
     /// Injects what the computer that drives this one sent.
     async fn inject(&mut self, ops: Vec<InjectOp>, now: Instant) {
-        self.apply_ops(ops.clone()).await;
+        self.apply_ops(&ops).await;
         self.on_injected(&ops, now).await;
         // It may have left, or the backend may have failed.
         self.check_driven().await;
     }
 
-    async fn apply_ops(&mut self, ops: Vec<InjectOp>) {
-        for op in ops {
+    async fn apply_ops(&mut self, ops: &[InjectOp]) {
+        for &op in ops {
             if let Err(e) = self.backend.apply(op).await {
                 // The display server or the portal session is gone, and every held key with it.
                 let reason = format!("{} input stopped working: {e}", self.backend.name());
@@ -960,6 +964,15 @@ pub(crate) mod tests {
         // A new link has new keys, and starts again.
         rig.link(PEER, 2, keys()).await;
         assert_eq!(rig.ping(1).await, Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_fails_on_enter_leaves_no_session() {
+        let mut rig = Rig::new().await;
+        rig.rec.broken.set(true);
+        let enter = json!({"route": 1, "edge": "left", "position": 0.5});
+        rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+        assert_eq!(rig.mgr.status_json()["state"], "home");
     }
 
     #[tokio::test]

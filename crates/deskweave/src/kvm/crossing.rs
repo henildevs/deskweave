@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::receiver::{Edge, ScreenRect, edge_warp_point};
+use super::receiver::{Edge, ScreenRect};
 
 /// Default outward motion, in pixels, before a push crosses.
-pub const RESISTANCE_PX: f64 = 120.0;
+const RESISTANCE_PX: f64 = 120.0;
 /// A push must last this long. The end of a quick flick that hits the edge is over by then.
 pub const DWELL: Duration = Duration::from_millis(150);
 /// A longer pause than this starts the push again.
@@ -70,7 +70,6 @@ struct Push {
 /// The crossing rules of one computer, for all its edges, at home and while driven.
 #[derive(Debug)]
 pub struct Crossing {
-    resistance: f64,
     modifier: CrossModifier,
     /// Indexed by [`Edge`]. Each edge adds up its own push, so that a push into a corner counts
     /// for both edges.
@@ -81,9 +80,8 @@ pub struct Crossing {
 }
 
 impl Crossing {
-    pub fn new(resistance: f64, modifier: CrossModifier) -> Self {
+    pub fn new(modifier: CrossModifier) -> Self {
         Self {
-            resistance,
             modifier,
             pushes: [None; 4],
             last_cross: None,
@@ -123,8 +121,8 @@ impl Crossing {
         });
         push.px += outward;
         push.last = now;
-        let dwelt = self.resistance <= 0.0 || now.saturating_duration_since(push.since) >= DWELL;
-        if push.px < self.resistance || !dwelt {
+        let dwelt = now.saturating_duration_since(push.since) >= DWELL;
+        if push.px < RESISTANCE_PX || !dwelt {
             self.pushes[edge as usize] = Some(push);
             return Step::Pushing;
         }
@@ -191,11 +189,19 @@ pub fn desktop(monitors: &[ScreenRect]) -> ScreenRect {
 /// or on the nearest one if the desktop has a hole at that place, and always at an outer edge, so
 /// that the way back is open. `None` without monitors. The inverse of [`position`].
 pub fn entry_point(monitors: &[ScreenRect], edge: Edge, position: f64) -> Option<(i32, i32)> {
-    let want = edge_warp_point(desktop(monitors), edge, position);
-    let (want, vertical) = match edge {
-        Edge::Left | Edge::Right => (want.1, true),
-        Edge::Top | Edge::Bottom => (want.0, false),
+    let vertical = matches!(edge, Edge::Left | Edge::Right);
+    let all = desktop(monitors);
+    let (start, len) = if vertical {
+        (all.y, all.height)
+    } else {
+        (all.x, all.width)
     };
+    let position = if position.is_finite() {
+        position.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let want = start.saturating_add((position * f64::from(len.saturating_sub(1))).round() as i32);
     let nearest = |s: &ScreenRect| {
         let (start, len) = if vertical {
             (s.y, s.height)
@@ -302,7 +308,7 @@ pub fn outer_edges(monitors: &[ScreenRect], edge: Edge) -> Vec<ScreenRect> {
 mod tests {
     use super::*;
 
-    const EDGES: [Edge; 4] = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
+    use super::super::receiver::EDGES;
     const FREE: Held = Held {
         button: false,
         control: false,
@@ -319,9 +325,9 @@ mod tests {
     }
 
     impl Rig {
-        fn new(resistance: f64, modifier: CrossModifier) -> Self {
+        fn new(modifier: CrossModifier) -> Self {
             Self {
-                crossing: Crossing::new(resistance, modifier),
+                crossing: Crossing::new(modifier),
                 start: Instant::now(),
             }
         }
@@ -351,7 +357,7 @@ mod tests {
     }
 
     fn rig() -> Rig {
-        Rig::new(RESISTANCE_PX, CrossModifier::None)
+        Rig::new(CrossModifier::None)
     }
 
     fn rect(x: i32, y: i32, width: u32, height: u32) -> ScreenRect {
@@ -379,17 +385,6 @@ mod tests {
         assert_eq!(r.push(0, 500.0), Step::Pushing);
         assert_eq!(r.push(149, 500.0), Step::Pushing, "far enough, too soon");
         assert_eq!(r.push(150, 1.0), Step::Cross);
-    }
-
-    // capture.c dwelt(): `resistance <= 0`.
-    #[test]
-    fn zero_resistance_crosses_at_once() {
-        let mut r = Rig::new(0.0, CrossModifier::None);
-        assert_eq!(r.push(0, 0.0), Step::Idle, "still needs an outward motion");
-        assert_eq!(r.push(0, 0.1), Step::Cross);
-        // The dwell is what is dropped, not the cooldown.
-        assert_eq!(r.push(249, 1.0), Step::Idle);
-        assert_eq!(r.push(250, 1.0), Step::Cross);
     }
 
     // capture.c on_motion: `now - lastPush > 300`.
@@ -570,14 +565,14 @@ mod tests {
         ];
         for (modifier, _) in keys {
             assert_eq!(
-                Rig::new(RESISTANCE_PX, modifier).crosses(0, 1000, FREE),
+                Rig::new(modifier).crosses(0, 1000, FREE),
                 None,
                 "{modifier:?} not held"
             );
             for (other, held) in keys {
                 let want = (modifier == other).then_some(150);
                 assert_eq!(
-                    Rig::new(RESISTANCE_PX, modifier).crosses(0, 1000, held),
+                    Rig::new(modifier).crosses(0, 1000, held),
                     want,
                     "{modifier:?} wanted, {other:?} held"
                 );
@@ -586,7 +581,7 @@ mod tests {
 
         // Letting go of the key ends the push.
         let (modifier, held) = keys[0];
-        let mut r = Rig::new(RESISTANCE_PX, modifier);
+        let mut r = Rig::new(modifier);
         r.held(0, 119.0, held);
         assert_eq!(r.push(100, 1.0), Step::Idle);
         assert_eq!(r.held(200, 100.0, held), Step::Pushing);

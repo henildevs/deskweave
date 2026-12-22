@@ -52,17 +52,6 @@ pub fn should_read_image_png(mimes: &[String]) -> bool {
     !has_any_text_mime(mimes) && mimes.iter().any(|m| m == IMAGE_PNG_MIME)
 }
 
-/// Non-owning fd wrapper for the Wayland display socket.
-///
-/// Declared before `conn` in `WaylandBackend` so epoll deregisters before `conn` closes it.
-struct FdRef(RawFd);
-
-impl AsRawFd for FdRef {
-    fn as_raw_fd(&self) -> RawFd {
-        self.0
-    }
-}
-
 enum Protocol {
     Ext {
         manager: ExtDataControlManagerV1,
@@ -167,7 +156,7 @@ impl RuntimeState {
 
 pub struct WaylandBackend {
     // Declared before `conn` so epoll deregisters before `conn` closes the display socket.
-    async_fd: AsyncFd<FdRef>,
+    async_fd: AsyncFd<RawFd>,
     conn: Connection,
     queue: EventQueue<RuntimeState>,
     qh: QueueHandle<RuntimeState>,
@@ -217,9 +206,9 @@ impl WaylandBackend {
 
         let _ = conn.flush();
         let raw_fd = conn.as_fd().as_raw_fd();
-        // SAFETY: `FdRef` borrows the display socket owned by `conn`, and `async_fd` is declared
+        // SAFETY: it borrows the display socket owned by `conn`, and `async_fd` is declared
         // before `conn` in `WaylandBackend` so epoll deregisters before `conn` closes it.
-        let async_fd = unsafe { AsyncFd::register(FdRef(raw_fd)) }
+        let async_fd = unsafe { AsyncFd::register(raw_fd) }
             .map_err(|e| format!("AsyncFd registration failed: {e}"))?;
 
         let mut backend = Self {

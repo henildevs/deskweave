@@ -332,6 +332,8 @@ the mouse of the receiver itself, or receiving is turned off there, the receiver
 
 One sender drives a receiver at a time. A new `enter` from another one ends the session of the
 first with `return`. A computer that drives another one ignores `enter`.
+For one second after somebody used the mouse here to take control back, `enter` is answered with
+`return`.
 
 Pressed keys and buttons are released on `leave`, a new `enter`, link loss, unpairing, receiving
 turned off, daemon shutdown, or after `3 s` in which the sender sent nothing at all. Any

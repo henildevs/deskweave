@@ -194,7 +194,7 @@ Go home on any of these:
 - no accept within 1000 ms;
 - sending turned off;
 - the neighbour unplaced or unpaired;
-- the armed edge removed;
+- the armed edge removed (not built: driving goes on, and the pointer lands on what is left);
 - the grab lost to another app (X11 `FocusOut` with mode `NotifyGrab` on the grab window).
   While A holds the grab, a screen locker cannot lock; this is documented;
 - the portal deactivating, pointer lock being lost, or the capture stream ending or failing;
@@ -267,7 +267,8 @@ The PR body lists the `cargo tree` difference.
 **Expected budgets** (Linux):
 - the binary grows by about 0.3 MB (layer-shell and the capture logic; the portal stack is
   already linked) and stays under 6 MiB;
-- with sending off, idle RSS and CPU are **unchanged**: no capture code runs, no connection is
+- with sending off, idle CPU is **unchanged** and own memory grows by under 50 KiB (constant data
+  of the larger program): no capture code runs, no connection is
   opened and nothing is allocated;
 - with sending on and idle at home, RSS rises by at most 256 KiB (the X11 connection and the
   barriers).

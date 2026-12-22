@@ -60,7 +60,7 @@ Push the pointer against that edge for a moment, and it goes over. Push it back 
 | Keys | What they do |
 |---|---|
 | Right Alt twice, quickly | the pointer comes back |
-| Ctrl+Alt+Super+Esc | the pointer comes back, and `kvm-send` is turned off |
+| Ctrl+Alt+Super+Esc | the pointer comes back, and `kvm-send` is turned off. On the computer that is driven it only ends that; `kvm-receive` stays on |
 | Scroll Lock | the pointer stays on the computer where it is; again: it is free |
 
 On Wayland, Scroll Lock works only while the pointer is on the other computer. A Mac cannot send

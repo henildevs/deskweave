@@ -22,18 +22,6 @@ const INCR_CHUNK_MAX: usize = 64 * 1024;
 const HINT_MAX_BYTES: u32 = 64;
 const REQUEST_HEADER_MARGIN: usize = 64;
 
-/// Non-owning fd wrapper for `AsyncFd`.
-///
-/// Must always be declared before `conn` in `X11Backend` so epoll deregisters
-/// the descriptor before `RustConnection` closes it.
-struct FdRef(RawFd);
-
-impl AsRawFd for FdRef {
-    fn as_raw_fd(&self) -> RawFd {
-        self.0
-    }
-}
-
 struct Atoms {
     clipboard: Atom,
     targets: Atom,
@@ -164,7 +152,7 @@ struct OutgoingIncr {
 
 pub struct X11Backend {
     // Declared before `conn` so epoll deregisters before `conn` closes the socket.
-    async_fd: AsyncFd<FdRef>,
+    async_fd: AsyncFd<RawFd>,
     conn: RustConnection,
     window: Window,
     atoms: Atoms,
@@ -249,9 +237,9 @@ impl X11Backend {
             .maximum_request_bytes()
             .saturating_sub(REQUEST_HEADER_MARGIN);
         let raw_fd = conn.stream().as_raw_fd();
-        // SAFETY: `FdRef` borrows the X11 socket owned by `conn`, and `async_fd` is declared
+        // SAFETY: it borrows the X11 socket owned by `conn`, and `async_fd` is declared
         // before `conn` in `X11Backend` so epoll deregisters before `conn` closes it.
-        let async_fd = unsafe { AsyncFd::register(FdRef(raw_fd)) }
+        let async_fd = unsafe { AsyncFd::register(raw_fd) }
             .map_err(|e| format!("AsyncFd registration failed: {e}"))?;
 
         Ok(Self {

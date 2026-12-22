@@ -269,7 +269,8 @@ compatible with that.
   - On Wayland, a driven computer does not see its own mouse and keyboard. Using them does not
     take control back, as it does on X11.
   - On Wayland, losing the capture to the compositor (a lock screen, for example) is not reported
-    by `input-capture`. Control comes back with the keys, or when the other computer goes away.
+    by `input-capture`. The mouse and keyboard work here again, but Deskweave notices only at the
+    next touch of the edge. Until then a key that was held can go on repeating on the other one.
   - On X11 a pointer that reports places instead of motion (a tablet, the mouse of a virtual
     machine) never crosses.
   - On X11 the screen cannot lock while the computer drives another one, because it has the grab

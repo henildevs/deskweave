@@ -168,7 +168,8 @@ impl WaylandCapture {
 
     async fn begin(&mut self, edge: Edge) -> Option<Captured> {
         if self.mode == Mode::Driving {
-            return None;
+            // It starts only once, so the desktop has taken the input in between.
+            return Some(Captured::Lost("the desktop took the input"));
         }
         if !self.watch.driven && self.watch.open.contains(&edge) {
             self.mode = Mode::Pushing(edge, Instant::now() + PUSH_GAP);
@@ -262,4 +263,24 @@ fn captured(event: Event) -> Option<Captured> {
         Event::Keyboard(KeyboardEvent::Modifiers { .. }) => return None,
     };
     Some(Captured::Event(kind))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_release_stays_a_release() {
+        let key = |state| {
+            Event::Keyboard(KeyboardEvent::Key {
+                time: 0,
+                key: 30,
+                state,
+            })
+        };
+        for (state, pressed) in [(1, true), (0, false)] {
+            let kind = EventKind::Key { code: 30, pressed };
+            assert_eq!(captured(key(state)), Some(Captured::Event(kind)));
+        }
+    }
 }

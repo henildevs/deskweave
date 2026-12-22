@@ -5,38 +5,23 @@
 //! neighbour and drives it, and while driven it leads the pointer back.
 
 use std::net::SocketAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use log::{debug, info};
 use serde_json::{Value, json};
 
 use super::capture::{Capture, Captured, Watch};
-use super::crossing::{
-    ARRIVAL_INWARD_PX, CrossModifier, Crossing, Held, RESISTANCE_PX, Step, outward,
-};
+use super::crossing::{ARRIVAL_INWARD_PX, CrossModifier, Crossing, Held, Step, outward};
 use super::drive::{Drive, Out};
 use super::keys::{Hotkey, Keys, LocalMouse};
 use super::lane::{EventKind, LaneBody};
-use super::receiver::{Edge, InjectOp};
+use super::receiver::{EDGES, Edge, InjectOp};
 use super::{KvmCtl, KvmManager, bind_lane_socket, body_u32, parse_edge};
 use crate::identity::KvmConfig;
 use crate::packet::{self, Packet};
 
-pub const EDGES: [(Edge, &str); 4] = [
-    (Edge::Left, "left"),
-    (Edge::Right, "right"),
-    (Edge::Top, "top"),
-    (Edge::Bottom, "bottom"),
-];
-
-fn opposite(edge: Edge) -> Edge {
-    match edge {
-        Edge::Left => Edge::Right,
-        Edge::Right => Edge::Left,
-        Edge::Top => Edge::Bottom,
-        Edge::Bottom => Edge::Top,
-    }
-}
+/// How long another computer cannot come back after somebody used this one.
+const TAKEN_BACK: Duration = Duration::from_secs(1);
 
 /// This computer drives `device`.
 pub(super) struct Driving {
@@ -66,12 +51,17 @@ pub(super) struct Sending {
     config: KvmConfig,
     pub(super) capture: Capture,
     pub(super) opening: bool,
+    /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
+    /// each try asks the user.
+    failed: bool,
     watch: Watch,
     crossing: Crossing,
     locked: bool,
     driving: Option<Driving>,
     driven: Option<Driven>,
     back: Option<Edge>,
+    /// When the user of this computer last took it back from another one.
+    taken_back: Option<Instant>,
 }
 
 impl Sending {
@@ -80,12 +70,14 @@ impl Sending {
             config: KvmConfig::default(),
             capture: Capture::none("send off"),
             opening: false,
+            failed: false,
             watch: Watch::default(),
-            crossing: Crossing::new(RESISTANCE_PX, CrossModifier::None),
+            crossing: Crossing::new(CrossModifier::None),
             locked: false,
             driving: None,
             driven: None,
             back: None,
+            taken_back: None,
         }
     }
 
@@ -98,14 +90,18 @@ impl Sending {
     }
 
     fn neighbour(&self, edge: Edge) -> Option<&String> {
-        let name = EDGES.iter().find(|(e, _)| *e == edge)?.1;
-        self.config.neighbours.get(name)
+        self.config.neighbours.get(edge.name())
+    }
+
+    pub fn was_taken_back(&self, now: Instant) -> bool {
+        let at = self.taken_back;
+        at.is_some_and(|at| now.saturating_duration_since(at) < TAKEN_BACK)
     }
 
     fn placed(&self) -> impl Iterator<Item = Edge> {
         let send = self.config.send;
-        let edges = EDGES.iter().map(|(edge, _)| *edge);
-        edges.filter(move |edge| send && self.neighbour(*edge).is_some())
+        let placed = move |edge: &Edge| send && self.neighbour(*edge).is_some();
+        EDGES.into_iter().filter(placed)
     }
 }
 
@@ -113,9 +109,7 @@ impl KvmManager {
     /// Takes over new settings for sending.
     pub(super) async fn configure_sending(&mut self, config: KvmConfig) {
         if let Some(d) = &self.sending.driving {
-            let edge = self.sending.neighbour(d.edge);
-            let name = EDGES.iter().find(|(e, _)| *e == d.edge).map(|e| e.1);
-            let stays = name.and_then(|name| config.neighbours.get(name)) == edge;
+            let stays = config.neighbours.get(d.edge.name()) == Some(&d.device);
             if !config.send {
                 self.go_home("sending is off", None).await;
             } else if !stays {
@@ -128,10 +122,11 @@ impl KvmManager {
             CrossModifier::None
         });
         if config != self.sending.config {
-            self.sending.crossing = Crossing::new(RESISTANCE_PX, modifier);
+            self.sending.crossing = Crossing::new(modifier);
         }
         self.sending.config = config;
         // A capture that failed is tried again.
+        self.sending.failed = false;
         self.sending.watch = Watch::default();
         self.update_capture(true).await;
     }
@@ -154,7 +149,8 @@ impl KvmManager {
             return;
         }
         if !self.sending.capture.is_open() {
-            if !self.sending.opening && (retry || self.sending.driven.is_some()) {
+            let wanted = retry || self.sending.driven.is_some();
+            if wanted && !self.sending.opening && !self.sending.failed {
                 self.sending.opening = true;
                 self.sending.capture = Capture::none("starting; the desktop may be asking");
                 let ctl_tx = self.ctl_tx.clone();
@@ -188,6 +184,7 @@ impl KvmManager {
 
     pub(super) async fn on_capture_opened(&mut self, capture: Capture) {
         self.sending.opening = false;
+        self.sending.failed = !capture.is_open();
         self.sending.capture = capture;
         self.sending.watch = Watch::default();
         // Closes it again if it is not wanted any more.
@@ -202,6 +199,7 @@ impl KvmManager {
 
     pub(super) async fn capture_failed(&mut self, reason: String) {
         log::warn!("kvm: input capture stopped working: {reason}; turn sending on again to retry");
+        self.sending.failed = true;
         self.go_home("the input capture ended", None).await;
         self.close_capture(reason).await;
     }
@@ -238,7 +236,7 @@ impl KvmManager {
                 } else if let Some(driven) = &mut self.sending.driven
                     && driven.mouse.moved(dx, dy, now)
                 {
-                    self.give_back("the mouse here was moved", None).await;
+                    self.take_back("the mouse here was moved", now).await;
                 }
             }
             Captured::Event(kind) => self.on_input(kind, now).await,
@@ -262,11 +260,11 @@ impl KvmManager {
             // TwinDesk lets a key typed here go to the program here, and only the chord is ours.
             if let EventKind::Key { code, pressed } = kind {
                 if driven.keys.key(code, pressed, now).1 == Some(Hotkey::Emergency) {
-                    self.give_back("the emergency keys were pressed here", None)
+                    self.take_back("the emergency keys were pressed here", now)
                         .await;
                 }
             } else if driven.mouse.clicked(now) {
-                self.give_back("the mouse here was used", None).await;
+                self.take_back("the mouse here was used", now).await;
             }
             return;
         } else if matches!(kind, EventKind::Key { .. }) {
@@ -305,6 +303,11 @@ impl KvmManager {
         mut held: Held,
         now: Instant,
     ) {
+        if !self.sending.watch.open.contains(&edge) {
+            // Sending was turned off or the device was unpaired during the push.
+            self.sending.capture.let_go().await;
+            return;
+        }
         held.scroll_lock = self.sending.locked;
         match self.sending.crossing.motion(edge, outward, held, now) {
             Step::Pushing => {}
@@ -336,17 +339,13 @@ impl KvmManager {
         // Routes only go up on a link, also after unpairing and pairing again.
         peer.last_sent_route += 1;
         let route = peer.last_sent_route;
-        let (_, enter_edge) = EDGES
-            .iter()
-            .find(|(e, _)| *e == opposite(edge))
-            .ok_or("no such edge")?;
         if let Err(e) = self.sending.capture.start().await {
             self.close_unused_lane();
             return Err(e);
         }
         let position = position.unwrap_or(0.5);
         let port = self.lane_port;
-        let body = json!({ "edge": enter_edge, "position": position, "lanePort": port });
+        let body = json!({ "edge": edge.opposite(), "position": position, "lanePort": port });
         self.send_tls(&device, &Packet::kvm(packet::TYPE_KVM_ENTER, route, body));
         info!("kvm: driving {device}");
         self.sending.driving = Some(Driving {
@@ -466,15 +465,21 @@ impl KvmManager {
 
     /// Another computer drives this one from now on, through `edge`.
     pub(super) async fn on_driven(&mut self, device: &str, edge: Edge, now: Instant) {
-        let mut crossing = Crossing::new(RESISTANCE_PX, CrossModifier::None);
+        let mut crossing = Crossing::new(CrossModifier::None);
         crossing.arrived(Some(edge), now);
+        // Entering again and again must not make this computer forget its own mouse and keys.
+        let same = self.sending.driven.take().filter(|d| d.device == device);
+        let (mouse, keys) = same.map_or_else(
+            || (LocalMouse::new(now), Keys::default()),
+            |d| (d.mouse, d.keys),
+        );
         self.sending.driven = Some(Driven {
             device: device.to_owned(),
             crossing,
             from_edge: None,
             locked: false,
-            mouse: LocalMouse::new(now),
-            keys: Keys::default(),
+            mouse,
+            keys,
         });
         self.sending.back = Some(edge);
         self.update_capture(false).await;
@@ -538,6 +543,12 @@ impl KvmManager {
         }
     }
 
+    /// The user of this computer wants it back.
+    async fn take_back(&mut self, why: &str, now: Instant) {
+        self.sending.taken_back = Some(now);
+        self.give_back(why, None).await;
+    }
+
     /// Ends being driven, and tells the computer that drives.
     pub(super) async fn give_back(&mut self, why: &str, position: Option<f64>) {
         let Some(driven) = &self.sending.driven else {
@@ -546,7 +557,7 @@ impl KvmManager {
         info!("kvm: the pointer goes back: {why}");
         let device = driven.device.clone();
         let ops = self.end_session(&device, position);
-        self.apply_ops(ops).await;
+        self.apply_ops(&ops).await;
         self.check_driven().await;
     }
 
@@ -801,12 +812,12 @@ mod tests {
         h.rig.mgr.apply_config(settings("left")).await;
         h.assert_home_once("moved to another edge", true, right);
 
-        for why in ["another program took the input", "the edge is gone"] {
-            let mut h = Home::driving().await;
-            h.captured(Captured::Lost(why)).await;
-            h.captured(Captured::Lost(why)).await;
-            h.assert_home_once(why, true, right);
+        let mut h = Home::driving().await;
+        for _ in 0..2 {
+            h.captured(Captured::Lost("another program took the input"))
+                .await;
         }
+        h.assert_home_once("input lost", true, right);
 
         // These also close the capture.
         let mut h = Home::driving().await;
@@ -1042,6 +1053,57 @@ mod tests {
         );
     }
 
+    // A driving computer must not be able to keep it by entering again.
+    #[tokio::test]
+    async fn entering_again_does_not_stop_the_user_here() {
+        let enter = |route| json!({"route": route, "edge": "left", "position": 0.5});
+        let mut h = Home::driven().await;
+        for code in [CTRL, ALT, SUPER] {
+            h.key(code, true).await;
+        }
+        h.rig.packet(packet::TYPE_KVM_ENTER, enter(2)).await;
+        h.rig.sent();
+        h.key(ESC, true).await;
+        assert_eq!(
+            h.rig.sent(),
+            [("return".to_owned(), json!({"route": 2}))],
+            "the chord still counts"
+        );
+
+        h.rig.packet(packet::TYPE_KVM_ENTER, enter(3)).await;
+        assert_eq!(h.state(), "home");
+        assert_eq!(
+            h.rig.sent(),
+            [("return".to_owned(), json!({"route": 3}))],
+            "refused at once"
+        );
+        let later = h.now + TAKEN_BACK;
+        assert!(!h.rig.mgr.sending.was_taken_back(later));
+    }
+
+    #[tokio::test]
+    async fn a_push_does_not_go_on_after_unpairing() {
+        let mut h = Home::new().await;
+        h.now += Duration::from_secs(1);
+        h.push_by(Edge::Right, 100.0).await;
+        h.rig.mgr.on_unpaired(PEER).await;
+        h.now += Duration::from_millis(100);
+        h.push_by(Edge::Right, 100.0).await;
+        assert_eq!((h.state().as_str(), h.rig.sent()), ("home", vec![]));
+        assert_eq!(h.capture.take(), ["let go"]);
+    }
+
+    // Each try can be a question to the user, who has just said no.
+    #[tokio::test]
+    async fn a_refused_capture_is_not_asked_for_again() {
+        let mut h = Home::driven().await;
+        h.rig.mgr.sending.opening = true;
+        h.rig.mgr.on_capture_opened(Capture::none("refused")).await;
+        assert!(!h.rig.mgr.sending.opening);
+        h.rig.hold_key(2).await;
+        assert!(!h.rig.mgr.sending.opening, "nor when it is entered again");
+    }
+
     #[tokio::test]
     async fn receiving_off_or_broken_gives_back() {
         let mut h = Home::driven().await;
@@ -1085,5 +1147,49 @@ mod tests {
                 .await;
         }
         assert_eq!(h.rig.sent(), [("pong".to_owned(), json!({"route": 1}))]);
+    }
+
+    #[tokio::test]
+    async fn cross_modifier_reaches_the_edge() {
+        let mut h = Home::new().await;
+        let mut config = settings("right");
+        config.cross_modifier = "control".to_owned();
+        h.rig.mgr.apply_config(config).await;
+        h.push(Edge::Right).await;
+        assert_eq!(h.state(), "home");
+    }
+
+    #[tokio::test]
+    async fn a_tls_pong_keeps_it_alive() {
+        let mut h = Home::driving().await;
+        let start = Instant::now();
+        h.accept(0).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        h.rig
+            .packet(packet::TYPE_KVM_PONG, json!({"route": 1}))
+            .await;
+        h.rig.mgr.tick(start + Duration::from_millis(2100)).await;
+        assert_eq!(h.state(), "driving");
+    }
+
+    #[tokio::test]
+    async fn on_wayland_the_moves_that_arrive_are_the_push() {
+        let mut h = Home::driven().await;
+        tokio::time::sleep(Duration::from_millis(510)).await;
+        h.captured(Captured::AtBackEdge).await;
+        for n in 1..=5 {
+            let body = json!({"route": 1, "moveSeq": n, "dx": -50 * n, "dy": 0});
+            h.rig.packet(packet::TYPE_KVM_MOVE, body).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(h.state(), "home");
+    }
+
+    #[tokio::test]
+    async fn receive_off_while_driving_keeps_the_lane() {
+        let mut h = Home::driving().await;
+        h.rig.mgr.stop_receiving().await;
+        assert!(h.rig.mgr.lane_socket.is_some());
+        assert_eq!(h.state(), "driving");
     }
 }
