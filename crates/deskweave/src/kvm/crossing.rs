@@ -470,10 +470,10 @@ mod tests {
         assert_eq!(crossed, Some(300), "60 reports of 1 px");
 
         let mut r = rig();
-        r.push(0, 59.0);
-        assert_eq!(r.push(600, 0.0), Step::Pushing);
-        assert_eq!(r.push(601, 0.0), Step::Idle, "it does not extend the push");
-        assert_eq!(r.push(602, 1.0), Step::Pushing, "which starts again");
+        r.dwell(0, 200);
+        assert_eq!(r.push(750, 0.0), Step::Pushing);
+        assert_eq!(r.push(751, 0.0), Step::Idle, "it does not extend the push");
+        assert_eq!(r.push(752, 57.0), Step::Pushing, "which starts again");
     }
 
     // capture.c on_motion, rule 6.
