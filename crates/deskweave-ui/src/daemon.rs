@@ -189,7 +189,9 @@ fn commands(topic: &Value) -> &'static [&'static str] {
 
 /// Starts the daemon that lies beside this program, and waits until it answers.
 fn begin(child: &mut Option<Child>) -> io::Result<()> {
-    let program = std::env::current_exe()?.with_file_name("deskweaved");
+    let program = std::env::current_exe()?
+        .canonicalize()?
+        .with_file_name("deskweaved");
     let mut command = Command::new(&program);
     command.current_dir("/").stdin(Stdio::null());
     command.stdout(Stdio::null()).stderr(Stdio::null());

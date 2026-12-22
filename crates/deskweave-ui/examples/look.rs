@@ -195,7 +195,8 @@ fn act_on(world: &Shared, act: Act, on: &str) {
         Act::Choice => {
             w.device(&id, |d| {
                 d.emergency = false;
-                for choice in d.choices.iter_mut().filter(|c| c.0 == of) {
+                let word = of.split(' ').next().unwrap_or_default();
+                for choice in d.choices.iter_mut().filter(|c| c.0 == word) {
                     switched = true;
                     choice.1 = if choice.1 == Switch::On {
                         Switch::Stopping

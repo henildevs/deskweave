@@ -612,7 +612,10 @@ impl Desk {
             Act::Send => choose(false, |desk, files| desk.send(id, files)),
             Act::Folder => choose(true, |desk, folder| {
                 if let Some((path, _)) = folder.first() {
-                    desk.set("files", json!({ "folder": path.to_string_lossy() }));
+                    match path.to_str() {
+                        Some(path) => desk.set("files", json!({ "folder": path })),
+                        None => desk.explain("cannot_read", ""),
+                    }
                 }
             }),
             Act::Stop => {
@@ -843,10 +846,10 @@ impl Desk {
         });
     }
 
-    fn switch(&mut self, id: String, word: &str) {
-        let (word, again) = match word.strip_prefix("again ") {
-            Some(word) => (word, true),
-            None => (word, false),
+    /// `of`: a word, and `on`, `off` or `again`.
+    fn switch(&mut self, id: String, of: &str) {
+        let Some((word, wanted)) = of.split_once(' ') else {
+            return;
         };
         let is_it = |b: &Busy| b.id == id && b.word == word && b.until.is_none();
         if self.busy.iter().any(is_it) {
@@ -854,10 +857,11 @@ impl Desk {
         }
         let device = entry(&self.all, &id);
         let args = json!({ "id": id, "features": [word] });
-        let steps = match answers::is_on(device, word) {
-            true if again => vec![("deny", args.clone()), ("allow", args)],
-            true => vec![("deny", args)],
-            false => vec![("allow", args)],
+        let steps = match (wanted, answers::is_on(device, word)) {
+            ("again", true) => vec![("deny", args.clone()), ("allow", args)],
+            ("off", true) => vec![("deny", args)],
+            ("on", false) => vec![("allow", args)],
+            _ => return,
         };
         let they = device["theyAllow"].clone();
         let word = word.to_owned();
@@ -1221,6 +1225,27 @@ mod tests {
         desk.act(Act::Undo, "");
         assert_eq!(desk.tried[1..], [("allow", rights)]);
         assert_eq!(desk.known().devices.len(), 1);
+    }
+
+    #[test]
+    fn a_switch_does_what_it_showed() {
+        let mut device = asks("");
+        device["features"] = json!({ "clipboard": "on" });
+        for (of, sent) in [
+            ("clipboard on", &[][..]),
+            ("clipboard off", &["deny"]),
+            ("clipboard again", &["deny", "allow"]),
+            ("control on", &["allow"]),
+            ("control off", &[]),
+            ("control again", &[]),
+        ] {
+            let mut desk = desk(Step::Looking, device.clone());
+            desk.open = Open::Device("b".into());
+            desk.act(Act::Choice, of);
+            let commands: Vec<_> = desk.tried.iter().map(|step| step.0).collect();
+            assert_eq!(commands, sent, "{of}");
+            assert_eq!(desk.busy.is_empty(), sent.is_empty());
+        }
     }
 
     #[test]

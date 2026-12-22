@@ -231,7 +231,7 @@ fn one() {
         until("the clipboard is shared", |d| {
             d.choice("clipboard") == Some(Switch::On)
         });
-        press(Act::Choice, "clipboard");
+        press(Act::Choice, "clipboard off");
         assert_eq!(look(|d| d.choice("clipboard")), Some(Switch::Working));
         until("off", |d| d.choice("clipboard") == Some(Switch::Off));
         assert!(
@@ -239,7 +239,7 @@ fn one() {
             "nothing flickers"
         );
         wait_for("half");
-        press(Act::Choice, "clipboard");
+        press(Act::Choice, "clipboard on");
         until("on", |d| d.choice("clipboard") == Some(Switch::On));
         until("connected", |d| {
             d.busy.is_empty() && d.it().is_some_and(|it| it.here)

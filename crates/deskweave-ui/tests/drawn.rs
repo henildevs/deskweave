@@ -648,10 +648,10 @@ fn the_keyboard_reaches_everything() {
         "Edit ",
         "Close ",
         "Send ",
-        "Choice control",
-        "Choice clipboard",
-        "Choice files",
-        "Choice be-controlled",
+        "Choice control off",
+        "Choice clipboard off",
+        "Choice files off",
+        "Choice be-controlled on",
     ];
     assert_eq!(heard.take()[..expected.len()], expected);
     press(Key::Escape);

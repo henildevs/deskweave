@@ -161,7 +161,7 @@ fn problem(all: &Value, device: &Value) -> Option<Problem> {
     let ask = |word: &str, reason: &Value, text_of: &Value| {
         let mut problem = explain(&text(reason), &text(text_of));
         if reason == "portal_refused" {
-            problem.press = press(w::ASK_AGAIN, Act::Choice, &format!("again {word}"));
+            problem.press = press(w::ASK_AGAIN, Act::Choice, &format!("{word} again"));
         }
         problem
     };

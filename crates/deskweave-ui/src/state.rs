@@ -435,7 +435,7 @@ fn one(known: &Known, device: &Device) -> Part {
     }
     if device.emergency {
         let button = Press {
-            of: "control".into(),
+            of: "control on".into(),
             ..press(w::TURN_ON, Act::Choice)
         };
         part.said.problem = problem(w::EMERGENCY, w::EMERGENCY_WHY, button);
@@ -467,7 +467,9 @@ fn one(known: &Known, device: &Device) -> Part {
                 state,
                 press: Press {
                     act: Act::Choice,
-                    of: word.into(),
+                    // What the press is for, and not just the opposite of what is by then.
+                    of: format!("{word} {}", if state == Switch::Off { "on" } else { "off" })
+                        .into(),
                     ..Press::default()
                 },
                 text: match state {
