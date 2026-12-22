@@ -414,7 +414,7 @@ mod tests {
             "files-send": "on", "kvm-receive": "off", "kvm-send": "on", "notifications-receive": "off" });
         let offers = json!(["clipboard", "files", "control", "be-controlled"]);
         json!({
-            "status": { "version": "0.1.0", "ipc": 3, "device_name": "desk", "tcp_port": 1716,
+            "status": { "version": "0.1.0", "ipc": 4, "device_name": "desk", "tcp_port": 1716,
                 "addresses": ["192.168.1.14", "10.0.0.2"], "paused": false },
             "settings": { "name": "desk", "look": "dark", "folder": "", "paused": false },
             "features": { "features": [{ "id": "kvm-send", "why": null }], "choices": [] },

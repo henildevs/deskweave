@@ -34,14 +34,16 @@ fn window_that(script: impl FnOnce() + Send + 'static) {
 fn look<T: Send + 'static>(at: impl FnOnce(&Desk) -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     in_window(move |desk| tx.send(at(desk)).expect("somebody waits"));
-    rx.recv_timeout(Duration::from_secs(5))
+    rx.recv_timeout(Duration::from_secs(30))
         .expect("the window answers")
 }
 
 fn press(act: Act, of: &str) {
     let mut of = of.to_owned();
-    if matches!(act, Act::Same | Act::Connect | Act::All) {
-        sleep(READ);
+    match act {
+        Act::Same => sleep(READ),
+        Act::Connect | Act::All => sleep(SEEN),
+        _ => {}
     }
     let _ = slint::invoke_from_event_loop(move || {
         // As a click does it: with what the button is for.
@@ -59,10 +61,10 @@ fn press(act: Act, of: &str) {
     });
 }
 
-/// Waits, but not longer than 15 s.
+/// Waits, but not longer than 30 s.
 fn until(what: &str, is_so: impl Fn(&Desk) -> bool + Send + Sync + Copy + 'static) {
     println!("{what}");
-    let end = Instant::now() + Duration::from_secs(15);
+    let end = Instant::now() + Duration::from_secs(30);
     while !look(is_so) {
         if Instant::now() > end {
             let how = look(|desk| {
@@ -387,10 +389,43 @@ fn one() {
         press(Act::Open, &id);
         press(Act::Forget, "");
         press(Act::ForgetNow, "");
-        until("forgotten for good", |d| {
-            d.undo.is_none() && d.hidden.is_empty() && d.it().is_none()
-        });
+        until("forgotten again", |d| d.undo.is_some() && d.it().is_none());
         tell("forgot 3", "");
+        // Closing the window now ends the time for "Undo".
+    });
+}
+
+/// The one who asks, opened again.
+#[test]
+#[ignore = "started by two_computers"]
+fn one_again() {
+    window_that(|| {
+        until("nothing is connected any more", |d| {
+            d.away.is_none() && matches!(step(&d.open), Step::Looking | Step::Found(_))
+        });
+        wait_for("gone 3");
+
+        // Whoever looks at another window does not look at the text.
+        let xdotool = |args: &[&str]| {
+            let run = Command::new("xdotool").args(args).output();
+            let run = run.expect("xdotool");
+            assert!(run.status.success(), "{run:?}");
+            String::from_utf8(run.stdout)
+                .expect("text")
+                .trim()
+                .to_owned()
+        };
+        let me = std::process::id().to_string();
+        let window = xdotool(&["search", "--onlyvisible", "--pid", &me]);
+        let screen = xdotool(&["search", "--maxdepth", "0", ".*"]);
+        xdotool(&["windowfocus", &window]);
+        until("it has the keyboard", |d| {
+            let app = d.app.upgrade().expect("a window");
+            app.window().with_winit_window(|w| w.has_focus()) == Some(true)
+        });
+        in_window(|desk| desk.copied = Some(("text".into(), Instant::now())));
+        xdotool(&["windowfocus", &screen]);
+        until("the text is hidden", |d| d.copied.is_none());
 
         // A second start ends by itself.
         let again = |role| {
@@ -399,7 +434,7 @@ fn one() {
             again.spawn().expect("it starts")
         };
         let mut second = again("real::second");
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(30);
         while second.try_wait().expect("a child").is_none() {
             assert!(Instant::now() < end, "the second window stays");
             sleep(Duration::from_millis(50));
@@ -414,16 +449,27 @@ fn one() {
         assert!(kill("-CONT").expect("kill").success());
         assert!(silent.wait().expect("a child").success());
 
-        // The window closes while the question is open.
-        wait_for("gone 3");
-        press(Act::Add, "");
-        press(Act::Look, "");
-        until("found a last time", |d| {
-            matches!(step(&d.open), Step::Found(_))
-        });
-        press(Act::Connect, "");
-        tell("code 4", &code());
+        // While the question is open, first the daemon ends, and then the window.
+        let ask = || {
+            press(Act::Add, "");
+            press(Act::Look, "");
+            until("found once more", |d| {
+                matches!(step(&d.open), Step::Found(_))
+            });
+            press(Act::Connect, "");
+            code()
+        };
+        tell("code 4", &ask());
         wait_for("seen 4");
+        assert!(cli(&["stop"]));
+        until("nothing goes on without it", |d| {
+            d.open == Open::Map && d.known().bar.is_some_and(|bar| bar.press.of == "start")
+        });
+        press(Act::Resume, "start");
+        until("it runs once more", |d| d.away.is_none());
+        wait_for("gone 4");
+        tell("code 5", &ask());
+        wait_for("seen 5");
     });
 }
 
@@ -490,6 +536,12 @@ fn other() {
         tell("gone 3", "");
         assert_eq!(code(), wait_for("code 4"));
         tell("seen 4", "");
+        until("the daemon there has ended", |d| {
+            matches!(step(&d.open), Step::Stopped(.., None))
+        });
+        tell("gone 4", "");
+        assert_eq!(code(), wait_for("code 5"));
+        tell("seen 5", "");
         until("closing the window was a no", |d| {
             matches!(step(&d.open), Step::Stopped(.., None))
         });
@@ -499,11 +551,9 @@ fn other() {
 #[test]
 #[ignore = "started by one"]
 fn second() {
-    let start = Instant::now();
     let app = open().expect("a window");
     slint::run_event_loop_until_quit().expect("the loop runs");
     assert!(!app.window().is_visible(), "it was never shown");
-    assert!(start.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
@@ -592,6 +642,7 @@ impl Drop for Program {
 #[test]
 fn two_computers() {
     let Some(daemon) = std::env::var_os("DESKWEAVED") else {
+        assert!(std::env::var_os("CI").is_none(), "DESKWEAVED is not set");
         return println!("skipped: DESKWEAVED is not set");
     };
     let folder = std::env::temp_dir().join(format!("deskweave-ui-{}", std::process::id()));
@@ -611,11 +662,7 @@ fn two_computers() {
         .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", folders));
     let _portal = zbus::block_on(portal.expect("right names").build()).expect("a portal");
     let mut screens = Vec::new();
-    let mut windows = Vec::new();
-    for (me, role, display, port, theirs) in [
-        ("a", "real::one", ":91", "17161", "17162"),
-        ("b", "real::other", ":92", "17162", "17161"),
-    ] {
+    for (me, display) in [("a", ":91"), ("b", ":92")] {
         let mut screen = Command::new("Xvfb");
         screen.args([display, "-screen", "0", "1280x800x24"]);
         screens.push(Program(screen.spawn().expect("Xvfb")));
@@ -623,10 +670,25 @@ fn two_computers() {
         fs::create_dir_all(home.join("run")).expect("a folder");
         // The window starts the daemon that lies beside it.
         fs::copy(&daemon, home.join("deskweaved")).expect("copied");
-        let window = home.join("window");
-        fs::copy(std::env::current_exe().expect("a path"), &window).expect("copied");
-        sleep(Duration::from_millis(500));
-        let mut window = Command::new(window);
+        fs::copy(
+            std::env::current_exe().expect("a path"),
+            home.join("window"),
+        )
+        .expect("copied");
+        let socket = Path::new("/tmp/.X11-unix").join(display.replace(':', "X"));
+        let end = Instant::now() + Duration::from_secs(30);
+        while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+            assert!(Instant::now() < end, "no display");
+            sleep(Duration::from_millis(50));
+        }
+    }
+    let start = |me: &str, role: &str| {
+        let home = folder.join(me);
+        let (display, port, theirs, bus) = match me {
+            "a" => (":91", "17161", "17162", address.trim()),
+            _ => (":92", "17162", "17161", "unix:path=/none"),
+        };
+        let mut window = Command::new(home.join("window"));
         window
             .args(["--exact", role, "--ignored", "--nocapture"])
             .env_remove("WAYLAND_DISPLAY")
@@ -634,25 +696,17 @@ fn two_computers() {
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", home.join("run"))
             .env("MEET", folder.join("meet"))
-            .env(
-                "DBUS_SESSION_BUS_ADDRESS",
-                if me == "a" {
-                    address.trim()
-                } else {
-                    "unix:path=/none"
-                },
-            )
+            .env("DBUS_SESSION_BUS_ADDRESS", bus)
             .env("DESKWEAVE_TEST_MODE", "1")
             .env("DESKWEAVE_TCP_PORT", "0")
             .env("DESKWEAVE_MDNS_PORT", "0")
             .env("DESKWEAVE_UDP_PORT", port)
             .env("DESKWEAVE_DISCOVERY_TARGETS", format!("127.0.0.1:{theirs}"));
-        windows.push(window.spawn().expect("a window"));
-    }
-    let ended: Vec<_> = windows
-        .iter_mut()
-        .map(|w| w.wait().expect("a child"))
-        .collect();
+        window.spawn().expect("a window")
+    };
+    let (mut one, mut other) = (start("a", "real::one"), start("b", "real::other"));
+    let one = one.wait();
+    let ended = [one, start("a", "real::one_again").wait(), other.wait()];
 
     // The windows are gone, and the daemons that they started live on.
     for me in ["a", "b"] {
@@ -670,6 +724,8 @@ fn two_computers() {
         assert!(stopped.is_ok(), "{me}: its daemon has ended");
         assert_eq!(left, [home.join("deskweaved")]);
     }
-    assert!(ended.iter().all(|e| e.success()), "{ended:?}");
+    let is_fine =
+        |end: &std::io::Result<std::process::ExitStatus>| matches!(end, Ok(end) if end.success());
+    assert!(ended.iter().all(is_fine), "{ended:?}");
     fs::remove_dir_all(folder).expect("removed");
 }

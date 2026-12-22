@@ -98,6 +98,7 @@ pub const NAMES: &[&str] = &[
     "there",
     "try",
     "worked",
+    "back",
     "differs",
     "add",
     "phone-steps",
@@ -200,7 +201,12 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         "what" => Open::Pair(Step::What(other())),
         "there" => Open::Pair(Step::There(other())),
         "try" => Open::Pair(Step::Try(other())),
-        "worked" => Open::Pair(Step::Worked(other())),
+        "worked" | "back" => {
+            if name == "worked" {
+                known.pointer = other().id;
+            }
+            Open::Pair(Step::Worked(other()))
+        }
         "differs" => Open::Pair(Step::Differs(other(), true)),
         "add" => Open::Pair(Step::Add),
         "phone-steps" => Open::Pair(Step::PhoneSteps),

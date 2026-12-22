@@ -98,6 +98,11 @@ struct Desk {
     /// What a press would have sent, where there is no window.
     #[cfg(test)]
     tried: Steps,
+    /// What waits for the answers to them, and for the dialog.
+    #[cfg(test)]
+    waits: Vec<Then<Vec<Result<Value, No>>>>,
+    #[cfg(test)]
+    chooses: Vec<Then<Vec<(PathBuf, u64)>>>,
 }
 
 struct Sent {
@@ -232,7 +237,7 @@ fn later(time: Duration, change: impl FnOnce(&mut Desk) + 'static) {
 
 /// Asks for files, or for one folder. Their sizes are read here and not in the window: the disk may
 /// sleep.
-fn choose(folder: bool, then: impl FnOnce(&mut Desk, Vec<(PathBuf, u64)>) + Send + 'static) {
+fn ask_for(folder: bool, then: impl FnOnce(&mut Desk, Vec<(PathBuf, u64)>) + Send + 'static) {
     chooser::choose(folder, move |chosen| {
         let sized = |path: PathBuf| {
             let bytes = path.metadata().map_or(0, |file| file.len());
@@ -346,6 +351,10 @@ impl Desk {
             sent: Vec::new(),
             #[cfg(test)]
             tried: Vec::new(),
+            #[cfg(test)]
+            waits: Vec::new(),
+            #[cfg(test)]
+            chooses: Vec::new(),
         }
     }
 
@@ -725,19 +734,39 @@ impl Desk {
         self.pending += 1;
         #[cfg(test)]
         if self.app.upgrade().is_none() {
-            return self.tried.extend(steps);
+            self.tried.extend(steps);
+            return self.waits.push(Box::new(then));
         }
         self.jobs.push(daemon::press(steps, |said, now| {
-            in_window(|desk| {
-                desk.pending -= 1;
-                if let Some(answers) = now {
-                    desk.since = answers.0;
-                    desk.take(answers);
-                }
-                then(desk, said);
-                desk.follow();
-            });
+            in_window(|desk| desk.answered(said, now, then));
         }));
+    }
+
+    fn answered(
+        &mut self,
+        said: Vec<Result<Value, No>>,
+        now: Option<Answers>,
+        then: impl FnOnce(&mut Desk, Vec<Result<Value, No>>),
+    ) {
+        self.pending -= 1;
+        if let Some(answers) = now {
+            self.since = answers.0;
+            self.take(answers);
+        }
+        then(self, said);
+        self.follow();
+    }
+
+    fn choose(
+        &mut self,
+        folder: bool,
+        then: impl FnOnce(&mut Desk, Vec<(PathBuf, u64)>) + Send + 'static,
+    ) {
+        #[cfg(test)]
+        if self.app.upgrade().is_none() {
+            return self.chooses.push(Box::new(then));
+        }
+        ask_for(folder, then);
     }
 
     /// One command, and what went wrong.
@@ -819,8 +848,8 @@ impl Desk {
             }
             Act::All => self.all_three(id),
             Act::Choice => self.switch(id, of),
-            Act::Send => choose(false, |desk, files| desk.send(id, files, false)),
-            Act::Folder => choose(true, |desk, folder| {
+            Act::Send => self.choose(false, |desk, files| desk.send(id, files, false)),
+            Act::Folder => self.choose(true, |desk, folder| {
                 if let Some((path, _)) = folder.first() {
                     match path.to_str() {
                         Some(path) => desk.set("files", json!({ "folder": path })),
@@ -1380,6 +1409,9 @@ fn tick(turn: u32) {
 
 /// What needs no daemon and no display. Nothing here may press: that would call the real one.
 #[cfg(test)]
+type Then<T> = Box<dyn FnOnce(&mut Desk, T) + Send>;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1399,6 +1431,202 @@ mod tests {
         Other {
             id: "b".into(),
             ..Other::default()
+        }
+    }
+
+    /// The page of a paired device that may do everything.
+    fn beside() -> Desk {
+        let mut device = asks("");
+        (device["paired"], device["pair_state"]) = (json!(true), json!("paired"));
+        device["features"] = json!({ "clipboard": "on", "files-send": "on" });
+        let mut desk = desk(Step::Looking, device);
+        desk.open = Open::Device("b".into());
+        desk
+    }
+
+    /// The daemon answers the oldest press.
+    fn answer(desk: &mut Desk, said: Result<Value, No>) {
+        let then = desk.waits.remove(0);
+        desk.answered(vec![said], None, then);
+    }
+
+    /// With the clock of the tests, and where `later` looks for it.
+    fn on_the_clock(desk: Desk) {
+        i_slint_backend_testing::init_no_event_loop();
+        DESK.set(Some(desk));
+    }
+    fn after(seconds: u64) {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(seconds));
+    }
+
+    #[test]
+    fn every_press_sends_its_command() {
+        let device = Open::Device("b".into());
+        let edit = Open::Edit("b".into());
+        let found = Open::Pair(Step::Found(other_one()));
+        let on = |on: bool| json!({ "on": on });
+        for (page, act, of, command, args) in [
+            (
+                &found,
+                Act::Connect,
+                "b",
+                "pair",
+                json!({ "id": "b", "confirm": true }),
+            ),
+            (&Open::Map, Act::Pause, "", "pause", on(true)),
+            (&Open::Map, Act::Resume, "", "pause", on(false)),
+            (&Open::Map, Act::Resume, "restart", "shutdown", json!({})),
+            (&device, Act::Stop, "", "files", json!({ "cancel": 7 })),
+            (
+                &edit,
+                Act::Name,
+                "Studio",
+                "device",
+                json!({ "id": "b", "label": "Studio" }),
+            ),
+            (
+                &edit,
+                Act::Colour,
+                "4",
+                "device",
+                json!({ "id": "b", "colour": "plum" }),
+            ),
+            (
+                &Open::Settings,
+                Act::Name,
+                "Desk",
+                "settings",
+                json!({ "name": "Desk" }),
+            ),
+            (
+                &Open::Settings,
+                Act::Theme,
+                "2",
+                "settings",
+                json!({ "look": "dark" }),
+            ),
+            (
+                &Open::Settings,
+                Act::AtLogin,
+                "",
+                "settings",
+                json!({ "startAtLogin": true }),
+            ),
+            (
+                &Open::Settings,
+                Act::Icon,
+                "",
+                "settings",
+                json!({ "icon": false }),
+            ),
+            (
+                &Open::Settings,
+                Act::Folder,
+                "",
+                "files",
+                json!({ "folder": "/a b" }),
+            ),
+        ] {
+            let (start, wanted) = channel();
+            let mut desk = beside();
+            (desk.start, desk.open) = (start, page.clone());
+            desk.turned -= READ;
+            desk.all["settings"] = json!({ "startAtLogin": false, "icon": true });
+            desk.all["files"] = json!({ "transfers": [
+                { "id": 7, "direction": "out", "state": "running", "kind": "file" }
+            ] });
+            desk.act(act, of);
+            for then in std::mem::take(&mut desk.chooses) {
+                then(&mut desk, vec![("/a b".into(), 0)]);
+            }
+            assert_eq!(desk.tried, [(command, args)], "{act:?}");
+            assert_eq!(wanted.try_recv().is_ok(), of == "restart");
+        }
+    }
+
+    #[test]
+    fn a_refused_switch_says_so() {
+        let mut desk = beside();
+        desk.act(Act::Choice, "clipboard off");
+        let no = No {
+            why: "locked".into(),
+            text: String::new(),
+        };
+        answer(&mut desk, Err(no));
+        let says = answers::explain("locked", "").title;
+        assert!(desk.bar.is_some_and(|bar| bar.text.starts_with(&*says)));
+    }
+
+    #[test]
+    fn files_go_to_whom_they_were_chosen_for() {
+        let mut desk = beside();
+        desk.act(Act::Send, "");
+        desk.open = Open::Device("c".into());
+        desk.chooses.remove(0)(&mut desk, vec![("/a".into(), 1)]);
+        let to_b = json!({ "id": "b", "paths": ["/a"] });
+        assert_eq!(desk.tried, [("send", to_b)]);
+    }
+
+    #[test]
+    fn a_text_is_shown_only_where_it_was_asked_for_and_not_for_long() {
+        let text = |of: &str| Ok(json!({ "text": "a", "last": { "device": of } }));
+        let mut late = beside();
+        late.act(Act::Copied, "");
+        late.hide();
+        answer(&mut late, text("b"));
+        assert!(late.copied.is_none() && late.bar.is_none());
+
+        let mut another = beside();
+        another.act(Act::Copied, "");
+        answer(&mut another, text("c"));
+        assert!(another.copied.is_none());
+        assert!(another.bar.is_some_and(|bar| bar.text == w::NOT_COPIED));
+
+        on_the_clock(beside());
+        with(|desk| {
+            desk.act(Act::Copied, "");
+            answer(desk, text("b"));
+        });
+        let is_shown =
+            || DESK.with_borrow(|desk| desk.as_ref().is_some_and(|d| d.copied.is_some()));
+        after(19);
+        assert!(is_shown());
+        after(2);
+        assert!(!is_shown());
+    }
+
+    #[test]
+    fn an_old_undo_does_not_end_a_new_one() {
+        on_the_clock(beside());
+        let forget = || {
+            with(|desk| {
+                desk.open = Open::Forget("b".into());
+                desk.act(Act::ForgetNow, "");
+            });
+        };
+        let is_gone = || {
+            let gone = |desk: &Desk| desk.tried.iter().any(|step| step.0 == "unpair");
+            DESK.with_borrow(|desk| desk.as_ref().is_some_and(gone))
+        };
+        forget();
+        after(3);
+        with(|desk| desk.act(Act::Undo, ""));
+        forget();
+        after(4);
+        assert!(!is_gone());
+        after(3);
+        assert!(is_gone());
+    }
+
+    #[test]
+    fn an_answer_from_before_the_press_does_not_count() {
+        let mut desk = beside();
+        let before = Instant::now();
+        desk.since = before + Duration::from_millis(1);
+        for (asked, left) in [(before, 1), (desk.since, 0)] {
+            let none = vec![("devices", json!({ "devices": [] }))];
+            desk.take(Answers(asked, none));
+            assert_eq!(entries(&desk.all).count(), left);
         }
     }
 

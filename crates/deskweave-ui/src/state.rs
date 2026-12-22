@@ -798,16 +798,18 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         }
         Step::Worked(it) => {
             other = it;
-            let way = if known.controls {
-                w::COME_BACK
+            let (is, way) = if known.pointer != it.id {
+                (w::THAT_WORKS.into(), w::IS_BACK)
+            } else if known.controls {
+                (w::you_are_on(&it.name), w::COME_BACK)
             } else {
-                w::SAME_WAY
+                (w::you_are_on(&it.name), w::SAME_WAY)
             };
             (
                 said(w::TWO, ""),
                 Part {
                     presses: vec![main(w::DONE, Act::Done)],
-                    ..said(w::you_are_on(&it.name), way)
+                    ..said(is, way)
                 },
             )
         }
@@ -820,11 +822,9 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
     if *step == Step::Add {
         left.said.tone = Tone::Leaf;
     }
-    left.said.pointer = !matches!(
-        step,
-        Step::Add | Step::PhoneSteps | Step::Code(..) | Step::Worked(_)
-    );
-    right.said.pointer = matches!(step, Step::Worked(_));
+    right.said.pointer = matches!(step, Step::Worked(it) if known.pointer == it.id);
+    let has_none = matches!(step, Step::Add | Step::PhoneSteps | Step::Code(..));
+    left.said.pointer = !has_none && !right.said.pointer;
     (left, right)
 }
 
@@ -1041,6 +1041,23 @@ mod tests {
             assert_eq!(is, should);
         }
     }
+    #[test]
+    fn it_says_where_the_pointer_is_after_the_first_try() {
+        let mut known = known();
+        let mac = Other {
+            id: "mac".into(),
+            name: "Mac".into(),
+            tone: Tone::Coral,
+        };
+        for (pointer, title) in [("mac", w::you_are_on("Mac")), ("", w::THAT_WORKS.into())] {
+            known.pointer = pointer.into();
+            let seen = view(&known, &Open::Pair(Step::Worked(mac.clone())));
+            assert_eq!(seen.right.said.title, title);
+            assert_eq!(seen.right.said.pointer, pointer == "mac");
+            assert_ne!(seen.right.said.pointer, seen.left.said.pointer);
+        }
+    }
+
     #[test]
     fn many_files_are_shown() {
         let mut known = known();

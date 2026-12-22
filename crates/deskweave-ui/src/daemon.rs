@@ -128,6 +128,16 @@ fn fetch(commands: &[&'static str]) -> io::Result<Answers> {
     Ok(Answers(asked, commands.iter().filter_map(answer).collect()))
 }
 
+fn send(line: Line, cmd: &str, args: &Value) -> Result<Value, No> {
+    // An old one must still be able to end.
+    let mut line = if cmd == "shutdown" {
+        line
+    } else {
+        new_enough(line)?
+    };
+    line.ask(cmd, args)
+}
+
 /// Sends the commands one after the other, also if one is refused. `then` hears what each of them
 /// said, and how things are after them.
 pub fn press(
@@ -135,16 +145,7 @@ pub fn press(
     then: impl FnOnce(Vec<Result<Value, No>>, Option<Answers>) + Send + 'static,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let said = steps.iter().map(|(cmd, args)| {
-            let line = short()?;
-            // An old one must still be able to end.
-            let mut line = if *cmd == "shutdown" {
-                line
-            } else {
-                new_enough(line)?
-            };
-            line.ask(cmd, args)
-        });
+        let said = steps.iter().map(|(cmd, args)| send(short()?, cmd, args));
         let said = said.collect();
         then(said, fetch(&["devices", "kvm"]).ok());
     })
@@ -268,7 +269,7 @@ fn last_words(program: &Path) -> Option<String> {
     let mut command = Command::new(program);
     command.stdin(Stdio::null()).stdout(Stdio::null());
     let mut child = command.stderr(Stdio::piped()).spawn().ok()?;
-    let end = Instant::now() + Duration::from_secs(2);
+    let end = Instant::now() + Duration::from_secs(10);
     while child.try_wait().ok()?.is_none() {
         if Instant::now() > end {
             child.kill().ok()?;
@@ -298,20 +299,24 @@ mod tests {
 
     #[test]
     fn an_older_daemon_gets_no_command() {
-        for (ipc, is_fine) in [(json!(3), false), (Value::Null, false), (json!(4), true)] {
+        for (ipc, cmd, heard) in [
+            (json!(3), "pair", &["status"][..]),
+            (Value::Null, "pair", &["status"]),
+            (json!(4), "pair", &["status", "pair"]),
+            (json!(3), "shutdown", &["shutdown"]),
+        ] {
             let (ours, theirs) = UnixStream::pair().expect("a pair");
             let answer = json!({ "id": 1, "ok": true, "result": { "ipc": ipc } });
             (&theirs)
-                .write_all(format!("{answer}\n").as_bytes())
+                .write_all(format!("{answer}\n{answer}\n").as_bytes())
                 .expect("sent");
-            let line = new_enough(Line(BufReader::new(ours)));
-            assert_eq!(line.is_ok(), is_fine);
-            drop(line);
-            let asked: Vec<_> = BufReader::new(theirs)
-                .lines()
-                .map_while(Result::ok)
+            let said = send(Line(BufReader::new(ours)), cmd, &json!({}));
+            assert_eq!(said.is_ok(), heard.last() == Some(&cmd));
+            let asked = BufReader::new(theirs).lines().map_while(Result::ok);
+            let asked: Vec<Value> = asked
+                .map(|line| serde_json::from_str(&line).expect("JSON"))
                 .collect();
-            assert!(asked.len() == 1 && asked[0].contains("\"status\""));
+            assert!(asked.iter().map(|asked| &asked["cmd"]).eq(heard));
         }
     }
 
