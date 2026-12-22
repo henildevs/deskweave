@@ -68,6 +68,8 @@ struct Desk {
     look: Option<Theme>,
     /// We asked the other computer, not it us.
     asked: bool,
+    /// The code that the user said yes to.
+    yes: String,
     /// Since when this page, or this code, is shown.
     turned: Instant,
     /// When a request to connect ends.
@@ -177,10 +179,11 @@ fn bar(text: String, button: &str, of: &str) -> Problem {
     }
 }
 
-/// Somebody was asked whether both show the same code.
-fn question(open: &Open) -> Option<&Other> {
+/// Somebody was asked whether both show the same code, and which.
+fn question<'a>(open: &'a Open, yes: &str) -> Option<(&'a Other, String)> {
     match open {
-        Open::Pair(Step::Code(it, ..) | Step::Waiting(it, _)) => Some(it),
+        Open::Pair(Step::Code(it, one, two)) => Some((it, format!("{one}{two}"))),
+        Open::Pair(Step::Waiting(it, _)) => Some((it, yes.into())),
         _ => None,
     }
 }
@@ -193,7 +196,7 @@ fn opened(open: &Open) -> String {
         Open::Pair(
             Found(it)
             | Code(it, ..)
-            | Differs(it)
+            | Differs(it, _)
             | Stopped(it, ..)
             | Waiting(it, _)
             | What(it)
@@ -244,6 +247,7 @@ impl Desk {
             bar: None,
             look: None,
             asked: false,
+            yes: String::new(),
             turned: Instant::now(),
             ends: None,
             skip: Vec::new(),
@@ -347,15 +351,27 @@ impl Desk {
         let device = entry(all, &id).clone();
         let is_paired = device["paired"] == true;
         match step {
-            Code(..) if is_paired && self.asked => {}
-            Code(it, ..) | Waiting(it, _) if is_paired => self.agreed(it),
-            Code(_, one, two) if is_waiting(&&device) => {
+            // Not by a yes of this window: it still asks.
+            Code(..) if is_paired => {}
+            Waiting(it, _) if is_paired => self.agreed(it),
+            Code(..) | Waiting(..) if is_waiting(&&device) => {
+                let asked = device["pair_state"] != "requested_by_peer";
+                let shown = match step {
+                    Code(_, one, two) => one + &two,
+                    _ => self.yes.clone(),
+                };
+                if device["verification"] != shown || asked != self.asked {
+                    // Another request, or now it asks us. A yes to the old one does not count.
+                    self.asked = asked;
+                    return self.code(device);
+                }
                 self.until(&device);
-                if device["verification"] != one + &two {
-                    self.code(device);
+                if device["pair_state"] == "accepted_by_peer"
+                    && let Open::Pair(Waiting(it, _)) = &self.open
+                {
+                    self.accept(it.clone());
                 }
             }
-            Waiting(..) if is_waiting(&&device) => self.until(&device),
             Code(it, ..) | Waiting(it, _) | What(it) | There(it) | Try(it) if !is_paired => {
                 let what = w::no_yes(&it.name);
                 self.open = Open::Pair(Stopped(it, what, w::NO_YES_WHY.into(), None));
@@ -448,15 +464,31 @@ impl Desk {
         self.turn += 1;
         self.turned = Instant::now();
         let turn = self.turn;
-        if let Some(it) = question(was)
+        if let Some((it, code)) = question(was, &self.yes)
             && !matches!(
                 self.open,
                 Open::Device(_) | Open::Pair(Code(..) | Waiting(..) | What(_) | Stopped(..))
             )
         {
-            // The other side may have said yes already; then it is paired.
+            // Our yes may be on its way; then it is paired.
+            let it = it.clone();
             let id = json!({ "id": it.id });
-            self.press(vec![("reject", id.clone()), ("unpair", id)], |_, _| {});
+            let no = vec![
+                ("reject", json!({ "id": it.id, "code": code })),
+                ("unpair", id),
+            ];
+            let before = self.since;
+            self.press(no, move |desk, _| {
+                if desk.open != Open::Pair(Differs(it.clone(), false)) {
+                    return;
+                }
+                if desk.since > before && entry(&desk.all, &it.id)["paired"] != true {
+                    desk.open = Open::Pair(Differs(it, true));
+                } else {
+                    desk.say(w::DIFFER_UNKNOWN.into());
+                    desk.open = Open::Map;
+                }
+            });
         }
         if matches!(self.undo, Some(Undo::Moved(..))) {
             self.undo = None;
@@ -562,7 +594,7 @@ impl Desk {
             Act::Connect => self.connect(id),
             Act::Same => self.same(),
             Act::Differ => {
-                self.open = Open::Pair(Differs(answers::other(&self.all, &id)));
+                self.open = Open::Pair(Differs(answers::other(&self.all, &id), false));
             }
             Act::All => self.all_three(id),
             Act::Choice => self.switch(id, of),
@@ -700,17 +732,17 @@ impl Desk {
         );
     }
 
-    /// Asks the other computer. `code: null`: if it asks us in this moment, that is not a yes to it.
+    /// Asks the other computer. `confirm`: its yes is not enough, ours comes with `accept`.
     fn connect(&mut self, id: String) {
         if self.pending > 0 {
             return;
         }
-        let args = json!({ "id": id, "code": null });
+        let args = json!({ "id": id, "confirm": true });
         self.press(vec![("pair", args)], move |desk, said| {
             let device = entry(&desk.all, &id).clone();
             match said.into_iter().next() {
                 Some(Ok(answer)) => {
-                    desk.asked = true;
+                    desk.asked = answer["pair_state"] != "requested_by_peer";
                     desk.code(json!({ "id": id, "verification": answer["verification"] }));
                 }
                 Some(Err(no)) if device["pair_state"] != "requested_by_peer" => {
@@ -726,18 +758,26 @@ impl Desk {
         let Open::Pair(Step::Code(it, one, two)) = self.open.clone() else {
             return;
         };
-        if self.asked && entry(&self.all, &it.id)["paired"] == true {
+        let device = entry(&self.all, &it.id);
+        if device["paired"] == true {
             return self.agreed(it);
         }
+        let can = device["pair_state"] != "requested";
+        self.yes = one + &two;
         self.open = Open::Pair(Step::Waiting(it.clone(), 1.0));
-        if !self.asked {
-            let args = json!({ "id": it.id, "code": one + &two });
-            self.press(vec![("accept", args)], |desk, said| {
-                if let Some(Err(no)) = said.into_iter().next() {
-                    desk.stopped(it, &no.why, &no.text, None);
-                }
-            });
+        if can {
+            self.accept(it);
         }
+    }
+
+    /// Tells the daemon our yes. If we asked, it takes that only after the yes of the other side.
+    fn accept(&mut self, it: Other) {
+        let args = json!({ "id": it.id, "code": self.yes });
+        self.press(vec![("accept", args)], |desk, said| {
+            if let Some(Err(no)) = said.into_iter().next() {
+                desk.stopped(it, &no.why, &no.text, None);
+            }
+        });
     }
 
     /// Everything that the page names. The one who asked gets the other computer on the right, the
@@ -1053,6 +1093,55 @@ mod tests {
         desk.turned -= SEEN;
         desk.act(Act::All, "");
         assert_eq!(desk.tried[0].1["features"], json!(["clipboard"]));
+    }
+
+    #[test]
+    fn a_yes_waits_for_the_other_side_and_goes_out_once_with_its_code() {
+        let mut device = asks("9B4F21C7");
+        device["pair_state"] = json!("requested");
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let mut desk = desk(code, device);
+        (desk.asked, desk.turned) = (true, Instant::now() - READ);
+        desk.act(Act::Same, "");
+        desk.follow();
+        assert!(matches!(&desk.open, Open::Pair(Step::Waiting(..))) && desk.tried.is_empty());
+        // The link may start again meanwhile.
+        let there = &mut desk.all["devices"]["devices"][0];
+        (there["pair_state"], there["connected"]) = (json!("accepted_by_peer"), json!(false));
+        desk.follow();
+        desk.follow();
+        let yes = ("accept", json!({ "id": "b", "code": "9B4F21C7" }));
+        assert_eq!(desk.tried, [yes]);
+    }
+
+    #[test]
+    fn a_yes_of_the_other_side_alone_changes_nothing_here() {
+        let mut device = asks("9B4F21C7");
+        device["pair_state"] = json!("accepted_by_peer");
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let mut desk = desk(code.clone(), device);
+        desk.asked = true;
+        desk.follow();
+        assert!(desk.open == Open::Pair(code.clone()) && desk.tried.is_empty());
+        // "They differ" is sure of itself only when the daemon has said so.
+        let was = desk.open.clone();
+        desk.act(Act::Differ, "");
+        desk.entered(&was);
+        assert!(matches!(&desk.open, Open::Pair(Step::Differs(_, false))));
+        let no = ("reject", json!({ "id": "b", "code": "9B4F21C7" }));
+        assert_eq!(desk.tried, [no, ("unpair", json!({ "id": "b" }))]);
+    }
+
+    /// We asked and said yes. The other side dropped that and asks us now.
+    #[test]
+    fn a_yes_does_not_count_for_the_request_of_the_other_side() {
+        for code in ["9B4F21C7", "00000000"] {
+            let mut desk = desk(Step::Waiting(other_one(), 1.0), asks(code));
+            (desk.asked, desk.yes) = (true, "9B4F21C7".into());
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Code(..))) && !desk.asked);
+            assert!(desk.tried.is_empty());
+        }
     }
 
     #[test]

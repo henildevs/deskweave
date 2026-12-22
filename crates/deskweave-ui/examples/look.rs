@@ -174,7 +174,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
             w.open = Open::Pair(Step::Code(made_up::other(), "9B4F".into(), "21C7".into()))
         }
         Act::Same => w.open = Open::Pair(Step::Waiting(made_up::other(), 1.0)),
-        Act::Differ => w.open = Open::Pair(Step::Differs(made_up::other())),
+        Act::Differ => w.open = Open::Pair(Step::Differs(made_up::other(), true)),
         Act::All | Act::Choose => {
             // The one that was just connected, in case it was forgotten before.
             let new = made_up::known().devices.swap_remove(0);

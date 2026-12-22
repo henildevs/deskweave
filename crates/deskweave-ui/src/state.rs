@@ -99,7 +99,8 @@ pub enum Step {
     Found(Other),
     /// The two halves of the code.
     Code(Other, String, String),
-    Differs(Other),
+    /// The codes were not the same, and whether it is certain that nothing is connected.
+    Differs(Other, bool),
     /// It did not work: what, and why. With an address: nothing was found, so one can be typed.
     Stopped(Other, String, String, Option<String>),
     /// How much of the time for the answer is left, from 0 to 1.
@@ -665,8 +666,15 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             right.said.code = two.into();
             (left, right)
         }
-        Step::Differs(it) => (
-            said(w::DIFFER, w::DIFFER_SMALL),
+        Step::Differs(it, sure) => (
+            said(
+                w::DIFFER,
+                if *sure {
+                    w::DIFFER_SMALL
+                } else {
+                    w::DIFFER_ASKED
+                },
+            ),
             Part {
                 presses: vec![main(w::TRY_AGAIN, Act::Look)],
                 ..said(w::not_yours(&it.name), w::DIFFER_WHY)
@@ -768,7 +776,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         }
     };
     right.said.tone = match step {
-        Step::Looking | Step::Differs(_) | Step::Stopped(..) => Tone::None,
+        Step::Looking | Step::Differs(..) | Step::Stopped(..) => Tone::None,
         Step::Add | Step::PhoneSteps => Tone::Sky,
         _ => other.tone,
     };

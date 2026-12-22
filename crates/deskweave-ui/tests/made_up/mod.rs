@@ -130,7 +130,7 @@ pub fn situation(name: &str) -> Option<(Known, Open)> {
         "there" => Open::Pair(Step::There(other())),
         "try" => Open::Pair(Step::Try(other())),
         "worked" => Open::Pair(Step::Worked(other())),
-        "differs" => Open::Pair(Step::Differs(other())),
+        "differs" => Open::Pair(Step::Differs(other(), true)),
         "add" => Open::Pair(Step::Add),
         "phone-steps" => Open::Pair(Step::PhoneSteps),
         "map-1" => {

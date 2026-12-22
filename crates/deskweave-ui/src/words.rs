@@ -36,6 +36,9 @@ pub const YES_SAME: &str = "Yes, the same";
 pub const NO: &str = "No";
 pub const DIFFER: &str = "Good that you looked";
 pub const DIFFER_SMALL: &str = "It is not connected, and nothing was shared.";
+pub const DIFFER_ASKED: &str = "One moment, it is being refused.";
+pub const DIFFER_UNKNOWN: &str = "Deskweave does not say whether it was refused. Look at your devices: \
+     if it is there, forget it.";
 pub const DIFFER_WHY: &str =
     "Another device in this network may use its name. Try again, or do it at home.";
 pub const TRY_AGAIN: &str = "Try again";

@@ -178,14 +178,15 @@ fn one() {
         press(Act::Connect, "");
         tell("code 1", &code());
         wait_for("yes 1");
-        until("paired, but this side was not asked yet", |d| {
-            entries(&d.all).any(|e| e["paired"] == true) && matches!(step(&d.open), Step::Code(..))
+        until("the other yes is there, but not ours", |d| {
+            let yes = |e: &Value| e["pair_state"] == "accepted_by_peer" && e["paired"] == false;
+            entries(&d.all).any(yes) && matches!(step(&d.open), Step::Code(..))
         });
         press(Act::Differ, "");
         until("nothing is paired", |d| {
             d.pending == 0 && !entries(&d.all).any(|e| e["paired"] == true)
         });
-        assert!(look(|d| matches!(step(&d.open), Step::Differs(_))));
+        assert!(look(|d| matches!(step(&d.open), Step::Differs(..))));
 
         // Escape is a no as well.
         wait_for("gone 1");
