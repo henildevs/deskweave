@@ -131,8 +131,11 @@ impl View {
             }
         }
         items.push(Item::line(LINE + 1));
-        let pause = ["Turn off for now", "Turn on again"][usize::from(self.paused)];
-        items.push(Item::button(PAUSED, pause));
+        items.push(if self.paused {
+            Item::button(GO_ON, "Turn on again")
+        } else {
+            Item::button(PAUSE_ALL, "Turn off for now")
+        });
         if self.window {
             items.push(Item::button(OPEN, "Open Deskweave"));
         }
@@ -144,7 +147,9 @@ impl View {
 
 const HOW: i32 = 1;
 const GO_HOME: i32 = 2;
-const PAUSED: i32 = 3;
+/// Two numbers, so that a click on an old menu never does the opposite.
+const PAUSE_ALL: i32 = 3;
+const GO_ON: i32 = 8;
 const OPEN: i32 = 4;
 const QUIT: i32 = 5;
 const LINE: i32 = 6;
@@ -559,7 +564,8 @@ impl Icon {
         }
         Some(match *id {
             GO_HOME => Press::GoHome,
-            PAUSED => Press::Pause(!self.view.paused),
+            PAUSE_ALL => Press::Pause(true),
+            GO_ON => Press::Pause(false),
             OPEN => Press::Open,
             QUIT => Press::Quit,
             stop => Press::Stop(u64::try_from(stop).ok()? - FIRST_STOP),

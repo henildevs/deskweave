@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
-use common::desktop::{Desktop, During, PLASMA, ask_bus, connect, runtime};
+use common::desktop::{A_MOMENT, Desktop, During, PLASMA, ask_bus, connect, runtime};
 use common::peer::*;
 use common::watcher::Watcher;
 use common::{DAEMON_BIN, DaemonGuard, DaemonOptions, wait_until};
@@ -370,12 +370,17 @@ fn the_menu_turns_everything_off_and_on_again() {
     let _peer = RawLinkPeer::connect_and_pair(&daemon, &"c".repeat(32), "Desk");
     panel.wait_for_item("Connected: Desk");
     let paused = || call(&daemon, "settings", json!({}))["paused"] == true;
-    panel.click(OFF);
-    panel.wait_for_item("Turn on again");
+    let off = panel.wait_for_item(OFF);
+    panel.event(off, "clicked");
+    let on = panel.wait_for_item("Turn on again");
+    assert!(paused());
+    // In a menu that was open before.
+    panel.event(off, "clicked");
+    thread::sleep(A_MOMENT);
     assert!(paused());
     assert_eq!(panel.labels()[0], "Turned off for now");
     assert_eq!(panel.hint(), "Turned off for now");
-    panel.click("Turn on again");
+    panel.event(on, "clicked");
     panel.wait_for_item(OFF);
     assert!(!paused());
 }
