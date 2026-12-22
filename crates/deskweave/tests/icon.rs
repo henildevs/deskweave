@@ -395,7 +395,6 @@ fn the_window_hears_whether_there_is_a_panel() {
     let mut desktop = Desktop::without_service();
     let daemon = DaemonGuard::start(options(&desktop));
     let mut watcher = Watcher::start(&daemon, json!({})).expect("watch");
-    watcher.hears("settings");
     let shown = || call(&daemon, "settings", json!({}))["iconShown"].as_bool();
     wait_until("nobody shows it", || shown() == Some(false));
     // The first look may have been before the answer of the bus.
@@ -412,6 +411,7 @@ fn the_window_hears_whether_there_is_a_panel() {
     // One that is there before the icon.
     let icon = |on: bool| call(&daemon, "settings", json!({ "icon": on }))["iconShown"].clone();
     assert!(icon(false).is_null(), "it is off");
+    wait_until("the icon has left", || desktop.connections() == 0);
     let runtime = runtime();
     let panel = runtime.block_on(connect(&desktop.address()));
     let panel = panel.expect("the bus");
