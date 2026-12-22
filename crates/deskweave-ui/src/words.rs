@@ -468,6 +468,7 @@ pub const BY_ITSELF: &str = "Start by itself";
 pub const AT_LOGIN: &str = "When you log in";
 pub const ICON: &str = "Icon in the panel";
 pub const ICON_SHOWS: &str = "Shows where your pointer is";
+pub const NO_PANEL: &str = "This desktop shows no such icons";
 pub const KEYS: &str = "Keys and help";
 pub const HELP: &str = "Help";
 pub const KEY_LIST: [(&str, &str); 3] = [

@@ -223,6 +223,9 @@ struct AppState {
     /// The program of the window that we have started.
     #[cfg(all(feature = "icon", target_os = "linux"))]
     window_runs: std::cell::Cell<bool>,
+    /// Whether there is a panel that shows the icon. `None`: not known yet.
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    icon_shown: std::cell::Cell<Option<bool>>,
     /// The settings that the modules have now.
     applied: RefCell<Config>,
     tcp_port: u16,
@@ -383,6 +386,10 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     changes.mark(changes::SETTINGS);
     let config = app.features.config(&app.link_ctx.registry.borrow().trust);
     let before = app.applied.replace(config.clone());
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    if before.icon != config.icon {
+        app.icon_shown.set(None);
+    }
     let mut warning = None;
     #[cfg(feature = "clipboard")]
     app.clipboard.drop_notes(&app.link_ctx.registry.borrow());
@@ -904,6 +911,10 @@ async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Value, R
     });
     if config.name != *name {
         settings["newName"] = json!(config.name);
+    }
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    if let Some(shown) = app.icon_shown.get().filter(|_| app.applied.borrow().icon) {
+        settings["iconShown"] = json!(shown);
     }
     Ok(with_warning(settings, warning))
 }
@@ -1846,6 +1857,8 @@ async fn serve(
         login: Login::new(cfg.test_mode),
         #[cfg(all(feature = "icon", target_os = "linux"))]
         window_runs: std::cell::Cell::new(false),
+        #[cfg(all(feature = "icon", target_os = "linux"))]
+        icon_shown: std::cell::Cell::default(),
         features,
         changing: tokio::sync::Mutex::new(()),
         watchers: Rc::default(),
@@ -1924,12 +1937,17 @@ async fn serve(
             let changes = app.link_ctx.registry.borrow().changes.clone();
             let press = |press| icon_pressed(&app, &shutdown, press);
             let stops = || shutdown.0.borrow().triggered;
+            let shown = |shown| {
+                if app.icon_shown.replace(Some(shown)) != Some(shown) {
+                    changes.mark(changes::SETTINGS);
+                }
+            };
             let wait = std::env::var("DESKWEAVE_ICON_WAIT_MS").ok();
             let wait = wait
                 .filter(|_| cfg.test_mode)
                 .and_then(|ms| ms.parse().ok());
             let wait = wait.map(Duration::from_millis);
-            icon::run(&changes, || icon_view(&app), press, stops, wait).await;
+            icon::run(&changes, || icon_view(&app), press, stops, shown, wait).await;
         })
     });
 

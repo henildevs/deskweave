@@ -987,6 +987,17 @@ fn a_field_hands_over_its_text_before_the_press() {
             c.key(key);
             assert!(heard.borrow()[0].contains("xy"), "{}: {key:?}", c.what);
         }
+        // Ctrl+Q closes the window, and the name is not lost.
+        let c = half("edit");
+        let heard = c.heard();
+        c.key(Key::Control);
+        c.key("q");
+        let text = Key::Control.into();
+        c.app
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        assert!(heard.borrow()[0].contains("xy"), "{}", c.what);
+        assert_eq!(heard.take()[1..], ["Close "]);
         let c = half("not-found");
         let heard = elsewhere(&c);
         let again = c.buttons().into_iter().find(|b| b.0 == "Try again");

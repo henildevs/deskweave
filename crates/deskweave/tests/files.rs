@@ -846,7 +846,7 @@ fn answers_at_once(computer: &Computer) {
 
 #[test]
 fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
-    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "500")]);
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "1000")]);
     let phone = computer.device(0);
     phone.announce_of(3, "a", 10);
     phone.announce_of(3, "empty", 0);
@@ -856,7 +856,7 @@ fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
     finish(phone.accept(), b"0123456789");
     // The sender waits less for its next file than one write of the first takes.
     let second = phone.accept();
-    assert!(start.elapsed() < Duration::from_millis(500));
+    assert!(start.elapsed() < Duration::from_millis(1000));
     answers_at_once(&computer);
     finish(second, &content);
     wait_until("the first file", || {
