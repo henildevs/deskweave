@@ -64,6 +64,8 @@ pub(super) struct Sending {
     /// The session that `driven` was before, and when it ended.
     ended: Option<(Driven, Instant)>,
     back: Option<Edge>,
+    /// Why the last driving ended, if the user may not know it: for the window.
+    last_end: Value,
     /// When the user of this computer last took it back from another one.
     taken_back: Option<Instant>,
 }
@@ -82,6 +84,7 @@ impl Sending {
             driven: None,
             ended: None,
             back: None,
+            last_end: Value::Null,
             taken_back: None,
         }
     }
@@ -212,6 +215,7 @@ impl KvmManager {
     pub(super) async fn capture_failed(&mut self, reason: String) {
         log::warn!("kvm: input capture stopped working: {reason}; to retry, allow control again");
         self.sending.failed = true;
+        self.remember_end("lost");
         self.go_home("the input capture ended", None).await;
         self.close_capture(reason).await;
     }
@@ -223,7 +227,10 @@ impl KvmManager {
     pub async fn on_captured(&mut self, captured: Captured, now: Instant) {
         match captured {
             Captured::Closed(reason) => self.capture_failed(reason).await,
-            Captured::Lost(why) => self.go_home(why, None).await,
+            Captured::Lost(why) => {
+                self.remember_end("lost");
+                self.go_home(why, None).await;
+            }
             Captured::Push {
                 edge,
                 outward,
@@ -287,6 +294,7 @@ impl KvmManager {
         match hotkey {
             Some(Hotkey::Home) => self.go_home("Right Alt was pressed twice", None).await,
             Some(Hotkey::Emergency) => {
+                self.remember_end("emergency");
                 self.go_home("the emergency keys were pressed", None).await;
                 let mut config = self.sending.config.clone();
                 config.send = false;
@@ -368,9 +376,18 @@ impl KvmManager {
             lane_addr: None,
             drive: Drive::new(route, held, now),
         });
+        self.sending.last_end = Value::Null;
         self.mark();
         self.update_capture().await;
         Ok(())
+    }
+
+    /// Before [`Self::go_home`].
+    pub fn remember_end(&mut self, why: &str) {
+        if let Some(d) = &self.sending.driving {
+            let at = packet::now_secs();
+            self.sending.last_end = json!({ "why": why, "device": d.device, "at": at });
+        }
     }
 
     /// Ends driving, whatever the reason. The one way home; without a session it does nothing.
@@ -423,7 +440,10 @@ impl KvmManager {
                     }
                 }
                 Out::Tls(packet) => self.send_tls(&d.device, packet),
-                Out::Home(why) => self.go_home(why, None).await,
+                Out::Home(why) => {
+                    self.remember_end("lost");
+                    self.go_home(why, None).await;
+                }
             }
         }
     }
@@ -440,7 +460,7 @@ impl KvmManager {
         }
     }
 
-    pub(super) fn is_driving_device(&self, device: &str) -> bool {
+    pub fn is_driving_device(&self, device: &str) -> bool {
         let driving = self.sending.driving.as_ref();
         driving.is_some_and(|d| d.device == device)
     }
@@ -523,6 +543,7 @@ impl KvmManager {
     pub(super) fn set_locked(&mut self, device: &str, on: bool) {
         if let Some(d) = self.sending.driven.as_mut().filter(|d| d.device == device) {
             d.locked = on;
+            self.mark();
         }
     }
 
@@ -637,6 +658,8 @@ impl KvmManager {
         status["device"] = json!(device);
         status["route"] = json!(route);
         status["lane"] = json!(if lane_up { "up" } else { "down" });
+        status["locked"] = json!(s.driven.as_ref().map_or(s.locked, |d| d.locked));
+        status["lastEnd"] = s.last_end.clone();
         status["capture"] = json!(s.capture.name());
         if let Some(reason) = s.capture.reason() {
             status["captureReason"] = json!(reason.text);
@@ -653,8 +676,10 @@ mod tests {
     use super::super::capture::tests::Recorder;
     use super::super::lane::LaneKey;
     use super::super::receiver::ScreenRect;
+    use super::super::service;
     use super::super::tests::{PEER, RX, Rig, TX, key};
     use super::*;
+    use crate::devices::KvmEvent;
 
     const ESC: u16 = 1;
     const CTRL: u16 = 29;
@@ -731,6 +756,11 @@ mod tests {
         async fn key(&mut self, code: u16, pressed: bool) {
             self.captured(Captured::Event(EventKind::Key { code, pressed }))
                 .await;
+        }
+
+        /// The `why` of `lastEnd`.
+        fn last_end(&self) -> Value {
+            self.rig.mgr.status_json()["lastEnd"]["why"].clone()
         }
 
         fn state(&self) -> String {
@@ -828,6 +858,7 @@ mod tests {
                 .await;
         }
         h.assert_home_once("return", true, "stop Right 0.75");
+        assert_eq!(h.last_end(), Value::Null, "nothing to tell");
         assert_eq!(
             h.capture.watched.borrow().open,
             [Edge::Right],
@@ -860,11 +891,33 @@ mod tests {
                     .await;
             }
             h.assert_home_once(case, true, right);
+            assert_eq!(h.last_end(), "lost", "{case}");
         }
 
         let mut h = Home::driving().await;
         h.rig.mgr.on_link_lost(PEER).await;
         h.assert_home_once("link lost or unpaired", true, right);
+
+        for (may_control, expected) in [(true, json!("lost")), (false, Value::Null)] {
+            let mut h = Home::driving().await;
+            let event = KvmEvent::LinkLost {
+                device_id: PEER.to_owned(),
+                may_control,
+            };
+            service::on_event(&mut h.rig.mgr, event).await;
+            h.assert_home_once("link lost", true, right);
+            assert_eq!(h.last_end(), expected, "not if the user took it away");
+        }
+
+        let mut h = Home::driving().await;
+        h.rig.link(PEER, None).await;
+        assert_eq!(h.last_end(), "lost", "the device has started again");
+        h.now += Duration::from_secs(1);
+        h.push(Edge::Right).await;
+        assert_eq!(
+            (h.state(), h.last_end()),
+            ("driving".to_owned(), Value::Null)
+        );
 
         let mut h = Home::driving().await;
         h.rig.mgr.apply_config(settings("left")).await;
@@ -876,6 +929,7 @@ mod tests {
                 .await;
         }
         h.assert_home_once("input lost", true, right);
+        assert_eq!(h.last_end(), "lost");
 
         // These also close the capture.
         let mut h = Home::driving().await;
@@ -883,6 +937,7 @@ mod tests {
         assert_eq!(h.capture.take(), [right, "close"], "capture ended");
         assert_eq!(h.sent_types(), ["leave"]);
         assert_eq!(h.rig.mgr.status_json()["captureReason"], "gone");
+        assert_eq!(h.last_end(), "lost");
 
         let mut h = Home::driving().await;
         let mut off = settings("right");
@@ -909,6 +964,8 @@ mod tests {
         assert_eq!(h.capture.take(), ["stop Right 0.25", "close"]);
         assert_eq!(h.sent_types(), ["leave"]);
         assert_eq!(h.rig.mgr.status_json()["send"], false);
+        assert_eq!(h.last_end(), "emergency");
+        assert_eq!(h.rig.mgr.status_json()["lastEnd"]["device"], PEER);
         let told = Rc::clone(&h.rig.mgr.emergency);
         let told = tokio::time::timeout(Duration::from_secs(1), told.notified());
         told.await.expect("the daemon is told, to save it");
@@ -969,7 +1026,9 @@ mod tests {
         h.key(SCROLL_LOCK, true).await;
         h.push(Edge::Right).await;
         assert_eq!(h.state(), "home");
+        assert_eq!(h.rig.mgr.status_json()["locked"], true);
         h.key(SCROLL_LOCK, true).await;
+        assert_eq!(h.rig.mgr.status_json()["locked"], false);
         h.push(Edge::Right).await;
         assert_eq!(h.state(), "driving");
 
@@ -1087,6 +1146,15 @@ mod tests {
         }
     }
 
+    /// The other computer must not take it for an ordinary way home.
+    #[tokio::test]
+    async fn a_daemon_that_stops_gives_nothing_back() {
+        let mut h = Home::driven().await;
+        h.rig.mgr.shutdown().await;
+        assert_eq!(h.rig.rec.take(), [key(false)], "but it lets the keys go");
+        assert_eq!(h.rig.sent(), []);
+    }
+
     #[tokio::test]
     async fn a_push_at_the_edge_back_returns_the_pointer() {
         let mut h = Home::driven().await;
@@ -1096,10 +1164,14 @@ mod tests {
         // kvm.lock: the edge does not count.
         let mut h = Home::driven().await;
         let lock = |on| json!({"route": 1, "on": on});
+        let changes = h.rig.mgr.changes.subscribe();
         h.rig.packet(packet::TYPE_KVM_LOCK, lock(true)).await;
+        assert!(changes.has_changed().expect("open"), "a window is told");
+        assert_eq!(h.rig.mgr.status_json()["locked"], true);
         h.push(Edge::Left).await;
         assert_eq!(h.state(), "driven");
         h.rig.packet(packet::TYPE_KVM_LOCK, lock(false)).await;
+        assert_eq!(h.rig.mgr.status_json()["locked"], false);
         h.push(Edge::Left).await;
         assert_eq!(h.state(), "home");
 

@@ -578,10 +578,7 @@ fn unpaired_peer_ping_is_dropped() {
 
 #[test]
 fn pair_request_lockout_after_five_rejections() {
-    let a = DaemonGuard::start(DaemonOptions {
-        pair_timeout_ms: Some(300),
-        ..DaemonOptions::default()
-    });
+    let a = DaemonGuard::start(DaemonOptions::default());
     let peer_id = "44444444444444444444444444444444";
     let (cert, key) = make_cert_with_cn(peer_id);
     let acceptor = TlsAcceptor::from(raw_server_cfg(matching_ck(cert, key)));
@@ -642,7 +639,8 @@ fn pair_request_lockout_after_five_rejections() {
             assert!(seen, "expected requested_by_peer before lockout");
 
             let out = cli(&["reject", peer_id]);
-            assert!(out.status.success());
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{}: {error}", out.status);
             line.clear();
             let _ =
                 tokio::time::timeout(Duration::from_millis(500), reader.read_line(&mut line)).await;

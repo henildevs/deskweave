@@ -642,6 +642,11 @@ struct X11ConcealedOwner {
 #[cfg(target_os = "linux")]
 impl X11ConcealedOwner {
     fn start(secret: &str) -> Self {
+        Self::start_slow(secret, None)
+    }
+
+    /// With `gate` it waits there when it is asked for the text, and once more before it answers.
+    fn start_slow(secret: &str, gate: Option<Arc<std::sync::Barrier>>) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
         use x11rb::connection::Connection;
         use x11rb::protocol::Event;
@@ -716,6 +721,10 @@ impl X11ConcealedOwner {
                             );
                             true
                         } else if ev.target == utf8 {
+                            if let Some(gate) = &gate {
+                                gate.wait();
+                                gate.wait();
+                            }
                             let _ = conn.change_property(
                                 PropMode::REPLACE,
                                 ev.requestor,
@@ -759,6 +768,8 @@ impl X11ConcealedOwner {
                     Err(_) => break,
                 }
             }
+            // The server has read all answers before the connection ends.
+            let _ = conn.get_input_focus().map(|cookie| cookie.reply());
         });
 
         ready_rx
@@ -956,6 +967,189 @@ fn incoming_and_no_echo() {
         "daemon logged clipboard text"
     );
 
+    d.stop();
+}
+
+/// `show` gives a text only if it is still what was copied last, and a device sent it.
+#[test]
+fn what_was_copied_last_is_known_and_a_text_of_a_device_can_be_shown() {
+    let Some(mode) = require_mode("what_was_copied_last") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard"],
+        ..Default::default()
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let id = "11111111111111111111111111111118";
+    let mut peer = RawPeer::connect(addr, id, "ShowPeer");
+    peer.pair_with(&d);
+    let status = || {
+        let args = Map::from_iter([("show".to_owned(), json!(true))]);
+        d.ipc_call("clipboard", args).result.expect("status")
+    };
+    assert_eq!(status()["last"]["kind"], "none");
+    assert_eq!(status()["text"], json!(null));
+    let texts = std::cell::Cell::new(0);
+    let phone_sends = || {
+        texts.set(texts.get() + 1);
+        let text = format!("héllo {}", texts.get());
+        peer.send(&Packet::clipboard(&text));
+        wait_until("the text of the device", || status()["text"] == json!(text));
+        // Wayland reports it as a copy of its own.
+        if mode == "wayland" && texts.get() <= 2 {
+            thread::sleep(Duration::from_millis(300));
+        }
+        let status = status();
+        assert_eq!(status["text"], json!(text));
+        assert_eq!(status["last"]["device"], id, "{status}");
+        assert_eq!(status["last"]["kind"], "text");
+        let plain = d.ipc_call("clipboard", Map::new()).result.expect("status");
+        assert!(!plain.to_string().contains("héllo"), "{plain}");
+    };
+    let is_now = |kind: &str| {
+        wait_until(&format!("the last is {kind}"), || {
+            let status = status();
+            status["last"]["kind"] == kind && status["last"]["device"].is_null()
+        });
+        assert_eq!(status()["text"], json!(null), "{kind}");
+    };
+
+    phone_sends();
+    phone_sends(); // our own content is replaced by our own
+    write_system_clipboard(&mode, "mine");
+    is_now("text");
+    phone_sends();
+    write_system_clipboard(&mode, &"x".repeat(300_000));
+    is_now("other");
+    phone_sends();
+    write_system_clipboard_png(&mode, TINY_PNG);
+    is_now("image");
+    assert!(status()["last"]["width"].as_u64().is_some_and(|w| w > 0));
+    #[cfg(target_os = "linux")]
+    {
+        let copies = |args: &[&str]| {
+            let (program, first): (_, &[&str]) = match &*mode {
+                "x11" => ("xclip", &["-selection", "clipboard", "-i", "/dev/null"]),
+                _ => ("wl-copy", &[]),
+            };
+            let mut command = Command::new(program);
+            command.args(first).args(args).stdin(Stdio::null());
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            let status = spawn(&mut command).wait().expect("wait");
+            assert!(status.success(), "{program} {args:?}");
+        };
+        phone_sends();
+        copies(&["-t", "application/x-something"]);
+        is_now("other");
+        if mode == "wayland" {
+            phone_sends();
+            copies(&["--clear"]);
+            is_now("none");
+        } else {
+            phone_sends();
+            let secret = X11ConcealedOwner::start("a password");
+            is_now("hidden");
+            drop(secret); // its program ends, and the clipboard is empty
+            is_now("none");
+
+            // A program that answers only after a device has sent something newer.
+            let gate = Arc::new(std::sync::Barrier::new(2));
+            let slow = X11ConcealedOwner::start_slow("old", Some(Arc::clone(&gate)));
+            gate.wait();
+            phone_sends();
+            gate.wait();
+            drop(slow);
+            thread::sleep(Duration::from_millis(300));
+            assert_eq!(status()["last"]["device"], id, "the old text came too late");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        phone_sends();
+        set_macos_concealed("a password");
+        is_now("hidden");
+    }
+    phone_sends();
+    d.choose("deny", id, &["clipboard"]);
+    is_now("none");
+    assert!(!d.stderr_text().contains("héllo"), "the log has it");
+    d.stop();
+}
+
+/// A sway of its own, which a test can end.
+#[cfg(target_os = "linux")]
+fn start_sway(dir: &std::path::Path) -> (std::process::Child, String) {
+    let config = dir.join("sway.conf");
+    fs::write(&config, "xwayland disable\n").expect("write");
+    let sway = spawn(
+        Command::new("sway")
+            .args(["--unsupported-gpu", "-c"])
+            .arg(&config)
+            .env("XDG_RUNTIME_DIR", dir)
+            .env("WLR_BACKENDS", "headless")
+            .env("WLR_RENDERER", "pixman")
+            .env("WLR_LIBINPUT_NO_DEVICES", "1")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let socket = common::until_some("the display", || {
+        let mut files = fs::read_dir(dir).expect("read").flatten().map(|e| e.path());
+        files.find(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with("wayland-") && !name.ends_with(".lock")
+        })
+    });
+    (sway, socket.to_string_lossy().into_owned())
+}
+
+/// On X11 the connection of the daemon is cut, on Wayland the desktop ends.
+#[cfg(target_os = "linux")]
+#[test]
+fn nothing_is_the_last_when_the_desktop_is_gone() {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let Some(mode) = require_mode("nothing_is_the_last") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = DaemonGuard::new_temp();
+    let mut sway = (mode == "wayland").then(|| start_sway(tmp.path()));
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard"],
+        wayland_display: sway.as_ref().map(|sway| sway.1.clone()),
+        ..Default::default()
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let mut peer = RawPeer::connect(addr, "11111111111111111111111111111119", "LastPeer");
+    peer.pair_with(&d);
+    let last = || {
+        let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+        status["last"]["kind"].clone()
+    };
+    peer.send(&Packet::clipboard("before"));
+    wait_until("the text of the device", || last() == "text");
+    if let Some((sway, _)) = &mut sway {
+        sway.kill().expect("kill");
+        sway.wait().expect("wait");
+    } else {
+        let (conn, _) = x11rb::connect(None).expect("connect");
+        let clipboard = conn.intern_atom(false, b"CLIPBOARD").expect("ask");
+        let clipboard = clipboard.reply().expect("an answer").atom;
+        let owner = conn.get_selection_owner(clipboard).expect("ask");
+        let owner = owner.reply().expect("an answer").owner;
+        let kill = conn.kill_client(owner).expect("send");
+        kill.check().expect("cut");
+    }
+    wait_until("nothing", || last() == "none");
+    peer.send(&Packet::clipboard("after"));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(last(), "none", "it could not be copied");
     d.stop();
 }
 

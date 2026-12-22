@@ -157,6 +157,14 @@ impl Entry {
         (&self.app, &self.title, &self.text, &self.buttons).hash(&mut hasher);
         hasher.finish()
     }
+
+    /// Of this message and no other one: after a restart its number can belong to another chat that
+    /// looks the same. A text: not every program reads such a large number right.
+    fn version(&self) -> String {
+        let mut hasher = DefaultHasher::new();
+        (&self.device, &self.key, self.look()).hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
 }
 
 /// All that a pop-up needs.
@@ -533,14 +541,17 @@ impl Store {
         self.entries.iter_mut().filter(move |e| e.device == device)
     }
 
-    /// The newest first.
-    fn list(&mut self) -> Vec<Value> {
+    /// The newest first. `peek`: for the window, which names the version that it shows instead.
+    fn list(&mut self, peek: bool) -> Vec<Value> {
         let newest = self.entries.iter_mut().rev();
         newest
             .map(|e| {
-                e.listed = Some(e.look());
+                if !peek {
+                    e.listed = Some(e.look());
+                }
                 json!({
                     "n": e.n,
+                    "version": e.version(),
                     "device": e.device,
                     "app": e.app,
                     "title": e.title,
@@ -723,7 +734,7 @@ impl Notifications {
     }
 
     /// The answer of the control command.
-    pub fn status(&mut self) -> Value {
+    pub fn status(&mut self, peek: bool) -> Value {
         let has_pop_ups = self.running.as_ref().map(|r| r.pop_ups.is_some());
         let reason = match has_pop_ups {
             None => Some("receiving is off"),
@@ -736,7 +747,7 @@ impl Notifications {
             "receive": self.running.is_some(),
             "backend": if reason.is_none() { "dbus" } else { "none" },
             "reason": reason,
-            "items": self.store.list(),
+            "items": self.store.list(peek),
         })
     }
 }
@@ -866,11 +877,12 @@ impl Registry {
         self.send_to_peer_if_capable(device, &request("request", json!(true)));
     }
 
-    /// Does what the control command asks for: `dismiss`, `action` or `reply`.
+    /// Does what the control command asks for: `dismiss`, `action` or `reply`. With a `version`, only
+    /// if the notification is still like that.
     pub fn change_notification(&mut self, what: &str, value: &Value) -> Result<(), Refusal> {
         let refuse = |code, msg: &str| Err(Refusal(code, msg.to_owned(), None));
         let (n, button, text) = match what {
-            "dismiss" => (value, 0, ""),
+            "dismiss" => (value.get("n").unwrap_or(value), 0, ""),
             "action" => match value["button"].as_u64() {
                 Some(button @ 1..=3) => (&value["n"], button as usize, ""),
                 _ => return refuse(ErrorCode::BadArgs, "'button' must be 1, 2 or 3"),
@@ -891,6 +903,14 @@ impl Registry {
                 &format!("there is no notification {n}"),
             );
         };
+        let is_as_seen = match value.get("version") {
+            Some(version) => *version == entry.version(),
+            None => what != "action" || entry.listed == Some(entry.look()),
+        };
+        if !is_as_seen {
+            let msg = "this notification has changed since the last list: look again";
+            return refuse(ErrorCode::BadState, msg);
+        }
         match what {
             "dismiss" => {
                 if let Some(entry) = self.notifications.store.remove(|e| e.n == n)
@@ -902,10 +922,6 @@ impl Registry {
                 Ok(())
             }
             "action" => {
-                if entry.listed != Some(entry.look()) {
-                    let msg = "this notification has changed since the last list: look again";
-                    return refuse(ErrorCode::BadState, msg);
-                }
                 let label = entry.buttons.get(button - 1).cloned();
                 self.answer_notification(n, &Answer::Button(label))
             }
@@ -1062,7 +1078,7 @@ mod tests {
     }
 
     fn numbers(store: &mut Store) -> Vec<u64> {
-        let list = store.list();
+        let list = store.list(false);
         list.iter().filter_map(|e| e["n"].as_u64()).collect()
     }
 
@@ -1093,7 +1109,7 @@ mod tests {
     fn each_field_missing_wrong_or_at_its_limit() {
         let of = |field: &str, value: Value| {
             let mut store = after(&[json!({ "id": "a", field: value })]);
-            store.list().remove(0)
+            store.list(false).remove(0)
         };
         for (field, shown_as, limit) in [
             ("appName", "app", 100),
@@ -1158,7 +1174,7 @@ mod tests {
         assert_eq!(store.entries[0].buttons, [raw, most.as_str(), "third"]);
         let cut = format!("{}…", "b".repeat(39));
         let shown = json!(["Mark as read", cut, "third"]);
-        assert_eq!(store.list()[0]["buttons"], shown);
+        assert_eq!(store.list(false)[0]["buttons"], shown);
         for wrong in [json!("Open"), json!({ "a": "Open" }), Value::Null] {
             let store = after(&[json!({ "id": "a", "actions": wrong })]);
             assert!(store.entries[0].buttons.is_empty());
@@ -1270,7 +1286,10 @@ mod tests {
         }
         all.link_lost("phone");
         let can_reply = |all: &mut Notifications| -> Vec<bool> {
-            let items = all.status()["items"].as_array().expect("items").clone();
+            let items = all.status(false)["items"]
+                .as_array()
+                .expect("items")
+                .clone();
             items.iter().map(|e| e["canReply"] == true).collect()
         };
         assert_eq!(can_reply(&mut all), [true, false]);
@@ -1359,12 +1378,27 @@ mod tests {
         store.entries[0].on_desktop.as_mut().expect("shown").is_open = false;
         let silent = json!({ "id": "a", "title": "5", "text": "x", "silent": true });
         assert!(jobs(&mut store, silent, false).is_empty());
-        assert_eq!(store.list()[0]["onScreen"], false);
+        assert_eq!(store.list(false)[0]["onScreen"], false);
         let todo = jobs(&mut store, news("7", false), false);
         assert_eq!(show(&mut store, todo, 10), "close 9, 7 at 0");
         store.remove(|_| true);
         let todo = all_jobs(&mut store, Instant::now());
         assert_eq!(show(&mut store, todo, 0), "close 10");
+    }
+
+    /// After a restart, a number can belong to another chat that looks the same.
+    #[test]
+    fn a_version_is_of_one_message_only() {
+        let mut store = Store::default();
+        for (device, id) in [("phone", "a"), ("phone", "b"), ("tablet", "a")] {
+            let same = json!({ "id": id, "title": "Alice", "text": "Yes?" });
+            store.apply(device, &packet(same), false).expect("new");
+        }
+        let versions: std::collections::HashSet<_> =
+            store.entries.iter().map(Entry::version).collect();
+        assert_eq!(versions.len(), 3);
+        let looks: std::collections::HashSet<_> = store.entries.iter().map(Entry::look).collect();
+        assert_eq!(looks.len(), 1);
     }
 
     #[test]

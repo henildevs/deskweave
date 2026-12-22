@@ -10,7 +10,7 @@ use std::thread;
 
 use common::peer::*;
 use common::watcher::Watcher;
-use common::{DaemonGuard, DaemonOptions, break_trust, wait_until};
+use common::{DaemonGuard, DaemonOptions, break_config, break_trust, wait_until};
 use deskweave::packet::{self, Packet};
 use deskweave_core::ipc::{ErrorBody, ErrorCode};
 use rustls::{ClientConnection, Stream};
@@ -407,4 +407,229 @@ fn the_places_change_together_or_not_at_all() {
     assert_eq!(place(json!({})).expect("empty")["neighbours"], json!({}));
     let saved = std::fs::read_to_string(daemon.config_dir.join("config.json")).expect("read");
     assert!(!saved.contains(one), "{saved}");
+}
+
+/// For a start that keeps `config.json`.
+fn as_it_was() -> DaemonOptions {
+    DaemonOptions {
+        mdns: true,
+        ..DaemonOptions::default()
+    }
+}
+
+#[test]
+fn the_settings_of_this_computer() {
+    let mut daemon = DaemonGuard::start(DaemonOptions {
+        device_name: Some("Desk".to_owned()),
+        ..DaemonOptions::default()
+    });
+    let set = |daemon: &DaemonGuard, args: Value| call(daemon, "settings", args);
+    let first = json!({ "name": "Desk", "look": "system", "folder": "", "paused": false });
+    assert_eq!(set(&daemon, json!({})), Ok(first.clone()));
+    for wrong in [
+        json!({ "name": "" }),
+        json!({ "name": "x".repeat(33) }),
+        json!({ "name": "My; rm" }),
+        json!({ "name": "a\u{202e}b" }),
+        json!({ "name": 5 }),
+        json!({ "look": "pink" }),
+        json!({ "folder": "relative" }),
+        json!({ "paused": true }),
+        json!({ "name": "A", "look": "dark" }),
+    ] {
+        let error = set(&daemon, wrong.clone()).expect_err(&wrong.to_string());
+        assert_eq!(error.code, ErrorCode::BadArgs);
+    }
+    assert_eq!(set(&daemon, json!({})), Ok(first));
+
+    let mut watcher = Watcher::start(&daemon, json!({})).expect("watch");
+    set(&daemon, json!({ "look": "dark" })).expect("saved");
+    watcher.hears_only(&["settings"]);
+    let settings = set(&daemon, json!({ "name": "  Küche 2 " })).expect("saved");
+    assert_eq!(settings["name"], "Desk", "until the next start");
+    assert_eq!(
+        (&settings["newName"], &settings["look"]),
+        (&json!("Küche 2"), &json!("dark"))
+    );
+    #[cfg(feature = "files")]
+    {
+        let folder = daemon.tmp.path().join("here");
+        let missing = set(&daemon, json!({ "folder": folder })).expect_err("missing");
+        assert_eq!(missing.why.as_deref(), Some("folder_missing"));
+        std::fs::create_dir(&folder).expect("mkdir");
+        let settings = set(&daemon, json!({ "folder": folder })).expect("saved");
+        assert_eq!(settings["folder"], json!(folder));
+        set(&daemon, json!({ "folder": "" })).expect("Downloads again");
+    }
+
+    daemon.stop();
+    let tmp = std::mem::replace(&mut daemon.tmp, DaemonGuard::new_temp());
+    let daemon = DaemonGuard::start_in(tmp, as_it_was());
+    let expected = json!({ "name": "Küche 2", "look": "dark", "folder": "", "paused": false });
+    assert_eq!(set(&daemon, json!({})), Ok(expected.clone()));
+    break_config(&daemon);
+    let error = set(&daemon, json!({ "look": "light" })).expect_err("not saved");
+    assert_eq!(error.why.as_deref(), Some("not_saved"));
+    assert_eq!(set(&daemon, json!({})), Ok(expected));
+}
+
+/// The packet types that the daemon said it takes and sends on this link.
+#[cfg(all(
+    feature = "files",
+    feature = "clipboard",
+    feature = "kvm",
+    feature = "notifications"
+))]
+fn lists(peer: &RawLinkPeer) -> [Vec<String>; 2] {
+    ["incomingCapabilities", "outgoingCapabilities"].map(|field| {
+        let list = peer.listed.body[field].as_array().expect("a list").iter();
+        list.map(|t| t.as_str().expect("a type").to_owned())
+            .collect()
+    })
+}
+
+#[cfg(all(
+    feature = "files",
+    feature = "clipboard",
+    feature = "kvm",
+    feature = "notifications"
+))]
+#[test]
+fn a_pause_wins_over_everything_and_forgets_nothing() {
+    let only_ping = [
+        vec!["kdeconnect.ping".to_owned()],
+        vec!["kdeconnect.ping".to_owned()],
+    ];
+    let mut daemon = DaemonGuard::start(DaemonOptions {
+        allow: &["files", "clipboard", "be-controlled", "notifications"],
+        ..DaemonOptions::default()
+    });
+    let ids = ["c", "d"].map(|c| c.repeat(32));
+    let connect = |id: &String| RawLinkPeer::connect_and_pair(&daemon, id, "Laptop");
+    let mut peers = ids.each_ref().map(connect);
+    let chosen = lists(&peers[0]);
+    assert_ne!(chosen, only_ping);
+    if cfg!(target_os = "linux") {
+        let args = json!({ "places": { "left": ids[0] } });
+        call(&daemon, "kvm", args).expect("placed");
+    }
+    let state = |daemon: &DaemonGuard| {
+        let device = daemon.find_device(&ids[0]).expect("the device");
+        device["features"]["files-send"].clone()
+    };
+    let is_paused = |daemon: &DaemonGuard| {
+        let answers = ["status", "settings", "devices"];
+        let answers = answers.map(|cmd| call(daemon, cmd, json!({})).expect(cmd)["paused"].clone());
+        assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+        answers[0] == true
+    };
+    let clipboard = || call(&daemon, "clipboard", json!({})).expect("clipboard")["sync"].clone();
+    assert_eq!((state(&daemon), clipboard()), (json!("on"), json!(true)));
+
+    let out = daemon.run_cli(&["pause", "on"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(is_paused(&daemon));
+    let is_connected = |id: &String| daemon.find_device(id).expect("device")["connected"] == true;
+    assert!(
+        !ids.iter().any(is_connected),
+        "each link ends before the answer"
+    );
+    wait_until("every link ends", || {
+        peers.iter().all(RawLinkPeer::is_closed)
+    });
+    assert_eq!(
+        (state(&daemon), clipboard()),
+        (json!("paused"), json!(false))
+    );
+    let features = call(&daemon, "features", json!({})).expect("features");
+    for entry in features["features"].as_array().expect("a list") {
+        assert_eq!(entry["devices"], json!([]), "{entry}");
+        assert_ne!(entry["state"], "on", "{entry}");
+    }
+
+    // They come back with only ping, and nothing else passes.
+    for peer in &mut peers {
+        peer.connect_again(&daemon);
+        assert_eq!(lists(peer), only_ping);
+    }
+    let mut text = Packet::ping(None);
+    text.packet_type = packet::TYPE_SHARE.to_owned();
+    text.body = Map::from_iter([("text".to_owned(), json!("a text"))]);
+    peers[0].send(&text);
+    let pings = || daemon.find_device(&ids[0]).expect("the device")["pings_received"].clone();
+    let before = pings();
+    peers[0].send(&Packet::ping(None));
+    wait_until("the ping after it", || pings() != before);
+    let files = call(&daemon, "files", json!({})).expect("files");
+    assert_eq!(files["transfers"], json!([]));
+    let send = json!({ "id": ids[0], "urls": ["https://example.org/"] });
+    let refused = call(&daemon, "send", send.clone()).expect_err("refused");
+    assert_eq!(refused.why.as_deref(), Some("paused"));
+
+    // `allow` is saved, and does not get through.
+    daemon.choose("deny", &ids[0], &["clipboard"]);
+    let args = json!({ "id": ids[0], "features": ["clipboard"] });
+    let allowed = call(&daemon, "allow", args).expect("saved");
+    assert_eq!(allowed["warningWhy"], "paused");
+    assert_eq!(allowed["features"]["clipboard"], "paused");
+    assert!(
+        daemon
+            .saved_choice(&ids[0])
+            .to_string()
+            .contains("\"clipboard\"")
+    );
+    assert!(!peers[0].is_closed(), "it has the same lists");
+    assert_eq!(clipboard(), json!(false));
+
+    // After it, each device has what it had. Not at once: what still waits from the changes before
+    // would also end the links.
+    thread::sleep(std::time::Duration::from_millis(1300));
+    assert!(daemon.run_cli(&["pause", "off"]).status.success());
+    wait_until("the links end for the new lists", || {
+        peers.iter().all(RawLinkPeer::is_closed)
+    });
+    for peer in &mut peers {
+        peer.connect_again(&daemon);
+        assert_eq!(lists(peer), chosen);
+    }
+    assert!(daemon.run_cli(&["pause", "on"]).status.success());
+
+    daemon.stop();
+    drop(peers);
+    let tmp = std::mem::replace(&mut daemon.tmp, DaemonGuard::new_temp());
+    let daemon = DaemonGuard::start_in(tmp, as_it_was());
+    assert!(is_paused(&daemon), "also after a restart");
+    let out = daemon.run_cli(&["status"]);
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.contains("everything is off for now"), "{out}");
+    let out = daemon.run_cli(&["devices"]);
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    let expected = [
+        "everything is off for now",
+        "may: clipboard, files, be-controlled, notifications\n",
+    ];
+    assert!(expected.iter().all(|part| out.contains(part)), "{out}");
+
+    let out = daemon.run_cli(&["pause", "off"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!is_paused(&daemon));
+    assert_eq!(state(&daemon), "on");
+    let clipboard = call(&daemon, "clipboard", json!({})).expect("clipboard");
+    assert_eq!(clipboard["sync"], true);
+    if cfg!(target_os = "linux") {
+        let kvm = call(&daemon, "kvm", json!({})).expect("kvm works after a start in a pause");
+        assert_eq!(kvm["neighbours"], json!({ "left": ids[0] }));
+    }
+    let refused = call(&daemon, "send", send).expect_err("refused");
+    assert_eq!(refused.code, ErrorCode::NotConnected, "sending works again");
+
+    // Off always works, on again only if it is saved.
+    break_config(&daemon);
+    let paused = call(&daemon, "pause", json!({ "on": true })).expect("paused");
+    assert_eq!(paused["warningWhy"], "not_saved");
+    assert!(is_paused(&daemon));
+    let refused = call(&daemon, "pause", json!({ "on": false })).expect_err("refused");
+    assert_eq!(refused.why.as_deref(), Some("not_saved"));
+    assert!(is_paused(&daemon));
+    assert_eq!(state(&daemon), "paused");
 }

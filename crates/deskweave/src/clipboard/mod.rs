@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use log::{debug, warn};
 use ring::digest;
+use serde_json::{Value, json};
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::changes::{self, Changes};
@@ -23,6 +24,8 @@ pub mod wayland;
 pub mod x11;
 
 pub const MAX_TEXT_BYTES: usize = 262_144;
+/// How much of a text the window can show.
+const MAX_SHOWN_CHARS: usize = 500;
 /// A clipboard manager saves a new image again within this time.
 const SAVED_AGAIN: Duration = Duration::from_secs(2);
 pub const PNG_SIGNATURE: &[u8; 8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -88,13 +91,41 @@ pub fn image_filename(now_ms: i64) -> String {
     format!("{now_ms}.png")
 }
 
-/// A change reported by the platform clipboard backend.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A change reported by the platform clipboard backend. With neither text nor image it is something
+/// else, or too large. An empty clipboard is an empty text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Change {
     pub text: Option<String>,
     pub image_png: Option<Vec<u8>>,
     pub concealed: bool,
 }
+
+impl Change {
+    pub fn empty() -> Self {
+        Self {
+            text: Some(String::new()),
+            ..Self::default()
+        }
+    }
+}
+
+/// What was copied last, for the window. Never the content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Current {
+    /// `text`, `image`, `hidden` (marked by a password manager), `other` or `none`.
+    kind: &'static str,
+    /// `None`: it was copied here.
+    device: Option<String>,
+    at: i64,
+    pixels: Option<[u8; 8]>,
+}
+
+const NOTHING: Current = Current {
+    kind: "none",
+    device: None,
+    at: 0,
+    pixels: None,
+};
 
 /// Pure clipboard sync state machine (no display or I/O).
 #[derive(Debug, Clone)]
@@ -108,6 +139,7 @@ pub struct Sync {
     /// Size in pixels of the image that last came from a device, and when.
     remote_image: Option<([u8; 8], Instant)>,
     last_change_ms: i64,
+    current: Current,
     /// Why the last image from or to a device did not arrive, for `deskweave clipboard`.
     pub notes: BTreeMap<String, String>,
     pub changes: Changes,
@@ -139,6 +171,7 @@ impl Sync {
             last_image: None,
             remote_image: None,
             last_change_ms: 0,
+            current: NOTHING,
             notes: BTreeMap::new(),
             changes: Changes::default(),
         }
@@ -175,10 +208,92 @@ impl Sync {
     pub fn set_sync(&mut self, enabled: bool) {
         self.sync = enabled;
         if !enabled {
-            self.last = None;
-            self.last_image = None;
-            self.last_change_ms = 0;
+            self.forget();
         }
+    }
+
+    /// What was copied until now goes to nobody any more.
+    pub fn forget(&mut self) {
+        self.last = None;
+        self.last_image = None;
+        self.last_change_ms = 0;
+        self.forget_current();
+    }
+
+    /// Nobody looks at the clipboard from here on.
+    pub fn forget_current(&mut self) {
+        self.set_current(NOTHING);
+    }
+
+    fn set_current(&mut self, current: Current) {
+        if self.current != current {
+            self.changes.mark(changes::CLIPBOARD);
+            self.current = current;
+        }
+    }
+
+    /// Every change of the clipboard, before any filter: also what is not sent.
+    pub fn saw(&mut self, change: &Change) {
+        let kind = match (&change.text, &change.image_png) {
+            _ if change.concealed => "hidden",
+            (Some(text), _) if text.is_empty() => return self.forget_current(),
+            (Some(text), _) if text.len() <= MAX_TEXT_BYTES => "text",
+            (None, Some(_)) => "image",
+            _ => "other",
+        };
+        // Wayland reports what we put there ourselves, and clipboard managers copy it again.
+        let is_same = || match (kind, &change.image_png) {
+            ("text", _) => self.last == change.text,
+            ("image", Some(png)) => {
+                self.current.pixels == image_pixels(png) && self.knows_image(png)
+            }
+            _ => false,
+        };
+        if self.current.kind == kind && is_same() {
+            return;
+        }
+        self.set_current(Current {
+            kind,
+            device: None,
+            at: packet::now_secs(),
+            pixels: change.image_png.as_deref().and_then(image_pixels),
+        });
+    }
+
+    /// The clipboard has this text or image of a device now.
+    pub fn is_from(&mut self, device: String, text: Option<String>, png: Option<&[u8]>) {
+        self.set_current(Current {
+            kind: if text.is_some() { "text" } else { "image" },
+            device: Some(device),
+            at: packet::now_secs(),
+            pixels: png.and_then(image_pixels),
+        });
+        if text.is_some() {
+            self.last = text; // something else may have been copied while it waited
+        }
+    }
+
+    /// The start of the text that a device sent, while it is what was copied last. `may`: whether that
+    /// device still has the right.
+    pub fn text_from_device(&self, may: impl FnOnce(&str) -> bool) -> Option<String> {
+        let is_it = self.current.kind == "text" && self.current.device.as_deref().is_some_and(may);
+        let text = self.last.as_ref().filter(|_| is_it)?;
+        Some(text.chars().take(MAX_SHOWN_CHARS).collect())
+    }
+
+    pub fn current_json(&self) -> Value {
+        let current = &self.current;
+        let pixels = |at: usize| {
+            let bytes = current.pixels?[at..at + 4].try_into().ok()?;
+            Some(u32::from_be_bytes(bytes))
+        };
+        json!({
+            "kind": current.kind,
+            "device": current.device,
+            "at": (current.at != 0).then_some(current.at),
+            "width": pixels(0),
+            "height": pixels(4),
+        })
     }
 
     pub fn set_send_concealed(&mut self, allowed: bool) {
@@ -266,11 +381,7 @@ impl Sync {
             debug!("clipboard: skipped concealed image");
             return None;
         }
-        // A clipboard manager saved the received image again: same picture, other bytes.
-        let is_saved_again = |(pixels, at): ([u8; 8], Instant)| {
-            Some(pixels) == image_pixels(png) && at.elapsed() < SAVED_AGAIN
-        };
-        if self.remote_image.is_some_and(is_saved_again) {
+        if self.is_saved_again(png) {
             return None;
         }
         self.last_image = Some(hash);
@@ -279,6 +390,17 @@ impl Sync {
             Packet::clipboard_file(&image_filename(now_ms)),
             Rc::from(png),
         ))
+    }
+
+    /// A clipboard manager saved the received image again: same picture, other bytes.
+    fn is_saved_again(&self, png: &[u8]) -> bool {
+        self.remote_image.is_some_and(|(pixels, at)| {
+            Some(pixels) == image_pixels(png) && at.elapsed() < SAVED_AGAIN
+        })
+    }
+
+    fn knows_image(&self, png: &[u8]) -> bool {
+        self.is_saved_again(png) || self.is_last_image(png)
     }
 
     pub fn is_last_image(&self, png: &[u8]) -> bool {
@@ -486,6 +608,19 @@ impl Backend {
         }
     }
 
+    /// The connection to the desktop is gone: nothing can be copied any more.
+    pub fn has_ended(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(b) => b.closed,
+            #[cfg(target_os = "linux")]
+            Self::Wayland(b) => b.has_ended(),
+            #[cfg(target_os = "macos")]
+            Self::Macos(_) => false,
+            Self::None { .. } => true,
+        }
+    }
+
     pub fn set_text(&mut self, text: &str) {
         match self {
             #[cfg(target_os = "linux")]
@@ -668,6 +803,9 @@ mod tests {
         assert_eq!(pkt.body_str("content"), Some("clip-text"));
         assert_eq!(pkt.body_i64("timestamp"), Some(12345));
 
+        s.forget();
+        assert!(s.on_link().is_none());
+        assert!(s.on_local_change("clip-text", false, 12346).is_some());
         s.set_sync(false);
         assert!(s.on_link().is_none());
     }
@@ -817,5 +955,98 @@ mod tests {
             packet::TYPE_CLIPBOARD_FILE
         ));
         assert!(is_clipboard_packet_type(packet::TYPE_CLIPBOARD_FILE));
+    }
+
+    fn copied(text: &str) -> Change {
+        Change {
+            text: Some(text.to_owned()),
+            ..Change::default()
+        }
+    }
+
+    fn kind(sync: &Sync) -> (String, bool) {
+        let current = sync.current_json();
+        let kind = current["kind"].as_str().expect("a kind");
+        (kind.to_owned(), current["device"] == "phone")
+    }
+
+    #[test]
+    fn a_text_is_shown_only_while_it_is_the_last_and_came_from_a_device() {
+        let png = [&PNG_SIGNATURE[..], &[0; 8], &[0, 0, 1, 0, 0, 0, 0, 9]].concat();
+        let image = |concealed| Change {
+            image_png: Some(png.clone()),
+            concealed,
+            ..Change::default()
+        };
+        let secret = Change {
+            concealed: true,
+            ..copied("secret")
+        };
+        let unknown = Change::default();
+        let mut sync = Sync::new_with_images(true, true, true, 1000);
+        assert_eq!(kind(&sync), ("none".to_owned(), false));
+        let mut told = sync.changes.subscribe();
+        for (change, expected) in [
+            (secret.clone(), "hidden"),
+            (image(true), "hidden"),
+            (image(false), "image"),
+            (unknown, "other"),
+            (copied(&"x".repeat(MAX_TEXT_BYTES + 1)), "other"),
+            (Change::empty(), "none"),
+            (copied("other"), "text"),
+        ] {
+            let text = sync.on_remote("from the phone").unwrap_or_default();
+            sync.is_from("phone".to_owned(), Some(text), None);
+            assert_eq!(kind(&sync), ("text".to_owned(), true));
+            assert_eq!(
+                sync.text_from_device(|_| true).as_deref(),
+                Some("from the phone")
+            );
+            assert_eq!(sync.text_from_device(|_| false), None, "it lost the right");
+            told.mark_unchanged();
+            sync.saw(&change);
+            assert!(told.has_changed().expect("open"), "a window is told");
+            // As the daemon does next: also a marked text is known then, and must not be shown.
+            if let Some(text) = &change.text {
+                sync.on_local_change(text, change.concealed, 1);
+            }
+            assert_eq!(kind(&sync), (expected.to_owned(), false));
+            assert_eq!(sync.text_from_device(|_| true), None, "after {expected}");
+            sync.last = None;
+        }
+
+        // The same again is no news: Wayland and clipboard managers report what we put there.
+        sync.is_from("phone".to_owned(), Some("a".to_owned()), None);
+        sync.saw(&copied("a"));
+        assert_eq!(kind(&sync), ("text".to_owned(), true));
+        sync.saw(&secret);
+        sync.saw(&copied("a"));
+        assert_eq!(kind(&sync), ("text".to_owned(), false), "copied here since");
+        sync.on_remote_image(png.clone()).expect("new");
+        sync.is_from("phone".to_owned(), None, Some(&png));
+        assert_eq!(sync.text_from_device(|_| true), None, "not the text before");
+        for bytes in [png.clone(), [&png[..], b"saved again"].concat()] {
+            sync.saw(&Change {
+                image_png: Some(bytes),
+                ..Change::default()
+            });
+            assert_eq!(kind(&sync), ("image".to_owned(), true));
+        }
+        let current = sync.current_json();
+        assert_eq!(
+            (&current["width"], &current["height"]),
+            (&json!(256), &json!(9))
+        );
+
+        // Something was copied while the text of a device waited for its turn.
+        sync.on_remote("late").expect("new");
+        sync.on_local_change("meanwhile", false, 2);
+        sync.is_from("phone".to_owned(), Some("late".to_owned()), None);
+        assert_eq!(sync.text_from_device(|_| true).as_deref(), Some("late"));
+        sync.is_from("phone".to_owned(), Some("\u{e4}".repeat(600)), None);
+        assert_eq!(sync.text_from_device(|_| true), Some("\u{e4}".repeat(500)));
+        sync.set_sync(false);
+        assert_eq!(kind(&sync), ("none".to_owned(), false));
+        assert_eq!(sync.text_from_device(|_| true), None);
     }
 }

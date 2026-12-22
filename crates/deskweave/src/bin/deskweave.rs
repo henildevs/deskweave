@@ -48,6 +48,7 @@ Commands:
   features [--json]                 Show which devices may use what
   feature off <word>                Take a feature away from all devices
   feature on|off mdns               Turn finding devices by mDNS on or off
+  pause on|off                      Turn everything off for now, or on again
 With a phone:
   allow <device> notifications      show its notifications here
   notifications                     Show the notifications of your phones
@@ -61,6 +62,7 @@ Options: --version, --help";
 /// Without the code itself: the user has to read it on the other device.
 const HOW_TO_ACCEPT: &str = "  \
 To accept, type the code that the other device shows:  deskweave accept <code>";
+const PAUSED: &str = "everything is off for now; to go on, type:  deskweave pause off";
 const MIN_ID_LEN: usize = 32;
 
 /// 5,000 characters and a line end. The daemon counts the characters.
@@ -84,7 +86,7 @@ fn answer_timeout(cmd: &str) -> Duration {
     // They may have to wait for a sleeping disk, another device, or until everything is closed.
     if matches!(
         cmd,
-        "send" | "files" | "allow" | "deny" | "feature" | "connect"
+        "send" | "files" | "allow" | "deny" | "feature" | "connect" | "pause"
     ) {
         SEND_TIMEOUT
     } else {
@@ -232,9 +234,13 @@ fn ambiguous(error: &str, devices: &[&Value]) -> ExitCode {
 }
 
 fn all_devices(sock_path: &Path) -> Result<Vec<Value>, ExitCode> {
+    devices_and_pause(sock_path).map(|(devices, _)| devices)
+}
+
+fn devices_and_pause(sock_path: &Path) -> Result<(Vec<Value>, bool), ExitCode> {
     let mut result = call_daemon(sock_path, "devices", Map::new())?;
     match result["devices"].take() {
-        Value::Array(devices) => Ok(devices),
+        Value::Array(devices) => Ok((devices, result["paused"] == true)),
         _ => {
             eprintln!("error: bad response from deskweaved");
             Err(ExitCode::from(1))
@@ -380,6 +386,9 @@ fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
                 udp.to_string()
             };
             let mdns_str = if mdns_on { "on" } else { "off" };
+            if result["paused"] == true {
+                println!("{PAUSED}");
+            }
             println!("device {name} ({id}), tcp {tcp}, udp {udp_str}, mdns {mdns_str}");
             let addr_list: Vec<&str> = addrs.iter().filter_map(Value::as_str).collect();
             if addr_list.is_empty() {
@@ -416,8 +425,8 @@ fn cmd_stop(sock_path: &Path) -> ExitCode {
 }
 
 fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
-    let devices = match all_devices(sock_path) {
-        Ok(devices) => devices,
+    let (devices, is_paused) = match devices_and_pause(sock_path) {
+        Ok(answer) => answer,
         Err(code) => return code,
     };
 
@@ -425,6 +434,9 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
         return print_json(&Value::Array(devices));
     }
 
+    if is_paused {
+        println!("{PAUSED}");
+    }
     if devices.is_empty() {
         println!("no devices");
         return ExitCode::SUCCESS;
@@ -459,10 +471,10 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The words that a device may use. IDs stand in the note only where the parts of a word differ.
+/// The words that a device may use, also if they are off for now. IDs stand in the note only where the parts of a word differ.
 fn allowed(entry: &Value) -> impl Iterator<Item = (&'static Word, String)> {
     WORDS.iter().filter_map(move |word| {
-        let is_off = |id: &&&str| entry["features"][**id] != "on";
+        let is_off = |id: &&&str| !matches!(text(&entry["features"], id), "on" | "paused");
         let off: Vec<&str> = word.features.iter().filter(is_off).copied().collect();
         match off.len() {
             0 => Some((word, String::new())),
@@ -715,6 +727,7 @@ fn feature_state(entry: &Value) -> &str {
     match text(entry, "state") {
         "locked" => "locked off",
         "not-built" => "not built in",
+        "paused" => "off for now",
         state => state,
     }
 }
@@ -1304,6 +1317,24 @@ fn main() -> ExitCode {
         },
         ["features", "--json"] => match sock_path() {
             Ok(p) => cmd_features(&p, true),
+            Err(code) => code,
+        },
+        ["pause"] => missing_arg(),
+        ["pause", switch @ ("on" | "off")] => match sock_path() {
+            Ok(p) => {
+                let args = Map::from_iter([("on".to_owned(), json!(*switch == "on"))]);
+                match call_daemon(&p, "pause", args) {
+                    Ok(result) if result["paused"] == true => {
+                        println!("{PAUSED}");
+                        ExitCode::SUCCESS
+                    }
+                    Ok(_) => {
+                        println!("everything is on again as before");
+                        ExitCode::SUCCESS
+                    }
+                    Err(code) => code,
+                }
+            }
             Err(code) => code,
         },
         ["feature"] | ["feature", "on" | "off"] => missing_arg(),

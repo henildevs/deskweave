@@ -114,7 +114,7 @@ async fn run(
     mgr.shutdown().await;
 }
 
-async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
+pub(super) async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
     match ev {
         KvmEvent::PeerReady {
             device_id,
@@ -126,7 +126,15 @@ async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
             mgr.on_peer_ready(device_id, peer_ip, lane_keys, tx, takes_enter)
                 .await;
         }
-        KvmEvent::LinkLost { device_id } => mgr.on_link_lost(&device_id).await,
+        KvmEvent::LinkLost {
+            device_id,
+            may_control,
+        } => {
+            if may_control && mgr.is_driving_device(&device_id) {
+                mgr.remember_end("lost");
+            }
+            mgr.on_link_lost(&device_id).await;
+        }
         KvmEvent::IncomingPacket { device_id, packet } => {
             mgr.handle_packet(&device_id, packet).await;
         }

@@ -74,6 +74,13 @@ Fits none of your devices: notifications
 | `(off)` | no paired device may use it (`mdns`: you turned it off) |
 | `(locked off)` | your administrator turned it off. If only a part is locked, the line ends with, for example, `; files-send is locked off` |
 | `(not built in)` | this program was built without it |
+| `(off for now)` | you turned everything off with `pause on` |
+
+## Everything off for now
+
+`deskweave pause on` turns everything off for all devices, also what is on its way. They stay paired
+and connected, but may do nothing. `deskweave pause off` brings back what each one may use. A pause
+lasts over a restart. What you `allow` during a pause works after it.
 
 ## Coming from an older version
 

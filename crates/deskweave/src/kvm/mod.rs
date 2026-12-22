@@ -500,6 +500,10 @@ impl KvmManager {
     /// The daemon stops.
     pub async fn shutdown(&mut self) {
         self.go_home("the daemon stops", None).await;
+        // No `return`, which says that all is well: the end of the link tells the other computer.
+        let peers = self.peers.values_mut();
+        let ops: Vec<_> = peers.flat_map(|p| p.receiver.end_session()).collect();
+        self.apply_ops(&ops).await;
         self.stop_receiving().await;
         self.close_capture("the daemon stops".to_owned()).await;
     }
@@ -553,6 +557,9 @@ impl KvmManager {
         tx: WeakUnboundedSender<LinkMsg>,
         takes_enter: bool,
     ) {
+        if self.is_driving_device(&device_id) {
+            self.remember_end("lost");
+        }
         self.on_link_lost(&device_id).await;
         let peer = PeerState {
             peer_ip,

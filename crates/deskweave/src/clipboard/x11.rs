@@ -57,6 +57,8 @@ struct IncomingRead {
     in_incr: bool,
     data_done: bool,
     oversized: bool,
+    /// Neither text nor an image that we want, or its owner does not give it.
+    is_other: bool,
     max_bytes: usize,
     buf: Vec<u8>,
     kind: ReadKind,
@@ -71,6 +73,7 @@ impl IncomingRead {
             in_incr: false,
             data_done: false,
             oversized: false,
+            is_other: false,
             max_bytes: MAX_TEXT_BYTES,
             buf: Vec::new(),
             kind: ReadKind::Text(TextFormat::Utf8),
@@ -99,6 +102,12 @@ impl IncomingRead {
     }
 
     fn into_change(self) -> Change {
+        if self.is_other {
+            return Change {
+                concealed: self.hint_concealed,
+                ..Change::default()
+            };
+        }
         match self.kind {
             ReadKind::Text(fmt) => {
                 let text = if self.oversized {
@@ -161,7 +170,7 @@ pub struct X11Backend {
     owned: Option<OwnedSelection>,
     incoming: Option<IncomingRead>,
     outgoing_incr: HashMap<(Window, Atom), OutgoingIncr>,
-    closed: bool,
+    pub closed: bool,
 }
 
 impl X11Backend {
@@ -227,7 +236,9 @@ impl X11Backend {
             &conn,
             window,
             atoms.clipboard,
-            SelectionEventMask::SET_SELECTION_OWNER,
+            SelectionEventMask::SET_SELECTION_OWNER
+                | SelectionEventMask::SELECTION_WINDOW_DESTROY
+                | SelectionEventMask::SELECTION_CLIENT_CLOSE,
         )
         .map_err(|e| format!("xfixes select_selection_input failed: {e}"))?;
 
@@ -256,6 +267,7 @@ impl X11Backend {
         })
     }
 
+    /// If the connection ends, the last change is an empty clipboard.
     pub async fn next_change(&mut self) -> Change {
         if self.closed {
             return std::future::pending().await;
@@ -265,7 +277,7 @@ impl X11Backend {
                 return change;
             }
             if self.closed {
-                return std::future::pending().await;
+                return Change::empty();
             }
             let wait_res = self.async_fd.readable().await;
             match wait_res {
@@ -275,34 +287,24 @@ impl X11Backend {
                 Err(e) => {
                     warn!("clipboard: X11 fd wait failed: {e}");
                     self.closed = true;
-                    return std::future::pending().await;
+                    return Change::empty();
                 }
             }
         }
     }
 
     pub fn set_text(&mut self, text: &str) {
-        if self.closed {
-            return;
-        }
-        self.owned = Some(OwnedSelection::Text(text.to_owned()));
-        self.outgoing_incr.clear();
-        if let Err(e) =
-            self.conn
-                .set_selection_owner(self.window, self.atoms.clipboard, x11rb::CURRENT_TIME)
-        {
-            debug!("clipboard: X11 set_selection_owner failed: {e}");
-            return;
-        }
-        let _ = self.conn.flush();
+        self.own(OwnedSelection::Text(text.to_owned()));
     }
 
     pub fn set_image(&mut self, png: &[u8]) {
-        if self.closed {
-            return;
-        }
-        self.owned = Some(OwnedSelection::ImagePng(png.to_vec()));
+        self.own(OwnedSelection::ImagePng(png.to_vec()));
+    }
+
+    fn own(&mut self, content: OwnedSelection) {
+        self.owned = Some(content);
         self.outgoing_incr.clear();
+        self.incoming = None; // what was copied before this is old now
         if let Err(e) =
             self.conn
                 .set_selection_owner(self.window, self.atoms.clipboard, x11rb::CURRENT_TIME)
@@ -333,12 +335,17 @@ impl X11Backend {
     fn handle_event(&mut self, ev: Event) -> Option<Change> {
         match ev {
             Event::XfixesSelectionNotify(ev) => {
-                if ev.selection == self.atoms.clipboard
-                    && ev.owner != self.window
-                    && ev.owner != x11rb::NONE
-                {
-                    self.start_read();
+                if ev.selection != self.atoms.clipboard {
+                    return None;
                 }
+                self.incoming = None;
+                if ev.owner == self.window {
+                    return None;
+                }
+                if ev.owner == x11rb::NONE {
+                    return Some(Change::empty());
+                }
+                self.start_read();
                 None
             }
             Event::SelectionNotify(ev) => self.handle_selection_notify(ev),
@@ -490,7 +497,7 @@ impl X11Backend {
                 }
                 None => {
                     if let Some(ref mut read) = self.incoming {
-                        read.data_done = true;
+                        (read.data_done, read.is_other) = (true, true);
                     }
                     let _ = self.conn.flush();
                     return self.maybe_finish_read();
@@ -542,7 +549,7 @@ impl X11Backend {
                     return None;
                 }
                 if let Some(ref mut read) = self.incoming {
-                    read.data_done = true;
+                    (read.data_done, read.is_other) = (true, true);
                 }
                 return self.maybe_finish_read();
             }
@@ -563,6 +570,8 @@ impl X11Backend {
                     } else {
                         read.push_bytes(&reply.value);
                     }
+                } else {
+                    read.is_other = true;
                 }
                 read.data_done = true;
             }

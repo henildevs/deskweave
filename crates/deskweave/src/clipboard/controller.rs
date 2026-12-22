@@ -34,9 +34,10 @@ use crate::payload::{self, PayloadError, PayloadLimits, PayloadState};
 #[cfg(not(target_os = "macos"))]
 const IMAGE_SETTLES: Duration = Duration::from_millis(300);
 
+/// What a device sent, with its ID.
 enum ClipboardCmd {
-    Text(String),
-    Image(Vec<u8>),
+    Text(String, String),
+    Image(String, Vec<u8>),
 }
 
 pub struct ClipboardController {
@@ -172,7 +173,13 @@ impl ClipboardController {
         } else if !sync.notes.is_empty() {
             obj["why"] = json!("image_failed");
         }
+        obj["last"] = sync.current_json();
         obj
+    }
+
+    pub fn text_from_device(&self, registry: &Registry) -> Option<String> {
+        let may = |device: &str| registry.allows(device, features::CLIPBOARD);
+        self.sync.borrow().text_from_device(may)
     }
 
     fn start_backend(&self, link_ctx: &Rc<LinkContext>) {
@@ -254,14 +261,19 @@ impl ClipboardController {
         self.start_backend(link_ctx);
     }
 
+    /// What was copied until now goes to nobody any more.
+    pub fn forget(&self) {
+        self.sync.borrow_mut().forget();
+    }
+
     /// Ends all images on their way, from and to every device, and waits for that.
     pub async fn end_transfers(&self) {
         self.transfers.stop().await;
     }
 
-    fn send_to_backend(&self, text: String) {
+    fn send_to_backend(&self, device: String, text: String) {
         if let Some(ref tx) = *self.cmd_tx.borrow() {
-            let _ = tx.send(ClipboardCmd::Text(text));
+            let _ = tx.send(ClipboardCmd::Text(device, text));
         }
     }
 
@@ -284,19 +296,23 @@ impl ClipboardController {
 
     fn handle_event(&self, ev: ClipboardEvent, link_ctx: &Rc<LinkContext>) {
         match ev {
-            ClipboardEvent::Incoming { content } => {
+            ClipboardEvent::Incoming { device_id, content } => {
                 let to_set = self.sync.borrow_mut().on_remote(&content);
                 if let Some(text) = to_set {
-                    self.send_to_backend(text);
+                    self.send_to_backend(device_id, text);
                 }
             }
-            ClipboardEvent::IncomingConnect { content, timestamp } => {
+            ClipboardEvent::IncomingConnect {
+                device_id,
+                content,
+                timestamp,
+            } => {
                 let to_set = self
                     .sync
                     .borrow_mut()
                     .on_remote_connect(&content, timestamp);
                 if let Some(text) = to_set {
-                    self.send_to_backend(text);
+                    self.send_to_backend(device_id, text);
                 }
             }
             ClipboardEvent::IncomingFile {
@@ -349,7 +365,7 @@ impl ClipboardController {
                     if let Some(png) = to_set {
                         clipboard::log_received_image(byte_len, &device_id);
                         if let Some(tx) = cmd_tx {
-                            let _ = tx.send(ClipboardCmd::Image(png));
+                            let _ = tx.send(ClipboardCmd::Image(device_id, png));
                         }
                     }
                 });
@@ -445,6 +461,22 @@ fn handle_local_change(
     }
 }
 
+fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: ClipboardCmd) {
+    if backend.has_ended() {
+        return;
+    }
+    match cmd {
+        ClipboardCmd::Text(device, text) => {
+            backend.set_text(&text);
+            sync.borrow_mut().is_from(device, Some(text), None);
+        }
+        ClipboardCmd::Image(device, png) => {
+            backend.set_image(&png);
+            sync.borrow_mut().is_from(device, None, Some(&png));
+        }
+    }
+}
+
 async fn run_clipboard_backend(
     mut backend: ClipboardBackend,
     sync: Rc<RefCell<clipboard::Sync>>,
@@ -459,15 +491,16 @@ async fn run_clipboard_backend(
         let active = *peer_active_rx.borrow();
         if !active {
             backend.reset_poll_interval();
+            sync.borrow_mut().forget_current();
         }
         tokio::select! {
             change = backend.next_change(), if active => {
+                sync.borrow_mut().saw(&change);
                 handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
             }
             msg = cmd_rx.recv() => {
                 match msg {
-                    Some(ClipboardCmd::Text(text)) => backend.set_text(&text),
-                    Some(ClipboardCmd::Image(png)) => backend.set_image(&png),
+                    Some(cmd) => put(&mut backend, &sync, cmd),
                     None => break,
                 }
             }
@@ -493,12 +526,13 @@ async fn run_clipboard_backend(
                 let settled = tokio::time::sleep_until(due.unwrap_or_else(Instant::now));
                 tokio::select! {
                     change = &mut next_change => {
+                        sync.borrow_mut().saw(&change);
                         if change.image_png.is_some() {
                             let due = due.unwrap_or_else(|| Instant::now() + IMAGE_SETTLES);
                             held = Some((change, due));
                             break None;
                         }
-                        if change.text.is_some() {
+                        if change.text.as_ref().is_some_and(|text| !text.is_empty()) {
                             held = None;
                         }
                         handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
@@ -518,8 +552,7 @@ async fn run_clipboard_backend(
         };
         held = None; // what a device sent is newer
         match cmd {
-            Some(ClipboardCmd::Text(text)) => backend.set_text(&text),
-            Some(ClipboardCmd::Image(png)) => backend.set_image(&png),
+            Some(cmd) => put(&mut backend, &sync, cmd),
             None => break,
         }
     }

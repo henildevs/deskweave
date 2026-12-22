@@ -174,6 +174,9 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   changes it. A change closes the link of the device, so all that belongs to a link ends in the way
   it always does. For users: [features.md](features.md).
 
+  A pause (`set_paused`, plan 06a) wins over every choice and forgets none: `allows` says no to
+  everything, and each link starts again with only ping. It lasts over a restart.
+
   The core cannot be switched off: identity, discovery broadcast, links, pairing and the
   control socket. Payload transfer is built when a feature that uses it is built.
   Received files go to Downloads or the folder that the user chose, and nowhere else.
@@ -206,6 +209,9 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - An error, and a problem in a status, can have a `why` beside its text: one word of the list in
   `docs/plan/06-window.md`, for programs that have words of their own. An unknown word, topic or
   field is ignored.
+- `clipboard` with `"show": true` gives the text that was copied last, if a device sent it and
+  nothing was copied since. A text or link that somebody shared is in `files` and `files-text`. No
+  other answer, no log and no watcher's line has copied text.
 
 ## 7. Files and folders
 

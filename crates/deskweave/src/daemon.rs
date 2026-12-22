@@ -352,18 +352,14 @@ async fn change_section(
     app: &AppState,
     section: &str,
     turns_on: bool,
-    edit: impl FnOnce(&mut Config) -> Result<(), Refusal>,
+    edit: &dyn Fn(&mut Config) -> Result<(), Refusal>,
 ) -> Result<Option<Reason>, Refusal> {
     let _one_at_a_time = app.changing.lock().await;
     let mut config = app.features.stored();
     edit(&mut config)?;
     let mut warning = None;
     if let Err(e) = identity::save_section(&app.config_dir, &config, section) {
-        if turns_on {
-            return Err(Refusal(ErrorCode::BadState, e.0, Some("not_saved")));
-        }
-        let text = format!("it will be on again after a restart: {}", e.0);
-        warning = Some(Reason::new("not_saved", text));
+        warning = Some(not_saved(turns_on, &e.0)?);
     }
     app.features.store(config);
     let slow = apply_settings(app, &[section], turns_on).await;
@@ -382,7 +378,7 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     #[cfg(feature = "clipboard")]
     app.clipboard.drop_notes(&app.link_ctx.registry.borrow());
     #[cfg(feature = "mdns")]
-    if also.contains(&"mdns") {
+    if also.contains(&"mdns") || before.mdns != config.mdns {
         if !config.mdns {
             let mdns = app.mdns.take();
             if let Some(mdns) = mdns {
@@ -427,53 +423,111 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
 
 /// Lets paired devices use features, or takes them away: saves it, tells the modules, and gives
 /// each device a new link if it has to learn other lists. Returns what the user should know.
+/// During a pause it is only saved.
 async fn set_allowed(
     app: &Rc<AppState>,
     devices: &[String],
     ids: &[&'static str],
     on: bool,
 ) -> Result<Option<Reason>, Refusal> {
-    let _one_at_a_time = app.changing.lock().await;
-    let mut notes: Vec<Reason> = Vec::new();
+    let change = |registry: &mut Registry| {
+        let mut notes = Vec::new();
+        for device in devices {
+            if let Err(e) = registry.trust.set_allowed(device, ids, on) {
+                notes.push(not_saved(on, &e.to_string())?);
+            }
+        }
+        if on && app.features.is_paused() {
+            let text = "everything is off for now; it works after:  deskweave pause off";
+            notes.push(Reason::new("paused", text));
+        }
+        Ok(notes)
+    };
+    change_rights(app, devices, ids, on, &change).await
+}
+
+/// Turns everything off for now, or on again: for all devices what [`set_allowed`] does for one.
+async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reason>, Refusal> {
+    let devices: Vec<String> = {
+        let registry = app.link_ctx.registry.borrow();
+        registry.trust.iter().map(|d| d.device_id.clone()).collect()
+    };
+    let ids: Vec<&'static str> = features::FEATURES.iter().map(|f| f.id).collect();
+    let change = |_registry: &mut Registry| {
+        let mut config = app.features.stored();
+        config.paused = paused;
+        let mut notes = Vec::new();
+        if let Err(e) = identity::save_section(&app.config_dir, &config, "paused") {
+            notes.push(not_saved(!paused, &e.0)?);
+        }
+        app.features.store(config);
+        // If it is on again before the modules hear of it, what was copied meanwhile must not go out.
+        #[cfg(feature = "clipboard")]
+        {
+            app.clipboard.forget();
+            _registry.changes.mark(changes::CLIPBOARD);
+        }
+        Ok(notes)
+    };
+    change_rights(app, &devices, &ids, !paused, &change).await
+}
+
+/// What cannot be saved is not turned on. Turning off works, with a warning.
+fn not_saved(turns_on: bool, error: &str) -> Result<Reason, Refusal> {
+    if turns_on {
+        let msg = format!("cannot save it: {error}");
+        return Err(Refusal(ErrorCode::BadState, msg, Some("not_saved")));
+    }
+    let text = format!("it will be on again after a restart: {error}");
+    Ok(Reason::new("not_saved", text))
+}
+
+/// The one way in which rights change: `change` closes or opens the gate, and what follows from it
+/// is done here.
+async fn change_rights(
+    app: &Rc<AppState>,
+    devices: &[String],
+    ids: &[&'static str],
+    on: bool,
+    change: &dyn Fn(&mut Registry) -> Result<Vec<Reason>, Refusal>,
+) -> Result<Option<Reason>, Refusal> {
     #[cfg(feature = "clipboard")]
     let mut lost_images = false;
     let mut closed = Vec::new();
-    for device in devices {
+    let mut broken_off = false;
+    let mut notes = {
         let mut reg = app.link_ctx.registry.borrow_mut();
-        let had = |reg: &Registry| {
+        let had = |reg: &Registry, device: &String| {
             let had = ids.iter().filter(|id| reg.allows(device, id));
             had.copied().collect::<Vec<_>>()
         };
-        let before = had(&reg);
-        #[cfg(feature = "files")]
-        let is_busy = app.files.as_ref().is_ok_and(|files| files.is_busy(device));
-        #[cfg(not(feature = "files"))]
-        let is_busy = false;
+        let before: Vec<_> = devices.iter().map(|device| had(&reg, device)).collect();
         // From here on the gate is closed, or open.
-        if let Err(e) = reg.trust.set_allowed(device, ids, on) {
-            if on {
-                let msg = format!("cannot save it: {e}");
-                return Err(Refusal(ErrorCode::BadState, msg, Some("not_saved")));
-            }
-            let text = format!("it will be on again after a restart: {e}");
-            notes.push(Reason::new("not_saved", text));
-        }
-        let after = had(&reg);
-        let lost = before.into_iter().filter(|id| !after.contains(id));
-        let lost: Vec<_> = lost.collect();
-        #[cfg(feature = "clipboard")]
-        (lost_images |= lost.contains(&features::CLIPBOARD_IMAGES));
-        reg.take_away(device, &lost);
-        // Before anything waits: until its link ends, a mouse on the lane still works.
-        let address = reg.close_outdated_link(device);
-        if address.is_some() && is_busy {
-            let msg = "files were on their way; the rest may not arrive: deskweave files";
-            notes.push(Reason::new("broken_off", msg));
+        let notes = change(&mut reg)?;
+        for (device, before) in devices.iter().zip(before) {
+            #[cfg(feature = "files")]
+            let is_busy = app.files.as_ref().is_ok_and(|files| files.is_busy(device));
+            #[cfg(not(feature = "files"))]
+            let is_busy = false;
+            let after = had(&reg, device);
+            let lost = before.into_iter().filter(|id| !after.contains(id));
+            let lost: Vec<_> = lost.collect();
+            #[cfg(feature = "clipboard")]
+            (lost_images |= lost.contains(&features::CLIPBOARD_IMAGES));
+            reg.take_away(device, &lost);
+            // Before anything waits: until its link ends, a mouse on the lane still works.
+            let address = reg.close_outdated_link(device);
+            broken_off |= address.is_some() && is_busy;
+            closed.push((device.clone(), address));
         }
         reg.changes.mark(changes::DEVICES);
-        closed.push((device.clone(), address));
-    }
+        notes
+    };
     let closed_at = Instant::now();
+    if broken_off {
+        let msg = "files were on their way; they may not arrive";
+        notes.push(Reason::new("broken_off", msg));
+    }
 
     let sections = ids.iter().filter_map(|id| features::find(id).ok());
     let sections: Vec<_> = sections.map(|f| f.section).collect();
@@ -483,7 +537,10 @@ async fn set_allowed(
     if lost_images {
         app.clipboard.end_transfers().await;
     }
+    // Only now: another change can wait for a slow disk or for the user, and the gate must not.
+    let one_at_a_time = app.changing.lock().await;
     notes.extend(apply_settings(app, also, on).await);
+    drop(one_at_a_time);
     for (device, address) in closed {
         let wait = CALL_AGAIN_AFTER.saturating_sub(closed_at.elapsed());
         tokio::task::spawn_local(link_again(Rc::clone(app), device, address, wait));
@@ -622,7 +679,7 @@ async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value
             config.mdns = on;
             Ok(())
         };
-        change_section(app, id, on, switch).await?
+        change_section(app, id, on, &switch).await?
     } else {
         let ids = app.features.choose(id, on)?;
         if on {
@@ -698,7 +755,7 @@ async fn choice_command(
 /// The `clipboard` command: changes the setting if asked to, and returns the status.
 #[cfg(feature = "clipboard")]
 async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
-    only(req, &["sendConcealed"])?;
+    only(req, &["sendConcealed", "show"])?;
     let mut warning = None;
     if let Some(on) = req.args.get("sendConcealed") {
         let msg = || {
@@ -710,9 +767,13 @@ async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, 
             config.clipboard.send_concealed = on;
             Ok(())
         };
-        warning = change_section(app, "clipboard", on, switch).await?;
+        warning = change_section(app, "clipboard", on, &switch).await?;
     }
-    let status = app.clipboard.status_json(&app.link_ctx.registry.borrow());
+    let registry = app.link_ctx.registry.borrow();
+    let mut status = app.clipboard.status_json(&registry);
+    if req.args.get("show") == Some(&json!(true)) {
+        status["text"] = json!(app.clipboard.text_from_device(&registry));
+    }
     Ok(with_warning(status, warning))
 }
 
@@ -728,21 +789,95 @@ async fn files_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refu
         )?;
     }
     if let Some(folder) = req.args.get("folder") {
-        let folder = folder
-            .as_str()
-            .filter(|f| f.is_empty() || f.starts_with('/'));
-        let folder = folder.ok_or_else(|| bad_args("'folder' must be an absolute path"))?;
-        if !folder.is_empty() && !Files::is_folder(folder).await {
-            let msg = "there is no such folder".to_owned();
-            return Err(Refusal(ErrorCode::BadArgs, msg, Some("folder_missing")));
-        }
-        change_section(app, "files", true, |config| {
-            folder.clone_into(&mut config.files.folder);
-            Ok(())
-        })
-        .await?;
+        change_folder(app, folder).await?;
     }
     Ok(files.status().await)
+}
+
+/// Received files go there from now on. An empty one stands for Downloads.
+#[cfg(feature = "files")]
+async fn change_folder(app: &AppState, folder: &Value) -> Result<(), Refusal> {
+    let folder = folder
+        .as_str()
+        .filter(|f| f.is_empty() || f.starts_with('/'));
+    let folder = folder.ok_or_else(|| {
+        let msg = "'folder' must be an absolute path".to_owned();
+        Refusal(ErrorCode::BadArgs, msg, None)
+    })?;
+    if !folder.is_empty() && !Files::is_folder(folder).await {
+        let msg = "there is no such folder".to_owned();
+        return Err(Refusal(ErrorCode::BadArgs, msg, Some("folder_missing")));
+    }
+    change_section(app, "files", true, &|config| {
+        folder.clone_into(&mut config.files.folder);
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}
+
+/// The `settings` command: changes one setting of this computer if asked to, and returns them.
+async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let bad_args = |msg: String| Refusal(ErrorCode::BadArgs, msg, None);
+    if req.args.len() > 1 {
+        return Err(bad_args("change one setting per request".to_owned()));
+    }
+    if let Some((what, value)) = req.args.iter().next() {
+        let text = value.as_str().unwrap_or_default().trim();
+        let section = match what.as_str() {
+            "name" if !text.is_empty() && packet::sanitize_name(text) == text => "deviceName",
+            "look" if identity::LOOKS.contains(&text) => "look",
+            "name" => {
+                let msg = "a name has 1 to 32 characters, and none of \" ' , ; : . ! ? ( ) [ ] < >";
+                return Err(bad_args(msg.to_owned()));
+            }
+            "look" => {
+                let looks = identity::LOOKS.join(", ");
+                return Err(bad_args(format!("'look' must be one of: {looks}")));
+            }
+            #[cfg(feature = "files")]
+            "folder" => "files",
+            _ => return Err(bad_args(format!("unknown setting '{what}'"))),
+        };
+        #[cfg(feature = "files")]
+        if section == "files" {
+            change_folder(app, value).await?;
+        }
+        if section != "files" {
+            change_section(app, section, true, &|config| {
+                let old = if section == "look" {
+                    &mut config.look
+                } else {
+                    &mut config.name
+                };
+                text.clone_into(old);
+                Ok(())
+            })
+            .await?;
+        }
+    }
+    let config = app.features.stored();
+    let name = &app.link_ctx.identity.device_name;
+    let mut settings = json!({
+        "name": name,
+        "look": config.look,
+        "folder": config.files.folder,
+        "paused": config.paused,
+    });
+    if config.name != *name {
+        settings["newName"] = json!(config.name);
+    }
+    Ok(settings)
+}
+
+/// The `pause` command.
+async fn pause_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value, Refusal> {
+    let on = req.args.get("on").and_then(Value::as_bool);
+    let on = on.ok_or_else(|| Refusal(ErrorCode::BadArgs, missing("on"), None))?;
+    let warning = set_paused(app, on).await?;
+    // Somebody may have changed it again while this waited.
+    let paused = app.features.is_paused();
+    Ok(with_warning(json!({ "paused": paused }), warning))
 }
 
 /// The `send` command: sends files and links to one device.
@@ -793,7 +928,7 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
             let msg = "device is not paired".to_owned();
             return Err(Refusal(ErrorCode::NotFound, msg, None));
         }
-        change_section(app, "kvm", true, |config| {
+        change_section(app, "kvm", true, &|config| {
             let neighbours = &mut config.kvm.neighbours;
             neighbours.retain(|_, placed| placed != device);
             neighbours.insert(edge.to_owned(), device.to_owned());
@@ -813,7 +948,7 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
     if let Some(device) = unplace {
         let device = device.as_str();
         let device = device.ok_or_else(|| bad_args("'unplace' must be a device ID"))?;
-        warning = change_section(app, "kvm", false, |config| {
+        warning = change_section(app, "kvm", false, &|config| {
             let neighbours = &mut config.kvm.neighbours;
             let before = neighbours.len();
             neighbours.retain(|_, placed| placed != device);
@@ -836,7 +971,7 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
         if adds {
             app.features.check(features::KVM_SEND)?;
         }
-        warning = change_section(app, "kvm", adds, |config| {
+        warning = change_section(app, "kvm", adds, &|config| {
             let registry = app.link_ctx.registry.borrow();
             config.kvm.neighbours = checked_places(places, &config.kvm.neighbours, &registry)?;
             Ok(())
@@ -892,10 +1027,13 @@ async fn notifications_command(req: &ipc::Request, app: &AppState) -> Result<Val
         return Err(Refusal(ErrorCode::BadArgs, msg, None));
     }
     let mut registry = app.link_ctx.registry.borrow_mut();
-    if let Some((what, value)) = req.args.iter().next() {
+    let mut peek = req.args.get("peek") == Some(&json!(true));
+    if !peek && let Some((what, value)) = req.args.iter().next() {
         registry.change_notification(what, value)?;
+        // The user of the command line has not seen the list that a window gets here.
+        peek = value.get("version").is_some();
     }
-    Ok(registry.notifications.status())
+    Ok(registry.notifications.status(peek))
 }
 
 /// The emergency keys turned controlling off, and it stays off: no device may be controlled.
@@ -904,7 +1042,8 @@ async fn after_emergency(app: &Rc<AppState>) {
     let devices: Vec<(String, String)> = {
         let registry = app.link_ctx.registry.borrow();
         let devices = registry.trust.iter();
-        let devices = devices.filter(|d| registry.allows(&d.device_id, features::KVM_SEND));
+        // Not `allows`: during a pause it would come back afterwards.
+        let devices = devices.filter(|d| features::has(d, features::KVM_SEND));
         let devices = devices.map(|d| (d.device_id.clone(), d.shown_name().to_owned()));
         devices.collect()
     };
@@ -1105,6 +1244,7 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
                 mdns: app.mdns.borrow().is_some(),
                 #[cfg(not(feature = "mdns"))]
                 mdns: false,
+                paused: app.features.is_paused(),
                 announce_targets,
                 #[cfg(feature = "clipboard")]
                 clipboard: app.clipboard.summary(),
@@ -1121,7 +1261,9 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
         "shutdown" => (ipc::ok(req.id, json!({ "stopping": true })), true),
         "devices" => {
             let devices = app.link_ctx.registry.borrow().list_devices_json();
-            (ipc::ok(req.id, json!({ "devices": devices })), false)
+            let paused = app.features.is_paused();
+            let result = json!({ "devices": devices, "paused": paused });
+            (ipc::ok(req.id, result), false)
         }
         "connect" => (answer(req.id, connect_command(req, &app).await), false),
         "device" => (answer(req.id, device_command(req, &app)), false),
@@ -1262,6 +1404,8 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             let list = app.features.list(&app.link_ctx.registry.borrow().trust);
             (ipc::ok(req.id, list), false)
         }
+        "settings" => (answer(req.id, settings_command(req, &app).await), false),
+        "pause" => (answer(req.id, pause_command(req, &app).await), false),
         "feature" => (answer(req.id, feature_command(req, &app).await), false),
         #[cfg(feature = "clipboard")]
         "clipboard" => (answer(req.id, clipboard_command(req, &app).await), false),
@@ -1507,13 +1651,13 @@ async fn serve(
     let clipboard = ClipboardController::start(user_cfg.clipboard, cfg.payload_limits, &link_ctx);
     #[cfg(feature = "files")]
     let files = features
-        .check(features::FILES_RECEIVE)
-        .or_else(|refusal| features.check(features::FILES_SEND).map_err(|_| refusal))
+        .usable(features::FILES_RECEIVE)
+        .or_else(|refusal| features.usable(features::FILES_SEND).map_err(|_| refusal))
         .map(|_| Files::start(user_cfg.files.clone(), cfg.payload_limits, &link_ctx));
     #[cfg(feature = "kvm")]
     let kvm = features
-        .check(features::KVM_RECEIVE)
-        .or_else(|refusal| features.check(features::KVM_SEND).map_err(|_| refusal))
+        .usable(features::KVM_RECEIVE)
+        .or_else(|refusal| features.usable(features::KVM_SEND).map_err(|_| refusal))
         .map(|_| KvmService::start(&link_ctx.registry, user_cfg.kvm));
     #[cfg(feature = "notifications")]
     notify::switch(
