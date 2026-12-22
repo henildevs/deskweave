@@ -7,6 +7,7 @@ use input_emulation::{Backend as EmBackend, EmulationHandle, InputEmulation};
 
 use super::crossing::at_outer_edge;
 use super::receiver::{Edge, InjectOp, ScreenRect};
+use crate::features::Reason;
 
 const EMULATION_HANDLE: EmulationHandle = 1;
 
@@ -39,10 +40,19 @@ fn displays_and_pointer(source: &CGEventSource) -> Option<(Vec<ScreenRect>, f64,
 }
 
 impl MacosBackend {
-    pub async fn open() -> Result<Self, String> {
+    pub async fn open() -> Result<Self, Reason> {
         let mut emulation = InputEmulation::new(Some(EmBackend::MacOs))
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                let text = e.to_string();
+                // The words of `input-emulation`, for both permissions.
+                let why = if text.contains("permission is required") {
+                    "no_permission"
+                } else {
+                    "not_possible"
+                };
+                Reason::new(why, text)
+            })?;
         emulation.create(EMULATION_HANDLE).await;
         let source = event_source()?;
         Ok(Self { emulation, source })

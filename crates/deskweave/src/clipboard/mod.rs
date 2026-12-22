@@ -10,6 +10,7 @@ use log::{debug, warn};
 use ring::digest;
 use tokio::task::{AbortHandle, JoinSet};
 
+use crate::changes::{self, Changes};
 use crate::identity::DEFAULT_MAX_IMAGE_MB;
 use crate::packet::{self, Packet};
 
@@ -109,6 +110,7 @@ pub struct Sync {
     last_change_ms: i64,
     /// Why the last image from or to a device did not arrive, for `deskweave clipboard`.
     pub notes: BTreeMap<String, String>,
+    pub changes: Changes,
 }
 
 impl Default for Sync {
@@ -138,7 +140,20 @@ impl Sync {
             remote_image: None,
             last_change_ms: 0,
             notes: BTreeMap::new(),
+            changes: Changes::default(),
         }
+    }
+
+    /// Sets the note of a device or takes it away. Returns whether it had one.
+    pub fn note(&mut self, device: &str, note: Option<String>) -> bool {
+        let old = self.notes.remove(device);
+        if old != note {
+            self.changes.mark(changes::CLIPBOARD);
+        }
+        if let Some(note) = note {
+            self.notes.insert(device.to_owned(), note);
+        }
+        old.is_some()
     }
 
     pub fn sync_enabled(&self) -> bool {

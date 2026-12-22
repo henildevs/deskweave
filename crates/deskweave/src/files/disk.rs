@@ -277,18 +277,21 @@ pub fn check_files(paths: &[PathBuf]) -> io::Result<u64> {
     enter();
     let mut bytes = 0_u64;
     for path in paths {
-        let problem = match fs::metadata(path) {
+        let (kind, problem) = match fs::metadata(path) {
             Ok(meta) if meta.is_file() => {
                 bytes = bytes.saturating_add(meta.len());
                 continue;
             }
-            Ok(meta) if meta.is_dir() => " is a folder; folders cannot be sent yet".to_owned(),
-            Ok(_) => " is not a file".to_owned(),
-            Err(e) => format!(": {e}"),
+            Ok(meta) if meta.is_dir() => (
+                ErrorKind::IsADirectory,
+                " is a folder; folders cannot be sent yet".to_owned(),
+            ),
+            Ok(_) => (ErrorKind::Other, " is not a file".to_owned()),
+            Err(e) => (ErrorKind::Other, format!(": {e}")),
         };
         let name = path.file_name().unwrap_or(path.as_os_str());
         let name = name.to_string_lossy();
-        return Err(io::Error::other(format!("'{name}'{problem}")));
+        return Err(io::Error::new(kind, format!("'{name}'{problem}")));
     }
     Ok(bytes)
 }

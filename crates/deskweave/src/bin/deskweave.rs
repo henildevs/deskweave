@@ -81,8 +81,11 @@ enum SendError {
 }
 
 fn answer_timeout(cmd: &str) -> Duration {
-    // They may have to wait for a sleeping disk, or until everything is closed.
-    if matches!(cmd, "send" | "files" | "allow" | "deny" | "feature") {
+    // They may have to wait for a sleeping disk, another device, or until everything is closed.
+    if matches!(
+        cmd,
+        "send" | "files" | "allow" | "deny" | "feature" | "connect"
+    ) {
         SEND_TIMEOUT
     } else {
         IO_TIMEOUT
@@ -184,6 +187,11 @@ fn text<'a>(dev: &'a Value, field: &str) -> &'a str {
     dev.get(field).and_then(Value::as_str).unwrap_or("")
 }
 
+/// The user's own name for a device, or the one that it has.
+fn shown_name(dev: &Value) -> &str {
+    dev["label"].as_str().unwrap_or(text(dev, "name"))
+}
+
 /// The devices that the user can mean. A request is known by its code only: any device can take
 /// any name, but the code is right only if the user reads it on the device they want.
 fn find<'a>(devices: &'a [Value], cmd: &str, word: &str) -> Vec<&'a Value> {
@@ -195,7 +203,8 @@ fn find<'a>(devices: &'a [Value], cmd: &str, word: &str) -> Vec<&'a Value> {
         if matches!(cmd, "accept" | "reject") {
             return !word.is_empty() && text(dev, "verification").eq_ignore_ascii_case(word);
         }
-        (!name.is_empty() && text(dev, "name").eq_ignore_ascii_case(&name))
+        let has_name = |field: &str| text(dev, field).eq_ignore_ascii_case(&name);
+        (!name.is_empty() && (has_name("name") || has_name("label")))
             || (word.len() >= 4 && text(dev, "id").starts_with(word))
     };
     devices.iter().filter(is_meant).collect()
@@ -217,7 +226,7 @@ const SAME_NAME: &str = "several devices match; use the whole ID:";
 fn ambiguous(error: &str, devices: &[&Value]) -> ExitCode {
     eprintln!("error: {error}");
     for dev in devices {
-        eprintln!("  {}  {}", text(dev, "id"), text(dev, "name"));
+        eprintln!("  {}  {}", text(dev, "id"), shown_name(dev));
     }
     ExitCode::from(1)
 }
@@ -275,7 +284,7 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
     if !dev.is_null() && text(dev, "id") != word {
         // `pair` would accept the request without a look at the code.
         if cmd == "pair" && text(dev, "pair_state") == "requested_by_peer" {
-            let (name, code) = (text(dev, "name"), text(dev, "verification"));
+            let (name, code) = (shown_name(dev), text(dev, "verification"));
             eprintln!("{name} already asks to pair (code {code})");
             eprintln!("{HOW_TO_ACCEPT}");
             return ExitCode::from(1);
@@ -288,7 +297,7 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
     };
     match cmd {
         "pair" if text(&result, "pair_state") != "paired" => {
-            let (name, id) = (text(dev, "name"), text(dev, "id"));
+            let (name, id) = (shown_name(dev), text(dev, "id"));
             let code = text(&result, "verification");
             println!("asked {name} ({id}) to pair, code {code}");
             println!("Accept it there within 30 seconds, but only if the code there is the same.");
@@ -301,7 +310,7 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
             println!("When it is paired, choose what it may do:  deskweave allow {id}");
         }
         "pair" | "accept" => {
-            let (name, id) = (text(dev, "name"), text(dev, "id"));
+            let (name, id) = (shown_name(dev), text(dev, "id"));
             let choices = match all_devices(sock_path) {
                 Ok(devices) => choices(&devices, id),
                 Err(code) => return code,
@@ -422,7 +431,7 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
     }
 
     for dev in &devices {
-        let (name, id) = (text(dev, "name"), text(dev, "id"));
+        let (name, id) = (shown_name(dev), text(dev, "id"));
         let (pair_state, code) = (text(dev, "pair_state"), text(dev, "verification"));
         let connected = dev
             .get("connected")
@@ -488,10 +497,10 @@ fn may_line(dev: &Value) -> String {
     }
 }
 
-/// How a printed command names a device. The name comes from the other side and people paste these
-/// lines, so it must be harmless and mean this device only. Else it is the ID.
+/// How a printed command names a device. The name comes from the other side or is any text of the
+/// user, and people paste these lines, so it must be harmless and mean this device only. Else it is the ID.
 fn handle<'a>(devices: &[Value], dev: &'a Value) -> &'a str {
-    let (name, id) = (text(dev, "name"), text(dev, "id"));
+    let (name, id) = (shown_name(dev), text(dev, "id"));
     let is_plain = name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && !name.contains(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'));
     if is_plain && means(devices, name, id) {
@@ -509,7 +518,7 @@ fn choices(devices: &[Value], id: &str) -> Option<String> {
         may if may.is_empty() => "It may do nothing yet".to_owned(),
         may => format!("It may use: {may}"),
     };
-    let mut lines = format!("{} is paired. {may}.", text(dev, "name"));
+    let mut lines = format!("{} is paired. {may}.", shown_name(dev));
     let word = |offer: &Value| WORDS.iter().find(|w| offer == w.word);
     let offered: Vec<&Word> = offers.iter().filter_map(word).collect();
     if offered.is_empty() {
@@ -545,7 +554,7 @@ fn cmd_choice(
     let args = json!({ "id": id, "features": words });
     let args = args.as_object().cloned().unwrap_or_default();
     let entry = call_daemon(sock_path, cmd, args)?;
-    let name = text(&entry, "name");
+    let name = shown_name(&entry);
     if cmd == "deny" {
         println!("{name} may no longer:");
         for word in words {
@@ -932,7 +941,7 @@ fn cmd_notifications(sock_path: &Path, change: Option<(&str, Value)>) -> ExitCod
     for item in result["items"].as_array().into_iter().flatten() {
         let mut devices = devices["devices"].as_array().into_iter().flatten();
         let device = devices.find(|d| d["id"] == item["device"]);
-        print_notification(item, device.map_or("?", |d| text(d, "name")));
+        print_notification(item, device.map_or("?", |d| shown_name(d)));
     }
     ExitCode::SUCCESS
 }
@@ -1049,8 +1058,8 @@ fn who_may(result: &Value, devices: &[Value]) -> Option<String> {
     // Without a pairing that could not be saved.
     let paired: Vec<&Value> = devices.iter().filter(|d| d["offers"].is_array()).collect();
     let name = |dev: &Value| {
-        let name = text(dev, "name");
-        let is_same = |d: &&&Value| text(d, "name").eq_ignore_ascii_case(name);
+        let name = shown_name(dev);
+        let is_same = |d: &&&Value| shown_name(d).eq_ignore_ascii_case(name);
         if paired.iter().filter(is_same).count() > 1 {
             format!("{name} ({})", short_id(devices, text(dev, "id")))
         } else {
@@ -1188,7 +1197,7 @@ fn main() -> ExitCode {
                 m.insert("address".to_owned(), json!(addr));
                 match call_daemon(&p, "connect", m) {
                     Ok(_) => {
-                        println!("connecting to {addr}");
+                        println!("connected to {addr}");
                         ExitCode::SUCCESS
                     }
                     Err(code) => code,
@@ -1437,6 +1446,26 @@ mod tests {
             devices.truncate(3);
             devices.push(device(id, name, true));
             assert_eq!(handle(&devices, &devices[2]), "cccc3333-3", "{id} {name}");
+        }
+    }
+
+    /// The same rules for the user's own name: it can be any text, and that of another device.
+    #[test]
+    fn a_label_is_shown_and_accepted_like_a_name() {
+        let device = |id: &str, name: &str, label: Value| json!({ "id": id, "name": name, "label": label, "paired": true });
+        let mut devices = vec![
+            device("aaaa1111-1", "MacBook", Value::Null),
+            device("bbbb2222-2", "laptop-4711", json!("Studio")),
+        ];
+        assert_eq!(shown_name(&devices[0]), "MacBook");
+        assert_eq!(shown_name(&devices[1]), "Studio");
+        for word in ["studio", "Laptop-4711", "bbbb"] {
+            assert_eq!(meant(&devices, "allow", word), [&devices[1]], "{word}");
+        }
+        assert_eq!(handle(&devices, &devices[1]), "Studio");
+        for label in ["macbook", "My Mac", "a`id`", "--help", "aaaa"] {
+            devices[1]["label"] = json!(label);
+            assert_eq!(handle(&devices, &devices[1]), "bbbb2222", "{label}");
         }
     }
 

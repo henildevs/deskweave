@@ -29,9 +29,10 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_rustls::client::TlsStream;
 
+use crate::changes::{self, Changes};
 use crate::daemon::release_memory;
 use crate::devices::FilesEvent;
-use crate::features::{self, Refusal};
+use crate::features::{self, Reason, Refusal};
 use crate::identity::FilesConfig;
 use crate::link::{HANDSHAKE_TIMEOUT, LinkContext};
 use crate::packet::{self, Packet};
@@ -185,7 +186,7 @@ struct Transfer {
     /// Unix time in ms.
     at: i64,
     progress: Progress,
-    error: Option<String>,
+    error: Option<Reason>,
     what: What,
     /// Only while files are sent. It ends with this.
     sending: Option<send::Sending>,
@@ -205,10 +206,12 @@ struct State {
     transfers: VecDeque<Transfer>,
     /// Those that send to us now.
     devices: HashMap<String, Device>,
+    changes: Changes,
 }
 
 impl State {
     fn add(&mut self, device: &str, direction: Direction, progress: Progress, what: What) -> u64 {
+        self.changes.mark(changes::FILES);
         self.last_id += 1;
         self.transfers.push_back(Transfer {
             id: self.last_id,
@@ -234,7 +237,9 @@ impl State {
         }
     }
 
+    /// To change it: a watcher is told.
     fn batch(&mut self, id: u64) -> Option<&mut Batch> {
+        self.changes.mark(changes::FILES);
         let transfer = self.transfers.iter_mut().rev().find(|t| t.id == id)?;
         match &mut transfer.what {
             What::Files(batch) => Some(batch),
@@ -253,7 +258,8 @@ impl State {
         })
     }
 
-    fn end(&mut self, id: u64, progress: Progress, error: Option<String>) {
+    fn end(&mut self, id: u64, progress: Progress, error: Option<Reason>) {
+        self.changes.mark(changes::FILES);
         let at = self.transfers.iter().position(|t| t.id == id);
         if let Some(mut t) = at.and_then(|at| self.transfers.remove(at)) {
             t.progress = progress;
@@ -286,6 +292,7 @@ impl State {
                 self.end(id, Progress::Done, None);
             } else {
                 let error = format!("too many files at once: {left_out} left out");
+                let error = Reason::new("left_out", error);
                 self.end(id, Progress::Failed, Some(error));
             }
         }
@@ -305,12 +312,12 @@ impl State {
         let active = |t: &&Transfer| t.is_active(device, direction);
         let ids: Vec<u64> = self.transfers.iter().filter(active).map(|t| t.id).collect();
         for id in ids {
-            self.end(id, progress, error.map(str::to_owned));
+            self.end(id, progress, error.map(Reason::from));
         }
     }
 
     /// One file of a batch has ended.
-    fn file_ended(&mut self, id: u64, result: Result<Received, String>) {
+    fn file_ended(&mut self, id: u64, result: Result<Received, Reason>) {
         let Some(batch) = self.batch(id) else {
             return;
         };
@@ -377,6 +384,8 @@ pub struct Files {
     batch_gap: Duration,
     folder: RefCell<String>,
     state: RefCell<State>,
+    /// So that a watcher hears of a batch that ends because its next file does not come.
+    batch_end: RefCell<Option<Task<()>>>,
     /// One for each direction.
     running: RefCell<[Option<Running>; 2]>,
     /// Listens to the devices while one of the two runs.
@@ -400,7 +409,11 @@ impl Files {
             limits,
             batch_gap,
             folder: RefCell::new(cfg.folder),
-            state: RefCell::default(),
+            state: RefCell::new(State {
+                changes: ctx.registry.borrow().changes.clone(),
+                ..State::default()
+            }),
+            batch_end: RefCell::default(),
             running: RefCell::default(),
             events: RefCell::default(),
             #[cfg(target_os = "linux")]
@@ -710,9 +723,17 @@ impl Files {
             let result = self.receive(&device, entry, &guard).await;
             match &result {
                 Ok(file) => info!("files: received {} bytes from {device}", file.bytes),
-                Err(e) => warn!("files: a file from {device} failed: {e}"),
+                Err(e) => warn!("files: a file from {device} failed: {}", e.text),
             }
-            self.state.borrow_mut().file_ended(id, result);
+            let mut state = self.state.borrow_mut();
+            state.file_ended(id, result);
+            if state.open_batch(&device).is_some_and(|(_, b)| b.is_idle()) {
+                let (changes, gap) = (state.changes.clone(), self.batch_gap);
+                *self.batch_end.borrow_mut() = Some(Task::spawn(async move {
+                    tokio::time::sleep(gap).await;
+                    changes.mark(changes::FILES);
+                }));
+            }
         }
     }
 
@@ -726,10 +747,10 @@ impl Files {
         self.connect_first(device, device_state);
         if let Some(t) = state.transfers.iter_mut().find(|t| t.id == entry.transfer) {
             t.progress = Progress::Running;
-            if let What::Files(batch) = &mut t.what {
-                batch.waiting = batch.waiting.saturating_sub(1);
-                batch.name = Some(entry.name.clone());
-            }
+        }
+        if let Some(batch) = state.batch(entry.transfer) {
+            batch.waiting = batch.waiting.saturating_sub(1);
+            batch.name = Some(entry.name.clone());
         }
         Some(entry)
     }
@@ -739,9 +760,9 @@ impl Files {
         device: &str,
         entry: Entry,
         guard: &mpsc::Sender<()>,
-    ) -> Result<Received, String> {
+    ) -> Result<Received, Reason> {
         if !self.ctx.registry.borrow().has_link(device) {
-            return Err("the device is not connected".to_owned());
+            return Err(Reason::new("broken_off", "the device is not connected"));
         }
         let (name, modified) = (entry.name, entry.modified);
         let chosen = self.folder.borrow().clone();
@@ -749,7 +770,7 @@ impl Files {
             let job = move || disk::create_empty(&disk::folder(&chosen)?, &name, modified);
             let path = disk::run(Some(guard.clone()), job).await;
             return Ok(Received {
-                path: path.map_err(|e| e.to_string())?,
+                path: path?,
                 bytes: 0,
                 size_unknown: false,
             });
@@ -763,34 +784,33 @@ impl Files {
             Err(PayloadError::NoAnswer) => {
                 let msg = "could not connect to fetch the file. A firewall on the sending computer \
                            may block deskweaved.";
-                return Err(msg.to_owned());
+                return Err(Reason::new("no_answer", msg));
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.to_string().into()),
         };
         // Only now: a sender whose connection closes stops at once, one without waits.
         if entry.size.is_some_and(|size| size > MAX_FILE_BYTES) {
-            return Err("the file is too big".to_owned());
+            return Err("the file is too big".into());
         }
         let (size, pool, held) = (entry.size.unwrap_or(0), Handle::current(), guard.clone());
         let create = move || Partial::create(disk::folder(&chosen)?, size, pool, held);
         let created = disk::run(Some(guard.clone()), create).await;
-        let partial = created.map_err(|e| e.to_string())?;
         let (partial, bytes, closed) = self
-            .copy(entry.transfer, &mut stream, partial, guard)
-            .await
-            .map_err(|e| e.to_string())?;
+            .copy(entry.transfer, &mut stream, created?, guard)
+            .await?;
         let complete = match entry.size {
             // More is kept: a phone announces what its media library says, and sends the real file.
             Some(size) => bytes >= size,
             None => closed,
         };
         if !complete {
-            return Err(format!("the file is incomplete after {bytes} bytes"));
+            let text = format!("the file is incomplete after {bytes} bytes");
+            return Err(Reason::new("broken_off", text));
         }
         let finish = move || partial.finish(&name, modified);
         let path = disk::run(Some(guard.clone()), finish).await;
         Ok(Received {
-            path: path.map_err(|e| e.to_string())?,
+            path: path?,
             bytes,
             size_unknown: entry.size.is_none(),
         })
@@ -847,7 +867,8 @@ impl Files {
             .find(active)
             .map(|t| (t.device.clone(), t.direction));
         let (device, direction) = device
-            .ok_or_else(|| Refusal(ErrorCode::NotFound, format!("no transfer {id} is running")))?;
+            .ok_or_else(|| format!("no transfer {id} is running"))
+            .map_err(|msg| Refusal(ErrorCode::NotFound, msg, None))?;
         match direction {
             In => state.end_device(&device, In, Progress::Cancelled, None),
             Out => state.end(id, Progress::Cancelled, None),
@@ -867,7 +888,9 @@ impl Files {
     /// The answer of the control command `files`.
     pub async fn status(&self) -> Value {
         let chosen = self.folder.borrow().clone();
+        let wanted = PathBuf::from(&chosen);
         let folder = disk::run(None, move || disk::folder(&chosen)).await.ok();
+        let is_missing = !wanted.as_os_str().is_empty() && folder.as_ref() != Some(&wanted);
         let mut state = self.state.borrow_mut();
         state.end_overdue(self.batch_gap);
         let transfers: Vec<Value> = state.transfers.iter().rev().map(to_json).collect();
@@ -875,6 +898,7 @@ impl Files {
             "receive": self.guard(In).is_some(),
             "send": self.guard(Out).is_some(),
             "folder": folder,
+            "why": is_missing.then_some("folder_missing"),
             "transfers": transfers,
         })
     }
@@ -912,7 +936,8 @@ fn to_json(t: &Transfer) -> Value {
             entry["bytes"] = json!(batch.bytes);
             entry["bytesDone"] = json!(batch.bytes_done);
             entry["received"] = received.collect();
-            entry["error"] = json!(t.error);
+            entry["error"] = json!(t.error.as_ref().map(|e| &e.text));
+            entry["why"] = json!(t.error.as_ref().and_then(|e| e.why));
         }
     }
     entry

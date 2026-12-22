@@ -555,10 +555,7 @@ async fn run_after_tls(
         .map(packet::sanitize_name)
         .unwrap_or_default();
     let device_type = packet::sanitize_name(pkt.body_str("deviceType").unwrap_or("unknown"));
-    let incoming_capabilities = pkt
-        .body_string_list("incomingCapabilities")
-        .into_iter()
-        .collect();
+    let types = |list| pkt.body_string_list(list).into_iter().collect();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<LinkMsg>();
     let meta = LinkMeta {
@@ -568,7 +565,8 @@ async fn run_after_tls(
         protocol_version: proto,
         cert_der: peer_cert_der,
         addr,
-        incoming_capabilities,
+        incoming_capabilities: types("incomingCapabilities"),
+        outgoing_capabilities: types("outgoingCapabilities"),
         listed,
         lane_keys,
     };
@@ -624,7 +622,12 @@ async fn run_after_tls(
                         }
                     }
                     Some(LinkMsg::StartPairTimer) => {
-                        pair_timer = Some(Box::pin(tokio::time::sleep(ctx.pair_timeout)));
+                        let ends = Instant::now() + ctx.pair_timeout;
+                        pair_timer = Some(Box::pin(tokio::time::sleep_until(ends.into())));
+                        let mut registry = ctx.registry.borrow_mut();
+                        if let Some(device) = registry.devices.get_mut(&device_id) {
+                            device.request_ends = Some(ends);
+                        }
                     }
                     Some(LinkMsg::StopPairTimer) => {
                         pair_timer = None;

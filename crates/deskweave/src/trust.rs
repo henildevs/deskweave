@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use log::warn;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -28,7 +29,22 @@ pub struct TrustedDevice {
     /// The IDs of the features that it may use, also those that this version does not know.
     /// `None`: saved by a version in which one switch counted for all devices.
     pub allow: Option<Vec<String>>,
+    /// The user's own name for it, cleaned as one from the network.
+    pub label: Option<String>,
+    /// One of [`COLOURS`].
+    pub colour: Option<String>,
+    /// When it was last connected, in seconds.
+    pub last_seen: Option<i64>,
 }
+
+impl TrustedDevice {
+    /// Its name for people.
+    pub fn shown_name(&self) -> &str {
+        self.label.as_ref().unwrap_or(&self.device_name)
+    }
+}
+
+pub const COLOURS: [&str; 6] = ["slate", "coral", "leaf", "sand", "sky", "plum"];
 
 #[derive(Serialize, Deserialize)]
 struct TrustRecord {
@@ -46,18 +62,40 @@ struct TrustRecord {
     #[serde(
         rename = "lastAddress",
         default,
-        deserialize_with = "address_or_none",
+        deserialize_with = "read_or_none",
         skip_serializing_if = "Option::is_none"
     )]
     last_address: Option<Ipv4Addr>,
     #[serde(default, deserialize_with = "list_or_nothing")]
     allow: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "read_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "read_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    colour: Option<String>,
+    #[serde(
+        rename = "lastSeen",
+        default,
+        deserialize_with = "read_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    last_seen: Option<i64>,
 }
 
-/// What cannot be read costs the address, and not the pairing.
-fn address_or_none<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Ipv4Addr>, D::Error> {
-    let value = Value::deserialize(from)?;
-    Ok(value.as_str().and_then(|s| s.parse().ok()))
+/// What cannot be read costs this field, and not the pairing.
+fn read_or_none<'de, D, T>(from: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(from)?).ok())
 }
 
 /// What is not a list allows nothing, and the device stays paired.
@@ -146,6 +184,12 @@ impl TrustStore {
                     paired_at: rec.paired_at,
                     last_address: rec.last_address,
                     allow: rec.allow,
+                    label: rec
+                        .label
+                        .map(|label| packet::sanitize_name(&label))
+                        .filter(|label| !label.is_empty()),
+                    colour: rec.colour.filter(|c| COLOURS.contains(&c.as_str())),
+                    last_seen: rec.last_seen,
                 },
             );
         }
@@ -194,6 +238,9 @@ impl TrustStore {
             last_address: dev.last_address,
             // Always there, so that the old switches count only once.
             allow: Some(dev.allow.clone().unwrap_or_default()),
+            label: dev.label.clone(),
+            colour: dev.colour.clone(),
+            last_seen: dev.last_seen,
         };
         let bytes = serde_json::to_vec_pretty(&rec)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -277,6 +324,9 @@ pub(crate) mod tests {
             paired_at: 0,
             last_address: None,
             allow: Some(allow.iter().map(|id| (*id).to_owned()).collect()),
+            label: None,
+            colour: None,
+            last_seen: None,
         }
     }
 
@@ -306,6 +356,9 @@ pub(crate) mod tests {
                 paired_at: 1797865371,
                 last_address: Some(Ipv4Addr::new(10, 0, 0, 7)),
                 allow: Some(vec!["clipboard".to_owned(), "of-the-future".to_owned()]),
+                label: Some("Mine".to_owned()),
+                colour: Some("plum".to_owned()),
+                last_seen: Some(1797865999),
             })
             .expect("save");
 
@@ -331,6 +384,11 @@ pub(crate) mod tests {
         assert_eq!(dev.paired_at, 1797865371);
         assert_eq!(dev.cert_der, cert_der.as_ref());
         assert_eq!(dev.last_address, Some(Ipv4Addr::new(10, 0, 0, 7)));
+        assert_eq!(
+            (dev.shown_name(), dev.last_seen),
+            ("Mine", Some(1797865999))
+        );
+        assert_eq!(dev.colour.as_deref(), Some("plum"));
 
         let saved = fs::read_to_string(&file_path).expect("read");
         for other in ["\"fd00::1\"", "\"10.0.0.7:1716\"", "5", "null"] {
@@ -338,6 +396,27 @@ pub(crate) mod tests {
             let store = TrustStore::load(tmp.path()).expect("reload");
             let dev = store.get(&id).expect("still paired");
             assert_eq!(dev.last_address, None, "{other}");
+        }
+
+        // The same for what the user calls it. A label is cleaned again: the file can be edited.
+        for (field, wrong) in [
+            ("label", serde_json::json!("\u{1b}\u{202e} ")),
+            ("label", serde_json::json!(5)),
+            ("colour", serde_json::json!("pink")),
+            ("lastSeen", serde_json::json!("today")),
+        ] {
+            let mut file: Value = serde_json::from_str(&saved).expect("JSON");
+            file[field] = wrong;
+            fs::write(&file_path, file.to_string()).expect("write");
+            let store = TrustStore::load(tmp.path()).expect("reload");
+            let dev = store.get(&id).expect("still paired");
+            let left = [
+                dev.label.is_some(),
+                dev.colour.is_some(),
+                dev.last_seen.is_some(),
+            ];
+            let expected = ["label", "colour", "lastSeen"].map(|name| name != field);
+            assert_eq!(left, expected, "{field}");
         }
 
         // A choice that cannot be read is lost, and the pairing is not.

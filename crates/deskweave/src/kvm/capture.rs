@@ -5,6 +5,7 @@
 use super::crossing::Held;
 use super::lane::EventKind;
 use super::receiver::Edge;
+use crate::features::Reason;
 
 /// What a capture reports.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,7 +50,7 @@ pub enum Capture {
     #[cfg(target_os = "linux")]
     Wayland(Box<super::wayland_capture::WaylandCapture>),
     None {
-        reason: String,
+        reason: Reason,
     },
     #[cfg(test)]
     Recording(tests::Recorder),
@@ -58,7 +59,7 @@ pub enum Capture {
 // The Mac has no capture before plan 04c.
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 impl Capture {
-    pub fn none(reason: impl Into<String>) -> Self {
+    pub fn none(reason: impl Into<Reason>) -> Self {
         Self::None {
             reason: reason.into(),
         }
@@ -72,25 +73,34 @@ impl Capture {
         #[cfg(target_os = "linux")]
         {
             let (try_wayland, try_x11) = super::systems_here();
-            let mut reason = "no display".to_owned();
+            let mut reason = Reason::new("not_possible", "no display");
             if try_wayland {
                 match super::wayland_capture::WaylandCapture::open().await {
                     Ok(c) => return Self::Wayland(Box::new(c)),
-                    Err(e) => reason = format!("no Wayland input capture available ({e})"),
+                    Err(e) => {
+                        reason.why = e.why;
+                        reason.text = format!("no Wayland input capture available ({})", e.text);
+                    }
                 }
             }
             if try_x11 {
                 match super::x11_capture::X11Capture::open() {
                     Ok(c) => return Self::X11(Box::new(c)),
-                    Err(e) => reason = format!("X11 input capture unavailable: {e}"),
+                    Err(e) => {
+                        let text = format!("X11 input capture unavailable: {e}");
+                        reason = Reason::new("not_possible", text);
+                    }
                 }
             }
-            log::warn!("kvm: {reason}");
+            log::warn!("kvm: {}", reason.text);
             Self::None { reason }
         }
 
         #[cfg(not(target_os = "linux"))]
-        Self::none("not available on this system yet")
+        Self::none(Reason::new(
+            "not_possible",
+            "not available on this system yet",
+        ))
     }
 
     pub fn name(&self) -> &'static str {
@@ -105,8 +115,16 @@ impl Capture {
         }
     }
 
+    pub fn reason(&self) -> Option<&Reason> {
+        match self {
+            Self::None { reason } => Some(reason),
+            #[cfg(any(target_os = "linux", test))]
+            _ => None,
+        }
+    }
+
     pub fn is_open(&self) -> bool {
-        !matches!(self, Self::None { .. })
+        self.reason().is_none()
     }
 
     /// Whether the edge back must stay watched after the pointer went home: on Wayland each new
@@ -138,7 +156,7 @@ impl Capture {
             Self::X11(c) => c.start().await,
             #[cfg(target_os = "linux")]
             Self::Wayland(c) => c.start(),
-            Self::None { reason } => Err(reason.clone()),
+            Self::None { reason } => Err(reason.text.clone()),
             #[cfg(test)]
             Self::Recording(r) => r.start(),
         }

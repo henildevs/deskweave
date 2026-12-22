@@ -10,7 +10,9 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use futures_core::Stream;
-use input_capture::{CaptureError, CaptureEvent, CaptureHandle, InputCapture, Position};
+use input_capture::{
+    CaptureCreationError, CaptureError, CaptureEvent, CaptureHandle, InputCapture, Position,
+};
 use input_event::{Event, KeyboardEvent, PointerEvent};
 use log::{debug, info, warn};
 
@@ -19,6 +21,7 @@ use super::crossing::{Held, PUSH_GAP, outward};
 use super::keys::repeats;
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::Edge;
+use crate::features::Reason;
 
 const TERMINATE_TRY: Duration = Duration::from_millis(100);
 const TERMINATE_TRIES: u32 = 15;
@@ -48,15 +51,21 @@ pub struct WaylandCapture {
 type Next = Option<Result<(CaptureHandle, CaptureEvent), CaptureError>>;
 
 impl WaylandCapture {
-    pub async fn open() -> Result<Self, String> {
+    pub async fn open() -> Result<Self, Reason> {
         info!("kvm: on GNOME and KDE the desktop now asks whether it may capture the input");
         // It tries the portal, then layer-shell, but not if the user said no.
         let inner = InputCapture::new(None).await.map_err(|e| {
-            if cfg!(feature = "kvm-portal") {
+            // Its only other error is that the user said no.
+            let why = match e {
+                CaptureCreationError::NoAvailableBackend => "not_possible",
+                _ => "portal_refused",
+            };
+            let text = if cfg!(feature = "kvm-portal") {
                 e.to_string()
             } else {
                 format!("this program was built without portal support; {e}")
-            }
+            };
+            Reason::new(why, text)
         })?;
         Ok(Self {
             inner: ManuallyDrop::new(inner),

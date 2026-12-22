@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::RefCell;
+#[cfg(feature = "kvm")]
+use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -17,13 +19,15 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UdpSocket, UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::Notify;
 use tokio::task::LocalSet;
 
+use crate::changes;
 #[cfg(feature = "clipboard")]
 use crate::clipboard::controller::ClipboardController;
-use crate::devices::{LinkMsg, Registry};
+use crate::devices::{DeviceEntry, LinkMsg, Registry};
 use crate::discovery;
-use crate::features::{self, Features, Refusal, WORDS};
+use crate::features::{self, Features, Reason, Refusal, WORDS};
 #[cfg(feature = "files")]
 use crate::files::Files;
 use crate::fsutil;
@@ -45,11 +49,14 @@ use crate::pairing::PairState;
 use crate::payload::PayloadLimits;
 use crate::policy;
 use crate::tls;
-use crate::trust::TrustStore;
+use crate::trust::{COLOURS, TrustStore};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const UNKNOWN_CMD_LIMIT: usize = 64;
+const MAX_WATCHERS: usize = 4;
+/// The command `connect` waits this long for the device, and the attempt goes on after it.
+const CONNECT_ANSWER: Duration = Duration::from_secs(5);
 const DEFAULT_PAIR_TIMEOUT_MS: u64 = 30_000;
 
 struct DaemonConfig {
@@ -205,6 +212,10 @@ struct AppState {
     features: Rc<Features>,
     /// Held while something is being changed: one change at a time.
     changing: tokio::sync::Mutex<()>,
+    /// Each watcher has a copy.
+    watchers: Rc<()>,
+    /// Tells the watcher that is a window to come to the front. Gone with that watcher.
+    window: RefCell<Weak<Notify>>,
     /// The settings that the modules have now.
     applied: RefCell<Config>,
     tcp_port: u16,
@@ -342,16 +353,17 @@ async fn change_section(
     section: &str,
     turns_on: bool,
     edit: impl FnOnce(&mut Config) -> Result<(), Refusal>,
-) -> Result<Option<String>, Refusal> {
+) -> Result<Option<Reason>, Refusal> {
     let _one_at_a_time = app.changing.lock().await;
     let mut config = app.features.stored();
     edit(&mut config)?;
     let mut warning = None;
     if let Err(e) = identity::save_section(&app.config_dir, &config, section) {
         if turns_on {
-            return Err(Refusal(ErrorCode::BadState, e.0));
+            return Err(Refusal(ErrorCode::BadState, e.0, Some("not_saved")));
         }
-        warning = Some(format!("it will be on again after a restart: {}", e.0));
+        let text = format!("it will be on again after a restart: {}", e.0);
+        warning = Some(Reason::new("not_saved", text));
     }
     app.features.store(config);
     let slow = apply_settings(app, &[section], turns_on).await;
@@ -361,7 +373,9 @@ async fn change_section(
 /// Brings the modules to the settings that count now: those of the sections `also`, and those
 /// whose settings are not what they had. Whoever calls this holds `changing`.
 #[allow(unused_variables, unused_mut)] // in a build without features
-async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option<String> {
+async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option<Reason> {
+    let changes = app.link_ctx.registry.borrow().changes.clone();
+    changes.mark(changes::SETTINGS);
     let config = app.features.config(&app.link_ctx.registry.borrow().trust);
     let before = app.applied.replace(config.clone());
     let mut warning = None;
@@ -381,23 +395,27 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     #[cfg(feature = "clipboard")]
     if also.contains(&"clipboard") || before.clipboard != config.clipboard {
         app.clipboard.apply(config.clipboard, &app.link_ctx).await;
+        changes.mark(changes::CLIPBOARD);
     }
     #[cfg(feature = "files")]
     if (also.contains(&"files") || before.files != config.files)
         && let Ok(files) = &app.files
     {
-        warning = files.apply(config.files).await;
+        warning = files.apply(config.files).await.map(Reason::from);
+        changes.mark(changes::FILES);
     }
     #[cfg(feature = "kvm")]
     if (also.contains(&"kvm") || before.kvm != config.kvm)
         && let Ok(kvm) = &app.kvm
     {
         kvm.apply(config.kvm, turns_on).await;
+        changes.mark(changes::KVM);
     }
     #[cfg(feature = "notifications")]
     if also.contains(&"notifications") || before.notifications != config.notifications {
         let on = config.notifications.receive;
         notify::switch(&app.link_ctx, app.payload_limits, on).await;
+        changes.mark(changes::NOTIFICATIONS);
     }
     if !turns_on {
         release_memory();
@@ -412,9 +430,9 @@ async fn set_allowed(
     devices: &[String],
     ids: &[&'static str],
     on: bool,
-) -> Result<Option<String>, Refusal> {
+) -> Result<Option<Reason>, Refusal> {
     let _one_at_a_time = app.changing.lock().await;
-    let mut notes = Vec::new();
+    let mut notes: Vec<Reason> = Vec::new();
     #[cfg(feature = "clipboard")]
     let mut lost_images = false;
     let mut closed = Vec::new();
@@ -432,9 +450,11 @@ async fn set_allowed(
         // From here on the gate is closed, or open.
         if let Err(e) = reg.trust.set_allowed(device, ids, on) {
             if on {
-                return Err(Refusal(ErrorCode::BadState, format!("cannot save it: {e}")));
+                let msg = format!("cannot save it: {e}");
+                return Err(Refusal(ErrorCode::BadState, msg, Some("not_saved")));
             }
-            notes.push(format!("it will be on again after a restart: {e}"));
+            let text = format!("it will be on again after a restart: {e}");
+            notes.push(Reason::new("not_saved", text));
         }
         let after = had(&reg);
         let lost = before.into_iter().filter(|id| !after.contains(id));
@@ -446,8 +466,9 @@ async fn set_allowed(
         let address = reg.close_outdated_link(device);
         if address.is_some() && is_busy {
             let msg = "files were on their way; the rest may not arrive: deskweave files";
-            notes.push(msg.to_owned());
+            notes.push(Reason::new("broken_off", msg));
         }
+        reg.changes.mark(changes::DEVICES);
         closed.push((device.clone(), address));
     }
     let closed_at = Instant::now();
@@ -465,7 +486,10 @@ async fn set_allowed(
         let wait = CALL_AGAIN_AFTER.saturating_sub(closed_at.elapsed());
         tokio::task::spawn_local(link_again(Rc::clone(app), device, address, wait));
     }
-    Ok((!notes.is_empty()).then(|| notes.join("; ")))
+    let why = notes.iter().find_map(|note| note.why);
+    let texts: Vec<String> = notes.into_iter().map(|note| note.text).collect();
+    let text = texts.join("; ");
+    Ok((!text.is_empty()).then_some(Reason { text, why }))
 }
 
 /// Once after a change, here or there: the device gets a link with its new lists. A phone needs the
@@ -548,7 +572,13 @@ pub(crate) fn release_memory() {
 fn answer(id: u64, result: Result<Value, Refusal>) -> Response {
     match result {
         Ok(value) => ipc::ok(id, value),
-        Err(Refusal(code, message)) => ipc::err(id, code, message),
+        Err(Refusal(code, message, why)) => {
+            let mut response = ipc::err(id, code, message);
+            if let Some(error) = &mut response.error {
+                error.why = why.map(str::to_owned);
+            }
+            response
+        }
     }
 }
 
@@ -559,22 +589,23 @@ fn only(req: &ipc::Request, known: &[&str]) -> Result<(), Refusal> {
         Some(name) => {
             let msg =
                 format!("unknown argument '{name}'; features are changed with allow and deny");
-            Err(Refusal(ErrorCode::BadArgs, msg))
+            Err(Refusal(ErrorCode::BadArgs, msg, None))
         }
         None => Ok(()),
     }
 }
 
-fn with_warning(mut result: Value, warning: Option<String>) -> Value {
+fn with_warning(mut result: Value, warning: Option<Reason>) -> Value {
     if let Some(warning) = warning {
-        result["warning"] = json!(warning);
+        result["warning"] = json!(warning.text);
+        result["warningWhy"] = json!(warning.why);
     }
     result
 }
 
 /// The `feature` command: takes a feature from all devices, or turns `mdns` on or off.
 async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value, Refusal> {
-    let bad_args = |name| Refusal(ErrorCode::BadArgs, format!("missing or invalid '{name}'"));
+    let bad_args = |name| Refusal(ErrorCode::BadArgs, missing(name), None);
     let id = req.args.get("id").and_then(Value::as_str);
     let id = id.ok_or_else(|| bad_args("id"))?;
     let on = req.args.get("on").and_then(Value::as_bool);
@@ -597,7 +628,7 @@ async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value
                 "each device has its own choice. To allow it for one, type:  \
                  deskweave allow <device> {id}"
             );
-            return Err(Refusal(ErrorCode::BadState, msg));
+            return Err(Refusal(ErrorCode::BadState, msg, None));
         }
         let devices = registry
             .borrow()
@@ -617,7 +648,7 @@ async fn choice_command(
     app: &Rc<AppState>,
     on: bool,
 ) -> Result<Value, Refusal> {
-    let refuse = |code, msg: &str| Refusal(code, msg.to_owned());
+    let refuse = |code, msg: &str| Refusal(code, msg.to_owned(), None);
     let device = req.args.get("id").and_then(Value::as_str);
     let device = device.ok_or_else(|| refuse(ErrorCode::BadArgs, "missing or invalid 'id'"))?;
     let registry = &app.link_ctx.registry;
@@ -640,7 +671,7 @@ async fn choice_command(
     let words = words.filter(|words| !words.is_empty()).ok_or_else(|| {
         let words: Vec<&str> = WORDS.iter().map(|w| w.word).collect();
         let msg = format!("say what, one or more of: {}", words.join(", "));
-        Refusal(ErrorCode::BadArgs, msg)
+        Refusal(ErrorCode::BadArgs, msg, None)
     })?;
     let mut ids = Vec::new();
     for word in words {
@@ -669,10 +700,8 @@ async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, 
     let mut warning = None;
     if let Some(on) = req.args.get("sendConcealed") {
         let msg = || {
-            Refusal(
-                ErrorCode::BadArgs,
-                "'sendConcealed' must be a boolean".to_owned(),
-            )
+            let msg = "'sendConcealed' must be a boolean".to_owned();
+            Refusal(ErrorCode::BadArgs, msg, None)
         };
         let on = on.as_bool().ok_or_else(msg)?;
         let switch = |config: &mut Config| {
@@ -689,7 +718,7 @@ async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, 
 #[cfg(feature = "files")]
 async fn files_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     let files = app.files.as_ref().map_err(Clone::clone)?;
-    let bad_args = |msg: &str| Refusal(ErrorCode::BadArgs, msg.to_owned());
+    let bad_args = |msg: &str| Refusal(ErrorCode::BadArgs, msg.to_owned(), None);
     if let Some(id) = req.args.get("cancel") {
         files.cancel(
             id.as_u64()
@@ -702,7 +731,8 @@ async fn files_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refu
             .filter(|f| f.is_empty() || f.starts_with('/'));
         let folder = folder.ok_or_else(|| bad_args("'folder' must be an absolute path"))?;
         if !folder.is_empty() && !Files::is_folder(folder).await {
-            return Err(bad_args("there is no such folder"));
+            let msg = "there is no such folder".to_owned();
+            return Err(Refusal(ErrorCode::BadArgs, msg, Some("folder_missing")));
         }
         change_section(app, "files", true, |config| {
             folder.clone_into(&mut config.files.folder);
@@ -718,7 +748,7 @@ async fn files_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refu
 async fn send_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     app.features.check(features::FILES_SEND)?;
     let files = app.files.as_ref().map_err(Clone::clone)?;
-    let bad_args = |name| Refusal(ErrorCode::BadArgs, format!("missing or invalid '{name}'"));
+    let bad_args = |name| Refusal(ErrorCode::BadArgs, missing(name), None);
     let device = req.args.get("id").and_then(Value::as_str);
     let device = device.ok_or_else(|| bad_args("id"))?;
     let strings = |name| {
@@ -737,8 +767,8 @@ async fn send_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refus
 /// The `kvm` command: changes one setting if asked to, and returns the status.
 #[cfg(feature = "kvm")]
 async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
-    let bad_args = |msg: &str| Refusal(ErrorCode::BadArgs, msg.to_owned());
-    only(req, &["place", "unplace"])?;
+    let bad_args = |msg: &str| Refusal(ErrorCode::BadArgs, msg.to_owned(), None);
+    only(req, &["place", "unplace", "places"])?;
     let (place, unplace) = (req.args.get("place"), req.args.get("unplace"));
     if req.args.len() > 1 {
         return Err(bad_args("change one setting per request"));
@@ -759,7 +789,7 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
             .is_some_and(|d| d.paired)
         {
             let msg = "device is not paired".to_owned();
-            return Err(Refusal(ErrorCode::NotFound, msg));
+            return Err(Refusal(ErrorCode::NotFound, msg, None));
         }
         change_section(app, "kvm", true, |config| {
             let neighbours = &mut config.kvm.neighbours;
@@ -771,10 +801,11 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
         let registry = registry.borrow();
         if !registry.allows(device, features::KVM_SEND) {
             let name = registry.devices.get(device).map_or("it", |d| &d.name);
-            warning = Some(format!(
+            let text = format!(
                 "this computer may not control {name} yet. To allow it, type:  \
                  deskweave allow {device} control"
-            ));
+            );
+            warning = Some(text.into());
         }
     }
     if let Some(device) = unplace {
@@ -786,17 +817,54 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
             neighbours.retain(|_, placed| placed != device);
             if neighbours.len() == before {
                 let msg = "this device is at no edge".to_owned();
-                return Err(Refusal(ErrorCode::NotFound, msg));
+                return Err(Refusal(ErrorCode::NotFound, msg, None));
             }
             Ok(())
         })
         .await?;
     }
-    let stopping = || Refusal(ErrorCode::BadState, "daemon is stopping".to_owned());
+    if let Some(places) = req.args.get("places") {
+        let places = checked_places(places, &app.link_ctx.registry.borrow())?;
+        app.features.check(features::KVM_SEND)?;
+        change_section(app, "kvm", true, |config| {
+            config.kvm.neighbours = places;
+            Ok(())
+        })
+        .await?;
+    }
+    let stopping = || Refusal(ErrorCode::BadState, "daemon is stopping".to_owned(), None);
     let mut status = kvm.status().await.ok_or_else(stopping)?;
     // Also the places of computers that we may not control now.
     status["neighbours"] = json!(app.features.stored().kvm.neighbours);
     Ok(with_warning(status, warning))
+}
+
+/// The whole map of edges and computers, or what is wrong with it.
+#[cfg(feature = "kvm")]
+fn checked_places(
+    places: &Value,
+    registry: &Registry,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let refuse = |code, msg: &str| Err(Refusal(code, msg.to_owned(), None));
+    let Ok(places) = serde_json::from_value::<BTreeMap<String, String>>(places.clone()) else {
+        return refuse(ErrorCode::BadArgs, "'places' must be edges with device IDs");
+    };
+    for (edge, device) in &places {
+        if parse_edge(edge).is_none() {
+            let msg = "an edge must be left, right, top or bottom";
+            return refuse(ErrorCode::BadArgs, msg);
+        }
+        let Some(entry) = registry.devices.get(device).filter(|d| d.paired) else {
+            return refuse(ErrorCode::NotFound, "device is not paired");
+        };
+        if features::PHONES.contains(&entry.device_type.as_str()) {
+            return refuse(ErrorCode::BadArgs, "a phone cannot be at an edge");
+        }
+        if places.values().filter(|other| *other == device).count() > 1 {
+            return refuse(ErrorCode::BadArgs, "a device can be at one edge only");
+        }
+    }
+    Ok(places)
 }
 
 /// The `notifications` command: changes one thing if asked to, and returns the list.
@@ -805,7 +873,7 @@ async fn notifications_command(req: &ipc::Request, app: &AppState) -> Result<Val
     app.features.check(features::NOTIFICATIONS_RECEIVE)?;
     if req.args.len() > 1 {
         let msg = "change one thing per request".to_owned();
-        return Err(Refusal(ErrorCode::BadArgs, msg));
+        return Err(Refusal(ErrorCode::BadArgs, msg, None));
     }
     let mut registry = app.link_ctx.registry.borrow_mut();
     if let Some((what, value)) = req.args.iter().next() {
@@ -832,7 +900,7 @@ async fn after_emergency(app: &Rc<AppState>) {
     }
     let ids: Vec<String> = devices.into_iter().map(|d| d.0).collect();
     if let Ok(Some(warning)) = set_allowed(app, &ids, &[features::KVM_SEND], false).await {
-        warn!("kvm: controlling is off, but {warning}");
+        warn!("kvm: controlling is off, but {}", warning.text);
     }
 }
 
@@ -870,6 +938,107 @@ async fn follow_changes(app: Rc<AppState>) {
             }
         }
     }
+}
+
+fn missing(name: &str) -> String {
+    format!("missing or invalid '{name}'")
+}
+
+/// The `device` command: how the user calls a paired device, and its colour. Returns its entry.
+fn device_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let bad_args = |msg: String| Refusal(ErrorCode::BadArgs, msg, None);
+    let id = req.args.get("id").and_then(Value::as_str);
+    let id = id.ok_or_else(|| bad_args(missing("id")))?;
+    let not_paired = || Refusal(ErrorCode::NotFound, "device is not paired".to_owned(), None);
+    let mut registry = app.link_ctx.registry.borrow_mut();
+    let mut device = registry.trust.get(id).cloned().ok_or_else(not_paired)?;
+    if let Some(label) = req.args.get("label") {
+        let label = label.as_str().ok_or_else(|| bad_args(missing("label")))?;
+        device.label = Some(packet::sanitize_name(label)).filter(|label| !label.is_empty());
+    }
+    if let Some(colour) = req.args.get("colour") {
+        let colour = colour.as_str().filter(|c| COLOURS.contains(c));
+        let colour = colour.ok_or_else(|| {
+            let msg = format!("'colour' must be one of: {}", COLOURS.join(", "));
+            bad_args(msg)
+        })?;
+        device.colour = Some(colour.to_owned());
+    }
+    registry.trust.save(device).map_err(|e| {
+        let msg = format!("cannot save it: {e}");
+        Refusal(ErrorCode::BadState, msg, Some("not_saved"))
+    })?;
+    registry.changes.mark(changes::DEVICES);
+    let entry = registry.devices.get(id).ok_or_else(not_paired)?;
+    Ok(registry.device_json(entry))
+}
+
+/// The `connect` command: calls an address, and answers when the device is there or cannot be
+/// reached.
+async fn connect_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let bad_args = |msg| Refusal(ErrorCode::BadArgs, msg, Some("bad_address"));
+    let address = req.args.get("address").and_then(Value::as_str);
+    let address = address.ok_or_else(|| bad_args(missing("address")))?;
+    let address: SocketAddr = address
+        .parse()
+        .map_err(|_| bad_args(format!("invalid address: {address}")))?;
+    let ip = address.ip().to_canonical();
+    let registry = &app.link_ctx.registry;
+    let linked = || {
+        let registry = registry.borrow();
+        let is_it = |d: &&DeviceEntry| {
+            let link = d.link.as_ref();
+            link.is_some_and(|l| l.addr.ip().to_canonical() == ip)
+        };
+        let device = registry.devices.values().find(is_it);
+        device.map(|d| (d.id.clone(), d.name.clone()))
+    };
+    // Never open a second link to a device we are already linked with: once the handshake
+    // completes, the peer replaces its working link with the new one, and real KDE Connect then
+    // tears the whole device down. Discovery already skips linked device IDs; `connect` only knows
+    // an address, so it checks the address. Review fix, PR #6.
+    if let Some((_, name)) = linked() {
+        let msg = format!("already connected to \"{name}\" at {}", address.ip());
+        return Err(Refusal(ErrorCode::BadState, msg, None));
+    }
+    let mut changes = registry.borrow().changes.subscribe();
+    let ctx = Rc::clone(&app.link_ctx);
+    let attempt = tokio::task::spawn_local(link::connect_outgoing(ctx, address, None));
+    let result = async {
+        if matches!(attempt.await, Ok(true)) {
+            // The device still has to say who it is.
+            while linked().is_none() && changes.changed().await.is_ok() {}
+        }
+    };
+    let _ = tokio::time::timeout(CONNECT_ANSWER, result).await;
+    if let Some((id, _)) = linked() {
+        return Ok(json!({ "connected": true, "id": id }));
+    }
+    let (why, msg) = if app.adapters.borrow().is_empty() && !ip.is_loopback() {
+        ("no_network", "this computer is in no network".to_owned())
+    } else {
+        ("no_answer", format!("no answer from {address}"))
+    };
+    Err(Refusal(ErrorCode::NotConnected, msg, Some(why)))
+}
+
+/// The `watch` command. The watcher keeps both: the first one counts it, the second one calls it to
+/// the front.
+fn start_watching(req: &ipc::Request, app: &AppState) -> Result<(Rc<()>, Rc<Notify>), Refusal> {
+    let refuse = |msg: &str, why| Refusal(ErrorCode::BadState, msg.to_owned(), why);
+    let is_window = req.args.get("window") == Some(&json!(true));
+    if is_window && let Some(other) = app.window.borrow().upgrade() {
+        other.notify_one();
+        return Err(refuse("a window is open already", Some("window_open")));
+    }
+    if Rc::strong_count(&app.watchers) > MAX_WATCHERS {
+        return Err(refuse("too many programs watch already", None));
+    }
+    let front = Rc::new(Notify::new());
+    if is_window {
+        *app.window.borrow_mut() = Rc::downgrade(&front);
+    }
+    Ok((Rc::clone(&app.watchers), front))
 }
 
 async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, bool) {
@@ -914,55 +1083,8 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             let devices = app.link_ctx.registry.borrow().list_devices_json();
             (ipc::ok(req.id, json!({ "devices": devices })), false)
         }
-        "connect" => {
-            let Some(addr_str) = req.args.get("address").and_then(Value::as_str) else {
-                return (
-                    ipc::err(req.id, ErrorCode::BadArgs, "missing or invalid 'address'"),
-                    false,
-                );
-            };
-            let Ok(addr) = addr_str.parse::<SocketAddr>() else {
-                return (
-                    ipc::err(
-                        req.id,
-                        ErrorCode::BadArgs,
-                        format!("invalid address: {addr_str}"),
-                    ),
-                    false,
-                );
-            };
-            // Never open a second link to a device we are already linked with: once the
-            // handshake completes, the peer replaces its working link with the new one, and real
-            // KDE Connect then tears the whole device down. Discovery already skips linked device
-            // IDs; `connect` only knows an address, so it checks the address. Review fix, PR #6.
-            let already = app
-                .link_ctx
-                .registry
-                .borrow()
-                .devices
-                .values()
-                .find(|d| {
-                    d.link
-                        .as_ref()
-                        .is_some_and(|l| l.addr.ip().to_canonical() == addr.ip().to_canonical())
-                })
-                .map(|d| d.name.clone());
-            if let Some(name) = already {
-                return (
-                    ipc::err(
-                        req.id,
-                        ErrorCode::BadState,
-                        format!("already connected to \"{name}\" at {}", addr.ip()),
-                    ),
-                    false,
-                );
-            }
-            let ctx = Rc::clone(&app.link_ctx);
-            tokio::task::spawn_local(async move {
-                let _ = link::connect_outgoing(ctx, addr, None).await;
-            });
-            (ipc::ok(req.id, json!({ "connecting": true })), false)
-        }
+        "connect" => (answer(req.id, connect_command(req, &app).await), false),
+        "device" => (answer(req.id, device_command(req, &app)), false),
         "refresh" => {
             let targets = current_targets(&app);
             let n =
@@ -1197,6 +1319,22 @@ async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: Shut
             }
         };
 
+        if req.cmd == "watch" {
+            let watcher = start_watching(&req, &app);
+            let topics = watcher
+                .as_ref()
+                .map(|_| json!({ "topics": changes::TOPICS }));
+            let resp = answer(req.id, topics.map_err(Clone::clone));
+            if write_half.write_all(&ipc::encode(&resp)).await.is_err() {
+                break;
+            }
+            let Ok((_counted, front)) = watcher else {
+                continue;
+            };
+            let changes = app.link_ctx.registry.borrow().changes.clone();
+            return changes.tell(&front, reader, write_half).await;
+        }
+
         let (resp, should_stop) = handle_command(&req, Rc::clone(&app)).await;
 
         if write_half.write_all(&ipc::encode(&resp)).await.is_err()
@@ -1363,6 +1501,8 @@ async fn serve(
         config_dir,
         features,
         changing: tokio::sync::Mutex::new(()),
+        watchers: Rc::default(),
+        window: RefCell::default(),
         applied,
         tcp_port,
         udp_port: cfg.udp_port,
@@ -1404,6 +1544,8 @@ async fn serve(
             let app_inner = Rc::clone(&app_watch);
             async move {
                 *app_inner.adapters.borrow_mut() = new_adapters;
+                let changes = app_inner.link_ctx.registry.borrow().changes.clone();
+                changes.mark(changes::SETTINGS);
                 let targets = current_targets(&app_inner);
                 if !targets.is_empty() {
                     let _ = discovery::announce(
@@ -1470,6 +1612,7 @@ async fn serve(
         }
     }
 
+    app.link_ctx.registry.borrow_mut().save_all_last_seen();
     #[cfg(feature = "kvm")]
     if let Ok(kvm) = &app.kvm {
         kvm.stop().await;

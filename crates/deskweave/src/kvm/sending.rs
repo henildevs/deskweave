@@ -17,6 +17,7 @@ use super::keys::{Hotkey, Keys, LocalMouse};
 use super::lane::{EventKind, LaneBody};
 use super::receiver::{EDGES, Edge, InjectOp};
 use super::{KvmCtl, KvmManager, bind_lane_socket, body_u32};
+use crate::features::Reason;
 use crate::identity::KvmConfig;
 use crate::packet::{self, Packet};
 
@@ -155,7 +156,9 @@ impl KvmManager {
         if !self.sending.capture.is_open() {
             if !self.sending.opening && !self.sending.failed {
                 self.sending.opening = true;
-                self.sending.capture = Capture::none("starting; the desktop may be asking");
+                let text = "starting; the desktop may be asking";
+                self.sending.capture = Capture::none(Reason::new("portal_asks", text));
+                self.mark();
                 let ctl_tx = self.ctl_tx.clone();
                 tokio::task::spawn_local(async move {
                     let _ = ctl_tx.send(KvmCtl::CaptureOpened(Capture::open().await));
@@ -189,13 +192,19 @@ impl KvmManager {
         self.sending.opening = false;
         self.sending.failed = !capture.is_open();
         self.sending.capture = capture;
+        self.mark();
         self.sending.watch = Watch::default();
         // Closes it again if it is not wanted any more.
         self.update_capture().await;
     }
 
     pub(super) async fn close_capture(&mut self, reason: String) {
-        let capture = std::mem::replace(&mut self.sending.capture, Capture::none(reason));
+        let closed = Capture::none(reason);
+        let capture = std::mem::replace(&mut self.sending.capture, closed);
+        // Also called for each device that comes and goes while no neighbour is placed.
+        if capture.is_open() || capture.reason() != self.sending.capture.reason() {
+            self.mark();
+        }
         self.sending.watch = Watch::default();
         capture.close().await;
     }
@@ -288,6 +297,7 @@ impl KvmManager {
                 self.sending.locked = !self.sending.locked;
                 let on = self.sending.locked;
                 info!("kvm: the cursor is {}", if on { "locked" } else { "free" });
+                self.mark();
                 if let Some(d) = &self.sending.driving {
                     let route = d.drive.route();
                     let lock = Packet::kvm(packet::TYPE_KVM_LOCK, route, json!({ "on": on }));
@@ -358,6 +368,7 @@ impl KvmManager {
             lane_addr: None,
             drive: Drive::new(route, held, now),
         });
+        self.mark();
         self.update_capture().await;
         Ok(())
     }
@@ -374,6 +385,7 @@ impl KvmManager {
         self.sending.capture.stop(d.edge, position).await;
         self.sending.crossing.arrived(Some(d.edge), Instant::now());
         self.sending.locked = false;
+        self.mark();
         self.close_unused_lane();
         self.update_capture().await;
     }
@@ -389,7 +401,11 @@ impl KvmManager {
         if let Some(d) = &mut self.sending.driving
             && now >= d.drive.deadline()
         {
+            let was_up = d.drive.lane_up();
             let out = d.drive.tick(now);
+            if d.drive.lane_up() != was_up {
+                self.mark();
+            }
             self.send(out).await;
         }
     }
@@ -431,7 +447,11 @@ impl KvmManager {
 
     pub(super) fn on_lane_pong(&mut self, device: &str, now: Instant) {
         if let Some(d) = self.sending.driving.as_mut().filter(|d| d.device == device) {
+            let was_up = d.drive.lane_up();
             d.drive.pong(now);
+            if d.drive.lane_up() != was_up {
+                self.mark();
+            }
         }
     }
 
@@ -496,6 +516,7 @@ impl KvmManager {
             keys,
         });
         self.sending.back = Some(edge);
+        self.mark();
         self.update_capture().await;
     }
 
@@ -513,6 +534,7 @@ impl KvmManager {
                 let now = Instant::now();
                 self.sending.ended = self.sending.driven.take().map(|driven| (driven, now));
                 self.sending.crossing.arrived(None, now);
+                self.mark();
                 self.update_capture().await;
             }
         }
@@ -597,8 +619,6 @@ impl KvmManager {
         }
     }
 
-    // The Mac has no other kind before plan 04c.
-    #[cfg_attr(not(target_os = "linux"), allow(irrefutable_let_patterns))]
     pub(super) fn sending_status(&self, status: &mut Value) {
         let s = &self.sending;
         let (state, device, route) = if let Some(d) = &s.driving {
@@ -618,8 +638,9 @@ impl KvmManager {
         status["route"] = json!(route);
         status["lane"] = json!(if lane_up { "up" } else { "down" });
         status["capture"] = json!(s.capture.name());
-        if let Capture::None { reason } = &s.capture {
-            status["captureReason"] = json!(reason);
+        if let Some(reason) = s.capture.reason() {
+            status["captureReason"] = json!(reason.text);
+            status["captureWhy"] = json!(reason.why);
         }
     }
 }
