@@ -476,6 +476,8 @@ fn the_settings_of_this_computer() {
     let mut watcher = Watcher::start(&daemon, json!({})).expect("watch");
     set(&daemon, json!({ "look": "dark" })).expect("saved");
     watcher.hears_only(&["settings"]);
+    set(&daemon, json!({ "startAtLogin": false })).expect("off");
+    watcher.hears_only(&["settings"]);
     let settings = set(&daemon, json!({ "name": "  Küche 2 " })).expect("saved");
     assert_eq!(settings["name"], "Desk", "until the next start");
     assert_eq!(

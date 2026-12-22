@@ -1910,12 +1910,12 @@ async fn serve(
             let changes = app.link_ctx.registry.borrow().changes.clone();
             let press = |press| icon_pressed(&app, &shutdown, press);
             let stops = || shutdown.0.borrow().triggered;
-            let again = std::env::var("DESKWEAVE_ICON_AGAIN_MS").ok();
-            let again = again
+            let wait = std::env::var("DESKWEAVE_ICON_WAIT_MS").ok();
+            let wait = wait
                 .filter(|_| cfg.test_mode)
                 .and_then(|ms| ms.parse().ok());
-            let again = again.map_or(icon::AGAIN, Duration::from_millis);
-            icon::run(&changes, || icon_view(&app), press, stops, again).await;
+            let wait = wait.map(Duration::from_millis);
+            icon::run(&changes, || icon_view(&app), press, stops, wait).await;
         })
     });
 

@@ -449,4 +449,26 @@ fn starting_at_login_is_one_file_that_the_command_reads_back() {
     for name in ["startAtLogin", "icon"] {
         assert!(!set(name, json!("yes")).ok, "{name}");
     }
+
+    // A file lies where the folder goes.
+    let folder = file.parent().expect("a folder");
+    fs::remove_dir_all(folder).expect("remove");
+    fs::write(folder, "").expect("write");
+    let refused = set("startAtLogin", json!(true)).error.expect("an error");
+    assert_eq!(refused.why.as_deref(), Some("not_saved"));
+    assert_eq!(login(&[]), "start at login: off\n");
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn the_entry_for_the_login_goes_to_the_users_own_config_folder() {
+    let tmp = DaemonGuard::new_temp();
+    let own = tmp.path().join("own");
+    let daemon = DaemonGuard::start(DaemonOptions {
+        env: vec![("XDG_CONFIG_HOME", own.display().to_string())],
+        ..DaemonOptions::default()
+    });
+    assert!(daemon.run_cli(&["login", "on"]).status.success());
+    assert!(own.join("autostart/deskweave.desktop").exists());
+    assert!(!daemon.tmp.path().join(".config").exists());
 }

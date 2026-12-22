@@ -409,6 +409,36 @@ fn the_first_crossing_says_how_to_come_back() {
 }
 
 #[test]
+#[cfg(feature = "icon")]
+fn the_menu_of_the_icon_brings_the_pointer_back() {
+    if !mode_is("the_menu_of_the_icon_brings_the_pointer_back", "x11") {
+        return;
+    }
+    use common::{desktop::Desktop, panel::Panel};
+    let desktop = Desktop::without_service();
+    let desk = Desk::with(vec![("DBUS_SESSION_BUS_ADDRESS", desktop.address())]);
+    // Off for the tests from the start.
+    assert!(
+        desk.driver
+            .run_cli(&["feature", "on", "icon"])
+            .status
+            .success()
+    );
+    let panel = Panel::start(&desktop);
+    desk.drive();
+    let name = desk
+        .driver
+        .find_device(&desk.driven.device_id)
+        .expect("device")["name"]
+        .clone();
+    let name = name.as_str().expect("name").replace('_', "__");
+    panel.wait_for_item(&format!("The pointer is on {name}"));
+    panel.click("Bring the pointer back");
+    desk.wait_home(ms(2000));
+    panel.wait_for_item(&format!("Connected: {name}"));
+}
+
+#[test]
 fn capture_2_a_held_key_stays_down_and_repeats() {
     if !mode_is("capture_2_a_held_key_stays_down_and_repeats", "x11") {
         return;

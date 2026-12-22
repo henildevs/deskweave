@@ -11,23 +11,18 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::desktop::{A_MOMENT, Desktop, During, PLASMA, ask_bus, connect, runtime};
+use common::panel::{ITEM, ITEM_PATH, MENU, MENU_PATH, Panel, WATCHER, next, text};
 use common::peer::*;
 use common::watcher::Watcher;
 use common::{DAEMON_BIN, DaemonGuard, DaemonOptions, wait_until};
 use deskweave::packet::{self, Packet};
 use serde_json::json;
-use tokio::runtime::Runtime;
-use zbus::zvariant::{DynamicType, ObjectPath, OwnedValue, Value};
-use zbus::{Connection, Message, MessageStream};
+use zbus::MessageStream;
+use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
-const ITEM: &str = "org.kde.StatusNotifierItem";
-const ITEM_PATH: &str = "/StatusNotifierItem";
-const MENU: &str = "com.canonical.dbusmenu";
-const MENU_PATH: &str = "/MenuBar";
-const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const OFF: &str = "Turn off for now";
 const QUIT: &str = "Quit (this computer cannot be reached then)";
 const FILES: &[&str] = &["files"];
@@ -36,154 +31,12 @@ fn options(desktop: &Desktop) -> DaemonOptions {
     DaemonOptions {
         icon: true,
         allow: FILES,
-        env: vec![("DBUS_SESSION_BUS_ADDRESS", desktop.address())],
+        env: vec![
+            ("DBUS_SESSION_BUS_ADDRESS", desktop.address()),
+            ("DESKWEAVE_ICON_WAIT_MS", "3000".to_owned()),
+        ],
         ..DaemonOptions::default()
     }
-}
-
-/// A panel that shows icons.
-struct Panel {
-    runtime: Runtime,
-    connection: Connection,
-    /// The name of the icon that has come last.
-    icon: String,
-}
-
-type Items = Vec<(i32, HashMap<String, OwnedValue>, Vec<OwnedValue>)>;
-
-impl Panel {
-    /// Waits until the icon has come.
-    fn start(desktop: &Desktop) -> Self {
-        let runtime = runtime();
-        let connection = runtime.block_on(connect(&desktop.address()));
-        let connection = connection.expect("the bus");
-        let mut panel = Self {
-            connection,
-            runtime,
-            icon: String::new(),
-        };
-        panel.take_name();
-        panel
-    }
-
-    fn take_name(&mut self) {
-        let mut messages = self.messages();
-        let name = self.connection.request_name(WATCHER);
-        self.runtime.block_on(name).expect("the name");
-        self.wait_for_icon(&mut messages);
-    }
-
-    /// All that come from now on. One that nobody reads would stop the connection.
-    fn messages(&self) -> MessageStream {
-        MessageStream::from(&self.connection)
-    }
-
-    fn next(&self, messages: &mut MessageStream) -> Message {
-        self.runtime.block_on(async {
-            let next = std::future::poll_fn(|cx| {
-                use zbus::export::futures_core::Stream;
-                std::pin::Pin::new(&mut *messages).poll_next(cx)
-            });
-            let next = tokio::time::timeout(common::WAIT_TIMEOUT, next).await;
-            next.expect("a message").expect("the bus").expect("sound")
-        })
-    }
-
-    fn wait_for_icon(&mut self, messages: &mut MessageStream) {
-        loop {
-            let message = self.next(messages);
-            let header = message.header();
-            if header
-                .member()
-                .is_some_and(|m| m == "RegisterStatusNotifierItem")
-            {
-                let name: String = message.body().deserialize().expect("a name");
-                assert_eq!(header.sender().expect("a sender").as_str(), name);
-                self.icon = name;
-                return;
-            }
-        }
-    }
-
-    fn call<B>(&self, path: &str, interface: &str, method: &str, body: &B) -> zbus::Result<Message>
-    where
-        B: serde::Serialize + DynamicType,
-    {
-        let (icon, interface) = (self.icon.as_str(), Some(interface));
-        let call = (self.connection).call_method(Some(icon), path, interface, method, body);
-        self.runtime.block_on(async {
-            let answer = tokio::time::timeout(common::WAIT_TIMEOUT, call).await;
-            answer.expect("an answer")
-        })
-    }
-
-    fn properties(&self, path: &str, interface: &str) -> HashMap<String, OwnedValue> {
-        let all = self.call(
-            path,
-            "org.freedesktop.DBus.Properties",
-            "GetAll",
-            &interface,
-        );
-        all.expect("all").body().deserialize().expect("properties")
-    }
-
-    fn property(&self, name: &str) -> OwnedValue {
-        let get = (ITEM, name);
-        let property = self.call(ITEM_PATH, "org.freedesktop.DBus.Properties", "Get", &get);
-        let property = property.expect("it").body().deserialize::<OwnedValue>();
-        property.expect("a property")
-    }
-
-    fn hint(&self) -> String {
-        type Tip = (String, Vec<(i32, i32, Vec<u8>)>, String, String);
-        let tip = Tip::try_from(self.property("ToolTip")).expect("a hint");
-        assert_eq!((tip.0.as_str(), tip.2.as_str()), ("", "Deskweave"));
-        tip.3
-    }
-
-    fn items(&self) -> Items {
-        type Layout = (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>));
-        let layout = self.call(MENU_PATH, MENU, "GetLayout", &(0, -1, Vec::<&str>::new()));
-        let layout = layout.expect("a layout").body().deserialize::<Layout>();
-        let (_, (id, properties, items)) = layout.expect("a layout");
-        assert_eq!(id, 0);
-        assert_eq!(text(&properties, "children-display"), "submenu");
-        let item = |item: OwnedValue| item.try_into().expect("an item");
-        items.into_iter().map(item).collect()
-    }
-
-    /// The menu without its lines.
-    fn labels(&self) -> Vec<String> {
-        let items = self.items().into_iter();
-        let items = items.filter(|item| text(&item.1, "type") != "separator");
-        items.map(|item| text(&item.1, "label")).collect()
-    }
-
-    fn wait_for_item(&self, label: &str) -> i32 {
-        let mut id = 0;
-        wait_until(label, || {
-            let items = self.items();
-            let item = items.iter().find(|item| text(&item.1, "label") == label);
-            id = item.map_or(0, |item| item.0);
-            item.is_some()
-        });
-        id
-    }
-
-    fn event(&self, id: i32, event: &str) {
-        let event = (id, event, Value::from(0), 0u32);
-        let answer = self.call(MENU_PATH, MENU, "Event", &event);
-        answer.expect("an answer");
-    }
-
-    fn click(&self, label: &str) {
-        self.event(self.wait_for_item(label), "clicked");
-    }
-}
-
-fn text(properties: &HashMap<String, OwnedValue>, name: &str) -> String {
-    let text = properties.get(name).and_then(|v| v.downcast_ref().ok());
-    text.unwrap_or_default()
 }
 
 fn call(daemon: &DaemonGuard, cmd: &str, args: serde_json::Value) -> serde_json::Value {
@@ -327,16 +180,38 @@ fn a_transfer_can_be_stopped_in_the_menu() {
     let peer = RawLinkPeer::connect_and_pair(&daemon, &"c".repeat(32), "Desk");
     let file = daemon.tmp.path().join("a.txt");
     fs::write(&file, "text").expect("write");
+    panel.wait_for_item("Connected: Desk");
+    let runtime = runtime();
+    let mut icons = runtime.block_on(async {
+        let watcher = connect(&desktop.address()).await.expect("the bus");
+        let rule = ask_bus(&watcher, "AddMatch", &"member='NewIcon'").await;
+        rule.expect("an answer");
+        MessageStream::from(watcher)
+    });
     // Nobody fetches it.
     call(&daemon, "send", json!({ "id": peer.id, "paths": [file] }));
     panel.wait_for_item("Stop sending to Desk");
     assert_eq!(panel.hint(), "Something is on its way");
-    panel.click("Stop sending to Desk");
+    let label = json!({ "id": peer.id, "label": "Studio" });
+    call(&daemon, "device", label);
+    panel.wait_for_item("Stop sending to Studio");
+    panel.click("Stop sending to Studio");
     wait_until("it is stopped", || {
-        panel.labels() == ["Connected: Desk", OFF, QUIT]
+        panel.labels() == ["Connected: Studio", OFF, QUIT]
     });
     let list = call(&daemon, "files", json!({}));
     assert_eq!(list["transfers"][0]["state"], "cancelled");
+    let new_icons = runtime.block_on(async {
+        let mut count = 0;
+        while let Ok(message) = tokio::time::timeout(A_MOMENT, next(&mut icons)).await {
+            count += usize::from(message.header().member().is_some_and(|m| m == "NewIcon"));
+        }
+        count
+    });
+    assert_eq!(
+        new_icons, 2,
+        "one for each new state, none for another name"
+    );
 }
 
 /// It says that two come. The second one never does, and nothing else happens.
@@ -403,6 +278,12 @@ fn each_part_of_the_menu_can_be_asked_for() {
         let items: Vec<(i32, HashMap<String, OwnedValue>)> = answer.expect("items");
         items
     };
+    let all = group(&[]).into_iter().map(|item| text(&item.1, "label"));
+    let all: Vec<_> = all.filter(|label| !label.is_empty()).collect();
+    assert_eq!(all, panel.labels(), "as in the whole menu");
+    let soon = panel.call(MENU_PATH, MENU, "AboutToShow", &0);
+    let is_new: bool = soon.expect("it").body().deserialize().expect("yes or no");
+    assert!(!is_new);
     let some = group(&[0, quit, 77]);
     assert_eq!((some.len(), some[0].0, some[1].0), (2, 0, quit));
     assert_eq!(text(&some[0].1, "children-display"), "submenu");
@@ -482,11 +363,8 @@ fn without_a_bus_it_is_silent() {
 fn the_icon_comes_back_with_the_bus() {
     let mut desktop = Desktop::without_service();
     desktop.stop_bus();
-    let mut options = options(&desktop);
-    options
-        .env
-        .push(("DESKWEAVE_ICON_AGAIN_MS", "1500".to_owned()));
-    let daemon = DaemonGuard::start(options);
+    let start = Instant::now();
+    let daemon = DaemonGuard::start(options(&desktop));
     let count = || daemon.stderr_text().matches("no icon in the panel").count();
     wait_until("it says so", || count() == 1);
     // The desktop starts after the daemon. A change is no reason to hurry.
@@ -494,12 +372,12 @@ fn the_icon_comes_back_with_the_bus() {
     let change = |on| call(&daemon, "settings", json!({ "startAtLogin": on }));
     change(false);
     thread::sleep(A_MOMENT);
-    assert_eq!(desktop.connections(), 0);
+    assert!(desktop.connections() == 0 || start.elapsed() > Duration::from_secs(3));
     drop(Panel::start(&desktop));
 
     desktop.stop_bus();
     desktop.start_bus();
-    thread::sleep(Duration::from_secs(3));
+    thread::sleep(2 * TURN);
     assert_eq!(desktop.connections(), 0, "nothing has changed");
     change(false);
     Panel::start(&desktop);
@@ -516,8 +394,8 @@ fn ask(daemon: &DaemonGuard, id: &str, name: &str) -> RawLinkPeer {
     peer
 }
 
-/// A little longer than the time between two pop-ups.
-const TURN: Duration = Duration::from_millis(10_500);
+/// A little longer than the time between two pop-ups, see `options`.
+const TURN: Duration = Duration::from_millis(3500);
 
 #[test]
 fn who_wants_to_connect_is_shown_once_and_look_opens_the_window() {
@@ -540,8 +418,10 @@ fn who_wants_to_connect_is_shown_once_and_look_opens_the_window() {
     desktop.press_from_another_program(shown.id, "look");
     thread::sleep(Duration::from_millis(300));
     assert_eq!(starts(), 0);
-    desktop.press(shown.id, "look");
-    wait_until("the window", || starts() == 1);
+    wait_until("the window", || {
+        desktop.press(shown.id, "look");
+        starts() == 1
+    });
     wait_until("it is closed", || desktop.closed() == [shown.id]);
     thread::sleep(TURN);
     assert_eq!(desktop.shown().len(), 1, "the same request again");
@@ -556,16 +436,22 @@ fn requests_cannot_fill_the_screen() {
     let shown = desktop.wait_for(1);
     assert!(shown.actions.is_empty(), "there is no window to open");
     assert_eq!(shown.body, "To see the code, type:  deskweave devices");
-    let _others = ["b", "c"].map(|id| ask(&daemon, id, "Another"));
+    let _others = ["b", "c"].map(|id| ask(&daemon, id, "Pixel"));
     thread::sleep(TURN);
     assert_eq!(desktop.shown().len(), 1, "one at a time");
+    let panel = Panel::start(&desktop);
+    assert_eq!(panel.labels()[0], "Nobody is here", "they only ask");
     // The request is over, and so is its pop-up.
     drop(first);
     let second = desktop.wait_for(2);
     assert_eq!(desktop.closed(), [shown.id]);
+    let title = "A phone that calls itself \u{201c}Pixel\u{201d} wants to connect";
+    assert_eq!(second.title, title);
+    // The user closes it.
     desktop.close(second.id, 2);
-    thread::sleep(Duration::from_secs(1));
+    thread::sleep(A_MOMENT);
     assert_eq!(desktop.shown().len(), 2, "too soon");
+    desktop.wait_for(3);
 }
 
 /// The request is over before the service has said the number of its pop-up.

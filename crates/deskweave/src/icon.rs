@@ -42,7 +42,8 @@ const RULES: [&str; 3] = [
 /// Many changes at once are one new look.
 const PAUSE: Duration = Duration::from_millis(250);
 const MAX_STOPS: usize = 8;
-pub const AGAIN: Duration = Duration::from_secs(30);
+/// After a failure.
+const AGAIN: Duration = Duration::from_secs(30);
 pub const TIME_TO_LEAVE: Duration = Duration::from_millis(500);
 /// What a panel sends is far smaller. A larger one would need a hundred times its size to read.
 const MAX_BODY: u32 = 16 * 1024;
@@ -200,14 +201,14 @@ impl Item {
 
 type Entries = Vec<(&'static str, Value<'static>)>;
 
-/// Shows the icon while it is on, until the daemon stops. `view`: `None` while it is off. `again`:
-/// so long after a failure it tries again.
+/// Shows the icon while it is on, until the daemon stops. `view`: `None` while it is off. `wait`:
+/// for tests, in place of the two long times.
 pub async fn run(
     changes: &Changes,
     view: impl Fn() -> Option<View>,
     press: impl Fn(Press),
     stops: impl Fn() -> bool,
-    again: Duration,
+    wait: Option<Duration>,
 ) {
     let view = || if stops() { None } else { view() };
     let mut changed = changes.subscribe();
@@ -220,15 +221,15 @@ pub async fn run(
             }
             let _ = changed.changed().await;
         }
-        if let Err(problem) = show(changes, &view, &press).await {
+        if let Err(problem) = show(changes, &view, &press, wait).await {
             if is_first {
                 info!("no icon in the panel: {problem}");
             }
             // Once by itself, because the desktop can start after us. Then only when something
             // changes: a daemon at rest does not wake up.
             let mut later = changes.subscribe();
-            let wait = async {
-                tokio::time::sleep(again).await;
+            let again = async {
+                tokio::time::sleep(wait.unwrap_or(AGAIN)).await;
                 if !is_first {
                     let _ = later.changed().await;
                 }
@@ -239,7 +240,7 @@ pub async fn run(
                 }
             };
             tokio::select! {
-                () = wait => {}
+                () = again => {}
                 () = off => {}
             }
             is_first = false;
@@ -252,6 +253,7 @@ async fn show(
     changes: &Changes,
     view: &impl Fn() -> Option<View>,
     press: &impl Fn(Press),
+    wait: Option<Duration>,
 ) -> Result<(), Problem> {
     let connect = async { dbus::connect(&dbus::bus_path()?).await };
     let connected = tokio::time::timeout(TIMEOUT, connect).await;
@@ -264,6 +266,7 @@ async fn show(
             .iter()
             .filter_map(|r| to_bus("AddMatch", r).ok())
             .collect(),
+        between_pop_ups: wait.unwrap_or(BETWEEN_POP_UPS),
         ..Icon::default()
     };
     let mut changed = changes.subscribe();
@@ -326,6 +329,7 @@ struct Icon {
     /// The requests that had their pop-up.
     told: Vec<(String, String)>,
     last_pop_up: Option<Instant>,
+    between_pop_ups: Duration,
 }
 
 /// The one on the screen.
@@ -383,7 +387,7 @@ impl Icon {
         let is_new = |r: &Request| !self.told.contains(&r.key);
         let waits = self.pop_up.is_none() && self.view.requests.iter().any(is_new);
         let last = self.last_pop_up;
-        waits.then(|| last.map_or_else(Instant::now, |last| last + BETWEEN_POP_UPS))
+        waits.then(|| last.map_or_else(Instant::now, |last| last + self.between_pop_ups))
     }
 
     /// There is no "Yes" in it: that is worth nothing before the user has seen the code.
