@@ -258,7 +258,7 @@ pub fn allowed_there(incoming: &HashSet<String>, outgoing: &HashSet<String>) -> 
     FEATURES.iter().filter(lists).map(|f| f.id).collect()
 }
 
-fn has(device: &TrustedDevice, id: &str) -> bool {
+pub fn has(device: &TrustedDevice, id: &str) -> bool {
     device.allow.iter().flatten().any(|allowed| allowed == id)
 }
 

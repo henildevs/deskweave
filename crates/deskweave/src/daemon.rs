@@ -1027,7 +1027,8 @@ async fn after_emergency(app: &Rc<AppState>) {
     let devices: Vec<(String, String)> = {
         let registry = app.link_ctx.registry.borrow();
         let devices = registry.trust.iter();
-        let devices = devices.filter(|d| registry.allows(&d.device_id, features::KVM_SEND));
+        // Not `allows`: during a pause it would come back afterwards.
+        let devices = devices.filter(|d| features::has(d, features::KVM_SEND));
         let devices = devices.map(|d| (d.device_id.clone(), d.shown_name().to_owned()));
         devices.collect()
     };
