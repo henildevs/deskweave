@@ -1543,6 +1543,13 @@ fn images_off_ignores_local_and_incoming_image() {
     let note = String::from_utf8(note).expect("text");
     let expected = "\nImgOffPeer sent an image, but images are off here.";
     assert!(note.contains(expected), "{note}");
+    assert!(
+        d.run_cli(&["unpair", "77770000777700007777000077770001"])
+            .status
+            .success()
+    );
+    let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+    assert_eq!(status["notes"], json!([]), "a device that is not paired");
     d.stop();
 }
 

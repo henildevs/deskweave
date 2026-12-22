@@ -131,7 +131,7 @@ impl ClipboardController {
         }
     }
 
-    pub fn status_json(&self) -> Value {
+    pub fn status_json(&self, registry: &Registry) -> Value {
         let cfg = self.config();
         let backend = *self.backend_name.borrow();
         let mut obj = json!({
@@ -147,7 +147,10 @@ impl ClipboardController {
         {
             map.insert("reason".to_owned(), json!(reason));
         }
-        obj["notes"] = json!(self.sync.borrow().notes.values().collect::<Vec<_>>());
+        let mut sync = self.sync.borrow_mut();
+        let is_paired = |id: &str| registry.devices.get(id).is_some_and(|d| d.paired);
+        sync.notes.retain(|id, _| is_paired(id));
+        obj["notes"] = json!(sync.notes.values().collect::<Vec<_>>());
         obj
     }
 
