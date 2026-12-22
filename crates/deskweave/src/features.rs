@@ -349,9 +349,11 @@ impl Features {
 
     /// The state of each feature for one device.
     pub fn of_device(&self, device: &TrustedDevice) -> Value {
-        let features = FEATURES.iter().filter(|f| f.id != MDNS);
-        let state = |f: &Feature| json!(self.state(f, std::iter::once(device)));
-        Value::Object(features.map(|f| (f.id.to_owned(), state(f))).collect())
+        let mut states = json!({});
+        for f in FEATURES.iter().filter(|f| f.id != MDNS) {
+            states[f.id] = json!(self.state(f, std::iter::once(device)));
+        }
+        states
     }
 
     /// The answer of the control command `features`: on is what at least one device may use.

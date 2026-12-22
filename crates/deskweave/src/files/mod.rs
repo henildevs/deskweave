@@ -36,6 +36,8 @@ use crate::identity::FilesConfig;
 use crate::link::{HANDSHAKE_TIMEOUT, LinkContext};
 use crate::packet::{self, Packet};
 use crate::payload::{self, PayloadError, PayloadLimits};
+#[cfg(target_os = "linux")]
+use crate::trust::TrustedDevice;
 use disk::Partial;
 
 const BUFFER_BYTES: usize = 256 * 1024;
@@ -487,10 +489,13 @@ impl Files {
         if let Some(guard) = self.guard(Out) {
             let registry = self.ctx.registry.borrow();
             // The oldest first: a new device with the same name does not take over the entry.
-            let may_send = |id: &str| registry.allows(id, features::FILES_SEND);
-            let devices = registry.trust.iter().filter(|d| may_send(&d.device_id));
-            let mut devices: Vec<_> = devices.collect();
-            devices.sort_by_key(|d| d.paired_at);
+            let mut devices: Vec<&TrustedDevice> = Vec::new();
+            for device in registry.trust.iter() {
+                if registry.allows(&device.device_id, features::FILES_SEND) {
+                    let at = devices.partition_point(|d| d.paired_at <= device.paired_at);
+                    devices.insert(at, device);
+                }
+            }
             let devices = devices.into_iter();
             let devices = devices.map(|d| (d.device_id.clone(), d.device_name.clone()));
             self.menus.update(devices.collect(), guard);
