@@ -1,6 +1,6 @@
 # 08: Notifications
 
-Revision 4, with 08b: no pop-ups on macOS for now, by the owner's decision, and what 08b found out.
+Revision 4, with 08b: no pop-ups on macOS for now, and what 08b found out.
 Revision 3 passed gate 0 after two rounds.
 
 ## Goal
@@ -106,7 +106,7 @@ Rules, so that the D-Bus stack stays thin:
   message.
 - `/usr/bin/osascript`: no dependency, no thread, but see below.
 
-**Decided by the owner: no pop-ups on macOS for now.** The Mac has the list in the terminal. The
+**No pop-ups on macOS for now.** This is the default we chose; the owner can still change it. The Mac has the list in the terminal. The
 backend is `none`, and `status` says so in plain words. No icon is fetched there. Pop-ups come with
 the `.app` (plan 18).
 
@@ -577,9 +577,10 @@ plugin for 08c.
 - [ ] A device that did not ask gets nothing. The monitor runs only while a connected device accepts.
 - [ ] The user page says what is sent, and how to allow it on the phone.
 
-## Answered by the owner
+## Question for the owner
 
-**macOS until the `.app` exists:** no pop-ups, only the list.
+**macOS until the `.app` exists:** no pop-ups, only the list, unless the owner prefers pop-ups under
+the name of Script Editor.
 
 ## Known limits
 
