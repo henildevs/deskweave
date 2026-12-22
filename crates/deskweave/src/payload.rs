@@ -14,8 +14,7 @@ use rustls::{ClientConfig, ServerConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::UnboundedSender;
-use tokio_rustls::client::TlsStream;
-use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_rustls::{TlsAcceptor, TlsConnector, client, server};
 
 use crate::devices::LinkMsg;
 use crate::link::{self, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT};
@@ -215,37 +214,31 @@ fn bind_payload_listener(limits: &PayloadLimits) -> Result<(TcpListener, u16), P
     Err(PayloadError::NoPortAvailable)
 }
 
-/// Offers `bytes` as a KDE Connect payload over a pinned TLS server socket.
+/// Announces `size` bytes with `packet`, and waits for the device to connect for them.
 ///
 /// The sender listens on the first free port in `limits.port_min..=limits.port_max` (default
 /// `1739..=1764`), sends the packet with `payloadSize` and `payloadTransferInfo.port` on the link,
-/// accepts one connection from `target.peer_ip` within `limits.timeout`, verifies the TLS client
-/// certificate byte-for-byte against `target.cert_der`, writes exactly `bytes.len()` bytes,
-/// flushes, shuts down, and closes the listener.
-pub async fn offer(
+/// and accepts one connection from `target.peer_ip` within `limits.timeout`. The stream is returned
+/// only after the client certificate matched `target.cert_der` byte for byte.
+pub(crate) async fn accept_peer(
     server_cfg: Arc<ServerConfig>,
-    state: &Rc<PayloadState>,
+    limits: &PayloadLimits,
     target: OfferTarget,
     mut packet: Packet,
-    bytes: Rc<[u8]>,
-) -> Result<(), PayloadError> {
-    let Some(_guard) = state.try_acquire_offer() else {
-        debug!("payload: refusing offer (already {MAX_OPEN_OFFERS} open)");
-        return Err(PayloadError::TooManyOffers);
-    };
-
-    let (listener, port) = match bind_payload_listener(&state.limits) {
+    size: u64,
+) -> Result<server::TlsStream<TcpStream>, PayloadError> {
+    let (listener, port) = match bind_payload_listener(limits) {
         Ok(v) => v,
         Err(e) => {
             warn!(
                 "payload: no free port in {}-{}, not sending packet",
-                state.limits.port_min, state.limits.port_max
+                limits.port_min, limits.port_max
             );
             return Err(e);
         }
     };
 
-    packet.with_payload_info(bytes.len() as u64, port);
+    packet.with_payload_info(size, port);
     if target
         .tx
         .send(LinkMsg::Send(packet::encode(&packet)))
@@ -256,7 +249,7 @@ pub async fn offer(
     }
 
     let expected_ip = target.peer_ip.to_canonical();
-    let stream = match tokio::time::timeout(state.limits.timeout, async {
+    let stream = match tokio::time::timeout(limits.timeout, async {
         loop {
             let (stream, addr) = listener.accept().await?;
             let remote_ip = addr.ip().to_canonical();
@@ -285,18 +278,17 @@ pub async fn offer(
     link::configure_tcp(&stream);
 
     let acceptor = TlsAcceptor::from(server_cfg);
-    let mut tls_stream =
-        match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                debug!("payload: TLS server handshake failed on port {port}: {e}");
-                return Err(PayloadError::Io(e));
-            }
-            Err(_elapsed) => {
-                debug!("payload: TLS server handshake timed out on port {port}");
-                return Err(PayloadError::Timeout);
-            }
-        };
+    let tls_stream = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            debug!("payload: TLS server handshake failed on port {port}: {e}");
+            return Err(PayloadError::Io(e));
+        }
+        Err(_elapsed) => {
+            debug!("payload: TLS server handshake timed out on port {port}");
+            return Err(PayloadError::Timeout);
+        }
+    };
 
     let Some(peer_cert) = link::extract_peer_cert_server(&tls_stream) else {
         debug!("payload: client presented no certificate on port {port}");
@@ -307,7 +299,25 @@ pub async fn offer(
         return Err(PayloadError::CertMismatch);
     }
 
-    match tokio::time::timeout(state.limits.timeout, async {
+    Ok(tls_stream)
+}
+
+/// Offers `bytes` as a KDE Connect payload: [`accept_peer`], then exactly these bytes and the end.
+pub async fn offer(
+    server_cfg: Arc<ServerConfig>,
+    state: &Rc<PayloadState>,
+    target: OfferTarget,
+    packet: Packet,
+    bytes: Rc<[u8]>,
+) -> Result<(), PayloadError> {
+    let Some(_guard) = state.try_acquire_offer() else {
+        debug!("payload: refusing offer (already {MAX_OPEN_OFFERS} open)");
+        return Err(PayloadError::TooManyOffers);
+    };
+    let (limits, size) = (&state.limits, bytes.len() as u64);
+    let mut tls_stream = accept_peer(server_cfg, limits, target, packet, size).await?;
+
+    match tokio::time::timeout(limits.timeout, async {
         tls_stream.write_all(&bytes).await?;
         tls_stream.flush().await?;
         tls_stream.shutdown().await?;
@@ -316,15 +326,15 @@ pub async fn offer(
     .await
     {
         Ok(Ok(())) => {
-            debug!("payload: sent {} bytes on port {port}", bytes.len());
+            debug!("payload: sent {size} bytes");
             Ok(())
         }
         Ok(Err(e)) => {
-            debug!("payload: write failed on port {port}: {e}");
+            debug!("payload: write failed: {e}");
             Err(PayloadError::Io(e))
         }
         Err(_elapsed) => {
-            debug!("payload: write timed out on port {port}");
+            debug!("payload: write timed out");
             Err(PayloadError::Timeout)
         }
     }
@@ -339,7 +349,7 @@ pub(crate) async fn dial(
     port: u16,
     link_cert: &[u8],
     handshake_timeout: Duration,
-) -> Result<TlsStream<TcpStream>, PayloadError> {
+) -> Result<client::TlsStream<TcpStream>, PayloadError> {
     let ip = link_peer_ip.to_canonical();
     let addr = SocketAddr::new(ip, port);
 
