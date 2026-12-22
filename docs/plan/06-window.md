@@ -357,7 +357,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 | CPU at rest, 10 s | 20 ms | 0 ms |
 | CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
 | Processes after closing | none | |
-| Daemon with 06a and 06d | the limits of today | 134 KiB more: 45 for 06a, the rest for 06d. The first guess of 60 left out the code that reads and writes the messages of the icon, its menu and the pop-up. |
+| Daemon with 06a and 06d | the limits of today | 127 KiB more: 45 for 06a, 82 for 06d. The first guess of 60 left out the code that reads and writes the messages of the icon, its menu and the pop-up. |
 
 `scripts/budget.sh` measures the window under Xvfb in the same way, on Linux. The daemon is measured with a D-Bus
 running, because the icon connects at every start; without a bus it says so once at most in the log. On macOS only the
