@@ -18,8 +18,6 @@ use deskweave::devices::LinkMsg;
 use deskweave::packet::{self, Packet};
 use deskweave::payload::{self, OfferTarget, PayloadError, PayloadLimits, PayloadState};
 use deskweave::tls;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use serde_json::{Map, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};

@@ -7,7 +7,7 @@
 mod common;
 
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -630,7 +630,7 @@ fn answers_at_once(computer: &Computer) {
 
 #[test]
 fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
-    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "800")]);
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "500")]);
     let phone = computer.device(0);
     phone.announce_of(2, "a", 10);
     phone.announce_of(2, "b", 10);
@@ -638,7 +638,7 @@ fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
     finish(phone.accept(), b"0123456789");
     // The sender waits less for its second file than one write of the first takes.
     let second = phone.accept();
-    assert!(start.elapsed() < Duration::from_millis(700));
+    assert!(start.elapsed() < Duration::from_millis(500));
     answers_at_once(&computer);
     finish(second, b"0123456789");
     wait_until("the first file", || {
@@ -650,7 +650,7 @@ fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
 
 #[test]
 fn turning_off_does_not_wait_for_ever_for_the_disk() {
-    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "3000")]);
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "2500")]);
     let phone = computer.device(0);
     phone.announce("a", 1000);
     let mut stream = phone.accept();

@@ -8,6 +8,7 @@
 | `mdns` | finds other devices on networks that filter broadcasts | on |
 | `clipboard` | shares copied text | off |
 | `clipboard-images` | shares copied images; needs `clipboard` | off |
+| `files-receive` | receives files, links and texts that a paired device shares with this computer | off |
 | `kvm-receive` | lets a paired computer control the mouse and keyboard here | off |
 
 A feature that is off opens no connection, uses no processor time, does not touch your clipboard,
@@ -20,6 +21,23 @@ mouse or keyboard, and gives its memory back. One exception: if you turn off onl
 | `off (needs clipboard)` | you turned it on, but what it needs is off or locked |
 | `locked off` | your administrator turned it off |
 | `not built in` | this program was built without it |
+
+## Receiving files
+
+`deskweave feature on files-receive` turns it on. Then share something with this computer in the
+KDE Connect app of your phone, or on another computer.
+
+- Files go to your Downloads folder, or to the one you choose with `deskweave files folder <path>`.
+  If that folder is gone (a drive that is unplugged), they go to Downloads meanwhile.
+- **Nothing is ever opened by itself**, and nothing pops up yet. `deskweave files` lists what came.
+- A file never replaces another one: the second `photo.jpg` becomes `photo 2.jpg`.
+- Links and texts are also copied to your clipboard while `clipboard` is on. `deskweave files text`
+  prints the last text.
+- `deskweave files cancel <number>` stops a transfer. The incomplete file is deleted.
+- "Size unknown" means that the sender did not say how large the file is, so it may be incomplete.
+- 100 MB of the disk always stay free. A file that needs more is refused.
+
+## When a setting cannot be saved
 
 If the setting cannot be saved, turning off still works, with a warning that the feature will be
 on again after a restart. Turning on fails.
@@ -62,5 +80,6 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 |---|---|
 | `mdns` | `mdns` |
 | `clipboard` | `clipboard`, `clipboard-images` |
+| `files` | `files-receive` |
 | `kvm` | `kvm-receive` |
 | `kvm-portal` | control of GNOME and KDE on Wayland; needs `kvm` |

@@ -407,8 +407,17 @@ mod tests {
             ]);
         }
         let all = features(&[], &[]).capabilities();
-        assert_eq!(all.incoming, types);
         assert_eq!(all.outgoing, types);
+        if cfg!(feature = "files") {
+            let share = [
+                "kdeconnect.share.request",
+                "kdeconnect.share.request.update",
+            ];
+            let at = types.iter().position(|t| t.contains("kvm"));
+            let at = at.unwrap_or(types.len());
+            types.splice(at..at, share);
+        }
+        assert_eq!(all.incoming, types);
 
         // Without the clipboard there are no images either.
         let caps = features(&[], &[CLIPBOARD]).capabilities();

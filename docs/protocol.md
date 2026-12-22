@@ -194,6 +194,31 @@ app's "Send clipboard" action, or granting the permission below for automatic se
 adb shell pm grant org.kde.kdeconnect_tp android.permission.READ_LOGS
 ```
 
+### Share packets (`kdeconnect.share.request`)
+
+Received only, while `files-receive` is on. What counts, in this order: a payload or `filename`,
+then `text`, then `url`. Nothing is ever opened; `open` is ignored.
+
+| Field | Meaning |
+|---|---|
+| `filename` | made harmless before use: one path component, at most 240 bytes, not hidden |
+| `lastModified` | time of the file in ms |
+| `numberOfFiles`, `totalPayloadSize` | how many files, and how many bytes, are sent together |
+| `text` | at most 256 KiB |
+| `url` | only `http://` and `https://`, at most 8 KiB |
+
+`kdeconnect.share.request.update` changes the two totals while files are still coming.
+
+- One file at a time per device. The connection for the first waiting file is opened at once, because
+  the sender waits only some seconds for it.
+- No `payloadSize`, or 0: an empty file, without a connection. `-1`: the size is unknown.
+- **A file is complete** when at least `payloadSize` bytes came, whatever ended the stream. More bytes
+  are kept, because a phone may announce a wrong size. With an unknown size, the stream must end with
+  a TLS `close_notify`. Everything else is deleted.
+- A refused file: we connect and close at once, so that the sender stops waiting.
+- At most 1 024 files wait per device, a file has at most 16 TiB, 30 s of silence end a transfer, and
+  a batch whose next file does not come within 10 s has failed.
+
 ### Limits and timeouts
 
 | Limit | Value |
