@@ -177,9 +177,10 @@ A feature that is added later cannot forget the check: a packet type that is not
 5. `CALL_AGAIN_AFTER` (1.1 s) after the close, and not before step 4 is done, a one-shot task looks at the device:
    - Linked with other lists than it should have now: close that link and do step 5 again.
    - Linked with the right ones: do nothing.
-   - Not linked: announce once, **only to the address that the link had**, port 1716. If
+   - Not linked: announce once, **only to the address of the link that was closed**, port 1716. If
      `discovery_targets_override` is set (tests), to those targets, as `current_targets` does. Only if the link was
-     not IPv4 (our UDP socket is), announce as `refresh` does. If it had no link in step 3 either, do nothing.
+     not IPv4 (our UDP socket is), announce as `refresh` does. If neither step 3
+     nor this step has closed a link, do nothing.
 
    Not as `refresh` for all: a phone that hears an announcement calls back even if it is linked, so every other phone
    would get a new link too.
@@ -188,7 +189,7 @@ A feature that is added later cannot forget the check: a packet type that is not
 |---|---|
 | A file that is received or sent | ends with "no longer allowed"; a partial file is deleted (`FilesEvent::Unpaired` becomes `NotAllowed`, for each direction) |
 | "Send to" entries | rewritten by the same event |
-| Clipboard images on their way | (in step 4) all image transfers end, also those of other devices and also if another device keeps `clipboard` (`transfers.stop()`); one copies again |
+| Clipboard images on their way | (in step 4) all image transfers end, also those of other devices and also if another device keeps `clipboard` (`transfers.stop()`); one copies again. `apply` does not do this while another device keeps images, so `set_allowed` calls it, only if this device lost `clipboard-images` |
 | Notifications, pop-ups, icons | `notifications.forget(device)`, as at unpairing |
 | Mouse session, either direction | ends with the link: keys released, pointer home |
 
@@ -324,7 +325,7 @@ The design of the window is chosen: one block for each device. What it needs, an
   empty `allow` gets nothing; a damaged `allow` costs the choice, not the pairing; a computer keeps `notifications`; a
   device file that cannot be saved leaves `config.json` alone; a locked feature is taken over and works when the lock is
   gone.
-- A change while the new link is starting: the link that stays has the new lists. The same after unpairing and pairing
+- A change while the new link is starting: wait until the device is linked again; that link has the new lists. The same after unpairing and pairing
   on one link.
 - After `allow` for one device, another one keeps its link.
 - Policy: a locked feature cannot be allowed, can be denied, and is in no list.
