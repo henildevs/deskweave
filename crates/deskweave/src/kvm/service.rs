@@ -28,7 +28,11 @@ pub struct KvmService {
     /// Dropping the sender stops the task.
     task: RefCell<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
     emergency: Rc<Notify>,
+    pub pointer: Pointer,
 }
+
+/// Where the pointer is, as in the status: "home", or with the other device "driving" or "driven".
+pub(super) type Pointer = Rc<RefCell<(&'static str, Option<String>)>>;
 
 impl KvmService {
     pub fn start(registry: &Rc<RefCell<Registry>>, config: KvmConfig) -> Self {
@@ -48,15 +52,23 @@ impl KvmService {
                 tokio::task::spawn_local(crate::notify::linux::say_where(name.to_owned()));
             }));
         }
+        let pointer = Rc::new(RefCell::new(("home", None)));
+        let show = Rc::clone(&pointer);
         let task = tokio::task::spawn_local(async move {
             mgr.apply_config(config).await;
-            run(mgr, event_rx, ctl_rx, stop_rx).await;
+            run(mgr, event_rx, ctl_rx, stop_rx, show).await;
         });
         Self {
             ctl_tx,
             task: RefCell::new(Some((stop_tx, task))),
             emergency,
+            pointer,
         }
+    }
+
+    /// Brings the pointer back from another computer.
+    pub fn go_home(&self) {
+        let _ = self.ctl_tx.send(KvmCtl::GoHome);
     }
 
     /// Waits until the emergency keys have turned sending off here, but not in the settings.
@@ -90,11 +102,12 @@ impl KvmService {
     }
 }
 
-async fn run(
+pub(super) async fn run(
     mut mgr: KvmManager,
     mut event_rx: mpsc::UnboundedReceiver<KvmEvent>,
     mut ctl_rx: mpsc::UnboundedReceiver<KvmCtl>,
     mut stop_rx: oneshot::Receiver<()>,
+    pointer: Pointer,
 ) {
     let mut buf = vec![0u8; lane::MAX_DATAGRAM_LEN + 1];
     loop {
@@ -109,6 +122,13 @@ async fn run(
                 mgr.handle_datagram(&buf[..n], from).await;
             }
             () = wait_deadline(deadline) => mgr.on_tick().await,
+        }
+        let (state, device) = mgr.pointer();
+        // The icon looks here when it is told.
+        let mut shown = pointer.borrow_mut();
+        if (shown.0, shown.1.as_deref()) != (state, device) {
+            *shown = (state, device.map(str::to_owned));
+            mgr.mark();
         }
     }
     mgr.shutdown().await;

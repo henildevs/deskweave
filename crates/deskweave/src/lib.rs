@@ -4,12 +4,16 @@ pub mod changes;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
 pub mod daemon;
+#[cfg(all(target_os = "linux", any(feature = "notifications", feature = "icon")))]
+mod dbus;
 pub mod devices;
 pub mod discovery;
 pub mod features;
 #[cfg(feature = "files")]
 pub mod files;
 pub mod fsutil;
+#[cfg(all(target_os = "linux", feature = "icon"))]
+mod icon;
 pub mod identity;
 #[cfg(feature = "kvm")]
 pub mod kvm;

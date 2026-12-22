@@ -4,31 +4,24 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use log::debug;
-use tokio::net::UnixStream;
 use tokio::sync::Notify;
-use zbus::address::transport::{Transport, UnixSocket};
-use zbus::connection::Builder;
-use zbus::export::futures_core::Stream;
 use zbus::export::serde::Serialize;
 use zbus::message::{Flags, Type};
 use zbus::zvariant::{DynamicType, Value};
-use zbus::{Address, Message, MessageStream};
+use zbus::{Message, MessageStream};
 
 use super::{Event, Job, PopUp};
+use crate::dbus::{self, BUS_NAME, LOST, NO_BUS, Problem, TIMEOUT, bus_path, to_bus};
 use crate::devices::Registry;
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
-const BUS_NAME: &str = "org.freedesktop.DBus";
-const TIMEOUT: Duration = Duration::from_secs(3);
 /// Only what the service itself sends, and when another one takes its place.
 const RULES: [&str; 2] = [
     "type='signal',sender='org.freedesktop.Notifications',path='/org/freedesktop/Notifications',\
@@ -37,32 +30,10 @@ const RULES: [&str; 2] = [
      arg0='org.freedesktop.Notifications'",
 ];
 
-/// A text for the user. It never holds a text of D-Bus, which can quote what we sent.
-pub type Problem = &'static str;
-const NO_BUS: Problem = "there is no session bus";
-const LOST: Problem = "the connection to the session bus was lost";
 const NOT_ANSWERING: Problem = "the notification service of this desktop is not answering";
 const NO_SERVICE: Problem = "this desktop has no notification service that works";
 /// Only this pop-up does not come. The next one can.
 const REFUSED: Problem = "it was refused, or came at a bad moment";
-
-/// Where the session bus is, if it is a Unix socket. The way of `zbus` to find out and to connect
-/// needs a second thread.
-pub fn bus_path() -> Result<PathBuf, Problem> {
-    let address = Address::session().map_err(|_| NO_BUS)?;
-    match address.transport() {
-        Transport::Unix(unix) => match unix.path() {
-            UnixSocket::File(path) => Ok(path.clone()),
-            UnixSocket::Abstract(name) => {
-                let mut path = OsString::from("\0");
-                path.push(name);
-                Ok(path.into())
-            }
-            _ => Err(NO_BUS),
-        },
-        _ => Err(NO_BUS),
-    }
-}
 
 /// Shows the pop-ups, one after the other, until receiving is turned off.
 pub async fn run(registry: Rc<RefCell<Registry>>, wake: Rc<Notify>, path: PathBuf) {
@@ -156,10 +127,8 @@ struct Service {
 impl Bus {
     async fn connect(path: &Path) -> Result<Self, Problem> {
         let connect = async {
-            let socket = UnixStream::connect(path).await.map_err(|_| NO_BUS)?;
-            let connection = Builder::unix_stream(socket).max_queued(8).build();
             let mut bus = Self {
-                stream: connection.await.map_err(|_| NO_BUS)?.into(),
+                stream: dbus::connect(path).await?,
                 service: None,
                 late: Vec::new(),
             };
@@ -174,9 +143,7 @@ impl Bus {
     }
 
     async fn next(&mut self) -> Result<Message, Problem> {
-        let stream = &mut self.stream;
-        let next = std::future::poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await;
-        next.and_then(Result::ok).ok_or(LOST)
+        dbus::next(&mut self.stream).await
     }
 
     /// Sends one call and waits for its answer. What happens meanwhile goes to `on_event`.
@@ -217,10 +184,7 @@ impl Bus {
     }
 
     async fn send(&self, message: &Message) -> Result<(), Problem> {
-        let connection = zbus::Connection::from(&self.stream);
-        let send = tokio::time::timeout(TIMEOUT, connection.send(message)).await;
-        // Half a message may be out.
-        send.ok().and_then(Result::ok).ok_or(LOST)
+        dbus::send(&self.stream, message).await
     }
 
     fn read(&mut self, message: &Message) -> Option<Event> {
@@ -401,11 +365,6 @@ impl Bus {
 }
 
 type Call = zbus::Result<Message>;
-
-fn to_bus(method: &str, body: &(impl Serialize + DynamicType)) -> Call {
-    let message = Message::method_call("/org/freedesktop/DBus", method)?;
-    message.destination(BUS_NAME)?.build(body)
-}
 
 /// To its unique name, so that no other service gets what belongs to this one.
 fn to_service(name: &str, method: &str, body: &(impl Serialize + DynamicType)) -> Call {

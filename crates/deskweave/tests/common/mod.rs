@@ -2,7 +2,7 @@
 
 #![allow(dead_code)] // Shared across multiple integration test binaries; each uses a subset.
 
-#[cfg(all(target_os = "linux", feature = "notifications"))]
+#[cfg(all(target_os = "linux", any(feature = "notifications", feature = "icon")))]
 pub mod desktop;
 pub mod peer;
 pub mod watcher;
@@ -46,6 +46,8 @@ pub struct DaemonOptions {
     pub payload_port_min: Option<u16>,
     pub payload_port_max: Option<u16>,
     pub payload_timeout_ms: Option<u64>,
+    /// Another copy of the daemon.
+    pub program: Option<PathBuf>,
     /// More variables for the daemon.
     pub env: Vec<(&'static str, String)>,
     pub device_name: Option<String>,
@@ -76,6 +78,7 @@ impl Default for DaemonOptions {
             payload_port_min: None,
             payload_port_max: None,
             payload_timeout_ms: None,
+            program: None,
             env: Vec::new(),
             device_name: None,
             wayland_display: None,
@@ -139,7 +142,7 @@ impl DaemonGuard {
         }
 
         let log_filter = opts.log_filter.as_deref().unwrap_or("debug");
-        let mut cmd = Command::new(DAEMON_BIN);
+        let mut cmd = Command::new(opts.program.unwrap_or_else(|| DAEMON_BIN.into()));
         cmd.env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &config_dir)
             .env("DESKWEAVE_DATA_DIR", &data_dir)

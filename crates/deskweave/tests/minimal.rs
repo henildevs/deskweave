@@ -7,6 +7,7 @@
     feature = "files",
     feature = "kvm",
     feature = "notifications",
+    feature = "icon",
 )))]
 
 mod common;

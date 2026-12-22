@@ -242,11 +242,11 @@ fn bus(dir: &Path) -> Child {
     bus
 }
 
-async fn connect(address: &str) -> zbus::Result<Connection> {
+pub async fn connect(address: &str) -> zbus::Result<Connection> {
     Builder::address(address)?.build().await
 }
 
-async fn ask_bus<B>(connection: &Connection, method: &str, body: &B) -> zbus::Result<Message>
+pub async fn ask_bus<B>(connection: &Connection, method: &str, body: &B) -> zbus::Result<Message>
 where
     B: serde::Serialize + zbus::zvariant::DynamicType,
 {
@@ -266,7 +266,7 @@ impl Drop for Desktop {
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub fn runtime() -> tokio::runtime::Runtime {
     let mut builder = tokio::runtime::Builder::new_current_thread();
     builder.enable_all().build().expect("runtime")
 }

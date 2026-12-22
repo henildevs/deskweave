@@ -31,6 +31,8 @@ use crate::features::{self, Features, Reason, Refusal, WORDS};
 #[cfg(feature = "files")]
 use crate::files::Files;
 use crate::fsutil;
+#[cfg(all(feature = "icon", target_os = "linux"))]
+use crate::icon;
 use crate::identity::{self, Config};
 #[cfg(feature = "kvm")]
 use crate::kvm::parse_edge;
@@ -1230,6 +1232,101 @@ fn start_watching(req: &ipc::Request, app: &AppState) -> Result<(Rc<()>, Rc<Noti
     Ok((Rc::clone(&app.watchers), front))
 }
 
+#[cfg(all(feature = "icon", target_os = "linux"))]
+fn icon_view(app: &AppState) -> Option<icon::View> {
+    if !app.applied.borrow().icon {
+        return None;
+    }
+    let registry = app.link_ctx.registry.borrow();
+    let name = |id: &str| registry.shown_name(id).unwrap_or("?").to_owned();
+    let here = registry.devices.values();
+    let here = here.filter(|device| device.paired && device.link.is_some());
+    let mut view = icon::View {
+        paused: app.features.is_paused(),
+        connected: here.map(|device| name(&device.id)).collect(),
+        window: window_program().is_some(),
+        ..icon::View::default()
+    };
+    view.connected.sort();
+    #[cfg(feature = "kvm")]
+    if let Ok(kvm) = &app.kvm {
+        let (state, device) = &*kvm.pointer.borrow();
+        view.pointer = (state, device.as_deref().map(name).unwrap_or_default());
+    }
+    #[cfg(feature = "files")]
+    if let Ok(files) = &app.files {
+        let moving = files.moving().into_iter();
+        let moving = moving.map(|(id, device, comes)| (id, name(&device), comes));
+        view.moving = moving.collect();
+    }
+    Some(view)
+}
+
+#[cfg(all(feature = "icon", target_os = "linux"))]
+fn icon_pressed(app: &Rc<AppState>, shutdown: &ShutdownSignal, press: icon::Press) {
+    match press {
+        icon::Press::GoHome =>
+        {
+            #[cfg(feature = "kvm")]
+            if let Ok(kvm) = &app.kvm {
+                kvm.go_home();
+            }
+        }
+        icon::Press::Stop(_id) => {
+            #[cfg(feature = "files")]
+            if let Ok(files) = &app.files {
+                // It may have ended in this moment.
+                let _ = files.cancel(_id);
+            }
+        }
+        icon::Press::Pause(on) => {
+            let app = Rc::clone(app);
+            tokio::task::spawn_local(async move {
+                match set_paused(&app, on).await {
+                    Ok(None) => {}
+                    Ok(Some(reason)) => warn!("{}", reason.text),
+                    Err(refusal) => warn!("{}", refusal.1),
+                }
+            });
+        }
+        icon::Press::Open => open_window(app),
+        icon::Press::Quit => shutdown.trigger(),
+    }
+}
+
+/// The program of the window. It lies next to this one, also after an update has replaced both.
+#[cfg(all(feature = "icon", target_os = "linux"))]
+fn window_program() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?.with_file_name("deskweave-ui");
+    program.is_file().then_some(program)
+}
+
+#[cfg(all(feature = "icon", target_os = "linux"))]
+fn open_window(app: &AppState) {
+    if let Some(window) = app.window.borrow().upgrade() {
+        window.notify_one();
+        return;
+    }
+    let Some(program) = window_program() else {
+        return;
+    };
+    let null = std::process::Stdio::null;
+    let mut command = std::process::Command::new(program);
+    command.stdin(null()).stdout(null()).stderr(null());
+    // Before it starts, so that its end cannot be missed.
+    let started = signal(SignalKind::child()).and_then(|ended| Ok((ended, command.spawn()?)));
+    match started {
+        Ok((mut ended, mut window)) => {
+            tokio::task::spawn_local(async move {
+                while matches!(window.try_wait(), Ok(None)) {
+                    ended.recv().await;
+                }
+            });
+        }
+        Err(e) => warn!("cannot open the window: {e}"),
+    }
+}
+
 async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, bool) {
     match req.cmd.as_str() {
         "status" => {
@@ -1770,6 +1867,16 @@ async fn serve(
     tokio::task::spawn_local(follow_changes(Rc::clone(&app)));
 
     let shutdown = ShutdownSignal::default();
+
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    if app.features.check(features::ICON).is_ok() {
+        let (app, shutdown) = (Rc::clone(&app), shutdown.clone());
+        tokio::task::spawn_local(async move {
+            let changes = app.link_ctx.registry.borrow().changes.clone();
+            let press = |press| icon_pressed(&app, &shutdown, press);
+            icon::run(&changes, || icon_view(&app), press).await;
+        });
+    }
 
     info!(
         "ready socket={} pid={} device={} tcp={} udp={}",
