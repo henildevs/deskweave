@@ -64,7 +64,7 @@ component Grab inherits Rectangle {
     property <bool> pulled;
     callback pull(x: length, y: length);
     callback let-go(aimed: bool);
-    function open() { Do.act(device.place == Place.middle ? Act.settings : Act.open, device.id); }
+    function open() { if (!Do.wait) { Do.act(device.place == Place.middle ? Act.settings : Act.open, device.id); } }
     touch := TouchArea {
         mouse-cursor: root.pulled ? grabbing : pointer;
         moved => {
@@ -76,14 +76,14 @@ component Grab inherits Rectangle {
         }
         clicked => { if (!root.pulled) { root.open(); } }
         pointer-event(event) => {
-            if (event.kind == PointerEventKind.down) { root.pulled = false; }
+            if (event.kind == PointerEventKind.down) { Do.downs += 1; root.pulled = false; }
             if (root.pulled && event.kind != PointerEventKind.move) { root.let-go(event.kind == PointerEventKind.up); }
         }
     }
     focus := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
-            if (event.text == Key.Return || event.text == Key.Space) { root.open(); return accept; }
+            if (event.text == Key.Return || event.text == Key.Space) { if (!event.repeat) { root.open(); } return accept; }
             reject
         }
     }
@@ -146,7 +146,11 @@ component Toast inherits Rectangle {
         padding-left: 16px;
         padding-right: 8px;
         spacing: 14px;
-        Words { horizontal-stretch: 1; text: root.said; ink: Look.plain.surface; vertical-alignment: center; wrap: word-wrap; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Words { text: root.said; ink: Look.plain.surface; wrap: word-wrap; height: Math.min(self.preferred-height, 80px); }
+        }
         VerticalLayout {
             alignment: center;
             Pressable {
@@ -249,6 +253,8 @@ export component Map inherits Rectangle {
 
     below := Rectangle {
         property <bool> tight: root.width < 660px;
+        // The message beside the phones. They keep out of its way.
+        property <length> toast: root.said == "" || tight ? 0px : Math.min(420px, root.wide * 0.6);
         y: parent.height - self.height;
         height: shelf.length == 0 && said == "" ? 0px : Math.max(88px, content.min-height);
         visible: self.height > 0px;
@@ -258,7 +264,7 @@ export component Map inherits Rectangle {
             padding-top: root.narrow ? 7px : 9px;
             padding-bottom: root.narrow ? 6px : 8px;
             padding-left: root.m - 10px;
-            padding-right: root.m;
+            padding-right: root.m + (below.toast > 0px ? below.toast + 14px : 0px);
             spacing: 6px;
             // In the lowest window the message takes the place of the phones, or the map would shrink.
             if root.said == "" || !below.tight || root.height > 480px: FlexboxLayout {
@@ -290,7 +296,7 @@ export component Map inherits Rectangle {
                         }
                         VerticalLayout {
                             alignment: center;
-                            Words { text: device.name; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.here ? 600 : 500; ink: device.here ? Look.plain.text : Look.plain.second; }
+                            Words { text: device.name; max-width: root.narrow ? 104px : 180px; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.here ? 600 : 500; ink: device.here ? Look.plain.text : Look.plain.second; }
                             Words { text: device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : Look.plain.second; }
                         }
                     }
@@ -299,7 +305,7 @@ export component Map inherits Rectangle {
             if root.said != "" && below.tight: HorizontalLayout { padding-left: 10px; Toast { said: root.said; } }
         }
         if root.said != "" && !below.tight: Toast {
-            width: self.preferred-width;
+            width: Math.min(self.preferred-width, below.toast);
             height: self.preferred-height;
             x: parent.width - self.width - root.m;
             y: (parent.height - self.height) / 2;

@@ -29,6 +29,7 @@ component Bar inherits Rectangle {
                 text: root.problem.title + root.problem.text;
                 font-weight: root.problem.text == "" ? 650 : 400;
                 wrap: word-wrap;
+                height: Math.min(self.preferred-height, 60px);
             }
         }
         VerticalLayout { alignment: center; Button { press: root.problem.press; } }
@@ -44,6 +45,7 @@ export component App inherits Window {
     in property <Part> left;
     in property <Part> right;
     in property <bool> can-edit;
+    in property <string> turn;
 
     property <bool> narrow: root.width <= 640px;
     property <length> m: narrow ? 18px : root.width <= 860px ? 22px : 28px;
@@ -60,6 +62,16 @@ export component App inherits Window {
     background: Look.plain.surface;
     default-font-family: "Mona Sans";
     forward-focus: keys;
+
+    // A double click or a held key must not answer the next question too.
+    public function turned() {
+        Do.wait = true;
+        rest.restart();
+        keys.focus();
+    }
+    property <int> downs: Do.downs;
+    changed downs => { keys.focus(); }
+    rest := Timer { interval: 500ms; running: Do.wait; triggered => { Do.wait = false; } }
 
     keys := FocusScope {
         focus-on-tab-navigation: false;

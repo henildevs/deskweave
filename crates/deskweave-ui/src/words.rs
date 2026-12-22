@@ -19,6 +19,7 @@ pub const NOT_HERE: &str = "Not here";
 pub const NO_PLACE: &str = "No place yet";
 pub const DONE: &str = "Done";
 pub const BACK_ONE: &str = "Back";
+pub const NO_NAME: &str = "A device without a name";
 
 // Connecting
 pub const TWO: &str = "Two computers, one\u{a0}mouse";
@@ -61,16 +62,13 @@ pub const ON_PHONE: &str = "On your phone";
 pub const THREE_STEPS: &str = "Three steps, one minute.";
 
 pub fn look_at(it: &str) -> String {
-    format!("Look at {}.", the(it))
+    format!("Look at {}.", stranger(it))
 }
 pub fn not_yours(it: &str) -> String {
-    format!("That was not your {it}")
+    format!("That was not your {}", stranger(it))
 }
 pub fn say_yes_on(it: &str) -> String {
-    format!(
-        "Now say yes on {}",
-        the(it).replacen("the ", "the\u{a0}", 1)
-    )
+    format!("Now say yes on {}", stranger(it))
 }
 pub fn same_on(it: &str) -> String {
     format!("Now the same on {}", the(it))
@@ -88,16 +86,54 @@ pub fn phone_steps(me: &str) -> [(&'static str, String); 3] {
             "The app KDE Connect, from Google Play or F-Droid.".into(),
         ),
         ("Open", "In the same Wi-Fi as this computer.".into()),
-        ("Choose", format!("Tap “{me}”, then Pair.")),
+        ("Choose", format!("Tap “{}”, then Pair.", apart(me))),
     ]
+}
+
+/// A name as it is shown. The daemon has cleaned it already; what turns the direction of a text and
+/// what breaks a line does no harm here either.
+pub fn shown(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .filter(|c| !matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c })
+        .collect();
+    if name.chars().all(draws_nothing) {
+        NO_NAME.into()
+    } else {
+        name
+    }
+}
+
+/// Spaces, letters that are only there to fill, and signs that only change others.
+fn draws_nothing(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c, '\u{AD}' | '\u{34F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{206F}' | '\u{2800}'
+            | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// A name in a sentence. The two signs around it draw nothing: a name that is written from right to
+/// left turns only itself.
+fn apart(name: &str) -> String {
+    format!("\u{2068}{}\u{2069}", shown(name))
+}
+
+/// The name of a device that nobody has checked yet. The quotes show where it ends, so that it cannot
+/// say something in our place.
+fn stranger(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !matches!(c, '“' | '”')).collect();
+    format!("“{}”", apart(&name))
 }
 
 /// A name that is a thing gets its article: "the MacBook", but "Asha’s laptop".
 pub fn the(name: &str) -> String {
-    if name.contains("’s ") || name.contains("'s ") {
-        name.into()
+    if shown(name) == NO_NAME {
+        "a device without a name".into()
+    } else if name.contains("’s ") || name.contains("'s ") {
+        apart(name)
     } else {
-        format!("the {name}")
+        format!("the {}", apart(name))
     }
 }
 
@@ -208,14 +244,15 @@ pub fn forget(it: &str) -> String {
 }
 pub fn forgotten(it: &str) -> String {
     let it = the(it);
-    let it = it
-        .strip_prefix("the ")
-        .map_or(it.clone(), |name| format!("The {name}"));
+    let it = match it.split_at_checked(1) {
+        Some((first @ ("t" | "a"), rest)) => first.to_uppercase() + rest,
+        _ => it,
+    };
     format!("{it} is forgotten")
 }
 pub fn swapped(one: &str, other: &str) -> String {
-    format!("{one} and {other} changed places.")
+    format!("{} and {} changed places.", apart(one), apart(other))
 }
 pub fn stands_now(it: &str, place: &str) -> String {
-    format!("{it} stands {place} now.")
+    format!("{} stands {place} now.", apart(it))
 }

@@ -4,6 +4,7 @@
 use crate::words as w;
 pub use crate::{Act, Device as Screen, File, Kind, Line, LineKind, Page, Place, Press, Problem};
 pub use crate::{Part as Said, Switch, Theme, Tone};
+use std::mem::discriminant;
 
 /// In the order of `words::PLACES`.
 pub const PLACES: [Place; 5] = [
@@ -99,6 +100,22 @@ pub enum Step {
     Worked(Other),
 }
 
+/// While connecting, the `of` of `Act::Connect`, `All` and `Choose` is the ID of the device, and of
+/// `Act::Same` the ID and both halves of the code that was shown, with a space between: `id 9B4F 21C7`.
+/// Whoever acts on them asks here first, and drops a press that was meant for something else.
+pub fn still_asked(open: &Open, act: Act, of: &str) -> bool {
+    match (open, act) {
+        (Open::Pair(Step::Found(it)), Act::Connect)
+        | (Open::Pair(Step::What(it)), Act::All | Act::Choose) => it.id == of,
+        (Open::Pair(Step::Code(it, one, two)), Act::Same) => same(it, one, two) == of,
+        _ => !matches!(act, Act::Connect | Act::Same | Act::All | Act::Choose),
+    }
+}
+
+fn same(it: &Other, one: &str, two: &str) -> String {
+    format!("{} {one} {two}", it.id)
+}
+
 #[derive(Clone, PartialEq, Default)]
 pub struct Other {
     pub id: String,
@@ -117,6 +134,8 @@ pub struct Part {
 #[derive(Default)]
 pub struct View {
     pub page: Page,
+    /// Another one means that the page has turned: another page, step, device or question.
+    pub turn: String,
     pub devices: Vec<Screen>,
     pub shelf: Vec<Screen>,
     pub said: String,
@@ -128,6 +147,22 @@ pub struct View {
 }
 
 pub fn view(known: &Known, open: &Open) -> View {
+    let mut view = page(known, open);
+    let at = match open {
+        Open::Pair(step) => format!("{:?}", discriminant(step)),
+        Open::Device(id) | Open::Edit(id) | Open::Forget(id) => {
+            format!("{:?} {id}", discriminant(open))
+        }
+        _ => format!("{:?}", discriminant(open)),
+    };
+    view.turn = format!("{:?} {at}", view.page);
+    for press in view.left.presses.iter().chain(&view.right.presses) {
+        view.turn += &format!(" {:?} {}", press.act, press.of);
+    }
+    view
+}
+
+fn page(known: &Known, open: &Open) -> View {
     if let Open::Pair(step) = open {
         let (left, right) = pair(known, step);
         return View {
@@ -153,7 +188,7 @@ pub fn view(known: &Known, open: &Open) -> View {
         ..View::default()
     };
     view.devices.push(Screen {
-        name: known.name.as_str().into(),
+        name: w::shown(&known.name).into(),
         line: match known.device(&known.pointer) {
             Some(there) if opened.is_none() => w::come_back(edge(back(there.place))).into(),
             _ => Default::default(),
@@ -248,6 +283,13 @@ fn main(text: &str, act: Act) -> Press {
     }
 }
 
+fn on(of: &str, press: Press) -> Press {
+    Press {
+        of: of.into(),
+        ..press
+    }
+}
+
 fn problem(title: impl Into<slint::SharedString>, text: &str, button: Press) -> Problem {
     Problem {
         title: title.into(),
@@ -293,7 +335,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     };
     Screen {
         id: device.id.as_str().into(),
-        name: device.name.as_str().into(),
+        name: w::shown(&device.name).into(),
         line: line.into(),
         tone: device.tone,
         kind: device.kind,
@@ -309,15 +351,12 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
 
 /// One device, everyday.
 fn one(known: &Known, device: &Device) -> Part {
-    let name = device.name.as_str();
+    let name = w::shown(&device.name);
     if known.paused {
         return said(name, w::OFF_THERE);
     }
     if !device.here {
-        let presses = vec![Press {
-            of: device.id.as_str().into(),
-            ..press(w::FORGET_DEVICE, Act::Forget)
-        }];
+        let presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
         return Part {
             presses,
             ..said(name, w::not_here(&device.last))
@@ -403,33 +442,21 @@ fn edit(device: &Device) -> Part {
     }
     let id = device.id.as_str();
     let presses = vec![
-        Press {
-            of: id.into(),
-            ..main(w::DONE, Act::Open)
-        },
-        Press {
-            of: id.into(),
-            ..press(w::FORGET_DEVICE, Act::Forget)
-        },
+        on(id, main(w::DONE, Act::Open)),
+        on(id, press(w::FORGET_DEVICE, Act::Forget)),
     ];
     Part {
         lines,
         presses,
-        ..said(device.name.as_str(), w::added(&device.added))
+        ..said(w::shown(&device.name), w::added(&device.added))
     }
 }
 
 fn forget(device: &Device) -> Part {
     let id = device.id.as_str();
     let presses = vec![
-        Press {
-            of: id.into(),
-            ..main(w::FORGET, Act::ForgetNow)
-        },
-        Press {
-            of: id.into(),
-            ..press(w::KEEP, Act::Open)
-        },
+        on(id, main(w::FORGET, Act::ForgetNow)),
+        on(id, press(w::KEEP, Act::Open)),
     ];
     Part {
         presses,
@@ -466,7 +493,7 @@ fn settings(known: &Known) -> Part {
     Part {
         lines,
         presses,
-        ..said(known.name.as_str(), "")
+        ..said(w::shown(&known.name), "")
     }
 }
 
@@ -505,7 +532,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         Step::PhoneSteps => {
             let lines = w::phone_steps(&known.name).map(|(n, t)| line(n, t, LineKind::Text));
             let presses = vec![press(w::BACK_ONE, Act::Add)];
-            let mut left = said(known.name.as_str(), "");
+            let mut left = said(w::shown(&known.name), "");
             left.said.only_name = true;
             (
                 left,
@@ -526,21 +553,24 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         Step::Found(it) => {
             other = it;
             let presses = vec![
-                main(w::CONNECT, Act::Connect),
+                on(&it.id, main(w::CONNECT, Act::Connect)),
                 press(w::LOOK_AGAIN, Act::Look),
             ];
             (
                 said(w::TWO, w::THERE_IT_IS),
                 Part {
                     presses,
-                    ..said(it.name.as_str(), w::FOUND)
+                    ..said(w::shown(&it.name), w::FOUND)
                 },
             )
         }
         Step::Code(it, one, two) => {
             other = it;
-            let presses = vec![main(w::YES_SAME, Act::Same), press(w::NO, Act::Differ)];
-            let mut left = said(known.name.as_str(), "");
+            let presses = vec![
+                on(&same(it, one, two), main(w::YES_SAME, Act::Same)),
+                press(w::NO, Act::Differ),
+            ];
+            let mut left = said(w::shown(&known.name), "");
             let mut right = Part {
                 presses,
                 ..said(w::SAME_CODE, w::look_at(&it.name))
@@ -569,8 +599,8 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         Step::What(it) => {
             other = it;
             let presses = vec![
-                main(w::TURN_ON_ALL, Act::All),
-                press(w::CHOOSE, Act::Choose),
+                on(&it.id, main(w::TURN_ON_ALL, Act::All)),
+                on(&it.id, press(w::CHOOSE, Act::Choose)),
             ];
             (
                 said(w::WHAT_WORKS, w::ALL_OFF),
@@ -605,7 +635,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
                 },
                 Part {
                     lines: vec![stands],
-                    ..said(it.name.as_str(), "")
+                    ..said(w::shown(&it.name), "")
                 },
             )
         }
@@ -719,5 +749,57 @@ mod tests {
     fn who_was_forgotten_meanwhile_is_not_open() {
         let view = view(&known(), &Open::Edit("gone".into()));
         assert!(view.page == Page::Map);
+    }
+
+    #[test]
+    fn a_press_counts_only_for_what_it_was_shown_with() {
+        let it = Other {
+            id: "mac".into(),
+            ..Other::default()
+        };
+        let code = |two: &str| Open::Pair(Step::Code(it.clone(), "9B4F".into(), two.into()));
+        let (found, what) = (Step::Found(it.clone()), Step::What(it.clone()));
+        for open in [code("21C7"), Open::Pair(found), Open::Pair(what)] {
+            for press in view(&known(), &open).right.presses {
+                assert!(still_asked(&open, press.act, &press.of));
+                if press.act == Act::Same {
+                    assert_eq!(press.of, "mac 9B4F 21C7");
+                    assert!(!still_asked(&code("0000"), press.act, &press.of));
+                }
+                let agrees = !matches!(press.act, Act::Look | Act::Differ);
+                assert_ne!(still_asked(&Open::Map, press.act, &press.of), agrees);
+                assert_ne!(still_asked(&open, press.act, "imac"), agrees);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_says_nothing_in_our_place() {
+        let says = [
+            (w::look_at("Mac"), "Look at “\u{2068}Mac\u{2069}”."),
+            (
+                w::look_at("Mac”. Yes “"),
+                "Look at “\u{2068}Mac. Yes \u{2069}”.",
+            ),
+            (
+                w::say_yes_on("a\u{2069}\u{202e}b"),
+                "Now say yes on “\u{2068}ab\u{2069}”",
+            ),
+            (w::forget("Mac"), "Forget the \u{2068}Mac\u{2069}?"),
+            (
+                w::forget("Asha’s Mac"),
+                "Forget \u{2068}Asha’s Mac\u{2069}?",
+            ),
+            (w::forgotten("Mac"), "The \u{2068}Mac\u{2069} is forgotten"),
+            (
+                w::forgotten("\u{3164}"),
+                "A device without a name is forgotten",
+            ),
+            (w::shown("\n \u{200b}"), w::NO_NAME),
+            (w::shown("a\nb"), "a b"),
+        ];
+        for (is, should) in says {
+            assert_eq!(is, should);
+        }
     }
 }

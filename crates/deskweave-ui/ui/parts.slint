@@ -121,6 +121,10 @@ export component Pressable inherits Rectangle {
     in property <length> ring-gap: 4px;
     in property <length> larger;
     in property <string> hint;
+    in property <Press> press;
+    // What it was when the finger came down. If it became another button meanwhile, nothing is pressed.
+    property <Press> began;
+    property <bool> valid;
     out property <bool> hover: touch.has-hover;
     out property <bool> focused: focus.has-focus;
     callback clicked;
@@ -133,7 +137,14 @@ export component Pressable inherits Rectangle {
         width: root.width + 2 * root.larger;
         height: root.height + 2 * root.larger;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                Do.downs += 1;
+                root.began = root.press;
+                root.valid = !Do.wait;
+            }
+        }
+        clicked => { if (root.valid && !Do.wait && root.began == root.press) { root.clicked(); } }
         if root.hint != "": Tooltip {
             Rectangle {
                 background: Look.dark ? #f0f0ee : #1e2022;
@@ -152,7 +163,7 @@ export component Pressable inherits Rectangle {
         focus-gained => { root.ensure-visible(ScrollBehavior.instant); }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {
-                root.clicked();
+                if (!event.repeat && !Do.wait) { root.clicked(); }
                 return accept;
             }
             return root.key(event);
@@ -184,16 +195,15 @@ export component IconButton inherits Pressable {
 }
 
 export component Button inherits Pressable {
-    in property <Press> press;
     in property <Ink> ink: Look.plain;
     in property <string> icon;
     in property <length> tall: 36px;
     in property <length> pad: 15px;
     height: tall;
     ring: ink.main;
-    background: press.main ? ink.main : ink.button;
+    background: self.press.main ? ink.main : ink.button;
     // No text on a darker button: on some colours it would be too pale to read.
-    border-width: self.hover && !press.main ? 1px : 0px;
+    border-width: self.hover && !self.press.main ? 1px : 0px;
     border-color: ink.text.with-alpha(45%);
     clicked => { Do.act(root.press.act, root.press.of); }
     HorizontalLayout {
@@ -212,7 +222,7 @@ export component Button inherits Pressable {
             vertical-alignment: center;
         }
     }
-    if root.hover && press.main: Rectangle { border-radius: 9px; background: root.ink.on-main.with-alpha(9%); }
+    if root.hover && root.press.main: Rectangle { border-radius: 9px; background: root.ink.on-main.with-alpha(9%); }
 }
 
 export component Toggle inherits Pressable {
@@ -332,8 +342,10 @@ component LineView inherits Rectangle {
     in property <Line> line;
     in property <Ink> ink;
     in property <bool> first;
+    // A row with one line is as high as one with two. A longer text makes it higher.
+    min-height: Math.max(all.min-height, first ? 52px : 53px);
     if !first: Rectangle { y: 0; height: 1px; background: root.ink.line; }
-    HorizontalLayout {
+    all := HorizontalLayout {
         padding: 8px;
         padding-top: root.first ? 8px : 9px;
         padding-left: 14px;
@@ -346,7 +358,6 @@ component LineView inherits Rectangle {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            min-height: 36px;
             name := Words { text: root.line.name; ink: root.ink.text; font-weight: 550; line-height-factor: 0.96; }
             if root.line.kind == LineKind.name: chip := HorizontalLayout {
                 alignment: start;
@@ -386,11 +397,11 @@ component LineView inherits Rectangle {
                     }
                 }
             }
-            if root.line.text != "": Small { text: root.line.text; ink: root.ink.second; }
+            if root.line.text != "": Small { text: root.line.text; ink: root.ink.second; height: Math.min(self.preferred-height, 56px); }
         }
         if root.line.kind == LineKind.switch: VerticalLayout {
             alignment: center;
-            Toggle { state: root.line.state; ink: root.ink; clicked => { Do.act(root.line.press.act, root.line.press.of); } }
+            Toggle { state: root.line.state; ink: root.ink; press: root.line.press; clicked => { Do.act(root.line.press.act, root.line.press.of); } }
         }
         if root.line.kind == LineKind.button: VerticalLayout {
             alignment: center;

@@ -144,6 +144,9 @@ fn later(world: &Shared, ms: u64, what: impl FnOnce(&mut World) + 'static) {
 
 fn act_on(world: &Shared, act: Act, on: &str) {
     let mut w = world.borrow_mut();
+    if !still_asked(&w.open, act, on) {
+        return;
+    }
     let was = w.open.clone();
     let id = match &w.open {
         Open::Device(id) | Open::Edit(id) | Open::Forget(id) => id.clone(),

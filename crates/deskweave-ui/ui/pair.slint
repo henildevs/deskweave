@@ -47,8 +47,9 @@ export component Pair inherits Rectangle {
     property <bool> alone: narrow && left.only-name;
     property <length> above: alone ? 0px : left-text.min-height;
     property <length> art: narrow
-        ? Math.clamp(root.height - above - right-text.min-height, 96px, 150px)
-        : root.height - Math.max(left-text.min-height, right-text.min-height, Math.min(356px, root.height - 110px));
+        ? Math.clamp(root.height - above - right-text.min-height, right.lines.length > 0 ? 70px : 96px, 150px)
+        // However long the texts are, the code stays in sight.
+        : Math.max(left.code == "" ? 0px : root.code-size + 30px, root.height - Math.max(left-text.min-height, right-text.min-height, Math.min(356px, root.height - 110px)));
 
     Rectangle { y: root.narrow ? root.art + root.above : root.art; x: root.narrow ? 0px : parent.width / 2; background: root.ink.surface; height: parent.height - self.y; width: parent.width - self.x; }
     left-art := Art { x: 0; y: 0; width: parent.width / 2; height: root.art; part: root.left; m: root.m; narrow: root.narrow; code-size: root.code-size; }

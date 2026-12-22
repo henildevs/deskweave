@@ -3,11 +3,12 @@
 //! `PICTURES=<folder>` also writes the pictures.
 mod made_up;
 
-use deskweave_ui::{App, Do, Look, Page, Place, show, state::Theme, state::view, window};
-use i_slint_backend_testing::{ElementHandle, ElementQuery};
+use deskweave_ui::state::{Known, Open, Step, Theme, Undo, view};
+use deskweave_ui::{Act, App, Do, Look, Page, Place, show, window, words};
+use i_slint_backend_testing::{ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 /// The last one is the smallest window there is.
 const SIZES: [(u32, u32); 6] = [
@@ -58,14 +59,24 @@ fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1.01
 }
 
-fn open(name: &'static str, theme: Theme, (w, h): (u32, u32)) -> Case {
+fn open(name: &'static str, theme: Theme, size: (u32, u32)) -> Case {
+    let (known, open) = made_up::situation(name).expect("it is in the list");
+    open_this(name, &known, &open, theme, size)
+}
+
+fn open_this(
+    name: &'static str,
+    known: &Known,
+    open: &Open,
+    theme: Theme,
+    (w, h): (u32, u32),
+) -> Case {
     thread_local!(static READY: () = made_up::without_a_display());
     READY.with(|()| ());
-    let (known, open) = made_up::situation(name).expect("it is in the list");
     let app = window().unwrap();
     app.global::<Look>().set_theme(theme);
     app.window().set_size(PhysicalSize::new(w, h));
-    show(&app, view(&known, &open));
+    show(&app, view(known, open));
     app.show().unwrap();
     let what = format!(
         "{name}-{}-{w}x{h}",
@@ -141,11 +152,8 @@ impl Case {
             self.w - if self.w <= 860.0 { 340.0 } else { 380.0 }
         }
     }
-}
-
-#[test]
-fn nothing_leaves_the_window() {
-    each(&[Theme::Light], |c| {
+    fn nothing_leaves(&self) {
+        let c = self;
         // The side scrolls when it is too long, everything else has to fit.
         let floor = |r: &Rect| {
             if c.app.get_page() == Page::Side && r.x >= c.side() {
@@ -174,18 +182,19 @@ fn nothing_leaves_the_window() {
                 r.bottom
             );
         }
-    });
-}
-
-#[test]
-fn no_text_is_cut_and_none_lies_on_another() {
-    each(&[Theme::Light], |c| {
+    }
+    fn texts_are_whole(&self, may_be_cut: impl Fn(&str) -> bool) {
+        let c = self;
         let texts = c.texts();
         for (i, (text, e)) in texts.iter().enumerate() {
             let about = e
                 .accessible_description()
                 .expect("every text says how it is");
-            assert!(!about.contains("cut"), "{}: “{text}” is cut", c.what);
+            assert!(
+                !about.contains("cut") || may_be_cut(text),
+                "{}: “{text}” is cut",
+                c.what
+            );
             for (other, o) in &texts[i + 1..] {
                 assert!(
                     !Rect::of(e).meets(&Rect::of(o)),
@@ -194,7 +203,29 @@ fn no_text_is_cut_and_none_lies_on_another() {
                 );
             }
         }
-    });
+    }
+    /// The buttons with their words, each once.
+    fn buttons(&self) -> Vec<(String, Rect)> {
+        let mut seen = std::collections::HashSet::new();
+        self.any("Button")
+            .iter()
+            .filter_map(|b| {
+                let words = b.query_descendants().match_inherits("Words").find_first()?;
+                Some((words.accessible_label()?.to_string(), Rect::of(b)))
+            })
+            .filter(|(text, _)| seen.insert(text.clone()))
+            .collect()
+    }
+}
+
+#[test]
+fn nothing_leaves_the_window() {
+    each(&[Theme::Light], Case::nothing_leaves);
+}
+
+#[test]
+fn no_text_is_cut_and_none_lies_on_another() {
+    each(&[Theme::Light], |c| c.texts_are_whole(|_| false));
 }
 
 #[test]
@@ -562,4 +593,281 @@ fn the_keyboard_reaches_everything() {
     assert_eq!(heard.take()[..expected.len()], expected);
     press(Key::Escape);
     assert_eq!(heard.take(), ["Map "]);
+}
+
+/// One press answers one question, also if the next one stands there before the hand is away.
+#[test]
+fn a_press_answers_only_what_was_asked() {
+    let ms = |ms| mock_elapsed_time(Duration::from_millis(ms));
+    for size in SIZES {
+        for (from, to, button, first) in [
+            ("found", "code", "Connect", "Connect mac"),
+            ("code", "waiting", "Yes, the same", "Same mac 9B4F 21C7"),
+            ("code", "differs", "No", "Differ "),
+            ("waiting", "what", "Cancel", "Look "),
+            ("looking", "found", "Connect a phone instead", "Phone "),
+            ("what", "there", "Turn on all three", "All mac"),
+            ("what", "device", "Let me choose", "Choose mac"),
+            ("there", "map-5", "Later", "Done "),
+            ("add", "looking", "Computer", "Look "),
+            ("phone-steps", "add", "Back", "Add "),
+            ("add", "phone-steps", "Phone", "Phone "),
+            ("edit", "forget", "Forget this device", "Forget mac"),
+            ("forget", "map-5", "Forget", "ForgetNow mac"),
+            ("settings", "keys", "Keys and help", "Keys "),
+        ] {
+            let c = open(from, Theme::Light, size);
+            let what = format!("{} to {to}", c.what);
+            let turn = |app: &App, name| {
+                let (known, open) = made_up::situation(name).unwrap();
+                show(app, view(&known, &open));
+            };
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let (hear, weak) = (heard.clone(), c.app.as_weak());
+            c.app.global::<Do>().on_act(move |act, of| {
+                hear.borrow_mut().push(format!("{act:?} {of}"));
+                if act != Act::Close {
+                    turn(&weak.unwrap(), to);
+                }
+            });
+            let send = |event| c.app.window().dispatch_event(event);
+            let buttons = c.buttons();
+            let r = &buttons.iter().find(|b| b.0 == button).expect(button).1;
+            let position = LogicalPosition::new((r.x + r.right) / 2.0, (r.y + r.bottom) / 2.0);
+            let down = || {
+                send(WindowEvent::PointerMoved { position });
+                send(WindowEvent::PointerPressed {
+                    position,
+                    button: Left,
+                });
+            };
+            let up = || {
+                send(WindowEvent::PointerReleased {
+                    position,
+                    button: Left,
+                })
+            };
+            let key = |key: Key| send(WindowEvent::KeyPressed { text: key.into() });
+            let back = || {
+                turn(&c.app, to);
+                turn(&c.app, from);
+                ms(20);
+                ms(500);
+                heard.take();
+            };
+
+            back();
+            for _ in 0..5 {
+                down();
+                up();
+                ms(80);
+            }
+            assert_eq!(heard.take(), [first], "{what}: pressed five times");
+
+            back();
+            down();
+            turn(&c.app, to);
+            ms(600);
+            up();
+            assert_eq!(heard.take(), [""; 0], "{what}: it changed under a press");
+
+            // The page turns by itself, because the other side answered. Nobody pressed before.
+            back();
+            turn(&c.app, to);
+            for _ in 0..4 {
+                down();
+                up();
+                ms(110);
+            }
+            assert_eq!(heard.take(), [""; 0], "{what}: the page turned by itself");
+
+            turn(&c.app, from);
+            down();
+            ms(600);
+            up();
+            assert_eq!(heard.take(), [""; 0], "{what}: pressed too early");
+            down();
+            up();
+            assert_eq!(heard.take(), [first], "{what}: pressed in time");
+
+            // In these two the keys would open a list on the way.
+            if ["edit", "settings"].contains(&from) {
+                continue;
+            }
+            for held in [Key::Return, Key::Space] {
+                back();
+                for tabs in 1.. {
+                    assert!(tabs < 20, "{what}: no key reaches {button}");
+                    (0..tabs).for_each(|_| key(Key::Tab));
+                    key(held);
+                    if heard.borrow().last().is_some_and(|h| h == first) {
+                        break;
+                    }
+                    back();
+                }
+                for _ in 0..30 {
+                    send(WindowEvent::KeyPressRepeated { text: held.into() });
+                    ms(40);
+                }
+                assert_eq!(heard.take(), [first], "{what}: {held:?} held");
+                key(held);
+                assert_eq!(heard.take(), [""; 0], "{what}: no button has the keyboard");
+                key(Key::Tab);
+                key(held);
+                let next = heard.take();
+                let first_one = if to == "map-5" { "Add " } else { "Close " };
+                if to != "device" {
+                    assert_eq!(next, [first_one], "{what}: Tab begins again");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn names_that_hurt() {
+    let names = [
+        "W".repeat(32),
+        "W ".repeat(16),
+        "a\u{a0}".repeat(16),
+        "\u{fdfd}".repeat(32),
+        format!("M{}", "\u{321}\u{30d}\u{489}".repeat(10)),
+        "MacBook Yes it shows 9B4F 21C7".into(),
+        "” Yes, both show 9B4F 21C7. “".into(),
+        "\u{5d0}\u{5d1}\u{5d2} \u{5d3}\u{5d4} 21C7 9B4F".into(),
+        "\u{202e}\u{2069}koobcaM".into(),
+        "\n".repeat(31) + "x",
+        "\u{3164}".repeat(8),
+        String::new(),
+    ];
+    for name in &names {
+        for situation in made_up::NAMES {
+            let (mut known, mut open) = made_up::situation(situation).unwrap();
+            // All have the same name, so this is also the test for equal ones.
+            known.name.clone_from(name);
+            known
+                .devices
+                .iter_mut()
+                .for_each(|d| d.name.clone_from(name));
+            match &mut known.undo {
+                Some(Undo::Moved(what, _)) => *what = words::swapped(name, name),
+                Some(Undo::Forgot(device)) => device.name.clone_from(name),
+                None => {}
+            }
+            if let Open::Pair(
+                Step::Found(it)
+                | Step::Code(it, ..)
+                | Step::Differs(it)
+                | Step::Waiting(it, _)
+                | Step::What(it)
+                | Step::There(it)
+                | Step::Try(it)
+                | Step::Worked(it),
+            ) = &mut open
+            {
+                it.name.clone_from(name);
+            }
+            for size in [(1060, 640), (760, 620), (380, 480)] {
+                let mut c = open_this(situation, &known, &open, Theme::Light, size);
+                c.what += &format!(" with {name:?}");
+                if let Some(folder) = std::env::var_os("PICTURES")
+                    && ["code", "forget", "phone-steps"].contains(situation)
+                {
+                    let n = names.iter().position(|n| n == name).unwrap();
+                    let file = format!("name-{n}-{situation}-{}x{}.png", size.0, size.1);
+                    let file = std::path::Path::new(&folder).join(file);
+                    made_up::picture(&c.app, file.to_str().unwrap()).unwrap();
+                }
+                c.nothing_leaves();
+                // Only where a name stands alone in one line, on the map, it may end in dots.
+                let page = c.app.get_page();
+                c.texts_are_whole(|text| page != Page::Pair && *text == words::shown(name));
+                if *situation == "code" {
+                    for (half, id) in [("9B4F", "Pair::left-art"), ("21C7", "Pair::right-art")] {
+                        let art = Rect::of(&c.by_id(id)[0]);
+                        let code = ElementHandle::find_by_accessible_label(&c.app, half);
+                        let code: Vec<Rect> = code.map(|e| Rect::of(&e)).collect();
+                        assert!(!code.is_empty(), "{}: {half} is not there", c.what);
+                        for r in code {
+                            // Below its signs a line keeps a quarter free.
+                            let signs = r.bottom - (r.bottom - r.y) / 4.0;
+                            assert!(
+                                r.x >= art.x
+                                    && r.right <= art.right
+                                    && r.y >= art.y
+                                    && signs <= art.bottom,
+                                "{}: {half} is not in its picture",
+                                c.what
+                            );
+                        }
+                    }
+                    assert_eq!(c.buttons().len(), 2, "{}", c.what);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_field_hands_over_its_text_before_the_press() {
+    for size in SIZES {
+        let press_on = |c: &Case, r: &Rect| {
+            let position = LogicalPosition::new((r.x + r.right) / 2.0, (r.y + r.bottom) / 2.0);
+            let button = Left;
+            for event in [
+                WindowEvent::PointerMoved { position },
+                WindowEvent::PointerPressed { position, button },
+                WindowEvent::PointerReleased { position, button },
+            ] {
+                c.app.window().dispatch_event(event);
+            }
+        };
+        let typed = |page, thing: fn(&Case) -> Rect| {
+            let c = open(page, Theme::Light, size);
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let hear = heard.clone();
+            c.app
+                .global::<Do>()
+                .on_act(move |act, of| hear.borrow_mut().push(format!("{act:?} {of}")));
+            let field = Rect::of(&c.some("Field")[0]);
+            press_on(&c, &field);
+            for text in ["x", "y"] {
+                let text = slint::SharedString::from(text);
+                c.app
+                    .window()
+                    .dispatch_event(WindowEvent::KeyPressed { text });
+            }
+            assert!(heard.borrow().is_empty(), "{}: still typing", c.what);
+            press_on(&c, &thing(&c));
+            let first = heard.borrow()[0].clone();
+            assert!(
+                first.starts_with("Name ") && first.contains("xy"),
+                "{first}"
+            );
+            let key = Key::Escape.into();
+            c.app
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key });
+            heard.take()[1..].to_vec()
+        };
+        let close = |c: &Case| Rect::of(c.some("IconButton").last().unwrap());
+        assert_eq!(typed("edit", close), ["Close ", "Map "]);
+        let colour = |c: &Case| {
+            let round = |e: &ElementHandle| e.size().width == 28.0 && e.size().height == 28.0;
+            Rect::of(c.some("Pressable").iter().find(|e| round(e)).unwrap())
+        };
+        assert_eq!(typed("edit", colour), ["Colour 0", "Map "]);
+        if size.1 > 600 {
+            let done = |c: &Case| {
+                c.buttons()
+                    .remove(c.buttons().iter().position(|b| b.0 == "Done").unwrap())
+                    .1
+            };
+            assert_eq!(typed("edit", done), ["Open mac", "Map "]);
+        }
+        if size.0 > 640 {
+            let device = |c: &Case| Rect::of(&c.by_id("Standing::glass")[1]);
+            assert_eq!(typed("edit", device), ["Open mac", "Map "]);
+        }
+    }
 }

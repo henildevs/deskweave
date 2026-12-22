@@ -31,6 +31,8 @@ fn list(words: &[&str]) -> ModelRc<slint::SharedString> {
 }
 
 pub fn show(app: &App, view: state::View) {
+    let turned = !app.get_turn().is_empty() && app.get_turn() != view.turn;
+    app.set_turn(view.turn.into());
     app.set_page(view.page);
     app.set_devices(filled(app.get_devices(), view.devices));
     app.set_shelf(filled(app.get_shelf(), view.shelf));
@@ -39,6 +41,9 @@ pub fn show(app: &App, view: state::View) {
     app.set_can_edit(view.can_edit);
     app.set_left(part(app.get_left(), view.left));
     app.set_right(part(app.get_right(), view.right));
+    if turned {
+        app.invoke_turned();
+    }
 }
 
 fn part(old: Part, new: state::Part) -> Part {
