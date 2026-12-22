@@ -137,7 +137,7 @@ def self_test():
 
     # Text is only text as long as no code includes it.
     for source in (root / "crates").rglob("*.rs"):
-        assert not re.search(r'include\w*!\([^)]*(\.md"|docs/)', source.read_text()), source
+        assert not re.search(r'(include\w*!\(|#\[path)[^;]*?(\.md"|docs/)', source.read_text()), source
     print("ok")
 
 
