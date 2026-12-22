@@ -731,7 +731,9 @@ fn a_chosen_folder_is_used_while_it_exists() {
     let chosen = computer.daemon.tmp.path().join("chosen");
     for wrong in ["relative", "/does/not/exist"] {
         let args = Map::from_iter([("folder".to_owned(), json!(wrong))]);
-        assert!(!computer.daemon.ipc_call("files", args).ok, "{wrong}");
+        let error = computer.daemon.ipc_call("files", args).error;
+        let why = (wrong != "relative").then_some("folder_missing");
+        assert_eq!(error.expect("an error").why.as_deref(), why, "{wrong}");
     }
     fs::create_dir(&chosen).expect("mkdir");
     let shown = computer.cli(&["files", "folder", &chosen.to_string_lossy()]);
@@ -1749,9 +1751,10 @@ fn the_command_fails_if_a_file_was_not_sent() {
     fails_with(command, "it was cancelled");
 
     let command = start(2);
-    computer
-        .daemon
-        .choose("deny", &phone.peer.id, &["files-send"]);
+    let deny = json!({ "id": phone.peer.id, "features": ["files-send"] });
+    let deny = deny.as_object().cloned().expect("an object");
+    let denied = computer.daemon.ipc_call("deny", deny).result;
+    assert_eq!(denied.expect("denied")["warningWhy"], "broken_off");
     fails_with(command, "not listed any more");
 
     phone.choose("allow", &["files-send"]);

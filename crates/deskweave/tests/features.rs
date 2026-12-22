@@ -108,6 +108,9 @@ fn a_feature_brings_what_it_needs() {
     assert_eq!((ok, text.as_str()), (true, may));
     let states = || [state(&d, "clipboard"), state(&d, "clipboard-images")];
     assert_eq!(states(), ["on", "on"]);
+    let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+    let why = (status["backend"] == "none").then_some("not_possible");
+    assert_eq!(status["why"], json!(why), "{status}");
     let (ok, text) = cli(&d, &format!("deny {ID} clipboard-images"));
     let left = "clipboard (without clipboard-images)";
     let says = format!("Peer may no longer:\n  clipboard-images\nIt may still use: {left}");
@@ -144,6 +147,19 @@ fn taking_away_works_even_if_it_cannot_be_saved() {
     // Allowing is not worth a promise that is not kept.
     assert!(!cli(&d, &format!("allow {ID} clipboard")).0);
     assert_eq!(state(&d, "clipboard"), "off");
+
+    // The same for a window, and for a setting.
+    common::break_config(&d);
+    let choice = json!({ "id": ID, "features": ["clipboard"] });
+    let concealed = |on: bool| json!({ "sendConcealed": on });
+    for (cmd, off) in [("deny", choice.clone()), ("clipboard", concealed(false))] {
+        let answer = d.ipc_call(cmd, args(off)).result.expect("taken away");
+        assert_eq!(answer["warningWhy"], "not_saved", "{cmd}: {answer}");
+    }
+    for (cmd, on) in [("allow", choice), ("clipboard", concealed(true))] {
+        let error = d.ipc_call(cmd, args(on)).error.expect("refused");
+        assert_eq!(error.why.as_deref(), Some("not_saved"), "{cmd}");
+    }
 }
 
 #[test]
@@ -282,6 +298,19 @@ fn a_policy_locks_one_half_of_kvm_and_files() {
         let (ok, text) = cli(&d, "kvm");
         assert!(ok && text.contains(&format!("{other} on")), "{text}");
         assert!(text.contains(&format!("{locked} off")), "{text}");
+        let places = |places: Value| d.ipc_call("kvm", args(json!({ "places": places })));
+        let placed = places(json!({ "left": ID }));
+        if locked == "send" {
+            assert_eq!(
+                placed.error.expect("locked").why.as_deref(),
+                Some("policy_locked")
+            );
+        } else {
+            let status = placed.result.expect("placed");
+            let why = (status["capture"] == "none").then_some("not_possible");
+            assert_eq!(status["captureWhy"], json!(why), "{status}");
+        }
+        assert!(places(json!({})).ok, "taking away is always possible");
         if cfg!(feature = "files") {
             let (ok, text) = cli(&d, &format!("allow {ID} files-{locked}"));
             assert!(!ok && text.contains("by your administrator"), "{text}");
