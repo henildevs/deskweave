@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Instant;
 
 use log::{debug, info, warn};
@@ -140,6 +140,13 @@ pub struct Registry {
     pub notifications: Notifications,
     /// The packet types we take, for as long as the program runs.
     incoming_types: Vec<&'static str>,
+}
+
+fn ipv4(addr: SocketAddr) -> Option<Ipv4Addr> {
+    match addr.ip().to_canonical() {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    }
 }
 
 impl Registry {
@@ -373,6 +380,11 @@ impl Registry {
         entry.paired = is_paired;
         entry.cert_der = meta.cert_der;
         entry.peer_addr = Some(meta.addr);
+        if let Some(address) = ipv4(meta.addr)
+            && let Err(e) = self.trust.seen_at(&meta.id, address)
+        {
+            warn!("failed to save the address of {}: {e}", meta.id);
+        }
         entry.last_connected = Some(Instant::now());
         entry.incoming_capabilities = meta.incoming_capabilities;
 
@@ -480,6 +492,7 @@ impl Registry {
                             cert_pem: der_to_cert_pem(&entry.cert_der),
                             cert_der: entry.cert_der.clone(),
                             paired_at: packet::now_secs(),
+                            last_address: entry.peer_addr.and_then(ipv4),
                         };
                         if let Err(e) = self.trust.save(dev) {
                             warn!("failed to save trust file for {device_id}: {e}");

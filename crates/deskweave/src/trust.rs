@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use log::warn;
@@ -21,6 +22,8 @@ pub struct TrustedDevice {
     pub cert_der: Vec<u8>,
     pub cert_pem: String,
     pub paired_at: i64,
+    /// Where it was last connected. We announce ourselves there too, see `announce_targets`.
+    pub last_address: Option<Ipv4Addr>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,6 +39,12 @@ struct TrustRecord {
     certificate: String,
     #[serde(rename = "pairedAt")]
     paired_at: i64,
+    #[serde(
+        rename = "lastAddress",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    last_address: Option<Ipv4Addr>,
 }
 
 pub struct TrustStore {
@@ -113,6 +122,7 @@ impl TrustStore {
                     cert_der: cert_der.as_ref().to_vec(),
                     cert_pem: rec.certificate,
                     paired_at: rec.paired_at,
+                    last_address: rec.last_address,
                 },
             );
         }
@@ -137,12 +147,24 @@ impl TrustStore {
             protocol_version: dev.protocol_version,
             certificate: dev.cert_pem.clone(),
             paired_at: dev.paired_at,
+            last_address: dev.last_address,
         };
         let bytes = serde_json::to_vec_pretty(&rec)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         fsutil::write_private(&path, &bytes)?;
         self.devices.insert(dev.device_id.clone(), dev);
         Ok(())
+    }
+
+    /// Remembers where a paired device is. Writes only if that has changed.
+    pub fn seen_at(&mut self, device_id: &str, address: Ipv4Addr) -> io::Result<()> {
+        match self.devices.get(device_id) {
+            Some(dev) if dev.last_address != Some(address) => self.save(TrustedDevice {
+                last_address: Some(address),
+                ..dev.clone()
+            }),
+            _ => Ok(()),
+        }
     }
 
     pub fn remove(&mut self, device_id: &str) -> io::Result<()> {
@@ -232,6 +254,7 @@ mod tests {
                 cert_der: cert_der.as_ref().to_vec(),
                 cert_pem: cert_pem.clone(),
                 paired_at: 1797865371,
+                last_address: None,
             })
             .expect("save");
 

@@ -231,7 +231,9 @@ fn current_targets(app: &AppState) -> Vec<SocketAddr> {
     if let Some(ref targets) = app.discovery_targets_override {
         return targets.clone();
     }
-    discovery::announce_targets(&app.adapters.borrow(), &app.extra_targets)
+    let registry = app.link_ctx.registry.borrow();
+    let last_seen = registry.trust.iter().filter_map(|d| d.last_address);
+    discovery::announce_targets(&app.adapters.borrow(), &app.extra_targets, last_seen)
         .into_iter()
         .map(SocketAddr::V4)
         .collect()

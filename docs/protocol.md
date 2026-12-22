@@ -318,6 +318,9 @@ deduplicated list in order:
    list but skipped for broadcast.
 3. Entries from `announceTo` in `config.json` (`"ip"` defaults to port `1716`, or `"ip:port"`).
    Invalid entries are warned once at startup and skipped.
+4. The last address (port `1716`) of each paired device, if it is in the network of one of the
+   adapters. A phone whose screen is off does not hear broadcasts. The address is `lastAddress` in
+   the device's file under `trusted/`.
 
 When `DESKWEAVE_DISCOVERY_TARGETS` is set (even empty), it replaces this entire list.
 Announcements are sent at startup, on `deskweave refresh`, and after a network change.

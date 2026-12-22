@@ -640,12 +640,18 @@ fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
             };
             let pkt = packet::decode(raw.strip_suffix(b"\n").unwrap_or(&raw)).expect("decode");
             let port = pkt.payload_port().expect("port");
-            assert!(
-                TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            // A program that another test starts right now shares the port for an instant.
+            let closed = async {
+                while TcpStream::connect((Ipv4Addr::LOCALHOST, port))
                     .await
-                    .is_err(),
-                "listener must be closed after timeout"
-            );
+                    .is_ok()
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(2), closed)
+                .await
+                .expect("listener must be closed after timeout");
             assert_eq!(state.open_offers(), 0);
         }
 
