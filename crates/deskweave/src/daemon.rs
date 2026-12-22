@@ -512,7 +512,7 @@ fn take_over_switches(config_dir: &Path, features: &Features, trust: &mut TrustS
     let mut all_saved = true;
     for mut device in new {
         // They did nothing for a phone until now.
-        let is_phone = matches!(device.device_type.as_str(), "phone" | "tablet");
+        let is_phone = features::PHONES.contains(&device.device_type.as_str());
         let fits = on.iter().filter(|f| !(is_phone && f.section == "kvm"));
         device.allow = Some(fits.map(|f| f.id.to_owned()).collect());
         let id = device.device_id.clone();
@@ -620,20 +620,6 @@ async fn choice_command(
     let refuse = |code, msg: &str| Refusal(code, msg.to_owned());
     let device = req.args.get("id").and_then(Value::as_str);
     let device = device.ok_or_else(|| refuse(ErrorCode::BadArgs, "missing or invalid 'id'"))?;
-    let words = req.args.get("features").and_then(Value::as_array);
-    let words = words.into_iter().flatten().map(Value::as_str);
-    let words: Option<Vec<&str>> = words.collect();
-    let words = words.filter(|words| !words.is_empty()).ok_or_else(|| {
-        let words: Vec<&str> = WORDS.iter().map(|w| w.0).collect();
-        let msg = format!("say what, one or more of: {}", words.join(", "));
-        Refusal(ErrorCode::BadArgs, msg)
-    })?;
-    let mut ids = Vec::new();
-    for word in words {
-        ids.extend(app.features.choose(word, on)?);
-    }
-    ids.sort_unstable();
-    ids.dedup();
     let registry = &app.link_ctx.registry;
     {
         let reg = registry.borrow();
@@ -648,12 +634,32 @@ async fn choice_command(
             return Err(refuse(ErrorCode::BadState, msg));
         }
     }
+    let words = req.args.get("features").and_then(Value::as_array);
+    let words = words.into_iter().flatten().map(Value::as_str);
+    let words: Option<Vec<&str>> = words.collect();
+    let words = words.filter(|words| !words.is_empty()).ok_or_else(|| {
+        let words: Vec<&str> = WORDS.iter().map(|w| w.word).collect();
+        let msg = format!("say what, one or more of: {}", words.join(", "));
+        Refusal(ErrorCode::BadArgs, msg)
+    })?;
+    let mut ids = Vec::new();
+    for word in words {
+        ids.extend(app.features.choose(word, on)?);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    // Known only until the link closes.
+    let not_there = registry.borrow().not_there(device, &ids);
     let warning = set_allowed(app, &[device.to_owned()], &ids, on).await?;
     let reg = registry.borrow();
     // Unpaired while we waited.
     let entry = reg.devices.get(device);
     let entry = entry.ok_or_else(|| refuse(ErrorCode::NotFound, "device not found"))?;
-    Ok(with_warning(reg.device_json(entry), warning))
+    let mut result = reg.device_json(entry);
+    if on {
+        result["notThere"] = json!(not_there);
+    }
+    Ok(with_warning(result, warning))
 }
 
 /// The `clipboard` command: changes the setting if asked to, and returns the status.

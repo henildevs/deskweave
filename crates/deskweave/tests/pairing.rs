@@ -44,12 +44,20 @@ fn connect_and_wait(a: &DaemonGuard, b: &DaemonGuard) {
     });
 }
 
-fn says_paired(name: &str, device: &DaemonGuard) -> String {
-    format!(
-        "{name} is paired. It may do nothing yet. To allow something:\n  \
-         deskweave allow {} clipboard files\n",
-        device.device_id
-    )
+/// What a computer is offered. In a small build there is less, or nothing.
+fn says_paired(says: &str, name: &str) {
+    let start = format!("{name} is paired. It may do nothing yet. ");
+    let rest = says
+        .strip_prefix(&start)
+        .unwrap_or_else(|| panic!("{says}"));
+    assert!(!rest.contains("notifications"), "{says}");
+    if cfg!(all(feature = "clipboard", feature = "files")) {
+        let line = format!(
+            "Choose:\n  deskweave allow {name} clipboard     share copied text and images, both ways\n"
+        );
+        let last = format!("\nSeveral at once: deskweave allow {name} clipboard files\n");
+        assert!(rest.starts_with(&line) && rest.ends_with(&last), "{says}");
+    }
 }
 
 #[test]
@@ -107,6 +115,9 @@ fn pair_accept_saves_private_trust_files_and_logs() {
     let accept = format!("deskweave accept {code_a}");
     assert!(asked.contains(&accept), "{asked}");
     assert!(asked.contains(&format!("({})", b.device_id)), "{asked}");
+    // Another device can take the name until this one is paired.
+    let later = format!("choose what it may do:  deskweave allow {}\n", b.device_id);
+    assert!(asked.contains(&later), "{asked}");
     // This side does not offer the finished command: the code has to be read on the other one.
     let (_, list) = cli(&b, &["devices"]);
     assert!(list.contains(&code_a) && !list.contains(&accept), "{list}");
@@ -126,10 +137,9 @@ fn pair_accept_saves_private_trust_files_and_logs() {
     assert!(!cli(&b, &["accept", &a.device_id[..8]]).0);
     let state = b.find_device(&a.device_id).expect("A")["pair_state"].clone();
     assert_eq!(state, "requested_by_peer");
-    assert_eq!(
-        cli(&b, &["accept", &code_a]),
-        (true, says_paired("Alpha", &a))
-    );
+    let (ok, says) = cli(&b, &["accept", &code_a]);
+    assert!(ok);
+    says_paired(&says, "Alpha");
 
     wait_until("both paired", || {
         a.find_device(&b.device_id)
@@ -219,10 +229,7 @@ fn peer_initiated_pair_accepted_with_pair_command() {
 
     let out = a.run_cli(&["pair", &b.device_id]);
     assert!(out.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        says_paired("Beta", &b)
-    );
+    says_paired(&String::from_utf8_lossy(&out.stdout), "Beta");
 
     wait_until("both paired", || {
         a.find_device(&b.device_id)

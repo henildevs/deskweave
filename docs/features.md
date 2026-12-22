@@ -4,12 +4,13 @@ A paired device may do nothing until you allow it. Each device has its own choic
 for this computer only: the other device has its own settings.
 
 ```sh
+deskweave allow "My phone"                      # show what you can allow it
 deskweave allow "My phone" clipboard files      # it may use these now
 deskweave deny "My phone" files                 # and this no more
 deskweave feature off files                     # no device may use it any more
 ```
 
-| Word | What it allows | Useful for |
+| Word | What it allows | Offered for |
 |---|---|---|
 | `clipboard` | share copied text and images, both ways | all |
 | `files` | send it files and links, and receive them | all |
@@ -20,8 +21,17 @@ deskweave feature off files                     # no device may use it any more
 - A change counts at once and for good. The device is away for a second or two then: it has to
   connect again to learn the new choice. If files are on their way, the rest may not arrive.
 - A device that is offline can be changed too.
-- Each `allow` and `deny` prints all that the device may use now. `deskweave devices --json` has it for
-  all devices.
+- Each `allow` and `deny` says what the device may use now. `deskweave devices` says it for every
+  paired device.
+- After pairing, Deskweave offers only what fits the kind of device: phone or computer. Everything
+  is offered for any other kind. This is only a proposal: you can allow every word to every device.
+- `allow` tells you if the other device does not allow it yet, as far as it can see that. If the
+  other one is a computer with Deskweave, it also tells you the word to type there: for `control`
+  that is `be-controlled`, and the other way round.
+- With a phone, copied text goes to it by itself. To send text from it, tap "Send clipboard" in the
+  KDE Connect app.
+- Lines to copy have the name of the device only if it is a simple one and no other device has it.
+  Else they have its ID, or the start of it.
 - Unpairing forgets the choice. A device that is paired again starts with nothing.
 - `deskweave allow <device> be-controlled` is a big step: that device can then type here. Allow it
   only for a computer of your own.
@@ -47,15 +57,23 @@ A feature that no paired device may use opens no connection, uses no processor t
 your clipboard, mouse or keyboard, and gives its memory back. One exception: if you take away only
 `clipboard-images`, the last image stays on your clipboard until you copy something else.
 
-`deskweave features` lists every feature and its state on this computer:
+`deskweave features` shows who may use what on this computer:
 
-| State | Meaning |
+```
+clipboard     MacBook (without clipboard-images), Kitchen laptop
+files         (off)
+control       MacBook
+be-controlled (off)
+mdns          (on)
+Fits none of your devices: notifications
+```
+
+| It says | Meaning |
 |---|---|
-| `on` | at least one paired device may use it |
-| `off` | no paired device may use it (`mdns`: you turned it off) |
-| `off (needs clipboard)` | a device may use it, but not what it needs, or that is locked |
-| `locked off` | your administrator turned it off |
-| `not built in` | this program was built without it |
+| names | these devices may use it. If two have the same name, the start of the ID is behind it |
+| `(off)` | no paired device may use it (`mdns`: you turned it off) |
+| `(locked off)` | your administrator turned it off. If only a part is locked, the line ends with, for example, `; files-send is locked off` |
+| `(not built in)` | this program was built without it |
 
 ## Coming from an older version
 
@@ -202,7 +220,7 @@ Create this file as root. Deskweave reads it when it starts, so restart it after
 - The folder that contains `Deskweave` or `deskweave` must be writable by root only, as it is by
   default on Linux. Otherwise somebody could move the whole folder away.
 - An id that this version does not know is ignored, with a warning in the log. So check the result
-  with `deskweave features`: it must say `locked off`.
+  with `deskweave features`: it must say `locked off` for this id or its word.
 - **If the file is there but something is wrong with it, every feature is turned off.** The log
   says why. The same happens if others can write to the folder.
 - The choices of the user are not changed. They count again when the lock is gone. What is locked

@@ -134,12 +134,50 @@ pub(crate) static FEATURES: &[Feature] = &[
 
 /// What people type, and the features it stands for. A word never gets another feature later: what
 /// somebody allowed must not start to mean more.
-pub const WORDS: &[(&str, &[&str])] = &[
-    (CLIPBOARD, &[CLIPBOARD, CLIPBOARD_IMAGES]),
-    ("files", &[FILES_RECEIVE, FILES_SEND]),
-    ("control", &[KVM_SEND]),
-    ("be-controlled", &[KVM_RECEIVE]),
-    ("notifications", &[NOTIFICATIONS_RECEIVE]),
+pub struct Word {
+    pub word: &'static str,
+    /// What it allows, for people.
+    pub text: &'static str,
+    pub features: &'static [&'static str],
+    /// The types of device that it is not offered for. A type that we do not know gets everything
+    /// offered.
+    not_for: &'static [&'static str],
+}
+
+pub const PHONES: &[&str] = &["phone", "tablet"];
+const COMPUTERS: &[&str] = &["desktop", "laptop"];
+
+pub const WORDS: &[Word] = &[
+    Word {
+        word: CLIPBOARD,
+        text: "share copied text and images, both ways",
+        features: &[CLIPBOARD, CLIPBOARD_IMAGES],
+        not_for: &[],
+    },
+    Word {
+        word: "files",
+        text: "send it files and links, and receive them",
+        features: &[FILES_RECEIVE, FILES_SEND],
+        not_for: &[],
+    },
+    Word {
+        word: "control",
+        text: "use this mouse and keyboard on it",
+        features: &[KVM_SEND],
+        not_for: PHONES,
+    },
+    Word {
+        word: "be-controlled",
+        text: "let it control the mouse and keyboard here",
+        features: &[KVM_RECEIVE],
+        not_for: PHONES,
+    },
+    Word {
+        word: "notifications",
+        text: "show its notifications here",
+        features: &[NOTIFICATIONS_RECEIVE],
+        not_for: COMPUTERS,
+    },
 ];
 
 /// Why a feature cannot be changed.
@@ -166,7 +204,7 @@ pub struct Features {
 
 pub fn find(id: &str) -> Result<&'static Feature, Refusal> {
     FEATURES.iter().find(|f| f.id == id).ok_or_else(|| {
-        let words: Vec<&str> = WORDS.iter().map(|w| w.0).collect();
+        let words: Vec<&str> = WORDS.iter().map(|w| w.word).collect();
         let msg = format!("unknown feature '{id}'; there are: {}", words.join(", "));
         Refusal(ErrorCode::NotFound, msg)
     })
@@ -268,8 +306,8 @@ impl Features {
     /// The features that a word or an ID stands for. To allow: only those that can be used, with
     /// what they need. To deny: all of them, also a locked one.
     pub fn choose(&self, word: &str, on: bool) -> Result<Vec<&'static str>, Refusal> {
-        let ids = match WORDS.iter().find(|w| w.0 == word) {
-            Some((_, ids)) => ids.to_vec(),
+        let ids = match WORDS.iter().find(|w| w.word == word) {
+            Some(word) => word.features.to_vec(),
             None if word == MDNS => {
                 let msg = "'mdns' is not for one device".to_owned();
                 return Err(Refusal(ErrorCode::BadArgs, msg));
@@ -351,6 +389,17 @@ impl Features {
         states
     }
 
+    /// The words to offer for a device: what fits it, then what it was allowed though it does not
+    /// fit. This is no gate: its type is only what the device says of itself.
+    pub fn offers(&self, device: &TrustedDevice) -> Vec<&'static str> {
+        let usable = WORDS.iter().filter(|w| self.choose(w.word, true).is_ok());
+        let (mut offers, other): (Vec<_>, Vec<_>) =
+            usable.partition(|w| !w.not_for.contains(&device.device_type.as_str()));
+        let is_allowed = |w: &&Word| w.features.iter().any(|id| has(device, id));
+        offers.extend(other.into_iter().filter(is_allowed));
+        offers.into_iter().map(|w| w.word).collect()
+    }
+
     /// The answer of the control command `features`: on is what at least one device may use.
     pub fn list(&self, trust: &TrustStore) -> Value {
         let mdns = self.stored.borrow().mdns;
@@ -363,9 +412,15 @@ impl Features {
                 "off" if f.id == MDNS && mdns => "on",
                 state => state,
             };
-            json!({ "id": f.id, "on": on, "state": state, "needs": f.needs })
+            let devices = trust.iter().filter(|device| self.allows(device, f.id));
+            let devices: Vec<&str> = devices.map(|device| device.device_id.as_str()).collect();
+            json!({ "id": f.id, "on": on, "state": state, "devices": devices, "needs": f.needs })
         };
-        json!({ "features": FEATURES.iter().map(entry).collect::<Vec<_>>() })
+        let choice = |w: &Word| json!({ "word": w.word, "text": w.text, "features": w.features });
+        json!({
+            "features": FEATURES.iter().map(entry).collect::<Vec<_>>(),
+            "choices": WORDS.iter().map(choice).collect::<Vec<_>>(),
+        })
     }
 }
 
@@ -404,7 +459,7 @@ mod tests {
             for need in f.needs {
                 assert_eq!(find(need).expect("known").section, f.section);
             }
-            let words = WORDS.iter().filter(|w| w.1.contains(&f.id)).count();
+            let words = WORDS.iter().filter(|w| w.features.contains(&f.id)).count();
             assert_eq!(words, usize::from(f.id != MDNS), "words for {}", f.id);
         }
     }
@@ -559,6 +614,78 @@ mod tests {
             let Refusal(code, msg) = f.choose(word, true).expect_err("locked");
             assert_eq!((code, msg), (ErrorCode::BadState, locked(CLIPBOARD)));
         }
+    }
+
+    // TwinDesk's sidebar-model.js: what is for a phone, for a computer and for both; a tablet is a
+    // phone.
+    #[test]
+    #[cfg(all(feature = "clipboard", feature = "files", feature = "notifications"))]
+    #[cfg(all(feature = "kvm", target_os = "linux"))]
+    fn a_device_is_offered_what_fits_it() {
+        let phone = &["clipboard", "files", "notifications"][..];
+        let computer = &["clipboard", "files", "control", "be-controlled"][..];
+        let all: Vec<&str> = WORDS.iter().map(|w| w.word).collect();
+        let offers = |f: &Features, kind: &str, allow: &[&str]| {
+            let mut device = device("a", allow);
+            kind.clone_into(&mut device.device_type);
+            f.offers(&device)
+        };
+        let f = features(&[]);
+        for (kind, expected) in [
+            ("phone", phone),
+            ("tablet", phone),
+            ("desktop", computer),
+            ("laptop", computer),
+            ("tv", &all),
+            ("unknown", &all),
+            ("Phone", &all),
+            ("", &all),
+        ] {
+            assert_eq!(offers(&f, kind, &[]), expected, "{kind}");
+        }
+        // What was allowed though it does not fit comes last, so that it can be taken away.
+        let odd = offers(&f, "laptop", &[NOTIFICATIONS_RECEIVE, FILES_SEND]);
+        assert_eq!(odd, [computer, &["notifications"]].concat());
+        let odd = offers(&f, "phone", &[KVM_SEND]);
+        assert_eq!(odd, [phone, &["control"]].concat());
+
+        // What is locked is not offered, also if it was allowed. Half of a word is.
+        let locked = [FILES_SEND, CLIPBOARD, KVM_SEND];
+        let offered = offers(&features(&locked), "laptop", &locked);
+        assert_eq!(offered, ["files", "be-controlled"]);
+        let all_off = Features::new(Config::default(), Policy::AllOff);
+        assert!(offers(&all_off, "tv", &all).is_empty());
+    }
+
+    #[test]
+    #[cfg(feature = "clipboard")]
+    fn the_list_says_who_and_has_the_words() {
+        let f = features(&[]);
+        let trust = paired(&[("a", &[CLIPBOARD]), ("b", &[CLIPBOARD_IMAGES])]);
+        let list = f.list(&trust);
+        let entry = |id| {
+            let mut all = list["features"].as_array().expect("list").iter();
+            all.find(|e| e["id"] == id).expect("entry")
+        };
+        assert_eq!(
+            *entry(CLIPBOARD),
+            json!({ "id": "clipboard", "on": true, "state": "on", "devices": ["a"], "needs": [] })
+        );
+        let images = entry(CLIPBOARD_IMAGES);
+        assert_eq!(
+            (&images["on"], &images["devices"]),
+            (&json!(true), &json!([]))
+        );
+        assert_eq!(entry(MDNS)["devices"], json!([]));
+        assert_eq!(list["choices"].as_array().map(Vec::len), Some(WORDS.len()));
+        assert_eq!(
+            list["choices"][0],
+            json!({
+                "word": "clipboard",
+                "text": "share copied text and images, both ways",
+                "features": ["clipboard", "clipboard-images"],
+            })
+        );
     }
 
     #[test]

@@ -1736,7 +1736,7 @@ fn sending_goes_on_without_receiving() {
     let out = computer.daemon.run_cli(&deny);
     let says = String::from_utf8([out.stdout, out.stderr].concat()).expect("text");
     let expected = [
-        "Phone may now use: files (without files-receive)",
+        "Phone may no longer:\n  files-receive\nIt may still use: files (without files-receive)",
         "warning: files were on their way",
     ];
     assert!(expected.iter().all(|part| says.contains(part)), "{says}");

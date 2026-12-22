@@ -71,6 +71,7 @@ fn missing_features_say_so_and_keep_their_settings() {
         (err.code, err.message.as_str()),
         (ErrorCode::BadState, expected)
     );
+    assert_eq!(d.find_device(id).expect("it")["offers"], json!([]));
 
     // The switches of an older version became the choice of the device that was paired then.
     let expected = [

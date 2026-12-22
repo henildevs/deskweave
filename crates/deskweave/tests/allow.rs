@@ -127,9 +127,11 @@ fn a_wrong_request_changes_nothing() {
     for verb in ["allow", "deny"] {
         let expected = (ErrorCode::BadState, "not paired".to_owned());
         assert_eq!(fails(&d, verb, files.clone()), expected);
-        let out = d.run_cli(&[verb, "one", "files"]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(stderr, "error: not paired\n", "by its name");
+        for words in [&["files"][..], &[]] {
+            let out = d.run_cli(&[&[verb, "one"], words].concat());
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(stderr, "error: not paired\n", "by its name");
+        }
     }
     peer.pair(&d);
     // A stranger can take any name.
@@ -183,7 +185,7 @@ fn a_wrong_request_changes_nothing() {
         }
     }
     assert_eq!(d.saved_choice(ID), json!([]));
-    let out = d.run_cli(&["allow", ID]);
+    let out = d.run_cli(&["deny", ID]);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -395,6 +397,144 @@ fn a_computer_that_hears_no_announcement_gets_its_link_back() {
         ];
         open.run_cli(&link).status.success()
     });
+}
+
+fn says(d: &DaemonGuard, args: &[&str]) -> String {
+    let out = d.run_cli(args);
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).expect("text")
+}
+
+/// Only what fits a device is offered, by what it says of itself. It gets nothing by that.
+#[test]
+#[cfg(feature = "notifications")]
+fn a_phone_and_a_computer_are_offered_what_fits() {
+    let tmp = DaemonGuard::new_temp();
+    let data = tmp.path().join("data");
+    write_trusted(&data, ID, "desktop", Some(json!([])));
+    let d = DaemonGuard::start_in(tmp, DaemonOptions::default());
+    let list = says(&d, &["allow", ID]);
+    assert!(!list.contains("notifications"), "{list}");
+    let list = says(&d, &["features"]);
+    let last = "\nFits none of your devices: notifications\n";
+    assert!(list.ends_with(last), "{list}");
+    // The kind is only a proposal.
+    choose(&d, "allow", ID, &["notifications"]);
+    let list = says(&d, &["features"]);
+    assert!(list.contains("\nnotifications Peer\n"), "{list}");
+    let list = says(&d, &["allow", ID]);
+    let start = "Peer is paired. It may use: notifications. Choose:\n";
+    assert!(list.starts_with(start), "{list}");
+    assert!(
+        list.contains("\n  deskweave allow Peer notifications "),
+        "{list}"
+    );
+    drop(d);
+
+    let tmp = DaemonGuard::new_temp();
+    write_trusted(&tmp.path().join("data"), ID, "phone", Some(json!([])));
+    let d = DaemonGuard::start_in(tmp, DaemonOptions::default());
+    let offers = json!(["clipboard", "files", "notifications"]);
+    assert_eq!(d.find_device(ID).expect("it")["offers"], offers);
+    let list = says(&d, &["features"]);
+    let nobody = "\nFits none of your devices: control, be-controlled\n";
+    if cfg!(all(feature = "kvm", target_os = "linux")) {
+        assert!(list.ends_with(nobody), "{list}");
+    }
+    let list = says(&d, &["allow", ID, "clipboard"]);
+    assert!(list.contains("tap \"Send clipboard\" in the app"), "{list}");
+}
+
+/// The other computer has its own choice. We know it from its lists, while it is connected.
+#[test]
+fn allow_says_if_the_other_side_does_not_allow_it_yet() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    let mut lists = capabilities();
+    lists.incoming.retain(|t| *t != packet::TYPE_SHARE);
+    let mut peer = RawLinkPeer::connect_and_pair_as(&d, ID, "One", lists);
+    let hint = "One does not allow this yet. If it has Deskweave, allow it there too, with the word files.";
+    let list = says(&d, &["allow", ID, "clipboard", "files"]);
+    let files = "files         send it files and links, and receive them";
+    let expected = format!(
+        "One may now:\n  clipboard     share copied text and images, both ways\n  {files}\n    {hint}\n"
+    );
+    assert_eq!(list, expected);
+    peer.connect_again(&d);
+    let entry = choose(&d, "allow", ID, &["clipboard"]);
+    assert_eq!(entry["notThere"], json!([]));
+    peer.connect_again(&d);
+    let entry = choose(&d, "allow", ID, &["files-send"]);
+    assert_eq!(entry["notThere"], json!(["files"]));
+
+    drop(peer);
+    wait_until("it is away", || {
+        d.find_device(ID).expect("it")["connected"] == false
+    });
+    let list = says(&d, &["allow", ID, "files"]);
+    assert!(!list.contains(hint), "unknown while it is away: {list}");
+}
+
+/// The word is the other half there.
+#[test]
+#[cfg(all(feature = "kvm", target_os = "linux"))]
+fn the_word_on_the_other_side_is_named() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    let mut lists = capabilities();
+    lists.incoming.retain(|t| !t.starts_with("deskweave.kvm."));
+    let mut peer = RawLinkPeer::connect_and_pair_as(&d, ID, "One", lists);
+    for (here, there) in [("control", "be-controlled"), ("be-controlled", "control")] {
+        let list = says(&d, &["allow", ID, here]);
+        assert!(
+            list.contains(&format!("with the word {there}.\n")),
+            "{list}"
+        );
+        peer.connect_again(&d);
+    }
+}
+
+/// People paste these lines.
+#[test]
+fn a_harmful_name_is_in_no_command() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    let _peer = RawLinkPeer::connect_and_pair(&d, ID, "a|sh");
+    let list = says(&d, &["allow", ID]);
+    assert!(list.starts_with("a|sh is paired. "), "{list}");
+    let start = format!("\n  deskweave allow {} clipboard ", &ID[..8]);
+    assert!(
+        list.contains(&start) && !list.contains("allow a|sh"),
+        "{list}"
+    );
+    if cfg!(all(feature = "kvm", target_os = "linux")) {
+        let list = says(&d, &["allow", ID, "control"]);
+        let place = format!("deskweave kvm place {} right\n", &ID[..8]);
+        assert!(list.ends_with(&place), "{list}");
+    }
+}
+
+/// `control` alone does nothing: the computer needs a place.
+#[test]
+#[cfg(all(feature = "kvm", target_os = "linux"))]
+fn allow_control_asks_for_the_place() {
+    let tmp = DaemonGuard::new_temp();
+    for id in [ID, OTHER] {
+        write_trusted(&tmp.path().join("data"), id, "desktop", Some(json!([])));
+    }
+    let d = DaemonGuard::start_in(tmp, DaemonOptions::default());
+    let place = "deskweave kvm place";
+    let list = says(&d, &["allow", ID, "control"]);
+    assert!(
+        list.ends_with(&format!("{place} {} right\n", &ID[..8])),
+        "{list}"
+    );
+    assert!(!says(&d, &["deny", ID, "control"]).contains(place));
+    assert!(d.run_cli(&["kvm", "place", ID, "right"]).status.success());
+    assert!(!says(&d, &["allow", ID, "control"]).contains(place));
+    // Another one needs its own place.
+    let list = says(&d, &["allow", OTHER, "control"]);
+    assert!(
+        list.ends_with(&format!("{place} {} left\n", &OTHER[..8])),
+        "{list}"
+    );
 }
 
 // The switches of older versions. Each device had them all.
