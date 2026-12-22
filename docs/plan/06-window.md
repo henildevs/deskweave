@@ -258,10 +258,10 @@ once. If the system asks for less motion, nothing moves.
 
 | | Limit | Today, measured with a test window of this design on X11 |
 |---|---|---|
-| Size of `deskweave-ui` | 14 MiB | 10.3 MB without screen reader support |
-| Memory (PSS) with the map open | 28 MiB | 12.7 MB |
+| Size of `deskweave-ui` | 14 MiB | 11.1 MB, 0.8 MB of it for screen readers |
+| Memory (PSS) with the map open | 28 MiB | 14.0 MB |
 | CPU at rest, 10 s | 20 ms | 0 ms |
-| CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
+| CPU while a transfer runs, 10 s | 200 ms | 70 ms at four steps a second |
 | Processes after closing | none | |
 | Daemon with 06a and 06d | the limits of today | under 60 KiB more is expected |
 
@@ -342,5 +342,5 @@ less than the table.
 
 - That Slint's testing backend gives the places of all elements for a window drawn by the software renderer.
 - That Plasma and the GNOME extension take an icon as pixels at 22 and 44, and a menu without submenus.
-- That Slint's screen reader support works on both systems with this renderer, and what it adds to the size.
+- That a screen reader reads the window well on both systems. Only what the support costs was measured.
 - That a window with this design starts and draws on the Intel Mac: only Linux was measured.
