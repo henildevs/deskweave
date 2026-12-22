@@ -267,8 +267,14 @@ fn no_row_is_stretched() {
     each(&[Theme::Light], |c| {
         for row in c.any("LineView") {
             rows.set(rows.get() + 1);
+            // A text of another device needs as many lines as it needs.
+            let most = if c.what.contains("copied") {
+                200.0
+            } else {
+                100.0
+            };
             assert!(
-                (52.0..100.0).contains(&row.size().height),
+                (52.0..most).contains(&row.size().height),
                 "{}: a row of {}",
                 c.what,
                 row.size().height
@@ -692,6 +698,10 @@ fn a_press_answers_only_what_was_asked() {
             ("forget", "map-5", "Forget", "ForgetNow mac"),
             ("settings", "keys", "Keys and help", "Keys "),
         ] {
+            if from == "settings" && size.1 < 640 {
+                // There this button has to be scrolled to.
+                continue;
+            }
             let c = open(from, Theme::Light, size);
             let what = format!("{} to {to}", c.what);
             let turn = |app: &App, name| {
@@ -854,7 +864,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
             if let Open::Pair(
                 Step::Found(it)
                 | Step::Code(it, ..)
-                | Step::Differs(it)
+                | Step::Differs(it, _)
                 | Step::Waiting(it, _)
                 | Step::What(it)
                 | Step::There(it)
@@ -933,6 +943,10 @@ fn a_field_hands_over_its_text_before_the_press() {
         };
         let close = |c: &Case| Rect::of(c.some("IconButton").last().unwrap());
         assert_eq!(typed("edit", close), ["Close ", "Map "]);
+        // "Try again" is meant for the new address: it is called before the press comes.
+        let again = |c: &Case| c.buttons().remove(0).1;
+        let heard = typed("not-found", again);
+        assert!(heard.is_empty() || heard[0] == "Look ", "{heard:?}");
         let colour = |c: &Case| {
             let round = |e: &ElementHandle| e.size().width == 28.0 && e.size().height == 28.0;
             Rect::of(c.some("Pressable").iter().find(|e| round(e)).unwrap())

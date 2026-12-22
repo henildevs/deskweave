@@ -82,6 +82,7 @@ pub fn sending(part: f32) -> Sending {
 pub const NAMES: &[&str] = &[
     "looking",
     "found",
+    "not-found",
     "code",
     "waiting",
     "what",
@@ -129,6 +130,16 @@ pub fn situation(name: &str) -> Option<(Known, Open)> {
     let open = match name {
         "looking" => Open::Pair(Step::Looking),
         "found" => Open::Pair(Step::Found(other())),
+        "not-found" => {
+            use deskweave_ui::words as w;
+            let (what, why) = (w::NOTHING.into(), w::NOTHING_WHY.into());
+            Open::Pair(Step::Stopped(
+                Default::default(),
+                what,
+                why,
+                Some("".into()),
+            ))
+        }
         "code" => Open::Pair(Step::Code(other(), "9B4F".into(), "21C7".into())),
         "waiting" => Open::Pair(Step::Waiting(other(), 0.7)),
         "what" => Open::Pair(Step::What(other())),

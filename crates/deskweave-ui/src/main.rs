@@ -388,7 +388,8 @@ impl Desk {
             self.open = Open::Map;
             self.say(w::forgot_us(&was));
         }
-        self.speed = answers::transfer(&self.all).and_then(|t| {
+        let running = answers::transfer(&self.all).filter(|t| t["state"] == "running");
+        self.speed = running.and_then(|t| {
             let id = t["id"].as_u64()?;
             let new = (id, Instant::now(), t["bytesDone"].as_f64()?);
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
@@ -735,7 +736,8 @@ impl Desk {
             Act::Connect | Act::All => SEEN,
             _ => Duration::ZERO,
         };
-        if !wait.is_zero() && (self.turned.elapsed() < wait || !self.offers(act, of)) {
+        // Another device may have taken the place of the one that was shown.
+        if self.turned.elapsed() < wait || !still_asked(&self.open, act, of) {
             return;
         }
         self.bar = None;
@@ -880,13 +882,6 @@ impl Desk {
         }
     }
 
-    /// Whether the window still shows what was pressed: another device may have taken its place.
-    fn offers(&self, act: Act, of: &str) -> bool {
-        let view = view(&self.known(), &self.shown());
-        let mut presses = view.left.presses.iter().chain(&view.right.presses);
-        presses.any(|press| press.act == act && press.of == of)
-    }
-
     /// It can be taken back for a time.
     fn forget_now(&mut self, id: String) {
         self.forget();
@@ -921,7 +916,15 @@ impl Desk {
         {
             return self.call(&typed.clone());
         }
-        // Only then it was the wrong one. After a no, or without an answer, it is asked again.
+        // After a no, or without an answer, it is the same one again.
+        if let Open::Pair(Step::Stopped(it, .., None) | Step::Waiting(it, _)) = &self.open
+            && let device = entry(&self.all, &it.id)
+            && device["connected"] == true
+            && device["paired"] == false
+        {
+            self.open = Open::Pair(Step::Found(it.clone()));
+            return;
+        }
         if matches!(self.open, Open::Pair(Step::Found(_) | Step::Differs(..))) {
             self.skip.push(found);
         }
@@ -935,6 +938,10 @@ impl Desk {
     fn call(&mut self, typed: &str) {
         let typed = typed.trim().to_owned();
         if typed.is_empty() {
+            // The address was taken out: it looks around again.
+            if matches!(&self.open, Open::Pair(Step::Stopped(.., Some(old))) if !old.is_empty()) {
+                self.open = Open::Pair(Step::Looking);
+            }
             return;
         }
         let address = match typed.parse::<Ipv4Addr>() {
@@ -1259,10 +1266,12 @@ impl Desk {
             None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
                 Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
             }
-            None if known.new_name.is_some() => {
+            // These have a line of their own.
+            None if known.paused || matches!(known.undo, Some(Undo::Forgot(_))) => None,
+            None => self.on_top().or_else(|| {
+                known.new_name.as_ref()?;
                 Some(bar(w::NEW_NAME.into(), w::START_AGAIN, "restart"))
-            }
-            None => self.on_top(),
+            }),
         };
         // It would break them off.
         if let Some(bar) = known.bar.as_mut().filter(|bar| bar.press.of == "restart")
@@ -1394,6 +1403,18 @@ mod tests {
         assert_eq!(desk.tried[0].0, "connect");
         desk.pending = 0;
 
+        // A click takes the text out of the field first, and then it is pressed.
+        for (field, open) in [("10.0.0.7", ""), ("10.0.0.7", "10.0.0.9"), ("", "10.0.0.9")] {
+            desk.open = typed(Other::default(), open);
+            desk.tried.clear();
+            desk.act(Act::Name, field);
+            desk.act(Act::Look, "");
+            assert!(desk.open == Open::Pair(Step::Looking));
+            let call = ("connect", json!({ "address": format!("{field}:1716") }));
+            assert!(desk.tried == if field.is_empty() { vec![] } else { vec![call] });
+        }
+        desk.pending = 0;
+
         // Whoever connects or has another time does not take it away either.
         let b = |desk: &mut Desk, state: &str, why: Value| {
             let b = &mut desk.all["devices"]["devices"][0];
@@ -1451,10 +1472,10 @@ mod tests {
         desk.follow();
         desk.entered(&Open::Pair(waiting));
         desk.tried.clear();
-        desk.act(Act::All, "");
+        desk.act(Act::All, "b");
         assert!(matches!(&desk.open, Open::Pair(Step::What(_))) && desk.tried.is_empty());
         desk.turned -= SEEN;
-        desk.act(Act::All, "");
+        desk.act(Act::All, "b");
         assert_eq!(desk.tried[0].1["features"], json!(["clipboard"]));
     }
 
@@ -1465,7 +1486,7 @@ mod tests {
         let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
         let mut desk = desk(code, device);
         (desk.asked, desk.turned) = (true, Instant::now() - READ);
-        desk.act(Act::Same, "");
+        desk.act(Act::Same, "b 9B4F 21C7");
         desk.follow();
         assert!(matches!(&desk.open, Open::Pair(Step::Waiting(..))) && desk.tried.is_empty());
         // The link may start again meanwhile.
@@ -1603,6 +1624,7 @@ mod tests {
         };
         desk.sent = vec![sent(7, false)];
         assert_eq!(go(&mut desk, "waiting", 0).as_deref(), Some(w::IS_WAITING));
+        assert!(desk.speed.is_none(), "it stood in the queue");
         assert_eq!(go(&mut desk, "running", 0).as_deref(), Some(w::IS_MOVING));
         desk.speed.as_mut().expect("seen").1 -= Duration::from_secs(2);
         assert_eq!(go(&mut desk, "running", 0).as_deref(), Some(w::IS_MOVING));
@@ -1710,7 +1732,7 @@ mod tests {
 
     #[test]
     fn a_new_name_waits_for_the_files() {
-        let mut desk = desk(Step::Looking, asks(""));
+        let mut desk = desk(Step::Looking, json!({}));
         desk.open = Open::Settings;
         desk.all["settings"] = json!({ "name": "desk", "newName": "Studio" });
         let bar = desk.known().bar.expect("a line");
@@ -1721,6 +1743,18 @@ mod tests {
             bar.text.ends_with(w::FILES_FIRST) && bar.press == answers::press("", Act::None, "")
         );
         assert_eq!(desk.known().name, "desk", "others still see this one");
+        // Everything else is more important.
+        desk.all["devices"]["devices"] = json!([asks("9B4F21C7")]);
+        let press = |desk: &Desk| view(&desk.known(), &desk.shown()).bar.press.act;
+        assert_eq!(press(&desk), Act::Look, "somebody asks");
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        let gone = answers::known(&json!({ "devices": { "devices": [device] } }), 0);
+        desk.undo = Some(Undo::Forgot(gone.devices[0].clone().into()));
+        assert_eq!(press(&desk), Act::Undo);
+        desk.undo = None;
+        desk.all["status"]["paused"] = json!(true);
+        assert_eq!(press(&desk), Act::Resume);
     }
 
     #[test]
@@ -1788,7 +1822,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "state.rs does not say yet which device and code a press is for"]
     fn a_yes_counts_only_for_the_one_that_was_shown() {
         let mut desk = desk(Step::Looking, asks("9B4F21C7"));
         desk.follow();
@@ -1811,10 +1844,10 @@ mod tests {
         let no = Step::Stopped(other_one(), "".into(), "".into(), None);
         let sure = Step::Differs(other_one(), true);
         let waiting = Step::Waiting(other_one(), 1.0);
-        for (step, next) in [(no, "b"), (waiting, "b"), (sure, "c")] {
-            let mut desk = desk(step, device("b"));
+        for (step, next) in [(no, "b"), (waiting, "b"), (sure, "a")] {
+            let mut desk = desk(step, device("a"));
             let devices = desk.all["devices"]["devices"].as_array_mut();
-            devices.expect("a list").push(device("c"));
+            devices.expect("a list").push(device("b"));
             desk.look("b".into(), "");
             desk.follow();
             assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == next));

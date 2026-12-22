@@ -397,6 +397,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "This could not be saved",
             "After a restart it is as before. Is the disk full?",
         ),
+        "not_connected" => (
+            "It is not connected right now",
+            "It connects by itself when Deskweave runs there.",
+        ),
         "gone" => ("Deskweave does not run", ""),
         "silent" => (SILENT, "Try again in a moment."),
         "window_open" => ("The window is open already", ""),
@@ -475,12 +479,16 @@ pub fn comes_back(it: &str) -> String {
     format!("Connected. Waiting for {} to come back.", the(it))
 }
 pub fn wants(it: &str) -> String {
-    format!("A device that calls itself {it} wants to connect.")
+    format!(
+        "A device that calls itself {} wants to connect.",
+        stranger(it)
+    )
 }
 pub fn is_there(it: &str) -> String {
-    format!("A device that calls itself {it} is there.")
+    format!("A device that calls itself {} is there.", stranger(it))
 }
 pub fn other_clock(it: &str) -> String {
+    let it = stranger(it);
     format!("A device that calls itself {it} is there, but its clock differs from this one.")
 }
 pub fn forgotten(it: &str) -> String {
