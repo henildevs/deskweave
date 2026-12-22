@@ -337,6 +337,9 @@ component Field inherits Rectangle {
     border-color: input.has-focus ? ink.main : ink.second;
     if root.wide && input.text == "": Words { x: 11px; text: Say.example; ink: root.ink.second; vertical-alignment: center; }
     changed value => { input.text = value; if (wide) { Do.typed = false; } }
+    // A press elsewhere ends the typing, and so do the keys below. Another window does not: half a name is none.
+    property <int> downs: Do.downs;
+    changed downs => { if (!wide) { done(); } }
     // If the name is not taken, the field shows the old one again.
     function done() { if (input.text != value) { Do.act(Act.name, input.text); input.text = value; } }
     HorizontalLayout {
@@ -353,8 +356,11 @@ component Field inherits Rectangle {
             min-width: 60px;
             edited => { if (root.wide) { Do.address = self.text; Do.typed = true; } }
             accepted => { if (root.wide) { Do.go(Act.look, ""); } else { root.done(); } }
-            // Whoever looks up the rest of an address elsewhere does not call half of it.
-            changed has-focus => { if (!self.has-focus && !root.wide) { root.done(); } }
+            // These keys lead away. An address is called only when somebody asks for it.
+            key-pressed(event) => {
+                if (!root.wide && (event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Escape)) { root.done(); }
+                reject
+            }
         }
     }
 }

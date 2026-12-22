@@ -104,7 +104,7 @@ pub const NOTHING_WHY: &str = if cfg!(target_os = "macos") {
     "Both have to be in the same network."
 };
 pub const ITS_ADDRESS: &str = "Address of the other computer";
-pub const TYPE_IT: &str = "Its Deskweave shows it in the settings, under Help.";
+pub const TYPE_IT: &str = "Its settings show it under Help, or Keys and help.";
 pub const EXAMPLE: &str = "192.168.1.20";
 pub const TOO_LONG: &str = "That took too long";
 pub const TOO_LONG_WHY: &str = "Nothing is connected. Say yes on both within the time.";
@@ -384,7 +384,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "no_permission" => (
             "macOS has to allow it",
             "In the System Settings, under Privacy and Security, Accessibility, turn on deskweaved. \
-             If you started Deskweave in the Terminal, turn on the Terminal.",
+             If you started Deskweave in the Terminal, turn on the Terminal. Then press Try again.",
         ),
         "not_possible" => ("Not possible on this desktop", ""),
         "policy_locked" => ("Your administrator turned this off", ""),

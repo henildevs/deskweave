@@ -963,26 +963,36 @@ fn a_field_hands_over_its_text_before_the_press() {
                 .dispatch_event(WindowEvent::KeyPressed { text });
         }
         assert_eq!(heard.take(), ["Look ", "Name x"]);
-        // Half an address is not called, only what "Try again" was pressed for.
-        let half = || {
-            let c = open("not-found", Theme::Light, size);
+        // Another window gets the keyboard: half a name is not taken, and half an address not called.
+        let half = |page| {
+            let c = open(page, Theme::Light, size);
             press_on(&c, &Rect::of(&c.some("Field")[0]));
             c.key("x");
             c.key("y");
             c
         };
-        let c = half();
-        let heard = c.heard();
-        for active in [false, true] {
-            let event = WindowEvent::WindowActiveChanged(active);
-            c.app.window().dispatch_event(event);
-            mock_elapsed_time(Duration::from_millis(50));
+        let elsewhere = |c: &Case| {
+            let heard = c.heard();
+            for active in [false, true] {
+                let event = WindowEvent::WindowActiveChanged(active);
+                c.app.window().dispatch_event(event);
+                mock_elapsed_time(Duration::from_millis(50));
+            }
+            assert_eq!(heard.take(), [""; 0], "{}", c.what);
+            heard
+        };
+        for key in [Key::Tab, Key::Backtab, Key::Escape, Key::Return] {
+            let c = half("edit");
+            let heard = elsewhere(&c);
+            c.key(key);
+            assert!(heard.borrow()[0].contains("xy"), "{}: {key:?}", c.what);
         }
-        assert_eq!(heard.take(), [""; 0]);
+        let c = half("not-found");
+        let heard = elsewhere(&c);
         let again = c.buttons().into_iter().find(|b| b.0 == "Try again");
         press_on(&c, &again.unwrap().1);
         assert_eq!(heard.take(), ["Name xy"]);
-        let c = half();
+        let c = half("not-found");
         let heard = c.heard();
         c.key(Key::Escape);
         assert_eq!(heard.take(), ["Cancel "]);
