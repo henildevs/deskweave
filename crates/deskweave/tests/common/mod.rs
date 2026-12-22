@@ -2,6 +2,8 @@
 
 #![allow(dead_code)] // Shared across multiple integration test binaries; each uses a subset.
 
+pub mod peer;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::UdpSocket;
@@ -34,6 +36,8 @@ pub struct DaemonOptions {
     pub payload_port_min: Option<u16>,
     pub payload_port_max: Option<u16>,
     pub payload_timeout_ms: Option<u64>,
+    /// More variables for the daemon.
+    pub env: Vec<(&'static str, String)>,
     pub device_name: Option<String>,
     pub wayland_display: Option<String>,
     /// The policy file. Its folder must be the test's own.
@@ -57,6 +61,7 @@ impl Default for DaemonOptions {
             payload_port_min: None,
             payload_port_max: None,
             payload_timeout_ms: None,
+            env: Vec::new(),
             device_name: None,
             wayland_display: None,
             policy: None,
@@ -123,6 +128,8 @@ impl DaemonGuard {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        // Nor their files: received ones go to a Downloads folder below the test's own home.
+        cmd.env("HOME", tmp.path()).env_remove("XDG_CONFIG_HOME");
         // Never the desktop of whoever runs the tests: its clipboard, its screen, or its session
         // bus, where receiving input opens a permission window.
         cmd.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
@@ -169,6 +176,7 @@ impl DaemonGuard {
         } else {
             cmd.env_remove("DESKWEAVE_PAYLOAD_PORT_MAX");
         }
+        cmd.envs(opts.env);
         if let Some(ms) = opts.payload_timeout_ms {
             cmd.env("DESKWEAVE_PAYLOAD_TIMEOUT_MS", ms.to_string());
         } else {

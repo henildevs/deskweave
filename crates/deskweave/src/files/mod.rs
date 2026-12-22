@@ -1,0 +1,846 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Receiving files, links and texts from paired devices (`kdeconnect.share.request`). Nothing that
+//! arrives is ever opened.
+
+pub mod disk;
+pub mod name;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use deskweave_core::ipc::ErrorCode;
+use log::{debug, info, warn};
+use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpStream;
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio_rustls::client::TlsStream;
+
+use crate::devices::FilesEvent;
+use crate::features::Refusal;
+use crate::identity::FilesConfig;
+use crate::link::{HANDSHAKE_TIMEOUT, LinkContext};
+use crate::packet::{self, Packet};
+use crate::payload::{self, PayloadError, PayloadLimits};
+use disk::Partial;
+
+const BUFFER_BYTES: usize = 256 * 1024;
+/// TwinDesk's `FILE_MAX_BYTES`.
+const MAX_FILE_BYTES: u64 = 16 << 40;
+const MAX_WAITING: usize = 1024;
+/// The list keeps this many finished transfers, and each transfer this many of its files.
+const MAX_FINISHED: usize = 20;
+const MAX_LISTED_FILES: usize = 20;
+const MAX_BATCH: i64 = 1_000_000;
+const MAX_TEXT_BYTES: usize = 256 * 1024;
+const MAX_URL_BYTES: usize = 8 * 1024;
+/// A batch has failed when its next file does not come for this long.
+const BATCH_GAP: Duration = Duration::from_secs(10);
+/// How long turning off, or the end of the program, waits for the disk.
+const OFF_WAIT: Duration = Duration::from_secs(2);
+const EXIT_WAIT: Duration = Duration::from_secs(1);
+
+/// A task that ends when this is dropped.
+struct Task<T>(JoinHandle<T>);
+
+impl<T> Drop for Task<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+type Connection = Task<Result<TlsStream<TcpStream>, PayloadError>>;
+
+/// An announced file that waits for its turn.
+struct Entry {
+    transfer: u64,
+    name: String,
+    /// `None`: unknown.
+    size: Option<u64>,
+    port: Option<u16>,
+    peer_ip: IpAddr,
+    modified: Option<SystemTime>,
+    /// Only the first waiting entry has one.
+    connection: Option<Connection>,
+}
+
+struct Device {
+    waiting: VecDeque<Entry>,
+    /// Receives the files one after the other.
+    _worker: Task<()>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl Progress {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn is_active(self) -> bool {
+        matches!(self, Self::Waiting | Self::Running)
+    }
+}
+
+struct Received {
+    path: PathBuf,
+    bytes: u64,
+    /// The sender did not know the size, so nobody can say whether the file is complete.
+    size_unknown: bool,
+}
+
+/// Files that were sent together.
+struct Batch {
+    files: u64,
+    files_done: u64,
+    waiting: u64,
+    bytes: Option<u64>,
+    bytes_done: u64,
+    /// The file that moves now.
+    name: Option<String>,
+    received: VecDeque<Received>,
+    /// When the last file ended, or the batch began.
+    last_end: Instant,
+}
+
+impl Batch {
+    fn expects_more(&self) -> bool {
+        self.files_done + self.waiting + u64::from(self.name.is_some()) < self.files
+    }
+
+    fn is_idle(&self) -> bool {
+        self.waiting == 0 && self.name.is_none()
+    }
+}
+
+enum What {
+    Files(Batch),
+    Link(String),
+    /// The text itself is kept only for the newest one.
+    Text {
+        bytes: usize,
+        text: Option<String>,
+    },
+}
+
+struct Transfer {
+    id: u64,
+    device: String,
+    /// Unix time in ms.
+    at: i64,
+    progress: Progress,
+    error: Option<String>,
+    what: What,
+}
+
+#[derive(Default)]
+struct State {
+    last_id: u64,
+    /// The oldest first.
+    transfers: VecDeque<Transfer>,
+    devices: HashMap<String, Device>,
+}
+
+impl State {
+    fn add(&mut self, device: &str, progress: Progress, what: What) -> u64 {
+        self.last_id += 1;
+        self.transfers.push_back(Transfer {
+            id: self.last_id,
+            device: device.to_owned(),
+            at: packet::now_millis(),
+            progress,
+            error: None,
+            what,
+        });
+        self.forget_old();
+        self.last_id
+    }
+
+    fn forget_old(&mut self) {
+        let finished = |t: &Transfer| !t.progress.is_active();
+        let count = self.transfers.iter().filter(|t| finished(t)).count();
+        for _ in MAX_FINISHED..count {
+            if let Some(oldest) = self.transfers.iter().position(finished) {
+                self.transfers.remove(oldest);
+            }
+        }
+    }
+
+    fn batch(&mut self, id: u64) -> Option<&mut Batch> {
+        let transfer = self.transfers.iter_mut().rev().find(|t| t.id == id)?;
+        match &mut transfer.what {
+            What::Files(batch) => Some(batch),
+            _ => None,
+        }
+    }
+
+    /// The batch of this device that still expects files.
+    fn open_batch(&mut self, device: &str) -> Option<(u64, &mut Batch)> {
+        self.transfers.iter_mut().rev().find_map(|t| {
+            let id = t.id;
+            match &mut t.what {
+                What::Files(b)
+                    if t.progress.is_active() && t.device == device && b.expects_more() =>
+                {
+                    Some((id, b))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    fn end(&mut self, id: u64, progress: Progress, error: Option<String>) {
+        if let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) {
+            t.progress = progress;
+            t.error = error;
+            if let What::Files(batch) = &mut t.what {
+                batch.name = None;
+                batch.waiting = 0;
+            }
+        }
+        self.forget_old();
+    }
+
+    /// Ends the batches whose next file did not come. Called when somebody could notice.
+    fn end_overdue(&mut self, gap: Duration) {
+        let overdue = |t: &Transfer| match &t.what {
+            What::Files(b)
+                if t.progress.is_active() && b.is_idle() && b.last_end.elapsed() >= gap =>
+            {
+                Some((t.id, b.files - b.files_done))
+            }
+            _ => None,
+        };
+        let overdue: Vec<_> = self.transfers.iter().filter_map(overdue).collect();
+        for (id, missing) in overdue {
+            let error = match missing {
+                1 => "1 file did not come".to_owned(),
+                n => format!("{n} files did not come"),
+            };
+            self.end(id, Progress::Failed, Some(error));
+        }
+    }
+
+    /// Ends everything that a device sends us now.
+    fn end_device(&mut self, device: &str, progress: Progress, error: Option<&str>) {
+        self.devices.remove(device);
+        let active = |t: &&Transfer| t.progress.is_active() && t.device == device;
+        let ids: Vec<u64> = self.transfers.iter().filter(active).map(|t| t.id).collect();
+        for id in ids {
+            self.end(id, progress, error.map(str::to_owned));
+        }
+    }
+
+    /// One file of a batch has ended.
+    fn file_ended(&mut self, id: u64, result: Result<Received, String>) {
+        let Some(batch) = self.batch(id) else {
+            return;
+        };
+        batch.name = None;
+        batch.last_end = Instant::now();
+        match result {
+            Ok(received) => {
+                batch.files_done += 1;
+                batch.received.push_back(received);
+                if batch.received.len() > MAX_LISTED_FILES {
+                    batch.received.pop_front();
+                }
+                if batch.files_done >= batch.files {
+                    self.end(id, Progress::Done, None);
+                }
+            }
+            Err(error) => {
+                // Its files that already wait go on in a batch of their own.
+                let missing = (batch.files - batch.files_done).saturating_sub(1);
+                let waiting = batch.waiting;
+                let device = self.transfers.iter().find(|t| t.id == id);
+                let device = device.map(|t| t.device.clone()).unwrap_or_default();
+                self.end(id, Progress::Failed, Some(error));
+                if waiting > 0 {
+                    let mut rest = new_batch(missing, None);
+                    rest.waiting = waiting;
+                    let rest = self.add(&device, Progress::Waiting, What::Files(rest));
+                    let entries = self.devices.get_mut(&device);
+                    for entry in entries.into_iter().flat_map(|d| &mut d.waiting) {
+                        if entry.transfer == id {
+                            entry.transfer = rest;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn new_batch(files: u64, bytes: Option<u64>) -> Batch {
+    Batch {
+        files,
+        files_done: 0,
+        waiting: 0,
+        bytes,
+        bytes_done: 0,
+        name: None,
+        received: VecDeque::new(),
+        last_end: Instant::now(),
+    }
+}
+
+/// What exists only while receiving is on.
+struct Running {
+    /// Each task and each disk job has a copy. When the last one is gone, all have ended.
+    guard: mpsc::Sender<()>,
+    all_ended: mpsc::Receiver<()>,
+    _events: Task<()>,
+}
+
+pub struct Files {
+    ctx: Rc<LinkContext>,
+    limits: PayloadLimits,
+    batch_gap: Duration,
+    folder: RefCell<String>,
+    state: RefCell<State>,
+    running: RefCell<Option<Running>>,
+}
+
+impl Files {
+    pub fn start(cfg: FilesConfig, limits: PayloadLimits, ctx: &Rc<LinkContext>) -> Rc<Self> {
+        let mut batch_gap = BATCH_GAP;
+        if ctx.test_mode {
+            disk::Fake::install_from_env();
+            let ms = std::env::var("DESKWEAVE_FILES_BATCH_GAP_MS");
+            if let Some(ms) = ms.ok().and_then(|ms| ms.parse().ok()) {
+                batch_gap = Duration::from_millis(ms);
+            }
+        }
+        let files = Rc::new(Self {
+            ctx: Rc::clone(ctx),
+            limits,
+            batch_gap,
+            folder: RefCell::new(cfg.folder),
+            state: RefCell::default(),
+            running: RefCell::new(None),
+        });
+        if cfg.receive {
+            files.turn_on();
+        }
+        files
+    }
+
+    /// Brings receiving to these settings. Returns a warning if the disk did not let go in time.
+    pub async fn apply(self: &Rc<Self>, cfg: FilesConfig) -> Option<String> {
+        *self.folder.borrow_mut() = cfg.folder;
+        if cfg.receive {
+            self.turn_on();
+        } else if !self.turn_off(OFF_WAIT).await {
+            return Some("the disk is slow; a partial file is deleted when it answers".to_owned());
+        }
+        None
+    }
+
+    pub async fn is_folder(path: &str) -> bool {
+        let path = PathBuf::from(path);
+        let check = tokio::task::spawn_blocking(move || disk::is_folder(&path));
+        check.await.is_ok_and(|found| found.unwrap_or(false))
+    }
+
+    pub async fn stop(&self) {
+        self.turn_off(EXIT_WAIT).await;
+    }
+
+    fn turn_on(self: &Rc<Self>) {
+        if self.running.borrow().is_some() {
+            return;
+        }
+        let (guard, all_ended) = mpsc::channel(1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        self.ctx.registry.borrow_mut().set_files_tx(Some(tx));
+        let (chosen, held) = (self.folder.borrow().clone(), guard.clone());
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = disk::folder(&chosen).and_then(|folder| disk::sweep(&folder)) {
+                debug!("files: no look for old partial files: {}", e.kind());
+            }
+            drop(held);
+        });
+        let this = Rc::clone(self);
+        let events = tokio::task::spawn_local(async move {
+            while let Some(event) = rx.recv().await {
+                this.on_event(event);
+            }
+        });
+        *self.running.borrow_mut() = Some(Running {
+            guard,
+            all_ended,
+            _events: Task(events),
+        });
+    }
+
+    /// Ends every transfer and forgets them. `false`: the disk did not answer in time.
+    async fn turn_off(&self, wait: Duration) -> bool {
+        self.ctx.registry.borrow_mut().set_files_tx(None);
+        let Some(running) = self.running.borrow_mut().take() else {
+            return true;
+        };
+        let mut all_ended = running.all_ended;
+        drop((running.guard, running._events));
+        let last_id = self.state.borrow().last_id;
+        *self.state.borrow_mut() = State {
+            last_id,
+            ..State::default()
+        };
+        tokio::time::timeout(wait, all_ended.recv()).await.is_ok()
+    }
+
+    fn on_event(self: &Rc<Self>, event: FilesEvent) {
+        self.state.borrow_mut().end_overdue(self.batch_gap);
+        match event {
+            FilesEvent::Packet {
+                device_id,
+                peer_ip,
+                packet,
+            } => {
+                let body = &packet.body;
+                if packet.packet_type == packet::TYPE_SHARE_UPDATE {
+                    self.update_batch(&device_id, &packet);
+                } else if packet.payload_size.is_some()
+                    || packet.payload_transfer_info.is_some()
+                    || body.contains_key("filename")
+                {
+                    self.add_file(&device_id, peer_ip, &packet);
+                } else if let Some(text) = packet.body_str("text") {
+                    self.add_text(&device_id, text);
+                } else if let Some(url) = packet.body_str("url") {
+                    self.add_link(&device_id, url);
+                }
+            }
+            FilesEvent::Unpaired { device_id } => {
+                let mut state = self.state.borrow_mut();
+                state.end_device(
+                    &device_id,
+                    Progress::Failed,
+                    Some("the device was unpaired"),
+                );
+            }
+        }
+    }
+
+    fn add_text(&self, device: &str, text: &str) {
+        if text.len() > MAX_TEXT_BYTES {
+            warn!(
+                "files: a text of {} bytes from {device} is too long",
+                text.len()
+            );
+            return;
+        }
+        info!(
+            "files: received a text of {} bytes from {device}",
+            text.len()
+        );
+        let mut state = self.state.borrow_mut();
+        for old in &mut state.transfers {
+            if let What::Text { text, .. } = &mut old.what {
+                *text = None;
+            }
+        }
+        let what = What::Text {
+            bytes: text.len(),
+            text: Some(text.to_owned()),
+        };
+        state.add(device, Progress::Done, what);
+        self.ctx.registry.borrow().put_on_clipboard(text);
+    }
+
+    fn add_link(&self, device: &str, url: &str) {
+        let is_web = url.starts_with("http://") || url.starts_with("https://");
+        if !is_web || url.len() > MAX_URL_BYTES || url.chars().any(char::is_control) {
+            warn!("files: a link from {device} is not a web address");
+            return;
+        }
+        info!("files: received a link from {device}");
+        let mut state = self.state.borrow_mut();
+        state.add(device, Progress::Done, What::Link(url.to_owned()));
+        self.ctx.registry.borrow().put_on_clipboard(url);
+    }
+
+    fn update_batch(&self, device: &str, packet: &Packet) {
+        let mut state = self.state.borrow_mut();
+        let active = |t: &&mut Transfer| t.progress.is_active() && t.device == device;
+        let Some(t) = state.transfers.iter_mut().rev().find(active) else {
+            return;
+        };
+        let (id, What::Files(batch)) = (t.id, &mut t.what) else {
+            return;
+        };
+        let known = batch.files_done + batch.waiting + u64::from(batch.name.is_some());
+        batch.files = number_of_files(packet).max(known);
+        batch.bytes = total_bytes(packet);
+        if batch.is_idle() && !batch.expects_more() {
+            state.end(id, Progress::Done, None);
+        }
+    }
+
+    fn add_file(self: &Rc<Self>, device: &str, peer_ip: IpAddr, packet: &Packet) {
+        let Some(guard) = self.running.borrow().as_ref().map(|r| r.guard.clone()) else {
+            return;
+        };
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        let waiting = state.devices.get(device).map_or(0, |d| d.waiting.len());
+        if waiting >= MAX_WAITING {
+            warn!("files: too many files wait from {device}; one is left out");
+            return;
+        }
+        let size = announced_size(packet);
+        let transfer = match state.open_batch(device) {
+            Some((id, _)) => id,
+            None => {
+                let files = number_of_files(packet);
+                let bytes = total_bytes(packet).or(size.filter(|_| files == 1));
+                let batch = What::Files(new_batch(files, bytes));
+                state.add(device, Progress::Waiting, batch)
+            }
+        };
+        if let Some(batch) = state.batch(transfer) {
+            batch.waiting += 1;
+        }
+        let name = packet.body_str("filename").map(name::clean_name);
+        let entry = Entry {
+            transfer,
+            name: name.unwrap_or_else(|| packet::now_millis().to_string()),
+            size,
+            port: payload::port_in_range(packet, &self.limits).ok(),
+            peer_ip,
+            modified: modified_time(packet),
+            connection: None,
+        };
+        let device_state = state.devices.entry(device.to_owned());
+        let device_state = device_state.or_insert_with(|| {
+            let worker = Rc::clone(self).work(device.to_owned(), guard);
+            Device {
+                waiting: VecDeque::new(),
+                _worker: Task(tokio::task::spawn_local(worker)),
+            }
+        });
+        device_state.waiting.push_back(entry);
+        self.connect_first(device, device_state);
+    }
+
+    /// Connects for the first waiting file, before its turn: the sender gives up after some seconds
+    /// without a connection.
+    fn connect_first(&self, device: &str, state: &mut Device) {
+        let Some(entry) = state.waiting.front_mut() else {
+            return;
+        };
+        let (Some(port), None) = (entry.port, &entry.connection) else {
+            return;
+        };
+        if entry.size == Some(0) {
+            return;
+        }
+        let registry = self.ctx.registry.borrow();
+        let Some(cert) = registry.devices.get(device).map(|d| d.cert_der.clone()) else {
+            return;
+        };
+        let (cfg, ip) = (Arc::clone(&self.ctx.client_cfg), entry.peer_ip);
+        entry.connection = Some(Task(tokio::task::spawn_local(async move {
+            // The sender may answer only when the file before this one is done.
+            payload::dial(cfg, ip, port, &cert, Duration::MAX).await
+        })));
+    }
+
+    /// Receives the files of one device until none waits.
+    async fn work(self: Rc<Self>, device: String, guard: mpsc::Sender<()>) {
+        while let Some(entry) = self.next_file(&device) {
+            let id = entry.transfer;
+            let result = self.receive(&device, entry, &guard).await;
+            match &result {
+                Ok(file) => info!("files: received {} bytes from {device}", file.bytes),
+                Err(e) => warn!("files: a file from {device} failed: {e}"),
+            }
+            self.state.borrow_mut().file_ended(id, result);
+        }
+    }
+
+    fn next_file(&self, device: &str) -> Option<Entry> {
+        let mut state = self.state.borrow_mut();
+        let device_state = state.devices.get_mut(device)?;
+        let Some(entry) = device_state.waiting.pop_front() else {
+            state.devices.remove(device);
+            return None;
+        };
+        self.connect_first(device, device_state);
+        if let Some(t) = state.transfers.iter_mut().find(|t| t.id == entry.transfer) {
+            t.progress = Progress::Running;
+            if let What::Files(batch) = &mut t.what {
+                batch.waiting = batch.waiting.saturating_sub(1);
+                batch.name = Some(entry.name.clone());
+            }
+        }
+        Some(entry)
+    }
+
+    async fn receive(
+        &self,
+        device: &str,
+        entry: Entry,
+        guard: &mpsc::Sender<()>,
+    ) -> Result<Received, String> {
+        if !self.ctx.registry.borrow().has_link(device) {
+            return Err("the device is not connected".to_owned());
+        }
+        let (name, modified) = (entry.name, entry.modified);
+        let chosen = self.folder.borrow().clone();
+        if entry.size == Some(0) {
+            let job = move || disk::create_empty(&disk::folder(&chosen)?, &name, modified);
+            let path = disk::run(guard.clone(), job).await;
+            return Ok(Received {
+                path: path.map_err(|e| e.to_string())?,
+                bytes: 0,
+                size_unknown: false,
+            });
+        }
+
+        let mut connection = entry.connection.ok_or("no usable port")?;
+        let connected = tokio::time::timeout(HANDSHAKE_TIMEOUT, &mut connection.0).await;
+        let mut stream = connected
+            .map_err(|_| "the device did not answer".to_owned())?
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        // Only now: a sender whose connection closes stops at once, one without waits.
+        if entry.size.is_some_and(|size| size > MAX_FILE_BYTES) {
+            return Err("the file is too big".to_owned());
+        }
+        let (size, pool, held) = (entry.size.unwrap_or(0), Handle::current(), guard.clone());
+        let create = move || Partial::create(disk::folder(&chosen)?, size, pool, held);
+        let created = disk::run(guard.clone(), create).await;
+        let partial = created.map_err(|e| e.to_string())?;
+        let (partial, bytes, closed) = self
+            .copy(entry.transfer, &mut stream, partial, guard)
+            .await
+            .map_err(|e| e.to_string())?;
+        let complete = match entry.size {
+            // More is kept: a phone announces what its media library says, and sends the real file.
+            Some(size) => bytes >= size,
+            None => closed,
+        };
+        if !complete {
+            return Err(format!("the file is incomplete after {bytes} bytes"));
+        }
+        let finish = move || partial.finish(&name, modified);
+        let path = disk::run(guard.clone(), finish).await;
+        Ok(Received {
+            path: path.map_err(|e| e.to_string())?,
+            bytes,
+            size_unknown: entry.size.is_none(),
+        })
+    }
+
+    /// Copies until the stream ends. Returns the file, its bytes, and whether the end was proper.
+    async fn copy(
+        &self,
+        transfer: u64,
+        stream: &mut TlsStream<TcpStream>,
+        mut partial: Partial,
+        guard: &mpsc::Sender<()>,
+    ) -> io::Result<(Partial, u64, bool)> {
+        let mut buffer: Vec<u8> = Vec::with_capacity(BUFFER_BYTES);
+        let mut bytes = 0;
+        loop {
+            let mut end = None;
+            while end.is_none() && buffer.len() < buffer.capacity() {
+                let read = stream.read_buf(&mut buffer);
+                match tokio::time::timeout(self.limits.timeout, read).await {
+                    Ok(Ok(0)) => end = Some(true),
+                    Ok(Ok(n)) => {
+                        bytes += n as u64;
+                        if let Some(batch) = self.state.borrow_mut().batch(transfer) {
+                            batch.bytes_done += n as u64;
+                        }
+                    }
+                    // An error, or silence.
+                    Ok(Err(_)) | Err(_) => end = Some(false),
+                }
+            }
+            if !buffer.is_empty() {
+                let write = move || {
+                    partial.write(&buffer)?;
+                    buffer.clear();
+                    Ok((partial, buffer))
+                };
+                (partial, buffer) = disk::run(guard.clone(), write).await?;
+            }
+            if let Some(closed) = end {
+                return Ok((partial, bytes, closed));
+            }
+        }
+    }
+
+    /// Stops a transfer that has not ended, and all else that its device sends us now.
+    pub fn cancel(&self, id: u64) -> Result<(), Refusal> {
+        let mut state = self.state.borrow_mut();
+        let active = |t: &&Transfer| t.id == id && t.progress.is_active();
+        let device = state
+            .transfers
+            .iter()
+            .find(active)
+            .map(|t| t.device.clone());
+        let device = device
+            .ok_or_else(|| Refusal(ErrorCode::NotFound, format!("no transfer {id} is running")))?;
+        state.end_device(&device, Progress::Cancelled, None);
+        Ok(())
+    }
+
+    /// The newest received text, if it is still in the list.
+    pub fn text(&self) -> Option<String> {
+        let state = self.state.borrow();
+        state.transfers.iter().rev().find_map(|t| match &t.what {
+            What::Text { text, .. } => text.clone(),
+            _ => None,
+        })
+    }
+
+    /// The answer of the control command `files`.
+    pub async fn status(&self) -> Value {
+        let chosen = self.folder.borrow().clone();
+        let folder = tokio::task::spawn_blocking(move || disk::folder(&chosen)).await;
+        let folder = folder.ok().and_then(Result::ok);
+        let mut state = self.state.borrow_mut();
+        state.end_overdue(self.batch_gap);
+        let transfers: Vec<Value> = state.transfers.iter().rev().map(to_json).collect();
+        json!({
+            "receive": self.running.borrow().is_some(),
+            "folder": folder,
+            "transfers": transfers,
+        })
+    }
+}
+
+fn to_json(t: &Transfer) -> Value {
+    let mut entry = json!({
+        "id": t.id,
+        "direction": "in",
+        "device": t.device,
+        "at": t.at,
+        "state": t.progress.as_str(),
+    });
+    match &t.what {
+        What::Link(url) => {
+            entry["kind"] = json!("link");
+            entry["url"] = json!(url);
+        }
+        What::Text { bytes, .. } => {
+            entry["kind"] = json!("text");
+            entry["bytes"] = json!(bytes);
+        }
+        What::Files(batch) => {
+            let received = batch.received.iter().map(|file| {
+                json!({
+                    "path": file.path,
+                    "bytes": file.bytes,
+                    "sizeUnknown": file.size_unknown,
+                })
+            });
+            entry["kind"] = json!("file");
+            entry["name"] = json!(batch.name);
+            entry["files"] = json!(batch.files);
+            entry["filesDone"] = json!(batch.files_done);
+            entry["bytes"] = json!(batch.bytes);
+            entry["bytesDone"] = json!(batch.bytes_done);
+            entry["received"] = received.collect();
+            entry["error"] = json!(t.error);
+        }
+    }
+    entry
+}
+
+/// The announced size of a file: 0 if there is none, `None` if the sender does not know it.
+fn announced_size(packet: &Packet) -> Option<u64> {
+    match packet.payload_size.unwrap_or(0) {
+        -1 => None,
+        // Refused as too big when its turn comes.
+        size => Some(u64::try_from(size).unwrap_or(u64::MAX)),
+    }
+}
+
+fn number_of_files(packet: &Packet) -> u64 {
+    let files = packet.body_i64("numberOfFiles").unwrap_or(1);
+    files.clamp(1, MAX_BATCH).unsigned_abs()
+}
+
+fn total_bytes(packet: &Packet) -> Option<u64> {
+    u64::try_from(packet.body_i64("totalPayloadSize")?).ok()
+}
+
+/// A time that this system can hold; the other device can send any number.
+fn modified_time(packet: &Packet) -> Option<SystemTime> {
+    let ms = u64::try_from(packet.body_i64("lastModified")?).ok()?;
+    let time = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms))?;
+    (ms > 0).then_some(time)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(size: Option<i64>, body: Value) -> Packet {
+        let mut packet = Packet::ping(None);
+        packet.payload_size = size;
+        packet.body = body.as_object().cloned().expect("a body");
+        packet
+    }
+
+    #[test]
+    fn numbers_from_the_network_are_taken_only_if_they_make_sense() {
+        for (size, announced) in [
+            (None, Some(0)),
+            (Some(0), Some(0)),
+            (Some(7), Some(7)),
+            (Some(-1), None),
+            (Some(-2), Some(u64::MAX)),
+            (Some(i64::MIN), Some(u64::MAX)),
+            (Some(i64::MAX), Some(i64::MAX.unsigned_abs())),
+        ] {
+            assert_eq!(announced_size(&packet(size, json!({}))), announced);
+        }
+        for (files, number) in [
+            (json!(0), 1),
+            (json!(-5), 1),
+            (json!(7), 7),
+            (json!(i64::MAX), 1_000_000),
+            (json!("7"), 1),
+        ] {
+            let packet = packet(None, json!({ "numberOfFiles": files }));
+            assert_eq!(number_of_files(&packet), number);
+        }
+        let time = |ms: Value| modified_time(&packet(None, json!({ "lastModified": ms })));
+        let one = SystemTime::UNIX_EPOCH + Duration::from_millis(1);
+        assert_eq!(time(json!(1)), Some(one));
+        for wrong in [json!(0), json!(-1), json!("1"), json!(1.5), Value::Null] {
+            assert_eq!(time(wrong), None);
+        }
+        let _ = time(json!(i64::MAX)); // no panic
+        let total = |bytes: i64| total_bytes(&packet(None, json!({ "totalPayloadSize": bytes })));
+        assert_eq!((total(5), total(-1)), (Some(5), None));
+    }
+}

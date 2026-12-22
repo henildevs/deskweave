@@ -9,13 +9,14 @@ publish = false
 
 [features]
 default = ["full"]
-full = ["mdns", "clipboard", "kvm", "kvm-portal"]
+full = ["mdns", "clipboard", "files", "kvm", "kvm-portal"]
 mdns = ["dep:simple-dns"]
 clipboard = [
     "dep:x11rb", "x11rb/xfixes",
     "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr",
     "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit",
 ]
+files = []
 kvm = [
     "dep:x11rb", "x11rb/xtest", "x11rb/randr",
     "dep:wayland-client", "dep:input-event", "dep:input-emulation", "input-emulation/wlroots",

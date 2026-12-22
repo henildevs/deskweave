@@ -47,6 +47,17 @@ pub enum ClipboardEvent {
     PeersChanged,
 }
 
+pub enum FilesEvent {
+    Packet {
+        device_id: String,
+        peer_ip: IpAddr,
+        packet: Packet,
+    },
+    Unpaired {
+        device_id: String,
+    },
+}
+
 pub enum KvmEvent {
     PeerReady {
         device_id: String,
@@ -115,6 +126,8 @@ pub struct Registry {
     next_link_id: u64,
     our_spki: Vec<u8>,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
+    /// Only while receiving files is on.
+    files_tx: Option<UnboundedSender<FilesEvent>>,
     kvm_tx: Option<UnboundedSender<KvmEvent>>,
     /// The packet types we take, for as long as the program runs.
     incoming_types: Vec<&'static str>,
@@ -154,6 +167,7 @@ impl Registry {
             next_link_id: 1,
             our_spki: identity.spki_der.clone(),
             clipboard_tx: None,
+            files_tx: None,
             kvm_tx: None,
             incoming_types,
         }
@@ -161,6 +175,19 @@ impl Registry {
 
     pub fn set_clipboard_tx(&mut self, tx: UnboundedSender<ClipboardEvent>) {
         self.clipboard_tx = Some(tx);
+    }
+
+    pub fn set_files_tx(&mut self, tx: Option<UnboundedSender<FilesEvent>>) {
+        self.files_tx = tx;
+    }
+
+    /// Does nothing while clipboard sync is off.
+    pub fn put_on_clipboard(&self, text: &str) {
+        if let Some(ref tx) = self.clipboard_tx {
+            let _ = tx.send(ClipboardEvent::Incoming {
+                content: text.to_owned(),
+            });
+        }
     }
 
     pub fn set_kvm_tx(&mut self, tx: UnboundedSender<KvmEvent>) {
@@ -465,6 +492,11 @@ impl Registry {
                     if let Some(ref tx) = self.clipboard_tx {
                         let _ = tx.send(ClipboardEvent::PeersChanged);
                     }
+                    if let Some(ref tx) = self.files_tx {
+                        let _ = tx.send(FilesEvent::Unpaired {
+                            device_id: device_id.to_owned(),
+                        });
+                    }
                     if let Some(ref tx) = self.kvm_tx {
                         let _ = tx.send(KvmEvent::Unpaired {
                             device_id: device_id.to_owned(),
@@ -603,6 +635,17 @@ impl Registry {
                         cert_der: peer_cert_der,
                         packet: pkt,
                     });
+                }
+            }
+            packet::TYPE_SHARE | packet::TYPE_SHARE_UPDATE => {
+                if let (Some(tx), Some(peer_ip)) = (&self.files_tx, peer_ip) {
+                    let _ = tx.send(FilesEvent::Packet {
+                        device_id: device_id.to_owned(),
+                        peer_ip,
+                        packet: pkt,
+                    });
+                } else {
+                    debug!("files: ignoring a packet from {device_id}, receiving is off");
                 }
             }
             packet::TYPE_KVM_ENTER

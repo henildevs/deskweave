@@ -172,6 +172,15 @@ impl fmt::Display for PayloadError {
 
 impl Error for PayloadError {}
 
+pub fn port_in_range(packet: &Packet, limits: &PayloadLimits) -> Result<u16, PayloadError> {
+    let port = packet.payload_port();
+    let port = port.ok_or(PayloadError::InvalidPort(None))?;
+    if port < limits.port_min || port > limits.port_max {
+        return Err(PayloadError::InvalidPort(Some(port)));
+    }
+    Ok(port)
+}
+
 /// Validates `payloadSize` and `payloadTransferInfo.port` on an incoming packet.
 pub fn parse_payload_fields(
     packet: &Packet,
@@ -186,12 +195,7 @@ pub fn parse_payload_fields(
     if size > limit {
         return Err(PayloadError::TooLarge { size, limit });
     }
-    let port = packet
-        .payload_port()
-        .ok_or(PayloadError::InvalidPort(None))?;
-    if port < limits.port_min || port > limits.port_max {
-        return Err(PayloadError::InvalidPort(Some(port)));
-    }
+    let port = port_in_range(packet, limits)?;
     // Not above `max_bytes`, so it fits.
     Ok((size as usize, port))
 }
@@ -329,7 +333,7 @@ pub async fn offer(
 /// Opens the TLS client connection to a payload port of the peer.
 ///
 /// The stream is returned only after the server certificate matched `link_cert` byte for byte.
-async fn dial(
+pub(crate) async fn dial(
     client_cfg: Arc<ClientConfig>,
     link_peer_ip: IpAddr,
     port: u16,

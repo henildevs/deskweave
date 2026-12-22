@@ -6,6 +6,8 @@ pub mod daemon;
 pub mod devices;
 pub mod discovery;
 pub mod features;
+#[cfg(feature = "files")]
+pub mod files;
 pub mod fsutil;
 pub mod identity;
 #[cfg(feature = "kvm")]
@@ -18,7 +20,7 @@ pub mod netif;
 pub mod netwatch;
 pub mod packet;
 pub mod pairing;
-#[cfg(feature = "clipboard")]
+#[cfg(any(feature = "clipboard", feature = "files"))]
 pub mod payload;
 pub mod policy;
 pub mod tls;

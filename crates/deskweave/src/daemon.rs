@@ -24,6 +24,8 @@ use crate::clipboard::controller::ClipboardController;
 use crate::devices::{LinkMsg, Registry};
 use crate::discovery;
 use crate::features::{self, Features, Refusal};
+#[cfg(feature = "files")]
+use crate::files::Files;
 use crate::fsutil;
 use crate::identity::{self, Config};
 #[cfg(feature = "kvm")]
@@ -35,7 +37,7 @@ use crate::netif::{self, Adapter};
 use crate::netwatch;
 use crate::packet::{self, Packet};
 use crate::pairing::PairState;
-#[cfg(feature = "clipboard")]
+#[cfg(any(feature = "clipboard", feature = "files"))]
 use crate::payload::PayloadLimits;
 use crate::policy;
 use crate::tls;
@@ -54,7 +56,7 @@ struct DaemonConfig {
     discovery_targets_override: Option<Vec<SocketAddr>>,
     test_mode: bool,
     pair_timeout: Duration,
-    #[cfg(feature = "clipboard")]
+    #[cfg(any(feature = "clipboard", feature = "files"))]
     payload_limits: PayloadLimits,
 }
 
@@ -113,7 +115,7 @@ fn parse_env_config() -> Result<DaemonConfig, String> {
         DEFAULT_PAIR_TIMEOUT_MS
     };
 
-    #[cfg(feature = "clipboard")]
+    #[cfg(any(feature = "clipboard", feature = "files"))]
     let payload_limits = PayloadLimits::from_env(test_mode)?;
 
     Ok(DaemonConfig {
@@ -124,7 +126,7 @@ fn parse_env_config() -> Result<DaemonConfig, String> {
         discovery_targets_override,
         test_mode,
         pair_timeout: Duration::from_millis(pair_timeout_ms),
-        #[cfg(feature = "clipboard")]
+        #[cfg(any(feature = "clipboard", feature = "files"))]
         payload_limits,
     })
 }
@@ -212,6 +214,8 @@ struct AppState {
     link_ctx: Rc<LinkContext>,
     #[cfg(feature = "clipboard")]
     clipboard: Rc<ClipboardController>,
+    #[cfg(feature = "files")]
+    files: Result<Rc<Files>, Refusal>,
     /// Runs also while receiving is off, but not if it is locked off.
     #[cfg(feature = "kvm")]
     kvm: Result<KvmService, Refusal>,
@@ -353,6 +357,13 @@ async fn change_section(
             let settings = app.features.config().clipboard;
             app.clipboard.apply(settings, &app.link_ctx).await;
         }
+        #[cfg(feature = "files")]
+        "files" => {
+            if let Ok(files) = &app.files {
+                let slow = files.apply(app.features.config().files).await;
+                warning = warning.or(slow);
+            }
+        }
         #[cfg(feature = "kvm")]
         "kvm" => {
             if let Ok(kvm) = &app.kvm {
@@ -456,6 +467,34 @@ async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, 
         .await?;
     }
     Ok(with_warning(app.clipboard.status_json(), warning))
+}
+
+/// The `files` command: changes the folder or cancels a transfer if asked to, and returns the status.
+#[cfg(feature = "files")]
+async fn files_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let files = app.files.as_ref().map_err(Clone::clone)?;
+    let bad_args = |msg: &str| Refusal(ErrorCode::BadArgs, msg.to_owned());
+    if let Some(id) = req.args.get("cancel") {
+        files.cancel(
+            id.as_u64()
+                .ok_or_else(|| bad_args("'cancel' must be a number"))?,
+        )?;
+    }
+    if let Some(folder) = req.args.get("folder") {
+        let folder = folder
+            .as_str()
+            .filter(|f| f.is_empty() || f.starts_with('/'));
+        let folder = folder.ok_or_else(|| bad_args("'folder' must be an absolute path"))?;
+        if !folder.is_empty() && !Files::is_folder(folder).await {
+            return Err(bad_args("there is no such folder"));
+        }
+        change_section(app, "files", true, |config| {
+            folder.clone_into(&mut config.files.folder);
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(files.status().await)
 }
 
 /// The `kvm` command: turns receiving on or off if asked to, and returns the status.
@@ -701,6 +740,19 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
         "clipboard" => (answer(req.id, clipboard_command(req, &app).await), false),
         #[cfg(feature = "kvm")]
         "kvm" => (answer(req.id, kvm_command(req, &app).await), false),
+        #[cfg(feature = "files")]
+        "files" => (answer(req.id, files_command(req, &app).await), false),
+        #[cfg(feature = "files")]
+        "files-text" => {
+            let files = app.files.as_ref().map_err(Clone::clone);
+            let text = files.map(|files| json!({ "text": files.text() }));
+            (answer(req.id, text), false)
+        }
+        #[cfg(not(feature = "files"))]
+        "files" | "files-text" => {
+            let missing = app.features.check(features::FILES_RECEIVE);
+            (answer(req.id, missing.map(|_| Value::Null)), false)
+        }
         #[cfg(not(feature = "clipboard"))]
         "clipboard" => {
             let missing = app.features.check(features::CLIPBOARD);
@@ -889,6 +941,10 @@ async fn serve(
     // Before anything that can make a link: a link announces itself to them once.
     #[cfg(feature = "clipboard")]
     let clipboard = ClipboardController::start(user_cfg.clipboard, cfg.payload_limits, &link_ctx);
+    #[cfg(feature = "files")]
+    let files = features
+        .check(features::FILES_RECEIVE)
+        .map(|_| Files::start(user_cfg.files.clone(), cfg.payload_limits, &link_ctx));
     #[cfg(feature = "kvm")]
     let kvm = features
         .check(features::KVM_RECEIVE)
@@ -925,6 +981,8 @@ async fn serve(
         link_ctx: Rc::clone(&link_ctx),
         #[cfg(feature = "clipboard")]
         clipboard,
+        #[cfg(feature = "files")]
+        files,
         #[cfg(feature = "kvm")]
         kvm,
     });
@@ -1015,6 +1073,10 @@ async fn serve(
     #[cfg(feature = "kvm")]
     if let Ok(kvm) = &app.kvm {
         kvm.stop().await;
+    }
+    #[cfg(feature = "files")]
+    if let Ok(files) = &app.files {
+        files.stop().await;
     }
     #[cfg(feature = "clipboard")]
     app.clipboard.stop().await;
@@ -1108,6 +1170,7 @@ pub fn run() -> i32 {
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
+        .thread_keep_alive(Duration::from_secs(1))
         .build()
     {
         Ok(rt) => rt,
@@ -1118,7 +1181,11 @@ pub fn run() -> i32 {
     };
 
     let local = LocalSet::new();
-    rt.block_on(local.run_until(serve(
+    let code = rt.block_on(local.run_until(serve(
         &sock_path, config_dir, cfg, features, identity, trust,
-    )))
+    )));
+    drop(local);
+    // Not for ever: a disk that does not answer would keep the program alive.
+    rt.shutdown_timeout(Duration::from_secs(1));
+    code
 }

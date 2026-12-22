@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/received.js
+
+//! Every use of the disk by the files feature. A disk can take seconds to answer, so all of it runs
+//! in tokio's blocking pool, and never on the daemon's own thread.
+
+use std::ffi::CString;
+use std::fs::{self, File, FileTimes, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
+
+use log::debug;
+use ring::rand::{SecureRandom, SystemRandom};
+use tokio::runtime::Handle;
+use tokio::sync::mpsc::Sender;
+
+use super::name::numbered;
+
+/// This much of the disk stays free, whatever another device sends.
+const RESERVE_BYTES: u64 = 100 * 1024 * 1024;
+const RESERVE_FILES: u64 = 10_000;
+/// The free space is checked again each time this much was written.
+const CHECK_EVERY: u64 = 16 * 1024 * 1024;
+const MAX_NUMBER: u32 = 999;
+const PART_PREFIX: &str = ".deskweave-";
+const PART_SUFFIX: &str = ".part";
+const PART_RANDOM_BYTES: usize = 8;
+const PART_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
+
+/// What a test can change about the disk.
+#[derive(Debug, Default)]
+pub struct Fake {
+    pub delay: Duration,
+    /// Gets smaller with every write.
+    pub free_bytes: Option<AtomicU64>,
+    pub free_files: Option<u64>,
+}
+
+static FAKE: OnceLock<Fake> = OnceLock::new();
+
+impl Fake {
+    /// Only for test mode.
+    pub fn install_from_env() {
+        let number = |name| std::env::var(name).ok()?.parse::<u64>().ok();
+        let _ = FAKE.set(Self {
+            delay: Duration::from_millis(number("DESKWEAVE_DISK_DELAY_MS").unwrap_or(0)),
+            free_bytes: number("DESKWEAVE_DISK_FREE_BYTES").map(AtomicU64::new),
+            free_files: number("DESKWEAVE_DISK_FREE_FILES"),
+        });
+    }
+}
+
+fn on_daemon_thread() -> bool {
+    std::thread::current().name() == Some("main")
+}
+
+/// Every function here that uses the disk starts with this.
+fn enter() {
+    debug_assert!(!on_daemon_thread(), "disk work on the daemon's thread");
+    if let Some(fake) = FAKE.get() {
+        std::thread::sleep(fake.delay);
+    }
+}
+
+/// Runs a disk job in the blocking pool. `guard` lives until the job has ended.
+pub async fn run<T: Send + 'static>(
+    guard: Sender<()>,
+    job: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let job = move || {
+        let result = job();
+        drop(guard);
+        result
+    };
+    let joined = tokio::task::spawn_blocking(job).await;
+    joined.unwrap_or_else(|e| Err(io::Error::other(e)))
+}
+
+/// The folder for received files: the chosen one, or Downloads while that is not there.
+pub fn folder(chosen: &str) -> io::Result<PathBuf> {
+    enter();
+    let path = Path::new(chosen);
+    if path.is_absolute() && path.is_dir() {
+        return Ok(path.to_owned());
+    }
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    let home = PathBuf::from(home.ok_or_else(|| io::Error::other("no home folder"))?);
+    Ok(downloads(&home))
+}
+
+/// Whether files can be received into `path`.
+pub fn is_folder(path: &Path) -> io::Result<bool> {
+    enter();
+    Ok(path.is_dir())
+}
+
+#[cfg(target_os = "linux")]
+fn downloads(home: &Path) -> PathBuf {
+    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty());
+    let config = config.map_or_else(|| home.join(".config"), PathBuf::from);
+    let text = fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+    xdg_downloads(&text, home).unwrap_or_else(|| home.join("Downloads"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn downloads(home: &Path) -> PathBuf {
+    home.join("Downloads")
+}
+
+/// `XDG_DOWNLOAD_DIR` of a `user-dirs.dirs` file. Its value is absolute or starts with `$HOME/`.
+#[cfg(target_os = "linux")]
+fn xdg_downloads(text: &str, home: &Path) -> Option<PathBuf> {
+    let value = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="))
+        .next_back()?;
+    let value = value.strip_prefix('"')?.strip_suffix('"')?;
+    let dir = match value.strip_prefix("$HOME/") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    // The home folder itself is how the file says "none".
+    (dir.is_absolute() && dir.components().ne(home.components())).then_some(dir)
+}
+
+/// Checks that `size` more bytes, and one more file, leave the reserve free.
+fn check_space(folder: &Path, size: u64) -> io::Result<()> {
+    let path = CString::new(folder.as_os_str().as_bytes())?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` ends with a zero byte, and `stat` has room for the result.
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `statvfs` returned 0, so it filled `stat`.
+    let stat = unsafe { stat.assume_init() };
+    // The types differ between systems.
+    #[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
+    let (blocks, block_size, files, free_files) = (
+        stat.f_bavail as u64,
+        stat.f_frsize as u64,
+        stat.f_files as u64,
+        stat.f_favail as u64,
+    );
+    let fake = FAKE.get();
+    let free = fake.and_then(|f| f.free_bytes.as_ref());
+    let free = free.map(|bytes| bytes.load(Ordering::Relaxed));
+    let free = free.unwrap_or_else(|| blocks.saturating_mul(block_size));
+    let fake_files = fake.and_then(|f| f.free_files);
+    // Some file systems (btrfs) have no limit, and say 0.
+    let free_files = fake_files.or((files != 0).then_some(free_files));
+    if has_room(free, free_files, size) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            ErrorKind::StorageFull,
+            "not enough free disk space",
+        ))
+    }
+}
+
+fn has_room(free: u64, free_files: Option<u64>, size: u64) -> bool {
+    free.checked_sub(RESERVE_BYTES)
+        .is_some_and(|room| room >= size)
+        && free_files.is_none_or(|files| files >= RESERVE_FILES)
+}
+
+/// A file that is still arriving, under a hidden name. Unless it is finished, it is deleted when
+/// dropped, by whichever thread that happens on.
+pub struct Partial {
+    file: Option<File>,
+    path: PathBuf,
+    folder: PathBuf,
+    written: u64,
+    /// Drops can come from a cancelled task on the daemon's thread, which may not wait for a disk.
+    pool: Handle,
+    guard: Sender<()>,
+}
+
+impl Partial {
+    /// Checks the free space for `size` bytes and creates the file.
+    pub fn create(folder: PathBuf, size: u64, pool: Handle, guard: Sender<()>) -> io::Result<Self> {
+        enter();
+        fs::create_dir_all(&folder)?; // Downloads may not be there yet
+        check_space(&folder, size)?;
+        let mut random = [0u8; PART_RANDOM_BYTES];
+        let failed = |_| io::Error::other("no random numbers");
+        SystemRandom::new().fill(&mut random).map_err(failed)?;
+        let random = u64::from_ne_bytes(random);
+        let path = folder.join(format!("{PART_PREFIX}{random:016x}{PART_SUFFIX}"));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        mark_as_received(&file);
+        Ok(Self {
+            file: Some(file),
+            path,
+            folder,
+            written: 0,
+            pool,
+            guard,
+        })
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        enter();
+        let checks = self.written / CHECK_EVERY;
+        self.written += bytes.len() as u64;
+        if let Some(free) = FAKE.get().and_then(|f| f.free_bytes.as_ref()) {
+            free.fetch_sub(bytes.len() as u64, Ordering::Relaxed);
+        }
+        if self.written / CHECK_EVERY != checks {
+            check_space(&self.folder, 0)?;
+        }
+        match &mut self.file {
+            Some(file) => file.write_all(bytes),
+            None => Err(io::Error::other("already finished")),
+        }
+    }
+
+    /// Gives the complete file its name, or the next free one. Never replaces anything.
+    pub fn finish(mut self, name: &str, modified: Option<SystemTime>) -> io::Result<PathBuf> {
+        enter();
+        if let Some(file) = &self.file {
+            set_modified(file, modified);
+        }
+        let (dest, _) = claim_name(&self.folder, name)?;
+        // The system made `dest` for us, so this replaces only our own empty file.
+        if let Err(e) = fs::rename(&self.path, &dest) {
+            let _ = fs::remove_file(&dest);
+            return Err(e);
+        }
+        self.file = None;
+        Ok(dest)
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let Some(file) = self.file.take() else {
+            return;
+        };
+        let (path, guard) = (std::mem::take(&mut self.path), self.guard.clone());
+        let delete = move || {
+            enter();
+            drop(file);
+            if let Err(e) = fs::remove_file(&path) {
+                debug!("files: a partial file could not be deleted: {}", e.kind());
+            }
+            drop(guard);
+        };
+        if on_daemon_thread() {
+            self.pool.spawn_blocking(delete);
+        } else {
+            delete();
+        }
+    }
+}
+
+/// Creates an empty file named `name`.
+pub fn create_empty(
+    folder: &Path,
+    name: &str,
+    modified: Option<SystemTime>,
+) -> io::Result<PathBuf> {
+    enter();
+    fs::create_dir_all(folder)?;
+    check_space(folder, 0)?;
+    let (path, file) = claim_name(folder, name)?;
+    mark_as_received(&file);
+    set_modified(&file, modified);
+    Ok(path)
+}
+
+/// Creates an empty file with the first free name: `a.txt`, `a 2.txt`, ... The system decides what is
+/// free. A link counts as taken, wherever it leads.
+fn claim_name(folder: &Path, name: &str) -> io::Result<(PathBuf, File)> {
+    for n in 1..=MAX_NUMBER {
+        let path = folder.join(numbered(name, n));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        ErrorKind::AlreadyExists,
+        "too many files with this name",
+    ))
+}
+
+fn set_modified(file: &File, modified: Option<SystemTime>) {
+    if let Some(time) = modified
+        && let Err(e) = file.set_times(FileTimes::new().set_modified(time))
+    {
+        debug!("files: the time of a file could not be set: {e}");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mark_as_received(_file: &File) {}
+
+/// Lets macOS check a received program before it runs, like one from a browser.
+#[cfg(target_os = "macos")]
+fn mark_as_received(file: &File) {
+    use std::os::fd::AsRawFd;
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let value = format!("0081;{:08x};Deskweave;", now.unwrap_or_default().as_secs());
+    // SAFETY: the name ends with a zero byte, and `value` lives and has its length during the call.
+    let result = unsafe {
+        libc::fsetxattr(
+            file.as_raw_fd(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    if result != 0 {
+        let e = io::Error::last_os_error();
+        debug!("files: the quarantine mark could not be set: {e}");
+    }
+}
+
+/// Deletes partial files that a crash left behind: our own names only, a day old, no links.
+pub fn sweep(folder: &Path) -> io::Result<()> {
+    enter();
+    for entry in fs::read_dir(folder)?.flatten() {
+        let is_part = entry.file_name().to_str().is_some_and(is_part_name);
+        let old = |entry: &fs::DirEntry| {
+            let meta = entry.metadata().ok()?; // of a link, not of its target
+            let age = SystemTime::now()
+                .duration_since(meta.modified().ok()?)
+                .ok()?;
+            Some(meta.is_file() && age >= PART_MAX_AGE)
+        };
+        if is_part && old(&entry) == Some(true) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn is_part_name(name: &str) -> bool {
+    name.strip_prefix(PART_PREFIX)
+        .and_then(|rest| rest.strip_suffix(PART_SUFFIX))
+        .is_some_and(|random| {
+            random.len() == 2 * PART_RANDOM_BYTES
+                && random
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reserve_stays_free() {
+        let room = RESERVE_BYTES + 10;
+        for (free, files, size, ok) in [
+            (room, None, 10, true),
+            (room, None, 11, false),
+            (RESERVE_BYTES, None, 0, true),
+            (RESERVE_BYTES - 1, None, 0, false),
+            (0, None, 0, false),
+            (u64::MAX, None, u64::MAX, false),
+            (room, Some(RESERVE_FILES), 0, true),
+            (room, Some(RESERVE_FILES - 1), 0, false),
+        ] {
+            assert_eq!(has_room(free, files, size), ok, "{free} {files:?} {size}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_downloads_folder_of_the_desktop() {
+        let home = Path::new("/home/u");
+        for (text, folder) in [
+            ("XDG_DOWNLOAD_DIR=\"$HOME/x y\"\n", Some("/home/u/x y")),
+            ("# c\n  XDG_DOWNLOAD_DIR=\"/data/in\"", Some("/data/in")),
+            ("XDG_DOWNLOAD_DIR=\"$HOME//x\"", Some("/home/u/x")),
+            ("XDG_DOWNLOAD_DIR=\"$HOME/\"", None),
+            ("XDG_DOWNLOAD_DIR=\"/home/u\"", None),
+            ("XDG_DOWNLOAD_DIR=\"$XDG_DATA_HOME/x\"", None),
+            ("XDG_DOWNLOAD_DIR=x", None),
+            ("#XDG_DOWNLOAD_DIR=\"/data/in\"", None),
+            ("XDG_MUSIC_DIR=\"$HOME/m\"", None),
+            ("", None),
+        ] {
+            let folder = folder.map(PathBuf::from);
+            assert_eq!(xdg_downloads(text, home), folder, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_our_own_names_are_partial_files() {
+        assert!(is_part_name(".deskweave-0123456789abcdef.part"));
+        for other in [
+            ".deskweave-0123456789ABCDEF.part",
+            ".deskweave-0123456789abcde.part",
+            ".deskweave-0123456789abcdef0.part",
+            "deskweave-0123456789abcdef.part",
+            ".deskweave-0123456789abcdef.part.txt",
+            ".deskweave-.part",
+        ] {
+            assert!(!is_part_name(other), "{other}");
+        }
+    }
+}

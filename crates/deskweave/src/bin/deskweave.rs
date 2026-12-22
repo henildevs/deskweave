@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitCode;
@@ -25,6 +25,10 @@ Commands:
   unpair <id>         Unpair a paired device
   ping <id>           Send a ping to a paired device
   clipboard [on|off|images on|off]  Show or toggle clipboard sync or images
+  files                             Show received files, links and texts
+  files folder <path>|default       Choose the folder for received files
+  files cancel <number>             Stop a transfer
+  files text                        Print the last received text
   kvm [receive on|off]              Show or toggle mouse and keyboard receiving
   features [--json]                 List every feature and whether it is on
   feature on|off <id>               Turn a feature on or off
@@ -344,6 +348,97 @@ fn feature_state(entry: &Value) -> Option<String> {
     })
 }
 
+fn print_transfer(t: &Value) {
+    let text = |key: &str| t[key].as_str().unwrap_or("?").to_owned();
+    let number = |key: &str| t[key].as_u64().unwrap_or(0);
+    let what = match t["kind"].as_str() {
+        Some("link") => text("url"),
+        Some("text") => format!("text, {} bytes: deskweave files text", number("bytes")),
+        _ => {
+            let total = t["bytes"].as_u64();
+            let total = total.map_or(String::new(), |total| format!(" of {total}"));
+            let done = number("bytesDone");
+            let (files_done, files) = (number("filesDone"), number("files"));
+            format!("{files_done} of {files} files, {done}{total} bytes")
+        }
+    };
+    println!("{:<4} {:<10} {what}", number("id"), text("state"));
+    if let Some(error) = t["error"].as_str() {
+        println!("     {error}");
+    }
+    for file in t["received"].as_array().into_iter().flatten() {
+        let note = if file["sizeUnknown"] == true {
+            "  (size unknown: it may be incomplete)"
+        } else {
+            ""
+        };
+        println!("     {}{note}", file["path"].as_str().unwrap_or("?"));
+    }
+}
+
+fn cmd_files(sock_path: &Path, args: Map<String, Value>) -> ExitCode {
+    let result = match call_daemon(sock_path, "files", args) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+    let on = result["receive"] == true;
+    println!("receive: {}", if on { "on" } else { "off" });
+    println!("folder:  {}", result["folder"].as_str().unwrap_or("none"));
+    let transfers = result["transfers"].as_array();
+    transfers.into_iter().flatten().for_each(print_transfer);
+    ExitCode::SUCCESS
+}
+
+fn cmd_files_folder(sock_path: &Path, folder: &str) -> ExitCode {
+    let path = match folder {
+        "default" => String::new(),
+        // Not `canonicalize`: a link stays the user's choice.
+        path => match std::path::absolute(path) {
+            Ok(path) => path.to_string_lossy().into_owned(),
+            Err(e) => {
+                eprintln!("error: {path}: {e}");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    let args = Map::from_iter([("folder".to_owned(), json!(path))]);
+    cmd_files(sock_path, args)
+}
+
+fn cmd_files_cancel(sock_path: &Path, number: &str) -> ExitCode {
+    let Ok(id) = number.parse::<u64>() else {
+        eprintln!("error: '{number}' is not a number of a transfer");
+        return ExitCode::from(2);
+    };
+    let args = Map::from_iter([("cancel".to_owned(), json!(id))]);
+    cmd_files(sock_path, args)
+}
+
+fn cmd_files_text(sock_path: &Path) -> ExitCode {
+    let result = match call_daemon(sock_path, "files-text", Map::new()) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+    let Some(text) = result["text"].as_str() else {
+        eprintln!("no text received");
+        return ExitCode::from(1);
+    };
+    if std::io::stdout().is_terminal() {
+        println!("{}", for_terminal(text));
+    } else {
+        print!("{text}");
+    }
+    ExitCode::SUCCESS
+}
+
+/// Without the codes that could control the terminal.
+fn for_terminal(text: &str) -> String {
+    let harmless = |c: char| c == '\n' || c == '\t' || !c.is_control();
+    text.chars()
+        .map(|c| if harmless(c) { c } else { '?' })
+        .collect()
+}
+
 fn cmd_features(sock_path: &Path, json_out: bool) -> ExitCode {
     let result = match call_daemon(sock_path, "features", Map::new()) {
         Ok(r) => r,
@@ -540,6 +635,23 @@ fn main() -> ExitCode {
             Ok(p) => cmd_clipboard(&p, None, Some(false)),
             Err(code) => code,
         },
+        ["files"] => match sock_path() {
+            Ok(p) => cmd_files(&p, Map::new()),
+            Err(code) => code,
+        },
+        ["files", "text"] => match sock_path() {
+            Ok(p) => cmd_files_text(&p),
+            Err(code) => code,
+        },
+        ["files", "folder", folder] => match sock_path() {
+            Ok(p) => cmd_files_folder(&p, folder),
+            Err(code) => code,
+        },
+        ["files", "cancel", number] => match sock_path() {
+            Ok(p) => cmd_files_cancel(&p, number),
+            Err(code) => code,
+        },
+        ["files", "folder" | "cancel"] => missing_arg(),
         ["kvm"] => match sock_path() {
             Ok(p) => cmd_kvm(&p, None),
             Err(code) => code,
