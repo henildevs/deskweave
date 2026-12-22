@@ -62,12 +62,14 @@ impl<K: Eq + Hash> RateLimiter<K> {
         false
     }
 
-    /// Lets the next event of `key` through.
-    pub fn forget<Q: Eq + Hash + ?Sized>(&mut self, key: &Q)
+    /// Lets the next event of `key` through, unless there was a newer one than `at`.
+    pub fn forget<Q: Eq + Hash + ?Sized>(&mut self, key: &Q, at: Instant)
     where
         K: std::borrow::Borrow<Q>,
     {
-        self.seen.remove(key);
+        if self.seen.get(key) == Some(&at) {
+            self.seen.remove(key);
+        }
     }
 
     /// Whether `key` was let through less than one window ago. Counts as no event itself.

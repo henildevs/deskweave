@@ -100,7 +100,8 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - At most 5 failed pairing attempts (rejected or timed out) per remote address per 10 minutes.
   The 6th request is ignored until the window passes (TwinDesk `shared/pairfail.js`).
 - At most one new connection per remote address, and one per device ID, every 500 ms
-  (KDE Connect's rate limit). The limiter tracks at most 1024 keys.
+  (KDE Connect's rate limit). The limiter tracks at most 1024 keys. A call of ours that fails is
+  followed by one more, 600 ms later, within the same limits.
 - At most 42 unpaired links in total (KDE Connect's limit). An unpaired link may stay open so
   a phone can ask to pair later; this is why TwinDesk's 70 s rule is not used.
 - The plain-text identity must arrive within 1 s of the TCP connection, and the encrypted

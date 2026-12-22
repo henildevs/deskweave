@@ -214,6 +214,47 @@ fn a_failed_call_is_tried_once_more() {
     assert!(listener.accept().is_err());
 }
 
+/// The end of an old call says nothing about the one that runs now.
+#[test]
+fn an_old_call_that_fails_does_not_open_the_way_for_a_crossed_one() {
+    let pair = Pair::new('z');
+    let old = pair.daemon_calls();
+    thread::sleep(Duration::from_millis(600)); // one call to a device in 500 ms
+    let _new = pair.daemon_calls();
+    drop(old);
+    wait_until("the failed call", || pair.log_has(FAILED));
+    assert!(!pair.is_accepted(&mut pair.connect(), true));
+}
+
+/// The address in an mDNS answer can be that of somebody else.
+#[cfg(feature = "mdns")]
+#[test]
+fn announcements_cannot_make_us_flood_an_address_with_calls() {
+    let mdns_port = free_udp_port();
+    let _daemon = DaemonGuard::start(DaemonOptions {
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        ..DaemonOptions::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("address").port();
+    let id = "z".repeat(32);
+    let ip = "127.0.0.1".parse().expect("address");
+    let answer = deskweave::mdns::build_response(&id, "Peer", "phone", port, &[ip], 120);
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let mut calls = 0;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1500) {
+        udp.send_to(&answer, ("127.0.0.1", mdns_port))
+            .expect("announce");
+        thread::sleep(Duration::from_millis(1));
+        // Each call fails at once.
+        calls += listener.accept().map_or(0, |_| 1);
+    }
+    assert!((1..=6).contains(&calls), "{calls} calls");
+}
+
 /// KDE Connect on Android sends this version as text.
 #[test]
 fn the_target_version_may_be_text() {

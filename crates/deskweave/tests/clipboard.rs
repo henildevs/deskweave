@@ -1707,6 +1707,9 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
         wait_until("a note for the received image to clear", not_fetched);
     }
 
+    // On a slow Mac, the first start of the helper takes longer than the 2 s in which an image
+    // counts as saved again.
+    read_system_clipboard_png(&mode);
     let srv = peer.offer_payload("1.png", TINY_PNG.to_vec(), pmin);
     wait_for_clipboard_png(&mode, TINY_PNG, Duration::from_secs(3));
     srv.join().expect("payload server finished");

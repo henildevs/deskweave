@@ -124,6 +124,8 @@ pub struct Registry {
     pub udp_ip_limiter: RateLimiter<IpAddr>,
     pub tcp_ip_limiter: RateLimiter<IpAddr>,
     pub device_id_limiter: RateLimiter<String>,
+    /// Our own calls that have not failed.
+    pub our_calls: RateLimiter<String>,
     /// Only calls from the device, and of these not the refused half of two crossed calls. The one
     /// above also counts our calls to it.
     pub incoming_id_limiter: RateLimiter<String>,
@@ -169,6 +171,7 @@ impl Registry {
             udp_ip_limiter: RateLimiter::new(),
             tcp_ip_limiter: RateLimiter::new(),
             device_id_limiter: RateLimiter::new(),
+            our_calls: RateLimiter::new(),
             incoming_id_limiter: RateLimiter::new(),
             pair_failures: PairFailures::new(),
             next_link_id: 1,

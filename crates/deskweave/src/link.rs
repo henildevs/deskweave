@@ -105,11 +105,12 @@ pub fn configure_tcp(stream: &TcpStream) {
 
 /// Calls a device that announced itself. If this returns `false`, use [`call_again`].
 pub async fn call(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, version: u16) -> bool {
-    let target = Some((id.to_owned(), version));
+    let (target, now) = (Some((id.to_owned(), version)), Instant::now());
+    let _ = (ctx.registry.borrow_mut().our_calls).limited(id.to_owned(), now);
     let answered = connect_outgoing(Rc::clone(ctx), addr, target).await;
     if !answered {
-        // The device may be calling us. Two crossed calls are over, so there is none to give way to.
-        (ctx.registry.borrow_mut().device_id_limiter).forget(id);
+        // The device may be calling us, and there is no call of ours any more that it could cross.
+        (ctx.registry.borrow_mut().our_calls).forget(id, now);
     }
     answered
 }
@@ -300,7 +301,8 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
         // Two computers that find each other call each other at the same time. Exactly one call may
         // survive: the one from the lower ID. A call by address, without a target, always gives way,
         // because its caller does not know that it is calling this device.
-        let calling = reg.device_id_limiter.limited(device_id.clone(), now);
+        let _ = reg.device_id_limiter.limited(device_id.clone(), now);
+        let calling = reg.our_calls.recent(&device_id, now);
         let targeted = pkt.body.contains_key("targetDeviceId");
         let gives_way = calling && (ctx.identity.device_id < device_id || !targeted);
         gives_way || reg.incoming_id_limiter.limited(device_id.clone(), now)
