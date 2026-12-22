@@ -271,7 +271,7 @@ fn a_change_while_a_link_starts_is_not_lost() {
     );
 }
 
-/// The device whose link was closed is called once, and only it. One that is back is not.
+/// The device whose link was closed is called once. One that is back is not.
 #[test]
 fn the_device_is_called_once_after_a_change() {
     let ear = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
@@ -301,6 +301,8 @@ fn the_device_is_called_once_after_a_change() {
     assert!(!hears(), "once");
 
     peer.connect_again(&d);
+    // One call in 500 ms counts, and the next one must come before the daemon calls.
+    thread::sleep(Duration::from_millis(500));
     choose(&d, "deny", ID, &["files-send"]);
     peer.connect_again(&d);
     assert!(!hears(), "it is back by itself");
@@ -324,6 +326,33 @@ fn the_device_is_called_once_after_a_change() {
         cert,
     ));
     assert!(!hears(), "a stranger is not called");
+}
+
+/// Not the whole network: each phone that hears it would make a new link.
+#[test]
+fn only_the_changed_device_is_called() {
+    if std::env::var("DESKWEAVE_TEST_NETCHANGE").as_deref() != Ok("1") {
+        println!("skipped: set DESKWEAVE_TEST_NETCHANGE=1");
+        return;
+    }
+    let d = DaemonGuard::start(DaemonOptions {
+        discovery_targets_unset: true,
+        log_filter: Some("deskweave=debug".to_owned()),
+        ..DaemonOptions::default()
+    });
+    let _peer = RawLinkPeer::connect_and_pair(&d, ID, "One");
+    let targets = || {
+        let log = d.stderr_text();
+        let targets = log
+            .lines()
+            .filter_map(|l| l.split_once("announce targets: "));
+        targets.map(|l| l.1.to_owned()).collect::<Vec<_>>()
+    };
+    let before = targets().len();
+    assert!(before > 0, "at the start, everybody");
+    choose(&d, "allow", ID, &["files"]);
+    wait_until("the announcement", || targets().len() > before);
+    assert_eq!(targets()[before..], ["[127.0.0.1:1716]"]);
 }
 
 /// A firewall can stop all that comes in. Then only that computer can make the link, also after a
