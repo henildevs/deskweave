@@ -1,7 +1,7 @@
 # 05c: A choice for each device
 
-Revision 2, after gate 0. Nothing here is built or tried yet; what was only read is marked at the end. Fits the code with 08b
-(pop-ups) in it.
+Revision 3, after gate 0. Nothing here is built or tried yet; what was only read is marked at the end. Fits the code
+with 08b (pop-ups) in it.
 
 ## Goal
 
@@ -100,9 +100,9 @@ on|off`, `kvm receive|send on|off`, `notifications receive on|off`. The rest of 
 place`, `files folder`, `reply`). `kvm place` works also before `control` is allowed and then says how to allow it.
 The place is kept when it is denied.
 
-`accept` ends with: `MacBook is paired. It may do nothing yet. To allow something: deskweave allow <id> clipboard files`.
-If the pairing itself could not be saved (`SaveTrust` only warns today, and `devices` says "paired"), `allow` says that,
-not `not paired`.
+`accept` ends with: `MacBook is paired. It may do nothing yet. To allow something: deskweave allow <id> clipboard
+files`. If the pairing itself could not be saved (`SaveTrust` only warns today, and `devices` says "paired"), `allow`
+says that, not `not paired`.
 
 The new link ends the rest of a selection of files that is on its way. If a transfer with this device is running, the
 answer of `allow` and `deny` says so.
@@ -127,8 +127,9 @@ before the first link, each paired device whose file has **no** `allow` gets all
 phones and tablets, which does nothing for them today. (Not "what fits": KDE Connect on a computer sends notifications
 too, and they are shown today.) The **saved** switches count (`Features::stored`), not what a policy leaves of them:
 else a lock that is lifted later would have cost the choice. The switches are saved as off only when every device file
-was saved; else the next start tries again. So what works today still works, and nothing else is turned on. The new program always writes `allow`, also an empty one, so a
-choice that somebody made is never changed by this. No version number is needed, and a stop half-way is harmless.
+was saved; else the next start tries again. So what works today still works, and nothing else is turned on. The new
+program always writes `allow`, also an empty one, so a choice that somebody made is never changed by this. No version
+number is needed, and a stop half-way is harmless.
 
 | Case | What happens |
 |---|---|
@@ -166,33 +167,40 @@ A feature that is added later cannot forget the check: a packet type that is not
 `set_allowed(app, devices, ids, on)` in `daemon.rs`, under the same lock as `change_section`:
 
 1. Save, and change the choice in memory. From here on the gate is closed (or open).
-2. Tell the modules what this device lost (the table). These are events in their queues; nothing waits.
-3. If the device is connected and its lists differ from **those this link was sent**: close the link (`remove_link`, and a
-   new `LinkMsg::Close`, because a running file transfer holds a sender too). This comes before step 4, which can wait
-   for seconds (`SHUTDOWN_WAIT`, `RELEASE_WAIT`): until the link ends, a mouse on the lane still works.
+2. Tell the modules what this device lost (the table): events in their queues, and `notifications.forget`. Neither
+   waits.
+3. If the device is connected and its lists differ from **those this link was sent**: close the link (`remove_link`,
+   and a new `LinkMsg::Close`, because a running file transfer holds a sender too). This comes before step 4, which
+   can wait for seconds (`SHUTDOWN_WAIT`, `RELEASE_WAIT`): until the link ends, a mouse on the lane still works.
 4. `apply` the modules whose switch in `Features::config` has changed or that lost something. Turning off waits as
    today.
-5. `CALL_AGAIN_AFTER` (1.1 s) after the close, and not before step 4 is done, announce once, **only to the address that the link had**, unless the
-   device is linked again by then. Not as `refresh` does: a phone that hears an announcement calls back even if it is
-   linked, so every other phone would get a new link too. Only if the link was not IPv4 (our UDP socket is), it is
-   announced as `refresh` does.
+5. `CALL_AGAIN_AFTER` (1.1 s) after the close, and not before step 4 is done, a one-shot task looks at the device:
+   - Linked with other lists than it should have now: close that link and do step 5 again.
+   - Linked with the right ones: do nothing.
+   - Not linked: announce once, **only to the address that the link had**, port 1716. If
+     `discovery_targets_override` is set (tests), to those targets, as `current_targets` does. Only if the link was
+     not IPv4 (our UDP socket is), announce as `refresh` does. If it had no link in step 3 either, do nothing.
+
+   Not as `refresh` for all: a phone that hears an announcement calls back even if it is linked, so every other phone
+   would get a new link too.
 
 | Running thing | When it is taken away |
 |---|---|
 | A file that is received or sent | ends with "no longer allowed"; a partial file is deleted (`FilesEvent::Unpaired` becomes `NotAllowed`, for each direction) |
 | "Send to" entries | rewritten by the same event |
-| Clipboard images on their way | all image transfers end, also those of other devices (`transfers.stop()`); one copies again |
+| Clipboard images on their way | (in step 4) all image transfers end, also those of other devices and also if another device keeps `clipboard` (`transfers.stop()`); one copies again |
 | Notifications, pop-ups, icons | `notifications.forget(device)`, as at unpairing |
 | Mouse session, either direction | ends with the link: keys released, pointer home |
 
 The 1.1 s are one sleep in a one-shot task, not a timer that repeats. They are needed: see the two lines on the 300 ms
 and the 1 s above. The command does not wait for the new link.
 
-**A change while a link is starting.** `run_after_tls` sends our lists and then waits up to a second for the other
-identity, so a change in that time finds no link to close. Therefore `LinkMeta` and `ActiveLink` remember the lists that
-were sent, and `add_link` works them out again: if they differ, it closes the link and calls again as in step 5.
-Unpairing forgets the remembered lists, so a device that is paired again on the same link gets a new link with the first
-`allow`.
+**A change while a link is starting.** `run_after_tls` sends our lists and then waits up to a second
+(`IDENTITY_TIMEOUT`) for the other identity, so step 3 finds no link to close. **Step 5 therefore also runs if step 3
+found no link**; 1.1 s later the link is there or has failed. `LinkMeta` and `ActiveLink` remember the lists that were
+sent. Until then the gate decides. `add_link` does not do this: the registry has no UDP socket and no targets; they are
+in `AppState`. Unpairing forgets the remembered lists, so a device that is paired again on the same link gets a new link
+with the first `allow`.
 
 Unpairing changes what runs, too. The task `save_emergencies` becomes `follow_changes`: it waits for the emergency
 keys or for a `Notify` of the registry (`RemoveTrust`), and applies the settings. No new task.
@@ -215,8 +223,9 @@ each computer sees what the other one allows.
 
 - `send` to a device that may not: `MacBook may not get files. To allow it, type: deskweave allow MacBook files`.
 - `reply`, `action`, `dismiss`: the notifications of this device are gone, so "there is no notification 3".
-- Both notes in the clipboard status that name `feature on clipboard-images` go (images are off here; they may be off
-  there): each side now lists only what it allows, so an image is not even offered.
+- The note "images are off here" in the clipboard status goes: the other computer now sees that we do not take them,
+  and offers none. The note "did not fetch the last image" keeps its sentence on the firewall and loses the one on
+  `feature on clipboard-images`.
 
 ## 05d: what is offered
 
@@ -239,9 +248,10 @@ Several at once: deskweave allow MacBook clipboard files
   without a place it adds the `kvm place` command. If the other computer does not list the feature, it adds: `MacBook
   does not allow this yet. Allow it there too.` (from the lists of the link before it closes).
 - `devices` prints one more line for a paired device: `may: clipboard, control` or `may: nothing yet`.
-- `features` prints the devices behind each feature, and hides what fits no paired device and is allowed for none. One
-  line is `clipboard  MacBook, Kitchen laptop` or `files-send  off`. If something is hidden, the last line names it:
-  `Fits none of your devices: notifications`.
+- `features` prints one line for each word: `clipboard  MacBook, Kitchen laptop`, `control  MacBook`, `files  off`. An
+  ID comes only where the parts of a word differ: `clipboard  MacBook (without clipboard-images)`. What fits no paired
+  device and is allowed for none is hidden, and the last line names it: `Fits none of your devices: notifications`.
+  The JSON keeps the IDs.
 - `--help` cannot know the devices, so its lines for the phone move to the end, under "With a phone".
 
 ### For the window (06)
@@ -266,8 +276,8 @@ The design of the window is chosen: one block for each device. What it needs, an
 | name, kind, connected or not | `devices`, there today. "Asleep" is a guess: we only know that it is not connected. |
 | what it may do, and what is offered | `devices` (05d) |
 | where it stands (left, right, above, below) | `kvm` status and `kvm place`, there today |
-| last file with its time, progress of a transfer | `files` (`transfers`: `name`, `at`, `bytes`, `bytesDone`), there today |
-| last text that was copied, and on which device | **new, in 06**: only the start of it, only in memory, never logged, and not for what a password manager hides. Any program of the same user can read the clipboard anyway. |
+| last file with its time, progress of a transfer | `files` (`transfers`: `name`, `at`, `bytes`, `bytesDone`), there today. The list is in memory: after a restart of the daemon there is no last file. |
+| what was copied last | **new, in 06**: not the text itself, only "Text" or "Image, 800 by 600", from which device and when, with a button to show it. Text from another device has no mark for passwords, so we cannot know what must stay hidden. |
 | forget a device | `unpair`, there today |
 | hear of changes without asking again and again | for 06 |
 
@@ -323,10 +333,12 @@ The design of the window is chosen: one block for each device. What it needs, an
   after pairing.
 - With the emulator (`interop-android.sh`): `allow` instead of `feature on`; the app offers to send files only after
   it, without a new pairing, and no longer after `deny`. With `kdeconnectd` the same for the clipboard.
-- **Existing tests** keep their switches in `config.json`. With a device that was paired before the start, the
-  take-over above gives it the features. For those that pair live, only `RawLinkPeer::connect_and_pair_as` changes: pair,
-  `allow` over the socket, connect again with the same certificate (`files`, `kvm`, `notifications` and `payload` use
-  it). `clipboard` and `kvm_capture` pair in their own way and each need that in their own helper.
+- **Existing tests** turn features on by command after the start, most of them before they pair. `DaemonGuard` gets a
+  list of words, `allow`; those calls become entries in it. `connect_and_pair_as` pairs, allows these words over the
+  socket, and connects again with the same certificate until it is accepted (at most one call in 500 ms counts,
+  `incoming_id_limiter`). `clipboard` and `kvm_capture` pair in their own way and do the same in their own helper.
+- Tests of the switches themselves (`features.rs`, `minimal.rs`, parts of `clipboard.rs`, `files.rs`, `kvm.rs`,
+  `notifications.rs`) are rewritten for `allow` and `deny`. The PR lists which, so that no check disappears unseen.
 
 ## Budgets
 
@@ -361,9 +373,9 @@ their features gets a row in the table of words, and the lists are no longer "li
 
 - After each change the device is away for one to two seconds. The mouse comes home, and if several files are being
   sent to it, the next one fails with "not connected".
-- If a phone sleeps through the close, its new connection can replace the old one: it has the new lists, but shows the old
-  buttons. `refresh` does not help, as it replaces the link too; Wi-Fi off and on at the phone does. Nothing gets past
-  the gate meanwhile. In the hands-on test: `deny` while the screen is off.
+- If a phone sleeps through the close, its new connection can replace the old one: it has the new lists, but shows the
+  old buttons. `refresh` does not help, as it replaces the link too; Wi-Fi off and on at the phone does. Nothing gets
+  past the gate meanwhile. In the hands-on test: `deny` while the screen is off.
 - The app has one plugin for sharing. With only one of `files-receive` and `files-send` its button is there anyway,
   but what it sends goes nowhere. The word `files` gives both.
 - After unpairing, the other side keeps the old lists until the next link. The gate is closed at once.
@@ -371,10 +383,10 @@ their features gets a row in the table of words, and the lists are no longer "li
 ## Questions for the owner
 
 1. **No switch for the whole computer any more?** The price: after `feature off` or the emergency keys, each device has
-   to be allowed again, and only the log remembers which ones had it. Recommendation: yes, one choice in one place; a "pause" can come with the
-   tray.
-2. **`control` and `be-controlled` as the words to type?** Until now they are `kvm-send` and `kvm-receive`, where one has
-   to think about the direction. The old ones still work. Recommendation: yes; it is cheap now and not later.
+   to be allowed again, and only the log remembers which ones had it. Recommendation: yes, one choice in one place; a
+   "pause" can come with the tray.
+2. **`control` and `be-controlled` as the words to type?** Until now they are `kvm-send` and `kvm-receive`, where one
+   has to think about the direction. The old ones still work. Recommendation: yes; it is cheap now and not later.
 3. **Do messages and calls (09) and the phone's screen (10) also wait until the parts for computers (11 to 14) are
    done?** They are the deepest phone parts. The roadmap has them before 11 for now. Recommendation: yes, move them
    behind 14. 05c does not depend on it.
