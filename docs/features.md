@@ -10,12 +10,14 @@
 | `clipboard-images` | shares copied images; needs `clipboard` | off |
 | `kvm-receive` | lets a paired computer control the mouse and keyboard here | off |
 
-A feature that is off runs nothing, opens nothing, and its memory is given back.
+A feature that is off opens no connection, uses no processor time, does not touch your clipboard,
+mouse or keyboard, and gives its memory back. One exception: if you turn off only
+`clipboard-images`, the last image stays on your clipboard until you copy something else.
 
 | State | Meaning |
 |---|---|
 | `on`, `off` | as you set it |
-| `off (needs clipboard)` | you turned it on, but not what it needs |
+| `off (needs clipboard)` | you turned it on, but what it needs is off or locked |
 | `locked off` | your administrator turned it off |
 | `not built in` | this program was built without it |
 
@@ -36,17 +38,21 @@ Create this file as root. Deskweave reads it when it starts, so restart it after
 - The file and its folder must belong to root, and nobody else may be able to write to them
   (`chmod 755` for the folder, `644` for the file). Everybody must be able to read them. Access
   lists (ACLs) on macOS are not checked.
-- An id that this version does not know is ignored, with a warning in the log.
+- The folder that contains `Deskweave` or `deskweave` must be writable by root only, as it is by
+  default on Linux. Otherwise somebody could move the whole folder away.
+- An id that this version does not know is ignored, with a warning in the log. So check the result
+  with `deskweave features`: it must say `locked off`.
 - **If the file is there but something is wrong with it, every feature is turned off.** The log
   says why. The same happens if others can write to the folder.
 - The user's own settings are not changed. They count again when the lock is gone.
 
 A policy binds the installed program. Somebody who may run other programs can run another build of
-Deskweave, unless you also control which programs may run.
+Deskweave, or start this one in a sandbox that hides the file, unless you also control which
+programs may run.
 
 ## Leaving features out of the program
 
-Every feature is also a Cargo feature, so a build can leave it out and be smaller:
+Every feature belongs to a Cargo feature, so a build can leave it out and be smaller:
 
 ```sh
 cargo build --release -p deskweave --no-default-features --features mdns,clipboard

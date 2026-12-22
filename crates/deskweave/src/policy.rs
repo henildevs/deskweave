@@ -3,7 +3,7 @@
 //! The administrator's policy file, which locks features off. It fails closed: a policy that is
 //! there but cannot be trusted or read locks every feature.
 
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -62,30 +62,30 @@ fn read(path: &Path, owner: u32) -> Result<Policy, String> {
         return Ok(Policy::None);
     }
 
-    let mut file = open(path).map_err(|e| format!("cannot be opened: {e}"))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK) // a named pipe must not wait for a writer
+        .open(path)
+        .map_err(|e| format!("cannot be opened: {e}"))?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || !is_trusted(&meta, owner) {
         return Err("is not a file that only the administrator can change".to_owned());
     }
     let mut content = String::new();
-    (&mut file)
-        .take(MAX_LEN + 1)
+    file.take(MAX_LEN + 1)
         .read_to_string(&mut content)
         .map_err(|e| format!("cannot be read: {e}"))?;
     if content.len() as u64 > MAX_LEN {
         return Err("is too large".to_owned());
     }
+    // serde also takes a list for a struct.
+    if !content.trim_start().starts_with('{') {
+        return Err("is not a JSON object".to_owned());
+    }
+    // `{e:?}`: the message repeats parts of the file.
     let parsed: PolicyFile =
-        serde_json::from_str(&content).map_err(|e| format!("is not valid: {e}"))?;
+        serde_json::from_str(&content).map_err(|e| format!("is not valid: {e:?}"))?;
     Ok(Policy::Off(parsed.off))
-}
-
-/// `O_NONBLOCK`: opening a named pipe must not wait for a writer.
-fn open(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
 }
 
 /// Whether there is no entry at all. A dangling link is an entry.
@@ -186,6 +186,8 @@ mod tests {
             "",
             "{",
             "[]",
+            "[[]]",
+            r#"[["clipboard"]]"#,
             "{}",
             r#"{"off": "clipboard"}"#,
             r#"{"off": [1]}"#,

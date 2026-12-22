@@ -8,7 +8,6 @@ use log::{debug, info, warn};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::features::Features;
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
@@ -119,7 +118,7 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub fn new(trust: TrustStore, identity: &Identity, features: &Features) -> Self {
+    pub fn new(trust: TrustStore, identity: &Identity, incoming_types: Vec<&'static str>) -> Self {
         let mut devices = HashMap::new();
         for td in trust.iter() {
             devices.insert(
@@ -152,7 +151,7 @@ impl Registry {
             our_spki: identity.spki_der.clone(),
             clipboard_tx: None,
             kvm_tx: None,
-            incoming_types: features.capabilities().incoming,
+            incoming_types,
         }
     }
 

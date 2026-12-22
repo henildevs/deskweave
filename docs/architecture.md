@@ -152,7 +152,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   - locked off by an administrator in a root-owned policy file. A policy can only turn
     features off.
 
-  `Features::runs` is the only gate, and `change_section` in `daemon.rs` the only place that
+  `Features::config` is the only gate, and `change_section` in `daemon.rs` the only place that
   changes a switch. For users: [features.md](features.md).
 
   The core cannot be switched off: identity, discovery broadcast, links, pairing and the

@@ -196,7 +196,7 @@ impl ShutdownSignal {
 struct AppState {
     started: Instant,
     config_dir: PathBuf,
-    features: Rc<Features>,
+    features: Features,
     /// Held while a feature is being turned on or off: one change at a time.
     changing: tokio::sync::Mutex<()>,
     tcp_port: u16,
@@ -214,7 +214,7 @@ struct AppState {
     clipboard: Rc<ClipboardController>,
     /// Runs also while receiving is off, but not if it is locked off.
     #[cfg(feature = "kvm")]
-    kvm: Option<KvmService>,
+    kvm: Result<KvmService, Refusal>,
 }
 
 fn current_targets(app: &AppState) -> Vec<SocketAddr> {
@@ -337,13 +337,12 @@ async fn change_section(
     match section {
         #[cfg(feature = "mdns")]
         "mdns" => {
-            let running = app.mdns.borrow().clone();
-            if !app.features.runs(features::MDNS) {
-                *app.mdns.borrow_mut() = None;
-                if let Some(mdns) = running {
+            if !app.features.config().mdns {
+                let mdns = app.mdns.take();
+                if let Some(mdns) = mdns {
                     mdns.stop().await;
                 }
-            } else if running.is_none() {
+            } else if app.mdns.borrow().is_none() {
                 let (ctx, port) = (&app.link_ctx, app.mdns_port);
                 let mdns = Mdns::start(port, ctx, app.tcp_port, &app.adapters).await;
                 *app.mdns.borrow_mut() = mdns.map(Rc::new);
@@ -356,9 +355,8 @@ async fn change_section(
         }
         #[cfg(feature = "kvm")]
         "kvm" => {
-            if let Some(kvm) = &app.kvm {
-                kvm.set_receive(app.features.runs(features::KVM_RECEIVE))
-                    .await;
+            if let Ok(kvm) = &app.kvm {
+                kvm.set_receive(app.features.config().kvm.receive).await;
             }
         }
         _ => {}
@@ -383,12 +381,6 @@ fn answer(id: u64, result: Result<Value, Refusal>) -> Response {
         Ok(value) => ipc::ok(id, value),
         Err(Refusal(code, message)) => ipc::err(id, code, message),
     }
-}
-
-/// The answer to the command of a feature that this program was built without.
-#[cfg(not(all(feature = "clipboard", feature = "kvm")))]
-fn not_built(id: u64, app: &AppState, feature: &str) -> Response {
-    answer(id, app.features.check(feature).map(|_| Value::Null))
 }
 
 /// Reads the switches `names` from the request. Each may be missing.
@@ -421,7 +413,7 @@ async fn feature_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
     let [on] = switches(req, ["on"])?;
     let on = on.ok_or_else(|| bad_args("on"))?;
 
-    let section = app.features.switch(&mut Config::default(), id, on)?.section;
+    let section = features::find(id)?.section;
     let mut also = Vec::new();
     let warning = change_section(app, section, on, |config| {
         also = app.features.switch_with_needs(config, id, on)?;
@@ -439,6 +431,11 @@ async fn feature_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
 #[cfg(feature = "clipboard")]
 async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     let given = switches(req, ["sync", "images", "sendConcealed"])?;
+    if given.contains(&Some(true)) && given.contains(&Some(false)) {
+        // Else a setting that cannot be saved would also keep something on.
+        let msg = "turn on and turn off in separate requests".to_owned();
+        return Err(Refusal(ErrorCode::BadArgs, msg));
+    }
     let mut warning = None;
     if given.iter().any(Option::is_some) {
         let [sync, images, send_concealed] = given;
@@ -465,6 +462,7 @@ async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, 
 #[cfg(feature = "kvm")]
 async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     let [receive] = switches(req, ["receive"])?;
+    let kvm = app.kvm.as_ref().map_err(Clone::clone)?;
     let mut warning = None;
     if let Some(on) = receive {
         warning = change_section(app, "kvm", on, |config| {
@@ -474,10 +472,6 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
         })
         .await?;
     }
-    let Some(kvm) = &app.kvm else {
-        app.features.check(features::KVM_RECEIVE)?;
-        return Err(Refusal(ErrorCode::BadState, "not running".to_owned()));
-    };
     let stopping = || Refusal(ErrorCode::BadState, "daemon is stopping".to_owned());
     let status = kvm.status().await.ok_or_else(stopping)?;
     Ok(with_warning(status, warning))
@@ -708,9 +702,15 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
         #[cfg(feature = "kvm")]
         "kvm" => (answer(req.id, kvm_command(req, &app).await), false),
         #[cfg(not(feature = "clipboard"))]
-        "clipboard" => (not_built(req.id, &app, features::CLIPBOARD), false),
+        "clipboard" => {
+            let missing = app.features.check(features::CLIPBOARD);
+            (answer(req.id, missing.map(|_| Value::Null)), false)
+        }
         #[cfg(not(feature = "kvm"))]
-        "kvm" => (not_built(req.id, &app, features::KVM_RECEIVE), false),
+        "kvm" => {
+            let missing = app.features.check(features::KVM_RECEIVE);
+            (answer(req.id, missing.map(|_| Value::Null)), false)
+        }
         other => {
             let truncated: String = other.chars().take(UNKNOWN_CMD_LIMIT).collect();
             (
@@ -870,11 +870,14 @@ async fn serve(
     };
 
     let device_id = identity.device_id.clone();
-    let features = Rc::new(features);
     let user_cfg = features.config();
-    let registry = Rc::new(RefCell::new(Registry::new(trust, &identity, &features)));
+    let registry = Rc::new(RefCell::new(Registry::new(
+        trust,
+        &identity,
+        features.capabilities().incoming,
+    )));
     let link_ctx = Rc::new(LinkContext {
-        features: Rc::clone(&features),
+        capabilities: features.capabilities(),
         identity: Rc::new(identity),
         server_cfg,
         client_cfg,
@@ -889,8 +892,7 @@ async fn serve(
     #[cfg(feature = "kvm")]
     let kvm = features
         .check(features::KVM_RECEIVE)
-        .is_ok()
-        .then(|| KvmService::start(&link_ctx.registry, user_cfg.kvm.receive));
+        .map(|_| KvmService::start(&link_ctx.registry, user_cfg.kvm.receive));
 
     let initial_adapters = netif::adapters();
     let initial_key_set = netwatch::adapter_key_set(&initial_adapters);
@@ -1011,14 +1013,14 @@ async fn serve(
     }
 
     #[cfg(feature = "kvm")]
-    if let Some(kvm) = &app.kvm {
+    if let Ok(kvm) = &app.kvm {
         kvm.stop().await;
     }
     #[cfg(feature = "clipboard")]
     app.clipboard.stop().await;
     #[cfg(feature = "mdns")]
     {
-        let mdns = app.mdns.borrow().clone();
+        let mdns = app.mdns.take();
         if let Some(mdns) = mdns {
             mdns.stop().await;
         }

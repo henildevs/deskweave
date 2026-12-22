@@ -199,7 +199,6 @@ impl ClipboardController {
 
     /// Brings the clipboard to these settings. What is turned off has ended when this returns.
     pub async fn apply(&self, new_cfg: identity::ClipboardConfig, link_ctx: &Rc<LinkContext>) {
-        let was_enabled = self.sync.borrow().sync_enabled();
         let max_bytes = clipboard::max_image_bytes_from_mb(new_cfg.max_image_mb);
         {
             let mut s = self.sync.borrow_mut();
@@ -210,13 +209,13 @@ impl ClipboardController {
         }
         self.max_image_mb.set(new_cfg.max_image_mb);
         self.image_cfg.set((new_cfg.images, max_bytes));
-        if new_cfg.sync && (!was_enabled || self.reader_task.borrow().is_none()) {
-            self.start_backend(link_ctx);
-        } else if !new_cfg.sync && (was_enabled || self.reader_task.borrow().is_some()) {
-            self.stop_backend().await;
-        } else if !new_cfg.images {
+        if !new_cfg.sync {
+            return self.stop_backend().await;
+        }
+        if !new_cfg.images {
             self.transfers.stop().await;
         }
+        self.start_backend(link_ctx);
     }
 
     fn send_to_backend(&self, text: String) {

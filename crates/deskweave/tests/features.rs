@@ -43,6 +43,11 @@ fn bad_requests_change_nothing() {
         assert_eq!(err.code, code);
     }
     assert_eq!(state(&d, "mdns"), before);
+    if cfg!(feature = "clipboard") {
+        let mixed = args(json!({ "sync": false, "images": true }));
+        let err = d.ipc_call("clipboard", mixed).error.expect("error");
+        assert_eq!(err.code, ErrorCode::BadArgs);
+    }
     let (ok, text) = cli(&d, "feature on nope");
     assert_eq!(
         (ok, text.as_str()),
@@ -147,7 +152,12 @@ fn a_policy_locks_features_off() {
         let expected = format!("error: feature 'clipboard' {locked}");
         assert_eq!(cli(&d, line), (false, expected), "{line}");
     }
-    for line in ["feature on kvm-receive", "kvm receive on", "kvm"] {
+    for line in [
+        "feature on kvm-receive",
+        "kvm receive on",
+        "kvm receive off",
+        "kvm",
+    ] {
         let expected = format!("error: feature 'kvm-receive' {locked}");
         assert_eq!(cli(&d, line), (false, expected), "{line}");
     }

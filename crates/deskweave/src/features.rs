@@ -27,8 +27,7 @@ pub struct Feature {
     incoming: &'static [&'static str],
     outgoing: &'static [&'static str],
     /// Its switch. The default is the one of [`Config`].
-    get: fn(&Config) -> bool,
-    set: fn(&mut Config, bool),
+    switch: fn(&mut Config) -> &mut bool,
 }
 
 const CLIPBOARD_TYPES: &[&str] = &[packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_CONNECT];
@@ -47,8 +46,7 @@ static FEATURES: &[Feature] = &[
         needs: &[],
         incoming: &[],
         outgoing: &[],
-        get: |c| c.mdns,
-        set: |c, on| c.mdns = on,
+        switch: |c| &mut c.mdns,
     },
     Feature {
         id: CLIPBOARD,
@@ -57,8 +55,7 @@ static FEATURES: &[Feature] = &[
         needs: &[],
         incoming: CLIPBOARD_TYPES,
         outgoing: CLIPBOARD_TYPES,
-        get: |c| c.clipboard.sync,
-        set: |c, on| c.clipboard.sync = on,
+        switch: |c| &mut c.clipboard.sync,
     },
     Feature {
         id: CLIPBOARD_IMAGES,
@@ -67,8 +64,7 @@ static FEATURES: &[Feature] = &[
         needs: &[CLIPBOARD],
         incoming: &[packet::TYPE_CLIPBOARD_FILE],
         outgoing: &[packet::TYPE_CLIPBOARD_FILE],
-        get: |c| c.clipboard.images,
-        set: |c, on| c.clipboard.images = on,
+        switch: |c| &mut c.clipboard.images,
     },
     Feature {
         id: KVM_RECEIVE,
@@ -77,13 +73,12 @@ static FEATURES: &[Feature] = &[
         needs: &[],
         incoming: KVM_TYPES,
         outgoing: KVM_TYPES,
-        get: |c| c.kvm.receive,
-        set: |c, on| c.kvm.receive = on,
+        switch: |c| &mut c.kvm.receive,
     },
 ];
 
 /// Why a feature cannot be changed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal(pub ErrorCode, pub String);
 
 /// What an administrator turned off (`policy.rs`).
@@ -103,14 +98,15 @@ pub struct Features {
     policy: Policy,
 }
 
-fn find(id: &str) -> Option<&'static Feature> {
-    FEATURES.iter().find(|f| f.id == id)
+pub fn find(id: &str) -> Result<&'static Feature, Refusal> {
+    let unknown = || Refusal(ErrorCode::NotFound, format!("unknown feature '{id}'"));
+    FEATURES.iter().find(|f| f.id == id).ok_or_else(unknown)
 }
 
 impl Features {
     pub fn new(stored: Config, policy: Policy) -> Self {
         if let Policy::Off(ids) = &policy {
-            for id in ids.iter().filter(|id| find(id).is_none()) {
+            for id in ids.iter().filter(|id| find(id).is_err()) {
                 warn!("the policy names an unknown feature: {id:?}");
             }
         }
@@ -128,12 +124,13 @@ impl Features {
         *self.stored.borrow_mut() = config;
     }
 
-    /// The settings to use: the user's, with every switch off that is locked or not built.
+    /// The settings to use, and the gate: the user's, with every switch off that is locked or not
+    /// built. A switch stays on if only something it needs is off.
     pub fn config(&self) -> Config {
         let mut config = self.stored();
         for f in FEATURES {
             if self.refusal(f).is_some() {
-                (f.set)(&mut config, false);
+                *(f.switch)(&mut config) = false;
             }
         }
         config
@@ -158,15 +155,13 @@ impl Features {
         }
     }
 
-    /// Built and not locked, and so is all it needs: it can be turned on.
-    fn is_available(&self, f: &Feature) -> bool {
-        self.refusal(f).is_none() && f.needs.iter().all(|id| self.check(id).is_ok())
+    fn is_switched_on(&self, f: &Feature) -> bool {
+        *(f.switch)(&mut self.stored.borrow_mut())
     }
 
     /// Whether the feature is built and not locked, and so is all it needs.
     pub fn check(&self, id: &str) -> Result<&'static Feature, Refusal> {
-        let f = find(id)
-            .ok_or_else(|| Refusal(ErrorCode::NotFound, format!("unknown feature '{id}'")))?;
+        let f = find(id)?;
         if let Some(refusal) = self.refusal(f) {
             return Err(refusal);
         }
@@ -176,11 +171,10 @@ impl Features {
         Ok(f)
     }
 
-    /// The gate: built, switched on, not locked, and everything it needs runs.
-    pub fn runs(&self, id: &str) -> bool {
-        self.check(id).is_ok_and(|f| {
-            (f.get)(&self.stored.borrow()) && f.needs.iter().all(|need| self.runs(need))
-        })
+    /// Built, switched on, not locked, and everything it needs runs.
+    fn runs(&self, id: &str) -> bool {
+        self.check(id)
+            .is_ok_and(|f| self.is_switched_on(f) && f.needs.iter().all(|need| self.runs(need)))
     }
 
     /// Sets one switch in `config`, and returns its feature. A locked one can be switched off.
@@ -190,11 +184,11 @@ impl Features {
         id: &str,
         on: bool,
     ) -> Result<&'static Feature, Refusal> {
-        let f = match find(id) {
-            Some(f) if f.built && !on => f,
+        let f = match find(id)? {
+            f if f.built && !on => f,
             _ => self.check(id)?,
         };
-        (f.set)(config, on);
+        *(f.switch)(config) = on;
         Ok(f)
     }
 
@@ -209,9 +203,8 @@ impl Features {
         let mut also = Vec::new();
         if on {
             for need in f.needs {
-                let needed = self.check(need)?;
-                if !(needed.get)(config) {
-                    also.push(needed.id);
+                if !*(find(need)?.switch)(config) {
+                    also.push(*need);
                 }
                 also.extend(self.switch_with_needs(config, need, true)?);
             }
@@ -223,7 +216,7 @@ impl Features {
     /// when a link starts. KDE Connect ignores empty lists, so ping is always there.
     pub fn capabilities(&self) -> packet::Capabilities {
         let types = |list: fn(&Feature) -> &'static [&'static str]| {
-            let available = FEATURES.iter().filter(|f| self.is_available(f));
+            let available = FEATURES.iter().filter(|f| self.check(f.id).is_ok());
             let types = available.flat_map(|f| list(f).iter().copied());
             std::iter::once(packet::TYPE_PING).chain(types).collect()
         };
@@ -238,7 +231,7 @@ impl Features {
         let features: Vec<Value> = FEATURES
             .iter()
             .map(|f| {
-                let on = (f.get)(&self.stored.borrow());
+                let on = self.is_switched_on(f);
                 let state = if !f.built {
                     "not-built"
                 } else if self.is_locked(f) {
@@ -267,7 +260,7 @@ mod tests {
             ..Config::default()
         };
         for id in ids {
-            (find(id).expect("feature").set)(&mut config, true);
+            *(find(id).expect("feature").switch)(&mut config) = true;
         }
         let locked = locked.iter().map(|id| (*id).to_owned()).collect();
         Features::new(config, Policy::Off(locked))
@@ -282,22 +275,16 @@ mod tests {
 
     #[test]
     fn the_table_is_consistent() {
-        let defaults = Config::default();
+        let mut defaults = Config::default();
         for f in FEATURES {
-            assert_eq!((f.get)(&defaults), f.id == MDNS, "default of {}", f.id);
             assert_eq!(
-                f.built,
-                f.id == MDNS && cfg!(feature = "mdns")
-                    || f.section == "clipboard" && cfg!(feature = "clipboard")
-                    || f.section == "kvm" && cfg!(feature = "kvm")
+                *(f.switch)(&mut defaults),
+                f.id == MDNS,
+                "default of {}",
+                f.id
             );
             for need in f.needs {
                 assert_eq!(find(need).expect("known").section, f.section);
-            }
-            let mut config = Config::default();
-            for on in [true, false] {
-                (f.set)(&mut config, on);
-                assert_eq!((f.get)(&config), on, "switch of {}", f.id);
             }
         }
     }

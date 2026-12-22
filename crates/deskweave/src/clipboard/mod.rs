@@ -26,7 +26,8 @@ pub const PNG_SIGNATURE: &[u8; 8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 
 /// Shared single-thread image config `(enabled, max_image_bytes)` read by platform backends.
 pub type SharedImageConfig = Rc<Cell<(bool, usize)>>;
 
-/// Running tasks that end together when the feature is turned off.
+/// Running tasks that end together when the feature is turned off. The set keeps the ones that
+/// are done, small as they are then, until the next one starts.
 #[derive(Clone, Default)]
 pub struct Tasks(Rc<RefCell<JoinSet<()>>>);
 

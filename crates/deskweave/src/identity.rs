@@ -305,11 +305,25 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
     Ok((clean, user_cfg))
 }
 
-fn update_config_section(
+/// Saves one section of the settings in `config.json` atomically (`0600`), preserving every other
+/// field, also unknown ones.
+pub fn save_section(
     config_dir: &Path,
-    key: &str,
-    value: serde_json::Value,
+    config: &Config,
+    section: &str,
 ) -> Result<(), IdentityError> {
+    let value = match section {
+        "mdns" => serde_json::json!(config.mdns),
+        "clipboard" => serde_json::json!({
+            "sync": config.clipboard.sync,
+            "sendConcealed": config.clipboard.send_concealed,
+            "images": config.clipboard.images,
+            "maxImageMB": config.clipboard.max_image_mb,
+        }),
+        "kvm" => serde_json::json!({ "receive": config.kvm.receive }),
+        _ => return Err(IdentityError(format!("no settings called '{section}'"))),
+    };
+
     let cfg_path = config_dir.join("config.json");
     let mut map = if cfg_path.exists() {
         let content = fs::read_to_string(&cfg_path)
@@ -329,33 +343,12 @@ fn update_config_section(
         serde_json::Map::new()
     };
 
-    map.insert(key.to_owned(), value);
+    map.insert(section.to_owned(), value);
     let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(map))
         .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
     fsutil::write_private(&cfg_path, &bytes)
         .map_err(|e| IdentityError(format!("failed to write {}: {e}", cfg_path.display())))?;
     Ok(())
-}
-
-/// Saves one section of the settings in `config.json` atomically (`0600`), preserving every other
-/// field, also unknown ones.
-pub fn save_section(
-    config_dir: &Path,
-    config: &Config,
-    section: &str,
-) -> Result<(), IdentityError> {
-    let value = match section {
-        "mdns" => serde_json::json!(config.mdns),
-        "clipboard" => serde_json::json!({
-            "sync": config.clipboard.sync,
-            "sendConcealed": config.clipboard.send_concealed,
-            "images": config.clipboard.images,
-            "maxImageMB": config.clipboard.max_image_mb,
-        }),
-        "kvm" => serde_json::json!({ "receive": config.kvm.receive }),
-        _ => return Err(IdentityError(format!("no settings called '{section}'"))),
-    };
-    update_config_section(config_dir, section, value)
 }
 
 pub fn load_or_create_with_config(

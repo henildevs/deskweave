@@ -15,9 +15,10 @@ use tokio::task::JoinHandle;
 use super::{KvmCtl, KvmManager, lane};
 use crate::devices::{KvmEvent, Registry};
 
-/// How long turning receiving on waits for the backend. After it the status says "starting". Shorter than the
-/// CLI's own timeout.
+/// How long turning receiving on waits for the backend. After it the status says "starting".
 const START_WAIT: Duration = Duration::from_secs(2);
+/// Longer than a backend may take to close, so that all is closed when "off" is answered.
+const STOP_WAIT: Duration = Duration::from_secs(3);
 
 /// The task runs from start to end, also while receiving is off: it holds each link's lane keys
 /// and counters, which exist once per link.
@@ -69,7 +70,8 @@ impl KvmService {
             .send(KvmCtl::SetReceive { enable, reply })
             .is_ok()
         {
-            let _ = tokio::time::timeout(START_WAIT, rx).await;
+            let wait = if enable { START_WAIT } else { STOP_WAIT };
+            let _ = tokio::time::timeout(wait, rx).await;
         }
     }
 }

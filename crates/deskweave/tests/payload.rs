@@ -869,6 +869,34 @@ fn short_payload_errors_and_extra_bytes_are_stopped() {
     }));
 }
 
+// No backend here, as without a desktop: turning images off must end the transfer all the same.
+#[test]
+fn turning_images_off_ends_a_running_transfer() {
+    let (pmin, pmax) = pick_free_port_range(1);
+    let d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    let feature = ["feature", "on", "clipboard-images"];
+    assert!(d.run_cli(&feature).status.success());
+    let peer = RawLinkPeer::connect_and_pair(&d, "abab0000abab0000abab0000abab0000", "StallPeer");
+    let listener =
+        std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmin)).expect("bind");
+    let mut pkt = Packet::clipboard_file("stalls.png");
+    pkt.with_payload_info(1024, pmin);
+    peer.send(&pkt);
+    // The daemon starts its handshake, and gets no answer.
+    let (mut conn, _) = listener.accept().expect("accept");
+    conn.set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+
+    let feature = ["feature", "off", "clipboard-images"];
+    assert!(d.run_cli(&feature).status.success());
+    let closed = std::io::Read::read_to_end(&mut conn, &mut Vec::new());
+    assert!(closed.is_ok(), "still open: {closed:?}");
+}
+
 #[test]
 fn oversized_declaration_and_out_of_range_port_not_fetched() {
     let (pmin, pmax) = pick_free_port_range(2);
