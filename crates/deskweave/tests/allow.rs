@@ -505,13 +505,25 @@ fn a_harmful_name_is_in_no_command() {
 #[cfg(all(feature = "kvm", target_os = "linux"))]
 fn allow_control_asks_for_the_place() {
     let tmp = DaemonGuard::new_temp();
-    write_trusted(&tmp.path().join("data"), ID, "desktop", Some(json!([])));
+    for id in [ID, OTHER] {
+        write_trusted(&tmp.path().join("data"), id, "desktop", Some(json!([])));
+    }
     let d = DaemonGuard::start_in(tmp, DaemonOptions::default());
-    let place = "deskweave kvm place Peer right";
-    assert!(says(&d, &["allow", ID, "control"]).contains(place));
+    let place = "deskweave kvm place";
+    let list = says(&d, &["allow", ID, "control"]);
+    assert!(
+        list.ends_with(&format!("{place} {} right\n", &ID[..8])),
+        "{list}"
+    );
     assert!(!says(&d, &["deny", ID, "control"]).contains(place));
-    assert!(d.run_cli(&["kvm", "place", "Peer", "top"]).status.success());
+    assert!(d.run_cli(&["kvm", "place", ID, "right"]).status.success());
     assert!(!says(&d, &["allow", ID, "control"]).contains(place));
+    // Another one needs its own place.
+    let list = says(&d, &["allow", OTHER, "control"]);
+    assert!(
+        list.ends_with(&format!("{place} {} left\n", &OTHER[..8])),
+        "{list}"
+    );
 }
 
 // The switches of older versions. Each device had them all.

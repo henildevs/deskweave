@@ -580,11 +580,19 @@ fn cmd_choice(
             if !places.any(|(_, placed)| *placed == entry["id"]) {
                 let device = handle(&all_devices(sock_path)?, &entry).to_owned();
                 println!("    Say where it is (left, right, top or bottom), for example:");
-                println!("    deskweave kvm place {device} right");
+                let edge = free_edge(&kvm["neighbours"]);
+                println!("    deskweave kvm place {device} {edge}");
             }
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Not one where another computer is: `kvm place` would take that away.
+fn free_edge(neighbours: &Value) -> &'static str {
+    let mut edges = ["right", "left", "top", "bottom"].into_iter();
+    let is_free = |edge: &&str| neighbours.get(edge).is_none();
+    edges.find(is_free).unwrap_or("<edge>")
 }
 
 /// Another program than Deskweave has no words.
@@ -1378,6 +1386,14 @@ mod tests {
             denied(&entry, &["kvm-send", "files-send"]),
             [files, control]
         );
+    }
+
+    #[test]
+    fn no_computer_is_pushed_from_its_edge() {
+        assert_eq!(free_edge(&json!({})), "right");
+        assert_eq!(free_edge(&json!({ "right": "a", "top": "b" })), "left");
+        let all = json!({ "right": "a", "left": "b", "top": "c", "bottom": "d" });
+        assert_eq!(free_edge(&all), "<edge>");
     }
 
     #[test]
