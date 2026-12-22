@@ -349,7 +349,8 @@ query and two unasked responses 1 s apart. On shutdown it sends one response wit
 (goodbye) before removing the control socket. Queries for `_kdeconnect._udp.local` or for our
 SRV, TXT, or A names are answered with the full record set to `224.0.0.251:<port>`. Discovered
 peers with `protocol >= 8` undergo the same checks as UDP announcements before connecting over
-TCP.
+TCP. The address to connect to is that of the packet's sender if one of the A records has it, else
+the first private or link-local one of the peer, else the sender's.
 
 ### Network changes
 

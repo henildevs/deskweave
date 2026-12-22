@@ -157,25 +157,11 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
             continue;
         }
 
-        {
-            let mut reg = ctx.registry.borrow_mut();
-            if reg
-                .device_id_limiter
-                .limited((device_id.clone(), sender_ip), Instant::now())
-            {
-                continue;
-            }
-            if reg.has_link(&device_id) {
-                continue;
-            }
-            if reg.is_trusted_downgrade(&device_id, proto) {
-                debug!("ignoring discovery downgrade from {device_id}");
-                continue;
-            }
-        }
-
         let is_call_back = pkt.body.contains_key("callBack");
         let connect_addr = SocketAddr::new(sender_ip, peer_tcp_port);
+        let Some(slot) = link::may_call(&ctx, sender_ip, connect_addr, &device_id, proto) else {
+            continue;
+        };
         let reverse_port = if ctx.test_mode {
             sender.port()
         } else {
@@ -186,6 +172,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
         let ctx_clone = Rc::clone(&ctx);
 
         tokio::task::spawn_local(async move {
+            let _slot = slot;
             if link::call(&ctx_clone, connect_addr, &device_id, proto).await {
                 return;
             }

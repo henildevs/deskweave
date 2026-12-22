@@ -4,10 +4,15 @@
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::net::IpAddr;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 pub const RATE_LIMIT_WINDOW: Duration = Duration::from_millis(500);
 pub const MAX_TRACKED_KEYS: usize = 1024;
+
+pub const MAX_CALLS: usize = 32;
+/// More than one, because a router can pass on the mDNS answers of several devices.
+pub const MAX_CALLS_PER_SENDER: usize = 4;
 
 pub const PAIR_FAIL_LIMIT: usize = 5;
 pub const PAIR_FAIL_WINDOW: Duration = Duration::from_secs(600);
@@ -93,6 +98,27 @@ impl RateLimiter<Claim> {
     }
 }
 
+/// Our calls that announcements have caused, by the sender of the announcement. Each counts until
+/// it ends, and at least for one window.
+#[derive(Default)]
+pub struct AnnouncedCalls(Vec<(IpAddr, Instant, Weak<()>)>);
+
+impl AnnouncedCalls {
+    /// Returns what the call has to keep until it ends, or `None` if there are too many calls.
+    pub fn start(&mut self, sender: IpAddr, now: Instant) -> Option<Rc<()>> {
+        self.0.retain(|(_, start, call)| {
+            call.strong_count() > 0 || now.saturating_duration_since(*start) < RATE_LIMIT_WINDOW
+        });
+        let of_sender = self.0.iter().filter(|(ip, ..)| *ip == sender).count();
+        if self.0.len() >= MAX_CALLS || of_sender >= MAX_CALLS_PER_SENDER {
+            return None;
+        }
+        let call = Rc::new(());
+        self.0.push((sender, now, Rc::downgrade(&call)));
+        Some(call)
+    }
+}
+
 /// Tracks failed pairing attempts per peer IP address.
 /// Locks an address when 5 failures fall within the last 10 minutes.
 /// Tracks at most 1024 IPs; when full, evicts the IP whose newest failure is oldest.
@@ -168,6 +194,28 @@ impl PairFailures {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn announced_calls_are_limited_in_all_and_per_sender() {
+        let (mut calls, now) = (AnnouncedCalls::default(), Instant::now());
+        let ip = |n: usize| IpAddr::from([10, 0, 0, u8::try_from(n).expect("small")]);
+        let mut open: Vec<_> = (0..MAX_CALLS)
+            .map(|n| {
+                calls
+                    .start(ip(n / MAX_CALLS_PER_SENDER), now)
+                    .expect("free")
+            })
+            .collect();
+        assert!(calls.start(ip(99), now).is_none(), "in all");
+
+        open.truncate(MAX_CALLS_PER_SENDER);
+        assert!(calls.start(ip(99), now).is_none(), "ended, but too early");
+        let later = now + RATE_LIMIT_WINDOW;
+        assert!(calls.start(ip(99), later).is_some());
+        assert!(calls.start(ip(0), later).is_none(), "per sender");
+        open.pop();
+        assert!(calls.start(ip(0), later).is_some());
+    }
 
     #[test]
     fn rate_limiter_blocks_within_500ms_and_allows_after() {

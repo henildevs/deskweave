@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::peer::{RawLinkPeer, make_cert_with_cn, matching_ck, raw_client_cfg};
 use common::{DaemonGuard, DaemonOptions, free_udp_port, wait_until};
+use deskweave::limits::{MAX_CALLS_PER_SENDER, RATE_LIMIT_WINDOW};
 use deskweave::packet::{self, Packet};
 use serde_json::json;
 
@@ -380,6 +381,82 @@ fn announcements_cannot_make_us_flood_an_address_with_calls() {
     }
     let most = start.elapsed().as_millis() / 500 + 1;
     assert!((1..=most).contains(&calls), "{calls} calls");
+}
+
+/// One packet can name many devices, and nobody has to answer our calls.
+#[cfg(feature = "mdns")]
+#[test]
+fn made_up_devices_cannot_make_us_call_without_end() {
+    let mdns_port = free_udp_port();
+    let _daemon = DaemonGuard::start(DaemonOptions {
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        ..DaemonOptions::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("address").port();
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    for n in 0..50 {
+        let id = format!("{n:032}");
+        let answer = deskweave::mdns::build_response(&id, "Peer", "phone", port, &[], 120);
+        udp.send_to(&answer, ("127.0.0.1", mdns_port))
+            .expect("announce");
+    }
+    let mut calls = Vec::new();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1000) {
+        calls.extend(listener.accept());
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(calls.len(), MAX_CALLS_PER_SENDER);
+}
+
+/// They also must not fill the list of the devices that we have just called.
+#[cfg(all(feature = "mdns", target_os = "linux"))]
+#[test]
+fn made_up_devices_do_not_keep_a_real_one_out() {
+    let (udp_port, mdns_port) = (free_udp_port(), free_udp_port());
+    let _daemon = DaemonGuard::start(DaemonOptions {
+        udp_port: udp_port.to_string(),
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        ..DaemonOptions::default()
+    });
+    let listener = TcpListener::bind(ELSEWHERE).expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("address").port();
+    let udp = UdpSocket::bind(ELSEWHERE).expect("bind");
+    let made_up = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let real = packet::encode(&Packet::udp_announcement(&"z".repeat(32), "Real", port));
+    for n in 0..2 * deskweave::limits::MAX_TRACKED_KEYS {
+        let id = format!("{n:032}");
+        let answer = deskweave::mdns::build_response(&id, "Peer", "phone", 1, &[], 120);
+        made_up
+            .send_to(&answer, ("127.0.0.1", mdns_port))
+            .expect("announce");
+        if n % 50 == 0 {
+            thread::sleep(Duration::from_millis(5)); // else the system throws them away
+        }
+    }
+    udp.send_to(&real, ("127.0.0.1", udp_port))
+        .expect("announce");
+    drop(Pair::answer(&listener));
+}
+
+/// The limit is one for calls, not for devices behind one address.
+#[test]
+fn a_device_that_is_linked_does_not_count_as_a_call() {
+    let mut pair = Pair::new('0');
+    let links: Vec<_> = (0..=MAX_CALLS_PER_SENDER)
+        .map(|n| {
+            pair.id = format!("{n:032}");
+            let link = link(pair.daemon_calls(), &pair.id);
+            thread::sleep(RATE_LIMIT_WINDOW + Duration::from_millis(50));
+            link
+        })
+        .collect();
+    assert_eq!(pair.daemon.devices_json().len(), links.len());
 }
 
 /// KDE Connect on Android sends this version as text.
