@@ -698,7 +698,7 @@ async fn choice_command(
 /// The `clipboard` command: changes the setting if asked to, and returns the status.
 #[cfg(feature = "clipboard")]
 async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
-    only(req, &["sendConcealed"])?;
+    only(req, &["sendConcealed", "show"])?;
     let mut warning = None;
     if let Some(on) = req.args.get("sendConcealed") {
         let msg = || {
@@ -712,7 +712,10 @@ async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, 
         };
         warning = change_section(app, "clipboard", on, switch).await?;
     }
-    let status = app.clipboard.status_json(&app.link_ctx.registry.borrow());
+    let mut status = app.clipboard.status_json(&app.link_ctx.registry.borrow());
+    if req.args.get("show") == Some(&json!(true)) {
+        status["text"] = json!(app.clipboard.text_from_device());
+    }
     Ok(with_warning(status, warning))
 }
 

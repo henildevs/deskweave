@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux/wlclip.js
 
-use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 
@@ -116,8 +115,8 @@ struct RuntimeState {
     owned: Option<OwnedSelection>,
     /// Ready outgoing selections that were cancelled (unused queue placeholder).
     finished: bool,
-    /// Offers that came in while a read is active; keeps only the newest.
-    ready_changes: VecDeque<Change>,
+    /// The clipboard was emptied, and `next_change` has not told it yet.
+    is_cleared: bool,
     /// Our content on its way to programs that asked for it.
     writes: Tasks,
 }
@@ -131,7 +130,7 @@ impl RuntimeState {
             pending_selection: None,
             owned: None,
             finished: false,
-            ready_changes: VecDeque::new(),
+            is_cleared: false,
             writes,
         }
     }
@@ -150,6 +149,7 @@ impl RuntimeState {
         if let Some(prev) = self.pending_selection.take() {
             prev.destroy();
         }
+        self.is_cleared = next.is_none();
         self.pending_selection = next;
     }
 }
@@ -163,6 +163,7 @@ pub struct WaylandBackend {
     protocol: Protocol,
     image_cfg: SharedImageConfig,
     state: RuntimeState,
+    has_told_end: bool,
 }
 
 impl WaylandBackend {
@@ -219,6 +220,7 @@ impl WaylandBackend {
             protocol,
             image_cfg,
             state,
+            has_told_end: false,
         };
         // Consume the initial selection event that data-control sends on bind so enabling
         // sync matches X11 and macOS by reacting only to changes made afterwards.
@@ -236,35 +238,33 @@ impl WaylandBackend {
         }
     }
 
+    /// If the connection ends, the last change is an empty clipboard.
     pub async fn next_change(&mut self) -> Change {
         loop {
-            if let Some(change) = self.state.ready_changes.pop_front() {
-                return change;
-            }
             if let Some(offer) = self.state.pending_selection.take() {
-                if let Some(change) = self.read_offer(offer).await {
-                    return change;
-                }
-                continue;
+                return self.read_offer(offer).await;
             }
-            if self.state.finished {
+            if self.has_told_end {
                 return std::future::pending().await;
+            }
+            self.has_told_end = self.state.finished;
+            if std::mem::take(&mut self.state.is_cleared) || self.state.finished {
+                return Change::empty();
             }
 
             if let Err(e) = self.queue.dispatch_pending(&mut self.state) {
                 warn!("clipboard: Wayland dispatch failed: {e}");
                 self.state.finished = true;
-                return std::future::pending().await;
+                continue;
             }
             let _ = self.conn.flush();
-            if self.state.pending_selection.is_some() || !self.state.ready_changes.is_empty() {
+            if self.state.pending_selection.is_some() || self.state.is_cleared {
                 continue;
             }
 
             if let Err(e) = self.read_events().await {
                 warn!("clipboard: Wayland read failed: {e}");
                 self.state.finished = true;
-                return std::future::pending().await;
             }
         }
     }
@@ -293,7 +293,7 @@ impl WaylandBackend {
         }
     }
 
-    async fn read_offer(&mut self, offer: PendingOffer) -> Option<Change> {
+    async fn read_offer(&mut self, offer: PendingOffer) -> Change {
         let mimes = offer.mimes();
         let has_hint = mimes.iter().any(|m| m == KDE_PASSWORD_HINT_MIME);
         let text_mime = choose_text_mime(mimes);
@@ -304,7 +304,10 @@ impl WaylandBackend {
             && should_read_image_png(mimes);
         if text_mime.is_none() && !read_image {
             offer.destroy();
-            return None;
+            return Change {
+                concealed: has_hint,
+                ..Change::default()
+            };
         }
 
         let mut concealed = false;
@@ -317,7 +320,10 @@ impl WaylandBackend {
             }
         }
 
-        let (rfd, wfd) = make_nonblock_pipe().ok()?;
+        let Ok((rfd, wfd)) = make_nonblock_pipe() else {
+            offer.destroy();
+            return Change::default();
+        };
         let (mime, max_bytes) = if let Some(m) = text_mime {
             (m, MAX_TEXT_BYTES)
         } else {
@@ -343,11 +349,11 @@ impl WaylandBackend {
                     None
                 }
             };
-            Some(Change {
+            Change {
                 text,
                 image_png: None,
                 concealed,
-            })
+            }
         } else {
             let image_png = match res {
                 Ok(Some(bytes)) => Some(bytes),
@@ -362,11 +368,11 @@ impl WaylandBackend {
                     None
                 }
             };
-            Some(Change {
+            Change {
                 text: None,
                 image_png,
                 concealed,
-            })
+            }
         }
     }
 
@@ -441,30 +447,30 @@ impl WaylandBackend {
                 ref device,
                 ref mut source,
             } => {
-                if let Some(old) = source.take() {
-                    old.destroy();
-                }
                 let src = manager.create_data_source(&self.qh, ());
                 for mime in mimes {
                     src.offer((*mime).to_owned());
                 }
                 device.set_selection(Some(&src));
-                *source = Some(src);
+                // Not before: the clipboard would be empty for a moment.
+                if let Some(old) = source.replace(src) {
+                    old.destroy();
+                }
             }
             Protocol::Wlr {
                 ref manager,
                 ref device,
                 ref mut source,
             } => {
-                if let Some(old) = source.take() {
-                    old.destroy();
-                }
                 let src = manager.create_data_source(&self.qh, ());
                 for mime in mimes {
                     src.offer((*mime).to_owned());
                 }
                 device.set_selection(Some(&src));
-                *source = Some(src);
+                // Not before: the clipboard would be empty for a moment.
+                if let Some(old) = source.replace(src) {
+                    old.destroy();
+                }
             }
         }
         let _ = self.conn.flush();

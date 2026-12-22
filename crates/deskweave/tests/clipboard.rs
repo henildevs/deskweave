@@ -959,6 +959,104 @@ fn incoming_and_no_echo() {
     d.stop();
 }
 
+/// `show` gives a text only if it is still what was copied last, and a device sent it.
+#[test]
+fn what_was_copied_last_is_known_and_a_text_of_a_device_can_be_shown() {
+    let Some(mode) = require_mode("what_was_copied_last") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard"],
+        ..Default::default()
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let id = "11111111111111111111111111111118";
+    let mut peer = RawPeer::connect(addr, id, "ShowPeer");
+    peer.pair_with(&d);
+    let status = || {
+        let args = Map::from_iter([("show".to_owned(), json!(true))]);
+        d.ipc_call("clipboard", args).result.expect("status")
+    };
+    assert_eq!(status()["last"]["kind"], "none");
+    assert_eq!(status()["text"], json!(null));
+    let texts = std::cell::Cell::new(0);
+    let phone_sends = || {
+        texts.set(texts.get() + 1);
+        let text = format!("héllo {}", texts.get());
+        peer.send(&Packet::clipboard(&text));
+        wait_until("the text of the device", || status()["text"] == json!(text));
+        // Wayland reports it as a copy of its own.
+        thread::sleep(Duration::from_millis(300));
+        let status = status();
+        assert_eq!(status["text"], json!(text));
+        assert_eq!(status["last"]["device"], id, "{status}");
+        assert_eq!(status["last"]["kind"], "text");
+        let plain = d.ipc_call("clipboard", Map::new()).result.expect("status");
+        assert!(!plain.to_string().contains("héllo"), "{plain}");
+    };
+    let is_now = |kind: &str| {
+        wait_until(&format!("the last is {kind}"), || {
+            let status = status();
+            status["last"]["kind"] == kind && status["last"]["device"].is_null()
+        });
+        assert_eq!(status()["text"], json!(null), "{kind}");
+    };
+
+    phone_sends();
+    phone_sends(); // our own content is replaced by our own
+    write_system_clipboard(&mode, "mine");
+    is_now("text");
+    phone_sends();
+    write_system_clipboard(&mode, &"x".repeat(300_000));
+    is_now("other");
+    phone_sends();
+    write_system_clipboard_png(&mode, TINY_PNG);
+    is_now("image");
+    assert!(status()["last"]["width"].as_u64().is_some_and(|w| w > 0));
+    #[cfg(target_os = "linux")]
+    {
+        let copies = |args: &[&str]| {
+            let (program, first): (_, &[&str]) = match &*mode {
+                "x11" => ("xclip", &["-selection", "clipboard", "-i", "/dev/null"]),
+                _ => ("wl-copy", &[]),
+            };
+            let mut command = Command::new(program);
+            command.args(first).args(args).stdin(Stdio::null());
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            let status = spawn(&mut command).wait().expect("wait");
+            assert!(status.success(), "{program} {args:?}");
+        };
+        phone_sends();
+        copies(&["-t", "application/x-something"]);
+        is_now("other");
+        if mode == "wayland" {
+            phone_sends();
+            copies(&["--clear"]);
+            is_now("none");
+        } else {
+            phone_sends();
+            let secret = X11ConcealedOwner::start("a password");
+            is_now("hidden");
+            drop(secret); // its program ends, and the clipboard is empty
+            is_now("none");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        phone_sends();
+        set_macos_concealed("a password");
+        is_now("hidden");
+    }
+    phone_sends();
+    d.choose("deny", id, &["clipboard"]);
+    is_now("none");
+    assert!(!d.stderr_text().contains("héllo"), "the log has it");
+    d.stop();
+}
+
 /// It comes as a file does, but it needs the right to the clipboard too.
 #[cfg(feature = "files")]
 #[test]

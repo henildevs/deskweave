@@ -41,9 +41,11 @@ pub enum LinkMsg {
 
 pub enum ClipboardEvent {
     Incoming {
+        device_id: String,
         content: String,
     },
     IncomingConnect {
+        device_id: String,
         content: String,
         timestamp: i64,
     },
@@ -86,10 +88,10 @@ pub enum KvmEvent {
     /// each datagram, so it must end.
     LinkLost {
         device_id: String,
-    },
-    IncomingPacket {
         /// It went away by itself. Else this computer took the mouse from it.
         may_control: bool,
+    },
+    IncomingPacket {
         device_id: String,
         packet: Packet,
     },
@@ -316,6 +318,7 @@ impl Registry {
             && let Some(ref tx) = self.clipboard_tx
         {
             let _ = tx.send(ClipboardEvent::Incoming {
+                device_id: device_id.to_owned(),
                 content: text.to_owned(),
             });
         }
@@ -574,10 +577,10 @@ impl Registry {
         if let Some(ref tx) = self.kvm_tx {
             let _ = tx.send(KvmEvent::LinkLost {
                 device_id: device_id.to_owned(),
+                may_control: self.allows(device_id, features::KVM_SEND),
             });
         }
     }
-                may_control: self.allows(device_id, features::KVM_SEND),
 
     /// The menus of the file managers show the names.
     pub fn renamed(&self) {
@@ -676,10 +679,10 @@ impl Registry {
                     if let Some(ref tx) = self.kvm_tx {
                         let _ = tx.send(KvmEvent::LinkLost {
                             device_id: device_id.to_owned(),
+                            may_control: false,
                         });
                     }
                 }
-                            may_control: false,
                 PairEffect::RecordFailure => {
                     if let Some(ip) = self
                         .devices
@@ -778,6 +781,7 @@ impl Registry {
                     );
                     if let Some(ref tx) = self.clipboard_tx {
                         let _ = tx.send(ClipboardEvent::Incoming {
+                            device_id: device_id.to_owned(),
                             content: content.to_owned(),
                         });
                     }
@@ -796,6 +800,7 @@ impl Registry {
                     );
                     if let Some(ref tx) = self.clipboard_tx {
                         let _ = tx.send(ClipboardEvent::IncomingConnect {
+                            device_id: device_id.to_owned(),
                             content: content.to_owned(),
                             timestamp,
                         });

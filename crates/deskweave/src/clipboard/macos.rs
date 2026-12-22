@@ -137,10 +137,13 @@ impl MacosBackend {
             }
             self.empty_reads = 0;
             self.last_change_count = count;
+            if types.is_empty() {
+                return Change::empty();
+            }
 
             if is_remote_types(&types) {
                 debug!("clipboard: skipping Universal Clipboard remote item");
-                continue;
+                return Change::default();
             }
 
             let concealed = is_concealed_types(&types);
