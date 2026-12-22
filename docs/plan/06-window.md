@@ -332,9 +332,10 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
   reaps it when SIGCHLD arrives.
 - **Start at login** is a command and not a feature. It only writes or deletes one file, and the system reads it at
   the next login:
-  - Linux: `~/.config/autostart/deskweave.desktop`, `Exec` with the path and no shell. An ordinary path contains no
-    `$` and no backslash, because KDE's generator for systemd keeps them. `Hidden=true` and
-    `X-GNOME-Autostart-enabled=false` count as off.
+  - Linux: `~/.config/autostart/deskweave.desktop`, `Exec` with the path and no shell. A path with `%`, `$`, `"`,
+    a backquote or a backslash is refused with a reason: where systemd starts the entry (Plasma, newer GNOME), no
+    way to write them works. So is one in `/tmp`, `/var/tmp`, `/dev/shm` or `/run`: after a restart anybody could put
+    another program there. `Hidden=true` and `X-GNOME-Autostart-enabled=false` count as off.
   - macOS: a LaunchAgent with `RunAtLoad` and without `KeepAlive`. No `launchctl`: it would start a second daemon at
     once, and turning off would end the running one. A copy that runs from a disk image or a place that macOS chose
     (`/Volumes/`, `AppTranslocation`) writes nothing and says why.
@@ -356,7 +357,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 | CPU at rest, 10 s | 20 ms | 0 ms |
 | CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
 | Processes after closing | none | |
-| Daemon with 06a and 06d | the limits of today | under 60 KiB more is expected |
+| Daemon with 06a and 06d | the limits of today | 127 KiB more: 45 for 06a, 82 for 06d. The first guess of 60 left out the code that reads and writes the messages of the icon, its menu and the pop-up. |
 
 `scripts/budget.sh` measures the window under Xvfb in the same way, on Linux. The daemon is measured with a D-Bus
 running, because the icon connects at every start; without a bus it says so once at most in the log. On macOS only the
@@ -409,7 +410,8 @@ other jobs never build Slint, so they stay as fast as they are.
   image, a too large text or a file was copied. A window that asks all the time does not make the CLI answer a message
   that changed, and neither does the window itself.
 - **06d:** against a fake watcher on a private bus: registers, hears a new one, six states, the menu does what it
-  says. The entry for the login: paths with a space, a quote, `$`, `%` and a backslash start the program.
+  says. The entry for the login: a path with a space or an apostrophe starts the program, and one
+  that not every desktop can start, or that anybody can fill after a restart, is refused.
 - **By hand**, in the issue for manual tests: GNOME, Plasma and sway; the Mac.
 
 ### TwinDesk tests

@@ -1831,7 +1831,7 @@ async fn serve(
     let app = Rc::new(AppState {
         started: Instant::now(),
         config_dir,
-        login: Login::new(),
+        login: Login::new(cfg.test_mode),
         features,
         changing: tokio::sync::Mutex::new(()),
         watchers: Rc::default(),

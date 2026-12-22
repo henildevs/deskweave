@@ -17,7 +17,7 @@ Environment:
   DESKWEAVE_UDP_PORT           UDP discovery port, or 0 to disable listening (default: 1716)
   DESKWEAVE_DISCOVERY_TARGETS  Comma-separated ip:port list overriding all announce targets
   DESKWEAVE_MDNS_PORT          mDNS UDP port, or 0 for a free port (default: 5353)
-  DESKWEAVE_TEST_MODE          1 = allow loopback UDP and non-1716-1764 TCP ports (tests only)
+  DESKWEAVE_TEST_MODE          1 = allow loopback UDP, non-1716-1764 TCP ports, and login from /tmp (tests only)
   DESKWEAVE_PAIR_TIMEOUT_MS    Pairing timeout in ms (default: 30000; test mode only)";
 
 fn logger(level: &str) -> env_logger::Builder {

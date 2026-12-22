@@ -18,7 +18,6 @@ use tokio::sync::mpsc::Sender;
 
 use super::disk;
 use super::name::clean_name;
-use crate::login::in_exec;
 use crate::packet::is_valid_device_id;
 
 /// Every file has this line. One without it belongs to the user.
@@ -221,6 +220,20 @@ fn labels(devices: &[(String, String)]) -> Vec<(&str, String)> {
         }
     };
     names.iter().map(|n| (n.0.as_str(), label(n))).collect()
+}
+
+/// A program's path in `Exec`: first quoted, then every backslash again for the file itself.
+fn in_exec(path: &str) -> String {
+    let mut quoted = String::from("\"");
+    for c in path.chars() {
+        match c {
+            '\\' => quoted += r"\\\\",
+            '"' | '$' | '`' => quoted.extend([r"\\", c.encode_utf8(&mut [0; 4])]),
+            '%' => quoted += "%%",
+            c => quoted.push(c),
+        }
+    }
+    quoted + "\""
 }
 
 #[cfg(test)]

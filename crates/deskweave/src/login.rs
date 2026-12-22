@@ -11,17 +11,19 @@ use crate::fsutil;
 
 pub struct Login {
     file: Option<PathBuf>,
-    /// This program. Worked out at the start: after an upgrade, Linux adds " (deleted)" to it.
-    program: Option<String>,
+    /// This program, or why it cannot be started at login. Worked out at the start: after an
+    /// upgrade, Linux adds " (deleted)" to the path.
+    program: Result<String, &'static str>,
 }
 
 impl Login {
-    pub fn new() -> Self {
+    /// `anywhere`: only for tests, whose programs can be in a temporary folder.
+    pub fn new(anywhere: bool) -> Self {
         let program = std::env::current_exe().ok();
         let program = program.and_then(|path| path.into_os_string().into_string().ok());
         Self {
             file: file(),
-            program: program.filter(|path| !path.chars().any(char::is_control)),
+            program: check(program.unwrap_or_default(), anywhere),
         }
     }
 
@@ -29,7 +31,7 @@ impl Login {
     pub fn is_on(&self) -> bool {
         let text = self.file.as_ref().map(fs::read_to_string);
         match (text, &self.program) {
-            (Some(Ok(text)), Some(program)) => starts(&text, program),
+            (Some(Ok(text)), Ok(program)) => starts(&text, program),
             _ => false,
         }
     }
@@ -38,13 +40,7 @@ impl Login {
     pub fn set(&self, on: bool) -> Result<(), String> {
         let file = self.file.as_ref().ok_or("there is no home folder")?;
         let result = if on {
-            let program = self.program.as_ref();
-            let program =
-                program.ok_or("the path of deskweaved has characters that do not work")?;
-            if will_be_gone(program) {
-                let msg = "this copy runs from a place that will be gone; move it to Applications";
-                return Err(msg.to_owned());
-            }
+            let program = self.program.as_ref().map_err(|e| (*e).to_owned())?;
             let folder = file.parent().map_or(Ok(()), fs::create_dir_all);
             folder.and_then(|()| fsutil::replace(file, entry(program).as_bytes()))
         } else {
@@ -59,17 +55,31 @@ impl Login {
     }
 }
 
+fn check(program: String, anywhere: bool) -> Result<String, &'static str> {
+    if program.is_empty() || program.chars().any(char::is_control) || program.contains(NOT_IN_PATH)
+    {
+        return Err("the path of deskweaved has a character that does not work at login");
+    }
+    if will_be_gone(&program) && !anywhere {
+        return Err(WILL_BE_GONE);
+    }
+    Ok(program)
+}
+
 #[cfg(not(target_os = "macos"))]
-use desktop_entry::{entry, file, starts, will_be_gone};
+use desktop_entry::{NOT_IN_PATH, WILL_BE_GONE, entry, file, starts, will_be_gone};
 #[cfg(target_os = "macos")]
-use launch_agent::{entry, file, starts, will_be_gone};
+use launch_agent::{NOT_IN_PATH, WILL_BE_GONE, entry, file, starts, will_be_gone};
 
 /// `~/.config/autostart/deskweave.desktop`.
 #[cfg(not(target_os = "macos"))]
 mod desktop_entry {
     use std::path::PathBuf;
 
-    use super::in_exec;
+    /// Where systemd starts the entry (Plasma, newer GNOME), it does not undo what the
+    /// specification asks for with these.
+    pub const NOT_IN_PATH: &[char] = &['%', '\\', '$', '"', '`'];
+    pub const WILL_BE_GONE: &str = "this copy runs from a temporary folder; move it to another";
 
     pub fn file() -> Option<PathBuf> {
         let folder = |name| std::env::var_os(name).map(PathBuf::from);
@@ -80,8 +90,7 @@ mod desktop_entry {
     }
 
     pub fn entry(program: &str) -> String {
-        let exec = in_exec(program);
-        format!("[Desktop Entry]\nType=Application\nName=Deskweave\nExec={exec}\n")
+        format!("[Desktop Entry]\nType=Application\nName=Deskweave\nExec=\"{program}\"\n")
     }
 
     /// The desktops turn an entry off by a line in it.
@@ -94,30 +103,16 @@ mod desktop_entry {
             let line = values.iter().find(|(k, _)| k.trim_end() == key);
             line.is_some_and(|(_, v)| v.trim_start() == value)
         };
-        is("Exec", &in_exec(program))
+        is("Exec", &format!("\"{program}\""))
             && !is("Hidden", "true")
             && !is("X-GNOME-Autostart-enabled", "false")
     }
 
-    pub fn will_be_gone(_program: &str) -> bool {
-        false
+    /// After a restart anybody could put another program there.
+    pub fn will_be_gone(program: &str) -> bool {
+        let folders = ["/tmp/", "/var/tmp/", "/dev/shm/", "/run/"];
+        folders.iter().any(|folder| program.starts_with(folder))
     }
-}
-
-/// A program's path in `Exec`: first quoted, then every backslash again for the file itself.
-/// An ordinary path keeps no `$` and no backslash: KDE's generator for systemd does not undo them.
-#[cfg(not(target_os = "macos"))]
-pub fn in_exec(path: &str) -> String {
-    let mut quoted = String::from("\"");
-    for c in path.chars() {
-        match c {
-            '\\' => quoted += r"\\\\",
-            '"' | '$' | '`' => quoted.extend([r"\\", c.encode_utf8(&mut [0; 4])]),
-            '%' => quoted += "%%",
-            c => quoted.push(c),
-        }
-    }
-    quoted + "\""
 }
 
 /// `~/Library/LaunchAgents`. Without `launchctl`: that would start a second daemon now, or end
@@ -127,6 +122,9 @@ pub fn in_exec(path: &str) -> String {
 mod launch_agent {
     use std::path::PathBuf;
 
+    pub const NOT_IN_PATH: &[char] = &[];
+    pub const WILL_BE_GONE: &str =
+        "this copy runs from a place that will be gone; move it to Applications";
     const LABEL: &str = "io.github.henildevs.deskweave";
 
     pub fn file() -> Option<PathBuf> {
@@ -169,7 +167,7 @@ mod tests {
     fn login(folder: &std::path::Path, program: &str) -> Login {
         Login {
             file: Some(folder.join("new/folder/entry")),
-            program: Some(program.to_owned()),
+            program: check(program.to_owned(), false),
         }
     }
 
@@ -194,7 +192,7 @@ mod tests {
 
         let nowhere = Login {
             file: here.file,
-            program: None,
+            program: check(String::new(), false),
         };
         nowhere.set(true).expect_err("no program");
         assert!(!nowhere.is_on());
@@ -226,15 +224,34 @@ mod tests {
         assert!(!will_be_gone("/Applications/Deskweave.app/deskweaved"));
     }
 
+    /// From mac-login.js.
     #[test]
-    #[cfg(target_os = "macos")]
     fn a_copy_that_will_be_gone_leaves_the_file_as_it_is() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let here = login(tmp.path(), "/Applications/Deskweave.app/deskweaved");
         here.set(true).expect("on");
-        let error = login(tmp.path(), "/Volumes/Deskweave/deskweaved").set(true);
-        assert!(error.expect_err("no").contains("move it to Applications"));
+        let gone: &[&str] = if cfg!(target_os = "macos") {
+            &["/Volumes/Deskweave/deskweaved"]
+        } else {
+            &["/tmp/x/d", "/var/tmp/d", "/dev/shm/d", "/run/user/1000/d"]
+        };
+        for program in gone {
+            let error = login(tmp.path(), program).set(true).expect_err(program);
+            assert_eq!(error, WILL_BE_GONE);
+            assert!(!login(tmp.path(), program).is_on());
+        }
         assert!(here.is_on());
+    }
+
+    #[test]
+    fn a_path_that_does_not_work_everywhere_is_refused() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for c in NOT_IN_PATH.iter().chain(&['\n', '\u{7f}']) {
+            let login = login(tmp.path(), &format!("/opt/a{c}b/deskweaved"));
+            let error = login.set(true).expect_err("refused");
+            assert!(error.contains("a character"), "{error}");
+            assert!(!login.is_on() && !tmp.path().join("new").exists());
+        }
     }
 
     /// From linux-autostart.js: the line is read as the specification says.
@@ -244,10 +261,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::tempdir().expect("tempdir");
-        for (name, is_ordinary) in [
-            ("Applications", true),
-            ("My Apps", true),
-            ("it's \"$HOME\" 100% `touch pwned` a\\b\\\\c %F", false),
+        for name in [
+            "Applications",
+            "My Apps",
+            "it's; touch pwned & (Küche) #1 ~",
         ] {
             let folder = tmp.path().join(name);
             fs::create_dir(&folder).expect("mkdir");
@@ -255,17 +272,19 @@ mod tests {
             fs::write(&program, "#!/bin/sh\necho \"$#\" >> \"$0.ran\"\n").expect("write");
             let mode = fs::Permissions::from_mode(0o755);
             fs::set_permissions(&program, mode).expect("chmod");
-            let login = login(&folder, program.to_str().expect("utf-8"));
+            let program = program.to_str().expect("utf-8").to_owned();
+            let login = Login {
+                file: Some(folder.join("entry")),
+                program: check(program, true),
+            };
             login.set(true).expect("on");
             assert!(login.is_on());
 
             let text = fs::read_to_string(login.file.expect("a file")).expect("read");
             let exec = text.lines().find_map(|line| line.strip_prefix("Exec="));
             let exec = exec.expect("Exec");
-            assert_eq!(!exec.contains(['$', '\\']), is_ordinary, "{exec}");
-            let line = exec.replace(r"\\", "\\").replace("%%", "%");
             let mut command = std::process::Command::new("sh");
-            let status = command.args(["-c", &line]).current_dir(tmp.path()).status();
+            let status = command.args(["-c", exec]).current_dir(tmp.path()).status();
             assert!(status.expect("run").success(), "{exec}");
             let ran = fs::read_to_string(folder.join("deskweaved.ran"));
             assert_eq!(ran.expect("it ran"), "0\n", "{exec}");

@@ -119,8 +119,11 @@ still comes. On a Mac there is neither yet.
 - macOS: `~/Library/LaunchAgents/io.github.henildevs.deskweave.plist`
 
 It is "on" only if the file starts the copy of Deskweave that runs now. So after you have moved the
-program, turn it on again. On a Mac, a copy that runs from a disk image cannot be chosen: move it to
-Applications first. This is no feature, so the policy file below does not lock it.
+program, turn it on again. This is no feature, so the policy file below does not lock it.
+
+Some places are refused, and the answer says so. On a Mac: a copy that runs from a disk image, move it to
+Applications first. On Linux: a copy in `/tmp`, `/var/tmp`, `/dev/shm` or `/run`, and a path with `%`, `$`,
+`"`, a backquote or a backslash, which not every desktop can start. Spaces work.
 
 ## Receiving files
 
