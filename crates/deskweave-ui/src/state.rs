@@ -36,6 +36,8 @@ pub struct Known {
     pub sending: Option<Sending>,
     /// What this window can still take back.
     pub undo: Option<Undo>,
+    /// Something about all of it is wrong. It wins over everything else that wants to stand there.
+    pub bar: Option<Problem>,
 }
 
 #[derive(Clone, Default)]
@@ -52,6 +54,8 @@ pub struct Device {
     pub last: String,
     /// The emergency keys ended it, and nothing was turned on again since.
     pub emergency: bool,
+    /// What is wrong with this one, if it is here.
+    pub problem: Option<Problem>,
 }
 
 #[derive(Clone)]
@@ -95,6 +99,8 @@ pub enum Step {
     /// The two halves of the code.
     Code(Other, String, String),
     Differs(Other),
+    /// It did not work: what, and why. With an address: nothing was found, so one can be typed.
+    Stopped(Other, String, String, Option<String>),
     /// How much of the time for the answer is left, from 0 to 1.
     Waiting(Other, f32),
     What(Other),
@@ -226,7 +232,15 @@ fn page(known: &Known, open: &Open) -> View {
         view.sent = sending.part;
         view.remains = w::left(sending.seconds);
     }
-    view.bar = known.bar();
+    if known.paused {
+        view.bar = problem("", w::IS_OFF, press(w::ON_AGAIN, Act::Resume));
+    }
+    if let Some(Undo::Forgot(device)) = &known.undo {
+        view.bar = problem(w::forgotten(&device.name), "", press(w::UNDO, Act::Undo));
+    }
+    if let Some(bar) = &known.bar {
+        view.bar = bar.clone();
+    }
     view.right = match (open, opened) {
         (Open::Settings, _) => settings(known),
         (Open::Keys, _) => keys(known),
@@ -361,7 +375,8 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let here = known.is_here(device);
     let place = known.place(device);
     let sending = known.sending.as_ref().filter(|s| s.to == device.id && here);
-    let needs_you = here && device.emergency;
+    let asks = |p: &Problem| !p.press.text.is_empty();
+    let needs_you = here && (device.emergency || device.problem.as_ref().is_some_and(asks));
     let line = match sending {
         Some(_) => String::new(),
         // On the map the dot says it.
@@ -413,6 +428,9 @@ fn one(known: &Known, device: &Device) -> Part {
         _ => w::JUST_CONNECTED.into(),
     };
     let mut part = said(name, text);
+    if let Some(problem) = &device.problem {
+        part.said.problem = problem.clone();
+    }
     if device.emergency {
         let button = Press {
             of: "control".into(),
@@ -632,6 +650,25 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
                 ..said(w::not_yours(&it.name), w::DIFFER_WHY)
             },
         ),
+        Step::Stopped(it, what, why, address) => {
+            let lines = address.iter().map(|typed| Line {
+                value: typed.into(),
+                ..line(w::ADDRESS, w::TYPE_IT, LineKind::Name)
+            });
+            let mut presses = vec![main(w::TRY_AGAIN, Act::Look)];
+            if address.is_none() {
+                presses.push(press(w::BACK_ONE, Act::Cancel));
+            }
+            other = it;
+            (
+                said(w::TWO, w::OPEN_THERE),
+                Part {
+                    lines: lines.collect(),
+                    presses,
+                    ..said(what, why)
+                },
+            )
+        }
         Step::Waiting(it, time) => {
             other = it;
             let mut right = Part {
@@ -708,7 +745,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         }
     };
     right.said.tone = match step {
-        Step::Looking | Step::Differs(_) => Tone::None,
+        Step::Looking | Step::Differs(_) | Step::Stopped(..) => Tone::None,
         Step::Add | Step::PhoneSteps => Tone::Sky,
         _ => other.tone,
     };

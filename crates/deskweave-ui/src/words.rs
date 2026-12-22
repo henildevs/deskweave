@@ -61,6 +61,19 @@ pub const PHONE: &str = "Phone";
 pub const ON_PHONE: &str = "On your phone";
 pub const THREE_STEPS: &str = "Three steps, one minute.";
 
+pub const NOTHING: &str = "Nothing found yet";
+pub const NOTHING_WHY: &str = if cfg!(target_os = "macos") {
+    "Both have to be in the same network. In the System Settings, under Privacy, Deskweave has to be \
+     allowed to use the local network."
+} else {
+    "Both have to be in the same network."
+};
+pub const TYPE_IT: &str = "It stands there under Keys and help";
+pub const NO_YES_WHY: &str = "Nobody said yes there in time, or somebody said no.";
+
+pub fn no_yes(it: &str) -> String {
+    format!("No yes from {}", the(it))
+}
 pub fn look_at(it: &str) -> String {
     format!("Look at {}.", stranger(it))
 }
@@ -232,6 +245,100 @@ pub const EMERGENCY_WHY: &str = "You pressed Ctrl+Alt+Super+Esc.";
 pub const IS_OFF: &str = "Deskweave is off. Nothing is shared.";
 pub const ON_AGAIN: &str = "Turn on again";
 
+pub const OK: &str = "OK";
+pub const NOT_RUNNING: &str = "Deskweave does not run. Nothing is shared.";
+pub const START: &str = "Start it";
+pub const NOT_STARTED: &str = "Deskweave could not be started.";
+pub const OTHER_VERSION: &str = "Another version of Deskweave still runs. It has to start again.";
+pub const START_AGAIN: &str = "Start again";
+pub const ASK_AGAIN: &str = "Ask again";
+pub const DID_NOT_WORK: &str = "That did not work";
+pub const LOCKED: &str = "The pointer stays here";
+pub const LOCKED_WHY: &str = "Scroll Lock is on. Press it again to go on.";
+pub const LOST: &str = "The connection was lost";
+pub const LOST_WHY: &str = "Your pointer was there. It is back here.";
+pub const DRIVEN: &str = "It uses this computer now";
+pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
+pub const NO_CHOOSER: &str = "This window cannot choose files yet. In a terminal: deskweave send, or deskweave files folder.";
+
+pub fn forgot_us(it: &str) -> String {
+    format!("{} does not know this computer any more.", start(&the(it)))
+}
+/// What the daemon says in one word (`why`): what, and what can be done.
+pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
+    Some(match word {
+        "no_answer" => (
+            "No answer there",
+            "Is Deskweave open on it, and is the address right?",
+        ),
+        "clock" => (
+            "The clocks differ",
+            "Set the time right on both, then try again.",
+        ),
+        "bad_address" => ("This is not an address", "It looks like this: 192.168.1.14"),
+        "no_network" => (
+            "This computer is in no network",
+            "Both have to be in the same one.",
+        ),
+        "portal_asks" => ("Your desktop asks you", "Say yes in its dialog."),
+        "portal_refused" => (
+            "Your desktop did not allow it",
+            "It asks you once more if you want.",
+        ),
+        "no_permission" => (
+            "macOS has to allow it",
+            "In the System Settings, under Privacy and Security, Accessibility.",
+        ),
+        "not_possible" => ("Not possible on this desktop", ""),
+        "policy_locked" => ("Your administrator turned this off", ""),
+        "policy_unreadable" => (
+            "Everything is off",
+            "The rules of your administrator cannot be read.",
+        ),
+        "paused" => ("Deskweave is off", "Nothing is shared."),
+        "disk_full" => ("The disk is full", "Make room, then try again."),
+        "folder_missing" => (
+            "The folder for received files is gone",
+            "Choose another one in the settings.",
+        ),
+        "is_folder" => ("A folder cannot be sent", "Choose the files in it."),
+        "cannot_read" => ("A file cannot be read", ""),
+        "left_out" => ("Some files were left out", ""),
+        "peer_refused" => ("It was refused there", ""),
+        "broken_off" => (
+            "Files were on their way",
+            "The rest of them may not have arrived.",
+        ),
+        "timeout" => ("It took too long", "Try again."),
+        "image_failed" => ("A copied image did not arrive", "Copy it once more."),
+        "not_saved" => (
+            "This could not be saved",
+            "After a restart it is as before. Is the disk full?",
+        ),
+        "window_open" => ("The window is open already", ""),
+        "unknown_cmd" => ("Deskweave cannot do this yet", ""),
+        _ => return None,
+    })
+}
+/// How long ago. Without a day of the calendar: Rust alone does not know the time zone.
+pub fn ago(seconds: u64) -> String {
+    let (many, what) = match seconds {
+        0..60 => return "just now".into(),
+        60..3600 => (seconds / 60, "minute"),
+        3600..86400 => (seconds / 3600, "hour"),
+        _ => (seconds / 86400, "day"),
+    };
+    format!("{many} {what}{} ago", if many == 1 { "" } else { "s" })
+}
+pub fn size(bytes: u64) -> String {
+    match bytes {
+        0..1000 => format!("{bytes} bytes"),
+        1000..1_000_000 => format!("{} KB", bytes / 1000),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
+    }
+}
+
 // This computer
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
@@ -272,12 +379,13 @@ pub fn forget(it: &str) -> String {
     format!("Forget {}?", the(it))
 }
 pub fn forgotten(it: &str) -> String {
-    let it = the(it);
-    let it = match it.split_at_checked(1) {
+    format!("{} is forgotten", start(&the(it)))
+}
+fn start(it: &str) -> String {
+    match it.split_at_checked(1) {
         Some((first @ ("t" | "a"), rest)) => first.to_uppercase() + rest,
-        _ => it,
-    };
-    format!("{it} is forgotten")
+        _ => it.into(),
+    }
 }
 pub fn swapped(one: &str, other: &str) -> String {
     format!("{} and {} changed places.", apart(one), apart(other))
