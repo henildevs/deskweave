@@ -507,6 +507,34 @@ fn short_payload_errors_and_extra_bytes_are_stopped() {
     }));
 }
 
+/// A firewall may accept the connection and never tell the program behind it.
+#[test]
+fn a_silent_sender_is_reported() {
+    let (pmin, pmax) = pick_free_port_range(1);
+    let d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    let mut args = Map::new();
+    args.insert("sync".to_owned(), json!(true));
+    args.insert("images".to_owned(), json!(true));
+    assert!(d.ipc_call("clipboard", args).ok);
+
+    let peer = RawLinkPeer::connect_and_pair(&d, "77770000777700007777000077770000", "SilentPeer");
+    let _listener =
+        std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmin)).expect("bind");
+    let mut pkt = Packet::clipboard_file("1.png");
+    pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
+    peer.send(&pkt);
+
+    wait_until("a note about the firewall", || {
+        let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+        let note = status["notes"][0].as_str().unwrap_or("");
+        note.starts_with("SilentPeer sent an image") && note.contains("firewall")
+    });
+}
+
 #[test]
 fn oversized_declaration_and_out_of_range_port_not_fetched() {
     let (pmin, pmax) = pick_free_port_range(2);

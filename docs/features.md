@@ -73,6 +73,11 @@ If a copied image does not arrive, look at `deskweave clipboard` on both compute
 are off on that computer. On the computer that sent the image, it says after 30 seconds if the image
 was not fetched.
 
+An image or a file is fetched from the computer that sends it. If a firewall there blocks incoming
+connections, it does not arrive. Text, pairing, and mouse and keyboard still work if that computer
+made the connection. Deskweave does not change firewall settings and does not go around them: only
+the owner or administrator of the computer can allow `deskweaved`.
+
 ## Using one mouse and keyboard for two computers
 
 1. Pair the two computers.

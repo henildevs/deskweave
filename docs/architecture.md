@@ -254,6 +254,10 @@ compatible with that.
 
 ## 12. Known limitations
 
+- **A firewall that blocks incoming connections** stops images and files that this computer sends,
+  because the receiver connects to the sender (KDE Connect's protocol). Seen with the firewall of
+  macOS: the TCP connection opens, but `deskweaved` never gets it. By decision there is no way
+  around it; `deskweave clipboard` names the firewall as a possible reason on both computers.
 - **macOS injection (plan 04a, for 04c to solve):** Lan Mouse's `input-emulation` calls
   `get_mouse_location().unwrap()`. If macOS cannot tell the pointer position, that stops the
   daemon, because release builds abort on panic.
