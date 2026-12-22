@@ -143,7 +143,8 @@ pub struct Registry {
     incoming_types: Vec<&'static str>,
 }
 
-/// The address, if `announce_targets` could ever use it. One of a VPN must not replace it.
+/// The address, if `announce_targets` could ever use it. Another one (public, or of Tailscale)
+/// must not replace it.
 fn local_ipv4(addr: SocketAddr) -> Option<Ipv4Addr> {
     match addr.ip().to_canonical() {
         IpAddr::V4(ip) if is_private(ip) || is_usable_link_local(ip) || ip.is_loopback() => {
@@ -791,7 +792,7 @@ mod tests {
         let [home, work] = [Ipv4Addr::new(10, 0, 0, 7), Ipv4Addr::new(192, 168, 1, 7)];
         assert_eq!(connect("10.0.0.7"), Some(home));
         assert_eq!(connect("192.168.1.7"), Some(work));
-        assert_eq!(connect("100.64.0.7"), Some(work), "one of a VPN is no use");
+        assert_eq!(connect("100.64.0.7"), Some(work), "one of Tailscale is no use");
         assert_eq!(connect("[fd00::7]"), Some(work));
 
         fs::remove_dir_all(tmp.path().join("trusted")).expect("remove");

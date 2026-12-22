@@ -314,7 +314,7 @@ deduplicated list in order:
    (private RFC 1918 ranges first, then usable link-local `169.254.1.0–169.254.254.255`),
    excluding virtual, container, VM, and VPN adapter names (`docker`, `vethernet`, `virbr`,
    `vmnet`, `virtualbox`, `vbox`, `tailscale`, `wsl`, `hyper-v`, and prefixes `br-`, `veth`,
-   `zt`, `utun`, `tun`, `tap`, `wg`, `ppp`). Adapters with prefix `/31` or `/32` are kept in the
+   `zt`, `utun`, `tun`, `tap`). Adapters with prefix `/31` or `/32` are kept in the
    address list but skipped for broadcast.
 3. Entries from `announceTo` in `config.json` (`"ip"` defaults to port `1716`, or `"ip:port"`).
    Invalid entries are warned once at startup and skipped.

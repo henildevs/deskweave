@@ -33,7 +33,7 @@ pub fn is_virtual(name: &str) -> bool {
         "wsl",
         "hyper-v",
     ];
-    const PREFIXES: &[&str] = &["br-", "veth", "zt", "utun", "tun", "tap", "wg", "ppp"];
+    const PREFIXES: &[&str] = &["br-", "veth", "zt", "utun", "tun", "tap"];
     CONTAINS.iter().any(|p| lower.contains(p)) || PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
@@ -213,8 +213,6 @@ mod tests {
             "tun0",
             "TUN0",
             "tap0",
-            "wg0",
-            "ppp0",
             "TAP0",
             "wsl0",
             "WSL0",
