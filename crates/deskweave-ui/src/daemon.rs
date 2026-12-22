@@ -110,6 +110,16 @@ fn short() -> io::Result<Line> {
     Ok(line)
 }
 
+/// From 4 on, nothing is paired without `accept`. An older daemon takes `pair` for a yes to the
+/// request of the other side, whatever code that has: it gets no command from here.
+fn new_enough(mut line: Line) -> Result<Line, No> {
+    if line.ask("status", &json!({}))?["ipc"].as_u64() < Some(4) {
+        let (why, text) = ("unknown_cmd".into(), String::new());
+        return Err(No { why, text });
+    }
+    Ok(line)
+}
+
 /// What a daemon does not know or refuses is left out.
 fn fetch(commands: &[&'static str]) -> io::Result<Answers> {
     let mut line = short()?;
@@ -125,7 +135,16 @@ pub fn press(
     then: impl FnOnce(Vec<Result<Value, No>>, Option<Answers>) + Send + 'static,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let said = steps.iter().map(|(cmd, args)| short()?.ask(cmd, args));
+        let said = steps.iter().map(|(cmd, args)| {
+            let line = short()?;
+            // An old one must still be able to end.
+            let mut line = if *cmd == "shutdown" {
+                line
+            } else {
+                new_enough(line)?
+            };
+            line.ask(cmd, args)
+        });
         let said = said.collect();
         then(said, fetch(&["devices", "kvm"]).ok());
     })
@@ -170,11 +189,12 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
 
 /// Listens until the daemon ends. An error: there is none, or it refuses.
 fn watch(tell: &impl Fn(News)) -> Result<(), No> {
-    let mut line = Line::open()?;
+    let line = Line::open()?;
     // One that hangs would keep the window from being shown at all.
     line.0
         .get_ref()
         .set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut line = new_enough(line)?;
     line.ask("watch", &json!({ "window": true }))?;
     line.0.get_ref().set_read_timeout(None)?;
     *WATCH.lock().expect("nobody panics here") = Some(line.0.get_ref().try_clone()?);
@@ -275,6 +295,25 @@ pub fn leave() {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn an_older_daemon_gets_no_command() {
+        for (ipc, is_fine) in [(json!(3), false), (Value::Null, false), (json!(4), true)] {
+            let (ours, theirs) = UnixStream::pair().expect("a pair");
+            let answer = json!({ "id": 1, "ok": true, "result": { "ipc": ipc } });
+            (&theirs)
+                .write_all(format!("{answer}\n").as_bytes())
+                .expect("sent");
+            let line = new_enough(Line(BufReader::new(ours)));
+            assert_eq!(line.is_ok(), is_fine);
+            drop(line);
+            let asked: Vec<_> = BufReader::new(theirs)
+                .lines()
+                .map_while(Result::ok)
+                .collect();
+            assert!(asked.len() == 1 && asked[0].contains("\"status\""));
+        }
+    }
 
     #[test]
     fn a_program_that_ends_at_once_says_why() {

@@ -419,7 +419,7 @@ impl Desk {
     /// Connecting goes on by itself when something was answered here or there.
     fn follow(&mut self) {
         use Step::*;
-        if self.pending > 0 {
+        if self.pending > 0 || self.away.is_some() {
             return;
         }
         let all = &self.all;
@@ -1283,6 +1283,16 @@ mod tests {
         desk.follow();
         let title = w::why("clock").expect("a known word").0;
         assert!(matches!(&desk.open, Open::Pair(Step::Stopped(_, what, ..)) if what == title));
+    }
+
+    #[test]
+    fn nothing_connects_while_another_version_runs() {
+        let mut desk = desk(Step::Looking, asks("9B4F21C7"));
+        (desk.away, desk.open) = (Some(Away::Old), Open::Map);
+        desk.follow();
+        assert!(desk.open == Open::Map);
+        assert_eq!(desk.known().bar.expect("a line").press.of, "restart");
+        assert!(desk.tried.is_empty());
     }
 
     fn yes(desk: &Desk) -> String {
