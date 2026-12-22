@@ -507,6 +507,33 @@ fn capture_5_a_frozen_computer_is_left() {
 }
 
 #[test]
+fn a_computer_that_stops_while_it_is_driven_is_lost() {
+    if !mode_is("a_computer_that_stops_while_it_is_driven_is_lost", "x11") {
+        return;
+    }
+    for is_killed in [false, true] {
+        let mut desk = Desk::new();
+        desk.drive();
+        desk.a.key(KEY_A, true);
+        wait_until("the key arrives", || desk.b.keys_held() == [KEY_A]);
+        assert_eq!(status(&desk.driver)["lastEnd"], Value::Null);
+        if is_killed {
+            signal(&desk.driven, "-KILL");
+        } else {
+            assert!(desk.driven.stop().success());
+            // Not after a kill: X11 keeps a key down whose program is gone.
+            assert!(desk.b.keys_held().is_empty(), "it lets the key go");
+        }
+        wait_until("the pointer is home", || desk.state() == "home");
+        let end = status(&desk.driver)["lastEnd"].clone();
+        assert_eq!(end["why"], "lost", "killed: {is_killed}");
+        assert_eq!(end["device"], desk.driven.device_id.as_str());
+        wait_until("the grab ends", || desk.a.grabbed() == FREE);
+        desk.a.key(KEY_A, false);
+    }
+}
+
+#[test]
 fn capture_6_a_computer_that_does_not_accept() {
     if !mode_is("capture_6_a_computer_that_does_not_accept", "x11") {
         return;
