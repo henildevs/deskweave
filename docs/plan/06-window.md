@@ -380,6 +380,9 @@ everything again that reads any part of it. And the ribbon is a picture that is 
 size, with `zeno`, which the renderer uses too. A transfer takes 50 to 60 ms in 10 s on a busy machine, so its limit is
 200 ms again. The time until it is drawn first is not measured, only the processor time of the start: 30 to 50 ms.
 
+**Connected**, measured with the real window beside a daemon on Linux: 9.2 MiB, 14.4 MiB of memory, nothing at rest.
+The limits stay.
+
 **CI.** One new job, `window`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
 `crates/deskweave-ui`, `vendor`, `crates/deskweave-core`, `crates/deskweave/src` or `Cargo.lock` changes, because it
 also tests the window with a real daemon. Its artifact is the folder to try: the window, the daemon and the CLI. `ci_plan.py` gets this row, and `crates/deskweave-ui/` runs no other job. The

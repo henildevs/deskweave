@@ -267,7 +267,7 @@ The smallest build (`--no-default-features`) has its own, tighter limits.
 
 The window has a build profile (`--profile window`) and limits of its own
 (`scripts/budget.sh target/window window`): size, memory (PSS) with the
-map open, CPU time at rest and while files are sent, and that closing it ends the program. On macOS only
+daemon running, CPU time and wakeups at rest, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
 the size counts.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
