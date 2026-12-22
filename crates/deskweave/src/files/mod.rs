@@ -122,6 +122,8 @@ struct Batch {
     /// The file that moves now.
     name: Option<String>,
     received: VecDeque<Received>,
+    /// Files that found no room in the queue.
+    left_out: u64,
     /// When the last file ended, or the batch began.
     last_end: Instant,
 }
@@ -227,16 +229,25 @@ impl State {
         self.forget_old();
     }
 
-    /// Ends the batches whose next file did not come. Called when somebody could notice. Nothing
-    /// failed: the number of files is only what the sender said, for its whole job.
+    /// Ends the batches whose next file did not come. Called when somebody could notice. That is no
+    /// failure, unless we left files out: the number of files is only what the sender said, for its whole job.
     fn end_overdue(&mut self, gap: Duration) {
         let overdue = |t: &Transfer| match &t.what {
-            What::Files(b) => t.progress.is_active() && b.is_idle() && b.last_end.elapsed() >= gap,
-            _ => false,
+            What::Files(b)
+                if t.progress.is_active() && b.is_idle() && b.last_end.elapsed() >= gap =>
+            {
+                Some((t.id, b.left_out))
+            }
+            _ => None,
         };
-        let overdue = self.transfers.iter().filter(|t| overdue(t)).map(|t| t.id);
-        for id in overdue.collect::<Vec<_>>() {
-            self.end(id, Progress::Done, None);
+        let overdue: Vec<_> = self.transfers.iter().filter_map(overdue).collect();
+        for (id, left_out) in overdue {
+            if left_out == 0 {
+                self.end(id, Progress::Done, None);
+            } else {
+                let error = format!("too many files at once: {left_out} left out");
+                self.end(id, Progress::Failed, Some(error));
+            }
         }
     }
 
@@ -300,6 +311,7 @@ fn new_batch(files: u64, bytes: Option<u64>) -> Batch {
         bytes_done: 0,
         name: None,
         received: VecDeque::new(),
+        left_out: 0,
         last_end: Instant::now(),
     }
 }
@@ -510,6 +522,9 @@ impl Files {
         let waiting = state.devices.get(device).map_or(0, |d| d.waiting.len());
         if waiting >= MAX_WAITING {
             warn!("files: too many files wait from {device}; one is left out");
+            if let Some((_, batch)) = state.open_batch(device) {
+                batch.left_out += 1;
+            }
             return;
         }
         let size = announced_size(packet);

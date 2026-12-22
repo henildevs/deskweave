@@ -748,12 +748,13 @@ fn devices_do_not_change_each_others_transfers() {
     two.announce_of(3, "two", 3);
     let mut second = two.accept();
     wait_until("two transfers", || computer.transfers().len() == 2);
-    two.send(
+    // From the older one, so that "the newest transfer" is the wrong answer.
+    one.send(
         packet::TYPE_SHARE_UPDATE,
         json!({ "numberOfFiles": 2 }),
         None,
     );
-    two.sync();
+    one.sync();
     let find = |device: &Device| {
         let all = computer.transfers();
         let mine = |t: &Value| t["device"] == device.peer.id.as_str() && t["kind"] == "file";
@@ -761,10 +762,11 @@ fn devices_do_not_change_each_others_transfers() {
     };
     assert_eq!(
         (&find(&one)["files"], &find(&two)["files"]),
-        (&json!(3), &json!(2))
+        (&json!(2), &json!(3))
     );
     computer.cli(&["files", "cancel", &find(&two)["id"].to_string()]);
     assert!(is_closed(&mut second.sock));
+    assert_eq!(find(&one)["state"], "running");
     finish(first, b"one");
     wait_until("the other file", || find(&one)["filesDone"] == 1);
     assert_eq!(find(&two)["state"], "cancelled");
@@ -802,16 +804,20 @@ fn turning_off_does_not_wait_for_ever_for_the_disk() {
 
 #[test]
 fn a_device_cannot_make_an_endless_queue() {
-    let computer = Computer::start(&[]);
+    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "300")]);
     let phone = computer.device(0);
     phone.announce_of(2000, "first", 10);
-    let _first = phone.accept();
+    let first = phone.accept();
     for i in 0..1030 {
         phone.announce_of(2000, &format!("{i}"), 0);
     }
     phone.sync();
     let log = computer.daemon.stderr_text();
     assert_eq!(log.matches("too many files wait").count(), 1030 - 1024);
+    finish(first, b"0123456789");
+    let failed = computer.wait_for("failed");
+    assert_eq!(failed["error"], "too many files at once: 6 left out");
+    assert_eq!(failed["filesDone"], 1025);
 }
 
 /// A phone that says nothing holds up only itself.

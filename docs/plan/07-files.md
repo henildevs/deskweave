@@ -272,7 +272,7 @@ if the packet says `open`. **We open nothing by ourselves.** A hostile phone cou
 the browser or another program on any page or file it likes, with no one at the computer.
 
 - **`url`:** kept only if it starts with `http://` or `https://`, is at most 8 KiB and has no
-  control characters.
+  control or invisible characters.
 - **`text`:** up to 256 KiB, the clipboard's own limit (`MAX_TEXT_BYTES`).
 - Both go to the clipboard **if clipboard sync is running**, as KDE Connect does with text. They go
   as `ClipboardEvent::Incoming`, so the loop guard already covers them. Without clipboard sync, or
@@ -302,8 +302,9 @@ the browser or another program on any page or file it likes, with no one at the 
 - **A batch always ends.** A file that fails ends its transfer as `failed`; later files start a new
   one. A transfer with nothing queued or moving, whose last file ended over 10 s ago, is `done`
   and says "2 of 3 files". (Changed after the review: nothing failed here, and the number is the
-  sender's, for its whole job. A job that we joined late never adds up.) This is worked out from the stored time when a packet arrives or `files`
-  is asked, so it needs no timer. Queue entries that are dropped count as failed files. Entries
+  sender's, for its whole job. A job that we joined late never adds up.) If the queue was full and
+  we left files out, it is `failed`. This is worked out from the stored time when a packet arrives
+  or `files` is asked, so it needs no timer. Entries
   queued behind a failed file go on in the new transfer, which expects only what is still missing.
 - The daemon keeps one list, in memory only: the waiting and running transfers, and the last 20
   finished ones. A link or a text is an entry of its own. `files text` prints the newest text still
@@ -499,7 +500,7 @@ All in `shared/test/`. The PR body lists every case; this is the decision for ea
 5. Cancel half-way; unpair half-way; feature off half-way: no file and no partial file is left.
 6. Link lost half-way: the file still completes.
 7. Memory (Linux): the peer stops half-way through 64 MiB. `RssAnon` is at most 2 MiB above idle,
-   with at most 2 threads. After the end, 1 thread again within 3 s.
+   with at most 3 threads. After the end, 1 thread again within 3 s.
 8. A text and a link: listed; on the clipboard only when sync runs; nothing is started.
 9. Receiving off, and locked by policy: no connection is made, and locked is not advertised.
 10. Two files of an announced five, 10 s, then a batch of one: the first is `failed`, the second
