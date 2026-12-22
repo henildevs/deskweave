@@ -22,6 +22,7 @@ JOBS = {
     "lint": [""],
     "features": ["-ubuntu-24.04", "-macos-26-intel"],
     "minimal": [""],
+    "window": ["-ubuntu-24.04", "-macos-26-intel"],
     "linux": [""],
     "linux-tests": [""],
     "macos-intel": [""],
@@ -30,12 +31,13 @@ JOBS = {
     "android": [""],
 }
 ALL = set(JOBS)
+DAEMON = ALL - {"window"}  # the window is a program of its own
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
     (r"docs/.*\.md$|[^/]*\.md$|LICENSE$|\.gitignore$|\.github/pull_request_template\.md$", set()),
     (r"scripts/progress\.py$|\.github/workflows/progress\.yml$", set()),
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
-    (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel"}),
+    (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "window"}),
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),
     (r"scripts/desktop-tests\.sh$", {"linux-tests"}),
     (r"scripts/run-tests\.sh$", {"linux-tests", "macos-tests"}),
@@ -43,7 +45,9 @@ RULES = [
     (r"scripts/interop-android\.sh$", {"android"}),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
-    (r"crates/deskweave/src/(clipboard|kvm)/(x11|wayland)\.rs$", ALL - {"macos-intel", "macos-tests"}),
+    (r"crates/deskweave/src/(clipboard|kvm)/(x11|wayland)\.rs$", DAEMON - {"macos-intel", "macos-tests"}),
+    (r"crates/deskweave-ui/", {"window"}),
+    (r"crates/deskweave/", DAEMON),
 ]
 
 
@@ -78,11 +82,12 @@ def entries(ref):
 def self_test():
     # What each kind of file runs. Written out again, so that a wrong rule does not go unnoticed.
     tests = {"lint", "features", "minimal", "linux-tests", "macos-tests"}
+    daemon = tests | {"linux", "macos-intel", "interop", "android"}
     on_linux = {"lint", "features", "minimal", "linux", "linux-tests", "interop", "android"}
     expected = {
         "docs/a.md": set(), "README.md": set(), "LICENSE": set(), "deny.toml": set(),
         "scripts/progress.py": set(), ".github/workflows/progress.yml": set(),
-        "scripts/budget.sh": {"minimal", "linux", "macos-intel"},
+        "scripts/budget.sh": {"minimal", "linux", "macos-intel", "window"},
         "scripts/clipboard-desktop-test.sh": {"linux"},
         "scripts/desktop-tests.sh": {"linux-tests"},
         "scripts/run-tests.sh": {"linux-tests", "macos-tests"},
@@ -93,10 +98,11 @@ def self_test():
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
         "crates/deskweave/src/kvm/x11.rs": on_linux,
         "crates/deskweave/src/clipboard/wayland.rs": on_linux,
-        "crates/deskweave/tests/fixtures/tiny.png": ALL,  # the desktop and interop scripts use it
-        "crates/deskweave/src/daemon.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
-        "crates/deskweave/src/README.md": ALL, "docs/x.rs": ALL, "something/new": ALL,
-        "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
+        "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
+        "crates/deskweave/src/daemon.rs": daemon, "crates/deskweave/src/bin/macos.rs": daemon,
+        "crates/deskweave-ui/src/lib.rs": {"window"}, "crates/deskweave-ui/ui/app.slint": {"window"},
+        "crates/deskweave/src/README.md": daemon, "docs/x.rs": ALL, "something/new": ALL,
+        "crates/deskweave/src/bin/x11.rs": daemon, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
     }
 
@@ -116,7 +122,7 @@ def self_test():
             assert set(plan(files, passed)) == want, f"{path}: {change}"
     for end in JOBS["features"]:
         half = [name for name in passed if not name.endswith(end)]
-        assert set(plan(tree(), half)) == {"features"}, "both systems must have passed"
+        assert set(plan(tree(), half)) == {"features", "window"}, "both systems must have passed"
 
     usual = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_RUN_ATTEMPT": "1", "SAME_REPO": "true"}
     assert not everything(usual)
@@ -136,8 +142,9 @@ def self_test():
         last = [line for line in jobs[job].splitlines() if line.strip() and not line.startswith("  #")][-1]
         assert last.startswith("          key: ${{ fromJSON("), f"{job}: a step after the one that notes the pass"
         assert ("matrix:" in jobs[job]) == (len(ends) > 1), job
-    systems = re.search(r"os: \[(.*)\]", jobs["features"])[1].split(", ")
-    assert ["-" + system for system in systems] == JOBS["features"]
+        if len(ends) > 1:
+            systems = re.search(r"os: \[(.*)\]", jobs[job])[1].split(", ")
+            assert ["-" + system for system in systems] == ends, job
     assert set(re.search(r"needs: \[(.*)\]", jobs["all-checks"])[1].split(", ")) == ALL | {"plan", "deny"}
 
     # Text is only text as long as no code includes it.

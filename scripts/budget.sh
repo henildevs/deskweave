@@ -4,19 +4,24 @@
 # Runs with the bash 3.2 of macOS.
 set -euo pipefail
 
-MINIMAL="${2:-}"  # a build without any feature: only the idle daemon, and tighter limits
-if [[ $# -lt 1 || $# -gt 2 || "${MINIMAL:-minimal}" != "minimal" ]]; then
-  echo "Usage: $0 <target-dir> [minimal]" >&2
+# minimal: a build without any feature: only the idle daemon, and tighter limits.
+# window: only the window, with made-up devices (crates/deskweave-ui/examples/look.rs).
+KIND="${2:-}"
+if [[ $# -lt 1 || $# -gt 2 || ! "${KIND:-minimal}" =~ ^(minimal|window)$ ]]; then
+  echo "Usage: $0 <target-dir> [minimal|window]" >&2
   exit 2
 fi
 
 DAEMON_BIN="${1%/}/deskweaved"
 CLI_BIN="${1%/}/deskweave"
-for bin in "$DAEMON_BIN" "$CLI_BIN"; do
+WINDOW_BIN="${1%/}/examples/look"
+BINS=("$DAEMON_BIN" "$CLI_BIN")
+if [[ "$KIND" == "window" ]]; then BINS=("$WINDOW_BIN"); fi
+for bin in "${BINS[@]}"; do
   [[ -x "$bin" ]] || { echo "error: missing executable ${bin}" >&2; exit 1; }
 done
 # With this variable any user could replace the administrator's policy: debug builds only.
-if grep -aq DESKWEAVE_POLICY_FILE "$DAEMON_BIN"; then
+if grep -aq DESKWEAVE_POLICY_FILE "${BINS[0]}"; then
   echo "error: a released program must not read DESKWEAVE_POLICY_FILE" >&2
   exit 1
 fi
@@ -34,7 +39,7 @@ if [[ "$OS" == "Linux" ]]; then
   # daemon allocates itself (RssAnon) is the strict, repeatable limit.
   MAX_RSS_KIB=7680
   MAX_ANON_KIB=1024
-  if [[ -n "$MINIMAL" ]]; then
+  if [[ -n "$KIND" ]]; then
     MAX_DAEMON_BYTES=3145728
     MAX_RSS_KIB=5120
     MAX_ANON_KIB=512
@@ -153,17 +158,56 @@ check() {  # check <label> <measured> <"<=" or "="> <limit> [unit]
   rows+=("| $1 | $2${unit} | $3 $4${unit} | ${status} |")
 }
 
-if [[ "$OS" == "Linux" && -z "$MINIMAL" ]]; then
+report() {
+  local table
+  table="$(printf '%s\n' "| Check | Measured | Budget | Status |" "|---|---|---|---|" "${rows[@]}")"
+  printf '%s\n' "$table"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '## Budget: %s %s %s\n\n%s\n\n' "$OS" "$ARCH" "$KIND" "$table" >> "$GITHUB_STEP_SUMMARY"
+  fi
+  exit "$failed"
+}
+
+if [[ "$OS" == "Linux" && "$KIND" != "minimal" ]]; then
   command -v Xvfb >/dev/null || { echo "error: Xvfb is needed to measure" >&2; exit 1; }
   export DISPLAY=":97"
-  Xvfb "$DISPLAY" -screen 0 640x480x24 -nolisten tcp >/dev/null 2>&1 &
+  Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
   XVFB_PID=$!
   wait_for "Xvfb" test -S "/tmp/.X11-unix/X97"
 fi
 
+if [[ "$KIND" == "window" ]]; then
+  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" 14680064 bytes
+  if [[ "$OS" == "Darwin" ]]; then report; fi  # CI cannot open and press a window on a Mac reliably
+  mkdir "${TMP}/window"
+  env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS "$WINDOW_BIN" device light 1060x640 > "${TMP}/window/log" 2>&1 &
+  echo $! > "${TMP}/window/pid"
+  DAEMONS="window"
+  pid="$(pid_of window)"
+  wait_for "the window" xdotool search --onlyvisible --pid "$pid"
+  sleep 3
+  check "Window: memory (PSS)" "$(awk '$1 == "Pss:" {print $2}' "/proc/${pid}/smaps_rollup")" "<=" 28672 KiB
+  before="$(read_cpu_ms "$pid")"
+  sleep 10
+  check "Window: CPU time over 10 s, at rest" "$(($(read_cpu_ms "$pid") - before))" "<=" 20 ms
+  xdotool mousemove 869 177 click 1  # "Send files": four steps a second, for 11 s
+  sleep 0.5
+  before="$(read_cpu_ms "$pid")"
+  sleep 10
+  sending="$(($(read_cpu_ms "$pid") - before))"
+  check "Window: CPU time over 10 s, sending files" "$sending" "<=" 400 ms
+  # A press beside the button would look wonderfully light.
+  if (( sending < 30 )); then echo "error: the window did not send" >&2; exit 1; fi
+  xdotool mousemove 1024 28 click 1  # closing ends the program, with exit code 0
+  wait_for "the end of the window" bash -c "! kill -0 $pid"
+  wait "$pid"
+  DAEMONS=""
+  report
+fi
+
 start idle
 wait_for "daemon 'idle'" ready idle
-if [[ -z "$MINIMAL" ]]; then
+if [[ -z "$KIND" ]]; then
   away clipboard '["clipboard"]'
   start clipboard 2
   away files '["files-receive","files-send"]'
@@ -181,7 +225,7 @@ done
 name=""
 cli idle status >/dev/null
 # A daemon that does not do its work would look wonderfully light.
-if [[ -z "$MINIMAL" ]]; then
+if [[ -z "$KIND" ]]; then
   wait_for "receiving files" says files "receive: on" files
   wait_for "sending files" says files "send:    on" files
   wait_for "receiving notifications" says notifications "receive: on" notifications
@@ -242,9 +286,4 @@ for name in $DAEMONS; do
 done
 DAEMONS=""
 
-table="$(printf '%s\n' "| Check | Measured | Budget | Status |" "|---|---|---|---|" "${rows[@]}")"
-printf '%s\n' "$table"
-if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-  printf '## Budget: %s %s %s\n\n%s\n\n' "$OS" "$ARCH" "$MINIMAL" "$table" >> "$GITHUB_STEP_SUMMARY"
-fi
-exit "$failed"
+report
