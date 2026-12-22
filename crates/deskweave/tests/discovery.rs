@@ -193,23 +193,29 @@ fn after_a_failed_call_the_device_may_call_at_once() {
 /// Without this, two devices stay apart until one of them is started again.
 #[test]
 fn a_failed_call_is_tried_once_more() {
-    let pair = Pair::new('z');
-    let listener = pair.announce();
-    let start = Instant::now();
-    drop(Pair::answer(&listener));
-    drop(Pair::answer(&listener));
-    assert!(start.elapsed() >= Duration::from_millis(500));
-    thread::sleep(Duration::from_millis(900));
-    assert!(listener.accept().is_err(), "a third call");
+    // If both are calling, the higher ID goes first.
+    for (id, wait) in [('0', 500), ('z', 1100)] {
+        let pair = Pair::new(id);
+        let listener = pair.announce();
+        let start = Instant::now();
+        drop(Pair::answer(&listener));
+        drop(Pair::answer(&listener));
+        assert!(start.elapsed() >= Duration::from_millis(wait), "{id}");
+        thread::sleep(Duration::from_millis(1500));
+        assert!(listener.accept().is_err(), "a third call");
+    }
 
-    // Not if the device has called in between.
-    let pair = Pair::new('z');
+    // Not if the device has called in between. A firewall may keep our call open until then.
+    let pair = Pair::new('0');
     let listener = pair.announce();
-    drop(Pair::answer(&listener));
-    wait_until("the failed call", || pair.log_has(FAILED));
+    let call = Pair::answer(&listener);
+    thread::sleep(Duration::from_millis(600)); // now they are not at the same time
     let credentials = make_cert_with_cn(&pair.id);
     let capabilities = common::capabilities();
     let _link = RawLinkPeer::connect(&pair.daemon, &pair.id, "Peer", capabilities, credentials);
+    thread::sleep(Duration::from_millis(600)); // the failure is no longer that of a crossed call
+    drop(call);
+    wait_until("the failed call", || pair.log_has(FAILED));
     thread::sleep(Duration::from_millis(900));
     assert!(listener.accept().is_err());
 }
@@ -217,13 +223,22 @@ fn a_failed_call_is_tried_once_more() {
 /// The end of an old call says nothing about the one that runs now.
 #[test]
 fn an_old_call_that_fails_does_not_open_the_way_for_a_crossed_one() {
-    let pair = Pair::new('z');
-    let old = pair.daemon_calls();
-    thread::sleep(Duration::from_millis(600)); // one call to a device in 500 ms
-    let _new = pair.daemon_calls();
-    drop(old);
-    wait_until("the failed call", || pair.log_has(FAILED));
-    assert!(!pair.is_accepted(&mut pair.connect(), true));
+    for _ in 0..5 {
+        let pair = Pair::new('z');
+        let old = pair.daemon_calls();
+        thread::sleep(Duration::from_millis(600)); // one call to a device in 500 ms
+        let start = Instant::now();
+        let _new = pair.daemon_calls();
+        drop(old);
+        wait_until("the failed call", || pair.log_has(FAILED));
+        let accepted = pair.is_accepted(&mut pair.connect(), true);
+        // Later the calls are not crossed. A slow computer needs another try.
+        if start.elapsed() < Duration::from_millis(500) {
+            assert!(!accepted);
+            return;
+        }
+    }
+    panic!("this computer is too slow for this test");
 }
 
 /// The address in an mDNS answer can be that of somebody else.
@@ -239,20 +254,25 @@ fn announcements_cannot_make_us_flood_an_address_with_calls() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.set_nonblocking(true).expect("nonblocking");
     let port = listener.local_addr().expect("address").port();
-    let id = "z".repeat(32);
+    let id = "0".repeat(32);
     let ip = "127.0.0.1".parse().expect("address");
     let answer = deskweave::mdns::build_response(&id, "Peer", "phone", port, &[ip], 120);
     let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let announce = || udp.send_to(&answer, ("127.0.0.1", mdns_port));
+    announce().expect("announce");
+    drop(Pair::answer(&listener));
+    drop(Pair::answer(&listener)); // tried once more
+
     let mut calls = 0;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(1500) {
-        udp.send_to(&answer, ("127.0.0.1", mdns_port))
-            .expect("announce");
+    while start.elapsed() < Duration::from_millis(2500) {
+        announce().expect("announce");
         thread::sleep(Duration::from_millis(1));
         // Each call fails at once.
         calls += listener.accept().map_or(0, |_| 1);
     }
-    assert!((1..=6).contains(&calls), "{calls} calls");
+    let most = start.elapsed().as_millis() / 500 + 1;
+    assert!((1..=most).contains(&calls), "{calls} calls");
 }
 
 /// KDE Connect on Android sends this version as text.

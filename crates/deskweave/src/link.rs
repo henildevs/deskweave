@@ -118,7 +118,10 @@ pub async fn call(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, version: u1
 /// A firewall can end our call, while the device's own call was refused because of ours. So after a
 /// failed call there is one more, unless the device has called by then.
 pub async fn call_again(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, version: u16) {
-    tokio::time::sleep(CALL_AGAIN_AFTER).await;
+    // Of two calls at the same time the one from the lower ID wins, but it may be the one that
+    // cannot work. So the lower ID lets the other one go first.
+    let turn = if *ctx.identity.device_id < *id { 2 } else { 1 };
+    tokio::time::sleep(CALL_AGAIN_AFTER * turn).await;
     let may_call = {
         let mut reg = ctx.registry.borrow_mut();
         let is_calling = reg.device_id_limiter.limited(id.to_owned(), Instant::now());
