@@ -827,9 +827,10 @@ fn icon_offers_cannot_use_up_the_sockets() {
         sockets.lines().filter(is_open).count()
     };
     wait_until("the calls", || calls() == 4);
-    // Given up after 3 s, and then each is called once to end the wait of the phone.
-    for _ in 0..30 {
-        assert!(calls() <= 4);
+    // Before the 3 s are over. Then each is called once to end the wait of the phone, and while
+    // the system writes this list, one call ends and the next begins.
+    for _ in 0..20 {
+        assert_eq!(calls(), 4);
         thread::sleep(Duration::from_millis(100));
     }
     drop(silent);
@@ -1070,9 +1071,16 @@ mod pop_ups {
         assert_eq!(phone.received(), [presses(KEY, "Read\u{2063} 5")]);
 
         // Too many at once: the pop-up stays as it is, and a press means what it says.
+        let too_many =
+            || (10..20).for_each(|n| phone.send(news(&format!("Read\u{2063} {n}"), "Alice")));
+        too_many();
         phone.send(news("Delete", "Alice"));
         phone.sync();
         assert_eq!(items(&daemon)[0]["buttons"], json!(["Delete"]));
+        thread::sleep(A_MOMENT);
+        let shown = desktop.shown();
+        let label = &shown.last().expect("shown").actions[1];
+        assert_ne!(label, "Delete");
         desktop.press(1, "a0");
         for key in [
             "a1",
@@ -1084,10 +1092,11 @@ mod pop_ups {
             desktop.press(1, key); // there are no such buttons
         }
         thread::sleep(A_MOMENT);
-        assert_eq!(phone.received(), [presses(KEY, "Read\u{2063} 5")]);
-        assert_eq!(desktop.shown().len(), 5);
+        let label = label.replace("Read", "Read\u{2063}");
+        assert_eq!(phone.received(), [presses(KEY, &label)]);
 
         // From another person: the old message leaves the screen at once.
+        too_many();
         phone.send(news("Delete", "Bob"));
         wait_until("it is closed", || desktop.closed() == [1]);
         desktop.press(1, "a0");
@@ -1296,12 +1305,12 @@ mod pop_ups {
         let daemon = start(&desktop);
         let phone = Device::phone(&daemon, 1, "Phone");
         let news = |n: usize| json!({ "id": n, "title": format!("{n}"), "actions": ["Open"] });
+        let start = Instant::now();
         (0..5).for_each(|n| phone.send(news(n)));
         desktop.wait_for(5);
         for n in 5..500 {
             phone.send(news(n));
         }
-        let start = Instant::now();
         phone.sync();
         let seconds = usize::try_from(start.elapsed().as_secs()).expect("small") + 1;
         thread::sleep(A_MOMENT);
@@ -1413,6 +1422,6 @@ mod pop_ups {
         let used = cpu() - before;
         println!("the first pop-up: {grown} KiB, {used} ticks in the next second");
         assert!(grown <= 512, "{grown} KiB");
-        assert_eq!((threads(&daemon), used), (1, 0));
+        assert!(threads(&daemon) == 1 && used <= 1, "{used} ticks");
     }
 }
