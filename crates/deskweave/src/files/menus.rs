@@ -360,4 +360,38 @@ mod tests {
         sync("/bin/new", &[]);
         assert_eq!(names(), [mine, "mine"]);
     }
+
+    /// TwinDesk: linux/mesh/test/sendto-mesh.test.js, "unchanged, nothing is rewritten".
+    #[test]
+    fn entries_can_be_run_and_are_written_only_once() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let update = || {
+            sync(
+                tmp.path(),
+                tmp.path(),
+                |_| true,
+                "/bin/x",
+                &devices(&[(ID, "P")]),
+            )
+        };
+        update().expect("sync");
+        let old = std::time::SystemTime::UNIX_EPOCH;
+        let files = all_files(tmp.path());
+        for path in &files {
+            let mode = fs::metadata(path).expect("metadata").permissions().mode();
+            let is_nemo = path.ends_with(format!("nemo/actions/deskweave-send-{ID}.nemo_action"));
+            assert_eq!(mode & 0o100 != 0, !is_nemo, "{path:?}");
+            let file = fs::File::options().write(true).open(path).expect("open");
+            file.set_modified(old).expect("set time");
+        }
+        // A link to one of our files is the user's own.
+        let link = tmp.path().join("nautilus/scripts/Send to me");
+        std::os::unix::fs::symlink(&files[0], &link).expect("link");
+        update().expect("sync");
+        for path in &files {
+            let meta = fs::metadata(path).expect("metadata");
+            assert_eq!(meta.modified().expect("time"), old, "{path:?}");
+        }
+        assert!(fs::symlink_metadata(&link).is_ok());
+    }
 }

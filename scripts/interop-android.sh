@@ -537,6 +537,7 @@ echo "Step 11: deskweave sends three files to the phone"
 "$CLI_BIN" feature on files-send
 adb forward --remove tcp:1739  # deskweaved listens there now, and the phone connects to it
 adb reverse tcp:1739 tcp:1739
+adb shell "rm -f /sdcard/Download/to-phone-*"  # of an earlier run: the app would rename the new ones
 head -c 2000000 /dev/urandom > "${TMP_ROOT}/to-phone-1.bin"
 : > "${TMP_ROOT}/to-phone-2.txt"
 echo "third" > "${TMP_ROOT}/to-phone-3.txt"
