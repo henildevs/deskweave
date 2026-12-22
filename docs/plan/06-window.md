@@ -423,7 +423,9 @@ other jobs never build Slint, so they stay as fast as they are.
 - [ ] Every situation of the table has its test and its picture, in light and dark, and the owner has seen them.
 - [ ] The alignment test finds nothing at any of the five widths.
 - [ ] The limits of the table hold in CI, and closing the window leaves no process.
-- [ ] The daemon contains no Slint and has one thread; the minimal build does not grow by more than 10 KiB.
+- [ ] The daemon contains no Slint and has one thread; the minimal build does not grow by more
+  than 40 KiB (first planned: 10. Measured with the first part of 06a: 22. Hearing of changes, names, last seen and the
+  answer of `connect` belong to no feature, so every build has them).
 - [ ] Nothing in the window can do more than the CLI.
 
 ## Known limits

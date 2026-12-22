@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use log::warn;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::{fsutil, packet, tls};
 
@@ -45,50 +45,35 @@ impl TrustedDevice {
 
 pub const COLOURS: [&str; 6] = ["slate", "coral", "leaf", "sand", "sky", "plum"];
 
-#[derive(Serialize, Deserialize)]
-struct TrustRecord {
+#[derive(Serialize)]
+struct TrustRecord<'a> {
     #[serde(rename = "deviceId")]
-    device_id: String,
+    device_id: &'a str,
     #[serde(rename = "deviceName")]
-    device_name: String,
+    device_name: &'a str,
     #[serde(rename = "deviceType")]
-    device_type: String,
+    device_type: &'a str,
     #[serde(rename = "protocolVersion")]
     protocol_version: u16,
-    certificate: String,
+    certificate: &'a str,
     #[serde(rename = "pairedAt")]
     paired_at: i64,
-    // What cannot be read in these costs the field, and not the pairing.
-    #[serde(
-        rename = "lastAddress",
-        default,
-        skip_serializing_if = "Value::is_null"
-    )]
-    last_address: Value,
-    #[serde(default, deserialize_with = "list_or_nothing")]
-    allow: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    label: Value,
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    colour: Value,
-    #[serde(rename = "lastSeen", default, skip_serializing_if = "Value::is_null")]
-    last_seen: Value,
-}
-
-/// What is not a list allows nothing, and the device stays paired.
-fn list_or_nothing<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Vec<String>>, D::Error> {
-    let value = Value::deserialize(from)?;
-    let ids = value.as_array().into_iter().flatten();
-    Ok(Some(
-        ids.filter_map(Value::as_str).map(str::to_owned).collect(),
-    ))
+    #[serde(rename = "lastAddress", skip_serializing_if = "Option::is_none")]
+    last_address: Option<String>,
+    allow: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    colour: Option<&'a str>,
+    #[serde(rename = "lastSeen", skip_serializing_if = "Option::is_none")]
+    last_seen: Option<i64>,
 }
 
 pub struct TrustStore {
     dir: PathBuf,
     devices: BTreeMap<String, TrustedDevice>,
-    /// Those whose `last_seen` is not on the disk yet.
-    seen: BTreeSet<String>,
+    /// A `last_seen` from then on is not on the disk yet.
+    loaded_at: i64,
 }
 
 impl TrustStore {
@@ -119,21 +104,45 @@ impl TrustStore {
                     continue;
                 }
             };
-            let rec: TrustRecord = match serde_json::from_str(&contents) {
+            let rec: Value = match serde_json::from_str(&contents) {
                 Ok(r) => r,
                 Err(e) => {
                     warn!("failed to parse {}: {e}; skipping", path.display());
                     continue;
                 }
             };
-            if rec.device_id != stem || !packet::is_valid_device_id(&rec.device_id) {
+            let text = |field: &str| rec[field].as_str().map(str::to_owned);
+            let version = rec["protocolVersion"].as_u64();
+            let (
+                Some(device_id),
+                Some(device_name),
+                Some(device_type),
+                Some(cert_pem),
+                Some(protocol_version),
+                Some(paired_at),
+            ) = (
+                text("deviceId"),
+                text("deviceName"),
+                text("deviceType"),
+                text("certificate"),
+                version.and_then(|v| u16::try_from(v).ok()),
+                rec["pairedAt"].as_i64(),
+            )
+            else {
+                warn!(
+                    "failed to parse {}: a field is missing; skipping",
+                    path.display()
+                );
+                continue;
+            };
+            if device_id != stem || !packet::is_valid_device_id(&device_id) {
                 warn!(
                     "trust record {} deviceId does not match filename; skipping",
                     path.display()
                 );
                 continue;
             }
-            let cert_der = match CertificateDer::from_pem_slice(rec.certificate.as_bytes()) {
+            let cert_der = match CertificateDer::from_pem_slice(cert_pem.as_bytes()) {
                 Ok(c) => c,
                 Err(e) => {
                     warn!(
@@ -144,40 +153,42 @@ impl TrustStore {
                 }
             };
             let cn = tls::cert_device_id(cert_der.as_ref());
-            if cn.as_deref() != Some(rec.device_id.as_str()) {
+            if cn.as_deref() != Some(device_id.as_str()) {
                 warn!(
                     "trust record {} certificate CN does not match deviceId; skipping",
                     path.display()
                 );
                 continue;
             }
-            devices.insert(
-                rec.device_id.clone(),
-                TrustedDevice {
-                    device_id: rec.device_id,
-                    device_name: packet::sanitize_name(&rec.device_name),
-                    device_type: rec.device_type,
-                    protocol_version: rec.protocol_version,
-                    cert_der: cert_der.as_ref().to_vec(),
-                    cert_pem: rec.certificate,
-                    paired_at: rec.paired_at,
-                    last_address: serde_json::from_value(rec.last_address).ok(),
-                    allow: rec.allow,
-                    label: (rec.label.as_str())
-                        .map(packet::sanitize_name)
-                        .filter(|label| !label.is_empty()),
-                    colour: (rec.colour.as_str())
-                        .filter(|c| COLOURS.contains(c))
-                        .map(str::to_owned),
-                    last_seen: rec.last_seen.as_i64(),
-                },
-            );
+            // What cannot be read from here on costs the field, and not the pairing.
+            let ids = |ids: &Value| {
+                let ids = ids.as_array().into_iter().flatten();
+                ids.filter_map(Value::as_str).map(str::to_owned).collect()
+            };
+            let device = TrustedDevice {
+                device_name: packet::sanitize_name(&device_name),
+                device_type,
+                protocol_version,
+                cert_der: cert_der.as_ref().to_vec(),
+                cert_pem,
+                paired_at,
+                last_address: rec["lastAddress"].as_str().and_then(|a| a.parse().ok()),
+                // What is not a list allows nothing.
+                allow: rec.get("allow").map(ids),
+                label: (rec["label"].as_str())
+                    .map(packet::sanitize_name)
+                    .filter(|label| !label.is_empty()),
+                colour: text("colour").filter(|c| COLOURS.contains(&c.as_str())),
+                last_seen: rec["lastSeen"].as_i64(),
+                device_id: device_id.clone(),
+            };
+            devices.insert(device_id, device);
         }
 
         Ok(Self {
             dir,
             devices,
-            seen: BTreeSet::new(),
+            loaded_at: packet::now_secs(),
         })
     }
 
@@ -208,19 +219,19 @@ impl TrustStore {
     pub fn seen(&mut self, device_id: &str) {
         if let Some(device) = self.devices.get_mut(device_id) {
             device.last_seen = Some(packet::now_secs());
-            self.seen.insert(device_id.to_owned());
         }
     }
 
     /// When the daemon stops.
     pub fn save_seen(&mut self) {
-        for id in std::mem::take(&mut self.seen) {
+        let is_new = |d: &&TrustedDevice| d.last_seen >= Some(self.loaded_at);
+        let new: Vec<TrustedDevice> = self.devices.values().filter(is_new).cloned().collect();
+        for device in new {
             // A file that somebody took away to end the trust must not come back.
-            if let Some(device) = self.devices.get(&id).cloned()
-                && self.device_path(&id).exists()
+            if self.device_path(&device.device_id).exists()
                 && let Err(e) = self.save(device)
             {
-                warn!("failed to save when {id} was here: {e}");
+                warn!("failed to save when a device was here: {e}");
             }
         }
     }
@@ -234,18 +245,18 @@ impl TrustStore {
     pub fn save(&mut self, dev: TrustedDevice) -> io::Result<()> {
         let path = self.device_path(&dev.device_id);
         let rec = TrustRecord {
-            device_id: dev.device_id.clone(),
-            device_name: dev.device_name.clone(),
-            device_type: dev.device_type.clone(),
+            device_id: &dev.device_id,
+            device_name: &dev.device_name,
+            device_type: &dev.device_type,
             protocol_version: dev.protocol_version,
-            certificate: dev.cert_pem.clone(),
+            certificate: &dev.cert_pem,
             paired_at: dev.paired_at,
-            last_address: json!(dev.last_address),
+            last_address: dev.last_address.map(|a| a.to_string()),
             // Always there, so that the old switches count only once.
-            allow: Some(dev.allow.clone().unwrap_or_default()),
-            label: json!(dev.label),
-            colour: json!(dev.colour),
-            last_seen: json!(dev.last_seen),
+            allow: dev.allow.as_deref().unwrap_or_default(),
+            label: dev.label.as_deref(),
+            colour: dev.colour.as_deref(),
+            last_seen: dev.last_seen,
         };
         let bytes = serde_json::to_vec_pretty(&rec)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;

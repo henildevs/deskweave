@@ -55,11 +55,12 @@ impl Changes {
         let tell = async {
             let mut told = *counts.borrow_and_update();
             let mut line = json!({ "changed": TOPICS });
-            while writer
-                .write_all(format!("{line}\n").as_bytes())
-                .await
-                .is_ok()
-            {
+            // Not `format!`: that would bring a second way to write JSON into the program.
+            while let Ok(mut text) = serde_json::to_vec(&line) {
+                text.push(b'\n');
+                if writer.write_all(&text).await.is_err() {
+                    break;
+                }
                 tokio::time::sleep(PAUSE).await;
                 line = tokio::select! {
                     _ = counts.changed() => {
