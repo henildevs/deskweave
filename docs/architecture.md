@@ -211,7 +211,9 @@ goes over. The numbers live only in that script. Each plan says whether it chang
 budget is raised only by the architect, in the plan, with the reason.
 
 What it measures: stripped binary size, memory (RSS) after 10 s idle, CPU time used over 30 s
-idle, and on Linux the thread count.
+idle, and on Linux the thread count and the memory the daemon allocated itself (`RssAnon`). That
+last one is the strict limit. Total RSS also counts code pages, which the system shares and can
+drop, and varies from run to run; its limit is a backstop.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
 settings window under 30 MB; nothing at all for the media process while no session runs.
