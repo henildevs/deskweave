@@ -102,7 +102,8 @@ lane, which exists only for a device that may use `kvm-receive` or `kvm-send`.
 
 Verification code: compare both devices' `SubjectPublicKeyInfo` DER bytes lexicographically,
 compute SHA-256 of `greater || lesser || decimal_ascii(timestamp)`, take the first 8 hex
-characters in uppercase.
+characters in uppercase. These are 32 bits, as KDE Connect has it. So comparing the code stops somebody in the middle only
+if they cannot find a key with the same code: a good computer may need less than a minute for that, and can prepare it.
 
 **Our yes to our own request.** The protocol knows only one yes, that of the side that was asked. If our user has to
 compare the code too (`pair` with `"confirm": true` on the control socket), the yes that comes pairs nothing here yet:
@@ -120,7 +121,8 @@ compare the code too (`pair` with `"confirm": true` on the control socket), the 
 **Who wrongly believes that we are paired** hears `false`: at the start of the next link if we unpaired it while it was
 away. So if a user takes a yes back while there is no link, and ours comes after it, we are paired alone only until the
 next link. If we were started anew since, it hears `false` after its first packet that only a paired device may send. KDE
-Connect answers the same.
+Connect answers the same. Also a `false` that we wrote to a link that was already dead, without either side knowing it yet,
+is heard only then.
 
 ### Ping packet (`kdeconnect.ping`)
 
