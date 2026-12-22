@@ -11,7 +11,7 @@ use common::{DaemonGuard, DaemonOptions};
 use deskweave_core::ipc::ErrorCode;
 use serde_json::{Map, Value, json};
 
-#[cfg(any(feature = "clipboard", feature = "kvm"))]
+#[cfg(any(feature = "clipboard", all(feature = "kvm", target_os = "linux")))]
 const ID: &str = "0123456789abcdef0123456789abcdef";
 
 fn state(d: &DaemonGuard, id: &str) -> String {

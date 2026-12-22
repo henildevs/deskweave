@@ -2028,9 +2028,9 @@ fn short_payload_leaves_clipboard_unchanged() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_tiff_is_sent_as_valid_png() {
-    let Some(mode) = require_mode("macos_tiff_is_sent_as_valid_png") else {
+    if require_mode("macos_tiff_is_sent_as_valid_png").is_none() {
         return;
-    };
+    }
     let _guard = CLIP_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
