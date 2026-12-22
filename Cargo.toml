@@ -9,8 +9,9 @@ license = "GPL-3.0-only"
 rust-version = "1.100"
 repository = "https://github.com/henildevs/deskweave"
 
-# Our own code: small instead of fast saves 900 KB, and no transfer got slower. It has to be set
-# here: with a line for our package below, Cargo leaves the symbols in the program.
+# Our own code: small instead of fast saves 900 KB, with no difference in the processor time of
+# transfers and the pointer that we could measure. It has to be set here: with a line for our
+# package below, Cargo leaves the symbols in the program.
 [profile.release]
 opt-level = "s"
 lto = "fat"
