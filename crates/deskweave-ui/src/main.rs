@@ -313,10 +313,6 @@ impl Desk {
         let all = &self.all;
         let is_waiting = |d: &&Value| d["verification"].is_string();
         let asks = |d: &&Value| d["pair_state"] == "requested_by_peer" && is_waiting(d);
-        let is_new = |d: &&Value| {
-            let skip = self.skip.iter().any(|id| d["id"] == *id);
-            d["paired"] == false && !skip
-        };
         let asking = entries(all).find(asks).cloned();
         if let Some(device) = asking
             && !matches!(
@@ -349,12 +345,8 @@ impl Desk {
             }
             Found(_) if device["connected"] != true => self.open = Open::Pair(Looking),
             Looking | Found(_) | Stopped(.., Some(_)) => {
-                let clock = |d: &&Value| d["why"] == "clock" && is_new(d);
-                let there =
-                    |d: &&Value| d["connected"] == true && is_new(d) && !answers::is_phone(d);
-                let found = |device: &Value| answers::other(all, &answers::text(&device["id"]));
-                let clock = entries(all).find(clock).map(found);
-                let there = entries(all).find(there).map(found);
+                let clock = self.found(|d| d["why"] == "clock");
+                let there = self.found(|d| d["connected"] == true && !answers::is_phone(d));
                 if let Some(it) = clock {
                     self.skip.push(it.id.clone());
                     self.stopped(it, "clock", "", None);
@@ -384,6 +376,14 @@ impl Desk {
             }
             _ => {}
         }
+    }
+
+    /// The first device that is not connected with us and that nobody said no to.
+    fn found(&self, is_it: impl Fn(&Value) -> bool) -> Option<Other> {
+        let is_new = |d: &&Value| !self.skip.iter().any(|id| d["id"] == *id);
+        let mut new = entries(&self.all).filter(is_new);
+        let device = new.find(|d| d["paired"] == false && is_it(d))?;
+        Some(answers::other(&self.all, &answers::text(&device["id"])))
     }
 
     fn code(&mut self, device: Value) {
@@ -619,8 +619,7 @@ impl Desk {
             return self.call(&typed.clone());
         }
         self.skip.push(found);
-        let left = |d: &Value| d["paired"] == false && !self.skip.iter().any(|id| d["id"] == *id);
-        if !entries(&self.all).any(left) {
+        if self.found(|d| !answers::is_phone(d)).is_none() {
             self.skip.clear();
         }
         self.open = Open::Pair(Step::Looking);
@@ -974,12 +973,23 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_is_not_another_computer() {
-        let device = json!({ "id": "b", "name": "Pixel", "type": "phone", "paired": false,
-            "connected": true, "pair_state": "not_paired" });
-        let mut desk = desk(Step::Looking, device);
+    fn looking_again_goes_through_all_computers() {
+        let device = |id: &str, kind: &str| {
+            json!({ "id": id, "name": id, "type": kind, "paired": false, "connected": true,
+                "pair_state": "not_paired" })
+        };
+        let mut desk = desk(Step::Looking, device("phone", "phone"));
         desk.follow();
         assert!(desk.open == Open::Pair(Step::Looking));
+        for id in ["a", "b"] {
+            let devices = desk.all["devices"]["devices"].as_array_mut();
+            devices.expect("a list").push(device(id, "laptop"));
+        }
+        for id in ["a", "b", "a", "b"] {
+            desk.look(opened(&desk.open));
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == id));
+        }
     }
 
     /// The link starts again after a change; until then nothing flickers.
