@@ -127,8 +127,19 @@ fn a_wrong_request_changes_nothing() {
     for verb in ["allow", "deny"] {
         let expected = (ErrorCode::BadState, "not paired".to_owned());
         assert_eq!(fails(&d, verb, files.clone()), expected);
+        let out = d.run_cli(&[verb, "one", "files"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr, "error: not paired\n", "by its name");
     }
     peer.pair(&d);
+    // A stranger can take any name.
+    let (cert, key) = make_cert_with_cn(OTHER);
+    let _stranger = common::until_some("a link", || {
+        let cert = (cert.clone(), key.clone_key());
+        RawLinkPeer::try_connect(&d, OTHER, "One", capabilities(), cert)
+    });
+    d.wait_for_link(OTHER);
+    d.choose("deny", "one", &["files"]);
     for (args, code, says) in [
         (json!({ "features": ["files"] }), ErrorCode::BadArgs, "'id'"),
         (json!({ "id": ID }), ErrorCode::BadArgs, "clipboard, files"),
@@ -158,7 +169,7 @@ fn a_wrong_request_changes_nothing() {
             "'mdns'",
         ),
         (
-            json!({ "id": OTHER, "features": ["files"] }),
+            json!({ "id": "f".repeat(32), "features": ["files"] }),
             ErrorCode::NotFound,
             "device",
         ),

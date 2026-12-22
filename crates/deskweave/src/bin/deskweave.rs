@@ -219,15 +219,18 @@ fn ambiguous(error: &str, devices: &[&Value]) -> ExitCode {
     ExitCode::from(1)
 }
 
-/// The ID of the device that the user means, for `kvm place`, `send`, `allow` and `deny` (only a
-/// paired one) and `kvm unplace`. What fits none goes to the daemon as it is, which says what is
-/// wrong.
+/// The ID of the device that the user means, for `kvm place`, `send`, `allow` and `deny` (a paired
+/// one, if there is one) and `kvm unplace`. What fits none goes to the daemon as it is, which says
+/// what is wrong.
 fn device_id(sock_path: &Path, cmd: &str, word: &str) -> Result<String, ExitCode> {
     let result = call_daemon(sock_path, "devices", Map::new())?;
-    let devices = result["devices"].as_array().into_iter().flatten();
-    let devices = devices.filter(|d| cmd == "unplace" || d["paired"] == true);
-    let devices: Vec<Value> = devices.cloned().collect();
-    match find(&devices, cmd, word)[..] {
+    let devices = result["devices"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut meant = find(devices, cmd, word);
+    let is_paired = |d: &&Value| d["paired"] == true;
+    if cmd != "unplace" && meant.iter().any(is_paired) {
+        meant.retain(is_paired);
+    }
+    match meant[..] {
         [] => Ok(word.to_owned()),
         [dev] => Ok(text(dev, "id").to_owned()),
         ref several => Err(ambiguous(SAME_NAME, several)),
