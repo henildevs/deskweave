@@ -6,6 +6,7 @@ pub mod devices;
 pub mod discovery;
 pub mod fsutil;
 pub mod identity;
+pub mod kvm;
 pub mod limits;
 pub mod link;
 pub mod mdns;
