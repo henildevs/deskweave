@@ -366,7 +366,7 @@ pub struct KvmManager {
     backend: Backend,
     /// A backend is being opened in the background; its result comes as `BackendOpened`.
     opening: bool,
-    /// Answers to `receive on`, held until the backend is open.
+    /// Answers to a change, held until the backend is open.
     waiting: Vec<oneshot::Sender<Value>>,
     ctl_tx: UnboundedSender<KvmCtl>,
     pub lane_socket: Option<Rc<UdpSocket>>,

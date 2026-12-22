@@ -155,19 +155,23 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   probes, plus `TCP_USER_TIMEOUT` 60 s on Linux. This follows TwinDesk's quiet links
   (`shared/quiet.js`).
 - **Lazy features.** Every feature except mDNS is off on a new install (without mDNS, computers
-  do not find each other on networks that filter broadcasts). A feature that is off starts no
-  task, opens no socket and loads nothing heavy. This follows TwinDesk's
+  do not find each other on networks that filter broadcasts). A feature runs only if at least one
+  paired device may use it (plan 05c). One that is off starts no task, opens no socket and loads nothing heavy. This follows TwinDesk's
   `shared/test/lazy-features.js` rule.
-- **Feature switches, in three layers (plan 05).** Every feature is listed once in
+- **Features, in three layers (plans 05 and 05c).** Every feature is listed once in
   `features.rs`. It can be:
   - left out of the build with its Cargo feature (saves size and code memory; official builds
     include all);
-  - switched on or off by the user at runtime (saves CPU and allocated memory);
+  - allowed by the user for each paired device, nothing at first (what no device may use costs no
+    CPU and no allocated memory). Only `mdns` belongs to no device and has a switch;
   - locked off by an administrator in a root-owned policy file. A policy can only turn
     features off.
 
-  `Features::config` is the only gate, and `change_section` in `daemon.rs` the only place that
-  changes a switch. For users: [features.md](features.md).
+  `Features::allows(device, feature)` is the only function that decides, for each packet both ways,
+  each payload, the UDP lane, the lists of a link and what runs at all (`Features::config`). The
+  choice is in the trust file of the device, and `set_allowed` in `daemon.rs` is the only place that
+  changes it. A change closes the link of the device, so all that belongs to a link ends in the way
+  it always does. For users: [features.md](features.md).
 
   The core cannot be switched off: identity, discovery broadcast, links, pairing and the
   control socket. Payload transfer is built when a feature that uses it is built.
