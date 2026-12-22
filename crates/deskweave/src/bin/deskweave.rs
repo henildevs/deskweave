@@ -26,7 +26,10 @@ Commands:
   unpair <device>     Unpair a paired device
   ping <device>       Send a ping to a paired device
   clipboard [on|off|images on|off]  Show or toggle clipboard sync or images
-  files                             Show received files, links and texts
+  send <device> <file or link>...   Send files and links to a paired device
+       After --, everything is a file. \"sent\": all bytes left this computer; the other device
+       does not confirm that it saved them. --no-wait after \"send\": do not wait for the end.
+  files                             Show received files, links and texts, and what is sent
   files folder <path>|default       Choose the folder for received files
   files cancel <number>             Stop a transfer
   files text                        Print the last received text
@@ -44,13 +47,25 @@ To accept, type the code that the other device shows:  deskweave accept <code>";
 const MIN_ID_LEN: usize = 32;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// `send` waits for the disk: one that sleeps needs some time.
+const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 enum SendError {
     NotRunning,
     BadResponse,
+    TooLong,
     Io(std::io::Error),
+}
+
+fn answer_timeout(cmd: &str) -> Duration {
+    if cmd == "send" {
+        SEND_TIMEOUT
+    } else {
+        IO_TIMEOUT
+    }
 }
 
 fn send_request(
@@ -58,6 +73,15 @@ fn send_request(
     cmd: &str,
     args: Map<String, Value>,
 ) -> Result<Response, SendError> {
+    let req = Request {
+        id: 1,
+        cmd: cmd.to_owned(),
+        args,
+    };
+    let encoded = ipc::encode_request(&req);
+    if encoded.len() > ipc::MAX_LINE {
+        return Err(SendError::TooLong);
+    }
     let mut stream = match UnixStream::connect(sock_path) {
         Ok(s) => s,
         Err(e) if e.kind() == ErrorKind::ConnectionRefused || e.kind() == ErrorKind::NotFound => {
@@ -67,18 +91,12 @@ fn send_request(
     };
 
     stream
-        .set_read_timeout(Some(IO_TIMEOUT))
+        .set_read_timeout(Some(answer_timeout(cmd)))
         .map_err(SendError::Io)?;
     stream
         .set_write_timeout(Some(IO_TIMEOUT))
         .map_err(SendError::Io)?;
 
-    let req = Request {
-        id: 1,
-        cmd: cmd.to_owned(),
-        args,
-    };
-    let encoded = ipc::encode_request(&req);
     stream.write_all(&encoded).map_err(SendError::Io)?;
     stream.flush().map_err(SendError::Io)?;
 
@@ -103,9 +121,14 @@ fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<
             eprintln!("error: bad response from deskweaved");
             return Err(ExitCode::from(1));
         }
+        Err(SendError::TooLong) => {
+            eprintln!("error: these are too many at once; nothing was sent");
+            return Err(ExitCode::from(1));
+        }
         Err(SendError::Io(e)) => {
             if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut {
-                eprintln!("error: deskweaved did not answer within 5 s");
+                let seconds = answer_timeout(cmd).as_secs();
+                eprintln!("error: deskweaved did not answer within {seconds} s");
             } else {
                 eprintln!("error: {e}");
             }
@@ -118,7 +141,7 @@ fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<
             .error
             .map(|e| e.message)
             .unwrap_or_else(|| "unknown error".to_owned());
-        eprintln!("error: {msg}");
+        eprintln!("error: {}", for_terminal(&msg));
         return Err(ExitCode::from(1));
     }
 
@@ -178,7 +201,7 @@ fn ambiguous(error: &str, devices: &[&Value]) -> ExitCode {
     ExitCode::from(1)
 }
 
-/// The ID of the device that the user means, for `kvm place` (only a paired one) and `kvm
+/// The ID of the device that the user means, for `kvm place` and `send` (only a paired one) and `kvm
 /// unplace`. What fits none goes to the daemon as it is, which says what is wrong.
 fn device_id(sock_path: &Path, cmd: &str, word: &str) -> Result<String, ExitCode> {
     let result = call_daemon(sock_path, "devices", Map::new())?;
@@ -480,23 +503,27 @@ fn feature_state(entry: &Value) -> Option<String> {
     })
 }
 
+fn files_done(t: &Value) -> String {
+    let number = |key: &str| t[key].as_u64().unwrap_or(0);
+    let total = t["bytes"].as_u64();
+    let total = total.map_or(String::new(), |total| format!(" of {total}"));
+    let (files_done, files) = (number("filesDone"), number("files"));
+    let done = number("bytesDone");
+    format!("{files_done} of {files} files, {done}{total} bytes")
+}
+
 fn print_transfer(t: &Value) {
     let text = |key: &str| t[key].as_str().unwrap_or("?").to_owned();
     let number = |key: &str| t[key].as_u64().unwrap_or(0);
     let what = match t["kind"].as_str() {
         Some("link") => text("url"),
         Some("text") => format!("text, {} bytes", number("bytes")),
-        _ => {
-            let total = t["bytes"].as_u64();
-            let total = total.map_or(String::new(), |total| format!(" of {total}"));
-            let done = number("bytesDone");
-            let (files_done, files) = (number("filesDone"), number("files"));
-            format!("{files_done} of {files} files, {done}{total} bytes")
-        }
+        _ => files_done(t),
     };
-    println!("{:<4} {:<10} {what}", number("id"), text("state"));
+    let (id, direction, state) = (number("id"), text("direction"), text("state"));
+    println!("{id:<4} {direction:<3} {state:<10} {what}");
     if let Some(error) = t["error"].as_str() {
-        println!("     {error}");
+        println!("     {}", for_terminal(error));
     }
     for file in t["received"].as_array().into_iter().flatten() {
         let note = if file["sizeUnknown"] == true {
@@ -513,8 +540,14 @@ fn cmd_files(sock_path: &Path, args: Map<String, Value>) -> ExitCode {
         Ok(r) => r,
         Err(code) => return code,
     };
-    let on = result["receive"] == true;
-    println!("receive: {}", if on { "on" } else { "off" });
+    for switch in ["receive", "send"] {
+        let on = result[switch] == true;
+        println!(
+            "{:<8} {}",
+            format!("{switch}:"),
+            if on { "on" } else { "off" }
+        );
+    }
     println!("folder:  {}", result["folder"].as_str().unwrap_or("none"));
     let transfers = result["transfers"].as_array();
     transfers.into_iter().flatten().for_each(print_transfer);
@@ -522,6 +555,90 @@ fn cmd_files(sock_path: &Path, args: Map<String, Value>) -> ExitCode {
         println!("the last text: deskweave files text");
     }
     ExitCode::SUCCESS
+}
+
+/// `send [--no-wait] <device> <file or link>...`. After `--`, everything is a file.
+fn cmd_send(sock_path: &Path, args: &[&str]) -> ExitCode {
+    let (wait, args) = match args {
+        ["--no-wait", rest @ ..] => (false, rest),
+        all => (true, all),
+    };
+    let [device, items @ ..] = args else {
+        return missing_arg();
+    };
+    if items.iter().all(|item| *item == "--") {
+        return missing_arg();
+    }
+    let (mut paths, mut urls, mut only_files) = (Vec::new(), Vec::new(), false);
+    for item in items {
+        if !only_files && *item == "--" {
+            only_files = true;
+        } else if !only_files && (item.starts_with("http://") || item.starts_with("https://")) {
+            urls.push(*item);
+        } else {
+            // The daemon has another working folder.
+            let path = std::path::absolute(item).map(PathBuf::into_os_string);
+            match path.map(std::ffi::OsString::into_string) {
+                Ok(Ok(path)) => paths.push(path),
+                _ => {
+                    eprintln!("error: '{}' cannot be sent", for_terminal(item));
+                    return ExitCode::from(1);
+                }
+            }
+        }
+    }
+    let id = match device_id(sock_path, "send", device) {
+        Ok(id) => id,
+        Err(code) => return code,
+    };
+    let args = json!({ "id": id, "paths": paths, "urls": urls });
+    let args = args.as_object().cloned().unwrap_or_default();
+    let result = match call_daemon(sock_path, "send", args) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    match result["transfer"].as_u64() {
+        None => println!("sent"),
+        Some(id) if wait => return watch_sending(sock_path, id),
+        Some(id) => println!("transfer {id} started"),
+    }
+    ExitCode::SUCCESS
+}
+
+/// Shows a transfer until it ends.
+fn watch_sending(sock_path: &Path, id: u64) -> ExitCode {
+    let show = std::io::stdout().is_terminal();
+    println!("transfer {id} started. Ctrl-C ends only this display. To stop it, type:");
+    println!("  deskweave files cancel {id}");
+    loop {
+        let result = match call_daemon(sock_path, "files", Map::new()) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        let transfers = result["transfers"].as_array().into_iter().flatten();
+        let Some(t) = transfers.into_iter().find(|t| t["id"] == id) else {
+            eprintln!("error: the transfer is gone; sending may have been turned off");
+            return ExitCode::from(1);
+        };
+        let state = text(t, "state");
+        if show {
+            print!("\r\x1b[K{state}: {}", files_done(t));
+            let _ = std::io::stdout().flush();
+        }
+        if !matches!(state, "waiting" | "running") {
+            if show {
+                println!();
+            }
+            if state == "done" {
+                println!("sent {} files", t["files"]);
+                return ExitCode::SUCCESS;
+            }
+            let error = t["error"].as_str().unwrap_or("it was cancelled");
+            eprintln!("error: {}", for_terminal(error));
+            return ExitCode::from(1);
+        }
+        thread::sleep(PROGRESS_INTERVAL);
+    }
 }
 
 fn cmd_files_folder(sock_path: &Path, folder: &str) -> ExitCode {
@@ -620,7 +737,15 @@ fn missing_arg() -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = std::env::args_os().skip(1).map(|arg| arg.into_string());
+    let args: Vec<String> = match args.collect() {
+        Ok(args) => args,
+        Err(arg) => {
+            let arg = for_terminal(&arg.to_string_lossy());
+            eprintln!("error: '{arg}' is not valid UTF-8");
+            return ExitCode::from(2);
+        }
+    };
     if args.is_empty() {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -723,6 +848,10 @@ fn main() -> ExitCode {
         },
         ["clipboard", "images", "off"] => match sock_path() {
             Ok(p) => cmd_clipboard(&p, None, Some(false)),
+            Err(code) => code,
+        },
+        ["send", args @ ..] => match sock_path() {
+            Ok(p) => cmd_send(&p, args),
             Err(code) => code,
         },
         ["files"] => match sock_path() {

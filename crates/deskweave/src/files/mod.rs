@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Receiving files, links and texts from paired devices (`kdeconnect.share.request`). Nothing that
-//! arrives is ever opened.
+//! Files, links and texts from and to paired devices (`kdeconnect.share.request`). Nothing that
+//! arrives is ever opened. This is the list of transfers, and receiving; `send.rs` is sending.
 
 pub mod disk;
 pub mod name;
+mod send;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -112,7 +113,14 @@ struct Received {
     size_unknown: bool,
 }
 
-/// Files that were sent together.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    In,
+    Out,
+}
+use Direction::{In, Out};
+
+/// Files that are sent together.
 struct Batch {
     files: u64,
     files_done: u64,
@@ -151,11 +159,21 @@ enum What {
 struct Transfer {
     id: u64,
     device: String,
+    direction: Direction,
     /// Unix time in ms.
     at: i64,
     progress: Progress,
     error: Option<String>,
     what: What,
+    /// Only while files are sent. It ends with this.
+    sending: Option<send::Sending>,
+}
+
+impl Transfer {
+    /// Whether it still goes on, from or to this device.
+    fn is_active(&self, device: &str, direction: Direction) -> bool {
+        self.progress.is_active() && self.direction == direction && self.device == device
+    }
 }
 
 #[derive(Default)]
@@ -163,19 +181,22 @@ struct State {
     last_id: u64,
     /// The oldest first.
     transfers: VecDeque<Transfer>,
+    /// Those that send to us now.
     devices: HashMap<String, Device>,
 }
 
 impl State {
-    fn add(&mut self, device: &str, progress: Progress, what: What) -> u64 {
+    fn add(&mut self, device: &str, direction: Direction, progress: Progress, what: What) -> u64 {
         self.last_id += 1;
         self.transfers.push_back(Transfer {
             id: self.last_id,
             device: device.to_owned(),
+            direction,
             at: packet::now_millis(),
             progress,
             error: None,
             what,
+            sending: None,
         });
         self.forget_old();
         self.last_id
@@ -202,13 +223,9 @@ impl State {
     /// The batch of this device that still expects files.
     fn open_batch(&mut self, device: &str) -> Option<(u64, &mut Batch)> {
         self.transfers.iter_mut().rev().find_map(|t| {
-            let id = t.id;
+            let (id, is_active) = (t.id, t.is_active(device, In));
             match &mut t.what {
-                What::Files(b)
-                    if t.progress.is_active() && t.device == device && b.expects_more() =>
-                {
-                    Some((id, b))
-                }
+                What::Files(b) if is_active && b.expects_more() => Some((id, b)),
                 _ => None,
             }
         })
@@ -219,6 +236,7 @@ impl State {
         if let Some(mut t) = at.and_then(|at| self.transfers.remove(at)) {
             t.progress = progress;
             t.error = error;
+            t.sending = None;
             if let What::Files(batch) = &mut t.what {
                 batch.name = None;
                 batch.waiting = 0;
@@ -234,7 +252,7 @@ impl State {
     fn end_overdue(&mut self, gap: Duration) {
         let overdue = |t: &Transfer| match &t.what {
             What::Files(b)
-                if t.progress.is_active() && b.is_idle() && b.last_end.elapsed() >= gap =>
+                if t.is_active(&t.device, In) && b.is_idle() && b.last_end.elapsed() >= gap =>
             {
                 Some((t.id, b.left_out))
             }
@@ -251,10 +269,18 @@ impl State {
         }
     }
 
-    /// Ends everything that a device sends us now.
-    fn end_device(&mut self, device: &str, progress: Progress, error: Option<&str>) {
-        self.devices.remove(device);
-        let active = |t: &&Transfer| t.progress.is_active() && t.device == device;
+    /// Ends everything that a device sends us now, or we it.
+    fn end_device(
+        &mut self,
+        device: &str,
+        direction: Direction,
+        progress: Progress,
+        error: Option<&str>,
+    ) {
+        if direction == In {
+            self.devices.remove(device);
+        }
+        let active = |t: &&Transfer| t.is_active(device, direction);
         let ids: Vec<u64> = self.transfers.iter().filter(active).map(|t| t.id).collect();
         for id in ids {
             self.end(id, progress, error.map(str::to_owned));
@@ -289,7 +315,7 @@ impl State {
                 if waiting > 0 {
                     let mut rest = new_batch(missing, None);
                     rest.waiting = waiting;
-                    let rest = self.add(&device, Progress::Waiting, What::Files(rest));
+                    let rest = self.add(&device, In, Progress::Waiting, What::Files(rest));
                     let entries = self.devices.get_mut(&device);
                     for entry in entries.into_iter().flat_map(|d| &mut d.waiting) {
                         if entry.transfer == id {
@@ -316,12 +342,11 @@ fn new_batch(files: u64, bytes: Option<u64>) -> Batch {
     }
 }
 
-/// What exists only while receiving is on.
+/// What exists only while receiving is on, or sending.
 struct Running {
     /// Each task and each disk job has a copy. When the last one is gone, all have ended.
     guard: mpsc::Sender<()>,
     all_ended: mpsc::Receiver<()>,
-    _events: Task<()>,
 }
 
 pub struct Files {
@@ -330,7 +355,10 @@ pub struct Files {
     batch_gap: Duration,
     folder: RefCell<String>,
     state: RefCell<State>,
-    running: RefCell<Option<Running>>,
+    /// One for each direction.
+    running: RefCell<[Option<Running>; 2]>,
+    /// Listens to the devices while one of the two runs.
+    events: RefCell<Option<Task<()>>>,
 }
 
 impl Files {
@@ -349,23 +377,32 @@ impl Files {
             batch_gap,
             folder: RefCell::new(cfg.folder),
             state: RefCell::default(),
-            running: RefCell::new(None),
+            running: RefCell::default(),
+            events: RefCell::default(),
         });
-        if cfg.receive {
-            files.turn_on();
+        for (direction, on) in [(In, cfg.receive), (Out, cfg.send)] {
+            if on {
+                files.turn_on(direction);
+            }
         }
         files
     }
 
-    /// Brings receiving to these settings. Returns a warning if the disk did not let go in time.
+    /// Applies these settings. Returns a warning if the disk did not let go in time.
     pub async fn apply(self: &Rc<Self>, cfg: FilesConfig) -> Option<String> {
         *self.folder.borrow_mut() = cfg.folder;
-        if cfg.receive {
-            self.turn_on();
-        } else if !self.turn_off(OFF_WAIT).await {
-            return Some("the disk is slow; a partial file is deleted when it answers".to_owned());
+        let mut warning = None;
+        for (direction, on, slow) in [
+            (In, cfg.receive, "a partial file is deleted"),
+            (Out, cfg.send, "a file is closed"),
+        ] {
+            if on {
+                self.turn_on(direction);
+            } else if !self.turn_off(direction, OFF_WAIT).await {
+                warning = Some(format!("the disk is slow; {slow} when it answers"));
+            }
         }
-        None
+        warning
     }
 
     pub async fn is_folder(path: &str) -> bool {
@@ -375,56 +412,78 @@ impl Files {
     }
 
     pub async fn stop(&self) {
-        self.turn_off(EXIT_WAIT).await;
+        tokio::join!(self.turn_off(In, EXIT_WAIT), self.turn_off(Out, EXIT_WAIT));
     }
 
-    fn turn_on(self: &Rc<Self>) {
-        if self.running.borrow().is_some() {
+    /// For a new task or disk job. `None`: this direction is off.
+    fn guard(&self, direction: Direction) -> Option<mpsc::Sender<()>> {
+        let running = &self.running.borrow()[direction as usize];
+        running.as_ref().map(|r| r.guard.clone())
+    }
+
+    fn turn_on(self: &Rc<Self>, direction: Direction) {
+        if self.guard(direction).is_some() {
             return;
         }
         let (guard, all_ended) = mpsc::channel(1);
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        self.ctx.registry.borrow_mut().set_files_tx(Some(tx));
-        let (chosen, held) = (self.folder.borrow().clone(), guard.clone());
+        if direction == In {
+            self.sweep(guard.clone());
+        }
+        self.running.borrow_mut()[direction as usize] = Some(Running { guard, all_ended });
+        let mut events = self.events.borrow_mut();
+        if events.is_none() {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            self.ctx.registry.borrow_mut().set_files_tx(Some(tx));
+            let this = Rc::clone(self);
+            *events = Some(Task(tokio::task::spawn_local(async move {
+                while let Some(event) = rx.recv().await {
+                    this.on_event(event);
+                }
+            })));
+        }
+    }
+
+    fn sweep(&self, guard: mpsc::Sender<()>) {
+        let chosen = self.folder.borrow().clone();
         let clean_up = move || {
             if let Err(e) = disk::folder(&chosen).and_then(|folder| disk::sweep(&folder)) {
                 debug!("files: no look for old partial files: {}", e.kind());
             }
-            drop(held);
+            drop(guard);
         };
         disk::spawn(&Handle::current(), Box::new(clean_up));
-        let this = Rc::clone(self);
-        let events = tokio::task::spawn_local(async move {
-            while let Some(event) = rx.recv().await {
-                this.on_event(event);
-            }
-        });
-        *self.running.borrow_mut() = Some(Running {
-            guard,
-            all_ended,
-            _events: Task(events),
-        });
     }
 
-    /// Ends every transfer and forgets them. `false`: the disk did not answer in time.
-    async fn turn_off(&self, wait: Duration) -> bool {
-        self.ctx.registry.borrow_mut().set_files_tx(None);
-        let Some(running) = self.running.borrow_mut().take() else {
+    /// Ends every transfer in this direction and forgets them. `false`: the disk did not answer in
+    /// time.
+    async fn turn_off(&self, direction: Direction, wait: Duration) -> bool {
+        let running = self.running.borrow_mut()[direction as usize].take();
+        if self.running.borrow().iter().all(Option::is_none) {
+            self.ctx.registry.borrow_mut().set_files_tx(None);
+            self.events.take();
+        }
+        let Some(mut running) = running else {
             return true;
         };
-        let mut all_ended = running.all_ended;
-        drop((running.guard, running._events));
-        let last_id = self.state.borrow().last_id;
-        *self.state.borrow_mut() = State {
-            last_id,
-            ..State::default()
-        };
-        tokio::time::timeout(wait, all_ended.recv()).await.is_ok()
+        {
+            let mut state = self.state.borrow_mut();
+            state.transfers.retain(|t| t.direction != direction);
+            state.transfers.shrink_to_fit();
+            if direction == In {
+                state.devices = HashMap::new();
+            }
+        }
+        drop(running.guard);
+        let ended = tokio::time::timeout(wait, running.all_ended.recv());
+        ended.await.is_ok()
     }
 
     fn on_event(self: &Rc<Self>, event: FilesEvent) {
         self.state.borrow_mut().end_overdue(self.batch_gap);
         match event {
+            FilesEvent::Packet { device_id, .. } if self.guard(In).is_none() => {
+                debug!("files: ignoring a packet from {device_id}, receiving is off");
+            }
             FilesEvent::Packet {
                 device_id,
                 peer_ip,
@@ -446,11 +505,14 @@ impl Files {
             }
             FilesEvent::Unpaired { device_id } => {
                 let mut state = self.state.borrow_mut();
-                state.end_device(
-                    &device_id,
-                    Progress::Failed,
-                    Some("the device was unpaired"),
-                );
+                let why = Some("the device was unpaired");
+                state.end_device(&device_id, In, Progress::Failed, why);
+                state.end_device(&device_id, Out, Progress::Failed, why);
+            }
+            FilesEvent::LinkLost { device_id } => {
+                let mut state = self.state.borrow_mut();
+                let why = Some("the connection to the device was lost");
+                state.end_device(&device_id, Out, Progress::Failed, why);
             }
         }
     }
@@ -477,28 +539,24 @@ impl Files {
             bytes: text.len(),
             text: Some(text.to_owned()),
         };
-        state.add(device, Progress::Done, what);
+        state.add(device, In, Progress::Done, what);
         self.ctx.registry.borrow().put_on_clipboard(text);
     }
 
     fn add_link(&self, device: &str, url: &str) {
-        let is_web = url.starts_with("http://") || url.starts_with("https://");
-        if !is_web
-            || url.len() > MAX_URL_BYTES
-            || url.chars().any(|c| c.is_control() || name::hides_text(c))
-        {
+        if !is_link(url) {
             warn!("files: a link from {device} is not a web address");
             return;
         }
         info!("files: received a link from {device}");
         let mut state = self.state.borrow_mut();
-        state.add(device, Progress::Done, What::Link(url.to_owned()));
+        state.add(device, In, Progress::Done, What::Link(url.to_owned()));
         self.ctx.registry.borrow().put_on_clipboard(url);
     }
 
     fn update_batch(&self, device: &str, packet: &Packet) {
         let mut state = self.state.borrow_mut();
-        let active = |t: &&mut Transfer| t.progress.is_active() && t.device == device;
+        let active = |t: &&mut Transfer| t.is_active(device, In);
         let Some(t) = state.transfers.iter_mut().rev().find(active) else {
             return;
         };
@@ -514,7 +572,7 @@ impl Files {
     }
 
     fn add_file(self: &Rc<Self>, device: &str, peer_ip: IpAddr, packet: &Packet) {
-        let Some(guard) = self.running.borrow().as_ref().map(|r| r.guard.clone()) else {
+        let Some(guard) = self.guard(In) else {
             return;
         };
         let mut state = self.state.borrow_mut();
@@ -534,7 +592,7 @@ impl Files {
                 let files = number_of_files(packet);
                 let bytes = total_bytes(packet).or(size.filter(|_| files == 1));
                 let batch = What::Files(new_batch(files, bytes));
-                state.add(device, Progress::Waiting, batch)
+                state.add(device, In, Progress::Waiting, batch)
             }
         };
         if let Some(batch) = state.batch(transfer) {
@@ -638,10 +696,17 @@ impl Files {
 
         let mut connection = entry.connection.ok_or("no usable port")?;
         let connected = tokio::time::timeout(HANDSHAKE_TIMEOUT, &mut connection.0).await;
-        let mut stream = connected
-            .map_err(|_| "the device did not answer".to_owned())?
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+        let connected = connected.unwrap_or(Ok(Err(PayloadError::Timeout)));
+        let mut stream = match connected.map_err(|e| e.to_string())? {
+            Ok(stream) => stream,
+            Err(PayloadError::Timeout | PayloadError::Io(_)) => {
+                let name = self.name_of(device);
+                return Err(format!(
+                    "could not fetch the file. A firewall on {name} may block deskweaved."
+                ));
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         // Only now: a sender whose connection closes stops at once, one without waits.
         if entry.size.is_some_and(|size| size > MAX_FILE_BYTES) {
             return Err("the file is too big".to_owned());
@@ -711,7 +776,14 @@ impl Files {
         }
     }
 
-    /// Stops a transfer that has not ended, and all else that its device sends us now.
+    fn name_of(&self, device: &str) -> String {
+        let registry = self.ctx.registry.borrow();
+        let entry = registry.devices.get(device);
+        entry.map_or("the device", |entry| &entry.name).to_owned()
+    }
+
+    /// Stops a transfer that has not ended. If it comes from a device, all else that the device
+    /// sends us now is stopped too.
     pub fn cancel(&self, id: u64) -> Result<(), Refusal> {
         let mut state = self.state.borrow_mut();
         let active = |t: &&Transfer| t.id == id && t.progress.is_active();
@@ -719,10 +791,13 @@ impl Files {
             .transfers
             .iter()
             .find(active)
-            .map(|t| t.device.clone());
-        let device = device
+            .map(|t| (t.device.clone(), t.direction));
+        let (device, direction) = device
             .ok_or_else(|| Refusal(ErrorCode::NotFound, format!("no transfer {id} is running")))?;
-        state.end_device(&device, Progress::Cancelled, None);
+        match direction {
+            In => state.end_device(&device, In, Progress::Cancelled, None),
+            Out => state.end(id, Progress::Cancelled, None),
+        }
         Ok(())
     }
 
@@ -743,7 +818,8 @@ impl Files {
         state.end_overdue(self.batch_gap);
         let transfers: Vec<Value> = state.transfers.iter().rev().map(to_json).collect();
         json!({
-            "receive": self.running.borrow().is_some(),
+            "receive": self.guard(In).is_some(),
+            "send": self.guard(Out).is_some(),
             "folder": folder,
             "transfers": transfers,
         })
@@ -753,7 +829,7 @@ impl Files {
 fn to_json(t: &Transfer) -> Value {
     let mut entry = json!({
         "id": t.id,
-        "direction": "in",
+        "direction": if t.direction == In { "in" } else { "out" },
         "device": t.device,
         "at": t.at,
         "state": t.progress.as_str(),
@@ -786,6 +862,12 @@ fn to_json(t: &Transfer) -> Value {
         }
     }
     entry
+}
+
+fn is_link(url: &str) -> bool {
+    (url.starts_with("http://") || url.starts_with("https://"))
+        && url.len() <= MAX_URL_BYTES
+        && !url.chars().any(|c| c.is_control() || name::hides_text(c))
 }
 
 /// The announced size of a file: 0 if there is none, `None` if the sender does not know it.

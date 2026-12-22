@@ -6,8 +6,9 @@
 
 use std::ffi::CString;
 use std::fs::{self, File, FileTimes, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -84,6 +85,16 @@ pub async fn run<T: Send + 'static>(
 /// Boxed, so that tokio's code is in the program once and not once per kind of job (28 KiB).
 pub fn spawn(pool: &Handle, job: Box<dyn FnOnce() + Send>) {
     pool.spawn_blocking(job);
+}
+
+/// For drops: they can come from a cancelled task on the daemon's thread, which may not wait for a
+/// disk.
+fn run_off_daemon_thread(pool: &Handle, job: impl FnOnce() + Send + 'static) {
+    if on_daemon_thread() {
+        spawn(pool, Box::new(job));
+    } else {
+        job();
+    }
 }
 
 /// The folder for received files: the chosen one, or Downloads while that is not there.
@@ -181,7 +192,6 @@ pub struct Partial {
     path: PathBuf,
     folder: PathBuf,
     written: u64,
-    /// Drops can come from a cancelled task on the daemon's thread, which may not wait for a disk.
     pool: Handle,
     guard: Sender<()>,
 }
@@ -251,19 +261,92 @@ impl Drop for Partial {
             return;
         };
         let (path, guard) = (std::mem::take(&mut self.path), self.guard.clone());
-        let delete = move || {
+        run_off_daemon_thread(&self.pool, move || {
             enter();
             drop(file);
             if let Err(e) = fs::remove_file(&path) {
                 debug!("files: a partial file could not be deleted: {}", e.kind());
             }
             drop(guard);
+        });
+    }
+}
+
+/// Checks that all of them are files, and returns the sum of their sizes.
+pub fn check_files(paths: &[PathBuf]) -> io::Result<u64> {
+    enter();
+    let mut bytes = 0_u64;
+    for path in paths {
+        let problem = match fs::metadata(path) {
+            Ok(meta) if meta.is_file() => {
+                bytes = bytes.saturating_add(meta.len());
+                continue;
+            }
+            Ok(meta) if meta.is_dir() => " is a folder; folders cannot be sent yet".to_owned(),
+            Ok(_) => " is not a file".to_owned(),
+            Err(e) => format!(": {e}"),
         };
-        if on_daemon_thread() {
-            spawn(&self.pool, Box::new(delete));
-        } else {
-            delete();
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = name.to_string_lossy();
+        return Err(io::Error::other(format!("'{name}'{problem}")));
+    }
+    Ok(bytes)
+}
+
+/// A file that is being sent.
+pub struct Source {
+    file: Option<File>,
+    pub size: u64,
+    /// Unix time in ms.
+    pub modified: Option<u64>,
+    pool: Handle,
+    guard: Sender<()>,
+}
+
+impl Source {
+    pub fn open(path: &Path, pool: Handle, guard: Sender<()>) -> io::Result<Self> {
+        enter();
+        let only_file = |meta: fs::Metadata| {
+            let is_file = meta.is_file().then_some(meta);
+            is_file.ok_or_else(|| io::Error::other("this is not a file"))
+        };
+        // Before opening it, too: that alone can start something, if it is a device.
+        only_file(fs::metadata(path)?)?;
+        // Does not wait, should there be a named pipe by now.
+        let mut options = OpenOptions::new();
+        let options = options.read(true).custom_flags(libc::O_NONBLOCK);
+        let file = options.open(path)?;
+        let meta = only_file(file.metadata()?)?;
+        let modified = meta.modified().ok();
+        let modified = modified.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+        Ok(Self {
+            file: Some(file),
+            size: meta.len(),
+            modified: modified.and_then(|t| u64::try_from(t.as_millis()).ok()),
+            pool,
+            guard,
+        })
+    }
+
+    /// Fills `buffer` with the next bytes, at most `limit`. It is empty at the end of the file.
+    pub fn read(&self, buffer: &mut Vec<u8>, limit: u64) -> io::Result<()> {
+        enter();
+        buffer.clear();
+        let limit = limit.min(buffer.capacity() as u64);
+        if let Some(file) = &self.file {
+            file.take(limit).read_to_end(buffer)?;
         }
+        Ok(())
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        let (file, guard) = (self.file.take(), self.guard.clone());
+        run_off_daemon_thread(&self.pool, move || {
+            enter();
+            drop((file, guard));
+        });
     }
 }
 

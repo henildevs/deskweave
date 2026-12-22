@@ -507,6 +507,27 @@ async fn files_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refu
     Ok(files.status().await)
 }
 
+/// The `send` command: sends files and links to one device.
+#[cfg(feature = "files")]
+async fn send_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    app.features.check(features::FILES_SEND)?;
+    let files = app.files.as_ref().map_err(Clone::clone)?;
+    let bad_args = |name| Refusal(ErrorCode::BadArgs, format!("missing or invalid '{name}'"));
+    let device = req.args.get("id").and_then(Value::as_str);
+    let device = device.ok_or_else(|| bad_args("id"))?;
+    let strings = |name| {
+        let Some(list) = req.args.get(name) else {
+            return Ok(Vec::new());
+        };
+        let list = list.as_array().ok_or_else(|| bad_args(name))?;
+        let strings = list.iter().map(|v| v.as_str().map(str::to_owned));
+        let strings: Option<Vec<String>> = strings.collect();
+        strings.ok_or_else(|| bad_args(name))
+    };
+    let transfer = files.send(device, strings("paths")?, strings("urls")?);
+    Ok(json!({ "transfer": transfer.await? }))
+}
+
 /// The `kvm` command: changes one setting if asked to, and returns the status.
 #[cfg(feature = "kvm")]
 async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
@@ -824,6 +845,13 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             let text = files.map(|files| json!({ "text": files.text() }));
             (answer(req.id, text), false)
         }
+        #[cfg(feature = "files")]
+        "send" => (answer(req.id, send_command(req, &app).await), false),
+        #[cfg(not(feature = "files"))]
+        "send" => {
+            let missing = app.features.check(features::FILES_SEND);
+            (answer(req.id, missing.map(|_| Value::Null)), false)
+        }
         #[cfg(not(feature = "files"))]
         "files" | "files-text" => {
             let missing = app.features.check(features::FILES_RECEIVE);
@@ -1020,6 +1048,7 @@ async fn serve(
     #[cfg(feature = "files")]
     let files = features
         .check(features::FILES_RECEIVE)
+        .or_else(|refusal| features.check(features::FILES_SEND).map_err(|_| refusal))
         .map(|_| Files::start(user_cfg.files.clone(), cfg.payload_limits, &link_ctx));
     #[cfg(feature = "kvm")]
     let kvm = features

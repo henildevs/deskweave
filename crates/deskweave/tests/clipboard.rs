@@ -1594,6 +1594,48 @@ fn outgoing_image_sends_payload_and_matches_fixture() {
     d.stop();
 }
 
+/// They wait for a connection as an image does, but do not count as open images.
+#[cfg(feature = "files")]
+#[test]
+fn four_long_sends_do_not_hold_up_an_image() {
+    let Some(mode) = require_mode("four_long_sends_do_not_hold_up_an_image") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let ports = common::free_ports(8);
+    let d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(ports),
+        payload_port_max: Some(ports + 7),
+        ..Default::default()
+    });
+    enable_clipboard_images(&d, &mode);
+    assert!(d.run_cli(&["feature", "on", "files-send"]).status.success());
+    let file = d.tmp.path().join("file");
+    std::fs::write(&file, "content").expect("write");
+    let file = file.to_string_lossy();
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peers = ["1", "2", "3", "4"].map(|n| {
+        let peer = RawPeer::connect(addr, &n.repeat(32), "ImgSendPeer");
+        peer.pair_with(&d);
+        let out = d.run_cli(&["send", "--no-wait", &peer.id, &file]);
+        assert!(out.status.success(), "{out:?}");
+        let is_file = |p: &Packet| p.packet_type == packet::TYPE_SHARE;
+        let share = peer.recv_matching(Duration::from_secs(3), is_file);
+        assert!(share.is_some(), "the file is announced");
+        thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
+        peer
+    });
+    write_system_clipboard_png(&mode, TINY_PNG);
+    for peer in &peers {
+        let is_image = |p: &Packet| p.packet_type == packet::TYPE_CLIPBOARD_FILE;
+        let image = peer.recv_matching(Duration::from_secs(3), is_image);
+        assert!(image.is_some(), "the image is announced");
+    }
+}
+
 /// GPaste takes over each copied image and offers the same picture with other bytes.
 #[test]
 fn an_image_that_is_saved_again_goes_out_once_and_never_back() {

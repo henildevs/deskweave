@@ -358,7 +358,7 @@ fn oversized_line_gets_too_large_and_closes() {
         .set_read_timeout(Some(Duration::from_secs(2)))
         .expect("set read timeout");
 
-    let mut payload = vec![b'a'; 70_000];
+    let mut payload = vec![b'a'; ipc::MAX_LINE + 5000];
     payload.push(b'\n');
     let _ = stream.write_all(&payload);
 

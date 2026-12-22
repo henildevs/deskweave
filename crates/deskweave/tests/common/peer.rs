@@ -3,11 +3,11 @@
 //! A device that speaks the protocol without our own code, so that it can also misbehave.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use deskweave::packet::{self, Packet};
+use deskweave::packet::{self, Capabilities, Packet};
 use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
 use rustls::client::ResolvesClientCert;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -239,11 +239,22 @@ pub struct RawLinkPeer {
     pub cert_der: CertificateDer<'static>,
     pub key_der: PrivateKeyDer<'static>,
     pub send_tx: mpsc::UnboundedSender<Vec<u8>>,
+    /// All that came after the identity.
+    pub packets: Arc<Mutex<Vec<Packet>>>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl RawLinkPeer {
     pub fn connect_and_pair(daemon: &DaemonGuard, id: &str, name: &str) -> Self {
+        Self::connect_and_pair_as(daemon, id, name, super::capabilities())
+    }
+
+    pub fn connect_and_pair_as(
+        daemon: &DaemonGuard,
+        id: &str,
+        name: &str,
+        capabilities: Capabilities,
+    ) -> Self {
         let addr: SocketAddr = format!("127.0.0.1:{}", daemon.tcp_port)
             .parse()
             .expect("daemon addr");
@@ -255,6 +266,8 @@ impl RawLinkPeer {
 
         let (send_tx, mut send_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let packets = Arc::new(Mutex::new(Vec::new()));
+        let received = Arc::clone(&packets);
 
         let thread = thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -278,7 +291,7 @@ impl RawLinkPeer {
                 let (r, mut w) = tokio::io::split(tls);
                 let mut reader = BufReader::new(r);
 
-                let enc = Packet::encrypted_identity(&id_owned, &name_owned, "desktop", &super::capabilities());
+                let enc = Packet::encrypted_identity(&id_owned, &name_owned, "desktop", &capabilities);
                 w.write_all(&packet::encode(&enc))
                     .await
                     .expect("write enc");
@@ -288,14 +301,18 @@ impl RawLinkPeer {
                 let n = reader.read_until(b'\n', &mut line).await.expect("read enc");
                 assert!(n > 0);
                 let _ = ready_tx.send(());
+                line.clear();
 
                 loop {
-                    line.clear();
                     tokio::select! {
                         res = reader.read_until(b'\n', &mut line) => {
                             match res {
                                 Ok(0) | Err(_) => break,
-                                Ok(_) => {}
+                                Ok(_) => {
+                                    let packet = packet::decode(&line).expect("a packet");
+                                    received.lock().expect("lock").push(packet);
+                                    line.clear();
+                                }
                             }
                         }
                         msg = send_rx.recv() => {
@@ -322,6 +339,7 @@ impl RawLinkPeer {
             cert_der: cert_ret,
             key_der: key_ret,
             send_tx,
+            packets,
             thread: Some(thread),
         };
         peer.send(&Packet::pair_request(packet::now_secs()));
