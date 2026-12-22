@@ -10,6 +10,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::protocol::xtest;
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 
 use super::receiver::{
     Edge, InjectOp, ScreenRect, ScrollAccum, edge_warp_point, evdev_button_to_x11, evdev_key_to_x11,
@@ -205,6 +206,14 @@ impl X11Backend {
             }
         }
         self.flush()
+    }
+
+    /// Waits until the server has read everything. It can drop what it has not read when we
+    /// disconnect, and then a key whose release was in there stays down.
+    pub fn shutdown(self) {
+        if let Err(e) = self.conn.sync() {
+            debug!("kvm x11: the last input may be lost: {e}");
+        }
     }
 
     pub fn clear_scroll(&mut self) {
