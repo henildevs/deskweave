@@ -1,9 +1,8 @@
 # 06: The window, the icon in the panel, starting at login
 
-Revision 2, after gate 0. Builds on 05c and 05d. The design was chosen by the owner after several rounds of sketches.
-The sketches
-are not in this repository; this page has their rules and numbers. What was only read and not tried is marked at the
-end.
+Revision 2, after gate 0. Builds on 05c and 05d. The design was chosen by the owner after several rounds of
+sketches. The sketches are not in this repository; this page has their rules and numbers. What was only read and not
+tried is marked at the end.
 
 ## Goal
 
