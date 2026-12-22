@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 pub mod lane;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod receiver;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(target_os = "linux")]
 pub mod x11;
-#[cfg(target_os = "macos")]
-pub mod macos;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -42,11 +42,7 @@ pub fn bind_lane_socket() -> std::io::Result<(Rc<UdpSocket>, u16)> {
 pub(crate) fn op_to_event(op: InjectOp) -> Option<Event> {
     match op {
         InjectOp::Warp { .. } => None,
-        InjectOp::Move { dx, dy } => Some(Event::Pointer(PointerEvent::Motion {
-            time: 0,
-            dx,
-            dy,
-        })),
+        InjectOp::Move { dx, dy } => Some(Event::Pointer(PointerEvent::Motion { time: 0, dx, dy })),
         InjectOp::Button { code, pressed } => Some(Event::Pointer(PointerEvent::Button {
             time: 0,
             button: u32::from(code),
@@ -71,7 +67,7 @@ pub(crate) fn op_to_event(op: InjectOp) -> Option<Event> {
 
 pub enum Backend {
     #[cfg(target_os = "linux")]
-    X11(x11::X11Backend),
+    X11(Box<x11::X11Backend>),
     #[cfg(target_os = "linux")]
     Wayland(wayland::WaylandBackend),
     #[cfg(target_os = "macos")]
@@ -115,7 +111,7 @@ impl Backend {
             let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
             if has_x11 {
                 match x11::X11Backend::open() {
-                    Ok(b) => return Self::X11(b),
+                    Ok(b) => return Self::X11(Box::new(b)),
                     Err(e) => {
                         let reason = format!("X11 input emulation unavailable: {e}");
                         warn!("kvm: {reason}");
@@ -216,15 +212,14 @@ pub fn parse_json_event(val: &Value) -> Option<InputEvent> {
         let axis = parse_axis(s.get("axis")?.as_str()?)?;
         let v120 = i32::try_from(s.get("v120")?.as_i64()?).ok()?;
         EventKind::Scroll { axis, v120 }
-    } else if let Some(s) = obj.get("scrollSmooth").and_then(Value::as_object) {
+    } else {
+        let s = obj.get("scrollSmooth").and_then(Value::as_object)?;
         let axis = parse_axis(s.get("axis")?.as_str()?)?;
         let value = s.get("value")?.as_f64()?;
         if !value.is_finite() {
             return None;
         }
         EventKind::ScrollSmooth { axis, value }
-    } else {
-        return None;
     };
 
     Some(InputEvent {
@@ -317,7 +312,10 @@ impl KvmManager {
         }
         match bind_lane_socket() {
             Ok((sock, port)) => {
-                debug!("kvm: listening on UDP lane port {port} with backend {}", backend.name());
+                debug!(
+                    "kvm: listening on UDP lane port {port} with backend {}",
+                    backend.name()
+                );
                 self.backend = backend;
                 self.lane_socket = Some(sock);
                 self.lane_port = port;
@@ -415,7 +413,12 @@ impl KvmManager {
         let now = Instant::now();
         match pkt.packet_type.as_str() {
             packet::TYPE_KVM_ENTER => {
-                let Some(route) = pkt.body.get("route").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()) else {
+                let Some(route) = pkt
+                    .body
+                    .get("route")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                else {
                     debug!("kvm: ignoring enter without valid route from {device_id}");
                     return;
                 };
@@ -447,7 +450,12 @@ impl KvmManager {
                 debug!("kvm: entered route {route} from {device_id}");
             }
             packet::TYPE_KVM_LEAVE => {
-                let Some(route) = pkt.body.get("route").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()) else {
+                let Some(route) = pkt
+                    .body
+                    .get("route")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                else {
                     return;
                 };
                 let Some(peer) = self.peers.get_mut(device_id) else {
@@ -461,7 +469,12 @@ impl KvmManager {
                 debug!("kvm: left route {route} from {device_id}");
             }
             packet::TYPE_KVM_MOVE => {
-                let Some(route) = pkt.body.get("route").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()) else {
+                let Some(route) = pkt
+                    .body
+                    .get("route")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                else {
                     return;
                 };
                 let Some(dx) = pkt.body.get("dx").and_then(Value::as_f64) else {
@@ -477,16 +490,19 @@ impl KvmManager {
                 self.apply_ops(ops).await;
             }
             packet::TYPE_KVM_EVENTS => {
-                let Some(route) = pkt.body.get("route").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()) else {
+                let Some(route) = pkt
+                    .body
+                    .get("route")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                else {
                     return;
                 };
                 let Some(raw_events) = pkt.body.get("events").and_then(Value::as_array) else {
                     return;
                 };
-                let events: Vec<InputEvent> = raw_events
-                    .iter()
-                    .filter_map(parse_json_event)
-                    .collect();
+                let events: Vec<InputEvent> =
+                    raw_events.iter().filter_map(parse_json_event).collect();
                 if events.is_empty() {
                     return;
                 }
@@ -668,7 +684,17 @@ mod tests {
             }
         );
 
-        assert!(parse_json_event(&json!({"seq": 5, "fence": [0.0], "key": {"code": 30, "pressed": true}})).is_none());
-        assert!(parse_json_event(&json!({"seq": 5, "fence": [0.0, 0.0], "scroll": {"axis": "diag", "v120": 120}})).is_none());
+        assert!(
+            parse_json_event(
+                &json!({"seq": 5, "fence": [0.0], "key": {"code": 30, "pressed": true}})
+            )
+            .is_none()
+        );
+        assert!(
+            parse_json_event(
+                &json!({"seq": 5, "fence": [0.0, 0.0], "scroll": {"axis": "diag", "v120": 120}})
+            )
+            .is_none()
+        );
     }
 }
