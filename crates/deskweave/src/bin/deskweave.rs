@@ -49,6 +49,7 @@ Commands:
   feature off <word>                Take a feature away from all devices
   feature on|off mdns               Turn finding devices by mDNS on or off
   feature on|off icon               Turn the icon in the Linux panel on or off
+  login [on|off]                    Show or choose whether deskweaved starts when you log in
   pause on|off                      Turn everything off for now, or on again
 With a phone:
   allow <device> notifications      show its notifications here
@@ -1124,6 +1125,18 @@ fn who_may(result: &Value, devices: &[Value]) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// `on`: `None` only shows it.
+fn cmd_login(sock_path: &Path, on: Option<bool>) -> ExitCode {
+    let args = on.map(|on| ("startAtLogin".to_owned(), json!(on)));
+    let result = match call_daemon(sock_path, "settings", Map::from_iter(args)) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+    let is_on = result["startAtLogin"] == true;
+    println!("start at login: {}", if is_on { "on" } else { "off" });
+    ExitCode::SUCCESS
+}
+
 fn cmd_feature(sock_path: &Path, id: &str, on: bool) -> ExitCode {
     let mut args = Map::from_iter([("id".to_owned(), json!(id))]);
     args.insert("on".to_owned(), json!(on));
@@ -1343,6 +1356,14 @@ fn main() -> ExitCode {
                     Err(code) => code,
                 }
             }
+            Err(code) => code,
+        },
+        ["login"] => match sock_path() {
+            Ok(p) => cmd_login(&p, None),
+            Err(code) => code,
+        },
+        ["login", switch @ ("on" | "off")] => match sock_path() {
+            Ok(p) => cmd_login(&p, Some(*switch == "on")),
             Err(code) => code,
         },
         ["feature"] | ["feature", "on" | "off"] => missing_arg(),

@@ -19,6 +19,7 @@ pub mod identity;
 pub mod kvm;
 pub mod limits;
 pub mod link;
+mod login;
 #[cfg(feature = "mdns")]
 pub mod mdns;
 pub mod netif;

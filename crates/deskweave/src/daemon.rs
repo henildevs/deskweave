@@ -27,7 +27,7 @@ use crate::changes;
 use crate::clipboard::controller::ClipboardController;
 use crate::devices::{DeviceEntry, LinkMsg, Registry};
 use crate::discovery;
-use crate::features::{self, Features, Reason, Refusal, WORDS};
+use crate::features::{self, Feature, Features, Reason, Refusal, WORDS};
 #[cfg(feature = "files")]
 use crate::files::Files;
 use crate::fsutil;
@@ -39,6 +39,7 @@ use crate::kvm::parse_edge;
 #[cfg(feature = "kvm")]
 use crate::kvm::service::KvmService;
 use crate::link::{self, CALL_AGAIN_AFTER, LinkContext, ReadLine, read_line_limited};
+use crate::login::Login;
 #[cfg(feature = "mdns")]
 use crate::mdns::{self, Mdns};
 use crate::netif::{self, Adapter};
@@ -211,6 +212,7 @@ impl ShutdownSignal {
 struct AppState {
     started: Instant,
     config_dir: PathBuf,
+    login: Login,
     features: Rc<Features>,
     /// Held while something is being changed: one change at a time.
     changing: tokio::sync::Mutex<()>,
@@ -666,6 +668,18 @@ fn with_warning(mut result: Value, warning: Option<Reason>) -> Value {
     result
 }
 
+/// Turns a feature on or off that belongs to no device.
+async fn switch_global(app: &AppState, f: &Feature, on: bool) -> Result<Option<Reason>, Refusal> {
+    if on {
+        app.features.check(f.id)?;
+    }
+    let switch = |config: &mut Config| {
+        *(f.switch)(config) = on;
+        Ok(())
+    };
+    change_section(app, f.section, on, &switch).await
+}
+
 /// The `feature` command: takes a feature from all devices, or turns a global one on or off.
 async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value, Refusal> {
     let bad_args = |name| Refusal(ErrorCode::BadArgs, missing(name), None);
@@ -677,14 +691,7 @@ async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value
     let registry = &app.link_ctx.registry;
     let global = features::find(id).ok().filter(|f| f.global);
     let warning = if let Some(f) = global {
-        if on {
-            app.features.check(id)?;
-        }
-        let switch = |config: &mut Config| {
-            *(f.switch)(config) = on;
-            Ok(())
-        };
-        change_section(app, f.section, on, &switch).await?
+        switch_global(app, f, on).await?
     } else {
         let ids = app.features.choose(id, on)?;
         if on {
@@ -834,7 +841,21 @@ async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Value, R
     if req.args.len() > 1 {
         return Err(bad_args("change one setting per request".to_owned()));
     }
-    if let Some((what, value)) = req.args.iter().next() {
+    let mut warning = None;
+    if let Some(on) = req.args.get("icon") {
+        let on = on.as_bool().ok_or_else(|| bad_args(missing("icon")))?;
+        warning = switch_global(app, features::find(features::ICON)?, on).await?;
+    } else if let Some(on) = req.args.get("startAtLogin") {
+        let on = on.as_bool();
+        let on = on.ok_or_else(|| bad_args(missing("startAtLogin")))?;
+        let refused = |e| Refusal(ErrorCode::BadState, e, Some("not_saved"));
+        app.login.set(on).map_err(refused)?;
+        app.link_ctx
+            .registry
+            .borrow()
+            .changes
+            .mark(changes::SETTINGS);
+    } else if let Some((what, value)) = req.args.iter().next() {
         let text = value.as_str().unwrap_or_default().trim();
         let section = match what.as_str() {
             "name" if !text.is_empty() && packet::sanitize_name(text) == text => "deviceName",
@@ -874,12 +895,14 @@ async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Value, R
         "name": name,
         "look": config.look,
         "folder": config.files.folder,
+        "startAtLogin": app.login.is_on(),
+        "icon": config.icon,
         "paused": config.paused,
     });
     if config.name != *name {
         settings["newName"] = json!(config.name);
     }
-    Ok(settings)
+    Ok(with_warning(settings, warning))
 }
 
 /// The `pause` command.
@@ -1797,6 +1820,7 @@ async fn serve(
     let app = Rc::new(AppState {
         started: Instant::now(),
         config_dir,
+        login: Login::new(),
         features,
         changing: tokio::sync::Mutex::new(()),
         watchers: Rc::default(),

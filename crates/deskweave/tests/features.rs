@@ -404,3 +404,49 @@ fn a_policy_that_cannot_be_trusted_locks_everything() {
     }
     assert!(d.stderr_text().contains("every feature is off: the policy"));
 }
+
+/// Only a file changes: nothing is started or ended.
+#[test]
+fn starting_at_login_is_one_file_that_the_command_reads_back() {
+    let daemon = DaemonGuard::start(DaemonOptions::default());
+    let login = |args: &[&str]| {
+        let out = daemon.run_cli(&[&["login"], args].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).expect("utf8")
+    };
+    let file = if cfg!(target_os = "macos") {
+        "Library/LaunchAgents/io.github.henildevs.deskweave.plist"
+    } else {
+        ".config/autostart/deskweave.desktop"
+    };
+    let file = daemon.tmp.path().join(file);
+    assert_eq!(login(&[]), "start at login: off\n");
+    assert!(!file.exists());
+    assert_eq!(login(&["on"]), "start at login: on\n");
+    let text = fs::read_to_string(&file).expect("read");
+    assert!(text.contains(common::DAEMON_BIN), "{text}");
+    fs::write(&file, text.replace("deskweaved", "another")).expect("write");
+    assert_eq!(login(&[]), "start at login: off\n");
+    assert_eq!(login(&["off"]), "start at login: off\n");
+    assert!(!file.exists());
+
+    // The same for the window, and the icon.
+    let set = |name: &str, value: serde_json::Value| {
+        daemon.ipc_call("settings", Map::from_iter([(name.to_owned(), value)]))
+    };
+    let answer = set("startAtLogin", json!(true)).result.expect("settings");
+    assert_eq!(answer["startAtLogin"], true);
+    assert_eq!(answer["icon"], false, "as the test's daemon has it");
+    assert!(file.exists());
+    let icon = set("icon", json!(true));
+    if cfg!(all(feature = "icon", target_os = "linux")) {
+        assert_eq!(icon.result.expect("settings")["icon"], true);
+        let config = fs::read_to_string(daemon.config_dir.join("config.json"));
+        assert!(config.expect("read").contains("\"icon\": true"));
+    } else {
+        assert!(!icon.ok, "it is not built in");
+    }
+    for name in ["startAtLogin", "icon"] {
+        assert!(!set(name, json!("yes")).ok, "{name}");
+    }
+}
