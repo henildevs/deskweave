@@ -297,7 +297,7 @@ pub fn is_valid_device_id(s: &str) -> bool {
 pub fn sanitize_name(s: &str) -> String {
     let truncated: String = s
         .chars()
-        .filter(|c| !FORBIDDEN_NAME_CHARS.contains(c))
+        .filter(|c| !c.is_control() && !FORBIDDEN_NAME_CHARS.contains(c))
         .take(32)
         .collect();
     truncated.trim().to_owned()
@@ -330,6 +330,8 @@ mod tests {
         let all_forbidden = r#"a"b'c,d;e:f.g!h?i(j)k[l]m<n>o"#;
         assert_eq!(sanitize_name(all_forbidden), "abcdefghijklmno");
         assert_eq!(sanitize_name("..."), "");
+        // A name is printed in terminals.
+        assert_eq!(sanitize_name("a\u{1b}\n\u{9b}b"), "ab");
         assert_eq!(sanitize_name("  hello  "), "hello");
 
         // 31 ASCII chars + 1 multi-byte char + trailing chars -> keeps exactly 32 chars.

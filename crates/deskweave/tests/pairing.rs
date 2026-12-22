@@ -9,6 +9,12 @@ use common::{DaemonGuard, DaemonOptions, read_mode, wait_until};
 use deskweave_core::ipc::ErrorCode;
 use serde_json::{Map, Value, json};
 
+fn cli(d: &DaemonGuard, args: &[&str]) -> (bool, String) {
+    let out = d.run_cli(args);
+    let text = [out.stdout, out.stderr].concat();
+    (out.status.success(), String::from_utf8(text).expect("text"))
+}
+
 fn start_pair() -> (DaemonGuard, DaemonGuard) {
     let a = DaemonGuard::start(DaemonOptions {
         device_name: Some("Alpha".to_owned()),
@@ -60,12 +66,14 @@ fn pair_accept_saves_private_trust_files_and_logs() {
     let (a, b) = start_pair();
     connect_and_wait(&a, &b);
 
-    let out = a.run_cli(&["pair", &b.device_id]);
-    assert!(out.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "pairing requested"
+    let (_, list) = cli(&a, &["devices"]);
+    let start = &b.device_id[..8];
+    assert!(
+        list.contains(&format!("type:  deskweave pair {start}\n")),
+        "{list}"
     );
+    let (ok, asked) = cli(&a, &["pair", start]);
+    assert!(ok, "{asked}");
 
     wait_until("verification codes visible", || {
         a.find_device(&b.device_id)
@@ -86,9 +94,17 @@ fn pair_accept_saves_private_trust_files_and_logs() {
     assert_eq!(code_a.len(), 8);
     assert_eq!(code_a, code_b);
 
-    let out = b.run_cli(&["accept", &a.device_id]);
-    assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "paired");
+    // The short ways never accept a request without its code.
+    let accept = format!("deskweave accept {code_a}");
+    assert!(asked.contains(&accept), "{asked}");
+    assert!(cli(&b, &["devices"]).1.contains(&accept));
+    let (ok, answer) = cli(&b, &["pair", &a.device_id[..8]]);
+    assert!(!ok && answer.contains(&accept), "{answer}");
+    assert!(!cli(&b, &["accept", "00000000"]).0);
+    assert!(!cli(&b, &["accept", &a.device_id[..8]]).0);
+    let state = b.find_device(&a.device_id).expect("A")["pair_state"].clone();
+    assert_eq!(state, "requested_by_peer");
+    assert_eq!(cli(&b, &["accept", &code_a]), (true, "paired\n".to_owned()));
 
     wait_until("both paired", || {
         a.find_device(&b.device_id)

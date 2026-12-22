@@ -19,11 +19,11 @@ Commands:
   devices [--json]    List known and connected devices
   connect <ip:port>   Connect to a device by address
   refresh             Re-announce on discovery addresses
-  pair <id>           Request pairing with a device (or accept if pending)
-  accept <id>         Accept a pending pairing request
-  reject <id>         Reject or cancel a pairing request
-  unpair <id>         Unpair a paired device
-  ping <id>           Send a ping to a paired device
+  pair <device>       Ask a device to pair
+  accept <code>       Accept the request with this code
+  reject <code>       Reject or cancel the request with this code
+  unpair <device>     Unpair a paired device
+  ping <device>       Send a ping to a paired device
   clipboard [on|off|images on|off]  Show or toggle clipboard sync or images
   files                             Show received files, links and texts
   files folder <path>|default       Choose the folder for received files
@@ -32,6 +32,7 @@ Commands:
   kvm [receive on|off]              Show or toggle mouse and keyboard receiving
   features [--json]                 List every feature and whether it is on
   feature on|off <id>               Turn a feature on or off
+A <device> is a name, an ID, or the start of an ID (4 characters or more).
 Options: --version, --help";
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -127,10 +128,88 @@ fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<
     }
 }
 
-fn id_args(id: &str) -> Map<String, Value> {
-    let mut args = Map::new();
-    args.insert("id".to_owned(), json!(id));
-    args
+fn text<'a>(dev: &'a Value, field: &str) -> &'a str {
+    dev.get(field).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The devices that the user can mean. A request is known by its code only: any device can take
+/// any name, but the code is right only if the user reads it on the device they want.
+fn find<'a>(devices: &'a [Value], cmd: &str, word: &str) -> Vec<&'a Value> {
+    if let Some(dev) = devices.iter().find(|d| text(d, "id") == word) {
+        return vec![dev];
+    }
+    let is_meant = |dev: &&Value| {
+        if matches!(cmd, "accept" | "reject") {
+            return !word.is_empty() && text(dev, "verification").eq_ignore_ascii_case(word);
+        }
+        text(dev, "name").to_lowercase() == word.to_lowercase()
+            || (word.len() >= 4 && text(dev, "id").starts_with(word))
+    };
+    devices.iter().filter(is_meant).collect()
+}
+
+/// `pair`, `accept`, `reject`, `unpair` and `ping`.
+fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
+    let list = || -> Result<Vec<Value>, ExitCode> {
+        let result = call_daemon(sock_path, "devices", Map::new())?;
+        let devices = result.get("devices").and_then(Value::as_array);
+        Ok(devices.cloned().unwrap_or_default())
+    };
+    let devices = match list() {
+        Ok(devices) => devices,
+        Err(code) => return code,
+    };
+    let id = match find(&devices, cmd, word)[..] {
+        [] => word, // the daemon knows what is wrong
+        [dev] => {
+            // `pair` would accept the request without a look at the code.
+            if cmd == "pair"
+                && text(dev, "pair_state") == "requested_by_peer"
+                && text(dev, "id") != word
+            {
+                print_request(dev);
+                return ExitCode::from(1);
+            }
+            text(dev, "id")
+        }
+        ref several => {
+            eprintln!("error: several devices match; use the whole ID:");
+            for dev in several {
+                eprintln!("  {}  {}", text(dev, "id"), text(dev, "name"));
+            }
+            return ExitCode::from(1);
+        }
+    };
+
+    let args = Map::from_iter([("id".to_owned(), json!(id))]);
+    let result = match call_daemon(sock_path, cmd, args) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    match cmd {
+        "pair" if text(&result, "pair_state") != "paired" => {
+            let devices = list().unwrap_or_default();
+            let code = devices.iter().find(|d| text(d, "id") == id);
+            let code = code.map_or("", |d| text(d, "verification"));
+            println!("pairing requested (code {code})");
+            println!(
+                "Accept it on the other device within 30 seconds, if the code is the same there."
+            );
+            println!("On a computer with Deskweave, type:  deskweave accept {code}");
+        }
+        "pair" | "accept" => println!("paired"),
+        "reject" => println!("rejected"),
+        "unpair" => println!("unpaired"),
+        _ => println!("ping sent"),
+    }
+    ExitCode::SUCCESS
+}
+
+fn print_request(dev: &Value) {
+    let code = text(dev, "verification");
+    println!(
+        "  wants to pair. If the other device shows the code {code}, type:  deskweave accept {code}"
+    );
 }
 
 fn print_json(val: &Value) -> ExitCode {
@@ -241,13 +320,8 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
     }
 
     for dev in devices {
-        let name = dev.get("name").and_then(Value::as_str).unwrap_or("?");
-        let id = dev.get("id").and_then(Value::as_str).unwrap_or("?");
-        let pair_state = dev.get("pair_state").and_then(Value::as_str).unwrap_or("");
-        let code = dev
-            .get("verification")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let (name, id) = (text(dev, "name"), text(dev, "id"));
+        let (pair_state, code) = (text(dev, "pair_state"), text(dev, "verification"));
         let connected = dev
             .get("connected")
             .and_then(Value::as_bool)
@@ -261,6 +335,14 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
         };
         let online = if connected { "connected" } else { "offline" };
         println!("{name}  {id}  {state}  {online}");
+        match pair_state {
+            "requested_by_peer" => print_request(dev),
+            "not_paired" if connected => {
+                let start = id.get(..8).unwrap_or(id);
+                println!("  to pair, type:  deskweave pair {start}");
+            }
+            _ => {}
+        }
     }
     ExitCode::SUCCESS
 }
@@ -459,7 +541,7 @@ fn cmd_features(sock_path: &Path, json_out: bool) -> ExitCode {
 }
 
 fn cmd_feature(sock_path: &Path, id: &str, on: bool) -> ExitCode {
-    let mut args = id_args(id);
+    let mut args = Map::from_iter([("id".to_owned(), json!(id))]);
     args.insert("on".to_owned(), json!(on));
     let result = match call_daemon(sock_path, "feature", args) {
         Ok(r) => r,
@@ -562,62 +644,17 @@ fn main() -> ExitCode {
             },
             Err(code) => code,
         },
-        ["pair"] | ["accept"] | ["reject"] | ["unpair"] | ["ping"] => missing_arg(),
-        ["pair", id] => match sock_path() {
-            Ok(p) => match call_daemon(&p, "pair", id_args(id)) {
-                Ok(res) => {
-                    let state = res.get("pair_state").and_then(Value::as_str);
-                    if state == Some("paired") {
-                        println!("paired");
-                    } else {
-                        println!("pairing requested");
-                    }
-                    ExitCode::SUCCESS
-                }
+        ["pair" | "accept" | "reject" | "unpair" | "ping"] => missing_arg(),
+        [
+            cmd @ ("pair" | "accept" | "reject" | "unpair" | "ping"),
+            device @ ..,
+        ] => {
+            match sock_path() {
+                // A name may have spaces.
+                Ok(p) => cmd_device(&p, cmd, &device.join(" ")),
                 Err(code) => code,
-            },
-            Err(code) => code,
-        },
-        ["accept", id] => match sock_path() {
-            Ok(p) => match call_daemon(&p, "accept", id_args(id)) {
-                Ok(_) => {
-                    println!("paired");
-                    ExitCode::SUCCESS
-                }
-                Err(code) => code,
-            },
-            Err(code) => code,
-        },
-        ["reject", id] => match sock_path() {
-            Ok(p) => match call_daemon(&p, "reject", id_args(id)) {
-                Ok(_) => {
-                    println!("rejected");
-                    ExitCode::SUCCESS
-                }
-                Err(code) => code,
-            },
-            Err(code) => code,
-        },
-        ["unpair", id] => match sock_path() {
-            Ok(p) => match call_daemon(&p, "unpair", id_args(id)) {
-                Ok(_) => {
-                    println!("unpaired");
-                    ExitCode::SUCCESS
-                }
-                Err(code) => code,
-            },
-            Err(code) => code,
-        },
-        ["ping", id] => match sock_path() {
-            Ok(p) => match call_daemon(&p, "ping", id_args(id)) {
-                Ok(_) => {
-                    println!("ping sent");
-                    ExitCode::SUCCESS
-                }
-                Err(code) => code,
-            },
-            Err(code) => code,
-        },
+            }
+        }
         ["clipboard"] => match sock_path() {
             Ok(p) => cmd_clipboard(&p, None, None),
             Err(code) => code,
@@ -690,9 +727,43 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn terminal_codes_are_not_printed() {
-        let text = super::for_terminal("a\u{1b}[2J\r\u{9b}b\n\tc\u{e9}");
+        let text = for_terminal("a\u{1b}[2J\r\u{9b}b\n\tc\u{e9}");
         assert_eq!(text, "a?[2J??b\n\tc\u{e9}");
+    }
+
+    #[test]
+    fn a_device_is_found_by_name_id_or_code() {
+        let devices = [
+            json!({ "id": "aaaa1111", "name": "Living Room", "verification": null }),
+            json!({ "id": "aaaa2222", "name": "Phone", "verification": "3C56E01E" }),
+            // Took the name and the start of the ID from the code of the phone.
+            json!({ "id": "3C56E01E9", "name": "3c56e01e", "verification": "00000000" }),
+            json!({ "id": "bbbb3333", "name": "phone", "verification": "" }),
+        ];
+        for (cmd, word, found) in [
+            ("pair", "living room", &["aaaa1111"][..]),
+            ("pair", "aaaa1", &["aaaa1111"]),
+            ("ping", "aaaa", &["aaaa1111", "aaaa2222"]),
+            ("ping", "aaa", &[]),
+            ("ping", "aaaa1111", &["aaaa1111"]),
+            ("unpair", "PHONE", &["aaaa2222", "bbbb3333"]),
+            ("unpair", "", &[]),
+            ("accept", "3c56e01e", &["aaaa2222"]),
+            ("reject", "3C56E01E", &["aaaa2222"]),
+            ("accept", "aaaa2222", &["aaaa2222"]),
+            ("accept", "Phone", &[]),
+            ("accept", "aaaa", &[]),
+            ("accept", "", &[]),
+        ] {
+            let ids: Vec<_> = find(&devices, cmd, word)
+                .iter()
+                .map(|d| text(d, "id"))
+                .collect();
+            assert_eq!(ids, found, "{cmd} {word}");
+        }
     }
 }
