@@ -601,6 +601,19 @@ impl Backend {
         }
     }
 
+    /// The connection to the desktop is gone: nothing can be copied any more.
+    pub fn has_ended(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(b) => b.closed,
+            #[cfg(target_os = "linux")]
+            Self::Wayland(b) => b.has_ended(),
+            #[cfg(target_os = "macos")]
+            Self::Macos(_) => false,
+            Self::None { .. } => true,
+        }
+    }
+
     pub fn set_text(&mut self, text: &str) {
         match self {
             #[cfg(target_os = "linux")]

@@ -430,6 +430,10 @@ impl WaylandBackend {
         }
     }
 
+    pub fn has_ended(&self) -> bool {
+        self.state.finished
+    }
+
     pub fn set_text(&mut self, text: &str) {
         self.state.owned = Some(OwnedSelection::Text(text.to_owned()));
         self.set_selection_mimes(TEXT_MIME_PRIORITY);

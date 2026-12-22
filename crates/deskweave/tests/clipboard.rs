@@ -642,6 +642,11 @@ struct X11ConcealedOwner {
 #[cfg(target_os = "linux")]
 impl X11ConcealedOwner {
     fn start(secret: &str) -> Self {
+        Self::start_slow(secret, None)
+    }
+
+    /// With `gate` it waits there when it is asked for the text, and once more before it answers.
+    fn start_slow(secret: &str, gate: Option<Arc<std::sync::Barrier>>) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
         use x11rb::connection::Connection;
         use x11rb::protocol::Event;
@@ -716,6 +721,10 @@ impl X11ConcealedOwner {
                             );
                             true
                         } else if ev.target == utf8 {
+                            if let Some(gate) = &gate {
+                                gate.wait();
+                                gate.wait();
+                            }
                             let _ = conn.change_property(
                                 PropMode::REPLACE,
                                 ev.requestor,
@@ -1042,6 +1051,16 @@ fn what_was_copied_last_is_known_and_a_text_of_a_device_can_be_shown() {
             is_now("hidden");
             drop(secret); // its program ends, and the clipboard is empty
             is_now("none");
+
+            // A program that answers only after a device has sent something newer.
+            let gate = Arc::new(std::sync::Barrier::new(2));
+            let slow = X11ConcealedOwner::start_slow("old", Some(Arc::clone(&gate)));
+            gate.wait();
+            phone_sends();
+            gate.wait();
+            drop(slow);
+            thread::sleep(Duration::from_millis(300));
+            assert_eq!(status()["last"]["device"], id, "the old text came too late");
         }
     }
     #[cfg(target_os = "macos")]

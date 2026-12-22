@@ -170,7 +170,7 @@ pub struct X11Backend {
     owned: Option<OwnedSelection>,
     incoming: Option<IncomingRead>,
     outgoing_incr: HashMap<(Window, Atom), OutgoingIncr>,
-    closed: bool,
+    pub closed: bool,
 }
 
 impl X11Backend {
@@ -294,27 +294,17 @@ impl X11Backend {
     }
 
     pub fn set_text(&mut self, text: &str) {
-        if self.closed {
-            return;
-        }
-        self.owned = Some(OwnedSelection::Text(text.to_owned()));
-        self.outgoing_incr.clear();
-        if let Err(e) =
-            self.conn
-                .set_selection_owner(self.window, self.atoms.clipboard, x11rb::CURRENT_TIME)
-        {
-            debug!("clipboard: X11 set_selection_owner failed: {e}");
-            return;
-        }
-        let _ = self.conn.flush();
+        self.own(OwnedSelection::Text(text.to_owned()));
     }
 
     pub fn set_image(&mut self, png: &[u8]) {
-        if self.closed {
-            return;
-        }
-        self.owned = Some(OwnedSelection::ImagePng(png.to_vec()));
+        self.own(OwnedSelection::ImagePng(png.to_vec()));
+    }
+
+    fn own(&mut self, content: OwnedSelection) {
+        self.owned = Some(content);
         self.outgoing_incr.clear();
+        self.incoming = None; // what was copied before this is old now
         if let Err(e) =
             self.conn
                 .set_selection_owner(self.window, self.atoms.clipboard, x11rb::CURRENT_TIME)
@@ -345,11 +335,14 @@ impl X11Backend {
     fn handle_event(&mut self, ev: Event) -> Option<Change> {
         match ev {
             Event::XfixesSelectionNotify(ev) => {
-                if ev.selection != self.atoms.clipboard || ev.owner == self.window {
+                if ev.selection != self.atoms.clipboard {
+                    return None;
+                }
+                self.incoming = None;
+                if ev.owner == self.window {
                     return None;
                 }
                 if ev.owner == x11rb::NONE {
-                    self.incoming = None;
                     return Some(Change::empty());
                 }
                 self.start_read();

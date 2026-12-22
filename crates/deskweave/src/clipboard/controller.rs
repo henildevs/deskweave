@@ -457,6 +457,9 @@ fn handle_local_change(
 }
 
 fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: ClipboardCmd) {
+    if backend.has_ended() {
+        return;
+    }
     match cmd {
         ClipboardCmd::Text(device, text) => {
             backend.set_text(&text);
