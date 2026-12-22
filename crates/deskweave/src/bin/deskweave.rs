@@ -1506,17 +1506,15 @@ mod tests {
              Fits none of your devices: notifications"
         );
         // An administrator looks here whether a lock works.
-        let locked = who_may(
-            &list(&["clipboard", "files-send", "notifications-receive"]),
-            &devices[..1],
-        )
-        .expect("lines");
+        let mut locked = list(&["clipboard", "files-send", "notifications-receive"]);
+        locked["features"][5]["state"] = json!("not-built");
+        let locked = who_may(&locked, &devices[..1]).expect("lines");
         assert_eq!(
             locked,
             "clipboard     (locked off)\n\
              files         (off); files-send is locked off\n\
              control       (off)\n\
-             be-controlled (off)\n\
+             be-controlled (not built in)\n\
              notifications (locked off)\n\
              mdns          (on)"
         );

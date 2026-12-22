@@ -422,7 +422,13 @@ fn a_phone_and_a_computer_are_offered_what_fits() {
     choose(&d, "allow", ID, &["notifications"]);
     let list = says(&d, &["features"]);
     assert!(list.contains("\nnotifications Peer\n"), "{list}");
-    assert!(says(&d, &["allow", ID]).contains("\n  deskweave allow Peer notifications "));
+    let list = says(&d, &["allow", ID]);
+    let start = "Peer is paired. It may use: notifications. Choose:\n";
+    assert!(list.starts_with(start), "{list}");
+    assert!(
+        list.contains("\n  deskweave allow Peer notifications "),
+        "{list}"
+    );
     drop(d);
 
     let tmp = DaemonGuard::new_temp();
@@ -498,6 +504,11 @@ fn a_harmful_name_is_in_no_command() {
         list.contains(&start) && !list.contains("allow a|sh"),
         "{list}"
     );
+    if cfg!(all(feature = "kvm", target_os = "linux")) {
+        let list = says(&d, &["allow", ID, "control"]);
+        let place = format!("deskweave kvm place {} right\n", &ID[..8]);
+        assert!(list.ends_with(&place), "{list}");
+    }
 }
 
 /// `control` alone does nothing: the computer needs a place.
