@@ -110,7 +110,8 @@ was not fetched.
 An image or a file is fetched from the computer that sends it. If a firewall there blocks incoming
 connections, it does not arrive. Text, pairing, and mouse and keyboard still work if that computer
 made the connection. Deskweave does not change firewall settings and does not go around them: only
-the owner or administrator of the computer can allow `deskweaved`.
+the owner or administrator of the computer can allow `deskweaved`. After that, type
+`deskweave refresh` there: the computers then look for each other again.
 
 ## Using one mouse and keyboard for two computers
 
