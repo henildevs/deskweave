@@ -32,7 +32,7 @@ component Bar inherits Rectangle {
                 height: Math.min(self.preferred-height, 60px); low: self.preferred-height > self.height + 0.5px;
             }
         }
-        VerticalLayout { alignment: center; Button { once: true; press: root.problem.press; } }
+        if root.problem.press.text != "": VerticalLayout { alignment: center; Button { once: true; press: root.problem.press; } }
     }
 }
 
@@ -50,10 +50,10 @@ export component App inherits Window {
     property <bool> narrow: root.width <= 640px;
     property <length> m: narrow ? 18px : root.width <= 860px ? 22px : 28px;
     property <length> side-width: page != Page.side ? 0px : narrow ? root.width : root.width <= 860px ? 340px : 380px;
-    property <length> bar-height: told.press.text == "" ? 0px : says.min-height + (narrow && page == Page.side ? 14px : 8px);
+    property <length> bar-height: told.text == "" && told.title == "" ? 0px : says.min-height + (narrow && page == Page.side ? 14px : 8px);
 
     // What was moved stands on the map. Where the map is not to be seen, it stands here.
-    property <Problem> told: bar.press.text != "" || said == "" || page == Page.map || (page == Page.side && !narrow) ? bar
+    property <Problem> told: bar.text != "" || bar.title != "" || said == "" || page == Page.map || (page == Page.side && !narrow) ? bar
         : { title: said, press: { text: Say.undo, act: Act.undo, main: true } };
 
     title: Say.program;

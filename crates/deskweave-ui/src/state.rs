@@ -22,6 +22,8 @@ pub const THEMES: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
 #[derive(Clone, Default)]
 pub struct Known {
     pub name: String,
+    /// Another name, from the next start on.
+    pub new_name: Option<String>,
     pub address: String,
     pub folder: String,
     pub theme: Theme,
@@ -540,7 +542,7 @@ fn settings(known: &Known) -> Part {
     };
     let mut lines = vec![
         Line {
-            value: known.name.as_str().into(),
+            value: known.new_name.as_ref().unwrap_or(&known.name).into(),
             ..line(w::NAME, w::OTHERS_SEE, LineKind::Name)
         },
         Line {

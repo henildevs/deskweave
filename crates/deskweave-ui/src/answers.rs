@@ -237,6 +237,12 @@ pub fn transfer_of<'a>(all: &'a Value, number: &Value) -> Option<&'a Value> {
     list(&all["files"]["transfers"]).find(|t| t["id"] == *number)
 }
 
+/// Files come or go, or wait for it.
+pub fn is_moving(all: &Value) -> bool {
+    let moves = |t: &Value| t["state"] == "running" || t["state"] == "waiting";
+    list(&all["files"]["transfers"]).any(moves)
+}
+
 /// `now`: the seconds since 1970.
 pub fn known(all: &Value, now: u64) -> Known {
     let (status, settings, kvm) = (&all["status"], &all["settings"], &all["kvm"]);
@@ -271,10 +277,8 @@ pub fn known(all: &Value, now: u64) -> Known {
     let port = status["tcp_port"].as_u64().filter(|port| *port != 1716);
     let address = text(&status["addresses"][0]);
     Known {
-        name: match first_of([&settings["newName"], &settings["name"]]) {
-            name if name.is_empty() => text(&status["device_name"]),
-            name => name,
-        },
+        name: first_of([&settings["name"], &status["device_name"]]),
+        new_name: settings["newName"].as_str().map(str::to_owned),
         address: match port {
             Some(port) if !address.is_empty() => format!("{address}:{port}"),
             _ => address,
@@ -622,8 +626,9 @@ mod tests {
         let known = known(&all, NOW);
         assert_eq!(
             (known.name.as_str(), known.address.as_str()),
-            ("Studio", "192.168.1.14:1717")
+            ("desk", "192.168.1.14:1717")
         );
+        assert_eq!(known.new_name.as_deref(), Some("Studio"));
     }
 
     /// Every word of the plan has words here, and an unknown one shows what the daemon said.

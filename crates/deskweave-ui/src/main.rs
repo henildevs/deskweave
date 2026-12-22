@@ -675,14 +675,7 @@ impl Desk {
             Act::Name => match self.open {
                 Open::Settings => {
                     let steps = vec![("settings", json!({ "name": of }))];
-                    self.press(steps, |desk, said| {
-                        let answer = said.first().and_then(|said| said.as_ref().ok());
-                        if answer.is_some_and(|answer| answer["newName"].is_string()) {
-                            let text = w::NEW_NAME.into();
-                            desk.bar = Some(bar(text, w::START_AGAIN, "restart"));
-                        }
-                        desk.complain(said);
-                    });
+                    self.press(steps, |desk, said| desk.complain(said));
                 }
                 Open::Pair(_) => self.call(of),
                 _ => self.set("device", json!({ "id": id, "label": of })),
@@ -1074,6 +1067,9 @@ impl Desk {
             None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
                 Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
             }
+            None if known.new_name.is_some() => {
+                Some(bar(w::NEW_NAME.into(), w::START_AGAIN, "restart"))
+            }
             None => self
                 .asking()
                 .filter(|_| !matches!(self.open, Open::Pair(_)))
@@ -1082,6 +1078,13 @@ impl Desk {
                     ..bar(w::wants(&answers::text(&device["name"])), "", "")
                 }),
         };
+        // It would break them off.
+        if let Some(bar) = known.bar.as_mut().filter(|bar| bar.press.of == "restart")
+            && answers::is_moving(&self.all)
+        {
+            bar.text = format!("{} {}", bar.text, w::FILES_FIRST).into();
+            bar.press = answers::press("", Act::None, "");
+        }
         known
     }
 
@@ -1409,6 +1412,21 @@ mod tests {
         desk.act(Act::Choice, "clipboard off");
         desk.busy.remove(0);
         assert!(desk.known().devices[0].here, "nothing flickers");
+    }
+
+    #[test]
+    fn a_new_name_waits_for_the_files() {
+        let mut desk = desk(Step::Looking, asks(""));
+        desk.open = Open::Settings;
+        desk.all["settings"] = json!({ "name": "desk", "newName": "Studio" });
+        let bar = desk.known().bar.expect("a line");
+        assert_eq!((&*bar.text, &*bar.press.of), (w::NEW_NAME, "restart"));
+        desk.all["files"] = json!({ "transfers": [{ "direction": "in", "state": "running" }] });
+        let bar = desk.known().bar.expect("a line");
+        assert!(
+            bar.text.ends_with(w::FILES_FIRST) && bar.press == answers::press("", Act::None, "")
+        );
+        assert_eq!(desk.known().name, "desk", "others still see this one");
     }
 
     #[test]

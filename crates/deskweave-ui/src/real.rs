@@ -300,8 +300,9 @@ fn one() {
             until("dark", |d| d.all["settings"]["look"] == "dark");
             press(Act::Name, "New desk");
             until("the name counts later", |d| {
-                d.bar.as_ref().is_some_and(|bar| bar.press.of == "restart")
-                    && d.known().name == "New desk"
+                let known = d.known();
+                known.bar.is_some_and(|bar| bar.press.of == "restart")
+                    && known.new_name.as_deref() == Some("New desk")
             });
             press(Act::Resume, "restart");
             until("the name counts", |d| {
