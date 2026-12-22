@@ -46,7 +46,7 @@ RULES = [
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
     (r"crates/deskweave/src/(clipboard|kvm)/(x11|wayland)\.rs$", DAEMON - {"macos-intel", "macos-tests"}),
-    (r"crates/deskweave-ui/", {"window"}),
+    (r"crates/deskweave-ui/|vendor/", {"window"}),
     (r"crates/deskweave/", DAEMON),
 ]
 
@@ -101,6 +101,7 @@ def self_test():
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": daemon, "crates/deskweave/src/bin/macos.rs": daemon,
         "crates/deskweave-ui/src/lib.rs": {"window"}, "crates/deskweave-ui/ui/app.slint": {"window"},
+        "vendor/icu_segmenter_data/Cargo.toml": {"window"},
         "crates/deskweave/src/README.md": daemon, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": daemon, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
