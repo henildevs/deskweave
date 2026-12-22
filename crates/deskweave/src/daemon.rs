@@ -386,6 +386,10 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     changes.mark(changes::SETTINGS);
     let config = app.features.config(&app.link_ctx.registry.borrow().trust);
     let before = app.applied.replace(config.clone());
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    if before.icon != config.icon {
+        app.icon_shown.set(None);
+    }
     let mut warning = None;
     #[cfg(feature = "clipboard")]
     app.clipboard.drop_notes(&app.link_ctx.registry.borrow());

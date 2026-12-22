@@ -1003,7 +1003,6 @@ fn headings_and_buttons_of_both_halves_stand_in_line() {
     }
 }
 
-/// The sentence at the top, and what stands at a switch that does not simply say on or off.
 #[test]
 fn the_settings_say_if_nothing_shows_the_icon() {
     for (name, text) in [
@@ -1017,6 +1016,7 @@ fn the_settings_say_if_nothing_shows_the_icon() {
     }
 }
 
+/// The sentence at the top, and what stands at a switch that does not simply say on or off.
 #[test]
 fn how_things_are_is_said() {
     for (name, text, first_switch) in [

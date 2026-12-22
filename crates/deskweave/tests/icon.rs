@@ -417,7 +417,7 @@ fn the_window_hears_whether_there_is_a_panel() {
     let panel = panel.expect("the bus");
     let name = panel.request_name(WATCHER);
     runtime.block_on(name).expect("the name");
-    icon(true);
+    assert!(icon(true).is_null(), "what it knew before does not count");
     wait_until("it is there", || shown() == Some(true));
     desktop.stop_bus();
     wait_until("the bus is gone", || shown() == Some(false));
