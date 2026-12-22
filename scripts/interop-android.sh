@@ -91,6 +91,7 @@ cleanup() {
   fi
   adb forward --remove tcp:17160 >/dev/null 2>&1 || true
   adb forward --remove tcp:1739 >/dev/null 2>&1 || true
+  adb reverse --remove tcp:1739 >/dev/null 2>&1 || true
   rm -rf "$TMP_ROOT"
   exit "$rc"
 }
@@ -531,8 +532,30 @@ if ! wait_for "deskweave receives the file" 20 step10_file; then
 fi
 "$CLI_BIN" files
 
-# Step 11: Stop daemon
-echo "Step 11: Stopping deskweaved"
+# Step 11: Deskweave sends files to the phone
+echo "Step 11: deskweave sends three files to the phone"
+"$CLI_BIN" feature on files-send
+adb forward --remove tcp:1739  # deskweaved listens there now, and the phone connects to it
+adb reverse tcp:1739 tcp:1739
+head -c 2000000 /dev/urandom > "${TMP_ROOT}/to-phone-1.bin"
+: > "${TMP_ROOT}/to-phone-2.txt"
+echo "third" > "${TMP_ROOT}/to-phone-3.txt"
+"$CLI_BIN" send "$PHONE_ID" "${TMP_ROOT}/to-phone-1.bin" "${TMP_ROOT}/to-phone-2.txt" \
+  "${TMP_ROOT}/to-phone-3.txt"
+step11_files() {
+  local name
+  for name in to-phone-1.bin to-phone-2.txt to-phone-3.txt; do
+    adb exec-out cat "/sdcard/Download/${name}" 2>/dev/null \
+      | cmp -s - "${TMP_ROOT}/${name}" || return 1
+  done
+}
+if ! wait_for "the phone receives three files" 20 step11_files; then
+  adb shell ls -l /sdcard/Download >&2
+  exit 1
+fi
+
+# Step 12: Stop daemon
+echo "Step 12: Stopping deskweaved"
 "$CLI_BIN" stop
 wait "$DW_PID" || true
 DW_PID=""

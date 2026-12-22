@@ -487,7 +487,22 @@ assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
     step16_text() { [[ "$("$CLI_BIN" files text)" == "interop text" ]]; }
     wait_for "Deskweave receives a text" 10 step16_text
     "$CLI_BIN" files
-    if grep -q "share.one\|share-two\|example.org\|interop text" "$DW_LOG"; then
+
+    echo "Step 17: Deskweave sends files and a link to KDE Connect"
+    "$CLI_BIN" feature on files-send
+    head -c 3000000 /dev/urandom > "${TMP_ROOT}/sent one.bin"
+    echo "second" > "${TMP_ROOT}/sent-two.txt"
+    : > "${TMP_ROOT}/sent-empty.txt"
+    "$CLI_BIN" send "$KDE_ID" "${TMP_ROOT}/sent one.bin" "${TMP_ROOT}/sent-empty.txt" \
+      "${TMP_ROOT}/sent-two.txt"
+    step17_files() {
+      local name
+      for name in "sent one.bin" sent-empty.txt sent-two.txt; do
+        cmp -s "${TMP_ROOT}/${name}" "${HOME}/Downloads/${name}" || return 1
+      done
+    }
+    wait_for "KDE Connect receives three files" 15 step17_files
+    if grep -q "share.one\|share-two\|sent.one\|sent-two\|example.org\|interop text" "$DW_LOG"; then
       echo "error: a shared name, link or text leaked into deskweaved logs" >&2
       exit 1
     fi
