@@ -1767,14 +1767,18 @@ fn the_command_fails_if_a_file_was_not_sent() {
     );
 }
 
-/// It is said once, however many devices there are.
+/// And it says so once, however many devices there are.
 #[test]
-fn a_pause_says_that_files_were_on_their_way() {
+fn a_pause_ends_what_is_on_its_way() {
     let computer = Computer::sending(&[]);
     let (one, two) = (computer.device(0), computer.device(1));
+    one.announce("a", 1000);
+    let _arriving = one.accept();
+    wait_until("a partial file", || !computer.names().is_empty());
+    let long = computer.long_file();
     let mut streams = Vec::new();
     for device in [&one, &two] {
-        computer.send(&device.peer.id, &[&computer.long_file()]);
+        computer.send(&device.peer.id, &[&long]);
         let mut stream = device.fetch(&device.share_number(0));
         stream.read(1000);
         streams.push(stream);
@@ -1787,6 +1791,8 @@ fn a_pause_says_that_files_were_on_their_way() {
         "warningWhy": "broken_off",
     });
     assert_eq!(answer, Some(expected));
+    assert!(computer.names().is_empty(), "no partial file");
+    assert!(streams.iter_mut().all(|s| s.is_broken_off()));
 }
 
 /// Taking `files-send` away waits up to 2 s for a slow disk, and only one change is made at a time.

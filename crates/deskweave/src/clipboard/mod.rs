@@ -975,6 +975,7 @@ mod tests {
         let unknown = Change::default();
         let mut sync = Sync::new_with_images(true, true, true, 1000);
         assert_eq!(kind(&sync), ("none".to_owned(), false));
+        let mut told = sync.changes.subscribe();
         for (change, expected) in [
             (secret.clone(), "hidden"),
             (image(true), "hidden"),
@@ -992,7 +993,9 @@ mod tests {
                 Some("from the phone")
             );
             assert_eq!(sync.text_from_device(|_| false), None, "it lost the right");
+            told.mark_unchanged();
             sync.saw(&change);
+            assert!(told.has_changed().expect("open"), "a window is told");
             // As the daemon does next: also a marked text is known then, and must not be shown.
             if let Some(text) = &change.text {
                 sync.on_local_change(text, change.concealed, 1);
@@ -1011,6 +1014,7 @@ mod tests {
         assert_eq!(kind(&sync), ("text".to_owned(), false), "copied here since");
         sync.on_remote_image(png.clone()).expect("new");
         sync.is_from("phone".to_owned(), None, Some(&png));
+        assert_eq!(sync.text_from_device(|_| true), None, "not the text before");
         for bytes in [png.clone(), [&png[..], b"saved again"].concat()] {
             sync.saw(&Change {
                 image_png: Some(bytes),

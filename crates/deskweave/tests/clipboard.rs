@@ -998,7 +998,9 @@ fn what_was_copied_last_is_known_and_a_text_of_a_device_can_be_shown() {
         peer.send(&Packet::clipboard(&text));
         wait_until("the text of the device", || status()["text"] == json!(text));
         // Wayland reports it as a copy of its own.
-        thread::sleep(Duration::from_millis(300));
+        if mode == "wayland" && texts.get() <= 2 {
+            thread::sleep(Duration::from_millis(300));
+        }
         let status = status();
         assert_eq!(status["text"], json!(text));
         assert_eq!(status["last"]["device"], id, "{status}");
@@ -1073,6 +1075,79 @@ fn what_was_copied_last_is_known_and_a_text_of_a_device_can_be_shown() {
     d.choose("deny", id, &["clipboard"]);
     is_now("none");
     assert!(!d.stderr_text().contains("héllo"), "the log has it");
+    d.stop();
+}
+
+/// A sway of its own, which a test can end.
+#[cfg(target_os = "linux")]
+fn start_sway(dir: &std::path::Path) -> (std::process::Child, String) {
+    let config = dir.join("sway.conf");
+    fs::write(&config, "xwayland disable\n").expect("write");
+    let sway = spawn(
+        Command::new("sway")
+            .args(["--unsupported-gpu", "-c"])
+            .arg(&config)
+            .env("XDG_RUNTIME_DIR", dir)
+            .env("WLR_BACKENDS", "headless")
+            .env("WLR_RENDERER", "pixman")
+            .env("WLR_LIBINPUT_NO_DEVICES", "1")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let socket = common::until_some("the display", || {
+        let mut files = fs::read_dir(dir).expect("read").flatten().map(|e| e.path());
+        files.find(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with("wayland-") && !name.ends_with(".lock")
+        })
+    });
+    (sway, socket.to_string_lossy().into_owned())
+}
+
+/// On X11 the connection of the daemon is cut, on Wayland the desktop ends.
+#[cfg(target_os = "linux")]
+#[test]
+fn nothing_is_the_last_when_the_desktop_is_gone() {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let Some(mode) = require_mode("nothing_is_the_last") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = DaemonGuard::new_temp();
+    let mut sway = (mode == "wayland").then(|| start_sway(tmp.path()));
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard"],
+        wayland_display: sway.as_ref().map(|sway| sway.1.clone()),
+        ..Default::default()
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let mut peer = RawPeer::connect(addr, "11111111111111111111111111111119", "LastPeer");
+    peer.pair_with(&d);
+    let last = || {
+        let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+        status["last"]["kind"].clone()
+    };
+    peer.send(&Packet::clipboard("before"));
+    wait_until("the text of the device", || last() == "text");
+    if let Some((sway, _)) = &mut sway {
+        sway.kill().expect("kill");
+        sway.wait().expect("wait");
+    } else {
+        let (conn, _) = x11rb::connect(None).expect("connect");
+        let clipboard = conn.intern_atom(false, b"CLIPBOARD").expect("ask");
+        let clipboard = clipboard.reply().expect("an answer").atom;
+        let owner = conn.get_selection_owner(clipboard).expect("ask");
+        let owner = owner.reply().expect("an answer").owner;
+        let kill = conn.kill_client(owner).expect("send");
+        kill.check().expect("cut");
+    }
+    wait_until("nothing", || last() == "none");
+    peer.send(&Packet::clipboard("after"));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(last(), "none", "it could not be copied");
     d.stop();
 }
 

@@ -548,6 +548,34 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_lets_no_feature_through() {
+        let ids: Vec<_> = FEATURES
+            .iter()
+            .map(|f| f.id)
+            .filter(|id| *id != MDNS)
+            .collect();
+        let trust = paired(&[("a", &ids)]);
+        let device = trust.get("a").expect("paired");
+        for paused in [false, true] {
+            let config = Config {
+                paused,
+                ..Config::default()
+            };
+            let f = Features::new(config.clone(), Policy::Off(Vec::new()));
+            let list = f.list(&trust);
+            for id in ids.iter().filter(|id| f.usable(id).is_ok()) {
+                assert_eq!(f.allows(device, id), !paused, "{id}");
+                assert_eq!(state(&list, id), if paused { "paused" } else { "on" });
+            }
+            let nothing = Config {
+                mdns: false,
+                ..config
+            };
+            assert!(!paused || f.config(&trust) == nothing);
+        }
+    }
+
+    #[test]
     fn unknown_features_are_not_found() {
         let err = Features::default().check("nope").err().expect("error");
         assert_eq!(err.0, ErrorCode::NotFound);

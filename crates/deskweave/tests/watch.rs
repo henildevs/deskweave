@@ -474,7 +474,12 @@ fn the_settings_of_this_computer() {
 }
 
 /// The packet types that the daemon said it takes and sends on this link.
-#[cfg(all(feature = "files", feature = "clipboard"))]
+#[cfg(all(
+    feature = "files",
+    feature = "clipboard",
+    feature = "kvm",
+    feature = "notifications"
+))]
 fn lists(peer: &RawLinkPeer) -> [Vec<String>; 2] {
     ["incomingCapabilities", "outgoingCapabilities"].map(|field| {
         let list = peer.listed.body[field].as_array().expect("a list").iter();
@@ -483,7 +488,12 @@ fn lists(peer: &RawLinkPeer) -> [Vec<String>; 2] {
     })
 }
 
-#[cfg(all(feature = "files", feature = "clipboard"))]
+#[cfg(all(
+    feature = "files",
+    feature = "clipboard",
+    feature = "kvm",
+    feature = "notifications"
+))]
 #[test]
 fn a_pause_wins_over_everything_and_forgets_nothing() {
     let only_ping = [
@@ -491,14 +501,15 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
         vec!["kdeconnect.ping".to_owned()],
     ];
     let mut daemon = DaemonGuard::start(DaemonOptions {
-        allow: &["files", "clipboard"],
+        allow: &["files", "clipboard", "be-controlled", "notifications"],
         ..DaemonOptions::default()
     });
     let ids = ["c", "d"].map(|c| c.repeat(32));
     let connect = |id: &String| RawLinkPeer::connect_and_pair(&daemon, id, "Laptop");
     let mut peers = ids.each_ref().map(connect);
-    assert_ne!(lists(&peers[0]), only_ping);
-    if cfg!(all(feature = "kvm", target_os = "linux")) {
+    let chosen = lists(&peers[0]);
+    assert_ne!(chosen, only_ping);
+    if cfg!(target_os = "linux") {
         let args = json!({ "places": { "left": ids[0] } });
         call(&daemon, "kvm", args).expect("placed");
     }
@@ -518,6 +529,11 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
     let out = daemon.run_cli(&["pause", "on"]);
     assert!(out.status.success(), "{out:?}");
     assert!(is_paused(&daemon));
+    let is_connected = |id: &String| daemon.find_device(id).expect("device")["connected"] == true;
+    assert!(
+        !ids.iter().any(is_connected),
+        "each link ends before the answer"
+    );
     wait_until("every link ends", || {
         peers.iter().all(RawLinkPeer::is_closed)
     });
@@ -565,6 +581,19 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
     assert!(!peers[0].is_closed(), "it has the same lists");
     assert_eq!(clipboard(), json!(false));
 
+    // After it, each device has what it had. Not at once: what still waits from the changes before
+    // would also end the links.
+    thread::sleep(std::time::Duration::from_millis(1300));
+    assert!(daemon.run_cli(&["pause", "off"]).status.success());
+    wait_until("the links end for the new lists", || {
+        peers.iter().all(RawLinkPeer::is_closed)
+    });
+    for peer in &mut peers {
+        peer.connect_again(&daemon);
+        assert_eq!(lists(peer), chosen);
+    }
+    assert!(daemon.run_cli(&["pause", "on"]).status.success());
+
     daemon.stop();
     drop(peers);
     let tmp = std::mem::replace(&mut daemon.tmp, DaemonGuard::new_temp());
@@ -575,7 +604,10 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
     assert!(out.contains("everything is off for now"), "{out}");
     let out = daemon.run_cli(&["devices"]);
     let out = String::from_utf8_lossy(&out.stdout).into_owned();
-    let expected = ["everything is off for now", "may: clipboard, files\n"];
+    let expected = [
+        "everything is off for now",
+        "may: clipboard, files, be-controlled, notifications\n",
+    ];
     assert!(expected.iter().all(|part| out.contains(part)), "{out}");
 
     let out = daemon.run_cli(&["pause", "off"]);
@@ -584,7 +616,7 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
     assert_eq!(state(&daemon), "on");
     let clipboard = call(&daemon, "clipboard", json!({})).expect("clipboard");
     assert_eq!(clipboard["sync"], true);
-    if cfg!(all(feature = "kvm", target_os = "linux")) {
+    if cfg!(target_os = "linux") {
         let kvm = call(&daemon, "kvm", json!({})).expect("kvm works after a start in a pause");
         assert_eq!(kvm["neighbours"], json!({ "left": ids[0] }));
     }

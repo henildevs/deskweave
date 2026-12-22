@@ -1164,10 +1164,14 @@ mod tests {
         // kvm.lock: the edge does not count.
         let mut h = Home::driven().await;
         let lock = |on| json!({"route": 1, "on": on});
+        let changes = h.rig.mgr.changes.subscribe();
         h.rig.packet(packet::TYPE_KVM_LOCK, lock(true)).await;
+        assert!(changes.has_changed().expect("open"), "a window is told");
+        assert_eq!(h.rig.mgr.status_json()["locked"], true);
         h.push(Edge::Left).await;
         assert_eq!(h.state(), "driven");
         h.rig.packet(packet::TYPE_KVM_LOCK, lock(false)).await;
+        assert_eq!(h.rig.mgr.status_json()["locked"], false);
         h.push(Edge::Left).await;
         assert_eq!(h.state(), "home");
 
