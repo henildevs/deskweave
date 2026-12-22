@@ -3,7 +3,7 @@
 mod common;
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -267,7 +267,26 @@ fn a_request_to_call_back_is_not_answered_with_another_one() {
     }
 }
 
-/// Two real daemons. The firewall of the one with the higher ID ends every call to it.
+/// A port where every call is handled by `handle`, in a thread of its own.
+fn listen(handle: impl Fn(TcpStream) + Copy + Send + 'static) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    thread::spawn(move || {
+        for call in listener.incoming().flatten() {
+            thread::spawn(move || handle(call));
+        }
+    });
+    port
+}
+
+/// Passes on everything from one side of a call to the other.
+fn copy(mut from: TcpStream, mut to: TcpStream) {
+    let _ = std::io::copy(&mut from, &mut to);
+    let _ = to.shutdown(Shutdown::Both);
+}
+
+/// Two real daemons. The firewall of the one with the higher ID ends every call to it. The delays
+/// make their calls cross: the firewall ends a call after the other one has been refused.
 #[test]
 fn a_firewall_on_one_side_does_not_keep_two_daemons_apart() {
     let mut pair = [(); 2].map(|()| {
@@ -280,14 +299,20 @@ fn a_firewall_on_one_side_does_not_keep_two_daemons_apart() {
     });
     pair.sort_by(|a, b| a.0.device_id.cmp(&b.0.device_id));
     let [(low, low_udp), (high, high_udp)] = pair;
-    let firewall = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let firewall_port = firewall.local_addr().expect("address").port();
-    thread::spawn(move || firewall.incoming().for_each(drop));
+    let firewall = listen(|_call| thread::sleep(Duration::from_millis(150)));
+    let low_port = low.tcp_port;
+    let slow_way_to_low = listen(move |call| {
+        thread::sleep(Duration::from_millis(100));
+        let on = TcpStream::connect(("127.0.0.1", low_port)).expect("connect");
+        let (back_from, back_to) = (on.try_clone(), call.try_clone());
+        thread::spawn(move || copy(back_from.expect("clone"), back_to.expect("clone")));
+        copy(call, on);
+    });
 
     let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
     for (id, tcp_port, to) in [
-        (&high.device_id, firewall_port, low_udp),
-        (&low.device_id, low.tcp_port, high_udp),
+        (&high.device_id, firewall, low_udp),
+        (&low.device_id, slow_way_to_low, high_udp),
     ] {
         let announcement = packet::encode(&Packet::udp_announcement(id, "Peer", tcp_port));
         udp.send_to(&announcement, ("127.0.0.1", to))
