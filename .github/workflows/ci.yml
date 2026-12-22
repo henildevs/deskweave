@@ -35,6 +35,53 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  # Every combination of the Cargo features must compile without a warning.
+  features:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-hack@0.6.48
+      - run: >-
+          cargo hack clippy -p deskweave --locked --feature-powerset --exclude-features default,full
+          --all-targets -- -D warnings
+
+  # The smallest program one can build: its tests, its size and its memory.
+  minimal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test -p deskweave --locked --no-default-features
+      - run: cargo test -p deskweave --locked --no-default-features --features kvm --test kvm
+      - run: cargo build -p deskweave --release --locked --no-default-features
+      - run: scripts/budget.sh target/release minimal
+
   deny:
     runs-on: ubuntu-24.04
     steps:
@@ -301,11 +348,11 @@ jobs:
 
   # The only check that `main` requires. A new job goes into this list.
   all-checks:
-    needs: [lint, deny, linux, linux-tests, macos-intel, macos-tests, interop, android]
+    needs: [lint, features, minimal, deny, linux, linux-tests, macos-intel, macos-tests, interop, android]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "$RESULTS" = success
+      - run: for r in $RESULTS; do test "$r" = success; done
         env:
-          RESULTS: ${{ contains(join(needs.*.result, ' '), 'failure') && 'failure' || contains(join(needs.*.result, ' '), 'cancelled') && 'cancelled' || contains(join(needs.*.result, ' '), 'skipped') && 'skipped' || 'success' }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}

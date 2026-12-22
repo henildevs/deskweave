@@ -216,6 +216,7 @@ idle, and on Linux the thread count and the memory the daemon allocated itself (
 last one is the strict limit. Total RSS also counts code pages, which the system shares and can
 drop, and varies from run to run; its limit is a backstop. Memory, CPU time and threads are
 measured three times: idle, with clipboard sync on, and (Linux) with receiving input on.
+The smallest build (`--no-default-features`) has its own, tighter limits.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
 settings window under 30 MB; nothing at all for the media process while no session runs.
