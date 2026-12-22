@@ -135,6 +135,8 @@ pub struct Registry {
     features: Rc<Features>,
     /// Told when a device is unpaired: maybe something needs to run no more.
     pub unpaired: Rc<Notify>,
+    /// Gets each paired device that has ended its link, and where it was.
+    ended_tx: Option<UnboundedSender<(String, SocketAddr)>>,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
     pub tcp_ip_limiter: RateLimiter<IpAddr>,
     pub device_id_limiter: RateLimiter<Claim>,
@@ -194,6 +196,7 @@ impl Registry {
             trust,
             features,
             unpaired: Rc::default(),
+            ended_tx: None,
             udp_ip_limiter: RateLimiter::new(),
             tcp_ip_limiter: RateLimiter::new(),
             device_id_limiter: RateLimiter::new(),
@@ -284,6 +287,10 @@ impl Registry {
                 content: text.to_owned(),
             });
         }
+    }
+
+    pub fn set_ended_tx(&mut self, tx: UnboundedSender<(String, SocketAddr)>) {
+        self.ended_tx = Some(tx);
     }
 
     pub fn set_kvm_tx(&mut self, tx: UnboundedSender<KvmEvent>) {
@@ -489,6 +496,17 @@ impl Registry {
         }
 
         Some((link_id, is_paired))
+    }
+
+    /// Before [`Self::remove_link`], if the other side ended this link.
+    pub fn link_ended_there(&self, device_id: &str, link_id: u64) {
+        let device = self.devices.get(device_id).filter(|d| d.paired);
+        if let Some(link) = device.and_then(|d| d.link.as_ref())
+            && link.id == link_id
+            && let Some(ref tx) = self.ended_tx
+        {
+            let _ = tx.send((device_id.to_owned(), link.addr));
+        }
     }
 
     pub fn remove_link(&mut self, device_id: &str, link_id: u64) {

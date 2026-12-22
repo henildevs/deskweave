@@ -182,6 +182,9 @@ A feature that is added later cannot forget the check: a packet type that is not
      not IPv4 (our UDP socket is), announce as `refresh` does. If neither step 3
      nor this step has closed a link, do nothing.
 
+   The other side does this step too, 2.2 s after a paired device has ended its link: if a firewall there stops our
+   announcement, only it can make the link. Not after a timeout, as the device may be in another network by then.
+
    Not as `refresh` for all: a phone that hears an announcement calls back even if it is linked, so every other phone
    would get a new link too.
 

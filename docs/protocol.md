@@ -84,7 +84,9 @@ known; the one before it, which anybody can read, has none.
 A peer reads the lists only when a link starts. So what a device may do is fixed for as long as a
 link lives: a change closes the link, and about a second later Deskweave announces itself to that
 device, once, to get a new one. The pause is for the Android app: a new connection within 300 ms
-replaces the old one there without loading the plugins again. After pairing on a link that is open,
+replaces the old one there without loading the plugins again. If a paired device ends its link, we do
+the same after two seconds, unless there is a new link by then: a firewall here may have stopped its
+announcement. After pairing on a link that is open,
 the lists stay the same, as a device that was just paired may do nothing yet.
 
 Lists are only a hint for the peer. Whatever it sends, a packet of a feature that it may not use is

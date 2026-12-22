@@ -468,8 +468,8 @@ async fn set_allowed(
     Ok((!notes.is_empty()).then(|| notes.join("; ")))
 }
 
-/// Once after a change: the device gets a link with its new lists. A phone needs the wait: an
-/// earlier link would replace the old one there, and it would keep the old buttons.
+/// Once after a change, here or there: the device gets a link with its new lists. A phone needs the
+/// wait: an earlier link would replace the old one there, and it would keep the old buttons.
 async fn link_again(
     app: Rc<AppState>,
     device: String,
@@ -830,9 +830,12 @@ async fn after_emergency(app: &Rc<AppState>) {
     }
 }
 
-/// What a device may do can also change by itself: the emergency keys, or a device is unpaired.
+/// What a device may do can also change by itself: the emergency keys, or a device is unpaired. Or it
+/// changes on the other side, and that ends the link.
 async fn follow_changes(app: Rc<AppState>) {
     let unpaired = Rc::clone(&app.link_ctx.registry.borrow().unpaired);
+    let (ended_tx, mut ended) = tokio::sync::mpsc::unbounded_channel();
+    app.link_ctx.registry.borrow_mut().set_ended_tx(ended_tx);
     let emergency = async || {
         #[cfg(feature = "kvm")]
         if let Ok(kvm) = &app.kvm {
@@ -848,6 +851,12 @@ async fn follow_changes(app: Rc<AppState>) {
                 #[cfg(feature = "clipboard")]
                 app.clipboard.end_transfers().await;
                 apply_settings(&app, &[], false).await;
+            }
+            Some((device, address)) = ended.recv() => {
+                // The other side announces itself, but maybe a firewall here stops that. Then only
+                // we can make the link, so we do the same a moment later.
+                let wait = 2 * CALL_AGAIN_AFTER;
+                tokio::task::spawn_local(link_again(Rc::clone(&app), device, Some(address), wait));
             }
             () = emergency() => {
                 #[cfg(feature = "kvm")]

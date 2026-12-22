@@ -306,6 +306,66 @@ fn the_device_is_called_once_after_a_change() {
     assert!(!hears(), "it is back by itself");
     choose(&d, "deny", ID, &["files-send"]);
     assert!(!hears() && !peer.is_closed(), "nothing has changed");
+
+    // It ends the link itself, maybe for new lists, and a firewall here may stop its announcement.
+    let start = Instant::now();
+    drop(peer);
+    assert!(hears() || hears());
+    let wait = start.elapsed();
+    let its_turn = Duration::from_millis(1100);
+    assert!(wait >= 2 * its_turn, "it goes first: {wait:?}");
+    assert!(!hears(), "once");
+    let cert = make_cert_with_cn(OTHER);
+    drop(RawLinkPeer::connect(
+        &d,
+        OTHER,
+        "Other",
+        capabilities(),
+        cert,
+    ));
+    assert!(!hears(), "a stranger is not called");
+}
+
+/// A firewall can stop all that comes in. Then only that computer can make the link, also after a
+/// change on the other one.
+#[test]
+fn a_computer_that_hears_no_announcement_gets_its_link_back() {
+    let nowhere = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
+    let port = common::free_udp_port();
+    let open = DaemonGuard::start(DaemonOptions {
+        udp_port: port.to_string(),
+        discovery_targets: nowhere.local_addr().expect("address").to_string(),
+        ..DaemonOptions::default()
+    });
+    let closed = DaemonGuard::start(DaemonOptions {
+        discovery_targets: format!("127.0.0.1:{port}"),
+        ..DaemonOptions::default()
+    });
+    open.wait_for_link(&closed.device_id);
+    assert!(open.run_cli(&["pair", &closed.device_id]).status.success());
+    let paired = |d: &DaemonGuard, id: &str| d.find_device(id).expect("it")["paired"] == true;
+    wait_until("the request", || {
+        let request = closed.find_device(&open.device_id).expect("it");
+        request["pair_state"] == "requested_by_peer"
+    });
+    let accept = closed.run_cli(&["accept", &open.device_id]);
+    assert!(accept.status.success(), "{accept:?}");
+    wait_until("both are paired", || paired(&open, &closed.device_id));
+
+    let is_linked = || open.find_device(&closed.device_id).expect("it")["connected"] == true;
+    choose(&open, "allow", &closed.device_id, &["files"]);
+    assert!(!is_linked());
+    wait_until("the link is back", is_linked);
+    choose(&closed, "allow", &open.device_id, &["files"]);
+    wait_until("the lists of both are right", || {
+        let link = [
+            "send",
+            "--no-wait",
+            &closed.device_id,
+            "https://example.org/",
+        ];
+        open.run_cli(&link).status.success()
+    });
 }
 
 // The switches of older versions. Each device had them all.

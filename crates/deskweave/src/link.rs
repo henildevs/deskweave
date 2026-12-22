@@ -581,7 +581,7 @@ async fn run_after_tls(
     // Lives outside the loop: `select!` may drop the read future halfway through a line.
     let mut line_buf = Vec::new();
 
-    loop {
+    let ended_there = loop {
         tokio::select! {
             res = read_line_limited(&mut reader, &mut line_buf, packet::MAX_PACKET_LEN) => {
                 match res {
@@ -597,12 +597,12 @@ async fn run_after_tls(
                     }
                     Ok(ReadLine::TooLarge) => {
                         debug!("packet from {device_id} exceeded max length, closing link");
-                        break;
+                        break false;
                     }
-                    Ok(ReadLine::Eof) => break,
+                    Ok(ReadLine::Eof) => break true,
                     Err(e) => {
                         debug!("read error on link {device_id}: {e}");
-                        break;
+                        break is_end(&e);
                     }
                 }
             }
@@ -614,10 +614,13 @@ async fn run_after_tls(
                             debug!("not sending {} to {device_id}: not allowed", pkt.packet_type);
                             continue;
                         }
-                        if write_half.write_all(&packet::encode(&pkt)).await.is_err()
-                            || write_half.flush().await.is_err()
-                        {
-                            break;
+                        let packet = packet::encode(&pkt);
+                        let sent = async {
+                            write_half.write_all(&packet).await?;
+                            write_half.flush().await
+                        };
+                        if let Err(e) = sent.await {
+                            break is_end(&e);
                         }
                     }
                     Some(LinkMsg::StartPairTimer) => {
@@ -626,7 +629,7 @@ async fn run_after_tls(
                     Some(LinkMsg::StopPairTimer) => {
                         pair_timer = None;
                     }
-                    Some(LinkMsg::Close) | None => break,
+                    Some(LinkMsg::Close) | None => break false,
                 }
             }
             () = wait_timer(&mut pair_timer) => {
@@ -634,9 +637,19 @@ async fn run_after_tls(
                 ctx.registry.borrow_mut().handle_pair_timeout(&device_id, link_id);
             }
         }
-    }
+    };
 
-    ctx.registry.borrow_mut().remove_link(&device_id, link_id);
+    let mut registry = ctx.registry.borrow_mut();
+    if ended_there {
+        registry.link_ended_there(&device_id, link_id);
+    }
+    registry.remove_link(&device_id, link_id);
+}
+
+/// Whether the other side ended the link. It is still there then, unlike after a timeout.
+fn is_end(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+    matches!(e.kind(), UnexpectedEof | ConnectionReset | BrokenPipe)
 }
 
 async fn wait_timer(timer: &mut Option<Pin<Box<Sleep>>>) {
@@ -651,6 +664,16 @@ mod tests {
     use super::*;
     use crate::identity;
     use tokio::io::AsyncWriteExt;
+
+    /// After a timeout the device may be in another network, and a stranger may have its address.
+    #[test]
+    fn a_timeout_is_not_the_other_side_ending_the_link() {
+        use std::io::{Error, ErrorKind};
+        assert!(is_end(&Error::from(ErrorKind::UnexpectedEof)));
+        for gone in [ErrorKind::TimedOut, ErrorKind::HostUnreachable] {
+            assert!(!is_end(&Error::from(gone)));
+        }
+    }
 
     type Credentials = (
         rustls::pki_types::CertificateDer<'static>,
