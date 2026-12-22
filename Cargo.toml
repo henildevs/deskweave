@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/deskweave-core", "crates/deskweave"]
+members = ["crates/deskweave-core", "crates/deskweave", "crates/deskweave-ui"]
+# Without the window: built together, Cargo would give the daemon the features that Slint wants from
+# `zbus`, and it would grow by 142 KiB. So the window is always a command of its own: `-p deskweave-ui`.
+default-members = ["crates/deskweave-core", "crates/deskweave"]
 
 [workspace.package]
 version = "0.1.0"

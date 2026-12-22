@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import "./font.ttf";
+import { Page, Tone, Act, Look, Part, Device, Do, Say, Problem } from "tokens.slint";
+import { Words, IconButton, Icons, Button } from "parts.slint";
+import { Side } from "side.slint";
+import { Map } from "map.slint";
+import { Pair } from "pair.slint";
+export { Look, Do, Say }
+
+// What this computer has to say: it is turned off, or something can be taken back.
+component Bar inherits Rectangle {
+    in property <Problem> problem;
+    border-radius: 12px;
+    background: Look.plain.card;
+    border-width: problem.text == "" ? 0px : 1px;
+    border-color: Look.plain.line;
+    if problem.text == "": Rectangle { border-radius: 12px; background: Look.plain.note; }
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 17px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Words {
+                text: root.problem.title + root.problem.text;
+                font-weight: root.problem.text == "" ? 650 : 400;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout { alignment: center; Button { press: root.problem.press; } }
+    }
+}
+
+export component App inherits Window {
+    in property <Page> page;
+    in property <[Device]> devices;
+    in property <[Device]> shelf;
+    in property <string> said;
+    in property <Problem> bar;
+    in property <Part> left;
+    in property <Part> right;
+    in property <bool> can-edit;
+
+    property <bool> narrow: root.width <= 640px;
+    property <length> m: narrow ? 18px : root.width <= 860px ? 22px : 28px;
+    property <length> side-width: page != Page.side ? 0px : narrow ? root.width : root.width <= 860px ? 340px : 380px;
+    property <length> bar-height: bar.press.text == "" ? 0px : says.min-height + (narrow && page == Page.side ? 14px : 0px);
+
+    title: Say.program;
+    preferred-width: 1060px;
+    preferred-height: 640px;
+    min-width: 380px;
+    min-height: 480px;
+    no-frame: true;
+    resize-border-width: 5px;
+    background: Look.plain.surface;
+    default-font-family: "Mona Sans";
+    forward-focus: keys;
+
+    keys := FocusScope {
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape && root.page != Page.map) { Do.act(root.page == Page.side ? Act.map : Act.cancel, ""); return accept; }
+            Do.key(event.text);
+            reject
+        }
+
+        WindowMoveArea { height: 56px; y: 0; }
+
+        // The map, or the title while connecting.
+        if root.side-width < root.width: Rectangle {
+            x: 0;
+            width: root.width - root.side-width;
+            title := Words { x: root.m; y: 18px; text: root.page == Page.pair ? Say.program : Say.desk; font-weight: 600; }
+            HorizontalLayout {
+                x: parent.width - self.width - root.m + 9px;
+                y: 12px;
+                width: self.preferred-width;
+                height: 32px;
+                spacing: 4px;
+                if root.page != Page.pair: IconButton { icon: Icons.plus; hint: Say.add; act: Act.add; }
+                if root.page != Page.pair: IconButton { icon: Icons.settings; hint: Say.settings; act: Act.settings; }
+                if root.page != Page.side: IconButton { icon: Icons.close; hint: Say.close; act: Act.close; }
+            }
+            if root.page != Page.pair: Map {
+                y: 56px + root.bar-height;
+                height: parent.height - self.y;
+                devices: root.devices;
+                shelf: root.shelf;
+                said: root.said;
+                m: root.m;
+                narrow: root.narrow;
+            }
+            if root.page == Page.pair: Pair {
+                y: 56px;
+                height: parent.height - self.y;
+                left: root.left;
+                right: root.right;
+                m: root.m;
+                narrow: root.narrow;
+            }
+        }
+
+        if root.page == Page.side: Side {
+            x: root.width - root.side-width;
+            width: root.side-width;
+            m: root.m;
+            narrow: root.narrow;
+            below: 56px + (root.narrow ? root.bar-height : 0px);
+            part: root.right;
+            can-edit: root.can-edit;
+        }
+
+        says := Bar {
+            x: root.m;
+            y: 56px;
+            width: (root.narrow ? root.width : root.width - root.side-width) - 2 * root.m;
+            height: self.min-height;
+            visible: root.bar.press.text != "";
+            problem: root.bar;
+        }
+        // The window has no frame of the system, so it draws its own edge.
+        Rectangle { border-width: 1px; border-color: Look.dark ? #ffffff1f : #0000001f; }
+    }
+}

@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What the screens are put together from.
+import { Look, Ink, Press, Act, Line, LineKind, File, Problem, Shades, Switch, Tone, Do, Say } from "tokens.slint";
+
+// Every text. The description is for the tests: the colour, and whether something is missing.
+export component Words inherits Text {
+    in property <color> ink: Look.plain.text;
+    color: ink;
+    font-size: 14px;
+    overflow: elide;
+    accessible-description: "\{ink.red} \{ink.green} \{ink.blue} \{self.wrap == TextWrap.no-wrap && self.preferred-width > self.width + 0.5px ? "cut" : ""}";
+}
+
+export component Small inherits Words {
+    font-size: 13px;
+    line-height-factor: 0.957;
+    wrap: word-wrap;
+}
+
+// Slint fits a path into its size minus the stroke. This gives the stroke back, so that a drawing has its true size.
+export component Icon inherits Rectangle {
+    in property <string> icon;
+    in property <color> ink;
+    in property <length> size: 18px;
+    in property <float> thick: 1.7;
+    property <length> stroke: thick * size / 24;
+    width: size;
+    height: size;
+    Path {
+        x: -root.stroke / 2;
+        y: -root.stroke / 2;
+        width: root.size + root.stroke;
+        height: root.size + root.stroke;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon;
+        stroke: root.ink;
+        stroke-width: root.stroke;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+export global Icons {
+    out property <string> plus: "M12 5v14M5 12h14";
+    out property <string> settings: "M4 7h9M19 7h1M4 17h1M11 17h9M13.4 7a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0M5.4 17a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0";
+    out property <string> close: "M7 7l10 10M17 7L7 17";
+    out property <string> back: "M14.5 6L8.5 12l6 6";
+    out property <string> pen: "M5 19l1-4L16 5l3 3L9 18zM14 7l3 3";
+    out property <string> send: "M12 16V5M7.5 9L12 4.5L16.5 9M5 16v2.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V16";
+    pure public function of(word: string) -> string {
+        if (word == "control") { return "M12 3a5.5 5.5 0 0 1 5.5 5.5v7a5.5 5.5 0 0 1-11 0v-7A5.5 5.5 0 0 1 12 3zM12 7v3.5"; }
+        if (word == "clipboard") { return "M7.5 4.5h9a2.5 2.5 0 0 1 2.5 2.5v11.5a2.5 2.5 0 0 1-2.5 2.5h-9a2.5 2.5 0 0 1-2.5-2.5V7a2.5 2.5 0 0 1 2.5-2.5zM9 4.500V3.800a.8.8 0 0 1 .8-.8h4.400a.8.8 0 0 1 .8.8v2.400H9zM9 11.500h6M9 15.500h4"; }
+        if (word == "files") { return "M13.5 3h-6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8zM13.5 3v5h5"; }
+        if (word == "be-controlled") { return "M9 6L4 11l5 5M4 11h10a6 6 0 0 1 6 6v1"; }
+        if (word == "notifications") { return "M6 10a6 6 0 0 1 12 0c0 5.5 2 6.5 2 6.5H4S6 15.5 6 10zM10 20h4"; }
+        return "M12 8v4M12 16v.01M4 12a8 8 0 1 0 16 0a8 8 0 1 0 -16 0";
+    }
+}
+
+export component Pointer inherits Path {
+    in property <length> size: 18px;
+    property <length> line: 1.6 * size / 20;
+    width: size + line;
+    height: size * 1.2 + line;
+    viewbox-width: 20;
+    viewbox-height: 24;
+    commands: "M2 1.5v17.6l4.6-4.3l3 7l3.7-1.6l-3-6.8h6.6z";
+    fill: #111111;
+    stroke: white;
+    stroke-width: line;
+    stroke-line-join: round;
+}
+
+// One curve of the ribbon with its darker edge. `scale` is how large one step of the world is drawn.
+component Band inherits Rectangle {
+    in property <string> way;
+    in property <float> wide;
+    in property <color> tone;
+    in property <color> edge;
+    in property <float> scale;
+    in property <float> from-x;
+    in property <float> from-y;
+    for more in [9, 0]: Path {
+        property <length> line: (root.wide + more) * root.scale * 1px;
+        x: -self.line / 2;
+        y: -self.line / 2;
+        width: root.width + self.line;
+        height: root.height + self.line;
+        viewbox-x: root.from-x;
+        viewbox-y: root.from-y;
+        viewbox-width: root.width / 1px / root.scale;
+        viewbox-height: root.height / 1px / root.scale;
+        commands: root.way;
+        stroke: more > 0 ? root.edge : root.tone;
+        stroke-width: self.line;
+    }
+}
+
+// The piece of the one picture around `x`, `y` of its world.
+export component Ribbon inherits Rectangle {
+    in property <Shades> shades;
+    in property <float> scale;
+    in property <float> middle-x;
+    in property <float> middle-y;
+    property <float> from-x: middle-x - root.width / 2px / scale;
+    property <float> from-y: middle-y - root.height / 2px / scale;
+    property <color> edge: shades.darkest.with-alpha(35%);
+    background: shades.darkest;
+    clip: true;
+    Band { way: "M-80 400C120 250 300 500 520 350S860 150 1100 290"; wide: 118; tone: shades.dark; edge: edge; scale: scale; from-x: from-x; from-y: from-y; }
+    Band { way: "M-80 250C160 430 330 140 540 290S840 470 1100 350"; wide: 84; tone: shades.light; edge: edge; scale: scale; from-x: from-x; from-y: from-y; }
+    Band { way: "M330-80C470 90 380 250 500 320S640 520 560 720"; wide: 96; tone: shades.dark; edge: edge; scale: scale; from-x: from-x; from-y: from-y; }
+    Band { way: "M640-80C520 120 640 220 520 330S380 520 470 720"; wide: 60; tone: shades.lightest; edge: edge; scale: scale; from-x: from-x; from-y: from-y; }
+    Band { way: "M-80 330C200 330 300 330 520 320S800 300 1100 320"; wide: 34; tone: shades.lightest; edge: edge; scale: scale; from-x: from-x; from-y: from-y; }
+}
+
+// Anything that can be pressed, by mouse and by keyboard. The ring appears only for the keyboard.
+export component Pressable inherits Rectangle {
+    in property <color> ring: Look.plain.main;
+    in property <length> ring-gap: 4px;
+    in property <length> larger;
+    in property <string> hint;
+    out property <bool> hover: touch.has-hover;
+    out property <bool> focused: focus.has-focus;
+    callback clicked;
+    callback key(event: KeyEvent) -> EventResult;
+    key(_) => { reject }
+    border-radius: 9px;
+    touch := TouchArea {
+        x: -root.larger;
+        y: -root.larger;
+        width: root.width + 2 * root.larger;
+        height: root.height + 2 * root.larger;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        if root.hint != "": Tooltip {
+            Rectangle {
+                background: Look.dark ? #f0f0ee : #1e2022;
+                border-radius: 7px;
+                HorizontalLayout {
+                    padding: 9px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    Words { ink: Look.dark ? #1e2022 : #f4f4f2; font-size: 13px; text: root.hint; }
+                }
+            }
+        }
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        focus-gained => { root.ensure-visible(ScrollBehavior.instant); }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            return root.key(event);
+        }
+    }
+    @children
+    if root.focused: Rectangle {
+        x: -root.ring-gap;
+        y: -root.ring-gap;
+        width: root.width + 2 * root.ring-gap;
+        height: root.height + 2 * root.ring-gap;
+        border-radius: root.border-radius + root.ring-gap;
+        border-width: 2px;
+        border-color: root.ring;
+    }
+}
+
+export component IconButton inherits Pressable {
+    in property <string> icon;
+    in property <Ink> ink: Look.plain;
+    in property <Act> act;
+    width: 32px;
+    height: 32px;
+    ring: ink.main;
+    ring-gap: 0px;
+    background: self.hover ? ink.hover : transparent;
+    clicked => { Do.act(root.act, ""); }
+    Icon { icon: root.icon; ink: root.hover ? root.ink.text : root.ink.second; }
+}
+
+export component Button inherits Pressable {
+    in property <Press> press;
+    in property <Ink> ink: Look.plain;
+    in property <string> icon;
+    in property <length> tall: 36px;
+    in property <length> pad: 15px;
+    height: tall;
+    ring: ink.main;
+    background: press.main ? ink.main : ink.button;
+    // No text on a darker button: on some colours it would be too pale to read.
+    border-width: self.hover && !press.main ? 1px : 0px;
+    border-color: ink.text.with-alpha(45%);
+    clicked => { Do.act(root.press.act, root.press.of); }
+    HorizontalLayout {
+        alignment: center;
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 8px;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { size: 17px; thick: 1.9; icon: root.icon; ink: root.press.main ? root.ink.on-main : root.ink.text; }
+        }
+        Words {
+            text: root.press.text;
+            ink: root.press.main ? root.ink.on-main : root.ink.text;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    if root.hover && press.main: Rectangle { border-radius: 9px; background: root.ink.on-main.with-alpha(9%); }
+}
+
+export component Toggle inherits Pressable {
+    in property <Switch> state;
+    in property <Ink> ink;
+    property <float> beat: Math.mod(animation-tick() / 1s + 0.4, 1.6);
+    width: 38px;
+    height: 22px;
+    border-radius: 11px;
+    larger: 9px;
+    ring: ink.main;
+    ring-gap: 3px;
+    background: state == Switch.on ? ink.main : ink.second.with-alpha(50%);
+    if state == Switch.half: Rectangle {
+        x: 0;
+        width: 50%;
+        border-top-left-radius: 11px;
+        border-bottom-left-radius: 11px;
+        background: root.ink.main;
+    }
+    Rectangle {
+        // While it works it goes to and fro. Nothing else in the window moves by itself.
+        x: root.state == Switch.off ? 3px : root.state == Switch.on ? 19px : root.state == Switch.half ? 11px
+            : 3px + 16px * (1 - Math.abs(root.beat / 0.8 - 1));
+        y: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.ink.surface;
+    }
+}
+
+// A list of a few words to choose from. The arrow keys work without opening it.
+component Choice inherits Pressable {
+    in property <[string]> words;
+    in property <int> index;
+    in property <Ink> ink;
+    callback chosen(index: int);
+    height: 25px;
+    border-radius: 7px;
+    ring: ink.main;
+    ring-gap: 3px;
+    background: ink.button;
+    border-width: self.hover ? 1px : 0px;
+    border-color: ink.text.with-alpha(45%);
+    clicked => { list.show(); }
+    key(event) => {
+        if (event.text == Key.DownArrow && index + 1 < words.length) { root.chosen(index + 1); return accept; }
+        if (event.text == Key.UpArrow && index > 0) { root.chosen(index - 1); return accept; }
+        reject
+    }
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 7px;
+        spacing: 5px;
+        Words { text: root.words[root.index]; ink: root.ink.text; font-weight: 600; vertical-alignment: center; }
+        VerticalLayout {
+            alignment: center;
+            Icon { size: 14px; thick: 2; icon: "M7 10l5 5l5-5"; ink: root.ink.text; }
+        }
+    }
+    list := PopupWindow {
+        y: root.height + 4px;
+        width: 190px;
+        Rectangle {
+            background: Look.plain.card;
+            border-radius: 9px;
+            border-width: 1px;
+            border-color: Look.plain.line;
+            VerticalLayout {
+                padding: 5px;
+                for word[i] in root.words: Pressable {
+                    height: 32px;
+                    border-radius: 6px;
+                    ring-gap: 0px;
+                    background: self.hover || i == root.index ? Look.plain.hover : transparent;
+                    clicked => { root.chosen(i); list.close(); }
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        Words { text: word; font-weight: i == root.index ? 600 : 400; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Field inherits Rectangle {
+    in property <string> value;
+    in property <Ink> ink;
+    height: 25px;
+    border-radius: 7px;
+    background: ink.button;
+    border-width: input.has-focus ? 2px : 0px;
+    border-color: ink.main;
+    changed value => { input.text = value; }
+    function done() { if (input.text != value) { Do.act(Act.name, input.text); } }
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        input := TextInput {
+            text: root.value;
+            color: root.ink.text;
+            selection-background-color: root.ink.main;
+            selection-foreground-color: root.ink.on-main;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+            min-width: 60px;
+            accepted => { root.done(); }
+            changed has-focus => { if (!self.has-focus) { root.done(); } }
+        }
+    }
+}
+
+component LineView inherits Rectangle {
+    in property <Line> line;
+    in property <Ink> ink;
+    in property <bool> first;
+    if !first: Rectangle { y: 0; height: 1px; background: root.ink.line; }
+    HorizontalLayout {
+        padding: 8px;
+        padding-top: root.first ? 8px : 9px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 13px;
+        if root.line.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { icon: Icons.of(root.line.icon); ink: root.ink.second; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-height: 36px;
+            name := Words { text: root.line.name; ink: root.ink.text; font-weight: 550; line-height-factor: 0.96; }
+            if root.line.kind == LineKind.name: chip := HorizontalLayout {
+                alignment: start;
+                padding-top: 2px;
+                padding-bottom: 2px;
+                Field { value: root.line.value; ink: root.ink; }
+            }
+            if root.line.kind == LineKind.place || root.line.kind == LineKind.look: HorizontalLayout {
+                alignment: start;
+                padding-top: 2px;
+                padding-bottom: 2px;
+                Choice {
+                    ink: root.ink;
+                    index: root.line.index;
+                    words: root.line.kind == LineKind.place ? Say.places : Say.looks;
+                    chosen(i) => { Do.act(root.line.kind == LineKind.place ? Act.place : Act.theme, i); }
+                }
+            }
+            if root.line.kind == LineKind.colour: HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                padding-top: 5px;
+                padding-bottom: 3px;
+                for tone[i] in [Tone.coral, Tone.leaf, Tone.sky, Tone.sand, Tone.plum]: Pressable {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 14px;
+                    ring: root.ink.main;
+                    background: Look.shades(tone).dark;
+                    clicked => { Do.act(Act.colour, i); }
+                    if i == root.line.index: Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 18px;
+                        border-width: 2px;
+                        border-color: root.ink.text;
+                    }
+                }
+            }
+            if root.line.text != "": Small { text: root.line.text; ink: root.ink.second; }
+        }
+        if root.line.kind == LineKind.switch: VerticalLayout {
+            alignment: center;
+            Toggle { state: root.line.state; ink: root.ink; clicked => { Do.act(root.line.press.act, root.line.press.of); } }
+        }
+        if root.line.kind == LineKind.button: VerticalLayout {
+            alignment: center;
+            Button { tall: 32px; pad: 12px; press: root.line.press; ink: root.ink; }
+        }
+    }
+}
+
+export component Lines inherits Rectangle {
+    in property <[Line]> lines;
+    in property <Ink> ink;
+    background: ink.card;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: ink.line;
+    VerticalLayout {
+        padding: 1px;
+        for line[i] in root.lines: LineView { line: line; ink: root.ink; first: i == 0; }
+    }
+}
+
+export component FileView inherits Rectangle {
+    in property <File> file;
+    in property <Ink> ink;
+    height: 42px;
+    border-radius: 9px;
+    background: ink.hover;
+    clip: true;
+    Rectangle { x: 0; width: parent.width * root.file.part; background: root.ink.main.with-alpha(24%); border-radius: 9px; }
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        spacing: 11px;
+        Words { horizontal-stretch: 1; text: root.file.name; ink: root.ink.text; font-weight: 550; vertical-alignment: center; }
+        Words { text: root.file.size; ink: root.ink.second; font-size: 13px; vertical-alignment: center; }
+    }
+}
+
+export component ProblemView inherits Rectangle {
+    in property <Problem> problem;
+    in property <Ink> ink;
+    background: ink.note;
+    border-radius: 12px;
+    FlexboxLayout {
+        padding: 13px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing-horizontal: 14px;
+        spacing-vertical: 10px;
+        cross-axis-alignment: center;
+        alignment: stretch;
+        VerticalLayout {
+            preferred-width: 180px;
+            horizontal-stretch: 1;
+            Words { text: root.problem.title; ink: root.ink.text; font-weight: 650; wrap: word-wrap; }
+            if root.problem.text != "": Words { text: root.problem.text; ink: root.ink.text; wrap: word-wrap; }
+        }
+        if root.problem.press.text != "": Button { horizontal-stretch: 0; press: root.problem.press; ink: root.ink; }
+    }
+}

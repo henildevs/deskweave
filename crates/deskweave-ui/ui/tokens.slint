@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The words between Rust and the window, and all colours.
+import { Palette } from "std-widgets.slint";
+
+export enum Page { map, side, pair }
+export enum Tone { slate, coral, leaf, sand, sky, plum, none }
+export enum Kind { screen, laptop, phone }
+export enum Place { nowhere, middle, left, right, above, below }
+export enum Switch { off, on, half, working }
+export enum LineKind { text, switch, button, name, place, look, colour }
+export enum Theme { system, light, dark }
+// What somebody pressed. `of` says on what: a device, the word of a choice, or what was typed.
+export enum Act {
+    none, close, map, open, settings, keys, edit, add,
+    look, phone, connect, same, differ, cancel, all, choose, done,
+    choice, send, stop, name, colour, place, forget, forget-now, undo,
+    resume, folder, theme, at-login, icon,
+}
+
+export struct Press { text: string, act: Act, of: string, main: bool }
+export struct Device {
+    id: string, name: string, line: string, tone: Tone, kind: Kind, place: Place,
+    here: bool, needs-you: bool, open: bool, pointer: bool, moving: bool, part: float,
+}
+export struct Line { name: string, text: string, kind: LineKind, icon: string, value: string, index: int, state: Switch, press: Press }
+export struct File { name: string, size: string, part: float }
+export struct Problem { title: string, text: string, press: Press }
+export struct Part {
+    // `only-name`: this half has nothing to say, it is there for the picture.
+    title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,
+    send: Press, stop: Press, running: string, problem: Problem,
+    lines: [Line], files: [File], presses: [Press],
+}
+
+export struct Shades { darkest: color, dark: color, light: color, lightest: color }
+// The colours of a surface. On the side of a device everything is made of its text colour.
+export struct Ink {
+    surface: color, text: color, second: color, line: color, card: color, button: color, hover: color,
+    main: color, on-main: color, note: color,
+}
+
+// The words that never change. They are set once, from words.rs.
+export global Say {
+    in property <string> program;
+    in property <string> desk;
+    in property <string> back;
+    in property <string> add;
+    in property <string> settings;
+    in property <string> edit;
+    in property <string> close;
+    in property <string> undo;
+    in property <[string]> places;
+    in property <[string]> looks;
+    in property <[string]> spots;
+}
+
+export global Do {
+    callback act(act: Act, of: string);
+    callback placed(device: string, place: Place);
+    // A key that the window has no use for.
+    callback key(text: string);
+}
+
+export global Look {
+    in-out property <Theme> theme;
+    out property <bool> dark: theme == Theme.dark || (theme == Theme.system && Palette.color-scheme == ColorScheme.dark);
+
+    out property <color> bezel: dark ? #050606 : #17191b;
+    out property <color> metal: dark ? #74787d : #c3c6c9;
+    out property <color> metal-dark: dark ? #585c61 : #a5a9ad;
+    out property <color> glass-off: dark ? #2e3033 : #dcdcd9;
+    out property <color> here: dark ? #7dbb86 : #4b8a57;
+    out property <Ink> plain: dark
+        ? { surface: #232527, text: #f0f0ee, second: #afb2b7, line: #37393d, card: #27292c, button: #ffffff1a, hover: #ffffff0f, main: #ea8064, on-main: #2a0f07, note: #ea806426 }
+        : { surface: #f4f4f2, text: #1e2022, second: #585c60, line: #e5e4e0, card: #ffffff, button: #1e202217, hover: #1e20220e, main: #b94c31, on-main: #ffffff, note: #bd4f331c };
+
+    pure public function shades(tone: Tone) -> Shades {
+        if (tone == Tone.slate) { return { darkest: #25303c, dark: #3b4d5f, light: #5d7487, lightest: #93a9b8 }; }
+        if (tone == Tone.coral) { return { darkest: #a8432b, dark: #cf6547, light: #e88f6f, lightest: #f5c0a4 }; }
+        if (tone == Tone.leaf) { return { darkest: #4d6136, dark: #6f8650, light: #9bb077, lightest: #cbd8a9 }; }
+        if (tone == Tone.sand) { return { darkest: #a27422, dark: #c8983c, light: #e1bb68, lightest: #f3dda6 }; }
+        if (tone == Tone.sky) { return { darkest: #2d5c7b, dark: #4a80a2, light: #7fabc6, lightest: #bcd6e5 }; }
+        if (tone == Tone.plum) { return { darkest: #653f63, dark: #865a84, light: #ad84aa, lightest: #d8bdd5 }; }
+        return dark ? { darkest: #1d2125, dark: #23282d, light: #292f34, lightest: #333a40 }
+            : { darkest: #bfc5cb, dark: #c6ccd2, light: #cdd2d8, lightest: #d8dce1 };
+    }
+    pure function made-of(surface: color, text: color) -> Ink {
+        return {
+            surface: surface, text: text, second: text, line: text.with-alpha(20%), card: text.with-alpha(7%),
+            button: text.with-alpha(dark ? 11% : 13%), hover: text.with-alpha(9%), main: text, on-main: surface, note: text.with-alpha(13%),
+        };
+    }
+    pure public function ink(tone: Tone) -> Ink {
+        if (tone == Tone.slate) { return dark ? made-of(#2c3541, #e6eef6) : made-of(#20262f, #dfe9f2); }
+        if (tone == Tone.coral) { return dark ? made-of(#8a3a25, #ffe6dd) : made-of(#ea7f5f, #2b0c04); }
+        if (tone == Tone.leaf) { return dark ? made-of(#4a5829, #edf4d9) : made-of(#c3d19f, #232c0f); }
+        if (tone == Tone.sand) { return dark ? made-of(#6d5312, #fbeecb) : made-of(#e6c067, #2e2202); }
+        if (tone == Tone.sky) { return dark ? made-of(#2c5470, #def0fb) : made-of(#a5c4da, #0f2838); }
+        if (tone == Tone.plum) { return dark ? made-of(#63405f, #f8e6f6) : made-of(#c9a7c7, #2c1130); }
+        return dark ? made-of(#2a3036, #d3dae1) : made-of(#d5d9de, #2a3038);
+    }
+}
