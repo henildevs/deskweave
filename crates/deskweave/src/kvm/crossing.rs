@@ -99,6 +99,11 @@ impl Crossing {
         self.arrival = edge.map(|edge| (edge, 0.0));
     }
 
+    /// The pointer is not at `edge`: a push there has ended.
+    pub fn left(&mut self, edge: Edge) {
+        self.pushes[edge as usize] = None;
+    }
+
     /// Feeds one motion. `outward` is its part through `edge` (see [`outward`]), negative when it
     /// moves inward. Outward motion counts as a push, so feed it only while the pointer is at the
     /// edge; inward motion may be fed from anywhere. Motion along the edge (0) keeps a push, but
@@ -242,6 +247,19 @@ pub fn position(desktop: ScreenRect, edge: Edge, x: i32, y: i32) -> f64 {
     };
     let last = f64::from(len.saturating_sub(1).max(1));
     ((f64::from(at) - f64::from(start)) / last).clamp(0.0, 1.0)
+}
+
+/// Where along `edge` a point is, as in [`position`], if the desktop ends there. A fraction of a
+/// pixel counts as the pixel it is in.
+pub fn at_outer_edge(monitors: &[ScreenRect], edge: Edge, x: f64, y: f64) -> Option<f64> {
+    let (x, y) = (x.floor() as i32, y.floor() as i32);
+    let inside = |at: i32, start: i32, len: u32| {
+        (0..i64::from(len)).contains(&(i64::from(at) - i64::from(start)))
+    };
+    outer_edges(monitors, edge)
+        .iter()
+        .any(|s| inside(x, s.x, s.width) && inside(y, s.y, s.height))
+        .then(|| position(desktop(monitors), edge, x, y))
 }
 
 /// The parts of `edge` where the desktop ends: one strip, 1 pixel thick and just inside its
@@ -601,6 +619,17 @@ mod tests {
         assert_eq!(parse("hyper"), None);
     }
 
+    // Capture.swift push(): away from the outer edge, `push = 0`.
+    #[test]
+    fn leaving_the_edge_ends_the_push() {
+        let mut r = rig();
+        r.push(0, 59.0);
+        r.crossing.left(Edge::Top);
+        assert_eq!(r.push(10, 0.0), Step::Pushing, "another edge");
+        r.crossing.left(Edge::Right);
+        assert_eq!(r.push(200, 59.0), Step::Pushing, "starts again");
+    }
+
     // cursorlock.js; linux/mesh/test/kvm-lock.test.js "at home: locked, no side is watched" and
     // "driven: locked, the edges are not watched".
     #[test]
@@ -799,5 +828,36 @@ mod tests {
             [rect(1919, 0, 1, 1080)],
             "the smaller picture ends inside the larger one"
         );
+    }
+
+    // Screens.swift isOuterEdge().
+    #[test]
+    fn a_point_is_at_an_edge_only_where_the_desktop_ends() {
+        // A large display, and a small one to its left that begins 200 lower.
+        let two = [rect(0, 0, 1440, 900), rect(-1000, 200, 1000, 600)];
+        let at = |edge, x, y| at_outer_edge(&two, edge, x, y);
+        assert_eq!(at(Edge::Left, -1000.0, 200.0), Some(200.0 / 899.0));
+        assert_eq!(at(Edge::Left, -999.5, 200.0), Some(200.0 / 899.0));
+        assert_eq!(at(Edge::Left, -999.0, 200.0), None, "1 inside");
+        assert_eq!(at(Edge::Left, 0.0, 200.0), None, "the small one goes on");
+        assert_eq!(at(Edge::Left, 0.0, 799.9), None);
+        assert_eq!(at(Edge::Left, 0.0, 199.9), Some(199.0 / 899.0), "above it");
+        assert_eq!(at(Edge::Left, 0.0, 800.0), Some(800.0 / 899.0), "below it");
+        assert_eq!(at(Edge::Right, 1439.0, 899.0), Some(1.0));
+        assert_eq!(at(Edge::Right, -1.0, 500.0), None, "the large one goes on");
+        assert_eq!(at(Edge::Top, 0.0, 0.0), Some(1000.0 / 2439.0));
+        assert_eq!(at(Edge::Bottom, -1000.0, 799.0), Some(0.0));
+
+        // The small one is unplugged.
+        let one = [two[0]];
+        let half = Some(500.0 / 899.0);
+        assert_eq!(at_outer_edge(&one, Edge::Left, 0.0, 500.0), half);
+        assert_eq!(at_outer_edge(&one, Edge::Left, -1000.0, 500.0), None);
+
+        // A gap between two displays ends the desktop, too.
+        let gap = [rect(0, 0, 100, 100), rect(150, 0, 100, 100)];
+        assert_eq!(at_outer_edge(&gap, Edge::Left, 150.0, 0.0), Some(0.0));
+
+        assert_eq!(at_outer_edge(&[], Edge::Left, 0.0, 0.0), None);
     }
 }
