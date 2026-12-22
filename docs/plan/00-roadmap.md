@@ -71,10 +71,12 @@ emergency return, cursor lock, releasing keys on disconnect.
   `linux-input-stale.js`, `linux-remote-input-mods.js`, `layout.js`, `layout-world.js`,
   `layout-api.js`, `layout-whole.test.js`, `movebench.js`
 
-### 05 X11 input capture
-The backend Lan Mouse lacks: XInput2 raw events and a pointer grab at the edge.
-- Behaviour: `linux-helper/src/capture.c`, `linux-helper/src/crossing.c`, `linux-helper/src/inject.c`, `linux-helper/src/keys.c`, `linux-helper/src/screens.c`, `linux/helper.js`
-- Tests: `helper-move.js`, `linux-input-kinds.js` (X11 cases)
+### 05 Feature switches
+Every feature can be left out of the build, switched off by the user, or locked off by an
+administrator's policy file (`05-feature-switches.md`). Comes right after 04a, before 04b.
+X11 input capture, which was 05, is now part of 04b.
+- Behaviour: `linux/settings.js`, `linux/store.js` (module registry)
+- Tests: `lazy-features.js`, `modules.js`
 
 ### 06 Tray, settings window, autostart
 The `deskweave-ui` binary (Slint), the tray menu, starting at login, the feature switches

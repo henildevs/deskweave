@@ -11,6 +11,7 @@ something") instead of deciding.
    dependencies, tests and what "done" means.
 3. `docs/architecture.md`. It holds the decisions every task must respect.
 4. `docs/twindesk-reference.md`, then every TwinDesk file the plan lists, at the pinned commit.
+5. `docs/review.md`: the gates your PR must pass. Meet gate 1 before marking it ready.
 
 ## TwinDesk is the reference for behaviour and tests
 
@@ -46,6 +47,9 @@ something") instead of deciding.
   sleeping longer than the plan allows.
 - Features are off by default. A feature that is off starts no task, opens no socket and loads
   no heavy library.
+- Every feature has one row in `crates/deskweave/src/features.rs`, its own Cargo feature, and a
+  runtime switch that the policy file can lock off (plan 05). Code for a feature sits behind its
+  Cargo feature at module level. A feature without all three will not be merged.
 
 ## When the plan does not cover something
 
