@@ -127,6 +127,7 @@ impl Files {
         guard: mpsc::Sender<()>,
     ) {
         let _release = ReleaseMemory;
+        let paths = paths; // an argument would outlive the guard
         let _turn = turn.lock().await;
         for t in &mut self.state.borrow_mut().transfers {
             if t.id == id {
@@ -209,13 +210,13 @@ impl Files {
         let target = self.target(device).map_err(|refusal| refusal.1)?;
         let server_cfg = Arc::clone(&self.ctx.server_cfg);
         let accept = payload::accept_peer(server_cfg, &self.limits, target, packet, file.size);
-        let mut stream = accept.await.map_err(|e| match e {
-            PayloadError::Timeout => {
-                "the device did not fetch the file. A firewall on this computer \
-                                      may block deskweaved. Or receiving files is off there."
-                    .to_owned()
-            }
-            e => e.to_string(),
+        let mut stream = accept.await.map_err(|e| match (e, self.target(device)) {
+            (PayloadError::Timeout, Err(refusal)) => refusal.1,
+            (PayloadError::Timeout, Ok(_)) => "the device did not fetch the file. A firewall on \
+                                               this computer may block deskweaved. Or receiving \
+                                               files is off there."
+                .to_owned(),
+            (e, _) => e.to_string(),
         })?;
         let mut left = file.size;
         while left > 0 {

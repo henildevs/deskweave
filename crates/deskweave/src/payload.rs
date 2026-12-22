@@ -295,7 +295,8 @@ pub(crate) async fn accept_peer(
         }
         Err(_elapsed) => {
             debug!("payload: TLS server handshake timed out on port {port}");
-            return Err(PayloadError::Timeout);
+            // Not `Timeout`: somebody came, so no firewall is in the way.
+            return Err(PayloadError::Io(ErrorKind::TimedOut.into()));
         }
     };
 

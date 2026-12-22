@@ -1445,13 +1445,10 @@ fn file_managers_get_an_entry_for_each_paired_device() {
     thread::sleep(Duration::from_millis(600));
     let same = "00".to_owned() + &"2".repeat(30);
     let _same = RawLinkPeer::connect_and_pair(&computer.daemon, &same, "Old");
-    have(&[
-        "Send to Old 0022 (Deskweave)",
-        "Send to Old 1111 (Deskweave)",
-        "mine",
-    ]);
-    let script = fs::read_to_string(scripts.join("Send to Old 1111 (Deskweave)"));
-    assert!(script.expect("read").contains(&id));
+    let label = |id: &str| format!("Send to Old {id} (Deskweave)");
+    have(&[&label(&same), &label(&id), "mine"]);
+    let script = fs::read_to_string(scripts.join(label(&id)));
+    assert!(script.expect("read").contains(&format!("--no-wait {id} ")));
     computer.cli(&["unpair", &same]);
     thread::sleep(Duration::from_millis(600));
     let _renamed = RawLinkPeer::connect(&computer.daemon, &id, "New", common::capabilities(), key);

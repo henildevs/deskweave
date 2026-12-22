@@ -204,32 +204,22 @@ fn write_new(path: &Path, text: &str, mode: u32) -> io::Result<()> {
     }
 }
 
-/// The ID and the menu entry of each device. No two entries are the same.
+/// The ID and the menu entry of each device. Devices with the same name show their whole ID: it is
+/// too long for a name, so no device can take over the entry of another by its name.
 fn labels(devices: &[(String, String)]) -> Vec<(&str, String)> {
     let valid = devices.iter().filter(|(id, _)| is_valid_device_id(id));
     // In an entry for Nemo, `%F` would be the selected files.
-    let clean = |name: &str| clean_name(&name.replace('/', "_")).replace('%', "");
+    let clean = |name: &str| clean_name(&name.replace('/', "_").replace('%', ""));
     let names: Vec<_> = valid.map(|(id, name)| (id, clean(name))).collect();
-    let mut labels: Vec<(&str, String)> = Vec::new();
-    for (id, name) in &names {
-        // All of them show the ID, so that no device can take over the entry of another by its name.
+    let label = |(id, name): &(&String, String)| {
         let same = |(_, other): &&(_, String)| other.to_lowercase() == name.to_lowercase();
-        let is_shared = names.iter().filter(same).count() > 1;
-        let mut choices = ["", &id[..4], id]
-            .map(|id| {
-                format!(
-                    "Send to {name}{}{id} (Deskweave)",
-                    if id.is_empty() { "" } else { " " }
-                )
-            })
-            .into_iter()
-            .skip(usize::from(is_shared));
-        let is_new = |label: &String| !labels.iter().any(|(_, other)| other == label);
-        if let Some(label) = choices.find(is_new) {
-            labels.push((id, label));
+        if names.iter().filter(same).count() > 1 {
+            format!("Send to {name} {id} (Deskweave)")
+        } else {
+            format!("Send to {name} (Deskweave)")
         }
-    }
-    labels
+    };
+    names.iter().map(|n| (n.0.as_str(), label(n))).collect()
 }
 
 /// A program's path in `Exec`: first quoted, then every backslash again for the file itself.
@@ -356,10 +346,10 @@ mod tests {
         let phone = "Send to Phone (Deskweave)";
         let mine = "Send to Tablet (Deskweave)";
         let (first, second) = (
-            "Send to Phone 0123 (Deskweave)",
-            "Send to phone fedc (Deskweave)",
+            format!("Send to Phone {ID} (Deskweave)"),
+            format!("Send to phone {OTHER} (Deskweave)"),
         );
-        assert_eq!(names(), [first, mine, second, "mine"]);
+        assert_eq!(names(), [&first, mine, &second, "mine"]);
 
         sync("/bin/new", &[(ID, "Phone"), (OTHER, "Tablet")]);
         assert_eq!(names(), [phone, mine, "mine"]);
