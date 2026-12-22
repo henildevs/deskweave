@@ -17,6 +17,7 @@ pub const CLIPBOARD: &str = "clipboard";
 pub const CLIPBOARD_IMAGES: &str = "clipboard-images";
 pub const FILES_RECEIVE: &str = "files-receive";
 pub const KVM_RECEIVE: &str = "kvm-receive";
+pub const KVM_SEND: &str = "kvm-send";
 
 pub struct Feature {
     pub id: &'static str,
@@ -32,11 +33,20 @@ pub struct Feature {
 }
 
 const CLIPBOARD_TYPES: &[&str] = &[packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_CONNECT];
-const KVM_TYPES: &[&str] = &[
+/// What the computer that drives sends.
+const KVM_DRIVE_TYPES: &[&str] = &[
     packet::TYPE_KVM_ENTER,
     packet::TYPE_KVM_LEAVE,
     packet::TYPE_KVM_EVENTS,
     packet::TYPE_KVM_MOVE,
+    packet::TYPE_KVM_LOCK,
+    packet::TYPE_KVM_PING,
+];
+/// What the driven computer answers.
+const KVM_DRIVEN_TYPES: &[&str] = &[
+    packet::TYPE_KVM_LANE,
+    packet::TYPE_KVM_RETURN,
+    packet::TYPE_KVM_PONG,
 ];
 
 static FEATURES: &[Feature] = &[
@@ -81,9 +91,19 @@ static FEATURES: &[Feature] = &[
         section: "kvm",
         built: cfg!(feature = "kvm"),
         needs: &[],
-        incoming: KVM_TYPES,
-        outgoing: KVM_TYPES,
+        incoming: KVM_DRIVE_TYPES,
+        outgoing: KVM_DRIVEN_TYPES,
         switch: |c| &mut c.kvm.receive,
+    },
+    Feature {
+        id: KVM_SEND,
+        section: "kvm",
+        // On a Mac it comes with plan 04c.
+        built: cfg!(all(feature = "kvm", target_os = "linux")),
+        needs: &[],
+        incoming: KVM_DRIVEN_TYPES,
+        outgoing: KVM_DRIVE_TYPES,
+        switch: |c| &mut c.kvm.send,
     },
 ];
 
@@ -390,34 +410,48 @@ mod tests {
         assert_eq!(none.incoming, ["kdeconnect.ping"]);
         assert_eq!(none.outgoing, ["kdeconnect.ping"]);
 
-        let mut types = vec!["kdeconnect.ping"];
+        let mut incoming = vec!["kdeconnect.ping"];
         if cfg!(feature = "clipboard") {
-            types.extend([
+            incoming.extend([
                 "kdeconnect.clipboard",
                 "kdeconnect.clipboard.connect",
                 "kdeconnect.clipboard.file",
             ]);
         }
-        if cfg!(feature = "kvm") {
-            types.extend([
-                "deskweave.kvm.enter",
-                "deskweave.kvm.leave",
-                "deskweave.kvm.events",
-                "deskweave.kvm.move",
-            ]);
+        let mut outgoing = incoming.clone();
+        let drive = [
+            "deskweave.kvm.enter",
+            "deskweave.kvm.leave",
+            "deskweave.kvm.events",
+            "deskweave.kvm.move",
+            "deskweave.kvm.lock",
+            "deskweave.kvm.ping",
+        ];
+        let driven = [
+            "deskweave.kvm.lane",
+            "deskweave.kvm.return",
+            "deskweave.kvm.pong",
+        ];
+        if find(KVM_RECEIVE).expect("feature").built {
+            incoming.extend(drive);
+            outgoing.extend(driven);
+        }
+        if find(KVM_SEND).expect("feature").built {
+            incoming.extend(driven);
+            outgoing.extend(drive);
         }
         let all = features(&[], &[]).capabilities();
-        assert_eq!(all.outgoing, types);
+        assert_eq!(all.outgoing, outgoing);
         if cfg!(feature = "files") {
             let share = [
                 "kdeconnect.share.request",
                 "kdeconnect.share.request.update",
             ];
-            let at = types.iter().position(|t| t.contains("kvm"));
-            let at = at.unwrap_or(types.len());
-            types.splice(at..at, share);
+            let at = incoming.iter().position(|t| t.contains("kvm"));
+            let at = at.unwrap_or(incoming.len());
+            incoming.splice(at..at, share);
         }
-        assert_eq!(all.incoming, types);
+        assert_eq!(all.incoming, incoming);
 
         // Without the clipboard there are no images either.
         let caps = features(&[], &[CLIPBOARD]).capabilities();

@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Taking input from this computer: the edges, and everything while it drives another one.
+
+use super::crossing::Held;
+use super::lane::EventKind;
+use super::receiver::Edge;
+
+/// What a capture reports.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Captured {
+    /// The pointer moved at an edge. `outward` is negative when it moved away from it.
+    Push {
+        edge: Edge,
+        outward: f64,
+        /// Where along the edge, if the system tells it.
+        position: Option<f64>,
+        held: Held,
+    },
+    /// While driving: the input to send. While driven (X11): what a local device does.
+    Motion {
+        dx: f64,
+        dy: f64,
+    },
+    Event(EventKind),
+    /// The pointer touched the edge that leads back (Wayland).
+    AtBackEdge,
+    /// The input is no longer ours, for this reason.
+    Lost(&'static str),
+    /// The capture ended, and cannot be used any more.
+    Closed(String),
+}
+
+/// Which edges matter at the moment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Watch {
+    /// All edges with a neighbour, connected or not.
+    pub placed: Vec<Edge>,
+    /// Those that the pointer may leave through now.
+    pub open: Vec<Edge>,
+    /// The edge that leads back to the computer that drives this one, or did last.
+    pub back: Option<Edge>,
+    pub driven: bool,
+}
+
+pub enum Capture {
+    #[cfg(target_os = "linux")]
+    X11(Box<super::x11_capture::X11Capture>),
+    #[cfg(target_os = "linux")]
+    Wayland(Box<super::wayland_capture::WaylandCapture>),
+    None {
+        reason: String,
+    },
+    #[cfg(test)]
+    Recording(tests::Recorder),
+}
+
+impl Capture {
+    pub fn none(reason: impl Into<String>) -> Self {
+        Self::None {
+            reason: reason.into(),
+        }
+    }
+
+    pub async fn open() -> Self {
+        if cfg!(test) {
+            // Unit tests may run on somebody's desktop.
+            return Self::none("in a test");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let (try_wayland, try_x11) = super::systems_here();
+            let mut reason = "no display".to_owned();
+            if try_wayland {
+                match super::wayland_capture::WaylandCapture::open().await {
+                    Ok(c) => return Self::Wayland(Box::new(c)),
+                    Err(e) => reason = format!("no Wayland input capture available ({e})"),
+                }
+            }
+            if try_x11 {
+                match super::x11_capture::X11Capture::open() {
+                    Ok(c) => return Self::X11(Box::new(c)),
+                    Err(e) => reason = format!("X11 input capture unavailable: {e}"),
+                }
+            }
+            log::warn!("kvm: {reason}");
+            Self::None { reason }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        Self::none("not available on this system yet")
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(_) => "x11",
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_) => "wayland",
+            Self::None { .. } => "none",
+            #[cfg(test)]
+            Self::Recording(_) => "recording",
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        !matches!(self, Self::None { .. })
+    }
+
+    /// Whether the edge back must stay watched after the pointer went home: on Wayland each new
+    /// one can bring another question to the user.
+    pub fn keeps_back_edge(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return matches!(self, Self::Wayland(_));
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// Watches these edges from now on. An error means that the capture no longer works.
+    pub async fn watch(&mut self, watch: &Watch) -> Result<(), String> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(c) => c.watch(watch),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.watch(watch).await,
+            Self::None { .. } => Ok(()),
+            #[cfg(test)]
+            Self::Recording(r) => r.watch(watch),
+        }
+    }
+
+    /// Takes all input, right after a push that crossed.
+    pub async fn start(&mut self) -> Result<(), String> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(c) => c.start().await,
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.start(),
+            Self::None { reason } => Err(reason.clone()),
+            #[cfg(test)]
+            Self::Recording(r) => r.start(),
+        }
+    }
+
+    /// The push does not count: the pointer moves freely again.
+    pub async fn let_go(&mut self) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.release().await,
+            #[cfg(test)]
+            Self::Recording(r) => r.log("let go"),
+            _ => {}
+        }
+    }
+
+    /// Gives all input back, with the pointer at `position` of `edge` where the system allows it.
+    pub async fn stop(&mut self, edge: Edge, position: f64) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(c) => c.stop(edge, position),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.release().await,
+            Self::None { .. } => {}
+            #[cfg(test)]
+            Self::Recording(r) => r.log(format!("stop {edge:?} {position}")),
+        }
+    }
+
+    /// Waits for the next report. Dropping the future loses nothing.
+    pub async fn next(&mut self) -> Captured {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(c) => c.next().await,
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.next().await,
+            _ => std::future::pending().await,
+        }
+    }
+
+    pub async fn close(self) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(c) => c.close(),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.close().await,
+            Self::None { .. } => {}
+            #[cfg(test)]
+            Self::Recording(r) => r.log("close"),
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use super::Watch;
+
+    /// Capture that writes down what it is asked to do.
+    #[derive(Clone, Default)]
+    pub struct Recorder {
+        log: Rc<RefCell<Vec<String>>>,
+        pub watched: Rc<RefCell<Watch>>,
+        /// Another program has the input.
+        pub busy: Rc<Cell<bool>>,
+    }
+
+    impl Recorder {
+        pub fn log(&self, what: impl Into<String>) {
+            self.log.borrow_mut().push(what.into());
+        }
+
+        pub fn take(&self) -> Vec<String> {
+            self.log.take()
+        }
+
+        pub fn watch(&self, watch: &Watch) -> Result<(), String> {
+            *self.watched.borrow_mut() = watch.clone();
+            Ok(())
+        }
+
+        pub fn start(&self) -> Result<(), String> {
+            if self.busy.get() {
+                return Err("busy".to_owned());
+            }
+            self.log("start");
+            Ok(())
+        }
+    }
+}

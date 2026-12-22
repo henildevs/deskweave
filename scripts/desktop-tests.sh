@@ -20,7 +20,7 @@ unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS XDG_SESSION_TYPE
 
 desktop_test=(cargo test -p deskweave --locked)
 one_at_a_time=(-- --nocapture --test-threads=1)
-cargo test -p deskweave --test clipboard --test kvm --locked --no-run
+cargo test -p deskweave --test clipboard --test kvm --test kvm_capture --locked --no-run
 
 printf 'xwayland disable\noutput * resolution 640x480\n' > "${OUT}/sway.conf"
 XDG_RUNTIME_DIR="$OUT" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
@@ -51,9 +51,12 @@ group clipboard-x11 env DESKWEAVE_TEST_CLIPBOARD=x11 \
   xvfb-run -a -n 91 "${desktop_test[@]}" --test clipboard "${one_at_a_time[@]}"
 group kvm-x11 env DESKWEAVE_TEST_KVM=x11 \
   xvfb-run -a -n 101 -s "-screen 0 640x480x24" "${desktop_test[@]}" --test kvm "${one_at_a_time[@]}"
+# It starts its own two displays.
+group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
+  "${desktop_test[@]}" --test kvm_capture "${one_at_a_time[@]}"
 group wayland env XDG_RUNTIME_DIR="$OUT" WAYLAND_DISPLAY="$WL_SOCK" SWAYSOCK="$SWAY_SOCK" \
   DESKWEAVE_TEST_CLIPBOARD=wayland DESKWEAVE_TEST_KVM=wayland \
-  "${desktop_test[@]}" --test clipboard --test kvm "${one_at_a_time[@]}"
+  "${desktop_test[@]}" --test clipboard --test kvm --test kvm_capture "${one_at_a_time[@]}"
 
 failed=0
 for i in "${!pids[@]}"; do

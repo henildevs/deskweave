@@ -10,6 +10,7 @@
 | `clipboard-images` | shares copied images; needs `clipboard` | off |
 | `files-receive` | receives files, links and texts that a paired device shares with this computer | off |
 | `kvm-receive` | lets a paired computer control the mouse and keyboard here | off |
+| `kvm-send` | moves the mouse and keyboard here over to a paired computer (Linux) | off |
 
 A feature that is off opens no connection, uses no processor time, does not touch your clipboard,
 mouse or keyboard, and gives its memory back. One exception: if you turn off only
@@ -46,6 +47,27 @@ on again after a restart. Turning on fails.
 If a copied image does not arrive, look at `deskweave clipboard` on both computers. It says if images
 are off on that computer. On the computer that sent the image, it says after 30 seconds if the image
 was not fetched.
+
+## Using one mouse and keyboard for two computers
+
+1. Pair the two computers.
+2. On the computer that you want to drive: `deskweave kvm receive on`.
+3. On the computer with the mouse: `deskweave kvm place <id> right` (or `left`, `top`, `bottom`),
+   where `<id>` is the other one's, from `deskweave devices`. Then `deskweave kvm send on`.
+
+Push the pointer against that edge for a moment, and it goes over. Push it back the same way, or:
+
+| Keys | What they do |
+|---|---|
+| Right Alt twice, quickly | the pointer comes back |
+| Ctrl+Alt+Super+Esc | the pointer comes back, and `kvm-send` is turned off |
+| Scroll Lock | the pointer stays on the computer where it is; again: it is free |
+
+On Wayland, Scroll Lock works only while the pointer is on the other computer. A Mac cannot send
+the pointer back at its edge yet: use the keys.
+
+To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
+`control`, `alt`, `shift` or `super`, and restart Deskweave.
 
 ## For administrators: locking features off
 
@@ -86,5 +108,5 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 | `mdns` | `mdns` |
 | `clipboard` | `clipboard`, `clipboard-images` |
 | `files` | `files-receive` |
-| `kvm` | `kvm-receive` |
+| `kvm` | `kvm-receive`, `kvm-send` |
 | `kvm-portal` | control of GNOME and KDE on Wayland; needs `kvm` |

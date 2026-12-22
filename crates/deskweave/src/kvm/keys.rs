@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux-helper/src/capture.c, linux-helper/src/crossing.c, linux-helper/src/localwatch.c, shared/cursorlock.js
+
+//! What the user's own keyboard and mouse ask of Deskweave itself while one computer drives
+//! another. Pure: no display, no clock, no I/O.
+
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use super::crossing::Held;
+
+/// Two taps of Right Alt this close together bring the pointer home.
+pub const DOUBLE_TAP: Duration = Duration::from_millis(400);
+
+const KEY_ESC: u16 = 1;
+const KEY_CAPS_LOCK: u16 = 58;
+const KEY_SCROLL_LOCK: u16 = 70;
+const KEY_RIGHT_ALT: u16 = 100;
+
+const SUPER: u8 = 1;
+const CONTROL: u8 = 2;
+const ALT: u8 = 4;
+const SHIFT: u8 = 8;
+
+fn modifier_bit(code: u16) -> u8 {
+    match code {
+        125 | 126 => SUPER,
+        29 | 97 => CONTROL,
+        56 | 100 => ALT,
+        42 | 54 => SHIFT,
+        _ => 0,
+    }
+}
+
+/// Modifiers and Caps Lock do not repeat when held.
+pub fn repeats(code: u16) -> bool {
+    modifier_bit(code) == 0 && code != KEY_CAPS_LOCK
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hotkey {
+    /// Ctrl+Alt+Super+Esc: everything home, and sharing off.
+    Emergency,
+    /// Right Alt twice: the pointer comes home.
+    Home,
+    /// Scroll Lock: the pointer stays where it is, or may cross again.
+    Lock,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum RightAlt {
+    #[default]
+    Up,
+    /// Down, but not sent: it may become a tap.
+    Waiting,
+    /// Part of a shortcut or an AltGr character, so the other computer has it.
+    Sent,
+}
+
+/// Finds the hotkeys in the keys that are typed, and holds back what belongs to them.
+#[derive(Debug, Default)]
+pub struct Keys {
+    /// Modifiers that were already down when watching began; which side is not known.
+    before: u8,
+    modifiers: BTreeSet<u16>,
+    /// Keys whose repeats and release belong to a hotkey.
+    used: BTreeSet<u16>,
+    right_alt: RightAlt,
+    last_tap: Option<Instant>,
+}
+
+impl Keys {
+    pub fn new(held: Held) -> Self {
+        let bit = |on: bool, bit: u8| if on { bit } else { 0 };
+        Self {
+            before: bit(held.super_key, SUPER)
+                | bit(held.control, CONTROL)
+                | bit(held.alt, ALT)
+                | bit(held.shift, SHIFT),
+            ..Self::default()
+        }
+    }
+
+    fn held_modifiers(&self) -> u8 {
+        let held = self.modifiers.iter().map(|code| modifier_bit(*code));
+        held.fold(self.before, |bits, bit| bits | bit)
+    }
+
+    /// One key going down or up: what to send for it, in order, and the hotkey it completes.
+    pub fn key(
+        &mut self,
+        code: u16,
+        pressed: bool,
+        now: Instant,
+    ) -> (Vec<(u16, bool)>, Option<Hotkey>) {
+        if self.used.contains(&code) {
+            if !pressed {
+                self.used.remove(&code);
+            }
+            return (Vec::new(), None);
+        }
+        let bit = modifier_bit(code);
+        if bit != 0 {
+            if pressed {
+                self.modifiers.insert(code);
+            } else {
+                self.modifiers.remove(&code);
+                self.before &= !bit;
+            }
+        }
+        if pressed {
+            let hotkey = match (code, self.held_modifiers()) {
+                (KEY_ESC, held) if held == CONTROL | ALT | SUPER => Some(Hotkey::Emergency),
+                (KEY_SCROLL_LOCK, 0) => Some(Hotkey::Lock),
+                _ => None,
+            };
+            if hotkey.is_some() {
+                self.used.insert(code);
+                return (Vec::new(), hotkey);
+            }
+        }
+        if code == KEY_RIGHT_ALT {
+            return self.right_alt(pressed, now);
+        }
+        let mut send = Vec::new();
+        if pressed {
+            send.extend(self.before_press());
+        }
+        send.push((code, pressed));
+        (send, None)
+    }
+
+    /// Something else is pressed, a key or a mouse button: Right Alt is part of a shortcut, and
+    /// has to go first.
+    pub fn before_press(&mut self) -> Option<(u16, bool)> {
+        self.last_tap = None;
+        if self.right_alt != RightAlt::Waiting {
+            return None;
+        }
+        self.right_alt = RightAlt::Sent;
+        Some((KEY_RIGHT_ALT, true))
+    }
+
+    fn right_alt(&mut self, pressed: bool, now: Instant) -> (Vec<(u16, bool)>, Option<Hotkey>) {
+        if pressed {
+            if self.right_alt == RightAlt::Up {
+                self.right_alt = RightAlt::Waiting;
+            }
+            return (Vec::new(), None);
+        }
+        match std::mem::take(&mut self.right_alt) {
+            RightAlt::Up => (Vec::new(), None),
+            RightAlt::Sent => (vec![(KEY_RIGHT_ALT, false)], None),
+            RightAlt::Waiting => {
+                let since = |tap| now.saturating_duration_since(tap);
+                if self.last_tap.take().is_some_and(|t| since(t) <= DOUBLE_TAP) {
+                    return (Vec::new(), Some(Hotkey::Home));
+                }
+                self.last_tap = Some(now);
+                (Vec::new(), None)
+            }
+        }
+    }
+}
+
+/// Less than this is a mouse that was bumped, not used.
+const LOCAL_PX: f64 = 6.0;
+const LOCAL_GAP: Duration = Duration::from_millis(300);
+/// The hand may still be on this computer's mouse when the other one takes over.
+const LOCAL_GRACE: Duration = Duration::from_millis(300);
+
+/// Tells when somebody uses the mouse of a computer that is being driven.
+#[derive(Debug)]
+pub struct LocalMouse {
+    since: Instant,
+    px: f64,
+    last: Instant,
+}
+
+impl LocalMouse {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            px: 0.0,
+            last: now,
+        }
+    }
+
+    pub fn moved(&mut self, dx: f64, dy: f64, now: Instant) -> bool {
+        if !self.clicked(now) {
+            return false;
+        }
+        if now.saturating_duration_since(self.last) > LOCAL_GAP {
+            self.px = 0.0;
+        }
+        self.last = now;
+        self.px += dx.abs() + dy.abs();
+        self.px >= LOCAL_PX
+    }
+
+    pub fn clicked(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since) >= LOCAL_GRACE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: u16 = 30;
+    const CTRL: u16 = 29;
+    const LEFT_ALT: u16 = 56;
+    const SUPER_KEY: u16 = 125;
+    const LEFT_SHIFT: u16 = 42;
+
+    struct Rig {
+        keys: Keys,
+        start: Instant,
+    }
+
+    fn rig(held: Held) -> Rig {
+        Rig {
+            keys: Keys::new(held),
+            start: Instant::now(),
+        }
+    }
+
+    impl Rig {
+        fn key(&mut self, ms: u64, code: u16, down: bool) -> (Vec<(u16, bool)>, Option<Hotkey>) {
+            let now = self.start + Duration::from_millis(ms);
+            self.keys.key(code, down, now)
+        }
+
+        fn tap(&mut self, ms: u64) -> Option<Hotkey> {
+            assert_eq!(self.key(ms, KEY_RIGHT_ALT, true), (vec![], None));
+            let (sent, hotkey) = self.key(ms, KEY_RIGHT_ALT, false);
+            assert_eq!(sent, [], "a tap is never sent");
+            hotkey
+        }
+    }
+
+    // capture.c detect_hotkey(); helper-test.js 8: "taps never reach the other computer".
+    #[test]
+    fn right_alt_twice_goes_home() {
+        let mut r = rig(Held::default());
+        assert_eq!(r.tap(0), None);
+        assert_eq!(r.tap(400), Some(Hotkey::Home));
+        assert_eq!(r.tap(500), None, "a third tap starts again");
+
+        let mut r = rig(Held::default());
+        assert_eq!(r.tap(0), None);
+        assert_eq!(r.tap(401), None, "too slow");
+        assert_eq!(r.tap(500), Some(Hotkey::Home), "counts from the last tap");
+
+        let mut r = rig(Held::default());
+        r.tap(0);
+        r.key(10, A, true);
+        r.key(20, A, false);
+        assert_eq!(r.tap(100), None, "another key in between");
+    }
+
+    // capture.c on_key(), flush_hotkey(): AltGr typing still works.
+    #[test]
+    fn right_alt_is_replayed_before_another_key() {
+        let mut r = rig(Held::default());
+        assert_eq!(r.key(0, KEY_RIGHT_ALT, true), (vec![], None));
+        let both = vec![(KEY_RIGHT_ALT, true), (A, true)];
+        assert_eq!(r.key(10, A, true), (both, None));
+        assert_eq!(r.key(20, A, false), (vec![(A, false)], None));
+        assert_eq!(r.key(30, A, true), (vec![(A, true)], None), "only once");
+        assert_eq!(
+            r.key(40, KEY_RIGHT_ALT, false),
+            (vec![(KEY_RIGHT_ALT, false)], None)
+        );
+        assert_eq!(r.tap(50), None, "that was not a tap");
+
+        // A click with Right Alt held.
+        r.key(500, KEY_RIGHT_ALT, true);
+        assert_eq!(r.keys.before_press(), Some((KEY_RIGHT_ALT, true)));
+        assert_eq!(r.keys.before_press(), None);
+    }
+
+    // crossing.c crossing_key(); emergency-return.js.
+    #[test]
+    fn the_emergency_chord() {
+        let mut r = rig(Held::default());
+        for code in [CTRL, LEFT_ALT] {
+            assert_eq!(r.key(0, code, true), (vec![(code, true)], None));
+        }
+        let esc = r.key(0, KEY_ESC, true);
+        assert_eq!(esc, (vec![(KEY_ESC, true)], None), "without Super");
+        r.key(0, KEY_ESC, false);
+        r.key(0, SUPER_KEY, true);
+        r.key(0, LEFT_SHIFT, true);
+        assert_eq!(r.key(0, KEY_ESC, true).1, None, "with Shift too");
+        r.key(0, KEY_ESC, false);
+        r.key(0, LEFT_SHIFT, false);
+        assert_eq!(
+            r.key(0, KEY_ESC, true),
+            (vec![], Some(Hotkey::Emergency)),
+            "never sent"
+        );
+        assert_eq!(r.key(0, KEY_ESC, true), (vec![], None), "nor its repeat");
+        assert_eq!(r.key(0, KEY_ESC, false), (vec![], None), "nor its release");
+    }
+
+    // crossing-modifier-settings.js: "a key held before crossing is included in the handover".
+    #[test]
+    fn modifiers_held_before_count_until_they_are_released() {
+        let held = Held {
+            control: true,
+            shift: true,
+            ..Held::default()
+        };
+        let mut r = rig(held);
+        r.key(0, LEFT_ALT, true);
+        r.key(0, SUPER_KEY, true);
+        assert_eq!(r.key(0, KEY_ESC, true).1, None, "Shift is held");
+        r.key(0, KEY_ESC, false);
+        r.key(0, LEFT_SHIFT, false);
+        assert_eq!(r.key(0, KEY_ESC, true).1, Some(Hotkey::Emergency));
+    }
+
+    // cursorlock.js LockKey.intercept().
+    #[test]
+    fn scroll_lock_is_used_up() {
+        let mut r = rig(Held::default());
+        assert_eq!(
+            r.key(0, KEY_SCROLL_LOCK, true),
+            (vec![], Some(Hotkey::Lock))
+        );
+        assert_eq!(r.key(0, KEY_SCROLL_LOCK, true), (vec![], None), "repeat");
+        assert_eq!(r.key(0, KEY_SCROLL_LOCK, false), (vec![], None));
+        let release = r.key(0, KEY_SCROLL_LOCK, false);
+        assert_eq!(release, (vec![(KEY_SCROLL_LOCK, false)], None), "only once");
+        r.key(0, CTRL, true);
+        let with_control = r.key(0, KEY_SCROLL_LOCK, true);
+        assert_eq!(with_control, (vec![(KEY_SCROLL_LOCK, true)], None));
+    }
+
+    #[test]
+    fn modifiers_do_not_repeat() {
+        assert!(repeats(A) && repeats(KEY_ESC));
+        for code in [29, 97, 42, 54, 56, 100, 125, 126, KEY_CAPS_LOCK] {
+            assert!(!repeats(code), "{code}");
+        }
+    }
+
+    // localwatch.c local_note().
+    #[test]
+    fn a_bumped_mouse_is_not_a_used_one() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut mouse = LocalMouse::new(start);
+        assert!(!mouse.clicked(at(299)) && mouse.clicked(at(300)));
+        assert!(!mouse.moved(50.0, 0.0, at(299)), "just taken over");
+        assert!(!mouse.moved(3.0, -2.0, at(400)), "5 px");
+        assert!(
+            !mouse.moved(5.0, 0.0, at(701)),
+            "after a pause it starts again"
+        );
+        assert!(mouse.moved(0.0, 1.0, at(800)));
+    }
+}

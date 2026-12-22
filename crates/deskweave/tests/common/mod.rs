@@ -41,6 +41,8 @@ pub struct DaemonOptions {
     pub env: Vec<(&'static str, String)>,
     pub device_name: Option<String>,
     pub wayland_display: Option<String>,
+    /// The X display that this daemon uses, and no Wayland.
+    pub x_display: Option<String>,
     /// The policy file. Its folder must be the test's own.
     pub policy: Option<PathBuf>,
 }
@@ -65,6 +67,7 @@ impl Default for DaemonOptions {
             env: Vec::new(),
             device_name: None,
             wayland_display: None,
+            x_display: None,
             policy: None,
         }
     }
@@ -188,6 +191,9 @@ impl DaemonGuard {
             cmd.env("WAYLAND_DISPLAY", display)
                 .env("XDG_SESSION_TYPE", "wayland")
                 .env("DISPLAY", ":9999");
+        }
+        if let Some(display) = opts.x_display {
+            cmd.env("DISPLAY", display).env_remove("WAYLAND_DISPLAY");
         }
 
         let mut child = cmd.spawn().expect("spawn deskweaved");

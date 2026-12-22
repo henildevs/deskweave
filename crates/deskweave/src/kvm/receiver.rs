@@ -232,6 +232,10 @@ impl Receiver {
         self.pressed_count() > 0
     }
 
+    pub fn holds_button(&self) -> bool {
+        !self.pressed_buttons.is_empty()
+    }
+
     /// Deadline for the 3 s silence release, if any keys or buttons are held.
     pub fn next_silence_deadline(&self) -> Option<Instant> {
         if !self.has_pressed() {

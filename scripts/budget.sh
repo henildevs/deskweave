@@ -154,6 +154,7 @@ if [[ -z "$MINIMAL" ]]; then
   start files '{"files":{"receive":true}}' 4
   if [[ "$OS" == "Linux" ]]; then  # CI cannot give a Mac the permission to inject input
     start kvm '{"kvm":{"receive":true}}' 3
+    start driving '{"kvm":{"send":true}}' 4
   fi
 fi
 for name in $DAEMONS; do
@@ -168,6 +169,15 @@ if [[ -z "$MINIMAL" ]]; then
   if [[ "$OS" == "Linux" ]]; then
     wait_for "the X11 clipboard" says clipboard "backend x11" clipboard
     wait_for "the X11 input backend" says kvm "backend x11" kvm
+    # The neighbour is the daemon above. A pushed pointer would have to cross to it.
+    port="$(sed -n 's/.*ready .* tcp=\([0-9]*\).*/\1/p' "${TMP}/kvm/log")"
+    kvm_id="$(sed -n 's/.*ready .* device=\([^ ]*\).*/\1/p' "${TMP}/kvm/log")"
+    driving_id="$(sed -n 's/.*ready .* device=\([^ ]*\).*/\1/p' "${TMP}/driving/log")"
+    cli driving connect "127.0.0.1:${port}" >/dev/null
+    wait_for "the link" cli driving pair "$kvm_id"
+    wait_for "the pairing request" cli kvm accept "$driving_id"
+    wait_for "the pairing" cli driving kvm place "$kvm_id" right
+    wait_for "the X11 input capture" says driving "send on, capture x11, home" kvm
   else
     wait_for "the macOS clipboard" says clipboard "backend macos" clipboard
   fi
@@ -188,6 +198,7 @@ for name in $DAEMONS; do
     clipboard) when="clipboard sync on" ;;
     files) when="receiving files on" ;;
     kvm) when="receiving input on" ;;
+    driving) when="driving a neighbour on, pointer at home" ;;
   esac
   pid="$(pid_of "$name")"
   check "CPU time over 30 s, ${when}" "$(($(read_cpu_ms "$pid") - $(cat "${TMP}/${name}/cpu")))" "<=" "$MAX_CPU_MS" ms

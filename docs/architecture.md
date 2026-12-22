@@ -202,7 +202,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `x509-cert` | Subject CN and the public key, for pinning and the verification code |
-| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) | X11 capture is missing upstream; we write it (milestone 5). |
+| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `notify-rust` | |
 | Tray | `tray-icon` with the `ksni` backend on Linux | Inside `deskweaved`. Can be turned off. |
@@ -224,7 +224,8 @@ What it measures: stripped binary size, memory (RSS) after 10 s idle, CPU time u
 idle, and on Linux the thread count and the memory the daemon allocated itself (`RssAnon`). That
 last one is the strict limit. Total RSS also counts code pages, which the system shares and can
 drop, and varies from run to run; its limit is a backstop. Memory, CPU time and threads are
-measured three times: idle, with clipboard sync on, and (Linux) with receiving input on.
+measured idle, with clipboard sync on, and on Linux also with receiving input on, and with a
+neighbour to drive.
 The smallest build (`--no-default-features`) has its own, tighter limits.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
@@ -259,3 +260,21 @@ compatible with that.
   backend) hardcodes its restore-token file to `$XDG_CACHE_HOME/lan-mouse/remote-desktop.token`
   without mode `0600` instead of `data_dir()/kvm-restore-token` (`0600`). Replacing `input-emulation`'s
   portal setup with our own portal client would fix both the path and file mode.
+- **Driving another computer (plan 04b):**
+  - On Wayland the pointer comes back 1 pixel inside the edge, where it left, and not where it
+    returned. A Wayland computer that is driven does not move its pointer to the place where it
+    came in either. Its own protocols allow neither.
+  - On Wayland, keys that are held when control returns go to the program in front, because input
+    cannot be held back after the capture ends.
+  - On Wayland, a driven computer does not see its own mouse and keyboard. Using them does not
+    take control back, as it does on X11.
+  - On Wayland, losing the capture to the compositor (a lock screen, for example) is not reported
+    by `input-capture`. Control comes back with the keys, or when the other computer goes away.
+  - On X11 a pointer that reports places instead of motion (a tablet, the mouse of a virtual
+    machine) never crosses.
+  - On X11 the screen cannot lock while the computer drives another one, because it has the grab
+    that the lock screen needs. The other computer can.
+  - On GNOME and KDE every change of the layout, and every change of the edge a driven computer is
+    entered through, can bring the permission dialog again: `input-capture` starts a new portal
+    session for each.
+  - A Mac does not notice the push at its edge yet (plan 04c). Control comes back with the keys.

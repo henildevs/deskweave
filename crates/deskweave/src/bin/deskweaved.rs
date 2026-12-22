@@ -22,7 +22,9 @@ fn logger(level: &str) -> env_logger::Builder {
     builder
         .parse_filters(level)
         // It writes the keys it injects to its warnings and traces: what the user types.
-        .filter_module("input_emulation", log::LevelFilter::Error);
+        .filter_module("input_emulation", log::LevelFilter::Error)
+        // The same for the keys it captures, in its debug messages.
+        .filter_module("input_capture", log::LevelFilter::Info);
     builder
 }
 
@@ -66,5 +68,7 @@ mod tests {
         assert!(enabled("deskweave::kvm", Level::Trace));
         assert!(!enabled("input_emulation::wlroots", Level::Warn));
         assert!(enabled("input_emulation", Level::Error));
+        assert!(!enabled("input_capture::libei", Level::Debug));
+        assert!(enabled("input_capture", Level::Info));
     }
 }

@@ -30,7 +30,9 @@ Commands:
   files folder <path>|default       Choose the folder for received files
   files cancel <number>             Stop a transfer
   files text                        Print the last received text
-  kvm [receive on|off]              Show or toggle mouse and keyboard receiving
+  kvm [receive|send on|off]         Show or toggle being driven, and driving others
+  kvm place <id> <edge>             Say at which edge a computer is: left, right, top or bottom
+  kvm unplace <id>                  Take a computer away from its edge
   features [--json]                 List every feature and whether it is on
   feature on|off <id>               Turn a feature on or off
 A <device> is a name, an ID, or the start of an ID (4 characters or more).
@@ -401,12 +403,9 @@ fn cmd_clipboard(sock_path: &Path, set_sync: Option<bool>, set_images: Option<bo
     }
 }
 
-fn cmd_kvm(sock_path: &Path, set_receive: Option<bool>) -> ExitCode {
-    let mut args = Map::new();
-    if let Some(enabled) = set_receive {
-        args.insert("receive".to_owned(), json!(enabled));
-    }
-    let result = match call_daemon(sock_path, "kvm", args) {
+fn cmd_kvm(sock_path: &Path, change: Option<(&str, Value)>) -> ExitCode {
+    let change = change.map(|(name, value)| (name.to_owned(), value));
+    let result = match call_daemon(sock_path, "kvm", change.into_iter().collect()) {
         Ok(r) => r,
         Err(code) => return code,
     };
@@ -427,12 +426,29 @@ fn cmd_kvm(sock_path: &Path, set_receive: Option<bool>) -> ExitCode {
                 "receive {recv_str}, backend {backend_name}{reason}, lane port {port}, sessions {}",
                 sess.len()
             );
+            print_kvm_send(&result);
             ExitCode::SUCCESS
         }
         _ => {
             eprintln!("error: bad response from deskweaved");
             ExitCode::from(1)
         }
+    }
+}
+
+fn print_kvm_send(result: &Value) {
+    let text = |name: &str| result.get(name).and_then(Value::as_str);
+    let send = if result["send"] == true { "on" } else { "off" };
+    let reason = text("captureReason").map(|r| format!(" ({r})"));
+    println!(
+        "send {send}, capture {}{}, {}",
+        text("capture").unwrap_or("none"),
+        reason.unwrap_or_default(),
+        text("state").unwrap_or("home"),
+    );
+    let neighbours = result.get("neighbours").and_then(Value::as_object);
+    for (edge, device) in neighbours.into_iter().flatten() {
+        println!("  {edge}: {}", device.as_str().unwrap_or_default());
     }
 }
 
@@ -716,12 +732,16 @@ fn main() -> ExitCode {
             Ok(p) => cmd_kvm(&p, None),
             Err(code) => code,
         },
-        ["kvm", "receive", "on"] => match sock_path() {
-            Ok(p) => cmd_kvm(&p, Some(true)),
+        ["kvm", switch @ ("receive" | "send"), on @ ("on" | "off")] => match sock_path() {
+            Ok(p) => cmd_kvm(&p, Some((switch, json!(*on == "on")))),
             Err(code) => code,
         },
-        ["kvm", "receive", "off"] => match sock_path() {
-            Ok(p) => cmd_kvm(&p, Some(false)),
+        ["kvm", "place", id, edge] => match sock_path() {
+            Ok(p) => cmd_kvm(&p, Some(("place", json!({ "device": id, "edge": edge })))),
+            Err(code) => code,
+        },
+        ["kvm", "unplace", id] => match sock_path() {
+            Ok(p) => cmd_kvm(&p, Some(("unplace", json!(id)))),
             Err(code) => code,
         },
         ["features"] => match sock_path() {
