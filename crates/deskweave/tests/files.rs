@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 use common::peer::*;
 use common::{DaemonGuard, DaemonOptions, free_ports, output, spawn, wait_until};
 use deskweave::packet::{self, Packet};
+use deskweave_core::ipc::ErrorCode;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::CertifiedKey;
 use rustls::{ClientConnection, ServerConnection, StreamOwned};
@@ -95,7 +96,11 @@ impl Computer {
     fn refuses_to_send(&self, args: Value) -> String {
         let args = args.as_object().cloned().expect("map");
         let error = self.daemon.ipc_call("send", args).error;
-        error.expect("an error").message
+        let error = error.expect("an error");
+        if error.code != ErrorCode::NotConnected {
+            assert_eq!(error.why.as_deref(), why(&error.message));
+        }
+        error.message
     }
 
     fn cli_fails(&self, args: &[&str]) -> String {
@@ -115,8 +120,10 @@ impl Computer {
         wait_until("the transfer fails", || {
             self.transfer(id)["state"] == "failed"
         });
-        let error = &self.transfer(id)["error"];
-        error.as_str().expect("an error").to_owned()
+        let transfer = self.transfer(id);
+        let error = transfer["error"].as_str().expect("an error");
+        assert_eq!(transfer["why"], json!(why(error)), "{error}");
+        error.to_owned()
     }
 
     fn cli(&self, args: &[&str]) -> String {
@@ -158,6 +165,8 @@ impl Computer {
             newest = self.transfers().into_iter().next().unwrap_or_default();
             newest["state"] == state
         });
+        let error = newest["error"].as_str().unwrap_or("");
+        assert_eq!(newest["why"], json!(why(error)), "{error}");
         newest
     }
 
@@ -178,6 +187,26 @@ impl Computer {
     fn content(&self, name: &str) -> Vec<u8> {
         fs::read(self.downloads().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
     }
+}
+
+/// The word for a window that belongs to a text for people.
+fn why(error: &str) -> Option<&'static str> {
+    let words = [
+        ("may block deskweaved", "no_answer"),
+        ("does not answer", "timeout"),
+        ("the device stopped it", "broken_off"),
+        ("device is not connected", "broken_off"),
+        ("incomplete after", "broken_off"),
+        ("became shorter", "cannot_read"),
+        ("is not a file", "cannot_read"),
+        ("No such file", "cannot_read"),
+        ("is a folder", "is_folder"),
+        ("left out", "left_out"),
+        ("not enough free disk space", "disk_full"),
+        ("does not take files", "peer_refused"),
+    ];
+    let known = words.iter().find(|(text, _)| error.contains(text));
+    known.map(|(_, why)| *why)
 }
 
 fn options(ports: u16, count: u16) -> DaemonOptions {
@@ -702,7 +731,9 @@ fn a_chosen_folder_is_used_while_it_exists() {
     let chosen = computer.daemon.tmp.path().join("chosen");
     for wrong in ["relative", "/does/not/exist"] {
         let args = Map::from_iter([("folder".to_owned(), json!(wrong))]);
-        assert!(!computer.daemon.ipc_call("files", args).ok, "{wrong}");
+        let error = computer.daemon.ipc_call("files", args).error;
+        let why = (wrong != "relative").then_some("folder_missing");
+        assert_eq!(error.expect("an error").why.as_deref(), why, "{wrong}");
     }
     fs::create_dir(&chosen).expect("mkdir");
     let shown = computer.cli(&["files", "folder", &chosen.to_string_lossy()]);
@@ -716,6 +747,7 @@ fn a_chosen_folder_is_used_while_it_exists() {
     phone.send_file("b", b"2");
     wait_until("b in Downloads", || computer.names() == ["b"]);
     assert!(!chosen.exists());
+    assert_eq!(computer.files(json!({}))["why"], "folder_missing");
     let config = computer.daemon.tmp.path().join("config/config.json");
     let config: Value = serde_json::from_slice(&fs::read(config).expect("read")).expect("json");
     assert_eq!(
@@ -723,6 +755,7 @@ fn a_chosen_folder_is_used_while_it_exists() {
         json!({ "receive": false, "send": false, "folder": chosen })
     );
     computer.cli(&["files", "folder", "default"]);
+    assert_eq!(computer.files(json!({}))["why"], json!(null));
     assert_eq!(
         computer.files(json!({}))["folder"],
         json!(computer.downloads())
@@ -1255,6 +1288,9 @@ fn one_wrong_item_stops_the_whole_command() {
         let refusal = computer.refuses_to_send(args);
         assert!(refusal.contains(error), "{refusal}");
     }
+    for wrong in [&folder, &pipe, &missing] {
+        computer.refuses_to_send(json!({ "id": id, "paths": [good, wrong] }));
+    }
     assert!(computer.transfers().is_empty());
     // Only what came after all this arrives.
     let out = computer.cli(&["send", "Phone", "https://example.org/last"]);
@@ -1492,6 +1528,10 @@ fn file_managers_get_an_entry_for_each_paired_device() {
     thread::sleep(Duration::from_millis(600));
     let _renamed = RawLinkPeer::connect(&computer.daemon, &id, "New", common::capabilities(), key);
     have(&["Send to New (Deskweave)", "mine"]);
+    let args = json!({ "id": id, "label": "Mine" });
+    let args = args.as_object().expect("an object").clone();
+    assert!(computer.daemon.ipc_call("device", args).ok);
+    have(&["Send to Mine (Deskweave)", "mine"]);
 }
 
 /// A slow connection is fine, a silent one is not.
@@ -1711,9 +1751,10 @@ fn the_command_fails_if_a_file_was_not_sent() {
     fails_with(command, "it was cancelled");
 
     let command = start(2);
-    computer
-        .daemon
-        .choose("deny", &phone.peer.id, &["files-send"]);
+    let deny = json!({ "id": phone.peer.id, "features": ["files-send"] });
+    let deny = deny.as_object().cloned().expect("an object");
+    let denied = computer.daemon.ipc_call("deny", deny).result;
+    assert_eq!(denied.expect("denied")["warningWhy"], "broken_off");
     fails_with(command, "not listed any more");
 
     phone.choose("allow", &["files-send"]);

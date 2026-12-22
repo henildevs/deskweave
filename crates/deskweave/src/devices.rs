@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 
+use crate::changes::{self, Changes};
 use crate::features::{self, Features};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
@@ -114,6 +115,11 @@ pub struct DeviceEntry {
     pub cert_der: Vec<u8>,
     pub last_connected: Option<Instant>,
     pub incoming_capabilities: HashSet<String>,
+    pub outgoing_capabilities: HashSet<String>,
+    /// When the request for pairing runs out.
+    pub request_ends: Option<Instant>,
+    /// Its last request was refused for this.
+    clocks_differ: bool,
 }
 
 pub struct LinkMeta {
@@ -124,6 +130,7 @@ pub struct LinkMeta {
     pub cert_der: Vec<u8>,
     pub addr: SocketAddr,
     pub incoming_capabilities: HashSet<String>,
+    pub outgoing_capabilities: HashSet<String>,
     /// The lists that we sent.
     pub listed: Capabilities,
     pub lane_keys: Option<RawLaneKeys>,
@@ -132,6 +139,7 @@ pub struct LinkMeta {
 pub struct Registry {
     pub devices: HashMap<String, DeviceEntry>,
     pub trust: TrustStore,
+    pub changes: Changes,
     features: Rc<Features>,
     /// Told when a device is unpaired: maybe something needs to run no more.
     pub unpaired: Rc<Notify>,
@@ -187,13 +195,20 @@ impl Registry {
                     cert_der: td.cert_der.clone(),
                     last_connected: None,
                     incoming_capabilities: HashSet::new(),
+                    outgoing_capabilities: HashSet::new(),
+                    request_ends: None,
+                    clocks_differ: false,
                 },
             );
         }
 
+        let changes = Changes::default();
         Self {
             devices,
             trust,
+            #[cfg(feature = "notifications")]
+            notifications: Notifications::new(changes.clone()),
+            changes,
             features,
             unpaired: Rc::default(),
             ended_tx: None,
@@ -210,8 +225,6 @@ impl Registry {
             clipboard_tx: None,
             files_tx: None,
             kvm_tx: None,
-            #[cfg(feature = "notifications")]
-            notifications: Notifications::default(),
         }
     }
 
@@ -438,8 +451,8 @@ impl Registry {
                     warn!("failed to update trust record for {}: {e}", meta.id);
                 }
             }
-            if renamed && let Some(ref tx) = self.files_tx {
-                let _ = tx.send(FilesEvent::Renamed);
+            if renamed {
+                self.renamed();
             }
         }
 
@@ -459,6 +472,9 @@ impl Registry {
                 cert_der: meta.cert_der.clone(),
                 last_connected: None,
                 incoming_capabilities: HashSet::new(),
+                outgoing_capabilities: HashSet::new(),
+                request_ends: None,
+                clocks_differ: false,
             });
 
         entry.name = meta.name.clone();
@@ -469,6 +485,7 @@ impl Registry {
         entry.peer_addr = Some(meta.addr);
         entry.last_connected = Some(Instant::now());
         entry.incoming_capabilities = meta.incoming_capabilities;
+        entry.outgoing_capabilities = meta.outgoing_capabilities;
 
         let weak_tx = tx.downgrade();
         // A change while the link was starting: its lane keys fit the choice of now, its lists do
@@ -482,6 +499,7 @@ impl Registry {
             listed: (meta.listed == current).then_some(meta.listed),
         });
 
+        self.changes.mark(changes::DEVICES);
         info!(
             "connected \"{}\" ({}) at {}:{} paired={}",
             meta.name,
@@ -537,12 +555,15 @@ impl Registry {
         entry.link = None;
         entry.peer_addr = None;
         entry.incoming_capabilities.clear();
+        entry.outgoing_capabilities.clear();
         entry.pairing.on_disconnect();
         info!("disconnected \"{}\" ({})", entry.name, entry.id);
 
         if !entry.paired {
             self.devices.remove(device_id);
         }
+        self.trust.seen(device_id);
+        self.changes.mark(changes::DEVICES);
         #[cfg(feature = "notifications")]
         self.notifications.link_lost(device_id);
         if let Some(ref tx) = self.clipboard_tx {
@@ -555,7 +576,31 @@ impl Registry {
         }
     }
 
+    /// The menus of the file managers show the names.
+    pub fn renamed(&self) {
+        if let Some(tx) = &self.files_tx {
+            let _ = tx.send(FilesEvent::Renamed);
+        }
+    }
+
+    /// The name of a device for people: the user's own one before the one that it gives itself.
+    pub fn shown_name(&self, device_id: &str) -> Option<&str> {
+        let trusted = self.trust.get(device_id).map(TrustedDevice::shown_name);
+        trusted.or_else(|| self.devices.get(device_id).map(|d| d.name.as_str()))
+    }
+
+    /// Also for the links that end with the daemon.
+    pub fn save_last_seen(&mut self) {
+        for device in self.devices.values().filter(|d| d.link.is_some()) {
+            self.trust.seen(&device.id);
+        }
+        self.trust.save_seen();
+    }
+
     pub fn apply_effects(&mut self, device_id: &str, effects: Vec<PairEffect>) {
+        if !effects.is_empty() {
+            self.changes.mark(changes::DEVICES);
+        }
         for effect in effects {
             match effect {
                 PairEffect::Send(pkt) => {
@@ -566,9 +611,10 @@ impl Registry {
                     }
                 }
                 PairEffect::StartTimer => {
-                    if let Some(entry) = self.devices.get(device_id)
+                    if let Some(entry) = self.devices.get_mut(device_id)
                         && let Some(ref link) = entry.link
                     {
+                        entry.clocks_differ = false;
                         let _ = link.tx.send(LinkMsg::StartPairTimer);
                     }
                 }
@@ -593,6 +639,9 @@ impl Registry {
                             paired_at: packet::now_secs(),
                             last_address: entry.peer_addr.and_then(local_ipv4),
                             allow: Some(Vec::new()),
+                            label: None,
+                            colour: None,
+                            last_seen: None,
                         };
                         if let Err(e) = self.trust.save(dev) {
                             warn!("failed to save trust file for {device_id}: {e}");
@@ -643,6 +692,11 @@ impl Registry {
                         .and_then(|d| d.peer_addr.map(|a| a.ip().to_canonical()))
                     {
                         self.pair_failures.clear(ip);
+                    }
+                }
+                PairEffect::ClocksDiffer => {
+                    if let Some(entry) = self.devices.get_mut(device_id) {
+                        entry.clocks_differ = true;
                     }
                 }
                 PairEffect::LogInfo(msg) => info!("{msg}"),
@@ -704,6 +758,7 @@ impl Registry {
             packet::TYPE_PING => {
                 if let Some(entry) = self.devices.get_mut(device_id) {
                     entry.pings_received += 1;
+                    self.changes.mark(changes::DEVICES);
                     info!("ping from \"{}\" ({})", entry.name, entry.id);
                 }
             }
@@ -825,9 +880,24 @@ impl Registry {
             "verification": d.pairing.pending_code(),
             "pings_received": d.pings_received,
         });
+        if d.link.is_some() {
+            let there = features::allowed_there(&d.incoming_capabilities, &d.outgoing_capabilities);
+            entry["theyAllow"] = json!(there);
+        }
+        let waits = d.pairing.pending_code().and(d.request_ends);
+        if let Some(ends) = waits {
+            entry["expiresIn"] = json!(ends.duration_since(Instant::now()).as_secs());
+        }
+        if d.clocks_differ {
+            entry["why"] = json!("clock");
+        }
         if let Some(device) = self.trust.get(&d.id) {
             entry["features"] = self.features.of_device(device);
             entry["offers"] = json!(self.features.offers(device));
+            entry["label"] = json!(device.label);
+            entry["colour"] = json!(device.colour);
+            entry["pairedAt"] = json!(device.paired_at);
+            entry["lastSeen"] = json!(device.last_seen);
         }
         entry
     }
@@ -890,6 +960,7 @@ mod tests {
                 cert_der: Vec::new(),
                 addr: "127.0.0.1:1716".parse().expect("address"),
                 incoming_capabilities: types.map(|t| (*t).to_owned()).collect(),
+                outgoing_capabilities: HashSet::new(),
                 listed: registry.capabilities_for(&[]),
                 lane_keys: None,
             };
@@ -1060,6 +1131,9 @@ mod tests {
             paired_at: 0,
             last_address: None,
             allow: None,
+            label: None,
+            colour: None,
+            last_seen: None,
         };
         trust.save(phone).expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
@@ -1073,6 +1147,7 @@ mod tests {
                 cert_der: cert_der.clone(),
                 addr: format!("{address}:1716").parse().expect("address"),
                 incoming_capabilities: HashSet::new(),
+                outgoing_capabilities: HashSet::new(),
                 listed: Features::default().capabilities(None),
                 lane_keys: None,
             };

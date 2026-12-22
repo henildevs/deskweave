@@ -4,6 +4,8 @@
 //! declared here and nowhere else.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
+use std::io;
 
 use deskweave_core::ipc::ErrorCode;
 use log::warn;
@@ -180,9 +182,45 @@ pub const WORDS: &[Word] = &[
     },
 ];
 
-/// Why a feature cannot be changed.
+/// Why something cannot be done: for programs, for people, and a word for the window (see
+/// [`Reason`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refusal(pub ErrorCode, pub String);
+pub struct Refusal(pub ErrorCode, pub String, pub Option<&'static str>);
+
+/// A problem: a sentence, and a word for the window, which has sentences of its own. The words are in
+/// `docs/plan/06-window.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reason {
+    pub text: String,
+    pub why: Option<&'static str>,
+}
+
+impl Reason {
+    pub fn new(why: &'static str, text: impl Into<String>) -> Self {
+        let (why, text) = (Some(why), text.into());
+        Self { text, why }
+    }
+}
+
+impl From<String> for Reason {
+    fn from(text: String) -> Self {
+        Self { text, why: None }
+    }
+}
+
+impl From<&str> for Reason {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl From<io::Error> for Reason {
+    fn from(e: io::Error) -> Self {
+        let why = (e.kind() == io::ErrorKind::StorageFull).then_some("disk_full");
+        let text = e.to_string();
+        Self { text, why }
+    }
+}
 
 /// What an administrator turned off (`policy.rs`).
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -206,8 +244,18 @@ pub fn find(id: &str) -> Result<&'static Feature, Refusal> {
     FEATURES.iter().find(|f| f.id == id).ok_or_else(|| {
         let words: Vec<&str> = WORDS.iter().map(|w| w.word).collect();
         let msg = format!("unknown feature '{id}'; there are: {}", words.join(", "));
-        Refusal(ErrorCode::NotFound, msg)
+        Refusal(ErrorCode::NotFound, msg, None)
     })
+}
+
+/// The features whose other half a device allows, by the two lists that it sent. One type is enough:
+/// a phone does not know all of ours.
+pub fn allowed_there(incoming: &HashSet<String>, outgoing: &HashSet<String>) -> Vec<&'static str> {
+    let lists = |f: &&Feature| {
+        f.outgoing.iter().any(|t| incoming.contains(*t))
+            || f.incoming.iter().any(|t| outgoing.contains(*t))
+    };
+    FEATURES.iter().filter(lists).map(|f| f.id).collect()
 }
 
 fn has(device: &TrustedDevice, id: &str) -> bool {
@@ -280,7 +328,15 @@ impl Features {
         } else {
             return None;
         };
-        Some(Refusal(ErrorCode::BadState, msg))
+        Some(Refusal(ErrorCode::BadState, msg, self.why_locked(f)))
+    }
+
+    fn why_locked(&self, f: &Feature) -> Option<&'static str> {
+        let why = match self.policy {
+            Policy::AllOff => "policy_unreadable",
+            _ => "policy_locked",
+        };
+        (f.built && self.is_locked(f)).then_some(why)
     }
 
     fn is_locked(&self, f: &Feature) -> bool {
@@ -310,7 +366,7 @@ impl Features {
             Some(word) => word.features.to_vec(),
             None if word == MDNS => {
                 let msg = "'mdns' is not for one device".to_owned();
-                return Err(Refusal(ErrorCode::BadArgs, msg));
+                return Err(Refusal(ErrorCode::BadArgs, msg, None));
             }
             None => vec![find(word)?.id],
         };
@@ -414,7 +470,14 @@ impl Features {
             };
             let devices = trust.iter().filter(|device| self.allows(device, f.id));
             let devices: Vec<&str> = devices.map(|device| device.device_id.as_str()).collect();
-            json!({ "id": f.id, "on": on, "state": state, "devices": devices, "needs": f.needs })
+            json!({
+                "id": f.id,
+                "on": on,
+                "state": state,
+                "why": self.why_locked(f),
+                "devices": devices,
+                "needs": f.needs,
+            })
         };
         let choice = |w: &Word| json!({ "word": w.word, "text": w.text, "features": w.features });
         json!({
@@ -611,7 +674,7 @@ mod tests {
         let locked = |id: &str| format!("feature '{id}' is turned off by your administrator");
         let f = features(&[CLIPBOARD]);
         for word in ["clipboard", CLIPBOARD_IMAGES] {
-            let Refusal(code, msg) = f.choose(word, true).expect_err("locked");
+            let Refusal(code, msg, _) = f.choose(word, true).expect_err("locked");
             assert_eq!((code, msg), (ErrorCode::BadState, locked(CLIPBOARD)));
         }
     }
@@ -669,7 +732,7 @@ mod tests {
         };
         assert_eq!(
             *entry(CLIPBOARD),
-            json!({ "id": "clipboard", "on": true, "state": "on", "devices": ["a"], "needs": [] })
+            json!({ "id": "clipboard", "on": true, "state": "on", "devices": ["a"], "needs": [], "why": null })
         );
         let images = entry(CLIPBOARD_IMAGES);
         assert_eq!(

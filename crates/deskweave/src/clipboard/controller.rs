@@ -67,6 +67,7 @@ impl ClipboardController {
         link_ctx: &Rc<LinkContext>,
     ) -> Rc<Self> {
         let ctrl = Rc::new(Self::new(cfg, Rc::new(PayloadState::new(limits))));
+        ctrl.sync.borrow_mut().changes = link_ctx.registry.borrow().changes.clone();
         if cfg.sync {
             ctrl.start_backend(link_ctx);
         }
@@ -136,6 +137,17 @@ impl ClipboardController {
         }
     }
 
+    /// The notes are about images: they go with the right to send them.
+    pub fn drop_notes(&self, registry: &Registry) {
+        let mut sync = self.sync.borrow_mut();
+        let before = sync.notes.len();
+        let gets_images = |id: &str| registry.allows(id, features::CLIPBOARD_IMAGES);
+        sync.notes.retain(|id, _| gets_images(id));
+        if sync.notes.len() != before {
+            registry.changes.mark(crate::changes::CLIPBOARD);
+        }
+    }
+
     pub fn status_json(&self, registry: &Registry) -> Value {
         let cfg = self.config();
         let backend = *self.backend_name.borrow();
@@ -152,10 +164,14 @@ impl ClipboardController {
         {
             map.insert("reason".to_owned(), json!(reason));
         }
-        let mut sync = self.sync.borrow_mut();
-        let gets_images = |id: &str| registry.allows(id, features::CLIPBOARD_IMAGES);
-        sync.notes.retain(|id, _| gets_images(id));
+        self.drop_notes(registry);
+        let sync = self.sync.borrow();
         obj["notes"] = json!(sync.notes.values().collect::<Vec<_>>());
+        if cfg.sync && backend == "none" {
+            obj["why"] = json!("not_possible");
+        } else if !sync.notes.is_empty() {
+            obj["why"] = json!("image_failed");
+        }
         obj
     }
 
@@ -320,12 +336,7 @@ impl ClipboardController {
                                     "{name} sent an image, but this computer could not get it. A \
                                      firewall on {name} may block deskweaved."
                                 );
-                                if sync
-                                    .borrow_mut()
-                                    .notes
-                                    .insert(device_id.clone(), note)
-                                    .is_none()
-                                {
+                                if !sync.borrow_mut().note(&device_id, Some(note)) {
                                     info!("clipboard: could not get an image from {device_id}");
                                 }
                             }
@@ -334,7 +345,7 @@ impl ClipboardController {
                     };
                     let byte_len = bytes.len();
                     let to_set = sync.borrow_mut().on_remote_image(bytes);
-                    sync.borrow_mut().notes.remove(&device_id);
+                    sync.borrow_mut().note(&device_id, None);
                     if let Some(png) = to_set {
                         clipboard::log_received_image(byte_len, &device_id);
                         if let Some(tx) = cmd_tx {
@@ -369,8 +380,7 @@ impl ClipboardController {
 
 fn device_name(link_ctx: &LinkContext, id: &str) -> String {
     let registry = link_ctx.registry.borrow();
-    let device = registry.devices.get(id);
-    device.map_or_else(|| id.to_owned(), |d| d.name.clone())
+    registry.shown_name(id).unwrap_or(id).to_owned()
 }
 
 fn handle_local_change(
@@ -413,7 +423,7 @@ fn handle_local_change(
                     };
                     match payload::offer(server_cfg, &ps, target, pkt_clone, bytes_clone).await {
                         Ok(()) => {
-                            sync.borrow_mut().notes.remove(&peer_id);
+                            sync.borrow_mut().note(&peer_id, None);
                             clipboard::log_sent_image(byte_len, &[peer_id]);
                         }
                         // A newer image may have arrived meanwhile.
@@ -423,7 +433,7 @@ fn handle_local_change(
                                 "{name} did not fetch the last image. A firewall on this computer \
                                  may block deskweaved."
                             );
-                            sync.borrow_mut().notes.insert(peer_id, note);
+                            sync.borrow_mut().note(&peer_id, Some(note));
                         }
                         Err(e) => {
                             debug!("clipboard: image offer to {peer_id} failed: {e}");

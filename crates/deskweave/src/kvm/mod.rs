@@ -32,7 +32,9 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, oneshot};
 
+use crate::changes::{self, Changes};
 use crate::devices::LinkMsg;
+use crate::features::Reason;
 use crate::identity::KvmConfig;
 use crate::packet::{self, Packet};
 
@@ -107,7 +109,7 @@ pub enum Backend {
     #[cfg(target_os = "macos")]
     Macos(macos::MacosBackend),
     None {
-        reason: String,
+        reason: Reason,
     },
     #[cfg(test)]
     Recording(tests::Recorder),
@@ -133,7 +135,7 @@ fn systems_here() -> (bool, bool) {
 }
 
 impl Backend {
-    pub fn none(reason: impl Into<String>) -> Self {
+    pub fn none(reason: impl Into<Reason>) -> Self {
         Self::None {
             reason: reason.into(),
         }
@@ -145,7 +147,7 @@ impl Backend {
             match macos::MacosBackend::open().await {
                 Ok(b) => Self::Macos(b),
                 Err(reason) => {
-                    warn!("kvm: backend unavailable: {reason}");
+                    warn!("kvm: backend unavailable: {}", reason.text);
                     Self::None { reason }
                 }
             }
@@ -154,28 +156,33 @@ impl Backend {
         #[cfg(target_os = "linux")]
         {
             let (try_wayland, try_x11) = systems_here();
-            let mut reason = "no display".to_owned();
+            let mut reason = Reason::new("not_possible", "no display");
             if try_wayland {
                 match wayland::WaylandBackend::open().await {
                     Ok(b) => return Self::Wayland(b),
-                    Err(e) => reason = format!("no Wayland input emulation available ({e})"),
+                    Err(e) => {
+                        reason.why = e.why;
+                        reason.text = format!("no Wayland input emulation available ({})", e.text);
+                    }
                 }
             }
             if try_x11 {
                 match x11::X11Backend::open() {
                     Ok(b) => return Self::X11(Box::new(b)),
-                    Err(e) => reason = format!("X11 input emulation unavailable: {e}"),
+                    Err(e) => {
+                        let text = format!("X11 input emulation unavailable: {e}");
+                        reason = Reason::new("not_possible", text);
+                    }
                 }
             }
-            warn!("kvm: {reason}");
+            warn!("kvm: {}", reason.text);
             Self::None { reason }
         }
 
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let reason = "no display".to_owned();
-            warn!("kvm: {reason}");
-            Self::None { reason }
+            warn!("kvm: no display");
+            Self::none(Reason::new("not_possible", "no display"))
         }
     }
 
@@ -193,9 +200,9 @@ impl Backend {
         }
     }
 
-    pub fn reason(&self) -> Option<&str> {
+    pub fn reason(&self) -> Option<&Reason> {
         match self {
-            Self::None { reason } => Some(reason.as_str()),
+            Self::None { reason } => Some(reason),
             _ => None,
         }
     }
@@ -370,6 +377,7 @@ pub struct KvmManager {
     lane_port: u16,
     peers: HashMap<String, PeerState>,
     sending: Sending,
+    changes: Changes,
     /// Told when the emergency keys have turned sending off, so that this can be saved.
     pub emergency: Rc<Notify>,
     /// Called once, with the ID of the first device that lets this computer drive it.
@@ -377,7 +385,7 @@ pub struct KvmManager {
 }
 
 impl KvmManager {
-    pub fn new(ctl_tx: UnboundedSender<KvmCtl>) -> Self {
+    pub fn new(ctl_tx: UnboundedSender<KvmCtl>, changes: Changes) -> Self {
         Self {
             receive: false,
             backend: Backend::none("receive off"),
@@ -388,9 +396,15 @@ impl KvmManager {
             lane_port: 0,
             peers: HashMap::new(),
             sending: Sending::new(),
+            changes,
             emergency: Rc::new(Notify::new()),
             on_first_crossing: None,
         }
+    }
+
+    /// Something in the status is new.
+    fn mark(&self) {
+        self.changes.mark(changes::KVM);
     }
 
     pub async fn handle_ctl(&mut self, ctl: KvmCtl) {
@@ -429,7 +443,9 @@ impl KvmManager {
         if self.is_active() {
             return;
         }
-        self.backend = Backend::none("starting; the desktop may be asking for permission");
+        let text = "starting; the desktop may be asking for permission";
+        self.backend = Backend::none(Reason::new("portal_asks", text));
+        self.mark();
         if self.opening {
             return;
         }
@@ -448,6 +464,7 @@ impl KvmManager {
             return;
         }
         self.backend = backend;
+        self.mark();
         if self.backend.name() == "none" {
             return;
         }
@@ -519,6 +536,7 @@ impl KvmManager {
         std::mem::replace(&mut self.backend, Backend::none(reason))
             .shutdown()
             .await;
+        self.mark();
     }
 
     /// Receiving is on, and works.
@@ -794,7 +812,8 @@ impl KvmManager {
             && let Some(reason) = self.backend.reason()
             && let Some(map) = obj.as_object_mut()
         {
-            map.insert("reason".to_owned(), json!(reason));
+            map.insert("reason".to_owned(), json!(reason.text));
+            map.insert("why".to_owned(), json!(reason.why));
         }
         self.sending_status(&mut obj);
         obj
@@ -870,7 +889,7 @@ pub(crate) mod tests {
         pub async fn new() -> Self {
             let (link_tx, link_rx) = unbounded_channel();
             let (ctl_tx, _) = unbounded_channel();
-            let mut mgr = KvmManager::new(ctl_tx);
+            let mut mgr = KvmManager::new(ctl_tx, Changes::default());
             let rec = Recorder::default();
             mgr.receive = true;
             // So that none is opened when it is driven.
@@ -1119,7 +1138,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn status_and_off_are_answered_while_the_backend_opens() {
         let (ctl_tx, _) = unbounded_channel();
-        let mut mgr = KvmManager::new(ctl_tx);
+        let mut mgr = KvmManager::new(ctl_tx, Changes::default());
         mgr.receive = true;
         mgr.opening = true;
 
@@ -1141,6 +1160,7 @@ pub(crate) mod tests {
             status["reason"].to_string().contains("starting"),
             "{status}"
         );
+        assert_eq!(status["why"], "portal_asks");
 
         let (reply, mut off) = oneshot::channel();
         config.receive = false;

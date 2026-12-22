@@ -34,6 +34,8 @@ pub enum PairEffect {
     RemoveTrust,
     RecordFailure,
     ClearFailures,
+    /// A request was refused because the clocks differ too much.
+    ClocksDiffer,
     LogInfo(String),
     LogDebug(String),
 }
@@ -208,6 +210,7 @@ impl PairingMachine {
             return;
         };
         if ts.abs_diff(now_secs) > MAX_CLOCK_SKEW_SECS as u64 {
+            effects.push(PairEffect::ClocksDiffer);
             effects.push(PairEffect::LogInfo(
                 "pairing refused: device clocks are out of sync".to_owned(),
             ));

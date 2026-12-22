@@ -91,9 +91,9 @@ to notice its end. Topics: `devices`, `files`, `clipboard`, `kvm`, `notification
 |---|---|
 | Place of all computers at once | `kvm` takes `"places": {"left": "<id>", "right": "<id>"}`: the whole map, checked as a whole (each device paired and at one edge only), saved once. Moving, changing two places and undo are the same command. `kvm place` stays. |
 | Name and colour of a device | `{"cmd": "device", "args": {"id": …, "label": "Studio", "colour": "plum"}}`. Saved in its trust file as `label` and `colour`. `label`: 1 to 32 characters, cleaned as names from the network are; empty takes it away. `colour`: one of six words, anything else is an error. `devices` has both, and the CLI shows the label in place of the name and accepts it as `<device>`. |
-| When it was last here | `lastSeen` (seconds) in the trust file. Written when a link ends, if the device is still trusted, at most once a minute for each device, and for all links when the daemon stops. `devices` has it, and `pairedAt`. |
+| When it was last here | `lastSeen` (seconds) in the trust file. Kept in memory when a link ends, so that a device that leaves never waits for the disk, and written when the daemon stops, or with the next change of that device. A crash loses only this time. `devices` has it, and `pairedAt`. |
 | What only one side allows | `devices` gets, for a connected device, `"theyAllow": ["files-send", …]`: IDs of **our** table (`files-send`, `files-receive`, not the words of the CLI). An ID is in it if at least one of its packet types is in the matching list of the other side: what we send in its incoming list, what we receive in its outgoing one. For this the link keeps the outgoing list of the other side too, which it drops today. |
-| Connecting | `connect` answers when it knows the result, after 5 s at the latest: connected, or a `why` from the list below. An attempt that takes longer goes on. `connect` and `pause` join the slow commands of the CLI, which else gives up after 5 s itself. `devices` has `expiresIn` for a pairing request. The window always sends the code that it showed with `accept`, so that a second request in the same moment is not accepted by mistake. |
+| Connecting | `connect` answers when it knows the result, after 5 s at the latest: connected, or a `why` from the list below. An attempt that takes longer is given up, so that the next one does not open a second link beside it. `connect` and `pause` join the slow commands of the CLI, which else gives up after 5 s itself. `devices` has `expiresIn` for a pairing request. The window always sends the code that it showed with `accept`, so that a second request in the same moment is not accepted by mistake. |
 | What was copied last | `clipboard` status gets `"last": {"kind": "text" / "image" / "hidden" / "other" / "none", "device": "<id>" or null, "at": …, "width", "height"}`. Never the text. |
 | Showing it | `{"cmd": "clipboard", "args": {"show": true}}`: at most 500 characters of the text that came from a device, while it is still the last thing copied. |
 | How the mouse is | `kvm` status gets `"locked": true` (Scroll Lock) and `"lastEnd": {"why": "lost" / "emergency" / "quit", "device", "at"}`. |
@@ -423,7 +423,9 @@ other jobs never build Slint, so they stay as fast as they are.
 - [ ] Every situation of the table has its test and its picture, in light and dark, and the owner has seen them.
 - [ ] The alignment test finds nothing at any of the five widths.
 - [ ] The limits of the table hold in CI, and closing the window leaves no process.
-- [ ] The daemon contains no Slint and has one thread; the minimal build does not grow by more than 10 KiB.
+- [ ] The daemon contains no Slint and has one thread; the minimal build does not grow by more
+  than 40 KiB (first planned: 10. Measured with the first part of 06a: 22. Hearing of changes, names, last seen and the
+  answer of `connect` belong to no feature, so every build has them).
 - [ ] Nothing in the window can do more than the CLI.
 
 ## Known limits

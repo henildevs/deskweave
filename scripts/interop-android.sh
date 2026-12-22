@@ -371,7 +371,7 @@ echo "  First-run taps performed: ${taps}"
 # Step 3: Port forward and connect
 echo "Step 3: Forwarding tcp:17160 -> tcp:1716 and connecting"
 adb forward tcp:17160 tcp:1716
-"$CLI_BIN" connect 127.0.0.1:17160
+"$CLI_BIN" connect 127.0.0.1:17160 || true # a slow phone answers later, and we wait for it
 
 PHONE_ID=""
 step3_phone_ok() {
@@ -469,7 +469,7 @@ wait "$DW_PID" || true
 DW_PID=""
 start_deskweaved
 sleep 1
-"$CLI_BIN" connect 127.0.0.1:17160
+"$CLI_BIN" connect 127.0.0.1:17160 || true
 step7_ok() {
   [[ "$(dw_device_field "$PHONE_ID" pair_state)" == "paired" ]] &&
     [[ "$(dw_device_field "$PHONE_ID" connected)" == "true" ]]
@@ -515,7 +515,7 @@ echo "Step 10: Phone shares a text and a file with deskweave"
 allow() {
   "$CLI_BIN" allow "$PHONE_ID" "$@"
   sleep 2
-  "$CLI_BIN" connect 127.0.0.1:17160
+  "$CLI_BIN" connect 127.0.0.1:17160 || true
   wait_for "the link after allowing: $*" 20 step7_ok
 }
 allow files-receive

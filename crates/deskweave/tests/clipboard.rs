@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::watcher::Watcher;
 use common::{DaemonGuard, DaemonOptions, output, read_mode, spawn, wait_until};
 use deskweave::packet::{self, Packet};
 use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
@@ -1723,6 +1724,7 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
     peer.pair_with(&d);
     let is_image = |p: &Packet| p.packet_type == packet::TYPE_CLIPBOARD_FILE;
     let saved_again = [TINY_PNG, b"again"].concat();
+    let mut watcher = Watcher::start(&d, json!({})).expect("watch");
 
     if mode != "macos" {
         write_system_clipboard_png(&mode, TINY_PNG);
@@ -1743,7 +1745,14 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
             let note = notes[0].as_str().unwrap_or("");
             note.starts_with("ImgAgainPeer did not fetch the last image.")
         };
-        wait_until("a note", not_fetched);
+        loop {
+            watcher.hears("clipboard");
+            if not_fetched() {
+                break;
+            }
+        }
+        let status = d.ipc_call("clipboard", Map::new()).result;
+        assert_eq!(status.expect("status")["why"], "image_failed");
         d.choose("deny", &peer.id, &["clipboard-images"]);
         assert_eq!(notes(), json!([]), "of a device that may not have images");
         d.choose("allow", &peer.id, &["clipboard"]);

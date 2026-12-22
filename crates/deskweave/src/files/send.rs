@@ -19,7 +19,7 @@ use tokio_rustls::server::TlsStream;
 use super::disk::{self, Source};
 use super::{BUFFER_BYTES, Files, Out, Progress, ReleaseMemory, Task, What, is_link, new_batch};
 use crate::devices::LinkMsg;
-use crate::features::{self, Refusal};
+use crate::features::{self, Reason, Refusal};
 use crate::packet::{self, Packet};
 use crate::payload::{self, OfferTarget, PayloadError};
 
@@ -43,8 +43,8 @@ impl Files {
         paths: Vec<String>,
         urls: Vec<String>,
     ) -> Result<Option<u64>, Refusal> {
-        let bad_args = |msg: String| Refusal(ErrorCode::BadArgs, msg);
-        let is_off = || Refusal(ErrorCode::BadState, "sending is off".to_owned());
+        let bad_args = |msg: String| Refusal(ErrorCode::BadArgs, msg, None);
+        let is_off = || Refusal(ErrorCode::BadState, "sending is off".to_owned(), None);
         self.target(device)?;
         let guard = self.guard(Out).ok_or_else(is_off)?;
         if paths.len() > MAX_FILES {
@@ -60,7 +60,13 @@ impl Files {
         let files = paths.len() as u64;
         let check = move || disk::check_files(&paths).map(|bytes| (paths, bytes));
         let checked = disk::run(Some(guard), check).await;
-        let (paths, bytes) = checked.map_err(|e| bad_args(e.to_string()))?;
+        let (paths, bytes) = checked.map_err(|e| {
+            let why = match e.kind() {
+                io::ErrorKind::IsADirectory => "is_folder",
+                _ => "cannot_read",
+            };
+            Refusal(ErrorCode::BadArgs, e.to_string(), Some(why))
+        })?;
 
         // Again: the disk may have taken its time.
         let target = self.target(device)?;
@@ -70,7 +76,7 @@ impl Files {
         let active: Vec<_> = active.filter_map(|t| t.sending.as_ref()).collect();
         if active.len() > MAX_WAITING {
             let msg = format!("{MAX_WAITING} transfers to this device wait already");
-            return Err(Refusal(ErrorCode::BadState, msg));
+            return Err(Refusal(ErrorCode::BadState, msg, None));
         }
         let turn = active.first().map(|s| Rc::clone(&s.turn));
         let turn = turn.unwrap_or_default();
@@ -95,14 +101,14 @@ impl Files {
 
     /// Where to send to, if this device may get files and takes them now.
     fn target(&self, device: &str) -> Result<OfferTarget, Refusal> {
-        let refusal = |code, msg: &str| Refusal(code, msg.to_owned());
+        let refusal = |code, msg: &str| Refusal(code, msg.to_owned(), None);
         let registry = self.ctx.registry.borrow();
         let entry = registry.devices.get(device);
         let entry = entry.ok_or_else(|| refusal(ErrorCode::NotFound, "device not found"))?;
         if !entry.paired {
             return Err(refusal(ErrorCode::BadState, "not paired"));
         }
-        let name = &entry.name;
+        let name = registry.shown_name(device).unwrap_or(&entry.name);
         if !registry.allows(device, features::FILES_SEND) {
             let msg = format!(
                 "{name} may not get files. To allow it, type:  deskweave allow {device} files"
@@ -114,7 +120,7 @@ impl Files {
         }
         let Some(link) = registry.link_for(device, packet::TYPE_SHARE) else {
             let msg = format!("{name} does not take files from here. Allow it there too.");
-            return Err(refusal(ErrorCode::BadState, &msg));
+            return Err(Refusal(ErrorCode::BadState, msg, Some("peer_refused")));
         };
         Ok(OfferTarget {
             peer_ip: link.addr.ip().to_canonical(),
@@ -147,10 +153,14 @@ impl Files {
                 state.end(id, Progress::Done, None);
             }
             Err(e) => {
-                warn!("files: transfer {id} to {device} failed: {e}");
+                warn!("files: transfer {id} to {device} failed: {}", e.text);
                 let name = state.batch(id).and_then(|batch| batch.name.take());
-                let error = name.map_or(e.clone(), |name| format!("'{name}': {e}"));
-                state.end(id, Progress::Failed, Some(error));
+                let Reason { text, why } = e;
+                let text = match name {
+                    Some(name) => format!("'{name}': {text}"),
+                    None => text,
+                };
+                state.end(id, Progress::Failed, Some(Reason { text, why }));
             }
         }
     }
@@ -161,7 +171,7 @@ impl Files {
         device: &str,
         paths: Vec<PathBuf>,
         guard: &mpsc::Sender<()>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Reason> {
         let files = paths.len();
         let bytes = self.state.borrow_mut().batch(id).and_then(|b| b.bytes);
         let bytes = bytes.unwrap_or_default();
@@ -172,7 +182,7 @@ impl Files {
             if let Some(batch) = self.state.borrow_mut().batch(id) {
                 batch.name = Some(name.clone());
             }
-            let file = file.map_err(|e| e.to_string())?;
+            let file = file.map_err(cannot_read)?;
             let mut packet = share_packet(json!({
                 "filename": name,
                 "numberOfFiles": files,
@@ -186,7 +196,7 @@ impl Files {
             if file.size == 0 {
                 next = open_next(&mut paths, guard).await;
                 let sent = self.target(device).and_then(|to| send_packet(&to, packet));
-                sent.map_err(|refusal| refusal.1)?;
+                sent.map_err(gone)?;
             } else {
                 let content = self.send_content(id, device, packet, file, buffer, guard);
                 let mut stream;
@@ -211,17 +221,18 @@ impl Files {
         mut file: Source,
         mut buffer: Vec<u8>,
         guard: &mpsc::Sender<()>,
-    ) -> Result<(TlsStream<TcpStream>, Vec<u8>), String> {
-        let target = self.target(device).map_err(|refusal| refusal.1)?;
+    ) -> Result<(TlsStream<TcpStream>, Vec<u8>), Reason> {
+        let target = self.target(device).map_err(gone)?;
         let server_cfg = Arc::clone(&self.ctx.server_cfg);
         let accept = payload::accept_peer(server_cfg, &self.limits, target, packet, file.size);
         let mut stream = accept.await.map_err(|e| match (e, self.target(device)) {
-            (PayloadError::Timeout, Err(refusal)) => refusal.1,
-            (PayloadError::Timeout, Ok(_)) => "the device did not fetch the file. A firewall on \
-                                               this computer may block deskweaved. Or receiving \
-                                               files is off there."
-                .to_owned(),
-            (e, _) => e.to_string(),
+            (PayloadError::Timeout, Err(refusal)) => gone(refusal),
+            (PayloadError::Timeout, Ok(_)) => {
+                let text = "the device did not fetch the file. A firewall on this computer may \
+                            block deskweaved. Or receiving files is off there.";
+                Reason::new("no_answer", text)
+            }
+            (e, _) => e.to_string().into(),
         })?;
         let mut left = file.size;
         while left > 0 {
@@ -230,9 +241,10 @@ impl Files {
                 Ok((file, buffer))
             };
             let read = disk::run(Some(guard.clone()), read).await;
-            (file, buffer) = read.map_err(|e| e.to_string())?;
+            (file, buffer) = read.map_err(cannot_read)?;
             if buffer.is_empty() {
-                return Err("it became shorter while it was sent".to_owned());
+                let text = "it became shorter while it was sent";
+                return Err(Reason::new("cannot_read", text));
             }
             left -= buffer.len() as u64;
             let mut rest = &buffer[..];
@@ -248,17 +260,30 @@ impl Files {
     }
 
     /// Fails if the device takes nothing for too long.
-    async fn in_time<T>(&self, io: impl Future<Output = io::Result<T>>) -> Result<T, String> {
+    async fn in_time<T>(&self, io: impl Future<Output = io::Result<T>>) -> Result<T, Reason> {
         match tokio::time::timeout(self.limits.timeout, io).await {
-            Ok(result) => result.map_err(|e| format!("the device stopped it ({e})")),
-            Err(_) => Err("the device does not answer".to_owned()),
+            Ok(result) => result.map_err(|e| {
+                let text = format!("the device stopped it ({e})");
+                Reason::new("broken_off", text)
+            }),
+            Err(_) => Err(Reason::new("timeout", "the device does not answer")),
         }
     }
 }
 
 fn not_connected() -> Refusal {
     let msg = "device is not connected".to_owned();
-    Refusal(ErrorCode::NotConnected, msg)
+    Refusal(ErrorCode::NotConnected, msg, None)
+}
+
+/// The device went away, or lost the right, while something was sent to it.
+fn gone(refusal: Refusal) -> Reason {
+    let why = refusal.2.unwrap_or("broken_off");
+    Reason::new(why, refusal.1)
+}
+
+fn cannot_read(e: io::Error) -> Reason {
+    Reason::new("cannot_read", e.to_string())
 }
 
 fn share_packet(body: Value) -> Packet {

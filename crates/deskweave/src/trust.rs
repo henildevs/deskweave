@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use log::warn;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{fsutil, packet, tls};
@@ -28,50 +28,52 @@ pub struct TrustedDevice {
     /// The IDs of the features that it may use, also those that this version does not know.
     /// `None`: saved by a version in which one switch counted for all devices.
     pub allow: Option<Vec<String>>,
+    /// The user's own name for it, cleaned as one from the network.
+    pub label: Option<String>,
+    /// One of [`COLOURS`].
+    pub colour: Option<String>,
+    /// When it was last connected, in seconds.
+    pub last_seen: Option<i64>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct TrustRecord {
+impl TrustedDevice {
+    /// Its name for people.
+    pub fn shown_name(&self) -> &str {
+        self.label.as_ref().unwrap_or(&self.device_name)
+    }
+}
+
+pub const COLOURS: [&str; 6] = ["slate", "coral", "leaf", "sand", "sky", "plum"];
+
+#[derive(Serialize)]
+struct TrustRecord<'a> {
     #[serde(rename = "deviceId")]
-    device_id: String,
+    device_id: &'a str,
     #[serde(rename = "deviceName")]
-    device_name: String,
+    device_name: &'a str,
     #[serde(rename = "deviceType")]
-    device_type: String,
+    device_type: &'a str,
     #[serde(rename = "protocolVersion")]
     protocol_version: u16,
-    certificate: String,
+    certificate: &'a str,
     #[serde(rename = "pairedAt")]
     paired_at: i64,
-    #[serde(
-        rename = "lastAddress",
-        default,
-        deserialize_with = "address_or_none",
-        skip_serializing_if = "Option::is_none"
-    )]
-    last_address: Option<Ipv4Addr>,
-    #[serde(default, deserialize_with = "list_or_nothing")]
-    allow: Option<Vec<String>>,
-}
-
-/// What cannot be read costs the address, and not the pairing.
-fn address_or_none<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Ipv4Addr>, D::Error> {
-    let value = Value::deserialize(from)?;
-    Ok(value.as_str().and_then(|s| s.parse().ok()))
-}
-
-/// What is not a list allows nothing, and the device stays paired.
-fn list_or_nothing<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Vec<String>>, D::Error> {
-    let value = Value::deserialize(from)?;
-    let ids = value.as_array().into_iter().flatten();
-    Ok(Some(
-        ids.filter_map(Value::as_str).map(str::to_owned).collect(),
-    ))
+    #[serde(rename = "lastAddress", skip_serializing_if = "Option::is_none")]
+    last_address: Option<String>,
+    allow: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    colour: Option<&'a str>,
+    #[serde(rename = "lastSeen", skip_serializing_if = "Option::is_none")]
+    last_seen: Option<i64>,
 }
 
 pub struct TrustStore {
     dir: PathBuf,
     devices: BTreeMap<String, TrustedDevice>,
+    /// A `last_seen` from then on is not on the disk yet.
+    loaded_at: i64,
 }
 
 impl TrustStore {
@@ -102,21 +104,45 @@ impl TrustStore {
                     continue;
                 }
             };
-            let rec: TrustRecord = match serde_json::from_str(&contents) {
+            let rec: Value = match serde_json::from_str(&contents) {
                 Ok(r) => r,
                 Err(e) => {
                     warn!("failed to parse {}: {e}; skipping", path.display());
                     continue;
                 }
             };
-            if rec.device_id != stem || !packet::is_valid_device_id(&rec.device_id) {
+            let text = |field: &str| rec[field].as_str().map(str::to_owned);
+            let version = rec["protocolVersion"].as_u64();
+            let (
+                Some(device_id),
+                Some(device_name),
+                Some(device_type),
+                Some(cert_pem),
+                Some(protocol_version),
+                Some(paired_at),
+            ) = (
+                text("deviceId"),
+                text("deviceName"),
+                text("deviceType"),
+                text("certificate"),
+                version.and_then(|v| u16::try_from(v).ok()),
+                rec["pairedAt"].as_i64(),
+            )
+            else {
+                warn!(
+                    "failed to parse {}: a field is missing; skipping",
+                    path.display()
+                );
+                continue;
+            };
+            if device_id != stem || !packet::is_valid_device_id(&device_id) {
                 warn!(
                     "trust record {} deviceId does not match filename; skipping",
                     path.display()
                 );
                 continue;
             }
-            let cert_der = match CertificateDer::from_pem_slice(rec.certificate.as_bytes()) {
+            let cert_der = match CertificateDer::from_pem_slice(cert_pem.as_bytes()) {
                 Ok(c) => c,
                 Err(e) => {
                     warn!(
@@ -127,30 +153,43 @@ impl TrustStore {
                 }
             };
             let cn = tls::cert_device_id(cert_der.as_ref());
-            if cn.as_deref() != Some(rec.device_id.as_str()) {
+            if cn.as_deref() != Some(device_id.as_str()) {
                 warn!(
                     "trust record {} certificate CN does not match deviceId; skipping",
                     path.display()
                 );
                 continue;
             }
-            devices.insert(
-                rec.device_id.clone(),
-                TrustedDevice {
-                    device_id: rec.device_id,
-                    device_name: packet::sanitize_name(&rec.device_name),
-                    device_type: rec.device_type,
-                    protocol_version: rec.protocol_version,
-                    cert_der: cert_der.as_ref().to_vec(),
-                    cert_pem: rec.certificate,
-                    paired_at: rec.paired_at,
-                    last_address: rec.last_address,
-                    allow: rec.allow,
-                },
-            );
+            // What cannot be read from here on costs the field, and not the pairing.
+            let ids = |ids: &Value| {
+                let ids = ids.as_array().into_iter().flatten();
+                ids.filter_map(Value::as_str).map(str::to_owned).collect()
+            };
+            let device = TrustedDevice {
+                device_name: packet::sanitize_name(&device_name),
+                device_type,
+                protocol_version,
+                cert_der: cert_der.as_ref().to_vec(),
+                cert_pem,
+                paired_at,
+                last_address: rec["lastAddress"].as_str().and_then(|a| a.parse().ok()),
+                // What is not a list allows nothing.
+                allow: rec.get("allow").map(ids),
+                label: (rec["label"].as_str())
+                    .map(packet::sanitize_name)
+                    .filter(|label| !label.is_empty()),
+                colour: text("colour").filter(|c| COLOURS.contains(&c.as_str())),
+                last_seen: rec["lastSeen"].as_i64(),
+                device_id: device_id.clone(),
+            };
+            devices.insert(device_id, device);
         }
 
-        Ok(Self { dir, devices })
+        Ok(Self {
+            dir,
+            devices,
+            loaded_at: packet::now_secs(),
+        })
     }
 
     pub fn get(&self, device_id: &str) -> Option<&TrustedDevice> {
@@ -176,6 +215,27 @@ impl TrustStore {
         self.keep(dev)
     }
 
+    /// It was here until now. Only in memory: a device that leaves must not wait for the disk.
+    pub fn seen(&mut self, device_id: &str) {
+        if let Some(device) = self.devices.get_mut(device_id) {
+            device.last_seen = Some(packet::now_secs());
+        }
+    }
+
+    /// When the daemon stops.
+    pub fn save_seen(&mut self) {
+        let is_new = |d: &&TrustedDevice| d.last_seen >= Some(self.loaded_at);
+        let new: Vec<TrustedDevice> = self.devices.values().filter(is_new).cloned().collect();
+        for device in new {
+            // A file that somebody took away to end the trust must not come back.
+            if self.device_path(&device.device_id).exists()
+                && let Err(e) = self.save(device)
+            {
+                warn!("failed to save when a device was here: {e}");
+            }
+        }
+    }
+
     /// Like [`Self::save`], but the change counts until the next start also if it cannot be saved.
     pub fn keep(&mut self, dev: TrustedDevice) -> io::Result<()> {
         self.devices.insert(dev.device_id.clone(), dev.clone());
@@ -185,15 +245,18 @@ impl TrustStore {
     pub fn save(&mut self, dev: TrustedDevice) -> io::Result<()> {
         let path = self.device_path(&dev.device_id);
         let rec = TrustRecord {
-            device_id: dev.device_id.clone(),
-            device_name: dev.device_name.clone(),
-            device_type: dev.device_type.clone(),
+            device_id: &dev.device_id,
+            device_name: &dev.device_name,
+            device_type: &dev.device_type,
             protocol_version: dev.protocol_version,
-            certificate: dev.cert_pem.clone(),
+            certificate: &dev.cert_pem,
             paired_at: dev.paired_at,
-            last_address: dev.last_address,
+            last_address: dev.last_address.map(|a| a.to_string()),
             // Always there, so that the old switches count only once.
-            allow: Some(dev.allow.clone().unwrap_or_default()),
+            allow: dev.allow.as_deref().unwrap_or_default(),
+            label: dev.label.as_deref(),
+            colour: dev.colour.as_deref(),
+            last_seen: dev.last_seen,
         };
         let bytes = serde_json::to_vec_pretty(&rec)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -277,6 +340,9 @@ pub(crate) mod tests {
             paired_at: 0,
             last_address: None,
             allow: Some(allow.iter().map(|id| (*id).to_owned()).collect()),
+            label: None,
+            colour: None,
+            last_seen: None,
         }
     }
 
@@ -306,6 +372,9 @@ pub(crate) mod tests {
                 paired_at: 1797865371,
                 last_address: Some(Ipv4Addr::new(10, 0, 0, 7)),
                 allow: Some(vec!["clipboard".to_owned(), "of-the-future".to_owned()]),
+                label: Some("Mine".to_owned()),
+                colour: Some("plum".to_owned()),
+                last_seen: Some(1797865999),
             })
             .expect("save");
 
@@ -331,6 +400,11 @@ pub(crate) mod tests {
         assert_eq!(dev.paired_at, 1797865371);
         assert_eq!(dev.cert_der, cert_der.as_ref());
         assert_eq!(dev.last_address, Some(Ipv4Addr::new(10, 0, 0, 7)));
+        assert_eq!(
+            (dev.shown_name(), dev.last_seen),
+            ("Mine", Some(1797865999))
+        );
+        assert_eq!(dev.colour.as_deref(), Some("plum"));
 
         let saved = fs::read_to_string(&file_path).expect("read");
         for other in ["\"fd00::1\"", "\"10.0.0.7:1716\"", "5", "null"] {
@@ -338,6 +412,27 @@ pub(crate) mod tests {
             let store = TrustStore::load(tmp.path()).expect("reload");
             let dev = store.get(&id).expect("still paired");
             assert_eq!(dev.last_address, None, "{other}");
+        }
+
+        // The same for what the user calls it. A label is cleaned again: the file can be edited.
+        for (field, wrong) in [
+            ("label", serde_json::json!("\u{1b}\u{202e} ")),
+            ("label", serde_json::json!(5)),
+            ("colour", serde_json::json!("pink")),
+            ("lastSeen", serde_json::json!("today")),
+        ] {
+            let mut file: Value = serde_json::from_str(&saved).expect("JSON");
+            file[field] = wrong;
+            fs::write(&file_path, file.to_string()).expect("write");
+            let store = TrustStore::load(tmp.path()).expect("reload");
+            let dev = store.get(&id).expect("still paired");
+            let left = [
+                dev.label.is_some(),
+                dev.colour.is_some(),
+                dev.last_seen.is_some(),
+            ];
+            let expected = ["label", "colour", "lastSeen"].map(|name| name != field);
+            assert_eq!(left, expected, "{field}");
         }
 
         // A choice that cannot be read is lost, and the pairing is not.
