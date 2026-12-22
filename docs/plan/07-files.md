@@ -208,7 +208,7 @@ anyway.
 
 **File names** (`clean_name`, a pure function):
 1. Keep what follows the last `/` (`shareplugin.cpp`, `cleanFilename`).
-2. Remove characters that hide or turn text: U+061C, U+200B to U+200F, U+202A to U+202E, U+2060
+2. Remove characters that hide or turn text: U+061C, U+200B to U+200F, U+2028 to U+202E, U+2060
    to U+206F, U+FEFF (`shared/drop.js`, `safeName`). `Report<U+202E>fdp.exe` must not look like a
    PDF.
 3. Replace control characters (C0, DEL, C1) and `\ : * ? " < > |` with `_`, on every system. A USB

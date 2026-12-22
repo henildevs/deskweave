@@ -32,9 +32,10 @@ pub fn clean_name(raw: &str) -> String {
     if name.is_empty() { "file" } else { name }.to_owned()
 }
 
-/// Characters that hide text or turn it around: `Report<U+202E>fdp.exe` looks like a PDF.
+/// Characters that hide text, turn it around or break the line: `Report<U+202E>fdp.exe` looks like
+/// a PDF, and after U+2028 the ending is on the next line.
 pub(super) fn hides_text(c: char) -> bool {
-    matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+    matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
         | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
 }
 
@@ -86,6 +87,7 @@ mod tests {
             ("\u{1b}[31mred", "_[31mred"),
             ("a\u{9b}b\u{7f}", "a_b_"),
             ("Report\u{202e}fdp.exe", "Reportfdp.exe"),
+            ("photo.jpg\u{2028}\u{2029}.exe", "photo.jpg.exe"),
             ("a\\b", "a_b"),
             ("Photo 12:30.jpg", "Photo 12_30.jpg"),
             ("a*?\"<>|", "a______"),
