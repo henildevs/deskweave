@@ -32,7 +32,7 @@ Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
 |---|---|---|---|
 | `deskweaved` | `crates/deskweave` | Always, started at login | Network, pairing, input, clipboard, files, notifications, phone link, tray icon |
 | `deskweave` | `crates/deskweave` | When run | Command-line control. Talks to the daemon over the control socket. |
-| `deskweave-ui` | `crates/deskweave-ui` (later) | Only while the settings window is open | Slint UI. Exits when the window closes. |
+| `deskweave-ui` | `crates/deskweave-ui` | Only while the window is open | Slint UI, always built by itself (`-p deskweave-ui`). Exits when the window closes. It does not talk to the daemon yet (plan 06). |
 | `deskweave-media` | `crates/deskweave-media` (later) | Only during a screen, audio or phone-view session | Capture, codecs, WebRTC, rendering. One process per session. |
 
 Rules:
@@ -261,6 +261,10 @@ measured idle, with clipboard sync on, and on Linux also with receiving input on
 neighbour to drive.
 The smallest build (`--no-default-features`) has its own, tighter limits.
 
+The window has limits of its own (`scripts/budget.sh <target-dir> window`): size, memory (PSS) with the
+map open, CPU time at rest and while files are sent, and that closing it ends the program. On macOS only
+the size counts.
+
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
 settings window under 30 MB; nothing at all for the media process while no session runs.
 
@@ -269,6 +273,7 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | Kind | Where | Runs in CI |
 |---|---|---|
 | Unit tests | next to the code | Linux and macOS Intel; Apple Silicon after a merge |
+| The window, drawn | `crates/deskweave-ui/tests/drawn.rs`: every situation in light and dark at each width, without a display; the pictures are an artifact of the pull request | Linux and macOS Intel |
 | Integration tests | `crates/*/tests/`, starting real binaries with separate temp folders and loopback ports | Linux and macOS Intel |
 | Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
 | Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless` | Linux |
@@ -282,7 +287,8 @@ unless the plan says so.
 
 GPL-3.0-only, because we may copy from TwinDesk (GPL-3.0-only). Every source file starts with
 `// SPDX-License-Identifier: GPL-3.0-only`. `deny.toml` keeps every dependency on a licence
-compatible with that.
+compatible with that. The window's font is under the SIL Open Font License; its source and licence
+stand in `crates/deskweave-ui/ui/font-license.txt`, which must go along with every package.
 
 ## 12. Known limitations
 

@@ -25,7 +25,8 @@ The architect fixes the plan before an implementer starts.
 ## 1. Author checks
 
 The PR is marked ready only when all of the following hold:
-- `cargo fmt`, `clippy -D warnings`, `cargo test` and `scripts/budget.sh` pass locally;
+- `cargo fmt`, `clippy -D warnings`, `cargo test` and `scripts/budget.sh` pass locally, and the same for
+  the window with `-p deskweave-ui`, never both in one command (`--workspace`);
 - the CI job `all-checks` is green; it needs every job that runs on a pull request. A skipped job
   already passed with exactly the same files (`scripts/ci_plan.py`);
 - the PR body is complete: progress, the TwinDesk test mapping (every listed file is `ported` or

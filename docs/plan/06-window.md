@@ -164,7 +164,9 @@ crates/deskweave-ui/
   src/state.rs       answers of the daemon -> what a view shows (no Slint, plain data)
   src/words.rs       every sentence
   ui/*.slint         parts.slint, map.slint, side.slint, pair.slint, app.slint, tokens.slint
-  ui/font.ttf, ui/font-license.txt
+  src/lib.rs         what main, the example and the tests share
+  examples/look.rs   the window with made-up devices
+  ui/font.ttf, ui/headings.ttf, ui/font-license.txt
 ```
 
 - Dependencies: `deskweave-core`; `serde_json` as in the workspace; `slint = "=1.19.1"` and `slint-build = "=1.19.1"`,
@@ -348,7 +350,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 | Memory (PSS) with the map open | 28 MiB | 12.7 MB |
 | Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
 | CPU at rest, 10 s | 20 ms | 0 ms |
-| CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
+| CPU while a transfer runs, 10 s | 400 ms | 100 ms at four steps a second |
 | Processes after closing | none | |
 | Daemon with 06a and 06d | the limits of today | under 60 KiB more is expected |
 
@@ -357,6 +359,11 @@ running, because the icon connects at every start; without a bus it says so once
 size counts, because CI has no way to measure the rest reliably. A limit is set to what is measured plus 15 % when 06b
 is ready, if that is less than the table. The test window had the ribbon without the rule above, so 06b begins by
 measuring it again.
+
+**Corrected in 06b**, measured with the real drawing (`examples/look.rs`, release, X11): 13.3 MiB, 16.4 MB of memory
+(17.6 MB at 1400 wide), 0 ms at rest. A transfer takes 150 ms in 9 s, at 1400 wide 180 ms, and up to 340 ms if the
+machine builds something at the same time. So 200 ms would fail by chance. The limit is now 400 ms, in a CI job without
+other work beside it.
 
 **CI.** One new job, `window`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
 `crates/deskweave-ui`, `crates/deskweave-core`, `Cargo.lock` or the daemon's `daemon.rs` changes, because it also
