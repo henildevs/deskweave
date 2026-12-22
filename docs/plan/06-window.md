@@ -1,0 +1,452 @@
+# 06: The window, the icon in the panel, starting at login
+
+Revision 3, after gate 0. Builds on 05c and 05d. The design was chosen by the owner after several rounds of sketches.
+The sketches are not in this repository; this page has their rules and numbers. What was only read and not tried is
+marked at the end.
+
+## Goal
+
+Somebody who never opens a terminal can install Deskweave on two computers, connect them, choose what works between
+them, send files, and see at any time how things are. The terminal stays complete: the window can do nothing that
+`deskweave` cannot.
+
+Four PRs, each useful alone:
+
+| PR | Content |
+|---|---|
+| **06a** | what the daemon needs for it: hearing of changes, places as a whole, name and colour of a device, last seen, pause, the settings of this computer |
+| **06b** | the window: connecting, the map, one device, switches, settings |
+| **06c** | files, clipboard and the phone's messages in the window |
+| **06d** | the icon in the panel (Linux), starting at login (both), the pop-up when somebody wants to connect |
+
+06b and 06d touch different files and can be written at the same time, once 06a is merged.
+
+### Left out
+
+| Candidate | Why |
+|---|---|
+| The icon in the menu bar of a Mac | It has to live on the main thread of a program with an AppKit loop, and macOS shows it reliably only for an `.app`. It comes with the `.app` (18). Until then: the window. |
+| Slint's own tray icon (`system-tray`) | The icon must be there while the window is closed, so it belongs to the daemon, and Slint is never linked there. |
+| Pages for features that do not exist yet | The window draws rows from the table of the daemon, so a later feature adds a row and, if it runs, one line on top. |
+| Support for screen readers | The owner does not want it now. It is one feature of Slint (`accessibility`, about 0.8 MB) and a name for each part, and can be added later. |
+| Dropping files on the window | winit 0.30 gives no place for a drop and nothing at all on Wayland, so "on a device" cannot be done. "Send files" does it, and the entry in the file manager comes with 07. |
+| Pop-ups for files that arrived or failed, and for a lost connection | They need a design against too many pop-ups. The window and the icon show both. |
+| Other languages | Not planned now. All texts are in one file, so that it stays possible. |
+
+## References
+
+**TwinDesk** `1004343`: `shared/traymenu.js` (one menu, by kind; not connected: only connect, window, quit),
+`linux/autostart.js` and `mac/login.js` (starting at login), `shared/ui-welcome.js` and
+`docs/guide/getting-started.md` (first start), `linux/settings.js`, `shared/sidebar-model.js`. We take over behaviour,
+not the look: TwinDesk has a page for each feature, we have one side for each device.
+
+**Slint** 1.19.1: the software renderer draws paths with the feature `software-renderer-path`. It cannot draw shadows
+or rotate. A text has a weight and no width.
+
+**StatusNotifierItem** and **com.canonical.dbusmenu**: the icon in the panel on Linux. Plasma and many panels show it.
+GNOME shows it only with an extension, which Ubuntu brings along.
+
+## Decisions
+
+1. **A process of its own.** `deskweave-ui` in `crates/deskweave-ui`, only while the window is open. It holds no key
+   and no rule: it shows what the daemon says and sends the commands that the CLI sends too. If it crashes, nothing
+   that is shared stops.
+2. **The daemon says that something changed, not what.** The window then asks with the commands that exist. So there
+   is one description of the state, and no second protocol to keep in step.
+3. **The daemon is the only writer.** Name, colour, look and all other settings are saved by it, in the files it has.
+   The window has no file.
+4. **Nothing moves by itself.** No animation at rest. Everything that is drawn has a cause: a change, a hand, or a
+   transfer (at most four steps a second).
+5. **The window never guesses.** A switch shows "working" until the daemon has answered, and stands in the middle if
+   only this side allows. A device that is not connected is "Not here": we do not know whether it sleeps.
+
+## 06a: the daemon
+
+### Hearing of changes
+
+`{"id": 1, "cmd": "watch"}` is answered with `{"id": 1, "ok": true, "result": {"topics": [...]}}`. After that the
+connection belongs to the watcher: it gets lines `{"changed": ["devices", "files"]}`, and what it sends is only read
+to notice its end. Topics: `devices`, `files`, `clipboard`, `kvm`, `notifications`, `settings`.
+
+- One `tokio::sync::watch` channel with a counter for each topic, in `AppState`. A module calls `changes.mark(FILES)`
+  where its state changes. With nobody listening that is one addition.
+- Each watcher waits for the channel, writes the topics whose counter has moved, then sleeps 250 ms before it looks
+  again. So a transfer costs at most four lines a second, however fast it is. This is the exception that
+  `docs/architecture.md` section 5 asks a plan to name: the timer runs only after a change and only for a watcher.
+- The first line comes at once and names all topics, so that a program that starts has one way to load.
+- `IDLE_TIMEOUT` (30 s) does not count for a watcher. At most 4 watchers: the fifth gets `bad_state`. While a write
+  waits for a slow watcher, its changes are only counters, so nothing grows.
+- A watcher may say `"window": true`. There is one such watcher at a time; a second is answered with `window_open`,
+  before the limit of 4 is looked at, and the first gets the line `{"front": true}`. This is how a second start of the
+  window brings the first one to the front.
+- **What ends by time says so too.** Two things change without an event today: a pairing request that ran out, and a
+  received batch whose next file never came. Each gets a one-shot mark at its end, no repeating timer.
+
+**Commands do not use this connection.** The window opens a short connection for each command, as the CLI does. So the
+30 s limit stays right for them, and Stop never waits behind an `allow` that takes a second.
+
+### New in what exists
+
+| What | How |
+|---|---|
+| Place of all computers at once | `kvm` takes `"places": {"left": "<id>", "right": "<id>"}`: the whole map, checked as a whole (each device paired and at one edge only), saved once. Moving, changing two places and undo are the same command. `kvm place` stays. |
+| Name and colour of a device | `{"cmd": "device", "args": {"id": …, "label": "Studio", "colour": "plum"}}`. Saved in its trust file as `label` and `colour`. `label`: 1 to 32 characters, cleaned as names from the network are; empty takes it away. `colour`: one of six words, anything else is an error. `devices` has both, and the CLI shows the label in place of the name and accepts it as `<device>`. |
+| When it was last here | `lastSeen` (seconds) in the trust file. Written when a link ends, if the device is still trusted, at most once a minute for each device, and for all links when the daemon stops. `devices` has it, and `pairedAt`. |
+| What only one side allows | `devices` gets, for a connected device, `"theyAllow": ["files-send", …]`: IDs of **our** table (`files-send`, `files-receive`, not the words of the CLI). An ID is in it if at least one of its packet types is in the matching list of the other side: what we send in its incoming list, what we receive in its outgoing one. For this the link keeps the outgoing list of the other side too, which it drops today. |
+| Connecting | `connect` answers when it knows the result, after 5 s at the latest: connected, or a `why` from the list below. An attempt that takes longer goes on. `connect` and `pause` join the slow commands of the CLI, which else gives up after 5 s itself. `devices` has `expiresIn` for a pairing request. The window always sends the code that it showed with `accept`, so that a second request in the same moment is not accepted by mistake. |
+| What was copied last | `clipboard` status gets `"last": {"kind": "text" / "image" / "hidden" / "other" / "none", "device": "<id>" or null, "at": …, "width", "height"}`. Never the text. |
+| Showing it | `{"cmd": "clipboard", "args": {"show": true}}`: at most 500 characters of the text that came from a device, while it is still the last thing copied. |
+| How the mouse is | `kvm` status gets `"locked": true` (Scroll Lock) and `"lastEnd": {"why": "lost" / "emergency" / "quit", "device", "at"}`. |
+| Pause | `{"cmd": "pause", "args": {"on": true}}`, in the CLI `deskweave pause on` and `off`. See below. |
+| This computer | `settings` answers and takes `name`, `look` (`system`, `light`, `dark`), `folder`, and from 06d on `startAtLogin` and `icon`. A new `name` is saved and counts from the next start of Deskweave; the answer has both names while they differ. |
+| Messages | `notifications` takes `"peek": true`: the list without moving the mark "since your last list", and with a `version` for each message. `reply`, `action` and `dismiss` take this `version` and are refused if the message has changed since. The window always does it this way; the rule for the CLI stays. |
+
+`IPC_VERSION` becomes 3. An unknown topic or field is ignored by both sides.
+
+**What was copied last** is a record of its own, `current {kind, device, at}`, set for every change of the clipboard
+before any filter: also for a marked text, a text that is too large, something that is neither text nor image, and an
+empty clipboard. The backends drop these today, so `Change` gets them as kinds of their own. Two rules:
+- The same unmarked text or image as `current` already names leaves it as it is. Wayland reports our own selection
+  back to us, and clipboard managers do the same on X11; else each text from a device would count as copied here.
+- `current` is `none` as soon as the backend stops looking. A Mac looks only while a device with the clipboard is
+  connected, and what was copied after that is not known.
+
+`Sync.last` cannot serve for this: it keeps the old text when one of these is copied. `show` gives `Sync.last` only if
+`current` is an unmarked text from a device. The clipboard backend is not asked again: on Wayland an offer can be read
+only once.
+
+**Pause** is a state, not a trick in `allows`:
+- The gate closes first, under the same lock as `allow`: `Features::allows` says no for everything while it is on, and
+  `Features::state` says `paused` before it looks for `needs`.
+- One function `set_paused` does for all paired devices what `deny` does for one: end transfers, let the pointer come
+  home, close the links and let them start again with only ping.
+- Turning off always happens, also if it cannot be saved (with a warning). Turning on again happens only after saving.
+- It stays off after a restart. `status`, `settings` and `devices` have `"paused": true`.
+- `allow` during a pause is saved and answered with `paused`; it works after the pause. Choices and places stay.
+
+**Why.** The window has words of its own, and may not compare English sentences. Every refusal or problem that it
+shows gets an optional string `why` beside the text. `error.code` stays as it is: it is a closed list, and a new word
+there would make the whole answer unreadable for an older CLI. The words: `no_answer`, `clock`, `bad_address`,
+`no_network`, `portal_asks`, `portal_refused`, `no_permission`, `not_possible`, `policy_locked`, `policy_unreadable`,
+`paused`, `disk_full`, `folder_missing`, `is_folder`, `cannot_read`, `left_out`, `peer_refused`, `broken_off`,
+`timeout`, `image_failed`, `not_saved`, `window_open`. An unknown one is shown with the text of the daemon. A test
+goes through all.
+
+### Security of 06a
+
+- The control socket is only for the same user, as before. **Showing copied text** gives a program of this user
+  something that it could take from the clipboard on X11 and macOS, but not without the focus on Wayland. We accept
+  it: the same program can already use every other command of the socket. The daemon holds the last text today, to
+  compare it; nothing more is kept. The text is not in the status, the log or the lines of a watcher.
+- A label comes from the user but is printed in commands and the log: it passes the cleaning and the rules for names
+  in printed commands from 05d.
+- The name of this computer goes to the network, as today. More than 32 characters or a forbidden one is refused, not
+  replaced in silence.
+- `pause` wins over everything, also over `allow` during a pause.
+- **A stranger who said yes first.** On the side that asked, the yes of the other one completes the pairing. After 05c
+  a new device may do nothing, so nothing is shared yet. "The codes differ" in the window sends `reject`, and `unpair`
+  if the pairing is already complete. Leaving the question, with Escape or by closing the window, counts as "differ".
+  The choices appear only after "Yes, the same" on this side.
+
+## 06b: the window
+
+### Program
+
+```
+crates/deskweave-ui/
+  Cargo.toml, build.rs
+  src/main.rs        start, one window, the event loop
+  src/daemon.rs      one connection that listens, a short one for each command
+  src/state.rs       answers of the daemon -> what a view shows (no Slint, plain data)
+  src/words.rs       every sentence
+  ui/*.slint         parts.slint, map.slint, side.slint, pair.slint, app.slint, tokens.slint
+  ui/font.ttf, ui/font-license.txt
+```
+
+- Dependencies: `deskweave-core`; `serde_json` as in the workspace; `slint = "=1.19.1"` and `slint-build = "=1.19.1"`,
+  `default-features = false`, features `std`, `compat-1-2`, `backend-winit-x11`, `backend-winit-wayland`,
+  `renderer-software`, `software-renderer-path`; on Linux `zbus = "=5.19.0"`, `default-features = false`, `async-io`
+  (06c, for the file chooser; Slint brings the same one along but does not hand it on); on macOS `objc2`,
+  `objc2-foundation` and `objc2-app-kit` in the versions that `crates/deskweave` has, `=0.6.5` and `=0.3.2`, for
+  `NSOpenPanel` and `NSWorkspace`. For tests `i-slint-backend-testing` with `renderer-software` and `i-slint-core`,
+  both `=1.19.1`. No tokio.
+- **The daemon must not change because of it.** In one build Cargo would join the features of `zbus`, and `deskweaved`
+  would grow by 142 KiB. So `Cargo.toml` gets `default-members` without the window, `--workspace` disappears from
+  `ci.yml`, `AGENTS.md` and `docs/review.md`, and `-p deskweave-ui` is always a command of its own.
+- Threads: the main one with Slint's loop; one that reads the `watch` connection and asks for what changed; and one
+  for each press, which sends its command and ends. So nothing waits behind a slow `allow`, `send` or `connect`.
+- On start it connects. If no daemon runs, it starts `deskweaved` from its own folder (never one that it finds
+  elsewhere) in a session of its own and without its input and output, so that it lives on after the window. It waits
+  up to 5 s for the socket, and else says so, with a button to try again.
+- Only one window, see `"window": true` above. Wayland does not let a program raise itself; there the window asks for
+  attention, and that is all.
+- `state.rs` is where the thinking is: `fn view(answers: &Answers, open: Open) -> View`. It is plain Rust, so nearly
+  every situation is tested without a window.
+- Text from devices is never interpreted: no Markdown, no links, one line, cut with an ellipsis. Slint `Text`, not
+  `StyledText`.
+- With `deskweave` and `deskweaved` it lies in one folder. Its version is compared with that of the daemon (`status`):
+  if they differ, a line on top says that Deskweave has to be started again.
+
+### Look
+
+**One grid.** `--m` = 28 (window wider than 860), 22 (over 640), 18 (else). Every title, heading, text, field, list
+and button starts on the left margin of its area and ends on its right margin. No own indents. A test measures it.
+
+| Part | Rule |
+|---|---|
+| Window | 1060 by 640 at first, at least 380 by 480. The size is not remembered. |
+| Header | 56 high. Left the title, right the buttons 32 by 32, the last one with its drawn edge on the margin. |
+| Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. |
+| Shelf | Under a line at the bottom of the map: phones and computers without a place. |
+| Side | 380 wide (340 under 860), in the colour of the open device, grey if it is not here. |
+| Under 640 | One thing at a time: the map, or the side over the whole window, with "All devices" to go back. |
+| Connecting | Two equal halves. In both the picture ends, the heading starts and the buttons stand at the same height. |
+
+**One ribbon** runs through all screens. It is five wide curves in one world of 1100 by 720; each screen shows the
+piece at its own place, so the curves run on from one screen into the next. While connecting, the same picture runs
+through both halves. A half that is not found yet is grey and gets its colour when it is found.
+
+Slint fits a path into the size minus the stroke, which gives each curve another scale. So, with `s` = width of the
+screen / width of its piece and `w` = the stroke of the curve, each `Path` has `x` and `y` = `-w*s/2`, width and
+height = those of the screen + `w*s`, and `stroke-width` = `w*s`, inside a rectangle that clips. The piece has the
+proportions of the screen. Tried: 0.3 % away from the same drawing in SVG, against 9.4 % without the rule.
+
+**Colours.** Colour stands for a device, never for a mood. This computer is `slate`; the others get the first free of
+`coral`, `leaf`, `sand`, `sky`, `plum` in the order of pairing, and the user can change it.
+
+| | darkest | dark | light | lightest | side, light | text on it | side, dark | text on it |
+|---|---|---|---|---|---|---|---|---|
+| `slate` | `#25303c` | `#3b4d5f` | `#5d7487` | `#93a9b8` | `#20262f` | `#dfe9f2` | `#2c3541` | `#e6eef6` |
+| `coral` | `#a8432b` | `#cf6547` | `#e88f6f` | `#f5c0a4` | `#ea7f5f` | `#2b0c04` | `#8a3a25` | `#ffe6dd` |
+| `leaf` | `#4d6136` | `#6f8650` | `#9bb077` | `#cbd8a9` | `#c3d19f` | `#232c0f` | `#4a5829` | `#edf4d9` |
+| `sand` | `#a27422` | `#c8983c` | `#e1bb68` | `#f3dda6` | `#e6c067` | `#2e2202` | `#6d5312` | `#fbeecb` |
+| `sky` | `#2d5c7b` | `#4a80a2` | `#7fabc6` | `#bcd6e5` | `#a5c4da` | `#0f2838` | `#2c5470` | `#def0fb` |
+| `plum` | `#653f63` | `#865a84` | `#ad84aa` | `#d8bdd5` | `#c9a7c7` | `#2c1130` | `#63405f` | `#f8e6f6` |
+| not here | | | | | `#d5d9de` | `#2a3038` | `#2a3036` | `#d3dae1` |
+
+Neutral, light and dark: window `#f4f4f2` `#232527`, text `#1e2022` `#f0f0ee`, second text `#585c60` `#afb2b7`, lines
+`#e5e4e0` `#37393d`. On a coloured side everything is made of its text colour: cards 7 %, buttons 13 %, lines 20 %;
+the main button is filled with it. No text stands on 20 %, also not on a pressed button, and second text on a coloured
+side is not paler than the first. Every text has a contrast of at least 4.5, measured in a test.
+
+**Type.** Mona Sans (OFL), in the program: 13 small, 14 text, 28 name of the open device (weight 750; 25 if longer
+than 34 characters, 23 under 640). Corners: 9 for what can be pressed, 12 for groups and the window.
+
+**What can be pressed looks like it.** A button has a surface. No underlined words in place of buttons, no icon
+without a hint on hover.
+
+### One device
+
+From top to bottom, always in this order:
+
+1. The name, and one sentence that says how things are.
+2. What **runs**, each in a filled line with its own Stop. (In 06: transfers. Later: screens, sound, calls.)
+3. A problem, if there is one: what it is, and the one button that solves it. At most one; the order is in `state.rs`.
+4. "Send files", if allowed.
+5. The choices of `offers` (05d), each a row with an icon, a name, one line and a switch. The table of the daemon
+   decides which rows there are; a word that this version of the window does not know is shown with the text of the
+   daemon and a neutral icon.
+
+A switch calls `allow` or `deny`. The link then starts again, which takes one to two seconds (05c). For 3 s after its
+own command the window goes on showing the device as connected, so that nothing flickers.
+
+### Situations
+
+All of these are drawn and have a test in `state.rs`. The words are in `words.rs`; the sentences below are the rules.
+
+| Group | Situations |
+|---|---|
+| Connecting | looking; found; several found; nothing found after 20 s; type an address; no answer there; do both show this code; waiting for the other yes; the other one asks; refused; the codes differ; no answer; the clocks differ (only the side that was asked knows this); what should work; the other one has to allow it too; try it; it worked; it does not work |
+| All devices | one to five on the map; the pointer is on another one; no place yet; moving, two change places, undo; nobody here; many (what is not here and has no place is a number that opens a list with the last day) |
+| One device | everyday; nothing on; a switch works; allowed on one side only; pointer over there; kept by Scroll Lock; driven by the other one; after the emergency keys; paused; two with one name |
+| Permissions | the desktop asks (portal); it was refused; accessibility on a Mac; local network on a Mac; not possible on this desktop; locked by the administrator; the policy cannot be read |
+| Something is wrong | not here; what can I do; lost while the pointer was there; no network here; the other one forgot this computer; a change could not be saved; the daemon does not run |
+| This computer | name, folder, look, start at login, icon; one device: name and colour; forget, with 6 s to take it back; keys and help with the address of this computer |
+
+- **Taking back.** Moving is undone with the old map. "Forget" is sent only after 6 s, or when the window closes;
+  until then "Undo" costs nothing.
+- **Dragging on the map** swaps two computers if the place is taken. The same without a mouse: a device has "It
+  stands: left, right, above, below, nowhere" in its row "Mouse and keyboard".
+- **When Deskweave was forgotten over there**, the window says so if that device was open; no list of the past is
+  kept.
+- **The permission for the local network on a Mac** cannot be asked for by a program. It is a sentence under "Nothing
+  found", not a state.
+- **After a no to the desktop** nothing asks again by itself. "Ask again" sends `deny` and `allow`.
+- **"Try it"** ends by itself when `kvm` says `driving`.
+- **The code** is shown in large signs through both halves and is never cut or wrapped.
+- **Why there is no answer** is said only as far as we know it. "No yes from the MacBook" covers a refusal and a
+  time-out.
+
+### By keyboard
+
+Everything can be reached with Tab in the order of reading; Escape goes back; the focus is visible on every surface.
+
+## 06c: files, clipboard, messages
+
+- **Send files** opens the system's file chooser: on Linux `org.freedesktop.portal.FileChooser` (else a line that says
+  that there is none, with the `deskweave send` command), on macOS `NSOpenPanel`.
+- **A transfer** that this window started is a list of its files. Each row fills while its file moves; name and size
+  stay readable. For what comes in, and what the CLI or a file manager sends, only the current name, the number and
+  the total are known, and only these are shown. Below: the time left, and Stop, which stays the same button until the
+  end. If a transfer belongs to another device than the open one, it is a row above the map that leads there. Nothing
+  hides it.
+- After a stop or a failure: what was not sent, and "Send the rest", for transfers of this window as long as it is
+  open.
+- **What came in:** the last transfers with "Show in folder". "Open" exists only for regular files whose ending is in
+  a short list: pictures, PDF, plain text, sound, video. Everything else can only be shown in its folder. Links are
+  opened only by a press, are shown in full, and must begin with `http://` or `https://`. Opening goes through the
+  portal `OpenURI` or `NSWorkspace`, never through a shell.
+- **The folder** is checked when the window opens, when it was changed, and when a transfer ends, and not in every
+  answer of `files`: that would use a thread for the disk four times a second.
+- **Clipboard:** "Text" or "Image, 1280 by 720", from where and when; "Show" fetches the text and hides it after 20 s,
+  or when the window loses the focus.
+- **Phone:** its last message, reply in place, and "too late" keeps what was typed.
+
+## 06d: icon, login, pop-up
+
+- **Icon** (Linux): `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` in the daemon, on a D-Bus connection of
+  its own: that of the messages exists only while they are allowed, and throws calls to us away. No new crate, no
+  thread. Drawn as two small computers. Six states: nobody here; connected; the pointer is on the other one; the other
+  one uses this computer; something moves; turned off. The pixels are made in the program (ARGB, network byte order),
+  for light and dark panels, at 22 and 44. Without a panel that shows icons nothing is registered, and the daemon
+  hears when one appears. It is drawn again only when the state changes, not for each percent of a transfer.
+- **Its switches.** Row `icon` in the table, Cargo feature `icon = ["dep:zbus"]`, can be locked by an administrator.
+  Besides mDNS it is the only one that is on from the start: without it a closed window would leave nothing to see.
+  Today the code makes its exception for the name `mdns` in `features.rs`, `daemon.rs` and `devices.rs`; a second such
+  row would be taken for an old switch, given to devices and saved as off. So a row gets a field `global`, and all
+  three ask for that. Test: after a second start the icon is still on and no device has it as a right.
+- **Menu:** how things are; bring the pointer back (while it is away); what runs, with Stop; "Turn off for now" or
+  "Turn on again"; Open Deskweave; Quit. Quit says that this computer can then not be reached. In names, `_` is
+  doubled, because it marks a shortcut there. The hint of the icon has no name in it, because some panels read markup.
+- **Open** starts `deskweave-ui` from the folder of the daemon, or sends `front` to the one that is open. The daemon
+  reaps it when SIGCHLD arrives.
+- **Start at login** is a command and not a feature. It only writes or deletes one file, and the system reads it at
+  the next login:
+  - Linux: `~/.config/autostart/deskweave.desktop`, `Exec` with the path and no shell. An ordinary path contains no
+    `$` and no backslash, because KDE's generator for systemd keeps them. `Hidden=true` and
+    `X-GNOME-Autostart-enabled=false` count as off.
+  - macOS: a LaunchAgent with `RunAtLoad` and without `KeepAlive`. No `launchctl`: it would start a second daemon at
+    once, and turning off would end the running one. A copy that runs from a disk image or a place that macOS chose
+    (`/Volumes/`, `AppTranslocation`) writes nothing and says why.
+  - The switch shows what is there: it is on only if the file starts this copy. If the system or an administrator
+    refuses, the window says so and tries nothing else.
+- **Somebody wants to connect** (part of `icon`, on its connection): "A computer that calls itself … wants to
+  connect", with "Look", which opens the window with the code. There is no "Yes" in the pop-up: a yes without having
+  seen the code would be worth nothing. At most one pop-up at a time and one in 10 s, on top of the limits of
+  `docs/architecture.md` 4.4, so that nobody in the network can fill the screen. On a Mac the request waits in the
+  window.
+
+## Lightness
+
+| | Limit | Today, measured with a test window of this design on X11 |
+|---|---|---|
+| Size of `deskweave-ui` | 14 MiB | 10.3 MB |
+| Memory (PSS) with the map open | 28 MiB | 12.7 MB |
+| Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
+| CPU at rest, 10 s | 20 ms | 0 ms |
+| CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
+| Processes after closing | none | |
+| Daemon with 06a and 06d | the limits of today | under 60 KiB more is expected |
+
+`scripts/budget.sh` measures the window under Xvfb in the same way, on Linux. The daemon is measured with a D-Bus
+running, because the icon connects at every start; without a bus it says so once at most in the log. On macOS only the
+size counts, because CI has no way to measure the rest reliably. A limit is set to what is measured plus 15 % when 06b
+is ready, if that is less than the table. The test window had the ribbon without the rule above, so 06b begins by
+measuring it again.
+
+**CI.** One new job, `window`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
+`crates/deskweave-ui`, `crates/deskweave-core`, `Cargo.lock` or the daemon's `daemon.rs` changes, because it also
+tests the window with a real daemon. `ci_plan.py` gets this row, and `crates/deskweave-ui/` runs no other job. The
+other jobs never build Slint, so they stay as fast as they are.
+
+## Tests
+
+- **`state.rs`:** one test for each situation in the table, from the JSON that the daemon sends. The JSON comes from
+  files in `crates/deskweave-core` (so a change there runs the tests of both sides) that a test of the daemon compares
+  (without times and IDs), and writes only when told to, so the two cannot drift apart.
+- **Drawn** (`tests/drawn.rs`, the testing backend and the software renderer, no display): each situation in light and
+  dark at 1400, 1060, 760, 600 and 380 wide. Checked: nothing leaves the window or its area; no text is cut that
+  should not be; no two names touch; everything starts and ends on the margin; the two halves are equal; all screens
+  have one size and stand on one line; contrast at least 4.5. The pictures become an artifact of the PR for the owner.
+  Tried in gate 0, with three conditions: the platform is set by hand with the software renderer (the short start
+  functions use made-up letter sizes); `build.rs` turns debug information on for tests, and each check first asserts
+  that it found its parts, because without it every search finds nothing and passes; and all texts use one component
+  that says whether it is cut.
+- **With names that hurt:** 32 wide letters, right-to-left text, control characters, an empty name, two equal names.
+- **With a real daemon** (Xvfb): start without a daemon; connect two; allow, deny, move, undo, forget and take back;
+  the daemon stops and comes back; a second start brings no second window; closing leaves no process; the daemon that
+  the window started lives on; Stop works while an `allow` waits. The daemon is built first and its path given in a
+  variable.
+- **06a:** a watcher gets each topic once per change and at most four lines a second under a transfer; one that does
+  not read costs no memory; the fifth is refused; no line holds a name, a path or a text. `places` with an unknown
+  device, a double one or a phone changes nothing. Pause closes every link, survives a restart, works on a full disk,
+  and nothing in the table of features passes. `show` never gives a marked text, and nothing after a password, an
+  image, a too large text or a file was copied. A window that asks all the time does not make the CLI answer a message
+  that changed, and neither does the window itself.
+- **06d:** against a fake watcher on a private bus: registers, hears a new one, six states, the menu does what it
+  says. The entry for the login: paths with a space, a quote, `$`, `%` and a backslash start the program.
+- **By hand**, in the issue for manual tests: GNOME, Plasma and sway; the Mac.
+
+### TwinDesk tests
+
+| File | Status |
+|---|---|
+| `traymenu.js` | **ported** (06d): connected and not connected, the way home, what is not allowed is not in the menu. n/a: the Mac's menu bar (18); "Connect to" and switches for features, which are in the window. |
+| `linux-autostart.js` | **ported** (06d), all paths, the entry that counts as off, and the rewriting of an older entry. |
+| `mac-login.js` | **ported** (06d): the file starts this copy, else the switch is off; a copy that runs from a disk image writes nothing; `&` and `<` in the path. n/a: the older login item. |
+| `kvm-map-ui.js` | **ported** (06b) as behaviour: dragging to an edge gives that edge. n/a: groups of displays, our map has one screen for each computer. |
+| `connection-doctor.js` | **ported** (06b) for "What can I do?": what was not seen is not claimed, and opening it again shows the present. n/a: USB, Bluetooth, screens. |
+| `sidebar-model.js` | **ported** (06b): order of devices, no device twice, not connected; its kinds were done in 05d. n/a: "via" (15), transport. |
+| `welcome.js` | **ported** (06b) as behaviour: the first start leads to connecting, a restart half-way goes on, never again after an update. n/a: order of scripts. |
+| `atomicfile.js` | **ported** since 02 (`fsutil`); 06a adds the new fields. |
+| `modules.js`, `lazy-features.js` | **ported** in 05c. n/a here: pages and scripts. |
+| `intro.js` | n/a: despite its name it tests the mesh (15). |
+
+## Files
+
+- **06a:** `daemon.rs`, new `changes.rs`, `devices.rs`, `link.rs` (outgoing list), `trust.rs`, `identity.rs`,
+  `features.rs`, `pairing.rs`, `clipboard/` (`controller.rs`, `mod.rs`, `x11.rs`, `wayland.rs`, `macos.rs`),
+  `kvm/service.rs`, `files/mod.rs`, `notify/mod.rs`, `bin/deskweave.rs`, `deskweave-core/src/ipc.rs`;
+  `tests/watch.rs`, `tests/settings.rs`. Documents: `docs/architecture.md` sections 5 (the 250 ms) and 6,
+  `docs/features.md`.
+- **06b, 06c:** `crates/deskweave-ui/`, `Cargo.toml` (`default-members`), `ci.yml`, `ci_plan.py`, `budget.sh`,
+  `deny.toml` if a licence of Slint's tree is missing there; `AGENTS.md` and `docs/review.md` (commands without
+  `--workspace`); `docs/architecture.md` sections 3 (no longer "later") and 9 (limits of the window); a page for users
+  in the wiki.
+- **06d:** new `icon.rs`, `login.rs`, `features.rs`, `daemon.rs`, `devices.rs`, `Cargo.toml`; the row for the switch
+  in `settings`. `AGENTS.md`, `docs/architecture.md` sections 5 and 8 (the icon is on from the start; no `tray-icon`
+  crate) and `docs/features.md`.
+
+## Done when
+
+- [ ] Two computers are connected and share the clipboard without anybody opening a terminal.
+- [ ] Every situation of the table has its test and its picture, in light and dark, and the owner has seen them.
+- [ ] The alignment test finds nothing at any of the five widths.
+- [ ] The limits of the table hold in CI, and closing the window leaves no process.
+- [ ] The daemon contains no Slint and has one thread; the minimal build does not grow by more than 10 KiB.
+- [ ] Nothing in the window can do more than the CLI.
+
+## Known limits
+
+- GNOME without the extension shows no icon. The window then opens from the list of programs, and settings say so.
+- No files can be dropped on the window. On Wayland it cannot bring itself to the front.
+- A new name of this computer counts from the next start of Deskweave.
+- When the other side changes its choice, the window shows "Not here" for one to two seconds.
+- "Forget" waits 6 s for "Undo". If the window is killed in this time, the device is not forgotten.
+- Before the `.app` (18) a Mac has no icon and no pop-ups, and Deskweave is started from its folder.
+- The window shows at most five computers on the map, as one computer stands at each edge. More in a row comes with
+  15.
+
+## Decided by the owner
+
+1. "Turn off for now" stays off after a restart of the computer, until somebody turns it on again. Opening the window
+   does not turn it on; the window and the icon say that it is off.
+2. A Mac has no icon in its menu bar until the `.app` exists (18).
+3. If Deskweave does not run, opening the window starts it, without asking.
+
+## Read, not tried
+
+- That Plasma and the GNOME extension take an icon as pixels at 22 and 44, and a menu without submenus.
+- That a window with this design starts and draws on the Intel Mac: only Linux was measured.
+- That the licences of Slint's tree on macOS are all in `deny.toml`. For Linux they were compared by hand.
+- That the font may be in the program with its licence file beside it (OFL 1.1).

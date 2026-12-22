@@ -89,9 +89,12 @@ features, and 05d shows only what fits the user's devices (`05c-choice-per-devic
 - Tests: `lazy-features.js`, `modules.js`, `consent.test.js`, `sidebar-model.js` (the kinds of devices)
 
 ### 06 Tray, settings window, autostart
-The `deskweave-ui` binary (Slint), the tray menu, starting at login, the feature switches
-(everything off by default), the first-run flow. The design is chosen: one block for each device. What
-it needs to know is listed in `05c-choice-per-device.md` ("For the window").
+Parts: 06a, 06b, 06c, 06d
+
+The `deskweave-ui` binary (Slint): connecting, a map of all screens, one side for the open device, files, the
+settings; the icon in the panel; starting at login. Split into 06a (what the daemon needs for it), 06b (the window),
+06c (files, clipboard and messages in it) and 06d (icon, login, pop-up). Plan: `06-window.md`. The icon in the menu bar
+of a Mac comes with 18.
 - Behaviour: `linux/ui-*.js`, `linux/autostart.js`, `linux/settings.js`, `linux/store.js`,
   `docs/guide/getting-started.md`
 - Tests: `traymenu.js`, `linux-autostart.js`, `modules.js`, `lazy-features.js`, `welcome.js`,
