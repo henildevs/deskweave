@@ -177,6 +177,8 @@ crates/deskweave-ui/
   `objc2-foundation` and `objc2-app-kit` in the versions that `crates/deskweave` has, `=0.6.5` and `=0.3.2`, for
   `NSOpenPanel` and `NSWorkspace`. For tests `i-slint-backend-testing` with `renderer-software` and `i-slint-core`,
   both `=1.19.1`. No tokio.
+- `blocking`, which Slint brings along with `zbus`, stays at 1.6.2 in `Cargo.lock`: 1.7.0 wakes the window twice a second
+  for ever. After an update of `Cargo.lock`, count the wakeups at rest before taking a newer one.
 - **The daemon must not change because of it.** In one build Cargo would join the features of `zbus`, and `deskweaved`
   would grow by 142 KiB. So `Cargo.toml` gets `default-members` without the window, `--workspace` disappears from
   `ci.yml`, `AGENTS.md` and `docs/review.md`, and `-p deskweave-ui` is always a command of its own.
