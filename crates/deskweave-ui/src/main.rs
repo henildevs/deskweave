@@ -404,8 +404,9 @@ impl Desk {
             }
             There(it) => {
                 let theirs = |word| answers::they_allow(&device, word) == Some(true);
-                let ready = all["kvm"]["captureReason"].is_null();
-                if ready && theirs("control") && answers::is_on(&device, "control") {
+                if self.trouble(&id) {
+                    self.open = Open::Device(id);
+                } else if theirs("control") && answers::is_on(&device, "control") {
                     self.open = Open::Pair(Try(it));
                 } else if ["control", "be-controlled", "clipboard", "files"]
                     .into_iter()
@@ -414,6 +415,8 @@ impl Desk {
                     self.open = Open::Device(id);
                 }
             }
+            // The device says what is wrong, and what to do.
+            Try(_) if self.trouble(&id) => self.open = Open::Device(id),
             Try(it) if all["kvm"]["device"] == id => {
                 self.open = match all["kvm"]["state"].as_str() {
                     Some("driving") => Open::Pair(Worked(it)),
@@ -422,6 +425,12 @@ impl Desk {
             }
             _ => {}
         }
+    }
+
+    /// Something is wrong with a device, for example a permission of macOS is missing.
+    fn trouble(&self, id: &str) -> bool {
+        let known = self.known();
+        known.device(id).is_some_and(|d| d.problem.is_some())
     }
 
     /// The first device that is not connected with us and that nobody said no to.
@@ -1245,6 +1254,21 @@ mod tests {
             let commands: Vec<_> = desk.tried.iter().map(|step| step.0).collect();
             assert_eq!(commands, sent, "{of}");
             assert_eq!(desk.busy.is_empty(), sent.is_empty());
+        }
+    }
+
+    #[test]
+    fn nobody_is_told_to_try_it_without_the_permission() {
+        let mut device = asks("");
+        (device["paired"], device["offers"]) = (json!(true), json!(["be-controlled"]));
+        device["features"] = json!({ "kvm-receive": "on" });
+        for step in [Step::There(other_one()), Step::Try(other_one())] {
+            let mut desk = desk(step.clone(), device.clone());
+            desk.follow();
+            assert!(desk.open == Open::Pair(step));
+            desk.all["kvm"] = json!({ "why": "no_permission", "reason": "" });
+            desk.follow();
+            assert!(desk.open == Open::Device("b".into()));
         }
     }
 

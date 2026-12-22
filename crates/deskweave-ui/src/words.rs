@@ -325,7 +325,8 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "no_permission" => (
             "macOS has to allow it",
-            "In the System Settings, under Privacy and Security, Accessibility.",
+            "In the System Settings, under Privacy and Security, Accessibility, turn on deskweaved. \
+             If you started Deskweave in the Terminal, turn on the Terminal.",
         ),
         "not_possible" => ("Not possible on this desktop", ""),
         "policy_locked" => ("Your administrator turned this off", ""),

@@ -157,12 +157,15 @@ fn problem(all: &Value, device: &Value) -> Option<Problem> {
         text: text.into(),
         ..Problem::default()
     };
-    // Who asked the desktop and got a no can ask again, by turning it off and on.
+    // Who got a no can ask again, by turning it off and on.
     let ask = |word: &str, reason: &Value, text_of: &Value| {
         let mut problem = explain(&text(reason), &text(text_of));
-        if reason == "portal_refused" {
-            problem.press = press(w::ASK_AGAIN, Act::Choice, &format!("{word} again"));
-        }
+        let button = match reason.as_str() {
+            Some("portal_refused") => w::ASK_AGAIN,
+            Some("no_permission") => w::TRY_AGAIN,
+            _ => return problem,
+        };
+        problem.press = press(button, Act::Choice, &format!("{word} again"));
         problem
     };
     let is_text = |v: &Value| v.is_string();
@@ -176,7 +179,9 @@ fn problem(all: &Value, device: &Value) -> Option<Problem> {
         return Some(say(w::DRIVEN, w::DRIVEN_WHY));
     }
     if is_on(device, "control") {
-        if is_text(&kvm["captureWhy"]) || is_text(&kvm["captureReason"]) {
+        // Without a place there is nothing to go to yet, and the daemon says only that.
+        let has_place = place(all, &text(id)) != Place::Nowhere;
+        if is_text(&kvm["captureWhy"]) || has_place && is_text(&kvm["captureReason"]) {
             return Some(ask("control", &kvm["captureWhy"], &kvm["captureReason"]));
         }
         if kvm["locked"] == true {
@@ -535,7 +540,7 @@ mod tests {
         for (why, button) in [
             ("portal_asks", ""),
             ("portal_refused", w::ASK_AGAIN),
-            ("no_permission", ""),
+            ("no_permission", w::TRY_AGAIN),
             ("not_possible", ""),
         ] {
             let title = w::why(why).expect("a known word").0;
@@ -549,6 +554,16 @@ mod tests {
             mac(&mut emulate)["features"]["kvm-receive"] = json!("on");
             assert_eq!(wrong(&emulate), (title.into(), button.into()));
         }
+    }
+
+    #[test]
+    fn no_place_is_not_a_problem() {
+        let mut all = all();
+        all["kvm"]["captureReason"] = json!("no neighbour is placed");
+        all["kvm"]["neighbours"] = json!({});
+        assert_eq!(wrong(&all).0, "");
+        all["kvm"]["captureWhy"] = json!("no_permission");
+        assert_ne!(wrong(&all).0, "");
     }
 
     #[test]
