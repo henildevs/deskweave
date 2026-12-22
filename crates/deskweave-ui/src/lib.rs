@@ -28,6 +28,7 @@ pub fn window() -> Result<App, slint::PlatformError> {
     say.set_looks(list(words::LOOKS));
     say.set_spots(list(words::SPOTS));
     // The last pictures: all computers of the map, or both halves, in one size and the one before.
+    // Of large ones only the one before, which is the other half: at 4K each takes megabytes.
     let made = RefCell::new(Vec::<((Shades, i32, i32, [f32; 4]), Image)>::new());
     app.global::<Pictures>()
         .on_ribbon(move |shades, width, height, x, y, wide, high| {
@@ -37,7 +38,7 @@ pub fn window() -> Result<App, slint::PlatformError> {
                 return there.1.clone();
             }
             let image = ribbon(&key.0, width, height, key.3);
-            made.truncate(11);
+            made.truncate(if width * height > 250_000 { 1 } else { 11 });
             made.insert(0, (key, image.clone()));
             image
         });
