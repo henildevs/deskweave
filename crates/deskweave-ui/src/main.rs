@@ -15,7 +15,7 @@ use slint::ComponentHandle;
 use slint::winit_030::{WinitWindowAccessor, winit::window::UserAttentionType};
 use std::cell::RefCell;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -84,11 +84,20 @@ struct Desk {
     skip: Vec<String>,
     /// The transfer that runs, when we first saw it, and how much of it was there then.
     speed: Option<(u64, Instant, f64)>,
-    /// What this window sent last: the number of the transfer, and its files.
-    sent: Option<(Value, Vec<(String, u64)>)>,
+    /// What this window sends.
+    sent: Vec<Sent>,
     /// What a press would have sent, where there is no window.
     #[cfg(test)]
     tried: Steps,
+}
+
+struct Sent {
+    /// Of the transfer.
+    number: Value,
+    to: String,
+    files: Vec<(PathBuf, u64)>,
+    /// The user stopped it.
+    stopped: bool,
 }
 
 thread_local!(static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) });
@@ -202,6 +211,17 @@ fn bar(text: String, button: &str, of: &str) -> Problem {
     }
 }
 
+/// Files as they are shown: name and size.
+fn named(files: &[(PathBuf, u64)]) -> Vec<(String, String)> {
+    let file = |(path, bytes): &(PathBuf, u64)| (file_name(path), w::size(*bytes));
+    files.iter().map(file).collect()
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
 /// Somebody was asked whether both show the same code, and which.
 fn question<'a>(open: &'a Open, yes: &str) -> Option<(&'a Other, String)> {
     match open {
@@ -277,7 +297,7 @@ impl Desk {
             ends: None,
             skip: Vec::new(),
             speed: None,
-            sent: None,
+            sent: Vec::new(),
             #[cfg(test)]
             tried: Vec::new(),
         }
@@ -345,23 +365,25 @@ impl Desk {
         self.sending();
     }
 
-    /// Says how the transfer of this window ended.
+    /// Says how the transfers of this window ended.
     fn sending(&mut self) {
-        let sent = self.sent.as_ref();
-        let sent = sent.and_then(|sent| answers::transfer_of(&self.all, &sent.0));
-        let sent = sent.cloned().unwrap_or_default();
-        let it = answers::other(&self.all, &answers::text(&sent["device"])).name;
-        match sent["state"].as_str() {
-            Some("done") => self.say(w::sent_to(&it)),
-            Some("cancelled") => self.say(w::stopped_by(&it)),
-            Some("failed") => {
-                let [why, said] = ["why", "error"].map(|key| answers::text(&sent[key]));
-                let files = self.sent.take().map_or(Vec::new(), |sent| sent.1);
-                self.explain_files(&why, &said, &files);
+        for sent in std::mem::take(&mut self.sent) {
+            let transfer = answers::transfer_of(&self.all, &sent.number);
+            let transfer = transfer.cloned().unwrap_or_default();
+            let it = answers::other(&self.all, &sent.to).name;
+            match transfer["state"].as_str() {
+                // Not over something that went wrong.
+                Some("done") if self.bar.is_none() => self.say(w::sent_to(&it)),
+                Some("done") => {}
+                Some("cancelled") if sent.stopped => {}
+                Some("cancelled") => self.say(w::stopped_by(&it)),
+                Some("failed") => {
+                    let [why, said] = ["why", "error"].map(|key| answers::text(&transfer[key]));
+                    self.explain_files(&why, &said, &sent.files);
+                }
+                _ => self.sent.push(sent),
             }
-            _ => return,
         }
-        self.sent = None;
     }
 
     /// Another device wants to connect with this one.
@@ -615,11 +637,12 @@ impl Desk {
     }
 
     /// The same for files that were sent.
-    fn explain_files(&mut self, why: &str, said: &str, files: &[(String, u64)]) {
-        match (why, files.iter().find(|file| said.contains(&file.0))) {
-            ("cannot_read", Some((name, _))) => {
+    fn explain_files(&mut self, why: &str, said: &str, files: &[(PathBuf, u64)]) {
+        let mut names = files.iter().map(|file| file_name(&file.0));
+        match (why, names.find(|name| said.contains(name))) {
+            ("cannot_read", Some(name)) => {
                 let text = w::why(why).map_or("", |why| why.1);
-                self.say(format!("{}. {text}", w::cannot_read(name)));
+                self.say(format!("{}. {text}", w::cannot_read(&name)));
             }
             ("no_answer", _) => self.explain("not_fetched", said),
             _ => self.explain(why, said),
@@ -678,8 +701,9 @@ impl Desk {
             }),
             Act::Stop => {
                 if let Some(number) = answers::transfer(&self.all).map(|t| t["id"].clone()) {
-                    // Nobody has to be told that it was stopped.
-                    self.sent.take_if(|sent| sent.0 == number);
+                    for sent in self.sent.iter_mut().filter(|sent| sent.number == number) {
+                        sent.stopped = true;
+                    }
                     self.set("files", json!({ "cancel": number }));
                 }
             }
@@ -958,12 +982,13 @@ impl Desk {
         };
         let steps = vec![("send", json!({ "id": id, "paths": paths }))];
         self.press(steps, |desk, said| {
-            let name = |path: PathBuf| Some(path.file_name()?.to_string_lossy().into_owned());
-            let files = files.into_iter();
-            let files = files.map(|(path, bytes)| (name(path).unwrap_or_default(), bytes));
-            let files = files.collect();
             match said.into_iter().next() {
-                Some(Ok(answer)) => desk.sent = Some((answer["transfer"].clone(), files)),
+                Some(Ok(answer)) => desk.sent.push(Sent {
+                    number: answer["transfer"].clone(),
+                    to: id,
+                    files,
+                    stopped: false,
+                }),
                 Some(Err(no)) => desk.explain_files(&no.why, &no.text, &files),
                 None => {}
             }
@@ -1060,15 +1085,15 @@ impl Desk {
                 sending.how = w::left((rest / (done - before) * time).round() as u64);
             }
             // Of a transfer that this window did not start, only the sums are known.
-            if let Some((_, files)) = self.sent.as_ref().filter(|sent| sent.0 == transfer["id"]) {
-                let bytes = |f: &(String, u64)| f.1 as f64;
+            let mut sent = self.sent.iter();
+            if let Some(Sent { files, .. }) = sent.find(|sent| sent.number == transfer["id"]) {
+                let bytes = |f: &(PathBuf, u64)| f.1 as f64;
                 let there = transfer["filesDone"].as_u64().unwrap_or(0) as usize;
                 let sum: f64 = files.iter().take(there).map(bytes).sum();
                 let now = files.get(there).map_or(1.0, bytes).max(1.0);
                 let now = ((done - sum) / now).clamp(0.0, 1.0);
                 sending.part = ((there as f64 + now) / files.len() as f64) as f32;
-                let file = |f: &(String, u64)| (f.0.clone(), w::size(f.1));
-                sending.files = files.iter().map(file).collect();
+                sending.files = named(files);
             }
         }
         known.theme = self.look.unwrap_or(known.theme);
@@ -1363,7 +1388,13 @@ mod tests {
             desk.take(Answers(Instant::now(), vec![("files", files)]));
             desk.known().sending.map(|sending| sending.how)
         };
-        desk.sent = Some((json!(7), vec![("a".into(), 1 << 30)]));
+        let sent = |number: u64, stopped| Sent {
+            number: json!(number),
+            to: "b".into(),
+            files: vec![("/x/a".into(), 1 << 30)],
+            stopped,
+        };
+        desk.sent = vec![sent(7, false)];
         assert_eq!(go(&mut desk, "waiting", 0).as_deref(), Some(w::IS_WAITING));
         assert_eq!(go(&mut desk, "running", 0).as_deref(), Some(w::IS_MOVING));
         desk.speed.as_mut().expect("seen").1 -= Duration::from_secs(2);
@@ -1376,12 +1407,23 @@ mod tests {
             ("done", w::sent_to("laptop")),
             ("cancelled", w::stopped_by("laptop")),
         ] {
-            desk.sent = Some((json!(7), Vec::new()));
+            desk.sent = vec![sent(7, false)];
             go(&mut desk, state, 1 << 30);
             assert_eq!(desk.bar.take().expect("it says so").text, text);
             go(&mut desk, state, 1 << 30);
             assert!(desk.bar.is_none(), "only once");
         }
+        desk.sent = vec![sent(7, true)];
+        go(&mut desk, "cancelled", 0);
+        assert!(desk.bar.is_none(), "whoever stops it knows that");
+        // The end of one does not hide what went wrong with another.
+        desk.sent = vec![sent(6, false), sent(7, false)];
+        let failed = json!({ "id": 6, "state": "failed", "why": "peer_refused" });
+        let done = json!({ "id": 7, "state": "done" });
+        let files = json!({ "transfers": [done, failed] });
+        desk.take(Answers(Instant::now(), vec![("files", files)]));
+        let bar = desk.bar.expect("it says so").text;
+        assert!(bar.starts_with("It was refused there") && desk.sent.is_empty());
     }
 
     #[test]
