@@ -28,6 +28,8 @@ pub enum Away {
     Starting,
     Stopped,
     NotStarted(String),
+    /// It runs, but it does not answer.
+    Silent,
     /// It runs, but it is of a version that cannot tell a window what changes.
     Old,
 }
@@ -80,8 +82,12 @@ impl Line {
 
 impl From<io::Error> for No {
     fn from(e: io::Error) -> Self {
+        let why = match e.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => "silent",
+            _ => "",
+        };
         No {
-            why: String::new(),
+            why: why.into(),
             text: e.to_string(),
         }
     }
@@ -128,6 +134,7 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
                 Ok(()) => (wanted, why) = (false, Away::Stopped),
                 Err(no) if no.why == "window_open" => return tell(News::Elsewhere),
                 Err(no) if no.why == "unknown_cmd" => why = Away::Old,
+                Err(no) if no.why == "silent" => why = Away::Silent,
                 Err(no) if !no.why.is_empty() => why = Away::NotStarted(no.text),
                 Err(_) if wanted => {
                     wanted = false;
@@ -137,7 +144,7 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
                         Err(e) => why = Away::NotStarted(e.to_string()),
                     }
                 }
-                Err(_) if why == Away::Old => why = Away::Stopped,
+                Err(_) if matches!(why, Away::Old | Away::Silent) => why = Away::Stopped,
                 Err(_) => {}
             }
             tell(News::Away(why.clone()));
@@ -157,7 +164,12 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
 /// Listens until the daemon ends. An error: there is none, or it refuses.
 fn watch(tell: &impl Fn(News)) -> Result<(), No> {
     let mut line = Line::open()?;
+    // One that hangs would keep the window from being shown at all.
+    line.0
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(5)))?;
     line.ask("watch", &json!({ "window": true }))?;
+    line.0.get_ref().set_read_timeout(None)?;
     while let Ok(said) = line.read() {
         if said["front"] == true {
             tell(News::Front);

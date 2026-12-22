@@ -284,6 +284,7 @@ pub const TURN_OFF: &str = "Turn off";
 pub const OK: &str = "OK";
 pub const NOT_RUNNING: &str = "Deskweave does not run. Nothing is shared.";
 pub const START: &str = "Start it";
+pub const SILENT: &str = "Deskweave does not answer";
 pub const NOT_STARTED: &str = "Deskweave could not be started.";
 pub const OTHER_VERSION: &str = "Another version of Deskweave still runs. It has to start again.";
 pub const START_AGAIN: &str = "Start again";
@@ -354,6 +355,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "This could not be saved",
             "After a restart it is as before. Is the disk full?",
         ),
+        "silent" => (SILENT, "Try again in a moment."),
         "window_open" => ("The window is open already", ""),
         "unknown_cmd" => ("Deskweave cannot do this yet", ""),
         _ => return None,

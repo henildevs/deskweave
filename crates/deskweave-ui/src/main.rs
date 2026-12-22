@@ -1028,6 +1028,7 @@ impl Desk {
                 let text = format!("{} {why}", w::NOT_STARTED);
                 Some(bar(text, w::TRY_AGAIN, "start"))
             }
+            Some(Away::Silent) => Some(bar(format!("{}.", w::SILENT), w::TRY_AGAIN, "start")),
             Some(Away::Old) => Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart")),
             None if self.bar.is_some() => self.bar.clone(),
             None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {

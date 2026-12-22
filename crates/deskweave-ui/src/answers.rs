@@ -628,7 +628,7 @@ mod tests {
         for why in
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
             not_possible policy_locked policy_unreadable paused disk_full folder_missing is_folder \
-            cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open"
+            cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent"
                 .split_whitespace()
         {
             assert!(w::why(why).is_some(), "{why}");

@@ -368,15 +368,26 @@ fn one() {
         tell("forgot 3", "");
 
         // A second start ends by itself.
-        let mut second = Command::new(std::env::current_exe().expect("a path"))
-            .args(["--exact", "real::second", "--ignored", "--nocapture"])
-            .spawn()
-            .expect("it starts");
+        let again = |role| {
+            let mut again = Command::new(std::env::current_exe().expect("a path"));
+            again.args(["--exact", role, "--ignored", "--nocapture"]);
+            again.spawn().expect("it starts")
+        };
+        let mut second = again("real::second");
         let end = Instant::now() + Duration::from_secs(10);
         while second.try_wait().expect("a child").is_none() {
             assert!(Instant::now() < end, "the second window stays");
             sleep(Duration::from_millis(50));
         }
+
+        // A daemon that hangs: a window that starts then says so, and does not start another one.
+        let pid = daemon_pid().to_string();
+        let kill = |signal: &str| Command::new("kill").args([signal, &*pid]).status();
+        assert!(kill("-STOP").expect("kill").success());
+        let mut silent = again("real::silent");
+        wait_for("it does not answer");
+        assert!(kill("-CONT").expect("kill").success());
+        assert!(silent.wait().expect("a child").success());
 
         // The window closes while the question is open.
         wait_for("gone 3");
@@ -463,6 +474,19 @@ fn second() {
     slint::run_event_loop_until_quit().expect("the loop runs");
     assert!(!app.window().is_visible(), "it was never shown");
     assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+#[ignore = "started by one"]
+fn silent() {
+    window_that(|| {
+        until("a window without an answer", |d| {
+            let shown = d.app.upgrade().is_some_and(|app| app.window().is_visible());
+            let bar = view(&d.known(), &d.shown()).bar.text;
+            shown && bar.starts_with(w::SILENT)
+        });
+        tell("it does not answer", "");
+    });
 }
 
 /// The desktop: its dialog chooses what stands in the file `choose`.
