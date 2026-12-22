@@ -22,8 +22,14 @@ Environment:
 
 fn logger(level: &str) -> env_logger::Builder {
     let mut builder = env_logger::Builder::new();
+    // A directive for one of their modules would win over the two below.
+    let is_ours = |directive: &&str| {
+        let name = directive.trim_start();
+        !name.starts_with("input_emulation") && !name.starts_with("input_capture")
+    };
+    let level: Vec<_> = level.split(',').filter(is_ours).collect();
     builder
-        .parse_filters(level)
+        .parse_filters(&level.join(","))
         // It writes the keys it injects to its warnings and traces: what the user types.
         .filter_module("input_emulation", log::LevelFilter::Error)
         // The same for the keys it captures, in its debug messages.
@@ -84,5 +90,16 @@ mod tests {
         assert!(enabled("input_emulation", Level::Error));
         assert!(!enabled("input_capture::libei", Level::Debug));
         assert!(enabled("input_capture", Level::Info));
+
+        let logger = "input_emulation::wlroots=trace, input_capture::libei=trace,warn";
+        let logger = super::logger(logger).build();
+        let enabled = |target, level| {
+            let meta = Metadata::builder().target(target).level(level).build();
+            logger.enabled(&meta)
+        };
+        assert!(!enabled("input_emulation::wlroots", Level::Warn));
+        assert!(!enabled("input_capture::libei", Level::Debug));
+        assert!(enabled("deskweave", Level::Warn));
+        assert!(!enabled("deskweave", Level::Info));
     }
 }
