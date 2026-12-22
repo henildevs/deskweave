@@ -1003,6 +1003,77 @@ fn off_ignores_incoming_and_outgoing() {
     d.stop();
 }
 
+// The peer learns what we can do only when the link starts, so the types are listed also while the
+// feature is off.
+#[test]
+fn turned_on_over_an_open_link() {
+    let Some(mode) = require_mode("turned_on_over_an_open_link") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let mut d = DaemonGuard::start(DaemonOptions::default());
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peer = RawPeer::connect(addr, "34343434343434343434343434343434", "ClipPeer34");
+    peer.pair_with(&d);
+
+    enable_clipboard(&d, &mode);
+    peer.send(&Packet::clipboard("after-turning-on"));
+    wait_for_clipboard(&mode, "after-turning-on", Duration::from_secs(2));
+
+    assert!(d.run_cli(&["feature", "off", "clipboard"]).status.success());
+    peer.send(&Packet::clipboard("after-turning-off"));
+    thread::sleep(Duration::from_millis(300));
+    assert_ne!(read_system_clipboard(&mode), "after-turning-off");
+    d.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn turning_off_and_on_leaks_nothing() {
+    let Some(mode) = require_mode("turning_off_and_on_leaks_nothing") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let mut d = DaemonGuard::start(DaemonOptions::default());
+    let pid = d.pid().expect("pid");
+    // (threads, open files, allocated memory in KiB)
+    let usage = || {
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).expect("status");
+        let field = |name: &str| -> usize {
+            let line = status.lines().find_map(|l| l.strip_prefix(name));
+            let value = line.expect("field").split_whitespace().next();
+            value.expect("value").parse().expect("number")
+        };
+        let files = fs::read_dir(format!("/proc/{pid}/fd")).expect("fd");
+        (field("Threads:"), files.count(), field("RssAnon:"))
+    };
+    let round = |text: &str| {
+        assert!(d.run_cli(&["feature", "on", "clipboard"]).status.success());
+        write_system_clipboard(&mode, text);
+        assert!(d.run_cli(&["feature", "off", "clipboard"]).status.success());
+    };
+    round("warm-up");
+    let before = usage();
+    for i in 0..10 {
+        round(&format!("round {i}"));
+    }
+    let after = usage();
+    assert_eq!((after.0, after.1), (before.0, before.1), "threads, files");
+    assert!(
+        after.2 <= before.2 + 64,
+        "KiB: {} then {}",
+        before.2,
+        after.2
+    );
+    d.stop();
+}
+
 #[test]
 fn concealed_skipped_then_allowed() {
     let Some(mode) = require_mode("concealed_skipped_then_allowed") else {
