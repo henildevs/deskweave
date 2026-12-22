@@ -2,6 +2,8 @@
 
 #![allow(dead_code)] // Shared across multiple integration test binaries; each uses a subset.
 
+#[cfg(all(target_os = "linux", feature = "notifications"))]
+pub mod desktop;
 pub mod peer;
 
 use std::fs;
