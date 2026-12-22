@@ -311,7 +311,10 @@ fn load_or_create_config(config_dir: &Path) -> Result<Config, IdentityError> {
                 "invalid JSON in {}: {e}; using default name",
                 cfg_path.display()
             );
-            return Ok(unread(content.contains("\"paused\"")));
+            // `false` stays in the file after a pause.
+            let text: String = content.split_whitespace().collect();
+            let is_off = text.contains(r#""paused":false"#);
+            return Ok(unread(text.contains(r#""paused""#) && !is_off));
         }
     };
     let look = parsed.look.filter(|look| LOOKS.contains(&look.as_str()));
@@ -589,7 +592,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         for (body, expected) in [
             (r#"{"paused": true, "look": "dark",}"#, true),
+            ("{\"paused\" :\n\ttrue, \"look\": \"dark\",}", true),
             (r#"{"paused": "yes"}"#, true),
+            (r#"{"paused": false, "look": "dark",}"#, false),
+            ("{\"paused\" :\n\tfalse, \"look\": \"dark\",}", false),
             (r#"{"look": "dark",}"#, false),
         ] {
             fs::write(tmp.path().join("config.json"), body).expect("write config");
