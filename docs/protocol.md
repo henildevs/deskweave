@@ -69,8 +69,8 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Deskweave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move"]` |
 
 ### Pairing packet (`kdeconnect.pair`)
 
@@ -257,3 +257,126 @@ an event, the daemon waits until 2 s pass with no further events (each event res
 timer; no timer exists while idle). If the set of `(ip, broadcast)` adapter pairs changed, it
 re-announces on UDP, rejoins multicast on new adapters, and repeats mDNS startup announce and
 browse.
+
+## Mouse and keyboard (`deskweave.kvm.*` and input lane)
+
+Receiving is off by default (`"kvm": {"receive": false}` in `config.json`). While off, no input
+lane socket is bound, no backend is opened, and incoming `deskweave.kvm.*` packets are dropped
+with a `debug` log. Unpaired devices are always ignored.
+
+`deskweave.kvm.enter`, `deskweave.kvm.leave`, `deskweave.kvm.events`, and `deskweave.kvm.move`
+are always advertised in both `incomingCapabilities` and `outgoingCapabilities`.
+
+### Session packets (TLS)
+
+| Packet | Body | Meaning |
+|---|---|---|
+| `deskweave.kvm.enter` | `{"route": u32, "edge": "left"\|"right"\|"top"\|"bottom", "position": 0.0..1.0, "lanePort": u16}` | Sender's pointer enters this screen at the given edge and fraction. `route` is higher than in any earlier `enter` on this link. `lanePort` is the sender's UDP lane port. Replaces any previous active route from the same sender (releasing held input first). |
+| `deskweave.kvm.leave` | `{"route": u32}` | Ends the active session for `route` and releases every pressed key and button for it. |
+| `deskweave.kvm.events` | `{"route": u32, "events": [Event...]}` | JSON-form events. Every event is sent here, also while the UDP lane works. |
+| `deskweave.kvm.move` | `{"route": u32, "moveSeq": u32, "dx": f64, "dy": f64}` | Move number and running motion totals since `enter`, used while the UDP lane is unavailable. |
+| `deskweave.kvm.lane` | `{"lanePort": u16}` | Receiver's reply to `enter`, reporting its bound UDP input-lane port. `0`: this link has no lane, use TLS only. |
+
+JSON `Event` form (codes are Linux evdev codes on every platform, e.g. `BTN_LEFT = 272`,
+`KEY_A = 30`):
+
+- Button: `{"seq": u32, "moveSeq": u32, "fence": [dx, dy], "button": {"code": u16, "pressed": bool}}`
+- Key: `{"seq": u32, "moveSeq": u32, "fence": [dx, dy], "key": {"code": u16, "pressed": bool}}`
+- Discrete scroll: `{"seq": u32, "moveSeq": u32, "fence": [dx, dy], "scroll": {"axis": "vertical"\|"horizontal", "v120": i32}}`
+- Smooth scroll: `{"seq": u32, "moveSeq": u32, "fence": [dx, dy], "scrollSmooth": {"axis": "vertical"\|"horizontal", "value": f64}}`
+
+Pressed keys and buttons are released on `leave`, a new `enter`, link loss, unpairing, receiving
+turned off, daemon shutdown, or after `3 s` in which the sender sent nothing at all. Any
+authenticated lane datagram (PING included, a replay not) and any `deskweave.kvm.*` packet counts.
+
+### Input lane (UDP)
+
+One UDP socket per daemon, bound to `0.0.0.0:0` only while receiving is active. Datagrams are
+accepted only from the canonical IP of a connected paired link; others are dropped without
+decrypting.
+
+#### Keys
+
+Call rustls `export_keying_material` on the link's TLS session with label
+`EXPORTER-deskweave-input-lane-v1`, no context, length `64` bytes:
+
+- Bytes `0..32`: AES-256-GCM key for datagrams sent by the **TLS client**.
+- Bytes `32..64`: AES-256-GCM key for datagrams sent by the **TLS server**.
+
+Only TLS 1.3 links have a lane. Keys, sequence numbers and the replay window live exactly as long
+as the link: unpairing and pairing again on the same link continues them and never starts them again.
+
+#### Datagram format (at most `1 200` bytes)
+
+| Offset | Size | Field |
+|---|---|---|
+| `0` | `2` | Magic `44 57` (`"DW"`) |
+| `2` | `1` | Version `01` |
+| `3` | `1` | Type: `1` MOVE, `2` EVENTS, `3` PING, `4` PONG |
+| `4` | `8` | Sequence number, `u64` little-endian, per direction, starting at `1` |
+| `12` | `n + 16` | AES-256-GCM ciphertext of body, followed by 16-byte tag |
+
+Encryption uses `ring::aead::AES_256_GCM`:
+
+- Nonce: 4 zero bytes followed by the 8-byte little-endian sequence number.
+- Additional authenticated data (AAD): header bytes `0..12`.
+- Reject datagrams with bad magic, version ≠ `1`, unknown type, sequence `0`, failed tag,
+  repeated sequence number, or sequence number `max - 64` or older (64-slot sliding replay
+  window, checked only after authentication succeeds).
+
+#### Bodies (all little-endian)
+
+- **MOVE (`1`):** `route u32`, `move_seq u32`, `event_seq u32`, `dx f64`, `dy f64`. `dx` and `dy`
+  are finite running totals since `enter`. `move_seq` numbers the moves of a route from `1`;
+  `event_seq` is the last event sent before this move (`0`: none).
+- **EVENTS (`2`):** `route u32`, `count u8` (`1..=8`), then `count` events, each:
+  `seq u32`, `move_seq u32`, `fence_dx f64`, `fence_dy f64`, `kind u8`, followed by:
+  - `1` BUTTON: `code u16`, `pressed u8` (`0` or `1`)
+  - `2` KEY: `code u16`, `pressed u8` (`0` or `1`)
+  - `3` SCROLL: `axis u8` (`0` vertical, `1` horizontal), `v120 i32`
+  - `4` SCROLL_SMOOTH: `axis u8` (`0` vertical, `1` horizontal), `value f64` (finite)
+
+  `seq` numbers the events of a route from `1`. `move_seq`, `fence_dx` and `fence_dy` (the
+  **fence**) are the number and totals of the last move sent before the event.
+- **PING (`3`) / PONG (`4`):** `t_us u64`. Receiver answers PING with PONG carrying the same
+  `t_us`.
+
+#### Order
+
+These rules are TwinDesk's (`shared/inputlane.js`): a click never overtakes a move, and a move
+never overtakes a click.
+
+The receiver:
+
+- applies totals (from a MOVE or a fence) only if their `move_seq` is newer than the last one
+  applied, and then injects the difference. The pointer never goes back to an older position;
+- holds a lane MOVE until event `event_seq` has been applied. Only the newest one is kept;
+- applies each event once, in order, and its fence before it;
+- holds a lane event that arrives before an earlier one, up to 255 numbers ahead. Later ones are
+  dropped: their TLS copy comes;
+- skips missing events only when TLS delivers a later one. TLS keeps the order, so the missing
+  ones were never sent. A lost lane datagram never costs a key release;
+- limits one scroll event to 100 clicks, ignores totals beyond `1e9` pixels, and ignores a
+  `deskweave.kvm.events` packet with more than 256 events.
+
+The sender:
+
+- sends **every** event on TLS too, in order, whether the lane works or not;
+- uses a higher `route` for each `enter` on the same link, starting at `1` or above. The receiver
+  ignores an `enter` whose route is not higher than all earlier ones on that link;
+- sends something at least every second while it drives, normally a lane PING. If there is no
+  lane, or no PONG comes back, it sends it over TLS, for example the last `deskweave.kvm.move`
+  again.
+
+#### Normative test vectors
+
+Key: `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f`
+(fixture: `crates/deskweave/tests/fixtures/lane-vectors.json`).
+
+| Case | Body (hex) | Datagram (hex) |
+|---|---|---|
+| MOVE, seq 1, route 7, move 3, after event 1, dx 12.5, dy -3.25 | `07000000030000000100000000000000000029400000000000000ac0` | `445701010100000000000000e29775307dc11e085f9d4f76ed53b2f6697d14cf960c3a61561efadb82a7145c6720d0159748938f7b1a097b` |
+| EVENTS, seq 2, route 7, one event: seq 1, fence move 3 at (12.5, -3.25), KEY 30 pressed | `0700000001010000000300000000000000000029400000000000000ac0021e0001` | `4457010202000000000000009462c50c71c2cb954f1a383f58f3da83de62831731796aa7ac67deb6cc1d3ff24be6d7b41478406644ed9305ea2bf1a3e4` |
+| PING, seq 3, t_us 1234567 | `87d6120000000000` | `44570103030000000000000069678f32ab4260bf3ae386896692b588cdafe1ff2dd9e8f8` |
+
+Flipping any single bit in a datagram must make decoding fail.

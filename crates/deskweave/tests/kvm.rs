@@ -1,0 +1,979 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+mod common;
+
+use std::fs;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::process::Command;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use common::{DaemonGuard, DaemonOptions, read_mode, wait_until};
+use deskweave::kvm::lane::{self, EventKind, InputEvent, LaneBody, LaneKey, ScrollAxis, TlsRole};
+use deskweave::packet::{self, Packet};
+use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::{DigitallySignedStruct, Error as TlsError, ServerConfig, SignatureScheme};
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsAcceptor;
+
+static KVM_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Debug)]
+struct AcceptAnyCert(Arc<rustls::crypto::CryptoProvider>);
+
+impl ServerCertVerifier for AcceptAnyCert {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+impl ClientCertVerifier for AcceptAnyCert {
+    fn offer_client_auth(&self) -> bool {
+        true
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        true
+    }
+
+    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, TlsError> {
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+fn make_cert_with_cn(cn: &str) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+    let kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).expect("gen key");
+    let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, cn);
+    params.distinguished_name = dn;
+    params.is_ca = IsCa::NoCa;
+    let cert = params.self_signed(&kp).expect("self sign");
+    let cert_der = CertificateDer::from_pem_slice(cert.pem().as_bytes()).expect("cert der");
+    let key_der = PrivateKeyDer::from_pem_slice(kp.serialize_pem().as_bytes()).expect("key der");
+    (cert_der, key_der)
+}
+
+fn kvm_mode() -> Option<String> {
+    match std::env::var("DESKWEAVE_TEST_KVM").ok() {
+        Some(v) if matches!(v.as_str(), "x11" | "wayland") => Some(v),
+        _ => None,
+    }
+}
+
+fn require_mode(test_name: &str) -> Option<String> {
+    let mode = kvm_mode();
+    if mode.is_none() {
+        println!("{test_name}: skipped (set DESKWEAVE_TEST_KVM=x11|wayland)");
+    }
+    mode
+}
+
+fn require_specific(test_name: &str, expected: &str) -> bool {
+    match kvm_mode() {
+        Some(ref v) if v == expected => true,
+        _ => {
+            println!("{test_name}: skipped (requires DESKWEAVE_TEST_KVM={expected})");
+            false
+        }
+    }
+}
+
+fn set_kvm_receive(daemon: &DaemonGuard, receive: bool) -> Value {
+    let mut args = Map::new();
+    args.insert("receive".to_owned(), json!(receive));
+    let resp = daemon.ipc_call("kvm", args);
+    assert!(resp.ok, "kvm ipc failed: {:?}", resp.error);
+    resp.result.expect("kvm result")
+}
+
+fn get_kvm_status(daemon: &DaemonGuard) -> Value {
+    let resp = daemon.ipc_call("kvm", Map::new());
+    assert!(resp.ok, "kvm status failed: {:?}", resp.error);
+    resp.result.expect("kvm result")
+}
+
+struct PairedPeer {
+    rt: tokio::runtime::Runtime,
+    reader: BufReader<tokio::io::ReadHalf<tokio_rustls::server::TlsStream<TcpStream>>>,
+    writer: tokio::io::WriteHalf<tokio_rustls::server::TlsStream<TcpStream>>,
+    tx_key: LaneKey,
+    rx_key: LaneKey,
+    udp: UdpSocket,
+    tx_seq: u64,
+}
+
+impl PairedPeer {
+    fn connect_and_pair(daemon: &DaemonGuard, peer_id: &str) -> Self {
+        Self::connect_with(daemon, peer_id, &rustls::version::TLS13)
+    }
+
+    fn connect_with(
+        daemon: &DaemonGuard,
+        peer_id: &str,
+        version: &'static rustls::SupportedProtocolVersion,
+    ) -> Self {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .expect("build tokio rt");
+
+        let (cert_der, key_der) = make_cert_with_cn(peer_id);
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server_cfg = Arc::new(
+            ServerConfig::builder_with_provider(Arc::clone(&provider))
+                .with_protocol_versions(&[version])
+                .expect("tls versions")
+                .with_client_cert_verifier(Arc::new(AcceptAnyCert(provider)))
+                .with_single_cert(vec![cert_der], key_der)
+                .expect("server cfg"),
+        );
+
+        let daemon_addr: SocketAddr = format!("127.0.0.1:{}", daemon.tcp_port)
+            .parse()
+            .expect("daemon addr");
+
+        let (tls_stream, lane_keys) = rt.block_on(async {
+            let mut tcp = TcpStream::connect(daemon_addr).await.expect("connect tcp");
+            let conn_id = Packet::connection_identity(peer_id, "TestPeer", None);
+            tcp.write_all(&packet::encode(&conn_id))
+                .await
+                .expect("write conn id");
+            tcp.flush().await.expect("flush conn id");
+
+            let acceptor = TlsAcceptor::from(server_cfg);
+            let mut tls = acceptor.accept(tcp).await.expect("tls accept");
+
+            let mut exported = [0u8; lane::EXPORTER_LEN];
+            tls.get_ref()
+                .1
+                .export_keying_material(&mut exported, lane::EXPORTER_LABEL, None)
+                .expect("export lane keys");
+            let keys = lane::split_exporter_keys(&exported, TlsRole::Server);
+
+            let enc_id = Packet::encrypted_identity(peer_id, "TestPeer", "desktop");
+            tls.write_all(&packet::encode(&enc_id))
+                .await
+                .expect("write enc id");
+            tls.flush().await.expect("flush enc id");
+            (tls, keys)
+        });
+
+        let (read_half, writer) = tokio::io::split(tls_stream);
+        let mut reader = BufReader::new(read_half);
+        let mut line = String::new();
+        rt.block_on(async {
+            reader
+                .read_line(&mut line)
+                .await
+                .expect("read daemon enc id");
+        });
+
+        let udp = UdpSocket::bind("127.0.0.1:0").expect("bind peer udp");
+        udp.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("udp read timeout");
+
+        let tx_key = LaneKey::new(&lane_keys.tx);
+        let rx_key = LaneKey::new(&lane_keys.rx);
+        let mut peer = Self {
+            rt,
+            reader,
+            writer,
+            tx_key,
+            rx_key,
+            udp,
+            tx_seq: 0,
+        };
+        peer.pair(daemon, peer_id);
+        peer
+    }
+
+    fn pair(&mut self, daemon: &DaemonGuard, peer_id: &str) {
+        // Wait until daemon sees the peer, then pair it via CLI.
+        wait_until("daemon sees peer", || daemon.find_device(peer_id).is_some());
+        let out = daemon.run_cli(&["pair", peer_id]);
+        assert!(
+            out.status.success(),
+            "pair failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // Read pair request packet and accept it.
+        assert_eq!(self.read_packet().packet_type, packet::TYPE_PAIR);
+        self.send_packet(&Packet::pair_accept());
+        wait_until("peer is paired", || {
+            daemon
+                .find_device(peer_id)
+                .and_then(|d| d.get("paired").and_then(Value::as_bool))
+                == Some(true)
+        });
+    }
+
+    /// Sends PING; the lane number of the PONG.
+    fn ping(&mut self, lane_port: u16) -> u64 {
+        self.send_lane(lane_port, &LaneBody::Ping { t_us: 424242 });
+        let mut buf = [0u8; 128];
+        let (n, _) = self.udp.recv_from(&mut buf).expect("recv pong");
+        let (seq, pong) = self.rx_key.open_body(&buf[..n]).expect("open pong");
+        assert_eq!(pong, LaneBody::Pong { t_us: 424242 });
+        seq
+    }
+
+    fn udp_port(&self) -> u16 {
+        self.udp.local_addr().expect("udp local addr").port()
+    }
+
+    fn send_packet(&mut self, pkt: &Packet) {
+        let bytes = packet::encode(pkt);
+        self.rt.block_on(async {
+            self.writer.write_all(&bytes).await.expect("write pkt");
+            self.writer.flush().await.expect("flush pkt");
+        });
+    }
+
+    fn read_packet(&mut self) -> Packet {
+        let mut line = Vec::new();
+        self.rt.block_on(async {
+            let n = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.reader.read_until(b'\n', &mut line),
+            )
+            .await
+            .expect("timeout reading packet")
+            .expect("read packet");
+            assert!(n > 0, "unexpected EOF from daemon");
+        });
+        packet::decode(&line).expect("decode packet")
+    }
+
+    fn send_lane(&mut self, target_port: u16, body: &LaneBody) -> Vec<u8> {
+        self.tx_seq += 1;
+        let dg = self
+            .tx_key
+            .seal_body(self.tx_seq, body)
+            .expect("seal lane body");
+        self.udp
+            .send_to(
+                &dg,
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), target_port),
+            )
+            .expect("send lane dg");
+        dg
+    }
+
+    fn enter_and_get_lane_port(&mut self, route: u32, edge: &str, position: f64) -> u16 {
+        let mut body = Map::new();
+        body.insert("route".to_owned(), json!(route));
+        body.insert("edge".to_owned(), json!(edge));
+        body.insert("position".to_owned(), json!(position));
+        body.insert("lanePort".to_owned(), json!(self.udp_port()));
+        self.send_packet(&Packet::new(packet::TYPE_KVM_ENTER, body));
+        let reply = self.read_packet();
+        assert_eq!(reply.packet_type, packet::TYPE_KVM_LANE);
+        reply.body_u16("lanePort").expect("lanePort in reply")
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn x11_mouse_location() -> (i32, i32) {
+    let out = Command::new("xdotool")
+        .args(["getmouselocation", "--shell"])
+        .output()
+        .expect("run xdotool getmouselocation");
+    assert!(
+        out.status.success(),
+        "xdotool failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut x = None;
+    let mut y = None;
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("X=") {
+            x = v.trim().parse::<i32>().ok();
+        } else if let Some(v) = line.strip_prefix("Y=") {
+            y = v.trim().parse::<i32>().ok();
+        }
+    }
+    (
+        x.expect("X in xdotool output"),
+        y.expect("Y in xdotool output"),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn x11_wait_mouse_near(target: (i32, i32), tol: i32) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let cur = x11_mouse_location();
+        if (cur.0 - target.0).abs() <= tol && (cur.1 - target.1).abs() <= tol {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!("mouse did not reach {target:?} within tol {tol}; last={cur:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn x11_key_pressed(evdev_code: u16) -> bool {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    use x11rb::rust_connection::RustConnection;
+    let xkey = evdev_code + 8;
+    let (conn, _) = RustConnection::connect(None).expect("x11 connect");
+    let map = conn
+        .query_keymap()
+        .expect("query_keymap")
+        .reply()
+        .expect("query_keymap reply")
+        .keys;
+    let byte = usize::from(xkey / 8);
+    let bit = xkey % 8;
+    (map[byte] & (1u8 << bit)) != 0
+}
+
+#[cfg(target_os = "linux")]
+fn x11_screen_size() -> (i32, i32) {
+    use x11rb::connection::Connection as _;
+    use x11rb::rust_connection::RustConnection;
+    let (conn, screen_num) = RustConnection::connect(None).expect("x11 connect");
+    let screen = &conn.setup().roots[screen_num];
+    (
+        i32::from(screen.width_in_pixels),
+        i32::from(screen.height_in_pixels),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn read_thread_count(pid: u32) -> usize {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).expect("read /proc/pid/status");
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Threads:"))
+        .expect("Threads line")
+        .trim()
+        .parse::<usize>()
+        .expect("parse thread count")
+}
+
+#[test]
+fn kvm_default_off_and_persists_mode_0600() {
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let status = get_kvm_status(&daemon);
+    assert_eq!(status["receive"], false);
+    assert_eq!(status["backend"], "none");
+    assert_eq!(status["lanePort"], 0);
+    assert_eq!(status["sessions"], json!([]));
+
+    let cfg_path = daemon.config_dir.join("config.json");
+    let _ = set_kvm_receive(&daemon, false);
+    assert_eq!(read_mode(&cfg_path), 0o600);
+    let cfg: Value =
+        serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read cfg")).expect("json");
+    assert_eq!(cfg["kvm"]["receive"], false);
+
+    let status_off = daemon.run_cli(&["kvm"]);
+    assert!(status_off.status.success());
+    assert!(String::from_utf8_lossy(&status_off.stdout).contains("receive off"));
+    let _ = daemon.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_warp_move_button_and_key() {
+    if !require_specific("kvm_x11_warp_move_button_and_key", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let status = set_kvm_receive(&daemon, true);
+    assert_eq!(status["backend"], "x11", "expected x11 backend: {status}");
+    let daemon_port = u16::try_from(status["lanePort"].as_u64().expect("lanePort")).expect("u16");
+    assert!(daemon_port > 0);
+    assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
+
+    let (_w, h) = x11_screen_size();
+    let expected_y = ((h - 1) as f64 * 0.5).round() as i32;
+
+    // Create an X11 test window to observe ButtonPress/ButtonRelease and KeyPress/KeyRelease.
+    let (conn, screen_num) = x11rb::rust_connection::RustConnection::connect(None).expect("x11");
+    let root = conn.setup().roots[screen_num].root;
+    let win = conn.generate_id().expect("win id");
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{
+        ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, WindowClass,
+    };
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        win,
+        root,
+        0,
+        0,
+        640,
+        480,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new().event_mask(
+            EventMask::BUTTON_PRESS
+                | EventMask::BUTTON_RELEASE
+                | EventMask::KEY_PRESS
+                | EventMask::KEY_RELEASE,
+        ),
+    )
+    .expect("create test window");
+    conn.map_window(win).expect("map window");
+    conn.set_input_focus(InputFocus::POINTER_ROOT, win, x11rb::CURRENT_TIME)
+        .expect("focus window");
+    conn.flush().expect("flush");
+
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "0123456789abcdef0123456789abcdef");
+    let lane_port = peer.enter_and_get_lane_port(1, "left", 0.5);
+    assert_eq!(lane_port, daemon_port);
+    x11_wait_mouse_near((1, expected_y), 1);
+
+    // Move totals via UDP input lane.
+    peer.send_lane(
+        lane_port,
+        &LaneBody::Move {
+            route: 1,
+            move_seq: 1,
+            event_seq: 0,
+            dx: 40.0,
+            dy: -20.0,
+        },
+    );
+    x11_wait_mouse_near((41, expected_y - 20), 1);
+
+    // PING -> PONG round trip over UDP lane.
+    assert_eq!(peer.ping(lane_port), 1);
+
+    // Button press + release and key press + release via UDP lane.
+    peer.send_lane(
+        lane_port,
+        &LaneBody::Events {
+            route: 1,
+            events: vec![
+                InputEvent {
+                    seq: 1,
+                    fence_move: 1,
+                    fence_dx: 40.0,
+                    fence_dy: -20.0,
+                    kind: EventKind::Button {
+                        code: 272,
+                        pressed: true,
+                    },
+                },
+                InputEvent {
+                    seq: 2,
+                    fence_move: 1,
+                    fence_dx: 40.0,
+                    fence_dy: -20.0,
+                    kind: EventKind::Button {
+                        code: 272,
+                        pressed: false,
+                    },
+                },
+                InputEvent {
+                    seq: 3,
+                    fence_move: 1,
+                    fence_dx: 40.0,
+                    fence_dy: -20.0,
+                    kind: EventKind::Key {
+                        code: 30, // KEY_A -> X keycode 38
+                        pressed: true,
+                    },
+                },
+                InputEvent {
+                    seq: 4,
+                    fence_move: 1,
+                    fence_dx: 40.0,
+                    fence_dy: -20.0,
+                    kind: EventKind::Key {
+                        code: 30,
+                        pressed: false,
+                    },
+                },
+                InputEvent {
+                    seq: 5,
+                    fence_move: 1,
+                    fence_dx: 40.0,
+                    fence_dy: -20.0,
+                    kind: EventKind::Scroll {
+                        axis: ScrollAxis::Vertical,
+                        v120: 120,
+                    },
+                },
+            ],
+        },
+    );
+
+    let mut saw_btn_press = false;
+    let mut saw_btn_release = false;
+    let mut saw_key_press = false;
+    let mut saw_key_release = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !(saw_btn_press && saw_btn_release && saw_key_press && saw_key_release) {
+        while let Some(ev) = conn.poll_for_event().expect("poll x11") {
+            match ev {
+                x11rb::protocol::Event::ButtonPress(e) if e.detail == 1 => saw_btn_press = true,
+                x11rb::protocol::Event::ButtonRelease(e) if e.detail == 1 => saw_btn_release = true,
+                x11rb::protocol::Event::KeyPress(e) if e.detail == 38 => saw_key_press = true,
+                x11rb::protocol::Event::KeyRelease(e) if e.detail == 38 => saw_key_release = true,
+                _ => {}
+            }
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "missing X11 events: btn_p={saw_btn_press} btn_r={saw_btn_release} key_p={saw_key_press} key_r={saw_key_release}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
+    let _ = daemon.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_link_loss_releases_held_key() {
+    if !require_specific("kvm_x11_link_loss_releases_held_key", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let status = set_kvm_receive(&daemon, true);
+    assert_eq!(status["backend"], "x11");
+
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "1123456789abcdef0123456789abcdef");
+    let lane_port = peer.enter_and_get_lane_port(2, "left", 0.5);
+
+    peer.send_lane(
+        lane_port,
+        &LaneBody::Events {
+            route: 2,
+            events: vec![InputEvent {
+                seq: 1,
+                fence_move: 0,
+                fence_dx: 0.0,
+                fence_dy: 0.0,
+                kind: EventKind::Key {
+                    code: 30, // KEY_A -> X keycode 38
+                    pressed: true,
+                },
+            }],
+        },
+    );
+    wait_until("KEY_A is held on X11", || x11_key_pressed(30));
+
+    // Drop the TLS link abruptly without sending leave.
+    drop(peer);
+    wait_until("KEY_A is released after link loss", || !x11_key_pressed(30));
+    wait_until("session cleared after link loss", || {
+        get_kvm_status(&daemon)["sessions"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    });
+
+    let _ = daemon.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_unpair_releases_and_pairing_again_keeps_the_lane_counters() {
+    if !require_specific("kvm_x11_unpair_releases", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    set_kvm_receive(&daemon, true);
+    let id = "4123456789abcdef0123456789abcdef";
+    let mut peer = PairedPeer::connect_and_pair(&daemon, id);
+    let lane_port = peer.enter_and_get_lane_port(1, "left", 0.5);
+    let press = json!([
+        {"seq": 1, "moveSeq": 0, "fence": [0, 0], "key": {"code": 30, "pressed": true}},
+    ]);
+    let mut evs = Map::new();
+    evs.insert("route".to_owned(), json!(1));
+    evs.insert("events".to_owned(), press);
+    peer.send_packet(&Packet::new(packet::TYPE_KVM_EVENTS, evs));
+    wait_until("KEY_A is held on X11", || x11_key_pressed(30));
+    assert_eq!(peer.ping(lane_port), 1);
+
+    assert!(daemon.run_cli(&["unpair", id]).status.success());
+    wait_until("KEY_A is released by unpairing", || !x11_key_pressed(30));
+    assert_eq!(peer.read_packet().packet_type, packet::TYPE_PAIR);
+
+    peer.pair(&daemon, id);
+    assert_eq!(peer.ping(lane_port), 2, "a nonce was used twice");
+    let _ = daemon.stop();
+}
+
+// The switch must fail safe: a setting that cannot be saved is no reason to go on receiving.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_receive_off_works_even_if_it_cannot_be_saved() {
+    if !require_specific("kvm_x11_receive_off_unsaved", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    set_kvm_receive(&daemon, true);
+    let cfg_path = daemon.config_dir.join("config.json");
+    fs::remove_file(&cfg_path).expect("remove config");
+    fs::create_dir(&cfg_path).expect("a directory in its place");
+
+    let mut args = Map::new();
+    args.insert("receive".to_owned(), json!(false));
+    assert!(!daemon.ipc_call("kvm", args).ok, "the error is reported");
+    assert_eq!(get_kvm_status(&daemon)["receive"], false);
+    let _ = daemon.stop();
+}
+
+// A TLS 1.2 link gets no lane: its exporter does not reliably bind to the session. TLS still works.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_tls12_link_has_no_lane_but_still_drives() {
+    if !require_specific("kvm_x11_tls12_link_has_no_lane", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let status = set_kvm_receive(&daemon, true);
+    let id = "5123456789abcdef0123456789abcdef";
+    let mut peer = PairedPeer::connect_with(&daemon, id, &rustls::version::TLS12);
+    assert_eq!(peer.enter_and_get_lane_port(1, "left", 0.5), 0);
+
+    let port = u16::try_from(status["lanePort"].as_u64().expect("lanePort")).expect("u16");
+    peer.send_lane(port, &LaneBody::Ping { t_us: 1 });
+    peer.udp
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("timeout");
+    assert!(
+        peer.udp.recv_from(&mut [0u8; 64]).is_err(),
+        "no lane, no PONG"
+    );
+
+    let (_w, h) = x11_screen_size();
+    let y = ((h - 1) as f64 * 0.5).round() as i32;
+    let Value::Object(mv) = json!({"route": 1, "moveSeq": 1, "dx": 30.0, "dy": 0.0}) else {
+        unreachable!()
+    };
+    peer.send_packet(&Packet::new(packet::TYPE_KVM_MOVE, mv));
+    x11_wait_mouse_near((31, y), 1);
+    let _ = daemon.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_lane_security_and_tls_fallback() {
+    if !require_specific("kvm_lane_security_and_tls_fallback", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let status = set_kvm_receive(&daemon, true);
+    assert_eq!(status["backend"], "x11");
+
+    let (_w, h) = x11_screen_size();
+    let expected_y = ((h - 1) as f64 * 0.5).round() as i32;
+
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "2123456789abcdef0123456789abcdef");
+    let lane_port = peer.enter_and_get_lane_port(3, "left", 0.5);
+    x11_wait_mouse_near((1, expected_y), 1);
+
+    // 1. Wrong key injects nothing.
+    let bad_key = LaneKey::new(&[0xaa; 32]);
+    let bad_dg = bad_key
+        .seal_body(
+            1,
+            &LaneBody::Move {
+                route: 3,
+                move_seq: 1,
+                event_seq: 0,
+                dx: 100.0,
+                dy: 0.0,
+            },
+        )
+        .expect("seal bad");
+    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), lane_port);
+    peer.udp.send_to(&bad_dg, target).expect("send bad key");
+
+    // 2. Valid key from a non-paired IP (127.0.0.2) injects nothing.
+    let other_ip_sock = UdpSocket::bind("127.0.0.2:0").expect("bind 127.0.0.2");
+    let spoof_dg = peer
+        .tx_key
+        .seal_body(
+            1,
+            &LaneBody::Move {
+                route: 3,
+                move_seq: 1,
+                event_seq: 0,
+                dx: 150.0,
+                dy: 0.0,
+            },
+        )
+        .expect("seal spoof");
+    other_ip_sock
+        .send_to(&spoof_dg, target)
+        .expect("send from wrong ip");
+
+    // The PONG shows that the daemon is past both datagrams.
+    assert_eq!(peer.ping(lane_port), 1);
+    assert_eq!(x11_mouse_location(), (1, expected_y));
+
+    // 3. A valid move is accepted, a replayed PING is not answered.
+    peer.send_lane(
+        lane_port,
+        &LaneBody::Move {
+            route: 3,
+            move_seq: 1,
+            event_seq: 0,
+            dx: 20.0,
+            dy: 0.0,
+        },
+    );
+    x11_wait_mouse_near((21, expected_y), 1);
+    let ping = peer.send_lane(lane_port, &LaneBody::Ping { t_us: 424242 });
+    peer.udp.send_to(&ping, target).expect("send replay");
+    peer.udp.recv_from(&mut [0u8; 128]).expect("PONG 2");
+    assert_eq!(peer.ping(lane_port), 3, "the replay was answered too");
+
+    // 4. TLS fallback: move and events over TLS still arrive.
+    let mut mv = Map::new();
+    mv.insert("route".to_owned(), json!(3));
+    mv.insert("moveSeq".to_owned(), json!(2));
+    mv.insert("dx".to_owned(), json!(51.0));
+    mv.insert("dy".to_owned(), json!(10.0));
+    peer.send_packet(&Packet::new(packet::TYPE_KVM_MOVE, mv));
+    x11_wait_mouse_near((52, expected_y + 10), 1);
+
+    let mut evs = Map::new();
+    evs.insert("route".to_owned(), json!(3));
+    evs.insert(
+        "events".to_owned(),
+        json!([
+            {"seq": 1, "moveSeq": 2, "fence": [51.0, 10.0], "key": {"code": 30, "pressed": true}},
+        ]),
+    );
+    peer.send_packet(&Packet::new(packet::TYPE_KVM_EVENTS, evs));
+    wait_until("KEY_A held via TLS fallback", || x11_key_pressed(30));
+
+    let mut leave = Map::new();
+    leave.insert("route".to_owned(), json!(3));
+    peer.send_packet(&Packet::new(packet::TYPE_KVM_LEAVE, leave));
+    wait_until("KEY_A released on leave", || !x11_key_pressed(30));
+
+    let _ = daemon.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_wayland_wlroots_starts_cleanly_and_stays_single_threaded() {
+    if require_mode("kvm_wayland_wlroots_starts_cleanly_and_stays_single_threaded").as_deref()
+        != Some("wayland")
+    {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let seats_out = Command::new("swaymsg")
+        .args(["-t", "get_seats"])
+        .output()
+        .expect("run swaymsg");
+    assert!(
+        seats_out.status.success(),
+        "swaymsg failed: {}",
+        String::from_utf8_lossy(&seats_out.stderr)
+    );
+    let seats: Vec<Value> = serde_json::from_slice(&seats_out.stdout).expect("parse swaymsg seats");
+    // wl_seat::Capability::Keyboard bit is 0x2 in wl_seat/swaymsg capabilities.
+    let seat_has_keyboard = seats
+        .iter()
+        .any(|s| s["capabilities"].as_u64().is_some_and(|c| c & 0x2 != 0));
+
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let started = Instant::now();
+    let status = set_kvm_receive(&daemon, true);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "kvm receive on took too long ({elapsed:?}): {status}"
+    );
+    assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
+
+    if !seat_has_keyboard {
+        assert_eq!(
+            status["backend"], "none",
+            "expected backend none on keyboardless headless sway seat: {status}"
+        );
+        let reason = status["reason"].as_str().unwrap_or("");
+        assert!(
+            reason.contains("no keyboard capability"),
+            "expected keyboardless-seat reason, got: {status}"
+        );
+        assert_eq!(status["lanePort"], 0);
+        let cli_status = daemon.run_cli(&["status", "--json"]);
+        assert!(
+            cli_status.status.success(),
+            "daemon stopped answering status: {}",
+            String::from_utf8_lossy(&cli_status.stderr)
+        );
+        assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
+        let _ = daemon.stop();
+        return;
+    }
+
+    assert_eq!(
+        status["backend"], "wlroots",
+        "expected wlroots backend on sway seat with keyboard: {status}"
+    );
+
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "3123456789abcdef0123456789abcdef");
+    let lane_port = peer.enter_and_get_lane_port(1, "left", 0.5);
+    assert!(lane_port > 0);
+    peer.send_lane(
+        lane_port,
+        &LaneBody::Move {
+            route: 1,
+            move_seq: 1,
+            event_seq: 0,
+            dx: 10.0,
+            dy: 5.0,
+        },
+    );
+    peer.send_lane(
+        lane_port,
+        &LaneBody::Events {
+            route: 1,
+            events: vec![
+                InputEvent {
+                    seq: 1,
+                    fence_move: 1,
+                    fence_dx: 10.0,
+                    fence_dy: 5.0,
+                    kind: EventKind::Key {
+                        code: 30,
+                        pressed: true,
+                    },
+                },
+                InputEvent {
+                    seq: 2,
+                    fence_move: 1,
+                    fence_dx: 10.0,
+                    fence_dy: 5.0,
+                    kind: EventKind::Key {
+                        code: 30,
+                        pressed: false,
+                    },
+                },
+            ],
+        },
+    );
+    let mut leave = Map::new();
+    leave.insert("route".to_owned(), json!(1));
+    peer.send_packet(&Packet::new(packet::TYPE_KVM_LEAVE, leave));
+    std::thread::sleep(Duration::from_millis(50));
+
+    let out = Command::new("swaymsg")
+        .args(["-t", "get_seats"])
+        .output()
+        .expect("run swaymsg");
+    assert!(
+        out.status.success(),
+        "swaymsg failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
+
+    let _ = daemon.stop();
+}

@@ -19,6 +19,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 use crate::devices::{LinkMeta, LinkMsg, Registry};
 use crate::identity::Identity;
+use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
 use crate::packet::{self, Packet};
 use crate::tls;
 
@@ -312,6 +313,34 @@ pub(crate) fn extract_peer_cert_client(
         .map(|c| c.as_ref().to_vec())
 }
 
+/// Keys for the input lane, or `None` if this link has to do without one. TLS 1.2 is refused: there
+/// the exporter does not reliably bind to the session. Two Deskweaves always agree on TLS 1.3.
+fn export_lane_keys(tls_stream: &TlsStream<TcpStream>, addr: SocketAddr) -> Option<RawLaneKeys> {
+    let (role, conn): (_, &rustls::CommonState) = match tls_stream {
+        TlsStream::Server(s) => (TlsRole::Server, s.get_ref().1),
+        TlsStream::Client(s) => (TlsRole::Client, s.get_ref().1),
+    };
+    if conn.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3) {
+        return None;
+    }
+    let out = [0u8; lane::EXPORTER_LEN];
+    let exported = match tls_stream {
+        TlsStream::Server(s) => {
+            (s.get_ref().1).export_keying_material(out, lane::EXPORTER_LABEL, None)
+        }
+        TlsStream::Client(s) => {
+            (s.get_ref().1).export_keying_material(out, lane::EXPORTER_LABEL, None)
+        }
+    };
+    match exported {
+        Ok(exported) => Some(lane::split_exporter_keys(&exported, role)),
+        Err(e) => {
+            warn!("kvm: failed to export TLS lane keys for {addr}: {e}");
+            None
+        }
+    }
+}
+
 async fn run_after_tls(
     ctx: Rc<LinkContext>,
     tls_stream: TlsStream<TcpStream>,
@@ -320,6 +349,7 @@ async fn run_after_tls(
     expected_id: Option<&str>,
     expected_proto: Option<u16>,
 ) {
+    let lane_keys = export_lane_keys(&tls_stream, addr);
     let (read_half, mut write_half) = tokio::io::split(tls_stream);
     let mut reader = BufReader::new(read_half);
 
@@ -424,6 +454,7 @@ async fn run_after_tls(
         cert_der: peer_cert_der,
         addr,
         incoming_capabilities,
+        lane_keys,
     };
 
     let Some((link_id, _paired)) = ctx.registry.borrow_mut().add_link(meta, tx) else {
@@ -497,7 +528,46 @@ async fn wait_timer(timer: &mut Option<Pin<Box<Sleep>>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{identity, tls};
     use tokio::io::AsyncWriteExt;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn both_ends_of_a_link_derive_matching_lane_keys() {
+        let credentials = || {
+            let (_, key_pem, cert_pem, _) = identity::generate_self_signed().expect("identity");
+            let cert = identity::parse_cert_pem(&cert_pem).expect("cert");
+            (cert, identity::parse_key_pem(&key_pem).expect("key"))
+        };
+        let (cert, key) = credentials();
+        let acceptor = TlsAcceptor::from(tls::build_server_config(cert, key).expect("server"));
+        let (cert, key) = credentials();
+        let connector = TlsConnector::from(tls::build_client_config(cert, key).expect("client"));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let accept = async {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            TlsStream::from(acceptor.accept(tcp).await.expect("server handshake"))
+        };
+        let connect = async {
+            let tcp = TcpStream::connect(addr).await.expect("connect");
+            let name = tls::peer_server_name(addr.ip());
+            TlsStream::from(
+                connector
+                    .connect(name, tcp)
+                    .await
+                    .expect("client handshake"),
+            )
+        };
+        let (server, client) = tokio::join!(accept, connect);
+
+        let server = export_lane_keys(&server, addr).expect("server keys");
+        let client = export_lane_keys(&client, addr).expect("client keys");
+        assert!(server.tx == client.rx && server.rx == client.tx, "crossed");
+        assert!(server.tx != server.rx, "one key per direction");
+    }
 
     // Review fix (PR #4): a read cancelled halfway through a line must not lose its bytes.
     #[tokio::test(flavor = "current_thread")]

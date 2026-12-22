@@ -17,6 +17,15 @@ Environment:
   DESKWEAVE_TEST_MODE          1 = allow loopback UDP and non-1716-1764 TCP ports (tests only)
   DESKWEAVE_PAIR_TIMEOUT_MS    Pairing timeout in ms (default: 30000; test mode only)";
 
+fn logger(level: &str) -> env_logger::Builder {
+    let mut builder = env_logger::Builder::new();
+    builder
+        .parse_filters(level)
+        // It writes the keys it injects to its warnings and traces: what the user types.
+        .filter_module("input_emulation", log::LevelFilter::Error);
+    builder
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     if let Some(arg) = args.next() {
@@ -36,8 +45,26 @@ fn main() -> ExitCode {
         }
     }
 
-    env_logger::Builder::from_env(env_logger::Env::new().filter_or("DESKWEAVE_LOG", "info")).init();
+    let log_level = std::env::var("DESKWEAVE_LOG").unwrap_or_else(|_| "info".to_owned());
+    logger(&log_level).init();
 
     let code = deskweave::daemon::run();
     ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use log::{Level, Log, Metadata};
+
+    #[test]
+    fn typed_keys_never_reach_the_log() {
+        let logger = super::logger("trace").build();
+        let enabled = |target, level| {
+            let meta = Metadata::builder().target(target).level(level).build();
+            logger.enabled(&meta)
+        };
+        assert!(enabled("deskweave::kvm", Level::Trace));
+        assert!(!enabled("input_emulation::wlroots", Level::Warn));
+        assert!(enabled("input_emulation", Level::Error));
+    }
 }

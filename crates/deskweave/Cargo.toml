@@ -23,6 +23,7 @@ ring = "=0.17.14"
 if-addrs = "=0.16.0"
 simple-dns = { version = "=0.13.1", default-features = false, features = ["std"] }
 libc = "=0.2.192"
+input-event = { git = "https://github.com/feschber/lan-mouse", rev = "e2b0f9b423b23bf9e9603422eda9872f4dd577ee", version = "=0.4.0", default-features = false }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
@@ -32,12 +33,14 @@ tempfile = "=3.27.0"
 # allow-unsafe-code compiles xcb_ffi with #[link(name = "xcb")] unless dl-libxcb is enabled, which
 # breaks linking on runners without libxcb1-dev. x11.rs uses pure-Rust RustConnection only, so
 # allow-unsafe-code is omitted here (no new feature added).
-x11rb = { version = "=0.14.0", default-features = false, features = ["xfixes"] }
+x11rb = { version = "=0.14.0", default-features = false, features = ["xfixes", "xtest", "randr"] }
 wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
+input-emulation = { git = "https://github.com/feschber/lan-mouse", rev = "e2b0f9b423b23bf9e9603422eda9872f4dd577ee", version = "=0.4.0", default-features = false, features = ["wlroots", "libei"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSData", "NSDictionary"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSBitmapImageRep", "NSImageRep"] }
+input-emulation = { git = "https://github.com/feschber/lan-mouse", rev = "e2b0f9b423b23bf9e9603422eda9872f4dd577ee", version = "=0.4.0", default-features = false }

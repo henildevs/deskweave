@@ -158,14 +158,17 @@ plus button and modifier state. These are TwinDesk's rules (`capture.c`):
    - Wayland: the capture is already active.
 2. **Start the link.**
    - Bind the sender's lane socket, if 04a only binds it while receiving.
-   - Send `enter` with a new route.
+   - Send `enter` with a new route: 1 on a new link, then one higher each time, also after
+     unpairing and pairing again. `lanePort: 0` in the answer means TLS only.
    - Start the lane PING every 250 ms.
 3. **Forward.**
    - Motion: send the **accelerated** deltas (TwinDesk `capture.c`) as running totals on the
      lane, at most every 2 ms. Re-send the latest total at +8 ms and +24 ms, and with each
-     PING for 3 s after the last move.
-   - Buttons, keys and scrolling: numbered, fenced EVENTS on the lane, and as
-     `deskweave.kvm.events` on TLS.
+     PING for 3 s after the last move. Number the moves of a route from 1, and put the number
+     of the last event sent into each one.
+   - Buttons, keys and scrolling: numbered EVENTS on the lane, fenced with the number and
+     totals of the last move, and **always** as `deskweave.kvm.events` on TLS too, in order.
+     The receiver waits for the TLS copy when a lane datagram is lost.
    - Key repeat: generate repeats on the sender while a non-modifier key is held, the way
      TwinDesk does. The receiver never sees a held key go silent.
 4. **Lane health.**
@@ -231,9 +234,8 @@ Hotkeys are handled only while driving, and never forwarded:
     route.
   - Add the new packet to both capability lists and `docs/protocol.md`.
 - **Held keys must not time out.** 04a releases held keys after 3 s without moves or events.
-  With sender-side repeat this no longer fires while a key is held. Also have a lane PING or a
-  `deskweave.kvm.ping` reset that timer while any key or button is held, which covers a drag
-  held still, on the lane and on the TLS fallback.
+  Since the PR #14 review every lane datagram and every `deskweave.kvm.*` packet resets that
+  timer. Route `deskweave.kvm.ping` to the KVM manager, so that it counts on the TLS fallback.
 - **Local input takes control back.** Real local input on the driven computer releases
   everything and sends `return` (TwinDesk `kvm.js`). Sources of local input:
   - X11: XI raw events from a device other than the XTest one.
@@ -261,7 +263,7 @@ The PR body lists the `cargo tree` difference.
   barriers).
 
 If idle RSS fails, first make sure nothing from capture is set up while sending is off. Raise
-no limit without the architect; the PR #14 review is also cutting the 04a idle RSS.
+no limit without the architect.
 
 ## First task: a spike (commit it as a test)
 

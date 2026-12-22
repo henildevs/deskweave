@@ -22,12 +22,18 @@ fi
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
-MAX_DAEMON_BYTES=4194304
 MAX_CLI_BYTES=2621440
 MAX_CPU_MS=20
 if [[ "$OS" == "Linux" ]]; then
-  MAX_RSS_KIB=6144
+  # Linux links the RemoteDesktop portal stack (zbus/ashpd via input-emulation),
+  # which adds ~1.1 MiB over macOS (kept at 4 MiB).
+  MAX_DAEMON_BYTES=6291456
+  # Total RSS is mostly code pages shared with the page cache, and swings by several 100 KiB from
+  # run to run: a backstop. What the daemon allocates itself is the strict, repeatable limit.
+  MAX_RSS_KIB=7168
+  MAX_ANON_KIB=1024
 elif [[ "$OS" == "Darwin" ]]; then
+  MAX_DAEMON_BYTES=4194304
   MAX_RSS_KIB=8192
 else
   echo "error: unsupported OS: ${OS}" >&2
@@ -61,7 +67,7 @@ wait_ready() {  # wait_ready <log-file> <pid>: until the daemon logs its ready l
 step() { echo "[$(date +%H:%M:%S.%N | cut -c1-12)] $*" >&2; }
 on_error() {
   echo "budget.sh: failed at line $1: $2" >&2
-  for f in "${DAEMON_LOG:-}" "${DAEMON_LOG:-}.clip"; do
+  for f in "${DAEMON_LOG:-}" "${DAEMON_LOG:-}.clip" "${DAEMON_LOG:-}.kvm"; do
     [[ -n "$f" && -s "$f" ]] && { echo "--- last 60 lines of $f ---" >&2; tail -n 60 "$f" >&2; }
   done
 }
@@ -112,11 +118,22 @@ if [[ ! -S "$SOCK_PATH" ]]; then
   exit 1
 fi
 
+run_cli() {
+  local label="$1"
+  shift
+  if ! "$@"; then
+    echo "error: CLI command failed: ${label} ($*)" >&2
+    exit 1
+  fi
+}
+
 wait_ready "$DAEMON_LOG" "$DAEMON_PID"
-step "status (first daemon)"; "$CLI_BIN" status >/dev/null
+step "status (first daemon)"; run_cli "status (first daemon)" "$CLI_BIN" status >/dev/null
 
 sleep 10
 rss_kib="$(ps -o rss= -p "$DAEMON_PID" | tr -d '[:space:]')"
+anon_kib=""
+[[ "$OS" == "Linux" ]] && anon_kib="$(awk '/^RssAnon:/ {print $2}' "/proc/${DAEMON_PID}/status")"
 
 cpu_before="$(read_cpu_ms "$DAEMON_PID")"
 sleep 30
@@ -128,7 +145,7 @@ if [[ "$OS" == "Linux" ]]; then
   threads="$(awk '/^Threads:/ {print $2}' "/proc/${DAEMON_PID}/status")"
 fi
 
-step "stop (first daemon)"; "$CLI_BIN" stop >/dev/null
+step "stop (first daemon)"; run_cli "stop (first daemon)" "$CLI_BIN" stop >/dev/null
 wait "$DAEMON_PID"
 DAEMON_PID=""
 
@@ -143,6 +160,10 @@ check_le() {
     failed=1
   fi
   rows+=("| ${label} | ${measured} ${unit} | <= ${limit} ${unit} | ${status} |")
+}
+
+check_anon() {  # check_anon <label> <pid>; Linux only
+  check_le "$1" "$(awk '/^RssAnon:/ {print $2}' "/proc/$2/status")" "$MAX_ANON_KIB" "KiB"
 }
 
 check_eq() {
@@ -160,6 +181,7 @@ check_le "\`deskweave\` file size" "$cli_bytes" "$MAX_CLI_BYTES" "bytes"
 check_le "\`deskweaved\` RSS after 10 s idle" "$rss_kib" "$MAX_RSS_KIB" "KiB"
 check_le "\`deskweaved\` CPU time over 30 s idle" "$cpu_delta_ms" "$MAX_CPU_MS" "ms"
 if [[ "$OS" == "Linux" ]]; then
+  check_le "\`deskweaved\` own memory after 10 s idle" "$anon_kib" "$MAX_ANON_KIB" "KiB"
   check_eq "\`deskweaved\` thread count" "$threads" 1
 else
   rows+=("| \`deskweaved\` thread count | n/a | not checked | ok |")
@@ -185,7 +207,24 @@ clip_cleanup() {
   fi
   rm -rf "$TMP_CLIP"
 }
-trap 'clip_cleanup; cleanup' EXIT
+
+TMP_KVM=""
+KVM_DAEMON_PID=""
+KVM_XVFB_PID=""
+kvm_cleanup() {
+  if [[ -n "${KVM_DAEMON_PID:-}" ]] && kill -0 "$KVM_DAEMON_PID" 2>/dev/null; then
+    kill "$KVM_DAEMON_PID" 2>/dev/null || true
+    wait "$KVM_DAEMON_PID" 2>/dev/null || true
+  fi
+  if [[ -n "${KVM_XVFB_PID:-}" ]] && kill -0 "$KVM_XVFB_PID" 2>/dev/null; then
+    kill "$KVM_XVFB_PID" 2>/dev/null || true
+    wait "$KVM_XVFB_PID" 2>/dev/null || true
+  fi
+  if [[ -n "${TMP_KVM:-}" ]]; then
+    rm -rf "$TMP_KVM"
+  fi
+}
+trap 'kvm_cleanup; clip_cleanup; cleanup' EXIT
 
 if [[ "$OS" == "Linux" ]]; then
   if command -v Xvfb >/dev/null 2>&1; then
@@ -234,13 +273,17 @@ if [[ -n "${CLIP_DAEMON_PID:-}" ]]; then
 
   wait_ready "${DAEMON_LOG}.clip" "$CLIP_DAEMON_PID"
   step "clipboard (sync-on daemon)"
-  clip_status="$(DESKWEAVE_RUNTIME_DIR="$CLIP_RT" DESKWEAVE_CONFIG_DIR="$CLIP_CFG" DESKWEAVE_DATA_DIR="$CLIP_DATA" "$CLI_BIN" clipboard)"
+  clip_status="$(DESKWEAVE_RUNTIME_DIR="$CLIP_RT" DESKWEAVE_CONFIG_DIR="$CLIP_CFG" DESKWEAVE_DATA_DIR="$CLIP_DATA" "$CLI_BIN" clipboard)" || {
+    echo "error: CLI command failed: deskweave clipboard (sync-on daemon)" >&2
+    exit 1
+  }
   echo "sync-on clipboard: ${clip_status}" >&2
   if [[ "$OS" == "Linux" ]]; then
     sleep 10
     clip_rss_kib="$(ps -o rss= -p "$CLIP_DAEMON_PID" | tr -d '[:space:]')"
     clip_threads="$(awk '/^Threads:/ {print $2}' "/proc/${CLIP_DAEMON_PID}/status")"
     check_le "RSS with clipboard sync on, no peers" "$clip_rss_kib" "$MAX_RSS_KIB" "KiB"
+    check_anon "Own memory with clipboard sync on, no peers" "$CLIP_DAEMON_PID"
     check_eq "\`deskweaved\` thread count (clipboard sync on)" "$clip_threads" 1
   else
     clip_cpu_before="$(read_cpu_ms "$CLIP_DAEMON_PID")"
@@ -250,9 +293,77 @@ if [[ -n "${CLIP_DAEMON_PID:-}" ]]; then
     check_le "CPU time over 30 s (clipboard sync on, no peers)" "$clip_cpu_delta_ms" "$MAX_CPU_MS" "ms"
   fi
 
-  DESKWEAVE_RUNTIME_DIR="$CLIP_RT" DESKWEAVE_CONFIG_DIR="$CLIP_CFG" DESKWEAVE_DATA_DIR="$CLIP_DATA" "$CLI_BIN" stop >/dev/null
+  run_cli "stop (sync-on daemon)" env DESKWEAVE_RUNTIME_DIR="$CLIP_RT" DESKWEAVE_CONFIG_DIR="$CLIP_CFG" DESKWEAVE_DATA_DIR="$CLIP_DATA" "$CLI_BIN" stop >/dev/null
   wait "$CLIP_DAEMON_PID"
   CLIP_DAEMON_PID=""
+fi
+
+# Third measurement (Linux): mouse and keyboard receiving on, no session.
+if [[ "$OS" == "Linux" ]]; then
+  if command -v Xvfb >/dev/null 2>&1; then
+    TMP_KVM="$(mktemp -d /tmp/dwb-kvm.XXXXXX)"
+    KVM_RT="${TMP_KVM}/runtime"
+    KVM_CFG="${TMP_KVM}/config"
+    KVM_DATA="${TMP_KVM}/data"
+    KVM_SOCK="${KVM_RT}/ctl.sock"
+    mkdir -p "$KVM_CFG"
+    printf '{"kvm":{"receive":true}}\n' > "${KVM_CFG}/config.json"
+
+    KVM_DISP=":96"
+    Xvfb "$KVM_DISP" -screen 0 640x480x24 -nolisten tcp >/dev/null 2>&1 &
+    KVM_XVFB_PID=$!
+    for _ in $(seq 1 100); do
+      [[ -S "/tmp/.X11-unix/X96" ]] && break
+      sleep 0.05
+    done
+    env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE -u DBUS_SESSION_BUS_ADDRESS DISPLAY="$KVM_DISP" \
+      DESKWEAVE_RUNTIME_DIR="$KVM_RT" \
+      DESKWEAVE_CONFIG_DIR="$KVM_CFG" \
+      DESKWEAVE_DATA_DIR="$KVM_DATA" \
+      DESKWEAVE_DISCOVERY_TARGETS="" \
+      "$DAEMON_BIN" >"${DAEMON_LOG}.kvm" 2>&1 &
+    KVM_DAEMON_PID=$!
+
+    for _ in $(seq 1 100); do
+      if [[ -S "$KVM_SOCK" ]]; then
+        break
+      fi
+      if ! kill -0 "$KVM_DAEMON_PID" 2>/dev/null; then
+        echo "error: kvm-on deskweaved exited before creating ${KVM_SOCK}" >&2
+        exit 1
+      fi
+      sleep 0.05
+    done
+    if [[ ! -S "$KVM_SOCK" ]]; then
+      echo "error: timed out waiting for kvm-on ${KVM_SOCK}" >&2
+      exit 1
+    fi
+
+    wait_ready "${DAEMON_LOG}.kvm" "$KVM_DAEMON_PID"
+    step "kvm (receive-on daemon)"
+    for _ in $(seq 1 50); do  # the backend opens in the background
+      kvm_status="$(DESKWEAVE_RUNTIME_DIR="$KVM_RT" DESKWEAVE_CONFIG_DIR="$KVM_CFG" DESKWEAVE_DATA_DIR="$KVM_DATA" "$CLI_BIN" kvm)" || {
+        echo "error: CLI command failed: deskweave kvm (receive-on daemon)" >&2
+        exit 1
+      }
+      [[ "$kvm_status" == *"backend x11"* ]] && break
+      sleep 0.1
+    done
+    echo "receive-on kvm: ${kvm_status}" >&2
+    [[ "$kvm_status" == *"backend x11"* ]] || { echo "error: receiving did not start" >&2; exit 1; }
+    sleep 10
+    kvm_rss_kib="$(ps -o rss= -p "$KVM_DAEMON_PID" | tr -d '[:space:]')"
+    kvm_threads="$(awk '/^Threads:/ {print $2}' "/proc/${KVM_DAEMON_PID}/status")"
+    check_le "RSS with mouse and keyboard receiving on, no session" "$kvm_rss_kib" "$MAX_RSS_KIB" "KiB"
+    check_anon "Own memory with mouse and keyboard receiving on, no session" "$KVM_DAEMON_PID"
+    check_eq "\`deskweaved\` thread count (KVM receive on)" "$kvm_threads" 1
+
+    run_cli "stop (kvm-on daemon)" env DESKWEAVE_RUNTIME_DIR="$KVM_RT" DESKWEAVE_CONFIG_DIR="$KVM_CFG" DESKWEAVE_DATA_DIR="$KVM_DATA" "$CLI_BIN" stop >/dev/null
+    wait "$KVM_DAEMON_PID"
+    KVM_DAEMON_PID=""
+  else
+    rows+=("| RSS with mouse and keyboard receiving on, no session | skipped (no Xvfb) | <= ${MAX_RSS_KIB} KiB | ok |")
+  fi
 fi
 
 table="$(printf '%s\n' \

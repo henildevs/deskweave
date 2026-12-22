@@ -20,12 +20,21 @@ pub const TYPE_PING: &str = "kdeconnect.ping";
 pub const TYPE_CLIPBOARD: &str = "kdeconnect.clipboard";
 pub const TYPE_CLIPBOARD_CONNECT: &str = "kdeconnect.clipboard.connect";
 pub const TYPE_CLIPBOARD_FILE: &str = "kdeconnect.clipboard.file";
+pub const TYPE_KVM_ENTER: &str = "deskweave.kvm.enter";
+pub const TYPE_KVM_LEAVE: &str = "deskweave.kvm.leave";
+pub const TYPE_KVM_EVENTS: &str = "deskweave.kvm.events";
+pub const TYPE_KVM_MOVE: &str = "deskweave.kvm.move";
+pub const TYPE_KVM_LANE: &str = "deskweave.kvm.lane";
 
 pub const CAPABILITIES: &[&str] = &[
     TYPE_PING,
     TYPE_CLIPBOARD,
     TYPE_CLIPBOARD_CONNECT,
     TYPE_CLIPBOARD_FILE,
+    TYPE_KVM_ENTER,
+    TYPE_KVM_LEAVE,
+    TYPE_KVM_EVENTS,
+    TYPE_KVM_MOVE,
 ];
 
 const FORBIDDEN_NAME_CHARS: &[char] = &[
@@ -175,6 +184,12 @@ impl Packet {
         let mut body = Map::new();
         body.insert("filename".to_owned(), json!(filename));
         Self::new(TYPE_CLIPBOARD_FILE, body)
+    }
+
+    pub fn kvm_lane(lane_port: u16) -> Self {
+        let mut body = Map::new();
+        body.insert("lanePort".to_owned(), json!(lane_port));
+        Self::new(TYPE_KVM_LANE, body)
     }
 
     pub fn payload_port(&self) -> Option<u16> {
@@ -392,7 +407,11 @@ mod tests {
                 "kdeconnect.ping",
                 "kdeconnect.clipboard",
                 "kdeconnect.clipboard.connect",
-                "kdeconnect.clipboard.file"
+                "kdeconnect.clipboard.file",
+                "deskweave.kvm.enter",
+                "deskweave.kvm.leave",
+                "deskweave.kvm.events",
+                "deskweave.kvm.move"
             ])
         );
         assert_eq!(
@@ -401,7 +420,11 @@ mod tests {
                 "kdeconnect.ping",
                 "kdeconnect.clipboard",
                 "kdeconnect.clipboard.connect",
-                "kdeconnect.clipboard.file"
+                "kdeconnect.clipboard.file",
+                "deskweave.kvm.enter",
+                "deskweave.kvm.leave",
+                "deskweave.kvm.events",
+                "deskweave.kvm.move"
             ])
         );
         assert!(enc.is_valid_identity());

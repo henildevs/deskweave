@@ -122,10 +122,14 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 
 ## 5. Runtime and code rules
 
-- **Threads:** one OS thread on Linux, always (the budget checks it). macOS gets exactly one
-  more while mouse and keyboard sharing is on: its input tap must answer every system input event
-  promptly, so it runs on its own CFRunLoop thread (plan 04c), sleeping at 0 CPU. Nothing else
-  may add a thread.
+- **Threads:** one OS thread on Linux, always (the budget checks it). Exceptions:
+  1. macOS gets exactly one more while mouse and keyboard sharing is on: its input tap must answer
+     every system input event promptly, so it runs on its own CFRunLoop thread (plan 04c),
+     sleeping at 0 CPU.
+  2. Linux, RemoteDesktop portal fallback only: zbus may start short-lived tokio blocking-pool
+     threads while connecting to D-Bus; X11 and wlroots stay at one thread. (Those threads exit
+     after 10 s idle; the budget's thread check stays as it is.)
+  Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread; there is no blocking pool by design.
 - **No polling** where an event source exists. No timer ticks faster than once per second
@@ -207,7 +211,9 @@ goes over. The numbers live only in that script. Each plan says whether it chang
 budget is raised only by the architect, in the plan, with the reason.
 
 What it measures: stripped binary size, memory (RSS) after 10 s idle, CPU time used over 30 s
-idle, and on Linux the thread count.
+idle, and on Linux the thread count and the memory the daemon allocated itself (`RssAnon`). That
+last one is the strict limit. Total RSS also counts code pages, which the system shares and can
+drop, and varies from run to run; its limit is a backstop.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
 settings window under 30 MB; nothing at all for the media process while no session runs.
@@ -231,3 +237,13 @@ unless the plan says so.
 GPL-3.0-only, because we may copy from TwinDesk (GPL-3.0-only). Every source file starts with
 `// SPDX-License-Identifier: GPL-3.0-only`. `deny.toml` keeps every dependency on a licence
 compatible with that.
+
+## 12. Known limitations
+
+- **macOS injection (plan 04a, for 04c to solve):** Lan Mouse's `input-emulation` calls
+  `get_mouse_location().unwrap()`. If macOS cannot tell the pointer position, that stops the
+  daemon, because release builds abort on panic.
+- **Wayland RemoteDesktop restore token (plan 04a):** Lan Mouse's `input-emulation` (`libei`
+  backend) hardcodes its restore-token file to `$XDG_CACHE_HOME/lan-mouse/remote-desktop.token`
+  without mode `0600` instead of `data_dir()/kvm-restore-token` (`0600`). Replacing `input-emulation`'s
+  portal setup with our own portal client would fix both the path and file mode.

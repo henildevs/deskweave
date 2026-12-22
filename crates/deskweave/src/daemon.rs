@@ -18,16 +18,17 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UdpSocket, UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::mpsc;
 #[cfg(target_os = "macos")]
 use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, LocalSet};
 
 use crate::clipboard::{self, Backend as ClipboardBackend};
-use crate::devices::{ClipboardEvent, LinkMsg, Registry};
+use crate::devices::{ClipboardEvent, KvmEvent, LinkMsg, Registry};
 use crate::discovery;
 use crate::fsutil;
 use crate::identity;
+use crate::kvm::{self, KvmCtl, KvmManager};
 use crate::link::{self, LinkContext, ReadLine, read_line_limited};
 use crate::mdns::{self, MdnsService};
 use crate::netif::{self, Adapter};
@@ -550,6 +551,29 @@ struct AppState {
     udp_socket: Rc<UdpSocket>,
     link_ctx: Rc<LinkContext>,
     clipboard: ClipboardController,
+    kvm_ctl_tx: mpsc::UnboundedSender<KvmCtl>,
+}
+
+/// How long `kvm receive on` waits for the backend before it answers "starting". Shorter than the
+/// CLI's own timeout.
+const KVM_START_WAIT: Duration = Duration::from_secs(2);
+
+async fn kvm_status(app: &AppState) -> Option<Value> {
+    let (tx, rx) = oneshot::channel();
+    app.kvm_ctl_tx.send(KvmCtl::Status(tx)).ok()?;
+    rx.await.ok()
+}
+
+/// Turns receiving on or off and returns the status. `None`: the daemon is stopping.
+async fn kvm_set_receive(app: &AppState, enable: bool) -> Option<Value> {
+    let (reply, rx) = oneshot::channel();
+    app.kvm_ctl_tx
+        .send(KvmCtl::SetReceive { enable, reply })
+        .ok()?;
+    match tokio::time::timeout(KVM_START_WAIT, rx).await {
+        Ok(status) => status.ok(),
+        Err(_) => kvm_status(app).await,
+    }
 }
 
 fn current_targets(app: &AppState) -> Vec<SocketAddr> {
@@ -909,6 +933,42 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
 
             (ipc::ok(req.id, app.clipboard.status_json()), false)
         }
+        "kvm" => {
+            let status = if let Some(val) = req.args.get("receive") {
+                let Some(enable) = val.as_bool() else {
+                    return (
+                        ipc::err(req.id, ErrorCode::BadArgs, "'receive' must be a boolean"),
+                        false,
+                    );
+                };
+                // Off takes effect even if the setting cannot be saved.
+                let stopped = if enable {
+                    None
+                } else {
+                    kvm_set_receive(&app, false).await
+                };
+                if let Err(e) = identity::update_kvm_config(
+                    &app.config_dir,
+                    identity::KvmConfig { receive: enable },
+                ) {
+                    return (ipc::err(req.id, ErrorCode::BadState, e.0), false);
+                }
+                if enable {
+                    kvm_set_receive(&app, true).await
+                } else {
+                    stopped
+                }
+            } else {
+                kvm_status(&app).await
+            };
+            match status {
+                Some(status) => (ipc::ok(req.id, status), false),
+                None => (
+                    ipc::err(req.id, ErrorCode::BadState, "daemon is stopping"),
+                    false,
+                ),
+            }
+        }
         other => {
             let truncated: String = other.chars().take(UNKNOWN_CMD_LIMIT).collect();
             (
@@ -1069,8 +1129,11 @@ async fn serve(
 
     let device_id = identity.device_id.clone();
     let (clip_event_tx, mut clip_event_rx) = mpsc::unbounded_channel::<ClipboardEvent>();
+    let (kvm_event_tx, mut kvm_event_rx) = mpsc::unbounded_channel::<KvmEvent>();
+    let (kvm_ctl_tx, mut kvm_ctl_rx) = mpsc::unbounded_channel::<KvmCtl>();
     let mut reg = Registry::new(trust, &identity);
     reg.set_clipboard_tx(clip_event_tx);
+    reg.set_kvm_tx(kvm_event_tx);
     let registry = Rc::new(RefCell::new(reg));
     let link_ctx = Rc::new(LinkContext {
         identity: Rc::new(identity),
@@ -1085,6 +1148,11 @@ async fn serve(
     let clipboard_ctrl = ClipboardController::new(user_cfg.clipboard, payload_state);
     if user_cfg.clipboard.sync {
         clipboard_ctrl.start_backend(&link_ctx);
+    }
+
+    let mut kvm_mgr = KvmManager::new(kvm_ctl_tx.clone());
+    if user_cfg.kvm.receive {
+        kvm_mgr.start_receiving();
     }
 
     let initial_adapters = netif::adapters();
@@ -1110,6 +1178,7 @@ async fn serve(
         udp_socket: Rc::clone(&udp_socket),
         link_ctx: Rc::clone(&link_ctx),
         clipboard: clipboard_ctrl,
+        kvm_ctl_tx,
     });
 
     let start_targets = current_targets(&app);
@@ -1171,7 +1240,11 @@ async fn serve(
         cfg.udp_port,
     );
 
+    let mut lane_buf = vec![0u8; kvm::lane::MAX_DATAGRAM_LEN + 1];
+
     loop {
+        let lane_sock = kvm_mgr.lane_socket.clone();
+        let kvm_deadline = kvm_mgr.next_timer_deadline();
         tokio::select! {
             accepted = listener.accept() => {
                 match accepted {
@@ -1200,12 +1273,45 @@ async fn serve(
             Some(ev) = clip_event_rx.recv() => {
                 app.clipboard.handle_event(ev, &link_ctx);
             }
+            Some(ev) = kvm_event_rx.recv() => {
+                match ev {
+                    KvmEvent::PeerReady { device_id, link_id, peer_ip, lane_keys } => {
+                        kvm_mgr.on_peer_ready(device_id, link_id, peer_ip, lane_keys).await;
+                    }
+                    KvmEvent::Unpaired { device_id } => {
+                        kvm_mgr.on_unpaired(&device_id).await;
+                    }
+                    KvmEvent::LinkLost { device_id } => {
+                        kvm_mgr.on_link_lost(&device_id).await;
+                    }
+                    KvmEvent::IncomingPacket { device_id, packet } => {
+                        let reply_tx = link_ctx
+                            .registry
+                            .borrow()
+                            .devices
+                            .get(&device_id)
+                            .and_then(|d| d.link.as_ref())
+                            .map(|l| l.tx.clone());
+                        kvm_mgr.handle_packet(&device_id, packet, reply_tx).await;
+                    }
+                }
+            }
+            Some(ctl) = kvm_ctl_rx.recv() => {
+                kvm_mgr.handle_ctl(ctl).await;
+            }
+            Some((n, from)) = recv_lane(&lane_sock, &mut lane_buf) => {
+                kvm_mgr.handle_datagram(&lane_buf[..n], from).await;
+            }
+            () = wait_deadline(kvm_deadline) => {
+                kvm_mgr.on_tick().await;
+            }
             () = shutdown.wait() => break,
             _ = sigterm.recv() => break,
             _ = sigint.recv() => break,
         }
     }
 
+    kvm_mgr.stop_receiving().await;
     app.clipboard.stop_backend();
 
     if let Some(ref svc) = mdns_svc {
@@ -1221,6 +1327,20 @@ async fn serve(
     }
     info!("stopped");
     0
+}
+
+async fn recv_lane(sock: &Option<Rc<UdpSocket>>, buf: &mut [u8]) -> Option<(usize, SocketAddr)> {
+    match sock {
+        Some(s) => s.recv_from(buf).await.ok(),
+        None => std::future::pending().await,
+    }
+}
+
+async fn wait_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+        None => std::future::pending().await,
+    }
 }
 
 trait CertClone {

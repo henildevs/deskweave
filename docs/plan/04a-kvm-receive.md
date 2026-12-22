@@ -49,6 +49,16 @@ Also in this plan, from the review of PR #12: the CLI's timeout message.
 | Default | receiving is **off**: `"kvm": {"receive": false}` |
 | Threads | none added on Linux (budget run proves it with receiving on under Xvfb); see `docs/architecture.md` for macOS |
 
+**Changed in the PR #14 review.** Where this differs from the first version of this plan:
+- moves are numbered, and moves and events name what was sent before them (TwinDesk's `mn` and
+  `es`); a gap in the events is filled by TLS instead of being skipped after 100 ms;
+- routes only go up on a link; TLS 1.2 links have no lane;
+- any packet from the sender counts against the 3 s silence, not only moves and events;
+- the backend opens in the background, and X11 is no fallback inside a Wayland session;
+- `remote_desktop_portal` is not needed, `libei` is enough;
+- memory: a strict 1 MiB for what the daemon allocates itself (`RssAnon`), and 7 MiB total as a
+  backstop. The portal code adds about 1 MiB of code pages, which the system can drop at any time.
+
 ## Wire: session packets (TLS)
 
 All only from **paired** devices and only while `kvm.receive` is on; otherwise drop with a `debug`
@@ -60,10 +70,10 @@ log. Our encrypted identity lists `deskweave.kvm.enter`, `deskweave.kvm.leave`,
 | `deskweave.kvm.enter` | `{"route": u32, "edge": "left"|"right"|"top"|"bottom", "position": 0.0..1.0, "lanePort": u16}` | the sender's pointer enters this screen at that edge, at that fraction along it; motion for `route` follows. `lanePort` is the **sender's** lane UDP port |
 | `deskweave.kvm.leave` | `{"route": u32}` | the session ends: release everything pressed for that route |
 | `deskweave.kvm.events` | `{"route": u32, "events": [Event...]}` | the same events as the lane's EVENTS (JSON form below), sent on TLS too for reliability |
-| `deskweave.kvm.move` | `{"route": u32, "dx": f64, "dy": f64}` | running totals, used only while the lane is not working |
+| `deskweave.kvm.move` | `{"route": u32, "moveSeq": u32, "dx": f64, "dy": f64}` | running totals, used only while the lane is not working |
 | `deskweave.kvm.lane` | `{"lanePort": u16}` | the receiver's reply to `enter`: its own lane port |
 
-Event, JSON form: `{"seq": u32, "fence": [dx, dy], "button": {"code": u16, "pressed": bool}}`,
+Event, JSON form: `{"seq": u32, "moveSeq": u32, "fence": [dx, dy], "button": {"code": u16, "pressed": bool}}`,
 or `"key": {...}` with the same fields, or `"scroll": {"axis": "vertical"|"horizontal", "v120": i32}`,
 or `"scrollSmooth": {"axis": ..., "value": f64}`. Codes are Linux evdev codes (`BTN_LEFT` = 272,
 `KEY_A` = 30) on every platform; macOS maps them in 04c.
@@ -98,14 +108,14 @@ is not 1, whose type is unknown, or whose sequence number is a repeat or older t
 minus 64 (a 64-slot replay window).
 
 **Bodies** (all little-endian):
-- MOVE: `route u32`, `dx f64`, `dy f64`: running totals of motion since `enter` for that route.
+- MOVE: `route u32`, `move_seq u32`, `event_seq u32`, `dx f64`, `dy f64`: running totals of motion
+  since `enter` for that route. The order rules are in `docs/protocol.md`.
   The receiver injects `total - last_applied_total`, so lost or repeated MOVEs do no harm.
-- EVENTS: `route u32`, `count u8` (1..8), then `count` events, each: `seq u32`, `fence_dx f64`,
+- EVENTS: `route u32`, `count u8` (1..8), then `count` events, each: `seq u32`, `move_seq u32`, `fence_dx f64`,
   `fence_dy f64`, `kind u8`, then by kind: 1 BUTTON `code u16, pressed u8`; 2 KEY
   `code u16, pressed u8`; 3 SCROLL `axis u8 (0 vertical, 1 horizontal), v120 i32`;
   4 SCROLL_SMOOTH `axis u8, value f64`. Senders repeat recent events; the receiver applies each
-  `seq` once, in order (holding later ones until earlier ones arrive, for at most 100 ms, then
-  skipping the gap), and before applying an event first injects motion up to its fence
+  `seq` once, in order (holding later ones until earlier ones arrive, on the lane or on TLS), and before applying an event first injects motion up to its fence
   (so a click never lands before the motion that preceded it).
 - PING / PONG: `t_us u64`. A receiver answers PING with PONG carrying the same `t_us`.
 
@@ -114,8 +124,8 @@ minus 64 (a 64-slot replay window).
 
 | Case | Body (hex) | Datagram (hex) |
 |---|---|---|
-| MOVE, seq 1, route 7, dx 12.5, dy -3.25 | `0700000000000000000029400000000000000ac0` | `445701010100000000000000e29775307ec11e085e9d6636ed53b2f6697d374fc31ba05d7df170705d6416f70ceceace` |
-| EVENTS, seq 2, route 7, one event: seq 1, fence (12.5, -3.25), KEY 30 pressed | `07000000010100000000000000000029400000000000000ac0021e0001` | `4457010202000000000000009462c50c71c2cb954f19383f58f3daaa9e62833e71796aad6c65c0bc0d9e94fba7255b9a39dcf37e6c019c71b7` |
+| MOVE, seq 1, route 7, move 3, after event 1, dx 12.5, dy -3.25 | `07000000030000000100000000000000000029400000000000000ac0` | `445701010100000000000000e29775307dc11e085f9d4f76ed53b2f6697d14cf960c3a61561efadb82a7145c6720d0159748938f7b1a097b` |
+| EVENTS, seq 2, route 7, one event: seq 1, fence move 3 at (12.5, -3.25), KEY 30 pressed | `0700000001010000000300000000000000000029400000000000000ac0021e0001` | `4457010202000000000000009462c50c71c2cb954f1a383f58f3da83de62831731796aa7ac67deb6cc1d3ff24be6d7b41478406644ed9305ea2bf1a3e4` |
 | PING, seq 3, t_us 1234567 | `87d6120000000000` | `44570103030000000000000069678f32ab4260bf3ae386896692b588cdafe1ff2dd9e8f8` |
 
 Flipping any bit of a datagram must make decoding fail.
@@ -163,7 +173,7 @@ exiting.
 
 | Crate | Version | Features | Target |
 |---|---|---|---|
-| `input-emulation` | git `https://github.com/feschber/lan-mouse`, `rev = "e2b0f9b423b23bf9e9603422eda9872f4dd577ee"` | `default-features = false`, features `wlroots`, `libei`, `remote_desktop_portal` | Linux |
+| `input-emulation` | git `https://github.com/feschber/lan-mouse`, `rev = "e2b0f9b423b23bf9e9603422eda9872f4dd577ee"` | `default-features = false`, features `wlroots`, `libei` | Linux |
 | `input-emulation` | same git rev | `default-features = false` | macOS |
 | `input-event` | same git rev | `default-features = false` | all |
 | `x11rb` | `=0.14.0` (existing) | add `xtest`, `randr` | Linux |
@@ -180,7 +190,7 @@ the crate name.
 2. Replay window: repeats and anything older than newest minus 64 are dropped; a datagram within the
    window but out of order is accepted once.
 3. Motion totals: repeated and lost MOVEs inject the right deltas; a new route starts from zero.
-4. Events: applied once, in order; a gap is held for at most 100 ms then skipped; a fence injects
+4. Events: applied once, in order; a gap is held until TLS fills it or passes it; a fence injects
    pending motion first.
 5. Release: `leave`, a new `enter`, link loss, receive turned off, and 3 s of silence with keys held
    all release every pressed key and button, exactly once each.
@@ -210,7 +220,7 @@ the crate name.
   `DESKWEAVE_TEST_KVM=x11`, and inside headless sway with `DESKWEAVE_TEST_KVM=wayland`.
 - `macos-intel` job: unit tests only (CI cannot grant Accessibility).
 - Budget: add "RSS with mouse and keyboard receiving on, no session" on Linux under Xvfb (limit:
-  the same 6 MiB) and its thread count (= 1).
+  see `scripts/budget.sh`) and its thread count (= 1).
 
 ## Done when
 

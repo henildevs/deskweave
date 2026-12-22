@@ -62,10 +62,16 @@ impl Default for ClipboardConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KvmConfig {
+    pub receive: bool,
+}
+
 pub struct Config {
     pub announce_to: Vec<String>,
     pub mdns: bool,
     pub clipboard: ClipboardConfig,
+    pub kvm: KvmConfig,
 }
 
 impl Default for Config {
@@ -74,6 +80,7 @@ impl Default for Config {
             announce_to: Vec::new(),
             mdns: true,
             clipboard: ClipboardConfig::default(),
+            kvm: KvmConfig::default(),
         }
     }
 }
@@ -117,6 +124,16 @@ fn is_default_clipboard(v: &ClipboardConfigFile) -> bool {
     !v.sync && !v.send_concealed && !v.images && v.max_image_mb == DEFAULT_MAX_IMAGE_MB
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct KvmConfigFile {
+    #[serde(default)]
+    receive: bool,
+}
+
+fn is_default_kvm(v: &KvmConfigFile) -> bool {
+    !v.receive
+}
+
 #[derive(Serialize, Deserialize)]
 struct ConfigFile {
     #[serde(rename = "deviceName")]
@@ -127,6 +144,8 @@ struct ConfigFile {
     mdns: bool,
     #[serde(default, skip_serializing_if = "is_default_clipboard")]
     clipboard: ClipboardConfigFile,
+    #[serde(default, skip_serializing_if = "is_default_kvm")]
+    kvm: KvmConfigFile,
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -228,6 +247,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
             announce_to: Vec::new(),
             mdns: true,
             clipboard: ClipboardConfigFile::default(),
+            kvm: KvmConfigFile::default(),
         };
         let bytes = serde_json::to_vec_pretty(&cfg)
             .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
@@ -265,6 +285,9 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
             images: parsed.clipboard.images,
             max_image_mb: parsed.clipboard.max_image_mb,
         },
+        kvm: KvmConfig {
+            receive: parsed.kvm.receive,
+        },
     };
     let clean = parsed
         .device_name
@@ -281,11 +304,10 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
     Ok((clean, user_cfg))
 }
 
-/// Updates only the `clipboard` key in `config.json` atomically (`0600`),
-/// preserving every other field including unknown fields.
-pub fn update_clipboard_config(
+fn update_config_section(
     config_dir: &Path,
-    clipboard: ClipboardConfig,
+    key: &str,
+    value: serde_json::Value,
 ) -> Result<(), IdentityError> {
     let cfg_path = config_dir.join("config.json");
     let mut map = if cfg_path.exists() {
@@ -306,20 +328,42 @@ pub fn update_clipboard_config(
         serde_json::Map::new()
     };
 
-    map.insert(
-        "clipboard".to_owned(),
+    map.insert(key.to_owned(), value);
+    let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(map))
+        .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
+    fsutil::write_private(&cfg_path, &bytes)
+        .map_err(|e| IdentityError(format!("failed to write {}: {e}", cfg_path.display())))?;
+    Ok(())
+}
+
+/// Updates only the `clipboard` key in `config.json` atomically (`0600`),
+/// preserving every other field including unknown fields.
+pub fn update_clipboard_config(
+    config_dir: &Path,
+    clipboard: ClipboardConfig,
+) -> Result<(), IdentityError> {
+    update_config_section(
+        config_dir,
+        "clipboard",
         serde_json::json!({
             "sync": clipboard.sync,
             "sendConcealed": clipboard.send_concealed,
             "images": clipboard.images,
             "maxImageMB": clipboard.max_image_mb,
         }),
-    );
-    let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(map))
-        .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
-    fsutil::write_private(&cfg_path, &bytes)
-        .map_err(|e| IdentityError(format!("failed to write {}: {e}", cfg_path.display())))?;
-    Ok(())
+    )
+}
+
+/// Updates only the `kvm` key in `config.json` atomically (`0600`),
+/// preserving every other field including unknown fields.
+pub fn update_kvm_config(config_dir: &Path, kvm: KvmConfig) -> Result<(), IdentityError> {
+    update_config_section(
+        config_dir,
+        "kvm",
+        serde_json::json!({
+            "receive": kvm.receive,
+        }),
+    )
 }
 
 pub fn load_or_create_with_config(
