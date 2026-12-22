@@ -381,7 +381,8 @@ Control command `notifications`, with no argument or exactly one of: `{"receive"
 - `dismiss` always removes the entry here. It also sends `cancel` if `isClearable` is true and the
   device is connected; entries from a computer never have it. Dismissed while the
   phone is away, it comes back when the phone lists it again.
-- `items` holds the newest first, at most 50 for each device. `backend` is `dbus` or `none`, and `none` has a `reason`.
+- `items` holds the newest first, at most 50 for each device. `backend` is `dbus` or `none`, and
+  `none` has a `reason`.
 - Errors: `NotFound` for an unknown number; `BadState` when the device is not connected (except for
   `dismiss`), or the
   notification has no such button or no reply; `BadArgs` for an empty reply.
@@ -398,7 +399,7 @@ Control command `notifications`, with no argument or exactly one of: `{"receive"
 | macOS | yes | shown as `not built in` |
 
 - Turning `notifications-receive` off: closes our pop-ups (Linux), ends the fetches and the pop-up
-  task, closes D-Bus, and empties the list and the icon folder. The end of the program does the same.
+  task, closes D-Bus, and empties the list and the icon folder. The end of the program does it too.
 - Turning `notifications-send` off: closes the monitor connection.
 - Budget lines: see Budgets.
 - 08a: `notifications = []`, part of `full`; the backend is always `none`. 08b makes it
@@ -584,7 +585,7 @@ plugin for 08c.
 
 - GNOME and most small desktops have no reply field in notifications. There, replying needs the CLI
   until the settings window (06) can offer it.
-- A reply typed into a pop-up while the phone has no link is lost; the log says that nothing was sent.
+- A reply typed into a pop-up while the phone has no link is lost; the log says so.
 - A service that shows a pop-up later than 5 s after we asked: we do not know its number, so its
   buttons do nothing and we cannot close it.
 - Read in source only, not tried: `UNUserNotificationCenter` from a signed bundle.

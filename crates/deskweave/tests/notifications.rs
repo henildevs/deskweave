@@ -446,7 +446,11 @@ fn a_lost_link_keeps_the_list_until_the_phone_lists_it_again() {
     let daemon = start(&[("DESKWEAVE_NOTIFY_SYNC_MS", "400")]);
     cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
-    let news = |title: &str| json!({ "id": title, "title": title, "requestReplyId": title, "actions": ["Open"] });
+    let news = |title: &str| {
+        json!({
+            "id": title, "title": title, "requestReplyId": title, "actions": ["Open"],
+        })
+    };
     phone.send(news("read meanwhile"));
     phone.send(news("still there"));
     phone.sync();
@@ -935,7 +939,8 @@ mod pop_ups {
 
         let server = phone.serve(port, TINY_PNG);
         let body = json!({
-            "id": KEY, "appName": "Chat", "title": "Alice & <Bob>", "text": "Hi <b>you</b> & me\nbye",
+            "id": KEY, "appName": "Chat", "title": "Alice & <Bob>",
+            "text": "Hi <b>you</b> & me\nbye",
             "actions": ["Mark as read", "Mute"], "requestReplyId": "r1", "payloadHash": "../../x",
         });
         phone.offer(body, TINY_PNG.len(), port);
@@ -973,7 +978,11 @@ mod pop_ups {
         let desktop = Desktop::start(GNOME);
         let daemon = start(&desktop);
         let phone = Device::phone(&daemon, 1, "Phone");
-        let news = |text: &str, silent: bool| json!({ "id": KEY, "title": "Alice", "text": text, "silent": silent });
+        let news = |text: &str, silent: bool| {
+            json!({
+                "id": KEY, "title": "Alice", "text": text, "silent": silent,
+            })
+        };
         phone.send(news("one", false));
         assert_eq!(desktop.wait_for(1).id, 1);
         phone.send(news("one, again", true));
@@ -1055,7 +1064,11 @@ mod pop_ups {
         let desktop = Desktop::start(GNOME);
         let daemon = start(&desktop);
         let phone = Device::phone(&daemon, 1, "Phone");
-        let news = |label: &str, title: &str| json!({ "id": KEY, "title": title, "actions": [label], "silent": label != "Read\u{2063} 1" });
+        let news = |label: &str, title: &str| {
+            json!({
+                "id": KEY, "title": title, "actions": [label], "silent": label != "Read\u{2063} 1",
+            })
+        };
         for n in 1..=5 {
             phone.send(news(&format!("Read\u{2063} {n}"), "Alice"));
             let shown = desktop.wait_for(n);
@@ -1109,7 +1122,11 @@ mod pop_ups {
         let desktop = Desktop::start(PLASMA);
         let daemon = start(&desktop);
         let phone = Device::phone(&daemon, 1, "Phone");
-        let news = |text: &str, id: &str, silent: bool| json!({ "id": KEY, "title": "Alice", "text": text, "requestReplyId": id, "silent": silent });
+        let news = |text: &str, id: &str, silent: bool| {
+            json!({
+                "id": KEY, "title": "Alice", "text": text, "requestReplyId": id, "silent": silent,
+            })
+        };
         phone.send(news("hi", "r1", false));
         let shown = desktop.wait_for(1);
         assert_eq!(shown.actions, ["inline-reply", "Reply"]);
@@ -1142,7 +1159,12 @@ mod pop_ups {
         let mut desktop = Desktop::start(GNOME);
         let daemon = start(&desktop);
         let phone = Device::phone(&daemon, 1, "Phone");
-        let news = |text: &str| json!({ "id": KEY, "appName": "Chat", "text": text, "actions": ["Mute"], "requestReplyId": "r1" });
+        let news = |text: &str| {
+            json!({
+                "id": KEY, "appName": "Chat", "text": text, "actions": ["Mute"],
+                "requestReplyId": "r1",
+            })
+        };
         phone.send(news("a < b"));
         let shown = desktop.wait_for(1);
         assert_eq!(shown.actions, ["a0", "Mute"], "no field for a reply");
@@ -1377,7 +1399,8 @@ mod pop_ups {
         let mark = |what: &str| format!("{MARK}-{what}");
         phone.send(json!({
             "id": mark("id"), "appName": mark("app"), "title": mark("title"), "text": mark("text"),
-            "actions": [mark("button")], "requestReplyId": mark("reply"), "payloadHash": mark("hash"),
+            "actions": [mark("button")], "requestReplyId": mark("reply"),
+            "payloadHash": mark("hash"),
         }));
         assert!(desktop.wait_for(1).body.contains(MARK));
         wait_until("on screen", || items(&daemon)[0]["onScreen"] == true);

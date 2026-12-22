@@ -1345,7 +1345,11 @@ mod tests {
     fn an_icon_is_kept_while_its_hash_is() {
         let folder = tempfile::tempdir().expect("a folder");
         let files = || fs::read_dir(folder.path()).expect("list").count();
-        let news = |text: &str, hash: Value| json!({ "id": "a", "title": "x", "text": text, "payloadHash": hash });
+        let news = |text: &str, hash: Value| {
+            json!({
+                "id": "a", "title": "x", "text": text, "payloadHash": hash,
+            })
+        };
         let mut store = after(&[]);
         assert!(
             jobs(&mut store, news("1", json!("h1")), true).is_empty(),
