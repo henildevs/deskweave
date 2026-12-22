@@ -1,6 +1,6 @@
 # 04b: Mouse and keyboard, capturing on Linux
 
-Revision 2. Rewritten after the gate 0 plan review (see `docs/review.md`).
+Revision 3. Rewritten after the gate 0 plan review and its re-check (see `docs/review.md`).
 
 ## Goal
 
@@ -73,11 +73,11 @@ and Linux can drive a Mac (a Mac can already receive after 04a). Mac capture is 
 | Topic | Decision |
 |---|---|
 | Layout | one neighbour per edge: `"kvm": {"send": false, "neighbours": {"right": "<deviceId>"}}`; edges `left`, `right`, `top`, `bottom` of the whole desktop |
-| X11 capture | our own, on a **new** `x11rb` connection opened only while sending is on; barriers (XFixes) and XI 2.3 barrier events; XI raw events only while driving |
+| X11 capture | our own, on a **new** `x11rb` connection, open while sending is on or while driven; barriers (XFixes) and XI 2.3 barrier events; XI raw events only while driving |
 | Wayland capture | Lan Mouse `input-capture` at the pinned rev, a git dependency with `default-features = false, features = ["libei", "layer_shell"]`; it picks the portal (GNOME 45+, KDE 6.1+, Hyprland) or layer-shell (sway and other wlroots) |
 | Edge rules | one pure `crossing` module used by both backends and both sides |
 | Way back | the **driven** computer detects its return edge with its own capture backend in "enter only" mode and sends `deskweave.kvm.return` |
-| Link health | TwinDesk's rules: the lane is down after 3 missed PONGs (fall back to TLS); go home after 2000 ms of silence from the peer; give up after 1000 ms if the peer does not accept |
+| Link health | TwinDesk's rules: the lane is down after 3 missed PONGs (fall back to TLS, with a TLS ping); go home after 2000 ms of silence from the peer; give up after 1000 ms if the peer does not accept |
 | Default | sending off; nothing is captured until sending is on and a connected neighbour is placed |
 | Threads | none added |
 
@@ -121,7 +121,8 @@ plus button and modifier state. These are TwinDesk's rules (`capture.c`):
   `enter` and used on return. On Wayland the position comes back as "1 px inside, where the
   capture began"; this is a documented limitation.
 - **Cursor lock:** TwinDesk's is a key (Scroll Lock) that blocks automatic crossing. Port it as
-  is: while Scroll Lock is on, do not cross.
+  is: while Scroll Lock is on, do not cross, and while driving, ignore `return` from the driven
+  side (TwinDesk `cursorlock.js`).
 
 ## Sending side
 
@@ -137,6 +138,8 @@ plus button and modifier state. These are TwinDesk's rules (`capture.c`):
     this is a documented limitation.
   - Recompute the barriers on RandR changes. If an armed edge disappears, go home.
   - At home and idle, no X events arrive and no timers run.
+  - While this computer is **driven**, edge detection at home is off (TwinDesk `capture.c`). This
+    stops its own sending barrier and its return barrier from both firing on a shared edge.
 - **Wayland:**
   - `CaptureEvent::Begin` arrives as soon as the pointer touches the edge, which is before
     resistance and dwell are met.
@@ -168,8 +171,11 @@ plus button and modifier state. These are TwinDesk's rules (`capture.c`):
 4. **Lane health.**
    - After 3 PING intervals without a PONG, the lane is down. Motion then goes as
      `deskweave.kvm.move` on TLS, and the lane keeps pinging to come back.
-   - Anything from the peer counts as liveness: a PONG, any `deskweave.kvm.*` packet, or a
-     KDE Connect keepalive.
+   - While the lane is down, A also sends `deskweave.kvm.ping {"route"}` on TLS every 500 ms,
+     and B answers `deskweave.kvm.pong {"route"}`. Add both to the capability lists and
+     `docs/protocol.md`. KDE Connect links have no app-level ping, so this is needed.
+   - Liveness is a lane PONG, a `deskweave.kvm.pong` or any other `deskweave.kvm.*` packet
+     from the peer.
    - If no `deskweave.kvm.lane` reply (the accept) comes within 1000 ms of `enter`, go home.
 
 ### Going home
@@ -184,8 +190,8 @@ Go home on any of these:
 - sending turned off;
 - the neighbour unplaced or unpaired;
 - the armed edge removed;
-- the grab lost to another app or a screen locker (X11 `FocusOut` with grab mode, or
-  `GrabNotify`);
+- the grab lost to another app (X11 `FocusOut` with mode `NotifyGrab` on the grab window).
+  While A holds the grab, a screen locker cannot lock; this is documented;
 - the portal deactivating, pointer lock being lost, or the capture stream ending or failing;
 - the daemon stopping.
 
@@ -210,17 +216,24 @@ Hotkeys are handled only while driving, and never forwarded:
 
 ## Receiving side additions (04a code)
 
-- **Return edge.** While driven, open the capture backend on the edge opposite the one entered
-  through, in "enter only" mode:
-  - X11: a barrier, watched, never grabbed. Injected relative motion hits it.
-  - Wayland: `create` at that edge, and on `Begin`, `release()` at once.
-  - Feed it into `crossing`, with the arrival guard. When it crosses, send
+- **Return edge.** The return edge is the one opposite the edge entered through. Create its
+  capture handle on the **first** enter, keep it while receiving is on, and rebuild it only when
+  the entered edge changes. On GNOME and KDE every new handle means a new portal session and a
+  new consent dialog, so never create and destroy it per crossing.
+  - X11: a barrier, watched, never grabbed. 04a's injected relative motion hits it, and the
+    barrier deltas feed `crossing`.
+  - Wayland: on `Begin`, call `release()` at once and mark the pointer as "at the return
+    edge". From then on, feed the outward part of the motion **B injects itself** into
+    `crossing`; TwinDesk feeds its return check the same way (`capture.c`). Moving 8 px or more
+    inward clears the mark.
+  - Apply the arrival guard. When `crossing` crosses, send
     `deskweave.kvm.return {"route": u32, "position": 0..1}` and release everything for that
     route.
   - Add the new packet to both capability lists and `docs/protocol.md`.
 - **Held keys must not time out.** 04a releases held keys after 3 s without moves or events.
-  With sender-side repeat this no longer fires while a key is held. Also have PING reset that
-  timer while any key or button is held, which covers a drag held without moving.
+  With sender-side repeat this no longer fires while a key is held. Also have a lane PING or a
+  `deskweave.kvm.ping` reset that timer while any key or button is held, which covers a drag
+  held still, on the lane and on the TLS fallback.
 - **Local input takes control back.** Real local input on the driven computer releases
   everything and sends `return` (TwinDesk `kvm.js`). Sources of local input:
   - X11: XI raw events from a device other than the XTest one.
@@ -233,15 +246,22 @@ Hotkeys are handled only while driving, and never forwarded:
 | Item | Version or source | Why |
 |---|---|---|
 | `input-capture` | git, Lan Mouse rev `e2b0f9b`, features `libei`, `layer_shell` | Wayland capture |
-| `tokio-util` | the version `input-capture` locks | pulled by `libei.rs` |
+| `tokio-util` | `=0.7.18` | pulled by `libei.rs` |
 | `wayland-protocols` feature `unstable` | the version already locked | needed by `layer_shell` |
-| `x11rb` features `xfixes`, `xinput`, `randr` | already a dependency | X11 capture |
+| `x11rb` feature `xinput` | added to the existing `=0.14.0` with `xfixes`, `xtest`, `randr` | barrier and raw events |
 
 The PR body lists the `cargo tree` difference.
 
-**Expected budgets** (Linux): binary under 6 MiB; idle RSS and idle CPU unchanged with sending
-off. If idle RSS fails, first make sure nothing from capture is set up while sending is off.
-Raise no limit without the architect.
+**Expected budgets** (Linux):
+- the binary grows by about 0.3 MB (layer-shell and the capture logic; the portal stack is
+  already linked) and stays under 6 MiB;
+- with sending off, idle RSS and CPU are **unchanged**: no capture code runs, no connection is
+  opened and nothing is allocated;
+- with sending on and idle at home, RSS rises by at most 256 KiB (the X11 connection and the
+  barriers).
+
+If idle RSS fails, first make sure nothing from capture is set up while sending is off. Raise
+no limit without the architect; the PR #14 review is also cutting the 04a idle RSS.
 
 ## First task: a spike (commit it as a test)
 
@@ -307,6 +327,12 @@ right of A:
 - [ ] At home and idle with sending on: no timers, no X events, and the budgets pass.
 - [ ] Every go-home path runs `go_home()` exactly once.
 - [ ] `docs/protocol.md` has `deskweave.kvm.return`.
-- [ ] `docs/architecture.md` lists the Wayland limitations: return position, held keys after
-  release, and local input on the driven side.
+- [ ] `docs/architecture.md` lists the limitations:
+  - Wayland: the return position;
+  - Wayland: held keys after `release()`;
+  - Wayland: local input on the driven side is not seen;
+  - Wayland: a receiver ignores the entry position, because 04a does not warp on Wayland;
+  - X11: absolute pointers never cross;
+  - X11: the screen cannot lock while driving.
+- [ ] The spike also proves 04a's own injected motion hits a return barrier.
 - [ ] The PR body has the TwinDesk test mapping for every file listed.
