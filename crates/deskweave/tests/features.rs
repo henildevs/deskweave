@@ -83,6 +83,12 @@ fn mdns_turns_off_and_on_while_running() {
     assert_eq!(state(&d, "mdns"), "off");
     assert_eq!(cli(&d, "feature on mdns"), (true, "mdns on".to_owned()));
     assert!(running());
+
+    assert!(cli(&d, "pause on").0);
+    assert!(!running(), "a pause stops everything");
+    assert_eq!(state(&d, "mdns"), "paused");
+    assert!(cli(&d, "pause off").0);
+    assert!(running());
 }
 
 /// A daemon that knows one paired computer, which is away.

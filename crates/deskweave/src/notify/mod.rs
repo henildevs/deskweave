@@ -1386,6 +1386,21 @@ mod tests {
         assert_eq!(show(&mut store, todo, 0), "close 10");
     }
 
+    /// After a restart, a number can belong to another chat that looks the same.
+    #[test]
+    fn a_version_is_of_one_message_only() {
+        let mut store = Store::default();
+        for (device, id) in [("phone", "a"), ("phone", "b"), ("tablet", "a")] {
+            let same = json!({ "id": id, "title": "Alice", "text": "Yes?" });
+            store.apply(device, &packet(same), false).expect("new");
+        }
+        let versions: std::collections::HashSet<_> =
+            store.entries.iter().map(Entry::version).collect();
+        assert_eq!(versions.len(), 3);
+        let looks: std::collections::HashSet<_> = store.entries.iter().map(Entry::look).collect();
+        assert_eq!(looks.len(), 1);
+    }
+
     #[test]
     fn what_changes_while_the_desktop_is_busy_is_not_lost() {
         let news = |title: &str| json!({ "id": "a", "title": title, "silent": true });

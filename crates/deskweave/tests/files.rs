@@ -1767,6 +1767,65 @@ fn the_command_fails_if_a_file_was_not_sent() {
     );
 }
 
+/// It is said once, however many devices there are.
+#[test]
+fn a_pause_says_that_files_were_on_their_way() {
+    let computer = Computer::sending(&[]);
+    let (one, two) = (computer.device(0), computer.device(1));
+    let mut streams = Vec::new();
+    for device in [&one, &two] {
+        computer.send(&device.peer.id, &[&computer.long_file()]);
+        let mut stream = device.fetch(&device.share_number(0));
+        stream.read(1000);
+        streams.push(stream);
+    }
+    let on = Map::from_iter([("on".to_owned(), json!(true))]);
+    let answer = computer.daemon.ipc_call("pause", on).result;
+    let expected = json!({
+        "paused": true,
+        "warning": "files were on their way; they may not arrive",
+        "warningWhy": "broken_off",
+    });
+    assert_eq!(answer, Some(expected));
+}
+
+/// Taking `files-send` away waits up to 2 s for a slow disk, and only one change is made at a time.
+#[test]
+fn a_pause_does_not_wait_for_another_change() {
+    let computer = Computer::sending(&[("DESKWEAVE_DISK_DELAY_MS", "3000")]);
+    let phone = computer.device(0);
+    let id = &phone.peer.id;
+    let path = computer.file("a", b"1");
+    let daemon = &computer.daemon;
+    let call = |cmd: &str, args: Value| {
+        let args = args.as_object().cloned().expect("a map");
+        daemon.ipc_call(cmd, args)
+    };
+    let files = json!({ "id": id, "features": ["files-send"] });
+    // A slow computer can be too late to see it, but not each time.
+    let is_first = (0..5).any(|_| {
+        let is_first = thread::scope(|scope| {
+            scope.spawn(|| call("send", json!({ "id": id, "paths": [path] })));
+            thread::sleep(Duration::from_millis(300));
+            let deny = scope.spawn(|| call("deny", files.clone()));
+            wait_until("the first change", || {
+                let device = daemon.find_device(id).expect("device");
+                device["features"]["files-send"] != "on"
+            });
+            scope.spawn(|| call("pause", json!({ "on": true })));
+            wait_until("the pause", || {
+                call("status", json!({})).result.expect("status")["paused"] == true
+            });
+            thread::sleep(Duration::from_millis(200));
+            !deny.is_finished()
+        });
+        assert!(call("pause", json!({ "on": false })).ok);
+        assert!(call("allow", files.clone()).ok);
+        is_first
+    });
+    assert!(is_first, "the pause waited");
+}
+
 /// The other direction changes nothing for a file that moves.
 #[test]
 fn sending_goes_on_without_receiving() {
