@@ -378,7 +378,7 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     #[cfg(feature = "clipboard")]
     app.clipboard.drop_notes(&app.link_ctx.registry.borrow());
     #[cfg(feature = "mdns")]
-    if also.contains(&"mdns") {
+    if also.contains(&"mdns") || before.mdns != config.mdns {
         if !config.mdns {
             let mdns = app.mdns.take();
             if let Some(mdns) = mdns {
@@ -430,7 +430,6 @@ async fn set_allowed(
     ids: &[&'static str],
     on: bool,
 ) -> Result<Option<Reason>, Refusal> {
-    let _one_at_a_time = app.changing.lock().await;
     let mut notes = Vec::new();
     let change = |registry: &mut Registry| {
         for device in devices {
@@ -449,7 +448,6 @@ async fn set_allowed(
 
 /// Turns everything off for now, or on again: for all devices what [`set_allowed`] does for one.
 async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reason>, Refusal> {
-    let _one_at_a_time = app.changing.lock().await;
     let devices: Vec<String> = {
         let registry = app.link_ctx.registry.borrow();
         registry.trust.iter().map(|d| d.device_id.clone()).collect()
@@ -479,7 +477,7 @@ fn not_saved(turns_on: bool, error: &str) -> Result<Reason, Refusal> {
 }
 
 /// The one way in which rights change: `change` closes or opens the gate, and what follows from it
-/// is done here. Whoever calls this holds `changing`.
+/// is done here.
 async fn change_rights(
     app: &Rc<AppState>,
     devices: &[String],
@@ -531,7 +529,10 @@ async fn change_rights(
     if lost_images {
         app.clipboard.end_transfers().await;
     }
+    // Only now: another change can wait for a slow disk or for the user, and the gate must not.
+    let one_at_a_time = app.changing.lock().await;
     notes.extend(apply_settings(app, also, on).await);
+    drop(one_at_a_time);
     for (device, address) in closed {
         let wait = CALL_AGAIN_AFTER.saturating_sub(closed_at.elapsed());
         tokio::task::spawn_local(link_again(Rc::clone(app), device, address, wait));
@@ -760,9 +761,10 @@ async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, 
         };
         warning = change_section(app, "clipboard", on, switch).await?;
     }
-    let mut status = app.clipboard.status_json(&app.link_ctx.registry.borrow());
+    let registry = app.link_ctx.registry.borrow();
+    let mut status = app.clipboard.status_json(&registry);
     if req.args.get("show") == Some(&json!(true)) {
-        status["text"] = json!(app.clipboard.text_from_device());
+        status["text"] = json!(app.clipboard.text_from_device(&registry));
     }
     Ok(with_warning(status, warning))
 }

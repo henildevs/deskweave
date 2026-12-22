@@ -210,7 +210,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   `docs/plan/06-window.md`, for programs that have words of their own. An unknown word, topic or
   field is ignored.
 - `clipboard` with `"show": true` gives the text that was copied last, if a device sent it and
-  nothing was copied since. No other answer, no log and no watcher's line has copied text.
+  nothing was copied since. A text or link that somebody shared is in `files` and `files-text`. No
+  other answer, no log and no watcher's line has copied text.
 
 ## 7. Files and folders
 

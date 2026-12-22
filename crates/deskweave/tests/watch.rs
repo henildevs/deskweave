@@ -498,7 +498,7 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
     let connect = |id: &String| RawLinkPeer::connect_and_pair(&daemon, id, "Laptop");
     let mut peers = ids.each_ref().map(connect);
     assert_ne!(lists(&peers[0]), only_ping);
-    if cfg!(feature = "kvm") {
+    if cfg!(all(feature = "kvm", target_os = "linux")) {
         let args = json!({ "places": { "left": ids[0] } });
         call(&daemon, "kvm", args).expect("placed");
     }
@@ -583,7 +583,7 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
     assert_eq!(state(&daemon), "on");
     let clipboard = call(&daemon, "clipboard", json!({})).expect("clipboard");
     assert_eq!(clipboard["sync"], true);
-    if cfg!(feature = "kvm") {
+    if cfg!(all(feature = "kvm", target_os = "linux")) {
         let kvm = call(&daemon, "kvm", json!({})).expect("kvm works after a start in a pause");
         assert_eq!(kvm["neighbours"], json!({ "left": ids[0] }));
     }

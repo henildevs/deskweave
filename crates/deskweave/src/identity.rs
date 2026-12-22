@@ -324,6 +324,11 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
         return Ok((name, Config::default()));
     }
 
+    // A mistake in the file must not end a pause.
+    let unread = |paused| Config {
+        paused,
+        ..Config::default()
+    };
     let content = match fs::read_to_string(&cfg_path) {
         Ok(c) => c,
         Err(e) => {
@@ -331,7 +336,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
                 "failed to read {}: {e}; using default name",
                 cfg_path.display()
             );
-            return Ok((default_device_name(), Config::default()));
+            return Ok((default_device_name(), unread(true)));
         }
     };
     let parsed: ConfigFile = match serde_json::from_str(&content) {
@@ -341,7 +346,10 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
                 "invalid JSON in {}: {e}; using default name",
                 cfg_path.display()
             );
-            return Ok((default_device_name(), Config::default()));
+            return Ok((
+                default_device_name(),
+                unread(content.contains("\"paused\"")),
+            ));
         }
     };
     let look = parsed.look.filter(|look| LOOKS.contains(&look.as_str()));
@@ -613,6 +621,21 @@ mod tests {
             fs::read_to_string(cfg.join("config.json")).expect("read"),
             "{not json"
         );
+    }
+
+    /// A pause lasts until somebody ends it, also if the file has a mistake.
+    #[test]
+    fn a_mistake_in_the_file_does_not_end_a_pause() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (body, expected) in [
+            (r#"{"paused": true, "look": "dark",}"#, true),
+            (r#"{"paused": "yes"}"#, true),
+            (r#"{"look": "dark",}"#, false),
+        ] {
+            fs::write(tmp.path().join("config.json"), body).expect("write config");
+            let (_, config) = load_or_create_config(tmp.path()).expect("load");
+            assert_eq!(config.paused, expected, "{body}");
+        }
     }
 
     // An install from before the switch existed must still find other computers.

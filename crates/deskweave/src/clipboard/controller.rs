@@ -177,8 +177,9 @@ impl ClipboardController {
         obj
     }
 
-    pub fn text_from_device(&self) -> Option<String> {
-        self.sync.borrow().text_from_device()
+    pub fn text_from_device(&self, registry: &Registry) -> Option<String> {
+        let may = |device: &str| registry.allows(device, features::CLIPBOARD);
+        self.sync.borrow().text_from_device(may)
     }
 
     fn start_backend(&self, link_ctx: &Rc<LinkContext>) {

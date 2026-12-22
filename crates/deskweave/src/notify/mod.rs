@@ -158,9 +158,12 @@ impl Entry {
         hasher.finish()
     }
 
-    /// A text: not every program reads such a large number right.
+    /// Of this message and no other one: after a restart its number can belong to another chat that
+    /// looks the same. A text: not every program reads such a large number right.
     fn version(&self) -> String {
-        format!("{:016x}", self.look())
+        let mut hasher = DefaultHasher::new();
+        (&self.device, &self.key, self.look()).hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
     }
 }
 

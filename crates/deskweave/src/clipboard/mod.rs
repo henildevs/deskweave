@@ -266,9 +266,10 @@ impl Sync {
         }
     }
 
-    /// The start of the text that a device sent, while it is what was copied last.
-    pub fn text_from_device(&self) -> Option<String> {
-        let is_it = self.current.kind == "text" && self.current.device.is_some();
+    /// The start of the text that a device sent, while it is what was copied last. `may`: whether that
+    /// device still has the right.
+    pub fn text_from_device(&self, may: impl FnOnce(&str) -> bool) -> Option<String> {
+        let is_it = self.current.kind == "text" && self.current.device.as_deref().is_some_and(may);
         let text = self.last.as_ref().filter(|_| is_it)?;
         Some(text.chars().take(MAX_SHOWN_CHARS).collect())
     }
@@ -973,14 +974,18 @@ mod tests {
             let text = sync.on_remote("from the phone").unwrap_or_default();
             sync.is_from("phone".to_owned(), Some(text), None);
             assert_eq!(kind(&sync), ("text".to_owned(), true));
-            assert_eq!(sync.text_from_device().as_deref(), Some("from the phone"));
+            assert_eq!(
+                sync.text_from_device(|_| true).as_deref(),
+                Some("from the phone")
+            );
+            assert_eq!(sync.text_from_device(|_| false), None, "it lost the right");
             sync.saw(&change);
             // As the daemon does next: also a marked text is known then, and must not be shown.
             if let Some(text) = &change.text {
                 sync.on_local_change(text, change.concealed, 1);
             }
             assert_eq!(kind(&sync), (expected.to_owned(), false));
-            assert_eq!(sync.text_from_device(), None, "after {expected}");
+            assert_eq!(sync.text_from_device(|_| true), None, "after {expected}");
             sync.last = None;
         }
 
@@ -1010,11 +1015,11 @@ mod tests {
         sync.on_remote("late").expect("new");
         sync.on_local_change("meanwhile", false, 2);
         sync.is_from("phone".to_owned(), Some("late".to_owned()), None);
-        assert_eq!(sync.text_from_device().as_deref(), Some("late"));
+        assert_eq!(sync.text_from_device(|_| true).as_deref(), Some("late"));
         sync.is_from("phone".to_owned(), Some("\u{e4}".repeat(600)), None);
-        assert_eq!(sync.text_from_device(), Some("\u{e4}".repeat(500)));
+        assert_eq!(sync.text_from_device(|_| true), Some("\u{e4}".repeat(500)));
         sync.set_sync(false);
         assert_eq!(kind(&sync), ("none".to_owned(), false));
-        assert_eq!(sync.text_from_device(), None);
+        assert_eq!(sync.text_from_device(|_| true), None);
     }
 }
