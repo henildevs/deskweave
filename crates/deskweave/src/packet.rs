@@ -20,6 +20,8 @@ pub const TYPE_PING: &str = "kdeconnect.ping";
 pub const TYPE_CLIPBOARD: &str = "kdeconnect.clipboard";
 pub const TYPE_CLIPBOARD_CONNECT: &str = "kdeconnect.clipboard.connect";
 pub const TYPE_CLIPBOARD_FILE: &str = "kdeconnect.clipboard.file";
+pub const TYPE_SHARE: &str = "kdeconnect.share.request";
+pub const TYPE_SHARE_UPDATE: &str = "kdeconnect.share.request.update";
 pub const TYPE_KVM_ENTER: &str = "deskweave.kvm.enter";
 pub const TYPE_KVM_LEAVE: &str = "deskweave.kvm.leave";
 pub const TYPE_KVM_EVENTS: &str = "deskweave.kvm.events";
@@ -206,7 +208,7 @@ impl Packet {
             .and_then(|v| u16::try_from(v).ok())
     }
 
-    pub fn with_payload_info(&mut self, size: usize, port: u16) {
+    pub fn with_payload_info(&mut self, size: u64, port: u16) {
         self.payload_size = i64::try_from(size).ok();
         let mut info = Map::new();
         info.insert("port".to_owned(), json!(port));

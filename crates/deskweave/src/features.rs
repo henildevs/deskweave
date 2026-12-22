@@ -15,6 +15,7 @@ use crate::packet;
 pub const MDNS: &str = "mdns";
 pub const CLIPBOARD: &str = "clipboard";
 pub const CLIPBOARD_IMAGES: &str = "clipboard-images";
+pub const FILES_RECEIVE: &str = "files-receive";
 pub const KVM_RECEIVE: &str = "kvm-receive";
 
 pub struct Feature {
@@ -65,6 +66,15 @@ static FEATURES: &[Feature] = &[
         incoming: &[packet::TYPE_CLIPBOARD_FILE],
         outgoing: &[packet::TYPE_CLIPBOARD_FILE],
         switch: |c| &mut c.clipboard.images,
+    },
+    Feature {
+        id: FILES_RECEIVE,
+        section: "files",
+        built: cfg!(feature = "files"),
+        needs: &[],
+        incoming: &[packet::TYPE_SHARE, packet::TYPE_SHARE_UPDATE],
+        outgoing: &[],
+        switch: |c| &mut c.files.receive,
     },
     Feature {
         id: KVM_RECEIVE,
@@ -397,8 +407,17 @@ mod tests {
             ]);
         }
         let all = features(&[], &[]).capabilities();
-        assert_eq!(all.incoming, types);
         assert_eq!(all.outgoing, types);
+        if cfg!(feature = "files") {
+            let share = [
+                "kdeconnect.share.request",
+                "kdeconnect.share.request.update",
+            ];
+            let at = types.iter().position(|t| t.contains("kvm"));
+            let at = at.unwrap_or(types.len());
+            types.splice(at..at, share);
+        }
+        assert_eq!(all.incoming, types);
 
         // Without the clipboard there are no images either.
         let caps = features(&[], &[CLIPBOARD]).capabilities();

@@ -67,11 +67,25 @@ pub struct KvmConfig {
     pub receive: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FilesConfig {
+    #[serde(default)]
+    pub receive: bool,
+    /// Empty: Downloads.
+    #[serde(default)]
+    pub folder: String,
+}
+
+fn is_default_files(v: &FilesConfig) -> bool {
+    *v == FilesConfig::default()
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Config {
     pub announce_to: Vec<String>,
     pub mdns: bool,
     pub clipboard: ClipboardConfig,
+    pub files: FilesConfig,
     pub kvm: KvmConfig,
 }
 
@@ -81,6 +95,7 @@ impl Default for Config {
             announce_to: Vec::new(),
             mdns: true,
             clipboard: ClipboardConfig::default(),
+            files: FilesConfig::default(),
             kvm: KvmConfig::default(),
         }
     }
@@ -145,6 +160,8 @@ struct ConfigFile {
     mdns: bool,
     #[serde(default, skip_serializing_if = "is_default_clipboard")]
     clipboard: ClipboardConfigFile,
+    #[serde(default, skip_serializing_if = "is_default_files")]
+    files: FilesConfig,
     #[serde(default, skip_serializing_if = "is_default_kvm")]
     kvm: KvmConfigFile,
 }
@@ -248,6 +265,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
             announce_to: Vec::new(),
             mdns: true,
             clipboard: ClipboardConfigFile::default(),
+            files: FilesConfig::default(),
             kvm: KvmConfigFile::default(),
         };
         let bytes = serde_json::to_vec_pretty(&cfg)
@@ -286,6 +304,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
             images: parsed.clipboard.images,
             max_image_mb: parsed.clipboard.max_image_mb,
         },
+        files: parsed.files.clone(),
         kvm: KvmConfig {
             receive: parsed.kvm.receive,
         },
@@ -320,6 +339,7 @@ pub fn save_section(
             "images": config.clipboard.images,
             "maxImageMB": config.clipboard.max_image_mb,
         }),
+        "files" => serde_json::json!(config.files),
         "kvm" => serde_json::json!({ "receive": config.kvm.receive }),
         _ => return Err(IdentityError(format!("no settings called '{section}'"))),
     };

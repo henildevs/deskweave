@@ -139,7 +139,8 @@ fn a_policy_locks_features_off() {
     let saved = json!({ "mdns": true, "clipboard": { "sync": true }, "kvm": { "receive": true } });
     fs::write(config.join("config.json"), saved.to_string()).expect("write config");
     let policy = policy.join("policy.json");
-    let off = json!({ "off": ["mdns", "clipboard", "kvm-receive", "from-the-future"] });
+    let off =
+        json!({ "off": ["mdns", "clipboard", "files-receive", "kvm-receive", "from-the-future"] });
     fs::write(&policy, off.to_string()).expect("write policy");
     fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
     let opts = DaemonOptions {
@@ -165,6 +166,15 @@ fn a_policy_locks_features_off() {
         "kvm",
     ] {
         let expected = format!("error: feature 'kvm-receive' {locked}");
+        assert_eq!(cli(&d, line), (false, expected), "{line}");
+    }
+    for line in [
+        "feature on files-receive",
+        "files",
+        "files text",
+        "files folder /tmp",
+    ] {
+        let expected = format!("error: feature 'files-receive' {locked}");
         assert_eq!(cli(&d, line), (false, expected), "{line}");
     }
     let (_, list) = cli(&d, "features");

@@ -1,0 +1,981 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/test/received.js, received-names.js,
+// drop.js, drop-async.js, fastfile.js, fastfile-regressions.js, fx2.js, file-shelf.js, asked-send.js
+
+#![cfg(feature = "files")]
+
+mod common;
+
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use common::peer::*;
+use common::{DaemonGuard, DaemonOptions, wait_until};
+use deskweave::packet::{self, Packet};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{ServerConnection, StreamOwned};
+use serde_json::{Map, Value, json};
+
+type Tls = StreamOwned<ServerConnection, TcpStream>;
+
+/// A daemon that receives files, with room for two devices.
+struct Computer {
+    daemon: DaemonGuard,
+    /// Held from the start, so that no other program takes one.
+    listeners: [TcpListener; 2],
+}
+
+impl Computer {
+    fn start(env: &[(&'static str, &str)]) -> Self {
+        let listeners = two_ports();
+        let port = |l: &TcpListener| Some(l.local_addr().expect("address").port());
+        let daemon = DaemonGuard::start(DaemonOptions {
+            payload_port_min: port(&listeners[0]),
+            payload_port_max: port(&listeners[1]),
+            payload_timeout_ms: Some(1500),
+            log_filter: Some("trace".to_owned()),
+            env: env.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),
+            ..Default::default()
+        });
+        let computer = Self { daemon, listeners };
+        computer.cli(&["feature", "on", "files-receive"]);
+        computer
+    }
+
+    fn cli(&self, args: &[&str]) -> String {
+        let out = self.daemon.run_cli(args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn device(&self, n: u16) -> Device<'_> {
+        let id = format!("{n}").repeat(32);
+        let listener = self.listeners[usize::from(n)].try_clone().expect("clone");
+        let port = listener.local_addr().expect("address").port();
+        Device {
+            computer: self,
+            peer: RawLinkPeer::connect_and_pair(&self.daemon, &id, "Phone"),
+            listener,
+            port,
+        }
+    }
+
+    fn files(&self, args: Value) -> Value {
+        let args = args.as_object().cloned().unwrap_or_default();
+        let answer = self.daemon.ipc_call("files", args);
+        answer
+            .result
+            .unwrap_or_else(|| panic!("{:?}", answer.error))
+    }
+
+    /// The newest first.
+    fn transfers(&self) -> Vec<Value> {
+        let status = self.files(json!({}));
+        status["transfers"].as_array().expect("transfers").clone()
+    }
+
+    fn wait_for(&self, state: &str) -> Value {
+        let mut newest = Value::Null;
+        wait_until(&format!("the newest transfer is {state}"), || {
+            newest = self.transfers().into_iter().next().unwrap_or_default();
+            newest["state"] == state
+        });
+        newest
+    }
+
+    fn downloads(&self) -> PathBuf {
+        self.daemon.tmp.path().join("Downloads")
+    }
+
+    /// Every name in Downloads, the hidden ones too.
+    fn names(&self) -> Vec<String> {
+        names_in(&self.downloads())
+    }
+
+    fn wait_until_empty(&self) {
+        wait_until("Downloads is empty", || self.names().is_empty());
+    }
+
+    fn content(&self, name: &str) -> Vec<u8> {
+        fs::read(self.downloads().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+}
+
+/// Two ports in a row.
+fn two_ports() -> [TcpListener; 2] {
+    let bind = |port| {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
+        listener.set_nonblocking(true).expect("nonblocking");
+        Some(listener)
+    };
+    let pair = || {
+        let first = bind(0)?;
+        let port = first.local_addr().ok()?.port();
+        Some([first, bind(port.checked_add(1)?)?])
+    };
+    (0..64).find_map(|_| pair()).expect("two free ports")
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut names: Vec<_> = entries
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+struct Device<'a> {
+    computer: &'a Computer,
+    peer: RawLinkPeer,
+    listener: TcpListener,
+    port: u16,
+}
+
+impl Device<'_> {
+    fn share(&self, body: Value) {
+        self.send(packet::TYPE_SHARE, body, None);
+    }
+
+    fn send(&self, packet_type: &str, body: Value, size: Option<i64>) {
+        let mut packet = Packet::ping(None);
+        packet.packet_type = packet_type.to_owned();
+        packet.body = body.as_object().cloned().expect("a body");
+        if let Some(size) = size {
+            packet.payload_size = Some(size);
+            let info = Map::from_iter([("port".to_owned(), json!(self.port))]);
+            packet.payload_transfer_info = Some(info);
+        }
+        self.peer.send(&packet);
+    }
+
+    fn announce(&self, name: &str, size: i64) {
+        self.announce_of(1, name, size);
+    }
+
+    /// One of `files` files that are sent together.
+    fn announce_of(&self, files: i64, name: &str, size: i64) {
+        let body = json!({ "filename": name, "numberOfFiles": files });
+        self.send(packet::TYPE_SHARE, body, (size != 0).then_some(size));
+    }
+
+    fn accept_tcp(&self) -> TcpStream {
+        let mut call = None;
+        wait_until("the computer connects", || {
+            call = self.listener.accept().ok();
+            call.is_some()
+        });
+        let stream = call.expect("a connection").0;
+        stream.set_nonblocking(false).expect("blocking");
+        let limit = Some(Duration::from_secs(8));
+        stream.set_read_timeout(limit).expect("read timeout");
+        stream
+    }
+
+    fn accept(&self) -> Tls {
+        let key = self.peer.key_der.clone_key();
+        self.accept_as(self.peer.cert_der.clone(), key)
+    }
+
+    fn accept_as(&self, cert: CertificateDer<'static>, key: PrivateKeyDer<'static>) -> Tls {
+        let tls = ServerConnection::new(raw_server_cfg(cert, key)).expect("tls");
+        let mut stream = StreamOwned::new(tls, self.accept_tcp());
+        while stream.conn.is_handshaking() {
+            if stream.conn.complete_io(&mut stream.sock).is_err() {
+                break; // the computer refused it
+            }
+        }
+        stream
+    }
+
+    /// Returns when the computer has read everything that was sent before.
+    fn sync(&self) {
+        self.share(json!({ "text": "sync" }));
+        wait_until("the text", || {
+            let newest = self.computer.transfers().into_iter().next();
+            newest.is_some_and(|t| t["kind"] == "text")
+        });
+    }
+
+    fn is_not_called(&self) -> bool {
+        thread::sleep(Duration::from_millis(300));
+        matches!(self.listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock)
+    }
+
+    fn send_file(&self, name: &str, content: &[u8]) {
+        self.announce(name, content.len() as i64);
+        finish(self.accept(), content);
+    }
+}
+
+/// Sends the content and ends the stream properly.
+fn finish(mut stream: Tls, content: &[u8]) {
+    stream.write_all(content).expect("send content");
+    stream.conn.send_close_notify();
+    stream.flush().expect("send the end");
+}
+
+/// Waits until the other side has closed the connection.
+fn is_closed(stream: &mut TcpStream) -> bool {
+    match std::io::copy(stream, &mut std::io::sink()) {
+        Ok(_) => true,
+        Err(e) => e.kind() == ErrorKind::ConnectionReset,
+    }
+}
+
+fn some_bytes(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i * 31 + i / 251) as u8).collect()
+}
+
+#[test]
+fn a_file_arrives_with_its_time_and_without_execute_bits() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let content = some_bytes(700_000);
+    let body = json!({ "filename": "run.sh", "lastModified": 1_600_000_000_000_i64, "open": true });
+    phone.send(packet::TYPE_SHARE, body, Some(content.len() as i64));
+    finish(phone.accept(), &content);
+
+    let done = computer.wait_for("done");
+    assert_eq!(computer.names(), ["run.sh"]);
+    assert!(computer.content("run.sh") == content);
+    let path = computer.downloads().join("run.sh");
+    let meta = fs::metadata(&path).expect("metadata");
+    assert_eq!(meta.mtime(), 1_600_000_000);
+    assert_eq!(meta.permissions().mode() & 0o111, 0);
+    assert_eq!(done["kind"], "file");
+    assert_eq!(done["filesDone"], 1);
+    assert_eq!(done["bytesDone"], content.len());
+    assert_eq!(done["received"][0]["path"], json!(path));
+    assert_eq!(done["received"][0]["sizeUnknown"], false);
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(&path)
+            .output()
+            .expect("xattr");
+        let mark = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            mark.starts_with("0081;") && mark.contains(";Deskweave;"),
+            "{mark}"
+        );
+    }
+}
+
+/// KDE Connect on a computer announces the next file while one is still on its way, on one port.
+#[test]
+fn files_of_a_batch_arrive_one_after_the_other() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let (a, c) = (some_bytes(300_000), some_bytes(10));
+    phone.announce_of(3, "a", a.len() as i64);
+    let mut first = phone.accept();
+    first.write_all(&a[..1000]).expect("send");
+    phone.announce_of(3, "empty", 0);
+    phone.announce_of(3, "c", c.len() as i64);
+    let running = computer.wait_for("running");
+    assert_eq!(
+        (&running["name"], &running["files"]),
+        (&json!("a"), &json!(3))
+    );
+    finish(first, &a[1000..]);
+    finish(phone.accept(), &c);
+    let done = computer.wait_for("done");
+    assert_eq!(done["filesDone"], 3);
+    assert_eq!(computer.transfers().len(), 1);
+    assert_eq!(computer.names(), ["a", "c", "empty"]);
+    assert!(computer.content("a") == a && computer.content("c") == c);
+    assert!(computer.content("empty").is_empty());
+}
+
+#[test]
+fn many_small_files_arrive_and_the_list_stays_short() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    for i in 0..300 {
+        phone.announce_of(300, &format!("{i}.txt"), 5);
+        finish(phone.accept(), format!("{i:05}").as_bytes());
+    }
+    let done = computer.wait_for("done");
+    assert_eq!(computer.names().len(), 300);
+    assert_eq!(computer.content("217.txt"), b"00217");
+    assert_eq!(done["received"].as_array().map(Vec::len), Some(20));
+    for i in 0..25 {
+        phone.announce(&format!("single {i}"), 0);
+    }
+    wait_until("the last file", || computer.names().len() == 325);
+    wait_until("20 entries", || computer.transfers().len() == 20);
+}
+
+#[test]
+fn only_complete_files_are_kept() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let content = some_bytes(5000);
+
+    phone.announce("short", 5001);
+    finish(phone.accept(), &content);
+    let failed = computer.wait_for("failed");
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("incomplete"))
+    );
+    assert!(computer.names().is_empty());
+
+    // The size is unknown: only a proper end says that the file is complete.
+    phone.announce("cut", -1);
+    let mut stream = phone.accept();
+    stream.write_all(&content).expect("send");
+    drop(stream);
+    wait_until("two failed", || computer.transfers().len() == 2);
+    computer.wait_for("failed");
+    assert!(computer.names().is_empty());
+
+    phone.announce("unknown", -1);
+    finish(phone.accept(), &content);
+    assert_eq!(
+        computer.wait_for("done")["received"][0]["sizeUnknown"],
+        true
+    );
+
+    // More than announced is kept: a phone announces what its media library says.
+    phone.announce("long", 4000);
+    finish(phone.accept(), &content);
+    wait_until("the long file", || computer.names() == ["long", "unknown"]);
+    assert!(computer.content("long") == content && computer.content("unknown") == content);
+
+    // All bytes came, then silence.
+    phone.announce("silent", 5000);
+    let mut stream = phone.accept();
+    stream.write_all(&content).expect("send");
+    stream.flush().expect("send");
+    wait_until("the silent file", || {
+        computer.names() == ["long", "silent", "unknown"]
+    });
+    assert!(computer.content("silent") == content);
+}
+
+#[test]
+fn a_transfer_that_is_stopped_leaves_nothing() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let start = |name: &str| {
+        phone.announce_of(3, name, 1_000_000);
+        phone.announce_of(3, "next", 10);
+        let mut stream = phone.accept();
+        stream.write_all(&some_bytes(400_000)).expect("send");
+        wait_until("a partial file", || {
+            computer.names().iter().any(|n| n.ends_with(".part"))
+        });
+        // The second one connects before its turn.
+        (stream.sock, phone.accept_tcp())
+    };
+
+    let (mut stream, _next) = start("cancelled");
+    let id = computer.wait_for("running")["id"].clone();
+    computer.cli(&["files", "cancel", &id.to_string()]);
+    assert!(is_closed(&mut stream));
+    computer.wait_for("cancelled");
+    computer.wait_until_empty();
+    phone.send_file("after", b"works again");
+    computer.wait_for("done");
+    fs::remove_file(computer.downloads().join("after")).expect("remove");
+
+    let (mut stream, _next) = start("off");
+    computer.cli(&["feature", "off", "files-receive"]);
+    // When "off" is answered, all is gone already.
+    assert!(computer.names().is_empty() && computer.transfers().is_empty());
+    assert!(is_closed(&mut stream));
+    phone.announce("while off", 10);
+    assert!(phone.is_not_called());
+    computer.cli(&["feature", "on", "files-receive"]);
+
+    let (mut stream, _next) = start("unpaired");
+    computer.cli(&["unpair", &phone.peer.id]);
+    assert!(is_closed(&mut stream));
+    computer.wait_until_empty();
+    computer.wait_for("failed");
+    phone.announce("while unpaired", 10);
+    assert!(phone.is_not_called());
+}
+
+#[test]
+fn stopping_the_program_leaves_no_partial_file() {
+    let mut computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    phone.announce("half", 1_000_000);
+    let mut stream = phone.accept();
+    stream.write_all(&some_bytes(400_000)).expect("send");
+    wait_until("a partial file", || computer.names().len() == 1);
+    drop(phone);
+    assert!(computer.daemon.stop().success());
+    assert!(computer.names().is_empty());
+}
+
+#[test]
+fn a_lost_link_does_not_stop_the_file_that_moves() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let content = some_bytes(500_000);
+    phone.announce_of(2, "moves", content.len() as i64);
+    phone.announce_of(2, "waits", 10);
+    let mut stream = phone.accept();
+    stream.write_all(&content[..1000]).expect("send");
+    let Device { peer, listener, .. } = phone;
+    let id = peer.id.clone();
+    drop(peer);
+    wait_until("the link is gone", || {
+        let device = computer.daemon.find_device(&id);
+        device.is_some_and(|d| d["connected"] == false)
+    });
+    finish(stream, &content[1000..]);
+    let failed = computer.wait_for("failed");
+    assert_eq!(failed["filesDone"], 1);
+    assert_eq!(computer.names(), ["moves"]);
+    assert!(computer.content("moves") == content);
+    drop(listener);
+}
+
+#[test]
+fn a_long_transfer_stays_in_the_list_when_it_ends() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    phone.announce("long", 4);
+    let stream = phone.accept();
+    for i in 0..25 {
+        phone.send(packet::TYPE_SHARE, json!({ "text": format!("{i}") }), None);
+    }
+    phone.sync();
+    finish(stream, b"long");
+    wait_until("the long one, last", || {
+        let transfers = computer.transfers();
+        transfers.len() == 20 && transfers[0]["filesDone"] == 1
+    });
+}
+
+#[test]
+fn a_batch_ends_when_its_files_do_not_come() {
+    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "300")]);
+    let phone = computer.device(0);
+    phone.announce_of(5, "1", 0);
+    phone.announce_of(5, "2", 0);
+    wait_until("two files", || computer.names().len() == 2);
+    let done = computer.wait_for("done"); // nothing that came has failed
+    assert_eq!((&done["files"], &done["filesDone"]), (&json!(5), &json!(2)));
+    phone.announce_of(1, "3", 0);
+    wait_until("a new transfer", || computer.transfers().len() == 2);
+
+    // `update` says how many there really are.
+    phone.announce_of(9, "4", 0);
+    wait_until("file 4", || computer.names().len() == 4);
+    let body = json!({ "numberOfFiles": 1, "totalPayloadSize": 0 });
+    phone.send(packet::TYPE_SHARE_UPDATE, body, None);
+    computer.wait_for("done");
+}
+
+/// After a file that failed, those that wait go on in a batch of their own.
+#[test]
+fn files_behind_a_failed_one_still_arrive() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    phone.announce_of(3, "broken", 100);
+    let broken = phone.accept();
+    phone.announce_of(3, "b", 1);
+    phone.announce_of(3, "c", 1);
+    phone.sync();
+    finish(broken, b"too short");
+    finish(phone.accept(), b"b");
+    finish(phone.accept(), b"c");
+    let done = computer.wait_for("done");
+    assert_eq!((&done["files"], &done["filesDone"]), (&json!(2), &json!(2)));
+    let transfers = computer.transfers();
+    let states: Vec<_> = transfers.iter().map(|t| t["state"].as_str()).collect();
+    assert_eq!(states, ["done", "failed", "done"].map(Some)); // the text ended first
+    assert_eq!(computer.names(), ["b", "c"]);
+}
+
+#[test]
+fn links_and_texts_are_listed_and_never_opened() {
+    let opened = tempfile::tempdir().expect("tempdir");
+    let log = opened.path().join("opened");
+    for name in ["xdg-open", "open", "gio"] {
+        let path = opened.path().join(name);
+        let script = format!("#!/bin/sh\necho \"$0 $*\" >> {}\n", log.display());
+        fs::write(&path, script).expect("write script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:{path}", opened.path().display());
+    let computer = Computer::start(&[("PATH", &path)]);
+    let phone = computer.device(0);
+    phone.share(json!({ "url": "https://example.org/secret-page" }));
+    phone.share(json!({ "text": "old text" }));
+    phone.share(json!({ "text": "secret \u{1b}[31m text", "url": "https://example.org/ignored" }));
+    for url in [
+        "file:///etc/passwd",
+        "https://example.org/\u{202e}gro.live",
+        "javascript:alert(1)",
+        "https://example.org/\u{1b}[31m",
+        "ftp://example.org/",
+        &format!("https://example.org/{}", "x".repeat(9000)),
+    ] {
+        phone.share(json!({ "url": url }));
+    }
+    phone.share(json!({ "text": "x".repeat(300_000) }));
+    phone.share(json!({}));
+    let body = json!({ "filename": "secret-name.desktop", "open": true });
+    phone.send(packet::TYPE_SHARE, body, None);
+    wait_until("the last one", || computer.names().len() == 1);
+
+    let transfers = computer.transfers();
+    let kinds: Vec<_> = transfers.iter().map(|t| t["kind"].as_str()).collect();
+    let expected = ["file", "text", "text", "link"].map(Some);
+    assert_eq!(kinds, expected);
+    assert_eq!(transfers[3]["url"], "https://example.org/secret-page");
+    assert!(!transfers[1].to_string().contains("secret"));
+    assert_eq!(computer.cli(&["files", "text"]), "secret \u{1b}[31m text");
+    assert!(
+        computer
+            .cli(&["files"])
+            .contains("https://example.org/secret-page")
+    );
+    assert!(!log.exists(), "{:?}", fs::read_to_string(&log));
+    let log = computer.daemon.stderr_text();
+    assert!(
+        !log.contains("secret"),
+        "a name, link or text is in the log"
+    );
+    assert!(!log.contains(&*computer.downloads().to_string_lossy()));
+}
+
+#[test]
+fn a_chosen_folder_is_used_while_it_exists() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let chosen = computer.daemon.tmp.path().join("chosen");
+    for wrong in ["relative", "/does/not/exist"] {
+        let args = Map::from_iter([("folder".to_owned(), json!(wrong))]);
+        assert!(!computer.daemon.ipc_call("files", args).ok, "{wrong}");
+    }
+    fs::create_dir(&chosen).expect("mkdir");
+    let shown = computer.cli(&["files", "folder", &chosen.to_string_lossy()]);
+    assert!(shown.contains(&*chosen.to_string_lossy()));
+    phone.send_file("a", b"1");
+    computer.wait_for("done");
+    assert_eq!(names_in(&chosen), ["a"]);
+
+    // A drive that was pulled out: its folder is not made again.
+    fs::remove_dir_all(&chosen).expect("remove");
+    phone.send_file("b", b"2");
+    wait_until("b in Downloads", || computer.names() == ["b"]);
+    assert!(!chosen.exists());
+    let config = computer.daemon.tmp.path().join("config/config.json");
+    let config: Value = serde_json::from_slice(&fs::read(config).expect("read")).expect("json");
+    assert_eq!(
+        config["files"],
+        json!({ "receive": true, "folder": chosen })
+    );
+    computer.cli(&["files", "folder", "default"]);
+    assert_eq!(
+        computer.files(json!({}))["folder"],
+        json!(computer.downloads())
+    );
+}
+
+#[test]
+fn only_old_partial_files_of_our_own_are_swept() {
+    let computer = Computer::start(&[]);
+    let downloads = computer.downloads();
+    fs::create_dir(&downloads).expect("mkdir");
+    let old = SystemTime::now() - Duration::from_secs(25 * 3600);
+    let make = |name: &str, time| {
+        let file = fs::File::create(downloads.join(name)).expect("create");
+        file.set_modified(time).expect("set time");
+    };
+    make(".deskweave-0123456789abcdef.part", old);
+    make(".deskweave-aaaaaaaaaaaaaaaa.part", SystemTime::now());
+    make(".deskweave-xyz.part", old);
+    make("other.part", old);
+    let link = downloads.join(".deskweave-bbbbbbbbbbbbbbbb.part");
+    std::os::unix::fs::symlink(downloads.join("other.part"), &link).expect("link");
+    let age = Command::new("touch")
+        .args(["-h", "-t", "202001010000"])
+        .arg(&link)
+        .status();
+    assert!(age.expect("touch").success());
+    computer.cli(&["feature", "off", "files-receive"]);
+    computer.cli(&["feature", "on", "files-receive"]);
+    let kept = [
+        ".deskweave-aaaaaaaaaaaaaaaa.part",
+        ".deskweave-bbbbbbbbbbbbbbbb.part",
+        ".deskweave-xyz.part",
+        "other.part",
+    ];
+    wait_until("the sweep", || computer.names() == kept);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_long_transfer_needs_little_memory_and_no_lasting_thread() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let pid = computer.daemon.pid().expect("pid");
+    let status = |key: &str| -> u64 {
+        let text = fs::read_to_string(format!("/proc/{pid}/status")).expect("status");
+        let line = text.lines().find(|l| l.starts_with(key)).expect("line");
+        let number = line.split_whitespace().nth(1).expect("number");
+        number.parse().expect("a number")
+    };
+    wait_until("one thread", || status("Threads:") == 1);
+    let idle = status("RssAnon:");
+    phone.announce("big", 64 << 20);
+    let mut stream = phone.accept();
+    let block = some_bytes(1 << 20);
+    for _ in 0..32 {
+        stream.write_all(&block).expect("send");
+    }
+    wait_until("the first half", || {
+        computer.wait_for("running")["bytesDone"].as_u64() > Some(30 << 20)
+    });
+    let more = status("RssAnon:").saturating_sub(idle);
+    assert!(more <= 2048, "{more} KiB more");
+    // Asking for the status used a thread too, for a moment.
+    wait_until("one thread", || status("Threads:") == 1);
+    for _ in 0..32 {
+        stream.write_all(&block).expect("send");
+        // Two for the disk: the next job can start before the last thread is idle.
+        assert!(status("Threads:") <= 3);
+    }
+    finish(stream, b"");
+    computer.wait_for("done");
+    wait_until("one thread again", || status("Threads:") == 1);
+}
+
+fn answers_at_once(computer: &Computer) {
+    let start = Instant::now();
+    assert!(computer.daemon.ipc_call("status", Map::new()).ok);
+    let time = start.elapsed();
+    assert!(time < Duration::from_millis(200), "{time:?}");
+}
+
+#[test]
+fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "500")]);
+    let phone = computer.device(0);
+    phone.announce_of(3, "a", 10);
+    phone.announce_of(3, "empty", 0);
+    let content = some_bytes(600_000); // three writes
+    phone.announce_of(3, "b", 600_000);
+    let start = Instant::now();
+    finish(phone.accept(), b"0123456789");
+    // The sender waits less for its next file than one write of the first takes.
+    let second = phone.accept();
+    assert!(start.elapsed() < Duration::from_millis(500));
+    answers_at_once(&computer);
+    finish(second, &content);
+    wait_until("the first file", || {
+        computer.names().contains(&"a".to_owned())
+    });
+    answers_at_once(&computer);
+    wait_until("the empty file", || {
+        computer.names().contains(&"empty".into())
+    });
+    wait_until("all files", || computer.names() == ["a", "b", "empty"]);
+    assert!(computer.content("b") == content);
+}
+
+#[test]
+fn turning_off_waits_until_the_partial_file_is_gone() {
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "300")]);
+    let phone = computer.device(0);
+    phone.announce("a", 1000);
+    let _stream = phone.accept();
+    wait_until("a partial file", || !computer.names().is_empty());
+    computer.cli(&["feature", "off", "files-receive"]);
+    assert!(computer.names().is_empty());
+}
+
+/// A slow connection is fine, a silent one is not.
+#[test]
+fn only_silence_ends_a_transfer() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    phone.announce("slow", 10);
+    let mut stream = phone.accept();
+    for _ in 0..10 {
+        thread::sleep(Duration::from_millis(250)); // longer than the limit, all together
+        stream.write_all(b"x").expect("send");
+        stream.flush().expect("send");
+    }
+    finish(stream, b"");
+    computer.wait_for("done");
+
+    phone.announce("says nothing at all", 10);
+    let _stream = phone.accept_tcp();
+    let failed = computer.wait_for("failed");
+    assert_eq!(failed["error"], "the device did not answer");
+}
+
+#[test]
+fn only_the_ports_for_files_are_called() {
+    let computer = Computer::start(&[]);
+    let mut phone = computer.device(0);
+    phone.listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    phone.listener.set_nonblocking(true).expect("nonblocking");
+    phone.port = phone.listener.local_addr().expect("address").port();
+    phone.announce("other port", 10);
+    assert_eq!(computer.wait_for("failed")["error"], "no usable port");
+    assert!(phone.is_not_called());
+}
+
+#[test]
+fn devices_do_not_change_each_others_transfers() {
+    let computer = Computer::start(&[]);
+    let one = computer.device(0);
+    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
+    let two = computer.device(1);
+    one.announce_of(3, "one", 3);
+    let first = one.accept();
+    two.announce_of(3, "two", 3);
+    let mut second = two.accept();
+    wait_until("two transfers", || computer.transfers().len() == 2);
+    // From the older one, so that "the newest transfer" is the wrong answer.
+    one.send(
+        packet::TYPE_SHARE_UPDATE,
+        json!({ "numberOfFiles": 2 }),
+        None,
+    );
+    one.sync();
+    let find = |device: &Device| {
+        let all = computer.transfers();
+        let mine = |t: &Value| t["device"] == device.peer.id.as_str() && t["kind"] == "file";
+        all.into_iter().find(mine).expect("a transfer")
+    };
+    assert_eq!(
+        (&find(&one)["files"], &find(&two)["files"]),
+        (&json!(2), &json!(3))
+    );
+    computer.cli(&["files", "cancel", &find(&two)["id"].to_string()]);
+    assert!(is_closed(&mut second.sock));
+    assert_eq!(find(&one)["state"], "running");
+    finish(first, b"one");
+    wait_until("the other file", || find(&one)["filesDone"] == 1);
+    assert_eq!(find(&two)["state"], "cancelled");
+    assert_eq!(computer.names(), ["one"]);
+}
+
+#[test]
+fn turning_off_does_not_wait_for_ever_for_the_disk() {
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "2500")]);
+    let phone = computer.device(0);
+    phone.announce("a", 1000);
+    let mut stream = phone.accept();
+    stream.write_all(&[0; 10]).expect("send");
+    let off = Map::from_iter([
+        ("id".to_owned(), json!("files-receive")),
+        ("on".to_owned(), json!(false)),
+    ]);
+    let start = Instant::now();
+    thread::scope(|scope| {
+        let answer = scope.spawn(|| computer.daemon.ipc_call("feature", off));
+        thread::sleep(Duration::from_millis(300));
+        answers_at_once(&computer);
+        let answer = answer.join().expect("answer").result.expect("result");
+        assert!(
+            answer["warning"]
+                .as_str()
+                .is_some_and(|w| w.contains("slow"))
+        );
+    });
+    assert!(start.elapsed() < Duration::from_millis(2500));
+    // The job that was running deletes its file when it ends.
+    thread::sleep(Duration::from_secs(4));
+    wait_until("no partial file", || computer.names().is_empty());
+}
+
+#[test]
+fn a_device_cannot_make_an_endless_queue() {
+    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "300")]);
+    let phone = computer.device(0);
+    phone.announce_of(2000, "first", 10);
+    let first = phone.accept();
+    for i in 0..1030 {
+        phone.announce_of(2000, &format!("{i}"), 0);
+    }
+    phone.sync();
+    let log = computer.daemon.stderr_text();
+    assert_eq!(log.matches("too many files wait").count(), 1030 - 1024);
+    finish(first, b"0123456789");
+    let failed = computer.wait_for("failed");
+    assert_eq!(failed["error"], "too many files at once: 6 left out");
+    assert_eq!(failed["filesDone"], 1025);
+}
+
+/// A phone that says nothing holds up only itself.
+#[test]
+fn a_silent_device_does_not_hold_up_another() {
+    let computer = Computer::start(&[]);
+    let silent = computer.device(0);
+    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
+    let other = computer.device(1);
+    silent.announce("never", 1000);
+    let mut stream = silent.accept();
+    stream.write_all(b"only this").expect("send");
+    stream.flush().expect("send");
+    other.send_file("arrives", b"content");
+    wait_until("the other file", || {
+        computer.names().contains(&"arrives".to_owned())
+    });
+    assert!(is_closed(&mut stream.sock));
+    wait_until("no partial file", || computer.names() == ["arrives"]);
+}
+
+#[test]
+fn hostile_names_stay_in_the_folder_and_replace_nothing() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let outside = computer.daemon.tmp.path().join("outside");
+    fs::write(&outside, "untouched").expect("write");
+    let downloads = computer.downloads();
+    fs::create_dir(&downloads).expect("mkdir");
+    std::os::unix::fs::symlink(&outside, downloads.join("a.txt")).expect("link");
+    let nowhere = computer.daemon.tmp.path().join("nowhere");
+    std::os::unix::fs::symlink(&nowhere, downloads.join("b.txt")).expect("link");
+    let before = names_in(computer.daemon.tmp.path());
+    let names = [
+        "a.txt",
+        "b.txt",
+        "../outside",
+        "../../../../tmp/x",
+        "/etc/passwd",
+        "a/b/",
+        "..",
+        "",
+        ".bashrc",
+        "a\nb",
+        "Report\u{202e}fdp.exe",
+    ];
+    for name in names {
+        phone.send_file(name, b"new");
+        wait_until("done", || {
+            let newest = computer.transfers().into_iter().next();
+            newest.is_some_and(|t| t["state"] == "done")
+        });
+    }
+    wait_until("all files", || computer.names().len() == names.len() + 2);
+    let expected = [
+        "Reportfdp.exe",
+        "_",
+        "_bashrc",
+        "a 2.txt",
+        "a.txt",
+        "a_b",
+        "b 2.txt",
+        "b.txt",
+        "file",
+        "file 2",
+        "outside",
+        "passwd",
+        "x",
+    ];
+    assert_eq!(computer.names(), expected);
+    assert_eq!(fs::read(&outside).expect("read"), b"untouched");
+    assert!(!nowhere.exists());
+    assert_eq!(names_in(computer.daemon.tmp.path()), before);
+}
+
+#[test]
+fn a_wrong_certificate_gets_nothing_written() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    // Another certificate for the same ID.
+    phone.announce("a", 5);
+    let (cert, key) = make_cert_with_cn(&phone.peer.id);
+    let mut stream = phone.accept_as(cert, key);
+    let _ = stream.write_all(b"12345");
+    computer.wait_for("failed");
+    // The right certificate, but not its key.
+    phone.announce("b", 5);
+    let stolen = make_mismatched_certified_key(phone.peer.cert_der.clone());
+    let tls = ServerConnection::new(raw_server_cfg_with(stolen)).expect("tls");
+    let mut stream = StreamOwned::new(tls, phone.accept_tcp());
+    let _ = stream.write_all(b"12345");
+    wait_until("both failed", || {
+        let transfers = computer.transfers();
+        transfers.len() == 2 && transfers.iter().all(|t| t["state"] == "failed")
+    });
+    assert!(computer.names().is_empty());
+}
+
+#[test]
+fn files_that_would_fill_the_disk_are_refused() {
+    let free = (200_u64 << 20).to_string();
+    let computer = Computer::start(&[("DESKWEAVE_DISK_FREE_BYTES", &free)]);
+    let phone = computer.device(0);
+    let too_big = "the file is too big";
+    for (size, error) in [
+        (101 << 20, "not enough free disk space"),
+        (i64::MAX, too_big),
+        ((16 << 40) + 1, too_big),
+        (-2, too_big),
+        (i64::MIN, too_big),
+    ] {
+        let known = computer.transfers().len();
+        phone.announce("big", size);
+        let start = Instant::now();
+        let mut stream = phone.accept();
+        // The sender notices at once, not after its own time limit.
+        let _ = stream.write_all(&[0; 10]);
+        assert!(is_closed(&mut stream.sock), "{size}");
+        assert!(start.elapsed() < Duration::from_secs(5));
+        wait_until("one more transfer", || {
+            computer.transfers().len() == known + 1
+        });
+        assert_eq!(computer.wait_for("failed")["error"], error, "{size}");
+    }
+    phone.announce("fits", 100 << 20);
+    let mut stream = phone.accept();
+    stream.write_all(&[0; 10]).expect("send");
+    stream.flush().expect("send");
+    wait_until("a partial file", || computer.names().len() == 1);
+    drop(stream);
+    computer.wait_for("failed");
+    computer.wait_until_empty();
+}
+
+/// The announced size is a lie: the check goes on while the data comes.
+#[test]
+fn endless_data_stops_at_the_reserve() {
+    let free = (120_u64 << 20).to_string();
+    let computer = Computer::start(&[("DESKWEAVE_DISK_FREE_BYTES", &free)]);
+    let phone = computer.device(0);
+    phone.announce("endless", -1);
+    let mut stream = phone.accept();
+    let block = some_bytes(1 << 20);
+    wait_until("a partial file", || computer.names().len() == 1);
+    let sent = (0..200)
+        .take_while(|_| stream.write_all(&block).is_ok())
+        .count();
+    assert!(sent < 40, "{sent} MiB");
+    let failed = computer.wait_for("failed");
+    assert_eq!(failed["error"], "not enough free disk space");
+    computer.wait_until_empty();
+}
+
+#[test]
+fn empty_files_without_end_stop_at_the_limit() {
+    let computer = Computer::start(&[("DESKWEAVE_DISK_FREE_FILES", "9999")]);
+    let phone = computer.device(0);
+    phone.announce("empty", 0);
+    computer.wait_for("failed");
+    assert!(computer.names().is_empty());
+}

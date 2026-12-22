@@ -90,6 +90,7 @@ cleanup() {
     wait "$DW_PID" 2>/dev/null || true
   fi
   adb forward --remove tcp:17160 >/dev/null 2>&1 || true
+  adb forward --remove tcp:1739 >/dev/null 2>&1 || true
   rm -rf "$TMP_ROOT"
   exit "$rc"
 }
@@ -504,8 +505,34 @@ step9_ok() {
 wait_for "deskweave sees pair_state=paired (step 9)" 10 step9_ok
 wait_for "Send ping action available (step 9)" 15 has_send_ping_in_device_or_menu
 
-# Step 10: Stop daemon
-echo "Step 10: Stopping deskweaved"
+# Step 10: The phone shares a text and a file
+echo "Step 10: Phone shares a text and a file with deskweave"
+"$CLI_BIN" feature on files-receive
+adb forward tcp:1739 tcp:1739  # the app offers a file on its first free port from here
+SHARE="$(adb shell cmd package query-activities --brief -a android.intent.action.SEND \
+  -t text/plain "$KDE_PKG" | tr -d ' \r' | grep -m1 -i "^${KDE_PKG}/.*share")"
+echo "  Sharing through ${SHARE}"
+share() {
+  adb shell am start -a android.intent.action.SEND -n "$SHARE" --es deviceId "$DW_ID" "$@"
+}
+share -t text/plain --es android.intent.extra.TEXT interop-text
+step10_text() { [[ "$("$CLI_BIN" files text)" == "interop-text" ]]; }
+wait_for "deskweave receives the text" 15 step10_text
+head -c 2000000 /dev/urandom > "${TMP_ROOT}/from-phone.bin"
+PHONE_DIR=/data/local/tmp  # every app may read this folder without a permission
+adb push "${TMP_ROOT}/from-phone.bin" "${PHONE_DIR}/from-phone.bin" >/dev/null
+adb shell chmod 644 "${PHONE_DIR}/from-phone.bin"
+share -t application/octet-stream \
+  --eu android.intent.extra.STREAM "file://${PHONE_DIR}/from-phone.bin"
+step10_file() { cmp -s "${TMP_ROOT}/from-phone.bin" "${HOME}/Downloads/from-phone.bin"; }
+if ! wait_for "deskweave receives the file" 20 step10_file; then
+  "$CLI_BIN" files >&2
+  exit 1
+fi
+"$CLI_BIN" files
+
+# Step 11: Stop daemon
+echo "Step 11: Stopping deskweaved"
 "$CLI_BIN" stop
 wait "$DW_PID" || true
 DW_PID=""

@@ -463,6 +463,34 @@ assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
       exit 1
     fi
 
+    echo "Step 16: KDE Connect shares files, a link and a text with Deskweave"
+    "$CLI_BIN" feature on files-receive
+    # The empty file is the last one: kdeconnectd 25.12 sends nothing after it.
+    head -c 3000000 /dev/urandom > "${TMP_ROOT}/share one.bin"
+    echo "second" > "${TMP_ROOT}/share-two.txt"
+    : > "${TMP_ROOT}/share-empty.txt"
+    for file in "share one.bin" share-two.txt share-empty.txt; do  # it takes one at a time
+      kdeconnect-cli -d "$DW_ID" --share "${TMP_ROOT}/${file}"
+    done
+    step16_files() {
+      local name
+      for name in "share one.bin" share-two.txt share-empty.txt; do
+        cmp -s "${TMP_ROOT}/${name}" "${HOME}/Downloads/${name}" || return 1
+      done
+    }
+    wait_for "Deskweave receives three files" 15 step16_files
+    kdeconnect-cli -d "$DW_ID" --share "https://example.org/interop"
+    step16_link() { "$CLI_BIN" files | grep -qF "https://example.org/interop"; }
+    wait_for "Deskweave receives a link" 10 step16_link
+    kdeconnect-cli -d "$DW_ID" --share-text "interop text"
+    step16_text() { [[ "$("$CLI_BIN" files text)" == "interop text" ]]; }
+    wait_for "Deskweave receives a text" 10 step16_text
+    "$CLI_BIN" files
+    if grep -q "share.one\|share-two\|example.org\|interop text" "$DW_LOG"; then
+      echo "error: a shared name, link or text leaked into deskweaved logs" >&2
+      exit 1
+    fi
+
     "$CLI_BIN" stop
     wait "$DW_PID" || true
     DW_PID=""
