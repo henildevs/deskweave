@@ -40,7 +40,7 @@ fn look<T: Send + 'static>(at: impl FnOnce(&Desk) -> T + Send + 'static) -> T {
 
 fn press(act: Act, of: &str) {
     let mut of = of.to_owned();
-    if act == Act::Same {
+    if matches!(act, Act::Same | Act::Connect | Act::All) {
         sleep(READ);
     }
     let _ = slint::invoke_from_event_loop(move || {

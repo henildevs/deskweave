@@ -25,6 +25,8 @@ const ANSWER_TIME: f32 = 30.0;
 /// Nobody compares a code faster. A yes before that was meant for what stood there before: another
 /// code, or "Connect" in a double click.
 const READ: Duration = Duration::from_secs(1);
+/// The same for a page that may have turned by itself, just under the finger.
+const SEEN: Duration = Duration::from_millis(500);
 /// How long "Forget" can be taken back.
 const TAKE_BACK: Duration = Duration::from_secs(6);
 /// After a change a link starts again, which takes one to two seconds.
@@ -66,8 +68,8 @@ struct Desk {
     look: Option<Theme>,
     /// We asked the other computer, not it us.
     asked: bool,
-    /// Since when the code is shown.
-    code_since: Instant,
+    /// Since when this page, or this code, is shown.
+    turned: Instant,
     /// When a request to connect ends.
     ends: Option<Instant>,
     /// Found, but not the one that was looked for.
@@ -76,6 +78,9 @@ struct Desk {
     speed: Option<(u64, Instant, f64)>,
     /// What this window sent last: the number of the transfer, and its files.
     sent: Option<(Value, Vec<(String, u64)>)>,
+    /// What a press would have sent, where there is no window.
+    #[cfg(test)]
+    tried: Steps,
 }
 
 thread_local!(static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) });
@@ -127,7 +132,6 @@ fn with(change: impl FnOnce(&mut Desk)) {
         let was = desk.open.clone();
         change(desk);
         if desk.open != was {
-            desk.turn += 1;
             desk.entered(&was);
         }
         let known = desk.known();
@@ -240,11 +244,13 @@ impl Desk {
             bar: None,
             look: None,
             asked: false,
-            code_since: Instant::now(),
+            turned: Instant::now(),
             ends: None,
             skip: Vec::new(),
             speed: None,
             sent: None,
+            #[cfg(test)]
+            tried: Vec::new(),
         }
     }
 
@@ -401,7 +407,6 @@ impl Desk {
 
     fn code(&mut self, device: Value) {
         self.until(&device);
-        self.code_since = Instant::now();
         let code = answers::text(&device["verification"]);
         let (one, two) = code.split_at_checked(4).unwrap_or((&code, ""));
         let it = answers::other(&self.all, &answers::text(&device["id"]));
@@ -440,6 +445,8 @@ impl Desk {
     /// Something else was opened. Leaving the question means that the codes differ.
     fn entered(&mut self, was: &Open) {
         use Step::*;
+        self.turn += 1;
+        self.turned = Instant::now();
         let turn = self.turn;
         if let Some(it) = question(was)
             && !matches!(
@@ -479,6 +486,10 @@ impl Desk {
     ) {
         self.jobs.retain(|job| !job.is_finished());
         self.pending += 1;
+        #[cfg(test)]
+        if self.app.upgrade().is_none() {
+            return self.tried.extend(steps);
+        }
         self.jobs.push(daemon::press(steps, |said, now| {
             in_window(|desk| {
                 desk.pending -= 1;
@@ -526,7 +537,12 @@ impl Desk {
         use Step::*;
         let id = opened(&self.open);
         let index = of.parse::<usize>().unwrap_or(0);
-        if matches!(act, Act::Connect | Act::Same | Act::All) && !self.offers(act, of) {
+        let wait = match act {
+            Act::Same => READ,
+            Act::Connect | Act::All => SEEN,
+            _ => Duration::ZERO,
+        };
+        if !wait.is_zero() && (self.turned.elapsed() < wait || !self.offers(act, of)) {
             return;
         }
         self.bar = None;
@@ -710,9 +726,6 @@ impl Desk {
         let Open::Pair(Step::Code(it, one, two)) = self.open.clone() else {
             return;
         };
-        if self.code_since.elapsed() < READ {
-            return;
-        }
         if self.asked && entry(&self.all, &it.id)["paired"] == true {
             return self.agreed(it);
         }
@@ -965,6 +978,13 @@ mod tests {
             "pair_state": "requested_by_peer", "verification": code, "expiresIn": 15 })
     }
 
+    fn other_one() -> Other {
+        Other {
+            id: "b".into(),
+            ..Other::default()
+        }
+    }
+
     #[test]
     fn who_asks_is_shown_with_the_code() {
         let mut desk = desk(Step::Looking, asks("9B4F21C7"));
@@ -1017,6 +1037,24 @@ mod tests {
         assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
     }
 
+    /// "Turn on all three" comes where "Cancel" was, when the other side says yes.
+    #[test]
+    fn a_page_that_turned_by_itself_takes_no_press_yet() {
+        let mut device = asks("9B4F21C7");
+        (device["paired"], device["offers"]) = (json!(true), json!(["clipboard"]));
+        let waiting = Step::Waiting(other_one(), 1.0);
+        let mut desk = desk(waiting.clone(), device);
+        desk.turned -= READ;
+        desk.follow();
+        desk.entered(&Open::Pair(waiting));
+        desk.tried.clear();
+        desk.act(Act::All, "");
+        assert!(matches!(&desk.open, Open::Pair(Step::What(_))) && desk.tried.is_empty());
+        desk.turned -= SEEN;
+        desk.act(Act::All, "");
+        assert_eq!(desk.tried[0].1["features"], json!(["clipboard"]));
+    }
+
     #[test]
     #[ignore = "state.rs does not say yet which device and code a press is for"]
     fn a_yes_counts_only_for_the_one_that_was_shown() {
@@ -1027,7 +1065,7 @@ mod tests {
         (other["id"], other["verification"]) = (json!("c"), json!("00000000"));
         desk.follow();
         desk.follow();
-        desk.code_since -= READ;
+        desk.turned -= READ;
         desk.act(Act::Same, &first);
         assert!(matches!(&desk.open, Open::Pair(Step::Code(it, ..)) if it.id == "c"));
     }
