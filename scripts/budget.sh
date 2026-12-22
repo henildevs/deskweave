@@ -50,7 +50,7 @@ cleanup() {
   rm -rf "$TMP"
 }
 on_error() {
-  echo "budget.sh: failed at line $1: $2" >&2
+  echo "budget.sh: failed at line $1: $2 (daemon: ${name:-none})" >&2
   local log
   for log in "$TMP"/*/log; do
     [[ -s "$log" ]] && { echo "--- last 60 lines of $log ---" >&2; tail -n 60 "$log" >&2; }
@@ -59,8 +59,8 @@ on_error() {
 trap 'on_error $LINENO "$BASH_COMMAND"' ERR
 trap cleanup EXIT
 
-# start <name> <config JSON> <number>: a daemon with its own folders and discovery ports, so that
-# the daemons never meet.
+# start <name> <config JSON> [number]: a daemon with its own folders. With a number it also gets
+# its own discovery ports, so that the daemons never meet; without one it uses the real ports.
 start() {
   local dir="${TMP}/$1"
   mkdir -p "${dir}/config"
@@ -68,7 +68,7 @@ start() {
   env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE -u DBUS_SESSION_BUS_ADDRESS \
     DESKWEAVE_RUNTIME_DIR="${dir}/run" DESKWEAVE_CONFIG_DIR="${dir}/config" \
     DESKWEAVE_DATA_DIR="${dir}/data" DESKWEAVE_DISCOVERY_TARGETS="" \
-    DESKWEAVE_UDP_PORT="$((17160 + $3))" DESKWEAVE_MDNS_PORT="$((15353 + $3))" \
+    ${3:+DESKWEAVE_UDP_PORT="$((17160 + $3))"} ${3:+DESKWEAVE_MDNS_PORT="$((15353 + $3))"} \
     "$DAEMON_BIN" > "${dir}/log" 2>&1 &
   echo $! > "${dir}/pid"
   DAEMONS="${DAEMONS} $1"
@@ -90,14 +90,18 @@ wait_for() {
     if "$@" >/dev/null 2>&1; then return 0; fi
     sleep 0.1
   done
-  echo "error: timed out waiting for ${what}" >&2
+  echo "error: timed out waiting for ${what}; the last answer was:" >&2
+  "$@" >&2 || true
   return 1
 }
 
 says() {  # says <name> <text> <args...>: the CLI's answer contains the text
   local name="$1" text="$2"
   shift 2
-  [[ "$(cli "$name" "$@")" == *"$text"* ]]
+  local answer
+  answer="$(cli "$name" "$@")"
+  echo "$answer"
+  [[ "$answer" == *"$text"* ]]
 }
 
 read_cpu_ms() {
@@ -133,7 +137,7 @@ if [[ "$OS" == "Linux" ]]; then
   wait_for "Xvfb" test -S "/tmp/.X11-unix/X97"
 fi
 
-start idle '{}' 1
+start idle '{}'
 start clipboard '{"clipboard":{"sync":true}}' 2
 if [[ "$OS" == "Linux" ]]; then  # CI cannot give a Mac the permission to inject input
   start kvm '{"kvm":{"receive":true}}' 3
@@ -147,6 +151,8 @@ wait_for "clipboard sync" says clipboard "sync on" clipboard
 if [[ "$OS" == "Linux" ]]; then
   wait_for "the X11 clipboard" says clipboard "backend x11" clipboard
   wait_for "the X11 input backend" says kvm "backend x11" kvm
+else
+  wait_for "the macOS clipboard" says clipboard "backend macos" clipboard
 fi
 
 sleep 10

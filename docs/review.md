@@ -25,7 +25,7 @@ The architect fixes the plan before an implementer starts.
 
 The PR is marked ready only when all of the following hold:
 - `cargo fmt`, `clippy -D warnings`, `cargo test` and `scripts/budget.sh` pass locally;
-- all six CI jobs are green;
+- the CI job `all-checks` is green; it needs every other job;
 - the PR body is complete: progress, the TwinDesk test mapping (every listed file is `ported` or
   `n/a` with a reason), budgets with numbers, and questions for the architect.
 
@@ -61,7 +61,7 @@ cannot confirm are dropped. This keeps fixes to real problems.
 The architect reads the whole diff, not only the findings, then posts the GitHub review as
 `henilptel`. The review lists what was checked, every finding with its fix commit and test, and
 what was accepted as a known limitation. The PR is squash-merged only when:
-- all six checks are green on the final commit;
+- `all-checks` is green on the final commit;
 - the branch is up to date with `main`;
 - every finding is fixed or listed as accepted.
 
