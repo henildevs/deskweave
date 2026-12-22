@@ -49,6 +49,11 @@ pub fn is_usable_link_local(ip: Ipv4Addr) -> bool {
     a == 169 && b == 254 && (1..=254).contains(&c)
 }
 
+/// Whether `ip` can only be that of a device near us, or of this computer.
+pub fn is_local(ip: Ipv4Addr) -> bool {
+    is_private(ip) || is_usable_link_local(ip) || ip.is_loopback()
+}
+
 /// Computes the directed broadcast address for an IPv4 address and prefix length.
 /// Returns `None` for `/31` and `/32` point-to-point/host prefixes.
 pub fn broadcast_of(ip: Ipv4Addr, prefix: u8) -> Option<Ipv4Addr> {

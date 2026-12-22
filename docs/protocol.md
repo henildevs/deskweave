@@ -46,7 +46,7 @@ Device names strip `"',;:.!?()[]<>`, truncate to 32 Unicode scalar values, and t
 | `deviceName` | string | Sanitized name |
 | `protocolVersion` | integer | `8` (missing counts as `0`) |
 | `tcpPort` | integer | Listening TCP port (`1716–1764` outside test mode) |
-| `callBack` | boolean | Ours, not KDE Connect's. `true` in the announcement to a device that we could not call. If the call that follows fails too, no such request goes back, or both would ask for ever |
+| `callBack` | boolean | Ours, not KDE Connect's. `true` in the announcement to a device that we could not call. If the call that follows fails too, no such request goes back, or both would ask for ever. KDE Connect asks back without this field, so we ask one address at most 5 times in 10 minutes; a link with it starts the count again |
 
 #### Plain-text connection identity
 
@@ -127,7 +127,7 @@ A packet carrying a payload adds two top-level fields next to `id`, `type`, and 
 | Source IP check | Deskweave accepts only a connection from the control link's peer IP (connections from other IPs are closed and logged at `debug`). |
 | Size handling | Sender writes exactly `payloadSize` bytes, flushes, shuts down, and closes the listener. Receiver refuses missing, zero, negative, or oversized `payloadSize` before connecting; errors if the stream ends short; stops reading at `payloadSize` and closes if extra bytes are sent. |
 | Timeouts | `30 s` waiting for receiver to connect (confirmed in `CompositeUploadJob`, `m_timeout.setInterval(30000)`); `5 s` TCP connect and TLS handshake; `30 s` overall read/write limit for a clipboard image, `30 s` of silence for a file. |
-| Concurrency | At most `4` open clipboard images per daemon; a fifth is refused at `debug`. Files: one at a time per device. |
+| Concurrency | At most `4` open clipboard images per daemon; a fifth is refused at `debug`. Fetching: one image per device, and a new one ends the fetch of the last. Files: one at a time per device. |
 
 ### Clipboard packets
 
@@ -349,7 +349,8 @@ query and two unasked responses 1 s apart. On shutdown it sends one response wit
 (goodbye) before removing the control socket. Queries for `_kdeconnect._udp.local` or for our
 SRV, TXT, or A names are answered with the full record set to `224.0.0.251:<port>`. Discovered
 peers with `protocol >= 8` undergo the same checks as UDP announcements before connecting over
-TCP.
+TCP. The address to connect to is that of the packet's sender if one of the A records has it, else
+the first private or link-local one of the peer, else the sender's.
 
 ### Network changes
 

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use log::{debug, warn};
 use ring::digest;
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 
 use crate::identity::DEFAULT_MAX_IMAGE_MB;
 use crate::packet::{self, Packet};
@@ -35,10 +35,10 @@ pub type SharedImageConfig = Rc<Cell<(bool, usize)>>;
 pub struct Tasks(Rc<RefCell<JoinSet<()>>>);
 
 impl Tasks {
-    pub fn spawn(&self, task: impl Future<Output = ()> + 'static) {
+    pub fn spawn(&self, task: impl Future<Output = ()> + 'static) -> AbortHandle {
         let mut set = self.0.borrow_mut();
         while set.try_join_next().is_some() {} // forget the ones that are done
-        set.spawn_local(task);
+        set.spawn_local(task)
     }
 
     /// Ends all of them, and returns when their memory and files are free.

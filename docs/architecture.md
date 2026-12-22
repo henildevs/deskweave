@@ -100,9 +100,15 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - At most 5 failed pairing attempts (rejected or timed out) per remote address per 10 minutes.
   The 6th request is ignored until the window passes (TwinDesk `shared/pairfail.js`).
 - At most one new connection per remote address, and one per device ID, every 500 ms
-  (KDE Connect's rate limit). The limiter tracks at most 1024 keys. A call of ours that fails is
+  (KDE Connect's rate limit). The limiter tracks at most 1024 keys. If a second address uses the
+  same device ID in this time, it waits for 500 ms, and gets a connection only if the first one has
+  not got a link: everybody can use the ID of another device. An announcement counts for the
+  address that sent it, also if an mDNS answer names another one. A call of ours that fails is
   followed by one more within the same limits, after 1.1 s, or 2.2 s if our ID is the lower
   one.
+- Announcements cause at most 4 calls of ours at the same time for each sender, and 32 in total. A
+  call counts until its TLS handshake ends, and for at least 500 ms. We call an address in an mDNS
+  answer only if it is that of the sender or a private one.
 - At most 42 unpaired links in total (KDE Connect's limit). An unpaired link may stay open so
   a phone can ask to pair later; this is why TwinDesk's 70 s rule is not used.
 - The plain-text identity must arrive within 1 s of the TCP connection, and the encrypted
@@ -169,6 +175,10 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **Command-line parsing** by hand over `std::env::args`. No `clap`.
 - **Logging:** `log` plus `env_logger` (no default features), filter from the environment
   variable `DESKWEAVE_LOG`, default `info`, to stderr.
+  Control characters in a message are written as `\n` or `\u{1b}`: some text is from other devices.
+  A message is cut after 2000 characters.
+  Messages of the input crates that can hold typed keys are always left out. `WAYLAND_DEBUG=1` is a
+  switch of the Wayland library itself, and it does show typed keys: never set it for `deskweaved`.
 - **Serialisation:** `serde` and `serde_json` only. Config files are JSON.
 - **Errors:** plain enums with `std::fmt::Display` and `std::error::Error`. No `anyhow` or
   `thiserror`.

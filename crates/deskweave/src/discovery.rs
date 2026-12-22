@@ -157,25 +157,11 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
             continue;
         }
 
-        {
-            let mut reg = ctx.registry.borrow_mut();
-            if reg
-                .device_id_limiter
-                .limited(device_id.clone(), Instant::now())
-            {
-                continue;
-            }
-            if reg.has_link(&device_id) {
-                continue;
-            }
-            if reg.is_trusted_downgrade(&device_id, proto) {
-                debug!("ignoring discovery downgrade from {device_id}");
-                continue;
-            }
-        }
-
         let is_call_back = pkt.body.contains_key("callBack");
         let connect_addr = SocketAddr::new(sender_ip, peer_tcp_port);
+        let Some(slot) = link::may_call(&ctx, sender_ip, &device_id, proto) else {
+            continue;
+        };
         let reverse_port = if ctx.test_mode {
             sender.port()
         } else {
@@ -186,11 +172,16 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
         let ctx_clone = Rc::clone(&ctx);
 
         tokio::task::spawn_local(async move {
-            if link::call(&ctx_clone, connect_addr, &device_id, proto).await {
+            let _slot = slot;
+            if link::call(&ctx_clone, sender_ip, connect_addr, &device_id, proto).await {
                 return;
             }
-            // Else two devices that both cannot be called would ask each other for ever.
-            if !is_call_back {
+            // Else two devices that both cannot be called would ask each other for ever. KDE
+            // Connect answers such a request with one of its own that looks like any announcement.
+            let now = Instant::now();
+            let often = (ctx_clone.registry.borrow().call_backs).locked(sender_ip, now);
+            if !is_call_back && !often {
+                (ctx_clone.registry.borrow_mut().call_backs).record(sender_ip, now);
                 let pkt = Packet::call_back(
                     &ctx_clone.identity.device_id,
                     &ctx_clone.identity.device_name,
@@ -201,7 +192,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
                     debug!("failed to send reverse-connection announcement to {reverse_addr}: {e}");
                 }
             }
-            link::call_again(&ctx_clone, connect_addr, &device_id, proto).await;
+            link::call_again(&ctx_clone, sender_ip, connect_addr, &device_id, proto).await;
         });
     }
 }

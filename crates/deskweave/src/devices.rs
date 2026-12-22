@@ -11,8 +11,8 @@ use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
-use crate::limits::{PairFailures, RateLimiter};
-use crate::netif::{is_private, is_usable_link_local};
+use crate::limits::{AnnouncedCalls, Claim, PairFailures, RateLimiter};
+use crate::netif::is_local;
 #[cfg(feature = "notifications")]
 use crate::notify::Notifications;
 use crate::packet::{self, Packet};
@@ -124,13 +124,16 @@ pub struct Registry {
     pub trust: TrustStore,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
     pub tcp_ip_limiter: RateLimiter<IpAddr>,
-    pub device_id_limiter: RateLimiter<String>,
+    pub device_id_limiter: RateLimiter<Claim>,
+    pub announced_calls: AnnouncedCalls,
     /// Our own calls that have not failed.
-    pub our_calls: RateLimiter<String>,
+    pub our_calls: RateLimiter<Claim>,
     /// Only calls from the device, and of these not the refused half of two crossed calls. The one
     /// above also counts our calls to it.
-    pub incoming_id_limiter: RateLimiter<String>,
+    pub incoming_id_limiter: RateLimiter<Claim>,
     pub pair_failures: PairFailures,
+    /// Our requests to be called back that no link has followed: the same limit is good for them.
+    pub call_backs: PairFailures,
     next_link_id: u64,
     our_spki: Vec<u8>,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
@@ -147,9 +150,7 @@ pub struct Registry {
 /// must not replace it.
 fn local_ipv4(addr: SocketAddr) -> Option<Ipv4Addr> {
     match addr.ip().to_canonical() {
-        IpAddr::V4(ip) if is_private(ip) || is_usable_link_local(ip) || ip.is_loopback() => {
-            Some(ip)
-        }
+        IpAddr::V4(ip) if is_local(ip) => Some(ip),
         _ => None,
     }
 }
@@ -183,9 +184,11 @@ impl Registry {
             udp_ip_limiter: RateLimiter::new(),
             tcp_ip_limiter: RateLimiter::new(),
             device_id_limiter: RateLimiter::new(),
+            announced_calls: AnnouncedCalls::default(),
             our_calls: RateLimiter::new(),
             incoming_id_limiter: RateLimiter::new(),
             pair_failures: PairFailures::new(),
+            call_backs: PairFailures::new(),
             next_link_id: 1,
             our_spki: identity.spki_der.clone(),
             clipboard_tx: None,
@@ -345,6 +348,7 @@ impl Registry {
             return None;
         }
 
+        self.call_backs.clear(meta.addr.ip());
         let link_id = self.next_link_id;
         self.next_link_id += 1;
 

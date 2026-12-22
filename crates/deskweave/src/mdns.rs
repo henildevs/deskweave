@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use log::{debug, warn};
 use simple_dns::rdata::{A, PTR, RData, SRV, TXT};
@@ -16,7 +16,7 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 
 use crate::link::{self, LinkContext};
-use crate::netif::Adapter;
+use crate::netif::{Adapter, is_local};
 use crate::packet;
 
 pub const MDNS_PORT: u16 = 5353;
@@ -268,21 +268,20 @@ pub fn parse_discovered(
         }
 
         let target_lower = norm_name(&srv.target);
+        // Anybody can write any address here. The one of the sender itself is best, and no other
+        // one may be public: a call would tell a stranger who we are.
         let ip = all_rrs
             .iter()
-            .find_map(|rr| match &rr.rdata {
-                RData::A(a) if rr.ttl > 0 && norm_name(&rr.name) == target_lower => {
-                    Some(Ipv4Addr::from(a.address))
+            .filter_map(|rr| match &rr.rdata {
+                RData::A(a) if rr.ttl > 0 => {
+                    let is_other = norm_name(&rr.name) != target_lower;
+                    Some((is_other, Ipv4Addr::from(a.address)))
                 }
                 _ => None,
             })
-            .or_else(|| {
-                all_rrs.iter().find_map(|rr| match &rr.rdata {
-                    RData::A(a) if rr.ttl > 0 => Some(Ipv4Addr::from(a.address)),
-                    _ => None,
-                })
-            })
-            .unwrap_or(src_ip);
+            .filter(|&(_, ip)| ip == src_ip || is_local(ip))
+            .min_by_key(|&(is_other, ip)| (ip != src_ip, is_other))
+            .map_or(src_ip, |(_, ip)| ip);
 
         out.push(DiscoveredService {
             device_id: device_id.to_owned(),
@@ -523,29 +522,16 @@ impl MdnsService {
                 {
                     continue;
                 }
-                {
-                    let mut reg = ctx.registry.borrow_mut();
-                    if reg
-                        .device_id_limiter
-                        .limited(svc.device_id.clone(), Instant::now())
-                    {
-                        continue;
-                    }
-                    if reg.has_link(&svc.device_id) {
-                        continue;
-                    }
-                    if reg.is_trusted_downgrade(&svc.device_id, svc.protocol) {
-                        debug!("ignoring mDNS discovery downgrade from {}", svc.device_id);
-                        continue;
-                    }
-                }
                 let connect_addr = SocketAddr::new(IpAddr::V4(svc.ip), svc.port);
+                let (sender_ip, dev_id, proto) = (src_ip.into(), svc.device_id, svc.protocol);
+                let Some(slot) = link::may_call(&ctx, sender_ip, &dev_id, proto) else {
+                    continue;
+                };
                 let ctx_clone = Rc::clone(&ctx);
-                let dev_id = svc.device_id;
-                let proto = svc.protocol;
                 tokio::task::spawn_local(async move {
-                    if !link::call(&ctx_clone, connect_addr, &dev_id, proto).await {
-                        link::call_again(&ctx_clone, connect_addr, &dev_id, proto).await;
+                    let _slot = slot;
+                    if !link::call(&ctx_clone, sender_ip, connect_addr, &dev_id, proto).await {
+                        link::call_again(&ctx_clone, sender_ip, connect_addr, &dev_id, proto).await;
                     }
                 });
             }
@@ -728,6 +714,13 @@ mod tests {
                 ip: src,
             }]
         );
+
+        // The sender itself comes first, and a public address of somebody else is not called
+        let public: Ipv4Addr = "8.8.8.8".parse().expect("ip");
+        for (listed, called) in [(&[ip, src][..], src), (&[public, ip], ip), (&[public], src)] {
+            let resp = build_response(DEV_B, "Beta", "desktop", 1720, listed, DEFAULT_TTL);
+            assert_eq!(parse_discovered(&resp, src, DEV_A)[0].ip, called);
+        }
 
         // Protocol 7 is ignored
         let mut pkt = DnsPacket::new_reply(0);

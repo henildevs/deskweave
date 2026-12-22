@@ -288,11 +288,8 @@ impl DaemonGuard {
         cmd.args(args)
             .env("DESKWEAVE_RUNTIME_DIR", &self.runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &self.config_dir)
-            .env("DESKWEAVE_DATA_DIR", &self.data_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        spawn(&mut cmd).wait_with_output().expect("run deskweave")
+            .env("DESKWEAVE_DATA_DIR", &self.data_dir);
+        output(&mut cmd)
     }
 
     pub fn ipc_call(&self, cmd: &str, args: Map<String, Value>) -> Response {
@@ -388,6 +385,14 @@ pub fn spawn(cmd: &mut Command) -> Child {
     let _alone = STARTING.lock();
     let started = cmd.spawn();
     started.unwrap_or_else(|e| panic!("this test needs {:?}: {e}", cmd.get_program()))
+}
+
+/// Runs a program to its end.
+pub fn output(cmd: &mut Command) -> Output {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn(cmd).wait_with_output().expect("wait for a program")
 }
 
 /// The first of `count` ports that are free, on TCP and UDP. They lie below those that the system

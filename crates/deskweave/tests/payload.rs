@@ -802,6 +802,35 @@ fn turning_off_ends_a_running_transfer() {
     }
 }
 
+/// Otherwise one device could make us hold any number of images at the same time.
+#[test]
+fn a_new_image_ends_the_fetch_of_the_last_one() {
+    let (pmin, pmax) = pick_free_port_range(1);
+    let d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    let on = d.run_cli(&["feature", "on", "clipboard-images"]);
+    assert!(on.status.success());
+    let peer = RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "SlowPeer");
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, pmin)).expect("bind");
+    let mut fetches = [1, 2].map(|_| {
+        let mut pkt = Packet::clipboard_file("1.png");
+        pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
+        peer.send(&pkt);
+        let (conn, _) = listener.accept().expect("accept");
+        conn.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        conn
+    });
+    let ended = fetches.each_mut().map(|conn| {
+        let end = std::io::copy(conn, &mut std::io::sink());
+        end.is_ok()
+    });
+    assert_eq!(ended, [true, false]);
+}
+
 /// The connection came about, so no firewall is in the way.
 #[test]
 fn a_firewall_is_not_blamed_for_a_broken_connection() {

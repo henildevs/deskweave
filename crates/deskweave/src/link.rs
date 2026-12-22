@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::RefCell;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,6 +21,7 @@ use crate::devices::{LinkMeta, LinkMsg, Registry};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
+use crate::limits::RATE_LIMIT_WINDOW;
 use crate::packet::{self, Capabilities, Packet};
 use crate::tls;
 
@@ -104,40 +105,95 @@ pub fn configure_tcp(stream: &TcpStream) {
     }
 }
 
+/// Whether to call a device that announced itself. Returns what the call has to keep until it ends.
+pub fn may_call(ctx: &LinkContext, sender: IpAddr, id: &str, version: u16) -> Option<Rc<()>> {
+    let (mut reg, now) = (ctx.registry.borrow_mut(), Instant::now());
+    let claim = (id.to_owned(), sender);
+    if reg.device_id_limiter.recent(&claim, now) || reg.has_link(id) {
+        return None;
+    }
+    if reg.is_trusted_downgrade(id, version) {
+        debug!("ignoring discovery downgrade from {id}");
+        return None;
+    }
+    // First the limit per sender, so that nobody fills the limiter's list with made-up devices.
+    let call = reg.announced_calls.start(sender, now)?;
+    (!reg.device_id_limiter.limited(claim, now)).then_some(call)
+}
+
 /// Calls a device that announced itself. If this returns `false`, use [`call_again`].
-pub async fn call(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, version: u16) -> bool {
-    let (target, now) = (Some((id.to_owned(), version)), Instant::now());
-    if (ctx.registry.borrow().incoming_id_limiter).recent(&id.to_owned(), now) {
+///
+/// `sender` has sent the announcement. An mDNS answer can name another address: a router has passed
+/// it on, or somebody wants to use up the limits of the device there. So they count for the sender.
+pub async fn call(
+    ctx: &Rc<LinkContext>,
+    sender: IpAddr,
+    addr: SocketAddr,
+    id: &str,
+    version: u16,
+) -> bool {
+    let its_call = (id.to_owned(), addr.ip().to_canonical());
+    let claim = (id.to_owned(), sender);
+    let is_elsewhere = {
+        let (reg, now) = (ctx.registry.borrow(), Instant::now());
+        reg.our_calls.elsewhere(&claim, now) || reg.incoming_id_limiter.elsewhere(&its_call, now)
+    };
+    if is_elsewhere && other_call_wins(ctx, id).await {
+        return true;
+    }
+    let now = Instant::now();
+    if (ctx.registry.borrow().incoming_id_limiter).recent(&its_call, now) {
         return true; // it has called us since we heard of it
     }
-    let _ = (ctx.registry.borrow_mut().our_calls).limited(id.to_owned(), now);
+    let _ = (ctx.registry.borrow_mut().our_calls).limited(claim.clone(), now);
+    let target = Some((id.to_owned(), version));
     let answered = connect_outgoing(Rc::clone(ctx), addr, target).await;
     if !answered {
         // The device may be calling us, and there is no call of ours any more that it could cross.
-        (ctx.registry.borrow_mut().our_calls).forget(id, now);
+        (ctx.registry.borrow_mut().our_calls).forget(&claim, now);
     }
     answered
 }
 
+/// For a call while there is one from or to another address with the same ID. That is the same
+/// device in a second network, or somebody who only says so and must not keep the device out. Gives
+/// the other call one window of time, and returns whether it has brought a link.
+async fn other_call_wins(ctx: &LinkContext, id: &str) -> bool {
+    tokio::time::sleep(RATE_LIMIT_WINDOW).await;
+    let reg = ctx.registry.borrow();
+    reg.devices.get(id).is_some_and(|device| {
+        // An older link may be dead without our knowing it.
+        let is_new = |at: Instant| at.elapsed() < 2 * RATE_LIMIT_WINDOW;
+        device.link.is_some() && device.last_connected.is_some_and(is_new)
+    })
+}
+
 /// A firewall can end our call, while the device's own call was refused because of ours. So after a
 /// failed call there is one more, unless the device has called by then.
-pub async fn call_again(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, version: u16) {
+pub async fn call_again(
+    ctx: &Rc<LinkContext>,
+    sender: IpAddr,
+    addr: SocketAddr,
+    id: &str,
+    version: u16,
+) {
     // Of two calls at the same time the one from the lower ID wins, but it may be the one that
     // cannot work. So the lower ID lets the other one go first.
     let turn = if *ctx.identity.device_id < *id { 2 } else { 1 };
     tokio::time::sleep(CALL_AGAIN_AFTER * turn).await;
     let may_call = {
         let mut reg = ctx.registry.borrow_mut();
-        let is_calling = reg.device_id_limiter.limited(id.to_owned(), Instant::now());
+        let claim = (id.to_owned(), sender);
+        let is_calling = reg.device_id_limiter.limited(claim, Instant::now());
         !is_calling && !reg.has_link(id)
     };
     if may_call {
-        call(ctx, addr, id, version).await;
+        call(ctx, sender, addr, id, version).await;
     }
 }
 
 /// Connects out to `addr` (we become the TLS server).
-/// Returns `false` if that failed before the device has shown who it is.
+/// Returns `false` if that failed before the device has shown who it is. A link goes on by itself.
 pub async fn connect_outgoing(
     ctx: Rc<LinkContext>,
     addr: SocketAddr,
@@ -181,12 +237,18 @@ pub async fn connect_outgoing(
     }
 
     let acceptor = TlsAcceptor::from(Arc::clone(&ctx.server_cfg));
-    let tls_stream = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
+    let done = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+        Ok(Ok(s)) => Ok(s),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_elapsed) => Err("timed out".to_owned()),
+    };
+    let tls_stream = match done {
+        Ok(s) => s,
+        Err(e) => {
             let crossed = target.as_ref().is_some_and(|(id, _)| {
-                let reg = ctx.registry.borrow();
-                reg.incoming_id_limiter.recent(id, Instant::now())
+                let (reg, now) = (ctx.registry.borrow(), Instant::now());
+                let claim = (id.clone(), addr.ip().to_canonical());
+                reg.has_link(id) || reg.incoming_id_limiter.recent(&claim, now)
             });
             if crossed {
                 debug!("our call to {addr} was refused; the device has called us");
@@ -194,10 +256,6 @@ pub async fn connect_outgoing(
                 warn!("tls handshake failed with {addr}: {e}");
             }
             return crossed;
-        }
-        Err(_elapsed) => {
-            warn!("tls handshake failed with {addr}: timed out");
-            return false;
         }
     };
 
@@ -209,17 +267,8 @@ pub async fn connect_outgoing(
         }
     };
 
-    let expected_id = target.as_ref().map(|(id, _)| id.as_str());
-    let expected_proto = target.as_ref().map(|(_, ver)| *ver);
-    run_after_tls(
-        ctx,
-        TlsStream::Server(tls_stream),
-        addr,
-        peer_cert_der,
-        expected_id,
-        expected_proto,
-    )
-    .await;
+    let stream = TlsStream::Server(tls_stream);
+    tokio::task::spawn_local(run_after_tls(ctx, stream, addr, peer_cert_der, target));
     true
 }
 
@@ -303,18 +352,22 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
         return;
     };
 
-    let refused = {
+    let (refused, is_elsewhere) = {
         let (mut reg, now) = (ctx.registry.borrow_mut(), Instant::now());
         // Two computers that find each other call each other at the same time. Exactly one call may
         // survive: the one from the lower ID. A call by address, without a target, always gives way,
         // because its caller does not know that it is calling this device.
-        let _ = reg.device_id_limiter.limited(device_id.clone(), now);
-        let calling = reg.our_calls.recent(&device_id, now);
+        let claim = (device_id.clone(), ip);
+        let _ = reg.device_id_limiter.limited(claim.clone(), now);
         let targeted = pkt.body.contains_key("targetDeviceId");
-        let gives_way = calling && (ctx.identity.device_id < device_id || !targeted);
-        gives_way || reg.incoming_id_limiter.limited(device_id.clone(), now)
+        let gives_way = ctx.identity.device_id < device_id || !targeted;
+        let is_elsewhere = reg.incoming_id_limiter.elsewhere(&claim, now)
+            || (gives_way && reg.our_calls.elsewhere(&claim, now));
+        let refused = (gives_way && reg.our_calls.recent(&claim, now))
+            || reg.incoming_id_limiter.limited(claim, now);
+        (refused, is_elsewhere)
     };
-    if refused {
+    if refused || (is_elsewhere && other_call_wins(&ctx, &device_id).await) {
         debug!("rate-limiting incoming connection from device {device_id}");
         return;
     }
@@ -349,8 +402,7 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
         TlsStream::Client(tls_stream),
         addr,
         peer_cert_der,
-        Some(&device_id),
-        Some(proto),
+        Some((device_id, proto)),
     )
     .await;
 }
@@ -407,8 +459,7 @@ async fn run_after_tls(
     tls_stream: TlsStream<TcpStream>,
     addr: SocketAddr,
     peer_cert_der: Vec<u8>,
-    expected_id: Option<&str>,
-    expected_proto: Option<u16>,
+    expected: Option<(String, u16)>,
 ) {
     #[cfg(feature = "kvm")]
     let lane_keys = export_lane_keys(&tls_stream, addr);
@@ -471,7 +522,7 @@ async fn run_after_tls(
     }
 
     let proto = pkt.protocol_version();
-    if let Some(exp_proto) = expected_proto {
+    if let Some((_, exp_proto)) = expected {
         if proto != exp_proto {
             debug!("protocolVersion mismatch for {addr}: expected {exp_proto}, got {proto}");
             return;
@@ -485,8 +536,8 @@ async fn run_after_tls(
         debug!("encrypted identity from {addr} missing deviceId");
         return;
     };
-    if let Some(exp_id) = expected_id
-        && device_id != exp_id
+    if let Some((exp_id, _)) = &expected
+        && device_id != *exp_id
     {
         debug!("deviceId changed across TLS handshake from {addr}");
         return;
@@ -504,7 +555,7 @@ async fn run_after_tls(
         .body_str("deviceName")
         .map(packet::sanitize_name)
         .unwrap_or_default();
-    let device_type = pkt.body_str("deviceType").unwrap_or("unknown").to_owned();
+    let device_type = packet::sanitize_name(pkt.body_str("deviceType").unwrap_or("unknown"));
     let incoming_capabilities = pkt
         .body_string_list("incomingCapabilities")
         .into_iter()

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::io::Write;
 use std::process::ExitCode;
+
+use deskweave::packet::is_harmful;
 
 const USAGE: &str = "\
 Usage: deskweaved [--version] [--help]
@@ -19,12 +22,30 @@ Environment:
 
 fn logger(level: &str) -> env_logger::Builder {
     let mut builder = env_logger::Builder::new();
+    // A directive for one of their modules would win over the two below.
+    let is_ours = |directive: &&str| {
+        let name = directive.trim_start();
+        !name.starts_with("input_emulation") && !name.starts_with("input_capture")
+    };
+    let level: Vec<_> = level.split(',').filter(is_ours).collect();
     builder
-        .parse_filters(level)
+        .parse_filters(&level.join(","))
         // It writes the keys it injects to its warnings and traces: what the user types.
         .filter_module("input_emulation", log::LevelFilter::Error)
         // The same for the keys it captures, in its debug messages.
-        .filter_module("input_capture", log::LevelFilter::Info);
+        .filter_module("input_capture", log::LevelFilter::Info)
+        // Other devices write some of the text. It must not make lines, control the terminal, or
+        // fill the disk.
+        .format(|out, record| {
+            write!(out, "[{:<5} {}] ", record.level(), record.target())?;
+            for c in record.args().to_string().chars().take(2000) {
+                match is_harmful(c) {
+                    true => write!(out, "{}", c.escape_default())?,
+                    false => write!(out, "{c}")?,
+                }
+            }
+            writeln!(out)
+        });
     builder
 }
 
@@ -58,17 +79,23 @@ fn main() -> ExitCode {
 mod tests {
     use log::{Level, Log, Metadata};
 
+    fn enabled(filter: &str, target: &str, level: Level) -> bool {
+        let meta = Metadata::builder().target(target).level(level).build();
+        super::logger(filter).build().enabled(&meta)
+    }
+
     #[test]
     fn typed_keys_never_reach_the_log() {
-        let logger = super::logger("trace").build();
-        let enabled = |target, level| {
-            let meta = Metadata::builder().target(target).level(level).build();
-            logger.enabled(&meta)
-        };
-        assert!(enabled("deskweave::kvm", Level::Trace));
-        assert!(!enabled("input_emulation::wlroots", Level::Warn));
-        assert!(enabled("input_emulation", Level::Error));
-        assert!(!enabled("input_capture::libei", Level::Debug));
-        assert!(enabled("input_capture", Level::Info));
+        assert!(enabled("trace", "deskweave::kvm", Level::Trace));
+        assert!(!enabled("trace", "input_emulation::wlroots", Level::Warn));
+        assert!(enabled("trace", "input_emulation", Level::Error));
+        assert!(!enabled("trace", "input_capture::libei", Level::Debug));
+        assert!(enabled("trace", "input_capture", Level::Info));
+
+        let filter = "input_emulation::wlroots=trace, input_capture::libei=trace,warn";
+        assert!(!enabled(filter, "input_emulation::wlroots", Level::Warn));
+        assert!(!enabled(filter, "input_capture::libei", Level::Debug));
+        assert!(enabled(filter, "deskweave", Level::Warn));
+        assert!(!enabled(filter, "deskweave", Level::Info));
     }
 }
