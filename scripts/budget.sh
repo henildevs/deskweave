@@ -29,7 +29,7 @@ MAX_CPU_MS=20
 if [[ "$OS" == "Linux" ]]; then
   # Linux links the RemoteDesktop portal stack (zbus/ashpd via input-emulation),
   # which adds ~1.1 MiB over macOS (kept at 4 MiB).
-  MAX_DAEMON_BYTES=6291456
+  MAX_DAEMON_BYTES=5767168
   # Total RSS is mostly code pages shared with the page cache, and swings by several 100 KiB from
   # run to run: a backstop. What the daemon allocates itself is the strict, repeatable limit.
   MAX_RSS_KIB=7168
