@@ -460,7 +460,11 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
         let online = if connected { "connected" } else { "offline" };
         println!("{name}  {id}  {state}  {online}");
         match pair_state {
-            "requested_by_peer" | "accepted_by_peer" => println!("{HOW_TO_ACCEPT}"),
+            "requested_by_peer" => println!("{HOW_TO_ACCEPT}"),
+            // The other device shows it no more.
+            "accepted_by_peer" => {
+                println!("  If the code was the same there, type:  deskweave accept {code}");
+            }
             "not_paired" if connected => {
                 let start = id.get(..8).unwrap_or(id);
                 println!("  to pair, type:  deskweave pair {start}");
