@@ -442,13 +442,27 @@ fn only_a_few_calls_stay_open(devices: u64, time: Duration, announce: impl Fn(&s
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.set_nonblocking(true).expect("nonblocking");
     let port = listener.local_addr().expect("address").port();
-    let mut calls = Vec::new();
+    // We never answer, so each call ends by itself after a while. On a slow computer the first ones
+    // end before the last announcement, and others may take their place.
+    let is_open = |call: &mut TcpStream| loop {
+        match call.read(&mut [0; 1024]) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(e) => return e.kind() == ErrorKind::WouldBlock,
+        }
+    };
+    let (mut calls, mut most) = (Vec::new(), 0);
     for n in 0..devices {
         announce(&format!("{n:032}"), port);
         thread::sleep(time / u32::try_from(devices).expect("small"));
-        calls.extend(listener.accept());
+        while let Ok((call, _)) = listener.accept() {
+            call.set_nonblocking(true).expect("nonblocking");
+            calls.push(call);
+        }
+        calls.retain_mut(is_open);
+        most = most.max(calls.len());
     }
-    assert_eq!(calls.len(), MAX_CALLS_PER_SENDER);
+    assert_eq!(most, MAX_CALLS_PER_SENDER);
 
     drop(calls);
     let last = "z".repeat(32);

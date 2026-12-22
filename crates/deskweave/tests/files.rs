@@ -266,12 +266,13 @@ impl Device<'_> {
         stream
     }
 
-    /// Returns when the computer has read everything that was sent before.
+    /// Returns when the computer has read everything that was sent before. Once in a test: it waits
+    /// for this very text, because an earlier one can be the newest for a moment.
     fn sync(&self) {
         self.share(json!({ "text": "sync" }));
         wait_until("the text", || {
-            let newest = self.computer.transfers().into_iter().next();
-            newest.is_some_and(|t| t["kind"] == "text")
+            let newest = self.computer.daemon.ipc_call("files-text", Map::new());
+            newest.result.is_some_and(|r| r["text"] == "sync")
         });
     }
 
