@@ -420,7 +420,6 @@ impl Desk {
                 let clock = self.found(|d| d["why"] == "clock");
                 let there = self.found(|d| d["connected"] == true && !answers::is_phone(d));
                 if let Some(it) = clock {
-                    self.skip.push(it.id.clone());
                     self.stopped(it, "clock", "", None);
                 } else if !matches!(step, Found(_))
                     && let Some(it) = there
@@ -778,7 +777,10 @@ impl Desk {
         {
             return self.call(&typed.clone());
         }
-        self.skip.push(found);
+        // Only then it was the wrong one. After a no, or without an answer, it is asked again.
+        if matches!(self.open, Open::Pair(Step::Found(_) | Step::Differs(..))) {
+            self.skip.push(found);
+        }
         if self.found(|d| !answers::is_phone(d)).is_none() {
             self.skip.clear();
         }
@@ -1401,6 +1403,25 @@ mod tests {
         desk.turned -= READ;
         desk.act(Act::Same, &first);
         assert!(matches!(&desk.open, Open::Pair(Step::Code(it, ..)) if it.id == "c"));
+    }
+
+    #[test]
+    fn after_no_answer_the_same_computer_is_offered_again() {
+        let device = |id: &str| {
+            json!({ "id": id, "name": id, "type": "laptop", "paired": false, "connected": true,
+                "pair_state": "not_paired" })
+        };
+        let no = Step::Stopped(other_one(), "".into(), "".into(), None);
+        let sure = Step::Differs(other_one(), true);
+        let waiting = Step::Waiting(other_one(), 1.0);
+        for (step, next) in [(no, "b"), (waiting, "b"), (sure, "c")] {
+            let mut desk = desk(step, device("b"));
+            let devices = desk.all["devices"]["devices"].as_array_mut();
+            devices.expect("a list").push(device("c"));
+            desk.look("b".into());
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == next));
+        }
     }
 
     #[test]
