@@ -6,7 +6,9 @@ One mouse and keyboard across computers, a shared clipboard, files, screens, sou
 notifications, plus your Android phone (LineageOS included, no Google services needed) through
 the KDE Connect app.
 
-**Status:** planning. Nothing to install yet.
+**Status:** early development, with test builds only. Pairing, the clipboard and turning features on
+and off work in our automatic tests; the tests on real devices come next.
+[Progress](https://github.com/henildevs/deskweave/wiki/Progress) is updated by itself.
 
 - Targets: Linux (X11 and Wayland) and macOS 13+ on Intel, with Android and LineageOS phones.
 - Feature reference: [TwinDesk](https://github.com/InukaAsith/TwinDesk). Deskweave is a new
