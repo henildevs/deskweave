@@ -1,0 +1,50 @@
+name: progress
+
+# Rewrites the wiki page "Progress" (scripts/progress.py). It always runs the code on main, never
+# the code of the pull request whose CI just finished.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write # the wiki
+  actions: read
+  checks: read
+  pull-requests: read
+  statuses: read
+
+jobs:
+  progress:
+    # Not after the CI of a fork: strangers could make this run at will.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.head_repository.full_name == github.repository
+    concurrency: # on the job, so that a skipped run never replaces a waiting one
+      group: progress
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 scripts/progress.py --self-test
+      - name: Write the page
+        run: |
+          gh auth setup-git
+          git clone --depth 1 "https://github.com/${GITHUB_REPOSITORY}.wiki.git" "$RUNNER_TEMP/wiki"
+          python3 scripts/progress.py "$RUNNER_TEMP/wiki"
+          cd "$RUNNER_TEMP/wiki"
+          git add -A
+          git diff --cached --quiet && exit 0
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Progress: update"
+          git push
