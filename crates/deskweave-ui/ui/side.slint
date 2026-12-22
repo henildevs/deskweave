@@ -11,6 +11,9 @@ export component PartView inherits VerticalLayout {
     in property <length> title-size: narrow ? 23px : part.title.character-count > 34 ? 25px : 28px;
     // While connecting the buttons stand at the bottom, at the same height in both halves.
     in property <bool> pinned;
+    // Set here too: else Slint copies all of this to each place that sets them.
+    padding: 0px;
+    padding-top: self.padding;
     spacing: gap;
     alignment: pinned && part.presses.length == 0 ? start : stretch;
     VerticalLayout {
@@ -101,7 +104,8 @@ export component Side inherits Rectangle {
         y: root.below;
         height: parent.height - self.y;
         mouse-drag-pan-enabled: false;
-        PartView {
+        content-height: view.height;
+        view := PartView {
             width: scroll.width;
             // Else its rows would be squeezed before anything scrolls.
             y: 0;
