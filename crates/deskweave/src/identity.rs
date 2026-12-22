@@ -67,6 +67,7 @@ pub struct KvmConfig {
     pub receive: bool,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Config {
     pub announce_to: Vec<String>,
     pub mdns: bool,
@@ -336,34 +337,25 @@ fn update_config_section(
     Ok(())
 }
 
-/// Updates only the `clipboard` key in `config.json` atomically (`0600`),
-/// preserving every other field including unknown fields.
-pub fn update_clipboard_config(
+/// Saves one section of the settings in `config.json` atomically (`0600`), preserving every other
+/// field, also unknown ones.
+pub fn save_section(
     config_dir: &Path,
-    clipboard: ClipboardConfig,
+    config: &Config,
+    section: &str,
 ) -> Result<(), IdentityError> {
-    update_config_section(
-        config_dir,
-        "clipboard",
-        serde_json::json!({
-            "sync": clipboard.sync,
-            "sendConcealed": clipboard.send_concealed,
-            "images": clipboard.images,
-            "maxImageMB": clipboard.max_image_mb,
+    let value = match section {
+        "mdns" => serde_json::json!(config.mdns),
+        "clipboard" => serde_json::json!({
+            "sync": config.clipboard.sync,
+            "sendConcealed": config.clipboard.send_concealed,
+            "images": config.clipboard.images,
+            "maxImageMB": config.clipboard.max_image_mb,
         }),
-    )
-}
-
-/// Updates only the `kvm` key in `config.json` atomically (`0600`),
-/// preserving every other field including unknown fields.
-pub fn update_kvm_config(config_dir: &Path, kvm: KvmConfig) -> Result<(), IdentityError> {
-    update_config_section(
-        config_dir,
-        "kvm",
-        serde_json::json!({
-            "receive": kvm.receive,
-        }),
-    )
+        "kvm" => serde_json::json!({ "receive": config.kvm.receive }),
+        _ => return Err(IdentityError(format!("no settings called '{section}'"))),
+    };
+    update_config_section(config_dir, section, value)
 }
 
 pub fn load_or_create_with_config(
@@ -563,16 +555,16 @@ mod tests {
         assert!(!loaded.clipboard.images);
         assert_eq!(loaded.clipboard.max_image_mb, 10);
 
-        update_clipboard_config(
-            &cfg,
-            ClipboardConfig {
+        let config = Config {
+            clipboard: ClipboardConfig {
                 sync: true,
                 send_concealed: true,
                 images: true,
                 max_image_mb: 20,
             },
-        )
-        .expect("update clipboard");
+            ..Config::default()
+        };
+        save_section(&cfg, &config, "clipboard").expect("save clipboard");
 
         let mode = fs::metadata(cfg.join("config.json"))
             .expect("stat")

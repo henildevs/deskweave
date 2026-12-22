@@ -3,11 +3,10 @@
 //! The daemon's side of the clipboard: settings, the backend task, and the links' events.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use deskweave_core::ipc::{self, ErrorCode, Response};
+use deskweave_core::ipc;
 use log::debug;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -15,7 +14,7 @@ use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::Backend as ClipboardBackend;
+use super::{Backend as ClipboardBackend, Tasks};
 use crate::clipboard;
 use crate::devices::{ClipboardEvent, Registry};
 use crate::identity;
@@ -33,6 +32,10 @@ pub struct ClipboardController {
     max_image_mb: Cell<u32>,
     image_cfg: clipboard::SharedImageConfig,
     payload_state: Rc<PayloadState>,
+    /// Images on their way in or out.
+    transfers: Tasks,
+    /// Content that a program on this computer is still reading from us (Wayland).
+    writes: Tasks,
     backend_name: RefCell<&'static str>,
     backend_reason: RefCell<Option<String>>,
     cmd_tx: RefCell<Option<mpsc::UnboundedSender<ClipboardCmd>>>,
@@ -64,11 +67,11 @@ impl ClipboardController {
         ctrl
     }
 
-    pub fn stop(&self) {
+    pub async fn stop(&self) {
         if let Some(task) = self.events_task.borrow_mut().take() {
             task.abort();
         }
-        self.stop_backend();
+        self.stop_backend().await;
     }
 
     pub fn summary(&self) -> ipc::ClipboardStatus {
@@ -78,38 +81,6 @@ impl ClipboardController {
             images: cfg.images,
             backend: (*self.backend_name.borrow()).to_owned(),
         }
-    }
-
-    /// The `clipboard` command: changes the given settings and returns the status.
-    pub fn handle_command(
-        &self,
-        req: &ipc::Request,
-        config_dir: &Path,
-        link_ctx: &Rc<LinkContext>,
-    ) -> Response {
-        let mut next = self.config();
-        let mut changed = false;
-        for (name, setting) in [
-            ("sync", &mut next.sync),
-            ("sendConcealed", &mut next.send_concealed),
-            ("images", &mut next.images),
-        ] {
-            if let Some(val) = req.args.get(name) {
-                let Some(on) = val.as_bool() else {
-                    let msg = format!("'{name}' must be a boolean");
-                    return ipc::err(req.id, ErrorCode::BadArgs, msg);
-                };
-                *setting = on;
-                changed = true;
-            }
-        }
-        if changed {
-            if let Err(e) = identity::update_clipboard_config(config_dir, next) {
-                return ipc::err(req.id, ErrorCode::BadState, e.0);
-            }
-            self.apply_settings(next, link_ctx);
-        }
-        ipc::ok(req.id, self.status_json())
     }
 
     fn new(cfg: identity::ClipboardConfig, payload_state: Rc<PayloadState>) -> Self {
@@ -124,6 +95,8 @@ impl ClipboardController {
             max_image_mb: Cell::new(cfg.max_image_mb),
             image_cfg: Rc::new(Cell::new((cfg.images, max_bytes))),
             payload_state,
+            transfers: Tasks::default(),
+            writes: Tasks::default(),
             backend_name: RefCell::new("none"),
             backend_reason: RefCell::new(if cfg.sync {
                 None
@@ -148,7 +121,7 @@ impl ClipboardController {
         }
     }
 
-    fn status_json(&self) -> Value {
+    pub fn status_json(&self) -> Value {
         let cfg = self.config();
         let backend = *self.backend_name.borrow();
         let mut obj = json!({
@@ -171,7 +144,7 @@ impl ClipboardController {
         if self.reader_task.borrow().is_some() {
             return;
         }
-        let backend = ClipboardBackend::open(Rc::clone(&self.image_cfg));
+        let backend = ClipboardBackend::open(Rc::clone(&self.image_cfg), self.writes.clone());
         let name = backend.name();
         let reason = backend.reason().map(str::to_owned);
         *self.backend_name.borrow_mut() = name;
@@ -194,11 +167,13 @@ impl ClipboardController {
         let sync = Rc::clone(&self.sync);
         let ctx = Rc::clone(link_ctx);
         let payload_state = Rc::clone(&self.payload_state);
+        let transfers = self.transfers.clone();
         let handle = tokio::task::spawn_local(run_clipboard_backend(
             backend,
             sync,
             ctx,
             payload_state,
+            transfers,
             cmd_rx,
             #[cfg(target_os = "macos")]
             peer_active_rx,
@@ -206,18 +181,24 @@ impl ClipboardController {
         *self.reader_task.borrow_mut() = Some(handle);
     }
 
-    fn stop_backend(&self) {
+    /// Ends every task of the clipboard, and waits for them: then the memory and files are free.
+    async fn stop_backend(&self) {
         self.cmd_tx.borrow_mut().take();
         #[cfg(target_os = "macos")]
         self.peer_active_tx.borrow_mut().take();
-        if let Some(handle) = self.reader_task.borrow_mut().take() {
-            handle.abort();
+        let reader = self.reader_task.borrow_mut().take();
+        if let Some(reader) = reader {
+            reader.abort();
+            let _ = reader.await;
         }
+        self.transfers.stop().await;
+        self.writes.stop().await;
         *self.backend_name.borrow_mut() = "none";
         *self.backend_reason.borrow_mut() = Some("sync off".to_owned());
     }
 
-    fn apply_settings(&self, new_cfg: identity::ClipboardConfig, link_ctx: &Rc<LinkContext>) {
+    /// Brings the clipboard to these settings. What is turned off has ended when this returns.
+    pub async fn apply(&self, new_cfg: identity::ClipboardConfig, link_ctx: &Rc<LinkContext>) {
         let was_enabled = self.sync.borrow().sync_enabled();
         let max_bytes = clipboard::max_image_bytes_from_mb(new_cfg.max_image_mb);
         {
@@ -232,7 +213,9 @@ impl ClipboardController {
         if new_cfg.sync && (!was_enabled || self.reader_task.borrow().is_none()) {
             self.start_backend(link_ctx);
         } else if !new_cfg.sync && (was_enabled || self.reader_task.borrow().is_some()) {
-            self.stop_backend();
+            self.stop_backend().await;
+        } else if !new_cfg.images {
+            self.transfers.stop().await;
         }
     }
 
@@ -294,7 +277,7 @@ impl ClipboardController {
                 let limits = self.payload_state.limits;
                 let sync = Rc::clone(&self.sync);
                 let cmd_tx = self.cmd_tx.borrow().clone();
-                tokio::task::spawn_local(async move {
+                self.transfers.spawn(async move {
                     let bytes = match payload::fetch(
                         client_cfg, peer_ip, &cert_der, &packet, max_bytes, &limits,
                     )
@@ -342,6 +325,7 @@ fn handle_local_change(
     sync: &Rc<RefCell<clipboard::Sync>>,
     link_ctx: &Rc<LinkContext>,
     payload_state: &Rc<PayloadState>,
+    transfers: &Tasks,
 ) {
     if let Some(text) = change.text {
         let pkt = sync
@@ -366,7 +350,7 @@ fn handle_local_change(
                 let pkt_clone = pkt.clone();
                 let bytes_clone = Rc::clone(&bytes);
                 let byte_len = bytes.len();
-                tokio::task::spawn_local(async move {
+                transfers.spawn(async move {
                     let target = payload::OfferTarget {
                         peer_ip,
                         cert_der,
@@ -391,6 +375,7 @@ async fn run_clipboard_backend(
     sync: Rc<RefCell<clipboard::Sync>>,
     link_ctx: Rc<LinkContext>,
     payload_state: Rc<PayloadState>,
+    transfers: Tasks,
     mut cmd_rx: mpsc::UnboundedReceiver<ClipboardCmd>,
     #[cfg(target_os = "macos")] mut peer_active_rx: watch::Receiver<bool>,
 ) {
@@ -402,7 +387,7 @@ async fn run_clipboard_backend(
         }
         tokio::select! {
             change = backend.next_change(), if active => {
-                handle_local_change(change, &sync, &link_ctx, &payload_state);
+                handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
             }
             msg = cmd_rx.recv() => {
                 match msg {
@@ -423,7 +408,7 @@ async fn run_clipboard_backend(
     loop {
         tokio::select! {
             change = backend.next_change() => {
-                handle_local_change(change, &sync, &link_ctx, &payload_state);
+                handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
             }
             msg = cmd_rx.recv() => {
                 match msg {

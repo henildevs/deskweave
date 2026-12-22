@@ -18,6 +18,7 @@ use tokio::time::Sleep;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 use crate::devices::{LinkMeta, LinkMsg, Registry};
+use crate::features::Features;
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
@@ -73,6 +74,7 @@ pub async fn read_line_limited<R: AsyncBufReadExt + Unpin>(
 }
 
 pub struct LinkContext {
+    pub features: Rc<Features>,
     pub identity: Rc<Identity>,
     pub server_cfg: Arc<ServerConfig>,
     pub client_cfg: Arc<ClientConfig>,
@@ -362,6 +364,7 @@ async fn run_after_tls(
         &ctx.identity.device_id,
         &ctx.identity.device_name,
         ctx.identity.device_type,
+        &ctx.features.capabilities(),
     );
     let encoded = packet::encode(&our_id);
     if let Err(e) = write_half.write_all(&encoded).await {

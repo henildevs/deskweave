@@ -327,7 +327,7 @@ impl RawLinkPeer {
                 let (r, mut w) = tokio::io::split(tls);
                 let mut reader = BufReader::new(r);
 
-                let enc = Packet::encrypted_identity(&id_owned, &name_owned, "desktop");
+                let enc = Packet::encrypted_identity(&id_owned, &name_owned, "desktop", &common::capabilities());
                 w.write_all(&packet::encode(&enc))
                     .await
                     .expect("write enc");

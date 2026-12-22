@@ -23,7 +23,7 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_source_v1::{self, ZwlrDataControlSourceV1},
 };
 
-use super::{Change, MAX_TEXT_BYTES, SharedImageConfig, is_kde_password_hint_value};
+use super::{Change, MAX_TEXT_BYTES, SharedImageConfig, Tasks, is_kde_password_hint_value};
 
 const KDE_PASSWORD_HINT_MIME: &str = "x-kde-passwordManagerHint";
 const HINT_MAX_BYTES: usize = 64;
@@ -126,10 +126,12 @@ struct RuntimeState {
     finished: bool,
     /// Offers that came in while a read is active; keeps only the newest.
     ready_changes: VecDeque<Change>,
+    /// Our content on its way to programs that asked for it.
+    writes: Tasks,
 }
 
 impl RuntimeState {
-    fn new() -> Self {
+    fn new(writes: Tasks) -> Self {
         Self {
             ext_offers: Vec::new(),
             wlr_offers: Vec::new(),
@@ -137,6 +139,7 @@ impl RuntimeState {
             owned: None,
             finished: false,
             ready_changes: VecDeque::new(),
+            writes,
         }
     }
 
@@ -172,7 +175,7 @@ pub struct WaylandBackend {
 }
 
 impl WaylandBackend {
-    pub fn open(image_cfg: SharedImageConfig) -> Result<Self, String> {
+    pub fn open(image_cfg: SharedImageConfig, writes: Tasks) -> Result<Self, String> {
         let conn =
             Connection::connect_to_env().map_err(|e| format!("Wayland connect failed: {e}"))?;
         let mut init_queue: EventQueue<InitState> = conn.new_event_queue();
@@ -231,7 +234,7 @@ impl WaylandBackend {
             _init_queue: init_queue,
             protocol,
             image_cfg,
-            state: RuntimeState::new(),
+            state: RuntimeState::new(writes),
         };
         // Consume the initial selection event that data-control sends on bind so enabling
         // sync matches X11 and macOS by reacting only to changes made afterwards.
@@ -498,7 +501,7 @@ fn make_nonblock_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((read_fd, write_fd))
 }
 
-fn spawn_pipe_writer(fd: OwnedFd, bytes: Vec<u8>) {
+fn spawn_pipe_writer(writes: &Tasks, fd: OwnedFd, bytes: Vec<u8>) {
     // Set O_NONBLOCK on the compositor-supplied write fd before registering with AsyncFd.
     let raw_fd = fd.as_raw_fd();
     // SAFETY: `raw_fd` is a valid pipe fd exclusively owned by `fd`.
@@ -508,7 +511,7 @@ fn spawn_pipe_writer(fd: OwnedFd, bytes: Vec<u8>) {
         let _ = unsafe { libc::fcntl(raw_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
     }
 
-    tokio::task::spawn_local(async move {
+    writes.spawn(async move {
         // SAFETY: `fd` is an OwnedFd whose descriptor stays valid and exclusively owned by
         // `AsyncFd` for its entire lifetime.
         let Ok(async_fd) =
@@ -649,10 +652,10 @@ impl Dispatch<ExtDataControlSourceV1, ()> for RuntimeState {
                 Some(OwnedSelection::Text(ref text))
                     if TEXT_MIME_PRIORITY.contains(&mime_type.as_str()) =>
                 {
-                    spawn_pipe_writer(fd, text.as_bytes().to_vec());
+                    spawn_pipe_writer(&state.writes, fd, text.as_bytes().to_vec());
                 }
                 Some(OwnedSelection::ImagePng(ref png)) if mime_type == IMAGE_PNG_MIME => {
-                    spawn_pipe_writer(fd, png.clone());
+                    spawn_pipe_writer(&state.writes, fd, png.clone());
                 }
                 _ => {}
             },
@@ -733,10 +736,10 @@ impl Dispatch<ZwlrDataControlSourceV1, ()> for RuntimeState {
                 Some(OwnedSelection::Text(ref text))
                     if TEXT_MIME_PRIORITY.contains(&mime_type.as_str()) =>
                 {
-                    spawn_pipe_writer(fd, text.as_bytes().to_vec());
+                    spawn_pipe_writer(&state.writes, fd, text.as_bytes().to_vec());
                 }
                 Some(OwnedSelection::ImagePng(ref png)) if mime_type == IMAGE_PNG_MIME => {
-                    spawn_pipe_writer(fd, png.clone());
+                    spawn_pipe_writer(&state.writes, fd, png.clone());
                 }
                 _ => {}
             },

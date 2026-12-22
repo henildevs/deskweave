@@ -26,25 +26,11 @@ pub const TYPE_KVM_EVENTS: &str = "deskweave.kvm.events";
 pub const TYPE_KVM_MOVE: &str = "deskweave.kvm.move";
 pub const TYPE_KVM_LANE: &str = "deskweave.kvm.lane";
 
-/// The packet types of every feature in this build, switched on or not: a peer learns them only
-/// when a link starts.
-pub const CAPABILITIES: &[&str] = &[
-    TYPE_PING,
-    #[cfg(feature = "clipboard")]
-    TYPE_CLIPBOARD,
-    #[cfg(feature = "clipboard")]
-    TYPE_CLIPBOARD_CONNECT,
-    #[cfg(feature = "clipboard")]
-    TYPE_CLIPBOARD_FILE,
-    #[cfg(feature = "kvm")]
-    TYPE_KVM_ENTER,
-    #[cfg(feature = "kvm")]
-    TYPE_KVM_LEAVE,
-    #[cfg(feature = "kvm")]
-    TYPE_KVM_EVENTS,
-    #[cfg(feature = "kvm")]
-    TYPE_KVM_MOVE,
-];
+/// The packet types that we list in our identity packet.
+pub struct Capabilities {
+    pub incoming: Vec<&'static str>,
+    pub outgoing: Vec<&'static str>,
+}
 
 const FORBIDDEN_NAME_CHARS: &[char] = &[
     '"', '\'', ',', ';', ':', '.', '!', '?', '(', ')', '[', ']', '<', '>',
@@ -138,14 +124,25 @@ impl Packet {
         Self::new(TYPE_IDENTITY, body)
     }
 
-    pub fn encrypted_identity(device_id: &str, device_name: &str, device_type: &str) -> Self {
+    pub fn encrypted_identity(
+        device_id: &str,
+        device_name: &str,
+        device_type: &str,
+        capabilities: &Capabilities,
+    ) -> Self {
         let mut body = Map::new();
         body.insert("deviceId".to_owned(), json!(device_id));
         body.insert("deviceName".to_owned(), json!(device_name));
         body.insert("deviceType".to_owned(), json!(device_type));
         body.insert("protocolVersion".to_owned(), json!(PROTOCOL_VERSION));
-        body.insert("incomingCapabilities".to_owned(), json!(CAPABILITIES));
-        body.insert("outgoingCapabilities".to_owned(), json!(CAPABILITIES));
+        body.insert(
+            "incomingCapabilities".to_owned(),
+            json!(capabilities.incoming),
+        );
+        body.insert(
+            "outgoingCapabilities".to_owned(),
+            json!(capabilities.outgoing),
+        );
         Self::new(TYPE_IDENTITY, body)
     }
 
@@ -393,7 +390,11 @@ mod tests {
         );
         assert!(conn_with_target.is_valid_identity());
 
-        let enc = Packet::encrypted_identity(id, "Host", "desktop");
+        let capabilities = Capabilities {
+            incoming: vec!["in"],
+            outgoing: vec!["out"],
+        };
+        let enc = Packet::encrypted_identity(id, "Host", "desktop", &capabilities);
         assert_eq!(
             body_keys(&enc),
             [
@@ -410,24 +411,8 @@ mod tests {
         );
         let enc_val: Value = serde_json::from_slice(&encode(&enc)).expect("decode enc");
         assert_eq!(enc_val["body"]["deviceType"], "desktop");
-        let mut types = vec!["kdeconnect.ping"];
-        if cfg!(feature = "clipboard") {
-            types.extend([
-                "kdeconnect.clipboard",
-                "kdeconnect.clipboard.connect",
-                "kdeconnect.clipboard.file",
-            ]);
-        }
-        if cfg!(feature = "kvm") {
-            types.extend([
-                "deskweave.kvm.enter",
-                "deskweave.kvm.leave",
-                "deskweave.kvm.events",
-                "deskweave.kvm.move",
-            ]);
-        }
-        assert_eq!(enc_val["body"]["incomingCapabilities"], json!(types));
-        assert_eq!(enc_val["body"]["outgoingCapabilities"], json!(types));
+        assert_eq!(enc_val["body"]["incomingCapabilities"], json!(["in"]));
+        assert_eq!(enc_val["body"]["outgoingCapabilities"], json!(["out"]));
         assert!(enc.is_valid_identity());
     }
 

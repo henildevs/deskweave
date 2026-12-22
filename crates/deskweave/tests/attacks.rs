@@ -365,7 +365,8 @@ fn changed_certificate_is_refused() {
             .await
             .expect("write");
         if let Ok(mut tls) = acceptor.accept(tcp).await {
-            let enc = Packet::encrypted_identity(&b_id_owned, "Beta", "desktop");
+            let enc =
+                Packet::encrypted_identity(&b_id_owned, "Beta", "desktop", &common::capabilities());
             let _ = tls.write_all(&packet::encode(&enc)).await;
             let mut buf = Vec::new();
             let mut r = BufReader::new(tls);
@@ -399,7 +400,8 @@ fn cn_mismatch_closes_connection() {
             .await
             .expect("write");
         let mut tls = acceptor.accept(tcp).await.expect("tls ok");
-        let enc = Packet::encrypted_identity(claimed_id, "Evil", "desktop");
+        let enc =
+            Packet::encrypted_identity(claimed_id, "Evil", "desktop", &common::capabilities());
         let _ = tls.write_all(&packet::encode(&enc)).await;
         let mut reader = BufReader::new(tls);
         let mut line = String::new();
@@ -517,7 +519,7 @@ fn identity_switch_across_tls_closed() {
             .await
             .expect("write");
         let mut tls = acceptor.accept(tcp).await.expect("tls ok");
-        let enc = Packet::encrypted_identity(id_y, "Switch", "desktop");
+        let enc = Packet::encrypted_identity(id_y, "Switch", "desktop", &common::capabilities());
         let _ = tls.write_all(&packet::encode(&enc)).await;
         let mut reader = BufReader::new(tls);
         let mut line = String::new();
@@ -548,7 +550,8 @@ fn unpaired_peer_ping_is_dropped() {
             .await
             .expect("write");
         let mut tls = acceptor.accept(tcp).await.expect("tls ok");
-        let enc = Packet::encrypted_identity(peer_id, "Unpaired", "desktop");
+        let enc =
+            Packet::encrypted_identity(peer_id, "Unpaired", "desktop", &common::capabilities());
         tls.write_all(&packet::encode(&enc))
             .await
             .expect("write enc");
@@ -591,7 +594,8 @@ fn pair_request_lockout_after_five_rejections() {
             .await
             .expect("write");
         let mut tls = acceptor.accept(tcp).await.expect("tls ok");
-        let enc = Packet::encrypted_identity(peer_id, "Spammer", "desktop");
+        let enc =
+            Packet::encrypted_identity(peer_id, "Spammer", "desktop", &common::capabilities());
         tls.write_all(&packet::encode(&enc))
             .await
             .expect("write enc");

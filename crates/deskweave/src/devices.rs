@@ -8,6 +8,7 @@ use log::{debug, info, warn};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::features::Features;
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
@@ -113,10 +114,12 @@ pub struct Registry {
     our_spki: Vec<u8>,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
     kvm_tx: Option<UnboundedSender<KvmEvent>>,
+    /// The packet types we take, for as long as the program runs.
+    incoming_types: Vec<&'static str>,
 }
 
 impl Registry {
-    pub fn new(trust: TrustStore, identity: &Identity) -> Self {
+    pub fn new(trust: TrustStore, identity: &Identity, features: &Features) -> Self {
         let mut devices = HashMap::new();
         for td in trust.iter() {
             devices.insert(
@@ -149,6 +152,7 @@ impl Registry {
             our_spki: identity.spki_der.clone(),
             clipboard_tx: None,
             kvm_tx: None,
+            incoming_types: features.capabilities().incoming,
         }
     }
 
@@ -538,8 +542,8 @@ impl Registry {
                     pkt.packet_type
                 );
             }
-            // Also the packets of a feature that this program was built without.
-            other if !packet::CAPABILITIES.contains(&other) => {
+            // Also the packets of a feature that is not built or is locked.
+            other if !self.incoming_types.contains(&other) => {
                 debug!("ignoring unsupported packet {other} from paired device {device_id}");
             }
             packet::TYPE_PING => {
