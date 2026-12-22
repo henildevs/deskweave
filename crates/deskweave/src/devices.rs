@@ -538,6 +538,10 @@ impl Registry {
                     pkt.packet_type
                 );
             }
+            // Also the packets of a feature that this program was built without.
+            other if !packet::CAPABILITIES.contains(&other) => {
+                debug!("ignoring unsupported packet {other} from paired device {device_id}");
+            }
             packet::TYPE_PING => {
                 if let Some(entry) = self.devices.get_mut(device_id) {
                     entry.pings_received += 1;
@@ -605,9 +609,7 @@ impl Registry {
                     });
                 }
             }
-            other => {
-                debug!("ignoring unsupported packet {other} from paired device {device_id}");
-            }
+            _ => {}
         }
     }
 

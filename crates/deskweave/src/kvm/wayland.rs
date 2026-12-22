@@ -3,7 +3,6 @@
 use std::io::ErrorKind;
 
 use input_emulation::{Backend as EmBackend, EmulationError, EmulationHandle, InputEmulation};
-use log::debug;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_registry;
@@ -168,13 +167,14 @@ impl WaylandBackend {
 
         #[cfg(not(feature = "kvm-portal"))]
         {
-            debug!("kvm: wlroots backend unavailable ({wlr_err})");
-            Err("this program was built without portal support".to_owned())
+            Err(format!(
+                "this program was built without portal support; wlroots: {wlr_err}"
+            ))
         }
 
         #[cfg(feature = "kvm-portal")]
         {
-            debug!("kvm: wlroots backend unavailable ({wlr_err}); trying libei");
+            log::debug!("kvm: wlroots backend unavailable ({wlr_err}); trying libei");
             // ponytail: restore-token path ($XDG_CACHE_HOME/lan-mouse/remote-desktop.token)
             // and file mode come from input-emulation; our own portal client would fix it.
             // On this portal fallback only, zbus may spawn short-lived tokio blocking-pool

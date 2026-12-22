@@ -157,7 +157,9 @@ impl DaemonGuard {
         }
 
         if let Some(display) = opts.wayland_display {
-            cmd.env("WAYLAND_DISPLAY", display);
+            cmd.env("WAYLAND_DISPLAY", display)
+                .env("XDG_SESSION_TYPE", "wayland")
+                .env("DISPLAY", ":9999");
         }
 
         let mut child = cmd.spawn().expect("spawn deskweaved");

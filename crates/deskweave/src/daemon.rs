@@ -193,7 +193,8 @@ impl ShutdownSignal {
 
 struct AppState {
     started: Instant,
-    #[allow(dead_code)] // Only features save settings, and a build may have none.
+    // Only features save settings, and a build may have none.
+    #[cfg_attr(not(any(feature = "clipboard", feature = "kvm")), allow(dead_code))]
     config_dir: PathBuf,
     tcp_port: u16,
     udp_port: u16,

@@ -530,14 +530,15 @@ async fn wait_timer(timer: &mut Option<Pin<Box<Sleep>>>) {
     }
 }
 
-#[cfg(all(test, feature = "kvm"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{identity, tls};
     use tokio::io::AsyncWriteExt;
 
+    #[cfg(feature = "kvm")]
     #[tokio::test(flavor = "current_thread")]
     async fn both_ends_of_a_link_derive_matching_lane_keys() {
+        use crate::identity;
         let credentials = || {
             let (_, key_pem, cert_pem, _) = identity::generate_self_signed().expect("identity");
             let cert = identity::parse_cert_pem(&cert_pem).expect("cert");
