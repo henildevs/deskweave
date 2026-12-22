@@ -178,13 +178,14 @@ fn ambiguous(error: &str, devices: &[&Value]) -> ExitCode {
     ExitCode::from(1)
 }
 
-/// The ID of the paired device that the user means, for `kvm place` and `kvm unplace`. What fits
-/// none goes to the daemon as it is, which says what is wrong.
-fn paired_id(sock_path: &Path, word: &str) -> Result<String, ExitCode> {
+/// The ID of the device that the user means, for `kvm place` (only a paired one) and `kvm
+/// unplace`. What fits none goes to the daemon as it is, which says what is wrong.
+fn device_id(sock_path: &Path, cmd: &str, word: &str) -> Result<String, ExitCode> {
     let result = call_daemon(sock_path, "devices", Map::new())?;
     let devices = result["devices"].as_array().into_iter().flatten();
-    let paired: Vec<Value> = devices.filter(|d| d["paired"] == true).cloned().collect();
-    match find(&paired, "place", word)[..] {
+    let devices = devices.filter(|d| cmd == "unplace" || d["paired"] == true);
+    let devices: Vec<Value> = devices.cloned().collect();
+    match find(&devices, cmd, word)[..] {
         [] => Ok(word.to_owned()),
         [dev] => Ok(text(dev, "id").to_owned()),
         ref several => Err(ambiguous(SAME_NAME, several)),
@@ -751,14 +752,15 @@ fn main() -> ExitCode {
         },
         ["kvm", "place", device @ .., edge] if !device.is_empty() => {
             let place = |p: PathBuf| {
-                let place = json!({ "device": paired_id(&p, &device.join(" "))?, "edge": edge });
+                let place =
+                    json!({ "device": device_id(&p, "place", &device.join(" "))?, "edge": edge });
                 Ok(cmd_kvm(&p, Some(("place", place))))
             };
             sock_path().and_then(place).unwrap_or_else(|code| code)
         }
         ["kvm", "unplace", device @ ..] if !device.is_empty() => {
             let unplace = |p: PathBuf| {
-                let id = paired_id(&p, &device.join(" "))?;
+                let id = device_id(&p, "unplace", &device.join(" "))?;
                 Ok(cmd_kvm(&p, Some(("unplace", json!(id)))))
             };
             sock_path().and_then(unplace).unwrap_or_else(|code| code)

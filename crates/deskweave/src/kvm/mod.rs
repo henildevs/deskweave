@@ -532,7 +532,7 @@ impl KvmManager {
                 self.peers.insert(device_id, peer);
             }
         }
-        self.update_capture(false).await;
+        self.update_capture().await;
     }
 
     pub async fn on_unpaired(&mut self, device_id: &str) {
@@ -546,7 +546,7 @@ impl KvmManager {
             self.apply_ops(&ops).await;
         }
         self.check_driven().await;
-        self.update_capture(false).await;
+        self.update_capture().await;
     }
 
     pub async fn on_link_lost(&mut self, device_id: &str) {

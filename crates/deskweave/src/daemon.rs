@@ -29,7 +29,7 @@ use crate::files::Files;
 use crate::fsutil;
 use crate::identity::{self, Config};
 #[cfg(feature = "kvm")]
-use crate::kvm::sending::is_edge;
+use crate::kvm::parse_edge;
 #[cfg(feature = "kvm")]
 use crate::kvm::service::KvmService;
 use crate::link::{self, LinkContext, ReadLine, read_line_limited};
@@ -533,7 +533,7 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
     if let Some(place) = place {
         let text = |name| place.get(name).and_then(Value::as_str);
         let device = text("device").ok_or_else(|| bad_args("missing or invalid 'device'"))?;
-        let edge = text("edge").filter(|edge| is_edge(edge));
+        let edge = text("edge").filter(|edge| parse_edge(edge).is_some());
         let edge = edge.ok_or_else(|| bad_args("'edge' must be left, right, top or bottom"))?;
         app.features.check(features::KVM_SEND)?;
         let registry = &app.link_ctx.registry;
@@ -558,7 +558,13 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
         let device = device.as_str();
         let device = device.ok_or_else(|| bad_args("'unplace' must be a device ID"))?;
         warning = change_section(app, "kvm", false, |config| {
-            config.kvm.neighbours.retain(|_, placed| placed != device);
+            let neighbours = &mut config.kvm.neighbours;
+            let before = neighbours.len();
+            neighbours.retain(|_, placed| placed != device);
+            if neighbours.len() == before {
+                let msg = "this device is at no edge".to_owned();
+                return Err(Refusal(ErrorCode::NotFound, msg));
+            }
             Ok(())
         })
         .await?;

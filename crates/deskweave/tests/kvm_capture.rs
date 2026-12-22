@@ -562,6 +562,8 @@ fn capture_layout_commands() {
     // Whatever names one device is enough.
     assert!(run(&["kvm", "unplace", &id[..8]]).status.success());
     assert_eq!(neighbours(), json!({}));
+    let again = run(&["kvm", "unplace", id]).status;
+    assert!(!again.success(), "it is at no edge");
     assert_eq!(status(&desk.driver)["capture"], "none", "nothing to watch");
 }
 

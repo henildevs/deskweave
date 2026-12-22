@@ -55,6 +55,8 @@ pub enum Capture {
     Recording(tests::Recorder),
 }
 
+// The Mac has no capture before plan 04c.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 impl Capture {
     pub fn none(reason: impl Into<String>) -> Self {
         Self::None {

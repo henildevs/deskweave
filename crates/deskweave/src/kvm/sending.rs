@@ -16,11 +16,12 @@ use super::drive::{Drive, Out};
 use super::keys::{Hotkey, Keys, LocalMouse};
 use super::lane::{EventKind, LaneBody};
 use super::receiver::{EDGES, Edge, InjectOp};
-use super::{KvmCtl, KvmManager, bind_lane_socket, body_u32, parse_edge};
+use super::{KvmCtl, KvmManager, bind_lane_socket, body_u32};
 use crate::identity::KvmConfig;
 use crate::packet::{self, Packet};
 
-/// How long another computer cannot come back after somebody used this one.
+/// How long another computer cannot come back after somebody used this one, and how long this one
+/// remembers its own mouse and keys if it comes back by itself.
 const TAKEN_BACK: Duration = Duration::from_secs(1);
 
 /// This computer drives `device`.
@@ -59,6 +60,8 @@ pub(super) struct Sending {
     locked: bool,
     driving: Option<Driving>,
     driven: Option<Driven>,
+    /// The session that `driven` was before, and when it ended.
+    ended: Option<(Driven, Instant)>,
     back: Option<Edge>,
     /// When the user of this computer last took it back from another one.
     taken_back: Option<Instant>,
@@ -76,6 +79,7 @@ impl Sending {
             locked: false,
             driving: None,
             driven: None,
+            ended: None,
             back: None,
             taken_back: None,
         }
@@ -128,11 +132,11 @@ impl KvmManager {
         // A capture that failed is tried again.
         self.sending.failed = false;
         self.sending.watch = Watch::default();
-        self.update_capture(true).await;
+        self.update_capture().await;
     }
 
     /// Opens, closes or changes the capture to fit the present state.
-    pub(super) async fn update_capture(&mut self, retry: bool) {
+    pub(super) async fn update_capture(&mut self) {
         if !self.receive
             || (self.sending.driven.is_none() && !self.sending.capture.keeps_back_edge())
         {
@@ -149,8 +153,7 @@ impl KvmManager {
             return;
         }
         if !self.sending.capture.is_open() {
-            let wanted = retry || self.sending.driven.is_some();
-            if wanted && !self.sending.opening && !self.sending.failed {
+            if !self.sending.opening && !self.sending.failed {
                 self.sending.opening = true;
                 self.sending.capture = Capture::none("starting; the desktop may be asking");
                 let ctl_tx = self.ctl_tx.clone();
@@ -188,7 +191,7 @@ impl KvmManager {
         self.sending.capture = capture;
         self.sending.watch = Watch::default();
         // Closes it again if it is not wanted any more.
-        self.update_capture(false).await;
+        self.update_capture().await;
     }
 
     pub(super) async fn close_capture(&mut self, reason: String) {
@@ -355,7 +358,7 @@ impl KvmManager {
             lane_addr: None,
             drive: Drive::new(route, held, now),
         });
-        self.update_capture(false).await;
+        self.update_capture().await;
         Ok(())
     }
 
@@ -372,7 +375,7 @@ impl KvmManager {
         self.sending.crossing.arrived(Some(d.edge), Instant::now());
         self.sending.locked = false;
         self.close_unused_lane();
-        self.update_capture(false).await;
+        self.update_capture().await;
     }
 
     fn close_unused_lane(&mut self) {
@@ -467,8 +470,16 @@ impl KvmManager {
     pub(super) async fn on_driven(&mut self, device: &str, edge: Edge, now: Instant) {
         let mut crossing = Crossing::new(CrossModifier::None);
         crossing.arrived(Some(edge), now);
-        // Entering again and again must not make this computer forget its own mouse and keys.
-        let same = self.sending.driven.take().filter(|d| d.device == device);
+        // Leaving and entering again and again must not make this computer forget its own mouse
+        // and keys.
+        let ended = self.sending.ended.take();
+        let ended = ended.filter(|(_, at)| now.saturating_duration_since(*at) < TAKEN_BACK);
+        let before = self
+            .sending
+            .driven
+            .take()
+            .or(ended.map(|(driven, _)| driven));
+        let same = before.filter(|d| d.device == device);
         let (mouse, keys) = same.map_or_else(
             || (LocalMouse::new(now), Keys::default()),
             |d| (d.mouse, d.keys),
@@ -482,7 +493,7 @@ impl KvmManager {
             keys,
         });
         self.sending.back = Some(edge);
-        self.update_capture(false).await;
+        self.update_capture().await;
     }
 
     pub(super) fn set_locked(&mut self, device: &str, on: bool) {
@@ -496,9 +507,10 @@ impl KvmManager {
         if let Some(driven) = &self.sending.driven {
             let peer = self.peers.get(&driven.device);
             if peer.is_none_or(|peer| peer.receiver.active_route().is_none()) {
-                self.sending.driven = None;
-                self.sending.crossing.arrived(None, Instant::now());
-                self.update_capture(false).await;
+                let now = Instant::now();
+                self.sending.ended = self.sending.driven.take().map(|driven| (driven, now));
+                self.sending.crossing.arrived(None, now);
+                self.update_capture().await;
             }
         }
     }
@@ -570,6 +582,8 @@ impl KvmManager {
         }
     }
 
+    // The Mac has no other kind before plan 04c.
+    #[cfg_attr(not(target_os = "linux"), allow(irrefutable_let_patterns))]
     pub(super) fn sending_status(&self, status: &mut Value) {
         let s = &self.sending;
         let (state, device, route) = if let Some(d) = &s.driving {
@@ -594,11 +608,6 @@ impl KvmManager {
             status["captureReason"] = json!(reason);
         }
     }
-}
-
-/// Whether this is the name of an edge.
-pub fn is_edge(name: &str) -> bool {
-    parse_edge(name).is_some()
 }
 
 #[cfg(test)]
@@ -1062,19 +1071,23 @@ mod tests {
             h.key(code, true).await;
         }
         h.rig.packet(packet::TYPE_KVM_ENTER, enter(2)).await;
+        let leave = json!({"route": 2});
+        h.rig.packet(packet::TYPE_KVM_LEAVE, leave).await;
+        assert_eq!(h.state(), "home");
+        h.rig.packet(packet::TYPE_KVM_ENTER, enter(3)).await;
         h.rig.sent();
         h.key(ESC, true).await;
         assert_eq!(
             h.rig.sent(),
-            [("return".to_owned(), json!({"route": 2}))],
+            [("return".to_owned(), json!({"route": 3}))],
             "the chord still counts"
         );
 
-        h.rig.packet(packet::TYPE_KVM_ENTER, enter(3)).await;
+        h.rig.packet(packet::TYPE_KVM_ENTER, enter(4)).await;
         assert_eq!(h.state(), "home");
         assert_eq!(
             h.rig.sent(),
-            [("return".to_owned(), json!({"route": 3}))],
+            [("return".to_owned(), json!({"route": 4}))],
             "refused at once"
         );
         let later = h.now + TAKEN_BACK;
@@ -1191,5 +1204,27 @@ mod tests {
         h.rig.mgr.stop_receiving().await;
         assert!(h.rig.mgr.lane_socket.is_some());
         assert_eq!(h.state(), "driving");
+    }
+
+    #[tokio::test]
+    async fn entering_again_keeps_the_mouse_grace() {
+        let mut h = Home::driven().await;
+        tokio::time::sleep(Duration::from_millis(310)).await;
+        let enter = json!({"route": 2, "edge": "left", "position": 0.5});
+        h.rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+        h.now = Instant::now();
+        let (code, pressed) = (272, true);
+        h.captured(Captured::Event(EventKind::Button { code, pressed }))
+            .await;
+        assert_eq!(h.state(), "home");
+    }
+
+    #[tokio::test]
+    async fn a_capture_that_ended_is_not_asked_for_again() {
+        let mut h = Home::driven().await;
+        h.rig.mgr.sending.opening = false;
+        h.captured(Captured::Closed("gone".to_owned())).await;
+        h.rig.hold_key(2).await;
+        assert!(!h.rig.mgr.sending.opening);
     }
 }
