@@ -236,11 +236,26 @@ pub fn not_here(last: &str) -> String {
 }
 pub const IS_WAITING: &str = "Waiting";
 pub const IS_MOVING: &str = "On the way";
+/// The name of a file. The dots come before its ending: that says what it is.
+pub fn file(name: &str) -> String {
+    let name = shown(name);
+    let count = name.chars().count();
+    if name == NO_NAME {
+        "A file without a name".into()
+    } else if count <= 30 {
+        name
+    } else {
+        let start: String = name.chars().take(17).collect();
+        let end: String = name.chars().skip(count - 12).collect();
+        format!("{}…{end}", start.trim_end())
+    }
+}
+
 /// Of files that come in, only the current name and the numbers are known.
 pub fn one_of(name: &str, at: u64, files: u64) -> String {
     match files {
-        0 | 1 => name.into(),
-        _ => format!("{at} of {files}: {name}"),
+        0 | 1 => file(name),
+        _ => format!("{at} of {files}: {}", file(name)),
     }
 }
 pub fn not_sent(files: usize) -> String {
@@ -267,8 +282,8 @@ pub fn left(seconds: u64) -> String {
     };
     format!("{many} {what}{} left", if many == 1 { "" } else { "s" })
 }
-pub fn cannot_read(file: &str) -> String {
-    format!("{file} cannot be read")
+pub fn cannot_read(name: &str) -> String {
+    format!("{} cannot be read", file(name))
 }
 pub fn sent_to(it: &str) -> String {
     format!("Sent to {}.", the(it))

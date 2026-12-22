@@ -68,6 +68,8 @@ struct Desk {
     rights: Value,
     /// The text of another device that is shown for a moment, and since when.
     copied: Option<(String, Instant)>,
+    /// Counts the times when it had to go: an answer that comes after that is not shown.
+    hidden_texts: u64,
     /// The lost connection that was put away.
     lost: Value,
     /// When the last one was forgotten.
@@ -150,7 +152,7 @@ fn open() -> Result<App, slint::PlatformError> {
     app.window().on_winit_window_event(|_, event| {
         // Whoever looks at another window does not look at the text.
         if *event == WindowEvent::Focused(false) {
-            in_window(|desk| desk.copied = None);
+            in_window(Desk::hide);
         }
         EventResult::Propagate
     });
@@ -234,7 +236,7 @@ fn bar(text: String, button: &str, of: &str) -> Problem {
 
 /// Files as they are shown: name and size.
 fn named(files: &[(PathBuf, u64)]) -> Vec<(String, String)> {
-    let file = |(path, bytes): &(PathBuf, u64)| (file_name(path), w::size(*bytes));
+    let file = |(path, bytes): &(PathBuf, u64)| (w::file(&file_name(path)), w::size(*bytes));
     files.iter().map(file).collect()
 }
 
@@ -308,6 +310,7 @@ impl Desk {
             map: Value::Null,
             rights: Value::Null,
             copied: None,
+            hidden_texts: 0,
             lost: Value::Null,
             forgot: Instant::now(),
             hidden: Vec::new(),
@@ -351,6 +354,7 @@ impl Desk {
                     self.open = Open::Map;
                 }
                 self.away = Some(away);
+                self.hide();
             }
             News::Answers(answers) => {
                 self.away = None;
@@ -379,7 +383,7 @@ impl Desk {
                 || self.pending > 0 && command == "kvm";
             if answer.is_object() && !is_old {
                 if command == "clipboard" && answer["last"] != self.all[command]["last"] {
-                    self.copied = None;
+                    self.hide();
                 }
                 self.all[command] = answer;
             }
@@ -395,6 +399,14 @@ impl Desk {
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
         self.sending();
+        if self.known().devices.iter().all(|d| d.copied.is_empty()) {
+            self.hide();
+        }
+    }
+
+    fn hide(&mut self) {
+        self.copied = None;
+        self.hidden_texts += 1;
     }
 
     /// Says how the transfers of this window ended.
@@ -608,7 +620,7 @@ impl Desk {
     /// Something else was opened. Leaving the question means that the codes differ.
     fn entered(&mut self, was: &Open) {
         use Step::*;
-        self.copied = None;
+        self.hide();
         self.turn += 1;
         self.turned = Instant::now();
         let turn = self.turn;
@@ -788,14 +800,15 @@ impl Desk {
                     in_window(|desk| desk.say(text));
                 });
             }
-            Act::Copied if of == "hide" => self.copied = None,
+            Act::Copied if of == "hide" => self.hide(),
             Act::Copied => {
                 let steps = vec![("clipboard", json!({ "show": true }))];
+                let hidden = self.hidden_texts;
                 self.press(steps, move |desk, said| {
                     let answer = said.into_iter().next().and_then(Result::ok);
                     let answer = answer.unwrap_or_default();
                     // Here somebody else may have copied something, or the page has changed.
-                    if desk.open != Open::Device(id.clone()) {
+                    if desk.hidden_texts != hidden {
                         return;
                     }
                     match answer["text"].as_str() {
@@ -1172,6 +1185,7 @@ impl Desk {
         let Some(Undo::Forgot(device)) = self.undo.take_if(|u| matches!(u, Undo::Forgot(_))) else {
             return;
         };
+        self.sent.retain(|sent| sent.to != device.id);
         let steps = vec![("unpair", json!({ "id": device.id }))];
         self.press(steps, move |desk, said| {
             desk.hidden.retain(|id| *id != device.id);
@@ -1234,6 +1248,9 @@ impl Desk {
                 sending.part = ((there as f64 + now) / files.len() as f64) as f32;
                 sending.files = named(files);
             }
+        }
+        if self.away.is_some() {
+            known.devices.iter_mut().for_each(|d| d.copied.clear());
         }
         let rest = self.sent.iter().filter(|sent| sent.number.is_none());
         let rest = rest.map(|sent| Sending {
@@ -1694,7 +1711,8 @@ mod tests {
     fn a_text_is_hidden_again() {
         let mut device = asks("");
         device["paired"] = json!(true);
-        let mut desk = desk(Step::Looking, device);
+        device["features"] = json!({ "clipboard": "on" });
+        let mut desk = desk(Step::Looking, device.clone());
         desk.open = Open::Device("b".into());
         let last = |at: u64| json!({ "last": { "kind": "text", "device": "b", "at": at } });
         desk.all["clipboard"] = last(1);
@@ -1711,6 +1729,30 @@ mod tests {
         }
         desk.act(Act::Copied, &line(&desk).press.of);
         assert_eq!(desk.tried, [("clipboard", json!({ "show": true }))]);
+
+        // Paused from elsewhere, turned off for this device, or no daemon: gone, and no "Show".
+        let nothing = |desk: &Desk| {
+            let shown = view(&desk.known(), &desk.shown()).right.copied;
+            shown.is_empty() && desk.copied.is_none()
+        };
+        let mut off = device.clone();
+        off["features"] = json!({});
+        for answer in [
+            json!({ "devices": [device], "paused": true }),
+            json!({ "devices": [off] }),
+        ] {
+            let was = desk.copied.replace(("secret".into(), Instant::now()));
+            assert!(was.is_none());
+            let before = desk.hidden_texts;
+            desk.take(Answers(Instant::now(), vec![("devices", answer)]));
+            assert!(nothing(&desk) && desk.hidden_texts > before);
+            desk.take(Answers(
+                Instant::now(),
+                vec![("devices", json!({ "devices": [device] }))],
+            ));
+        }
+        desk.away = Some(Away::Stopped);
+        assert!(nothing(&desk));
     }
 
     #[test]

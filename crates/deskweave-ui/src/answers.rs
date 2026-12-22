@@ -265,9 +265,11 @@ fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line>
         let name = Path::new(path).file_name()?.to_str()?;
         let size = w::size(t["bytesDone"].as_u64().unwrap_or(0));
         let files = t["filesDone"].as_u64().unwrap_or(1);
+        // The only time that the daemon tells in milliseconds.
+        let at = (t["at"].as_u64().unwrap_or(0) / 1000).into();
         Some(Line {
-            name: name.into(),
-            text: w::came(files, &size, &when(&t["at"])).into(),
+            name: w::file(name).into(),
+            text: w::came(files, &size, &when(&at)).into(),
             kind: LineKind::Button,
             press: Press {
                 main: false,
@@ -314,6 +316,9 @@ pub fn known(all: &Value, now: u64) -> Known {
         at.as_u64()
             .map_or(String::new(), |at| w::ago(now.saturating_sub(at)))
     };
+    let is_paused = [status, settings, &all["devices"]]
+        .iter()
+        .any(|answer| answer["paused"] == true);
     let paired = paired(all);
     let devices = paired.iter().zip(tones(&paired)).map(|(device, tone)| {
         let id = text(&device["id"]);
@@ -336,7 +341,12 @@ pub fn known(all: &Value, now: u64) -> Known {
                 && !is_on(device, "control"),
             turning_off: false,
             problem: problem(all, device),
-            copied: copied(&all["clipboard"]["last"], &id, when),
+            // Without the switch the daemon does not say it either.
+            copied: if is_paused || !is_on(device, "clipboard") {
+                Vec::new()
+            } else {
+                copied(&all["clipboard"]["last"], &id, when)
+            },
             received: received(all, &id, when),
             id,
         }
@@ -357,9 +367,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             .map_or(Theme::System, |i| THEMES[i]),
         at_login: settings["startAtLogin"].as_bool(),
         icon: settings["icon"].as_bool(),
-        paused: [status, settings, &all["devices"]]
-            .iter()
-            .any(|answer| answer["paused"] == true),
+        paused: is_paused,
         pointer: match kvm["state"].as_str() {
             Some("driving") => text(&kvm["device"]),
             _ => String::new(),
@@ -664,6 +672,16 @@ mod tests {
     }
 
     #[test]
+    fn the_ending_of_a_file_stays() {
+        assert_eq!(w::file("Invoice March 2026.pdf"), "Invoice March 2026.pdf");
+        let hidden = format!("photo.jpg{}.exe", " ".repeat(60));
+        assert_eq!(w::file(&hidden), "photo.jpg…        .exe");
+        assert!(w::file(&("W".repeat(200) + ".exe")).ends_with("W.exe"));
+        assert_eq!(w::file("photo\u{202e}gpj.exe"), "photogpj.exe");
+        assert_eq!(w::file(" "), "A file without a name");
+    }
+
+    #[test]
     fn what_came_in() {
         let mut all = all();
         let file = |path: &str| json!({ "path": path, "bytes": 1 });
@@ -672,7 +690,7 @@ mod tests {
               "name": "c.jpg", "files": 3, "filesDone": 1, "bytes": 4000, "bytesDone": 1000,
               "received": [], "at": NOW },
             { "id": 3, "direction": "in", "device": "mac", "kind": "file", "state": "done",
-              "files": 2, "filesDone": 2, "bytesDone": 5000, "at": NOW - 120,
+              "files": 2, "filesDone": 2, "bytesDone": 5000, "at": (NOW - 120) * 1000,
               "received": [file("/d/a b.txt"), file("/d/b.txt")] },
             { "id": 2, "direction": "in", "device": "phone", "kind": "link", "url": "https://x" },
             { "id": 1, "direction": "out", "device": "mac", "kind": "file", "state": "done" },

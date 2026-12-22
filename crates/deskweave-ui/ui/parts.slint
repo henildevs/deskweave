@@ -372,7 +372,7 @@ component LineView inherits Rectangle {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            name := Words { text: root.line.name; ink: root.ink.text; font-weight: 550; line-height-factor: 0.96; }
+            name := Words { text: root.line.name; ink: root.ink.text; font-weight: 550; line-height-factor: 0.96; wrap: word-wrap; }
             if root.line.kind == LineKind.name: chip := HorizontalLayout {
                 alignment: start;
                 padding-top: 2px;
@@ -441,7 +441,7 @@ export component Lines inherits Rectangle {
 export component FileView inherits Rectangle {
     in property <File> file;
     in property <Ink> ink;
-    height: 42px;
+    min-height: 42px;
     border-radius: 9px;
     background: ink.hover;
     clip: true;
@@ -450,7 +450,7 @@ export component FileView inherits Rectangle {
         padding-left: 13px;
         padding-right: 13px;
         spacing: 11px;
-        Words { horizontal-stretch: 1; text: root.file.name; ink: root.ink.text; font-weight: 550; vertical-alignment: center; }
+        Words { horizontal-stretch: 1; text: root.file.name; ink: root.ink.text; font-weight: 550; vertical-alignment: center; wrap: word-wrap; }
         Words { text: root.file.size; ink: root.ink.second; font-size: 13px; vertical-alignment: center; }
     }
 }

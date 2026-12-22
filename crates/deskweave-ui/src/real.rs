@@ -293,6 +293,10 @@ fn one() {
         until("a file came in", move |d| received(d).len() == 1);
         let came = look(move |d| received(d).remove(0));
         assert_eq!(came.name, "from b.txt");
+        // A wrong unit of the time would say "just now" as well, for ever.
+        let at = look(|d| d.all["files"]["transfers"][0]["at"].as_u64()).expect("a time");
+        let now = UNIX_EPOCH.elapsed().expect("after 1970").as_millis() as u64;
+        assert!((now - 60_000..=now).contains(&at), "{at}");
         press(came.press.act, &came.press.of);
         assert_eq!(
             wait_for("shown"),
