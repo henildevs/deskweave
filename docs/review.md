@@ -1,13 +1,14 @@
 # How work is reviewed
 
-Every change passes the same seven gates, whoever wrote it. The architect plans, and coding
-agents implement in parallel, each in its own git worktree. **No one reviews their own work:**
-each review is done by a fresh agent that gets the plan and the diff, but not the author's
+Every change passes these gates, whoever wrote it. What it touches decides how many reviewers it
+gets (gate 2), so that small changes are quick and risky ones get everything. The architect plans,
+and coding agents implement in parallel, each in its own git worktree. **No one reviews their own
+work:** each review is done by a fresh agent that gets the plan and the diff, but not the author's
 reasoning.
 
 ```mermaid
 flowchart LR
-    G0["0 Plan review<br/>before coding"] --> G1["1 Author checks<br/>local and CI green"] --> G2["2 Independent review<br/>four reviewers at once"]
+    G0["0 Plan review<br/>before coding"] --> G1["1 Author checks<br/>local and CI green"] --> G2["2 Independent review<br/>one to four reviewers,<br/>by what changed"]
     G2 --> G3["3 Verify findings<br/>drop false alarms"] --> G4["4 Fix<br/>a test per fix"] --> G5["5 Architect sign-off<br/>reads the whole diff"] --> G6["6 Hands-on checkpoint<br/>real devices"]
 ```
 
@@ -30,7 +31,24 @@ The PR is marked ready only when all of the following hold:
 - the PR body is complete: progress, the TwinDesk test mapping (every listed file is `ported` or
   `n/a` with a reason), budgets with numbers, and questions for the architect.
 
-## 2. Independent review: four reviewers in parallel
+## 2. Independent review, in parallel
+
+**Who reviews.** Take every row that applies and add up the reviewers. If in doubt, all four.
+
+| The change touches | Reviewers |
+|---|---|
+| anything that handles the network, pairing, keys, clipboard, input, files from others, permissions or the policy; `unsafe` code; a new feature | all four |
+| other program code | correctness, tests |
+| a dependency, thread, timer, background task or buffer | lightness, security |
+| CI, build or release scripts | tests, security |
+| only tests | tests |
+| only a plan | gate 0 is its review |
+| only other text, and no rule changes | none: gates 1 and 5 are enough |
+
+- The PR body names the rows. A reviewer or the architect may add reviewers, never remove any.
+- A small preparation is reviewed together with the change it prepares, in one PR.
+- **After the review, only what is new is reviewed:** the same table, applied to the commits since
+  then. Merging `main` without a conflict is not a new change.
 
 Each reviewer is a fresh agent. It gets the plan, the PR diff and this file. Each one checks one
 dimension:
@@ -46,14 +64,15 @@ A finding states: file and line, what is wrong, and a concrete case where it fai
 
 ## 3. Verify findings
 
-A separate verifier checks every finding, by reproducing it or tracing the code. Findings it
-cannot confirm are dropped. This keeps fixes to real problems.
+A finding that its reviewer reproduced is confirmed. A separate verifier checks the others, by
+reproducing them or tracing the code; nits are left to the architect. Findings it cannot confirm
+are dropped. This keeps fixes to real problems.
 
 ## 4. Fix
 
 - Each confirmed finding gets its own commit with the message prefix `review fix:`.
 - Each fix comes with a test that fails without the fix, where a test can show it.
-- The reviewer who raised a finding re-checks its fix.
+- The reviewer who raised a finding re-checks its fix, and reads only the fix.
 - Anything deliberately left unfixed is listed in the PR with the reason, and as a follow-up in
   the next plan.
 
