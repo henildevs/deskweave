@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Instant;
 
 use log::{debug, info, warn};
@@ -12,6 +12,7 @@ use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
 use crate::limits::{PairFailures, RateLimiter};
+use crate::netif::{is_private, is_usable_link_local};
 #[cfg(feature = "notifications")]
 use crate::notify::Notifications;
 use crate::packet::{self, Packet};
@@ -140,6 +141,17 @@ pub struct Registry {
     pub notifications: Notifications,
     /// The packet types we take, for as long as the program runs.
     incoming_types: Vec<&'static str>,
+}
+
+/// The address, if `announce_targets` could ever use it. Another one (public, or of Tailscale)
+/// must not replace it.
+fn local_ipv4(addr: SocketAddr) -> Option<Ipv4Addr> {
+    match addr.ip().to_canonical() {
+        IpAddr::V4(ip) if is_private(ip) || is_usable_link_local(ip) || ip.is_loopback() => {
+            Some(ip)
+        }
+        _ => None,
+    }
 }
 
 impl Registry {
@@ -336,15 +348,18 @@ impl Registry {
         let link_id = self.next_link_id;
         self.next_link_id += 1;
 
-        if let Some(mut td) = trusted
-            && (td.device_name != meta.name || td.device_type != meta.device_type)
-        {
-            td.device_name = meta.name.clone();
-            td.device_type = meta.device_type.clone();
-            if let Err(e) = self.trust.save(td) {
-                warn!("failed to update trust record for {}: {e}", meta.id);
+        if let Some(mut td) = trusted {
+            let renamed = td.device_name != meta.name || td.device_type != meta.device_type;
+            let address = local_ipv4(meta.addr).or(td.last_address);
+            if renamed || td.last_address != address {
+                td.device_name = meta.name.clone();
+                td.device_type = meta.device_type.clone();
+                td.last_address = address;
+                if let Err(e) = self.trust.save(td) {
+                    warn!("failed to update trust record for {}: {e}", meta.id);
+                }
             }
-            if let Some(ref tx) = self.files_tx {
+            if renamed && let Some(ref tx) = self.files_tx {
                 let _ = tx.send(FilesEvent::PairedOrRenamed);
             }
         }
@@ -480,6 +495,7 @@ impl Registry {
                             cert_pem: der_to_cert_pem(&entry.cert_der),
                             cert_der: entry.cert_der.clone(),
                             paired_at: packet::now_secs(),
+                            last_address: entry.peer_addr.and_then(local_ipv4),
                         };
                         if let Err(e) = self.trust.save(dev) {
                             warn!("failed to save trust file for {device_id}: {e}");
@@ -728,5 +744,58 @@ impl Registry {
 
     pub fn our_spki(&self) -> &[u8] {
         &self.our_spki
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::identity;
+
+    #[test]
+    fn a_connection_saves_the_address_only_if_it_has_changed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+        let (id, _, cert_pem, _) = identity::generate_self_signed().expect("certificate");
+        let cert_der = identity::parse_cert_pem(&cert_pem).expect("parse").to_vec();
+        let mut trust = TrustStore::load(tmp.path()).expect("load");
+        let phone = TrustedDevice {
+            device_id: id.clone(),
+            device_name: "Phone".to_owned(),
+            device_type: "phone".to_owned(),
+            protocol_version: 8,
+            cert_der: cert_der.clone(),
+            cert_pem,
+            paired_at: 0,
+            last_address: None,
+        };
+        trust.save(phone).expect("save");
+        let mut registry = Registry::new(trust, &ours.expect("identity"), Vec::new());
+        let mut connect = |address: &str| {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let meta = LinkMeta {
+                id: id.clone(),
+                name: "Phone".to_owned(),
+                device_type: "phone".to_owned(),
+                protocol_version: 8,
+                cert_der: cert_der.clone(),
+                addr: format!("{address}:1716").parse().expect("address"),
+                incoming_capabilities: HashSet::new(),
+                lane_keys: None,
+            };
+            registry.add_link(meta, tx).expect("accepted");
+            let saved = TrustStore::load(tmp.path()).expect("reload");
+            saved.get(&id).and_then(|d| d.last_address)
+        };
+        let [home, work] = [Ipv4Addr::new(10, 0, 0, 7), Ipv4Addr::new(192, 168, 1, 7)];
+        assert_eq!(connect("10.0.0.7"), Some(home));
+        assert_eq!(connect("192.168.1.7"), Some(work));
+        assert_eq!(connect("100.64.0.7"), Some(work), "of Tailscale");
+        assert_eq!(connect("[fd00::7]"), Some(work));
+
+        fs::remove_dir_all(tmp.path().join("trusted")).expect("remove");
+        assert_eq!(connect("192.168.1.7"), None, "written without a change");
     }
 }

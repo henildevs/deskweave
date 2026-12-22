@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::fs;
 use std::thread;
 use std::time::Duration;
 
@@ -267,6 +268,13 @@ fn restart_keeps_pairing_with_pinned_cert() {
                 .is_some_and(|d| d["pair_state"] == "paired")
     });
 
+    let trust_file = a.trusted_path(&b.device_id);
+    let record = || -> Value {
+        serde_json::from_slice(&fs::read(&trust_file).expect("read")).expect("parse")
+    };
+    let mut old = record();
+    assert_eq!(old["lastAddress"], "127.0.0.1");
+
     let a_cfg = a.config_dir.clone();
     let a_data = a.data_dir.clone();
     let a_rt = a.runtime_dir.clone();
@@ -274,6 +282,9 @@ fn restart_keeps_pairing_with_pinned_cert() {
     let _ = a.stop();
 
     thread::sleep(Duration::from_millis(600));
+    // As an older version has saved it.
+    old.as_object_mut().expect("object").remove("lastAddress");
+    fs::write(&trust_file, old.to_string()).expect("write");
 
     let a2 = DaemonGuard::start_with_dirs(
         DaemonGuard::new_temp(),
@@ -292,6 +303,11 @@ fn restart_keeps_pairing_with_pinned_cert() {
     assert_eq!(
         b.find_device(&a2.device_id).expect("A")["pair_state"],
         "paired"
+    );
+    assert_eq!(
+        record()["lastAddress"],
+        "127.0.0.1",
+        "saved at the connection"
     );
 }
 

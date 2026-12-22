@@ -314,10 +314,13 @@ deduplicated list in order:
    (private RFC 1918 ranges first, then usable link-local `169.254.1.0–169.254.254.255`),
    excluding virtual, container, VM, and VPN adapter names (`docker`, `vethernet`, `virbr`,
    `vmnet`, `virtualbox`, `vbox`, `tailscale`, `wsl`, `hyper-v`, and prefixes `br-`, `veth`,
-   `zt`, `utun`, `tun`, `tap`). Adapters with prefix `/31` or `/32` are kept in the address
-   list but skipped for broadcast.
+   `zt`, `utun`, `tun`, `tap`). Adapters with prefix `/31` or `/32` are kept in the
+   address list but skipped for broadcast.
 3. Entries from `announceTo` in `config.json` (`"ip"` defaults to port `1716`, or `"ip:port"`).
    Invalid entries are warned once at startup and skipped.
+4. The last address (port `1716`) of each paired device, if it is in the network of one of the
+   adapters. A phone whose screen is off does not hear broadcasts. The address is `lastAddress` in
+   the device's file under `trusted/`. Only a private or link-local address is saved.
 
 When `DESKWEAVE_DISCOVERY_TARGETS` is set (even empty), it replaces this entire list.
 Announcements are sent at startup, on `deskweave refresh`, and after a network change.

@@ -11,6 +11,14 @@ pub struct Adapter {
     pub broadcast: Ipv4Addr,
 }
 
+impl Adapter {
+    /// Is this address in the adapter's own network?
+    pub fn reaches(&self, ip: Ipv4Addr) -> bool {
+        let same = (self.ip.to_bits() ^ ip.to_bits()).leading_zeros();
+        same >= u32::from(self.prefix)
+    }
+}
+
 /// Returns true if the adapter name belongs to a virtual, container, VM, or VPN interface.
 pub fn is_virtual(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();

@@ -199,7 +199,7 @@ impl DaemonGuard {
             cmd.env("DISPLAY", display).env_remove("WAYLAND_DISPLAY");
         }
 
-        let mut child = cmd.spawn().expect("spawn deskweaved");
+        let mut child = spawn(&mut cmd);
         let stderr = child.stderr.take().expect("capture stderr");
         let stderr_lines = Arc::new(Mutex::new(Vec::new()));
         let lines_clone = Arc::clone(&stderr_lines);
@@ -282,13 +282,15 @@ impl DaemonGuard {
     }
 
     pub fn run_cli(&self, args: &[&str]) -> Output {
-        Command::new(CLI_BIN)
-            .args(args)
+        let mut cmd = Command::new(CLI_BIN);
+        cmd.args(args)
             .env("DESKWEAVE_RUNTIME_DIR", &self.runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &self.config_dir)
             .env("DESKWEAVE_DATA_DIR", &self.data_dir)
-            .output()
-            .expect("run deskweave")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        spawn(&mut cmd).wait_with_output().expect("run deskweave")
     }
 
     pub fn ipc_call(&self, cmd: &str, args: Map<String, Value>) -> Response {
@@ -376,6 +378,15 @@ pub fn wait_until<F: FnMut() -> bool>(desc: &str, mut cond: F) {
     panic!("timed out waiting for: {desc}");
 }
 
+/// A program that is starting has our sockets for an instant. So a port that `free_ports` tried
+/// just then would be taken a moment later.
+static STARTING: Mutex<()> = Mutex::new(());
+
+pub fn spawn(cmd: &mut Command) -> Child {
+    let _alone = STARTING.lock();
+    cmd.spawn().expect("start a program")
+}
+
 /// The first of `count` ports that are free, on TCP and UDP. They lie below those that the system
 /// hands out by itself, and one test program gets each only once.
 pub fn free_ports(count: u16) -> u16 {
@@ -388,6 +399,7 @@ pub fn free_ports(count: u16) -> u16 {
             UdpSocket::bind(("127.0.0.1", port)).is_ok()
                 && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
         };
+        let _alone = STARTING.lock();
         if (base..base + count).all(is_free) {
             return base;
         }

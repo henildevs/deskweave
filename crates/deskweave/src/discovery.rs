@@ -28,7 +28,14 @@ pub fn parse_announce_to(entries: &[String]) -> Vec<SocketAddrV4> {
     out
 }
 
-pub fn announce_targets(adapters: &[Adapter], extra: &[SocketAddrV4]) -> Vec<SocketAddrV4> {
+/// `last_seen`: where the paired devices were last. A phone whose screen is off does not hear
+/// broadcasts, but it hears what is sent to it alone. An address outside of the networks we are in
+/// now is left out: it would tell a stranger who we are.
+pub fn announce_targets(
+    adapters: &[Adapter],
+    extra: &[SocketAddrV4],
+    last_seen: impl Iterator<Item = Ipv4Addr>,
+) -> Vec<SocketAddrV4> {
     let mut out = Vec::new();
     let mut push_unique = |addr: SocketAddrV4| {
         if !out.contains(&addr) {
@@ -44,6 +51,11 @@ pub fn announce_targets(adapters: &[Adapter], extra: &[SocketAddrV4]) -> Vec<Soc
     }
     for &addr in extra {
         push_unique(addr);
+    }
+    for ip in last_seen {
+        if adapters.iter().any(|a| a.reaches(ip)) {
+            push_unique(SocketAddrV4::new(ip, packet::UDP_PORT));
+        }
     }
     out
 }
@@ -224,13 +236,16 @@ mod tests {
             "not-an-ip".to_owned(),
             "999.1.1.1:1716".to_owned(),
         ]);
-        let targets = announce_targets(&adapters, &extra);
+        let last_seen = ["10.0.0.200", "10.0.0.200", "10.0.1.7", "8.8.8.8"];
+        let last_seen = last_seen.iter().map(|ip| ip.parse().expect("ip"));
+        let targets = announce_targets(&adapters, &extra, last_seen);
         let expected: Vec<SocketAddrV4> = [
             "255.255.255.255:1716",
             "192.168.1.255:1716",
             "10.0.0.255:1716",
             "100.100.1.10:1716",
             "100.64.86.80:1720",
+            "10.0.0.200:1716",
         ]
         .into_iter()
         .map(|s| s.parse().expect("valid addr"))

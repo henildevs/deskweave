@@ -3,12 +3,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use log::warn;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::{fsutil, packet, tls};
 
@@ -21,6 +23,8 @@ pub struct TrustedDevice {
     pub cert_der: Vec<u8>,
     pub cert_pem: String,
     pub paired_at: i64,
+    /// Where it was last connected. We announce ourselves there too, see `announce_targets`.
+    pub last_address: Option<Ipv4Addr>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,6 +40,19 @@ struct TrustRecord {
     certificate: String,
     #[serde(rename = "pairedAt")]
     paired_at: i64,
+    #[serde(
+        rename = "lastAddress",
+        default,
+        deserialize_with = "address_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    last_address: Option<Ipv4Addr>,
+}
+
+/// What cannot be read costs the address, and not the pairing.
+fn address_or_none<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Ipv4Addr>, D::Error> {
+    let value = Value::deserialize(from)?;
+    Ok(value.as_str().and_then(|s| s.parse().ok()))
 }
 
 pub struct TrustStore {
@@ -113,6 +130,7 @@ impl TrustStore {
                     cert_der: cert_der.as_ref().to_vec(),
                     cert_pem: rec.certificate,
                     paired_at: rec.paired_at,
+                    last_address: rec.last_address,
                 },
             );
         }
@@ -137,6 +155,7 @@ impl TrustStore {
             protocol_version: dev.protocol_version,
             certificate: dev.cert_pem.clone(),
             paired_at: dev.paired_at,
+            last_address: dev.last_address,
         };
         let bytes = serde_json::to_vec_pretty(&rec)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -232,6 +251,7 @@ mod tests {
                 cert_der: cert_der.as_ref().to_vec(),
                 cert_pem: cert_pem.clone(),
                 paired_at: 1797865371,
+                last_address: Some(Ipv4Addr::new(10, 0, 0, 7)),
             })
             .expect("save");
 
@@ -256,6 +276,15 @@ mod tests {
         assert_eq!(dev.protocol_version, 8);
         assert_eq!(dev.paired_at, 1797865371);
         assert_eq!(dev.cert_der, cert_der.as_ref());
+        assert_eq!(dev.last_address, Some(Ipv4Addr::new(10, 0, 0, 7)));
+
+        let saved = fs::read_to_string(&file_path).expect("read");
+        for other in ["\"fd00::1\"", "\"10.0.0.7:1716\"", "5", "null"] {
+            fs::write(&file_path, saved.replace("\"10.0.0.7\"", other)).expect("write");
+            let store = TrustStore::load(tmp.path()).expect("reload");
+            let dev = store.get(&id).expect("still paired");
+            assert_eq!(dev.last_address, None, "{other}");
+        }
 
         let mut store = reloaded;
         store.remove(&id).expect("remove");
