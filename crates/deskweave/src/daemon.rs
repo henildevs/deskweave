@@ -23,8 +23,9 @@ use tokio::task::LocalSet;
 use crate::clipboard::controller::ClipboardController;
 use crate::devices::{LinkMsg, Registry};
 use crate::discovery;
+use crate::features::{self, Features, Refusal};
 use crate::fsutil;
-use crate::identity;
+use crate::identity::{self, Config};
 #[cfg(feature = "kvm")]
 use crate::kvm::service::KvmService;
 use crate::link::{self, LinkContext, ReadLine, read_line_limited};
@@ -36,6 +37,7 @@ use crate::packet::{self, Packet};
 use crate::pairing::PairState;
 #[cfg(feature = "clipboard")]
 use crate::payload::PayloadLimits;
+use crate::policy;
 use crate::tls;
 use crate::trust::TrustStore;
 
@@ -193,22 +195,26 @@ impl ShutdownSignal {
 
 struct AppState {
     started: Instant,
-    // Only features save settings, and a build may have none.
-    #[cfg_attr(not(any(feature = "clipboard", feature = "kvm")), allow(dead_code))]
     config_dir: PathBuf,
+    features: Features,
+    /// Held while a feature is being turned on or off: one change at a time.
+    changing: tokio::sync::Mutex<()>,
     tcp_port: u16,
     udp_port: u16,
     adapters: Rc<RefCell<Vec<Adapter>>>,
     extra_targets: Vec<SocketAddrV4>,
     discovery_targets_override: Option<Vec<SocketAddr>>,
     #[cfg(feature = "mdns")]
-    mdns: Option<Mdns>,
+    mdns_port: u16,
+    #[cfg(feature = "mdns")]
+    mdns: RefCell<Option<Rc<Mdns>>>,
     udp_socket: Rc<UdpSocket>,
     link_ctx: Rc<LinkContext>,
     #[cfg(feature = "clipboard")]
     clipboard: Rc<ClipboardController>,
+    /// Runs also while receiving is off, but not if it is locked off.
     #[cfg(feature = "kvm")]
-    kvm: KvmService,
+    kvm: Result<KvmService, Refusal>,
 }
 
 fn current_targets(app: &AppState) -> Vec<SocketAddr> {
@@ -308,13 +314,167 @@ fn handle_device_cmd(
     Ok((dev_id, connected))
 }
 
-/// The id of the feature that answers this command, if this program was built without it.
-fn missing_feature(cmd: &str) -> Option<&'static str> {
-    match cmd {
-        "clipboard" if !cfg!(feature = "clipboard") => Some("clipboard"),
-        "kvm" if !cfg!(feature = "kvm") => Some("kvm-receive"),
-        _ => None,
+/// Changes the settings of one section, saves them, and turns its features on or off. When that
+/// cannot be saved, turning on fails, but turning off works and returns a warning.
+async fn change_section(
+    app: &AppState,
+    section: &str,
+    turns_on: bool,
+    edit: impl FnOnce(&mut Config) -> Result<(), Refusal>,
+) -> Result<Option<String>, Refusal> {
+    let _one_at_a_time = app.changing.lock().await;
+    let mut config = app.features.stored();
+    edit(&mut config)?;
+    let mut warning = None;
+    if let Err(e) = identity::save_section(&app.config_dir, &config, section) {
+        if turns_on {
+            return Err(Refusal(ErrorCode::BadState, e.0));
+        }
+        warning = Some(format!("it will be on again after a restart: {}", e.0));
     }
+    app.features.store(config);
+
+    match section {
+        #[cfg(feature = "mdns")]
+        "mdns" => {
+            if !app.features.config().mdns {
+                let mdns = app.mdns.take();
+                if let Some(mdns) = mdns {
+                    mdns.stop().await;
+                }
+            } else if app.mdns.borrow().is_none() {
+                let (ctx, port) = (&app.link_ctx, app.mdns_port);
+                let mdns = Mdns::start(port, ctx, app.tcp_port, &app.adapters).await;
+                *app.mdns.borrow_mut() = mdns.map(Rc::new);
+            }
+        }
+        #[cfg(feature = "clipboard")]
+        "clipboard" => {
+            let settings = app.features.config().clipboard;
+            app.clipboard.apply(settings, &app.link_ctx).await;
+        }
+        #[cfg(feature = "kvm")]
+        "kvm" => {
+            if let Ok(kvm) = &app.kvm {
+                kvm.set_receive(app.features.config().kvm.receive).await;
+            }
+        }
+        _ => {}
+    }
+    if !turns_on {
+        release_memory();
+    }
+    Ok(warning)
+}
+
+/// Gives the memory that a feature freed back to the system.
+fn release_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `malloc_trim` only returns free memory; it has no other requirements.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+fn answer(id: u64, result: Result<Value, Refusal>) -> Response {
+    match result {
+        Ok(value) => ipc::ok(id, value),
+        Err(Refusal(code, message)) => ipc::err(id, code, message),
+    }
+}
+
+/// Reads the switches `names` from the request. Each may be missing.
+fn switches<const N: usize>(
+    req: &ipc::Request,
+    names: [&str; N],
+) -> Result<[Option<bool>; N], Refusal> {
+    let mut out = [None; N];
+    for (slot, name) in out.iter_mut().zip(names) {
+        if let Some(value) = req.args.get(name) {
+            let msg = || Refusal(ErrorCode::BadArgs, format!("'{name}' must be a boolean"));
+            *slot = Some(value.as_bool().ok_or_else(msg)?);
+        }
+    }
+    Ok(out)
+}
+
+fn with_warning(mut result: Value, warning: Option<String>) -> Value {
+    if let Some(warning) = warning {
+        result["warning"] = json!(warning);
+    }
+    result
+}
+
+/// The `feature` command: turns one feature on, with what it needs, or off.
+async fn feature_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let bad_args = |name| Refusal(ErrorCode::BadArgs, format!("missing or invalid '{name}'"));
+    let id = req.args.get("id").and_then(Value::as_str);
+    let id = id.ok_or_else(|| bad_args("id"))?;
+    let [on] = switches(req, ["on"])?;
+    let on = on.ok_or_else(|| bad_args("on"))?;
+
+    let section = features::find(id)?.section;
+    let mut also = Vec::new();
+    let warning = change_section(app, section, on, |config| {
+        also = app.features.switch_with_needs(config, id, on)?;
+        Ok(())
+    })
+    .await?;
+    let mut result = app.features.list();
+    if !also.is_empty() {
+        result["alsoOn"] = json!(also);
+    }
+    Ok(with_warning(result, warning))
+}
+
+/// The `clipboard` command: changes the given settings and returns the status.
+#[cfg(feature = "clipboard")]
+async fn clipboard_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let given = switches(req, ["sync", "images", "sendConcealed"])?;
+    if given.contains(&Some(true)) && given.contains(&Some(false)) {
+        // Else a setting that cannot be saved would also keep something on.
+        let msg = "turn on and turn off in separate requests".to_owned();
+        return Err(Refusal(ErrorCode::BadArgs, msg));
+    }
+    let mut warning = None;
+    if given.iter().any(Option::is_some) {
+        let [sync, images, send_concealed] = given;
+        warning = change_section(app, "clipboard", given.contains(&Some(true)), |config| {
+            for (id, on) in [
+                (features::CLIPBOARD, sync),
+                (features::CLIPBOARD_IMAGES, images),
+            ] {
+                if let Some(on) = on {
+                    app.features.switch(config, id, on)?;
+                }
+            }
+            if let Some(on) = send_concealed {
+                config.clipboard.send_concealed = on;
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(with_warning(app.clipboard.status_json(), warning))
+}
+
+/// The `kvm` command: turns receiving on or off if asked to, and returns the status.
+#[cfg(feature = "kvm")]
+async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let [receive] = switches(req, ["receive"])?;
+    let kvm = app.kvm.as_ref().map_err(Clone::clone)?;
+    let mut warning = None;
+    if let Some(on) = receive {
+        warning = change_section(app, "kvm", on, |config| {
+            app.features
+                .switch(config, features::KVM_RECEIVE, on)
+                .map(|_| ())
+        })
+        .await?;
+    }
+    let stopping = || Refusal(ErrorCode::BadState, "daemon is stopping".to_owned());
+    let status = kvm.status().await.ok_or_else(stopping)?;
+    Ok(with_warning(status, warning))
 }
 
 async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, bool) {
@@ -338,7 +498,7 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
                 udp_port: app.udp_port,
                 addresses,
                 #[cfg(feature = "mdns")]
-                mdns: app.mdns.is_some(),
+                mdns: app.mdns.borrow().is_some(),
                 #[cfg(not(feature = "mdns"))]
                 mdns: false,
                 announce_targets,
@@ -535,20 +695,23 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             }
             (ipc::ok(req.id, json!({ "sent": true })), false)
         }
+        "features" => (ipc::ok(req.id, app.features.list()), false),
+        "feature" => (answer(req.id, feature_command(req, &app).await), false),
         #[cfg(feature = "clipboard")]
-        "clipboard" => {
-            let resp = app
-                .clipboard
-                .handle_command(req, &app.config_dir, &app.link_ctx);
-            (resp, false)
-        }
+        "clipboard" => (answer(req.id, clipboard_command(req, &app).await), false),
         #[cfg(feature = "kvm")]
-        "kvm" => (app.kvm.handle_command(req, &app.config_dir).await, false),
+        "kvm" => (answer(req.id, kvm_command(req, &app).await), false),
+        #[cfg(not(feature = "clipboard"))]
+        "clipboard" => {
+            let missing = app.features.check(features::CLIPBOARD);
+            (answer(req.id, missing.map(|_| Value::Null)), false)
+        }
+        #[cfg(not(feature = "kvm"))]
+        "kvm" => {
+            let missing = app.features.check(features::KVM_RECEIVE);
+            (answer(req.id, missing.map(|_| Value::Null)), false)
+        }
         other => {
-            if let Some(id) = missing_feature(other) {
-                let msg = format!("feature '{id}' is not built into this program");
-                return (ipc::err(req.id, ErrorCode::BadState, msg), false);
-            }
             let truncated: String = other.chars().take(UNKNOWN_CMD_LIMIT).collect();
             (
                 ipc::err(
@@ -619,7 +782,7 @@ async fn serve(
     sock_path: &Path,
     config_dir: PathBuf,
     cfg: DaemonConfig,
-    user_cfg: identity::Config,
+    features: Features,
     identity: identity::Identity,
     trust: TrustStore,
 ) -> i32 {
@@ -707,8 +870,14 @@ async fn serve(
     };
 
     let device_id = identity.device_id.clone();
-    let registry = Rc::new(RefCell::new(Registry::new(trust, &identity)));
+    let user_cfg = features.config();
+    let registry = Rc::new(RefCell::new(Registry::new(
+        trust,
+        &identity,
+        features.capabilities().incoming,
+    )));
     let link_ctx = Rc::new(LinkContext {
+        capabilities: features.capabilities(),
         identity: Rc::new(identity),
         server_cfg,
         client_cfg,
@@ -721,7 +890,9 @@ async fn serve(
     #[cfg(feature = "clipboard")]
     let clipboard = ClipboardController::start(user_cfg.clipboard, cfg.payload_limits, &link_ctx);
     #[cfg(feature = "kvm")]
-    let kvm = KvmService::start(&link_ctx.registry, user_cfg.kvm.receive);
+    let kvm = features
+        .check(features::KVM_RECEIVE)
+        .map(|_| KvmService::start(&link_ctx.registry, user_cfg.kvm.receive));
 
     let initial_adapters = netif::adapters();
     let initial_key_set = netwatch::adapter_key_set(&initial_adapters);
@@ -730,7 +901,8 @@ async fn serve(
 
     #[cfg(feature = "mdns")]
     let mdns = if user_cfg.mdns {
-        Mdns::start(cfg.mdns_port, &link_ctx, tcp_port, &adapters).await
+        let mdns = Mdns::start(cfg.mdns_port, &link_ctx, tcp_port, &adapters).await;
+        mdns.map(Rc::new)
     } else {
         None
     };
@@ -738,13 +910,17 @@ async fn serve(
     let app = Rc::new(AppState {
         started: Instant::now(),
         config_dir,
+        features,
+        changing: tokio::sync::Mutex::new(()),
         tcp_port,
         udp_port: cfg.udp_port,
         adapters: Rc::clone(&adapters),
         extra_targets,
         discovery_targets_override: cfg.discovery_targets_override,
         #[cfg(feature = "mdns")]
-        mdns,
+        mdns_port: cfg.mdns_port,
+        #[cfg(feature = "mdns")]
+        mdns: RefCell::new(mdns),
         udp_socket: Rc::clone(&udp_socket),
         link_ctx: Rc::clone(&link_ctx),
         #[cfg(feature = "clipboard")]
@@ -783,8 +959,11 @@ async fn serve(
                     .await;
                 }
                 #[cfg(feature = "mdns")]
-                if let Some(ref mdns) = app_inner.mdns {
-                    mdns.announce().await;
+                {
+                    let mdns = app_inner.mdns.borrow().clone();
+                    if let Some(mdns) = mdns {
+                        mdns.announce().await;
+                    }
                 }
             }
         }));
@@ -834,12 +1013,17 @@ async fn serve(
     }
 
     #[cfg(feature = "kvm")]
-    app.kvm.stop().await;
+    if let Ok(kvm) = &app.kvm {
+        kvm.stop().await;
+    }
     #[cfg(feature = "clipboard")]
-    app.clipboard.stop();
+    app.clipboard.stop().await;
     #[cfg(feature = "mdns")]
-    if let Some(ref mdns) = app.mdns {
-        mdns.stop().await;
+    {
+        let mdns = app.mdns.take();
+        if let Some(mdns) = mdns {
+            mdns.stop().await;
+        }
     }
 
     drop(listener);
@@ -909,6 +1093,8 @@ pub fn run() -> i32 {
         }
     };
 
+    let features = Features::new(user_cfg, policy::load());
+
     let trust = match TrustStore::load(&data_dir) {
         Ok(t) => t,
         Err(e) => {
@@ -933,6 +1119,6 @@ pub fn run() -> i32 {
 
     let local = LocalSet::new();
     rt.block_on(local.run_until(serve(
-        &sock_path, config_dir, cfg, user_cfg, identity, trust,
+        &sock_path, config_dir, cfg, features, identity, trust,
     )))
 }

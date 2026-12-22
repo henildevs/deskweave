@@ -113,10 +113,12 @@ pub struct Registry {
     our_spki: Vec<u8>,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
     kvm_tx: Option<UnboundedSender<KvmEvent>>,
+    /// The packet types we take, for as long as the program runs.
+    incoming_types: Vec<&'static str>,
 }
 
 impl Registry {
-    pub fn new(trust: TrustStore, identity: &Identity) -> Self {
+    pub fn new(trust: TrustStore, identity: &Identity, incoming_types: Vec<&'static str>) -> Self {
         let mut devices = HashMap::new();
         for td in trust.iter() {
             devices.insert(
@@ -149,6 +151,7 @@ impl Registry {
             our_spki: identity.spki_der.clone(),
             clipboard_tx: None,
             kvm_tx: None,
+            incoming_types,
         }
     }
 
@@ -538,8 +541,8 @@ impl Registry {
                     pkt.packet_type
                 );
             }
-            // Also the packets of a feature that this program was built without.
-            other if !packet::CAPABILITIES.contains(&other) => {
+            // Also the packets of a feature that is not built or is locked.
+            other if !self.incoming_types.contains(&other) => {
                 debug!("ignoring unsupported packet {other} from paired device {device_id}");
             }
             packet::TYPE_PING => {

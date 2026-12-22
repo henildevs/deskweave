@@ -243,7 +243,8 @@ impl PairedPeer {
                 .expect("export lane keys");
             let keys = lane::split_exporter_keys(&exported, TlsRole::Server);
 
-            let enc_id = Packet::encrypted_identity(peer_id, "TestPeer", "desktop");
+            let enc_id =
+                Packet::encrypted_identity(peer_id, "TestPeer", "desktop", &common::capabilities());
             tls.write_all(&packet::encode(&enc_id))
                 .await
                 .expect("write enc id");
@@ -713,14 +714,11 @@ fn kvm_x11_receive_off_works_even_if_it_cannot_be_saved() {
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let mut daemon = DaemonGuard::start(DaemonOptions::default());
     set_kvm_receive(&daemon, true);
-    let cfg_path = daemon.config_dir.join("config.json");
-    fs::remove_file(&cfg_path).expect("remove config");
-    fs::create_dir(&cfg_path).expect("a directory in its place");
+    common::break_config(&daemon);
 
-    let mut args = Map::new();
-    args.insert("receive".to_owned(), json!(false));
-    assert!(!daemon.ipc_call("kvm", args).ok, "the error is reported");
-    assert_eq!(get_kvm_status(&daemon)["receive"], false);
+    let status = set_kvm_receive(&daemon, false);
+    assert_eq!(status["receive"], false);
+    assert!(status["warning"].is_string(), "the problem is reported");
     let _ = daemon.stop();
 }
 

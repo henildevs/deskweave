@@ -72,6 +72,14 @@ Sent by both sides immediately after the TLS handshake completes.
 | `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move"]` |
 | `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move"]` |
 
+#### Capability lists
+
+The lists in the table are those of a program with every feature. `kdeconnect.ping` is always
+there. The types of a feature are there when it can be turned on: it is built into the program and
+the administrator's policy does not lock it, and the same holds for what it needs. Whether it is
+on at the moment does not matter, because a peer learns the lists only when a link starts. While
+a feature is off, its packets are dropped.
+
 ### Pairing packet (`kdeconnect.pair`)
 
 | Body field | Type | Notes |
@@ -126,9 +134,8 @@ Accepted only from paired devices. Ignored while clipboard sync is off (the defa
 Clipboard text, image bytes, and file names are **never** logged; `debug` logs record only
 byte counts and device IDs.
 
-A program built with clipboard support always advertises `kdeconnect.clipboard`,
-`kdeconnect.clipboard.connect`, and `kdeconnect.clipboard.file` in `incomingCapabilities` and `outgoingCapabilities` of our encrypted
-identity, regardless of whether sync or images are currently enabled.
+`kdeconnect.clipboard` and `kdeconnect.clipboard.connect` belong to the feature `clipboard`,
+`kdeconnect.clipboard.file` to `clipboard-images`. See "Capability lists".
 
 #### `kdeconnect.clipboard`
 
@@ -264,9 +271,7 @@ Receiving is off by default (`"kvm": {"receive": false}` in `config.json`). Whil
 lane socket is bound, no backend is opened, and incoming `deskweave.kvm.*` packets are dropped
 with a `debug` log. Unpaired devices are always ignored.
 
-A program built with mouse and keyboard support always advertises `deskweave.kvm.enter`,
-`deskweave.kvm.leave`, `deskweave.kvm.events`, and `deskweave.kvm.move` in both
-`incomingCapabilities` and `outgoingCapabilities`.
+All `deskweave.kvm.*` types belong to the feature `kvm-receive`. See "Capability lists".
 
 ### Session packets (TLS)
 

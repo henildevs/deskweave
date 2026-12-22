@@ -21,7 +21,7 @@ use crate::devices::{LinkMeta, LinkMsg, Registry};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
-use crate::packet::{self, Packet};
+use crate::packet::{self, Capabilities, Packet};
 use crate::tls;
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -73,6 +73,8 @@ pub async fn read_line_limited<R: AsyncBufReadExt + Unpin>(
 }
 
 pub struct LinkContext {
+    /// The packet types we list. They are fixed when the program starts.
+    pub capabilities: Capabilities,
     pub identity: Rc<Identity>,
     pub server_cfg: Arc<ServerConfig>,
     pub client_cfg: Arc<ClientConfig>,
@@ -362,6 +364,7 @@ async fn run_after_tls(
         &ctx.identity.device_id,
         &ctx.identity.device_name,
         ctx.identity.device_type,
+        &ctx.capabilities,
     );
     let encoded = packet::encode(&our_id);
     if let Err(e) = write_half.write_all(&encoded).await {

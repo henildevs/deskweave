@@ -36,6 +36,8 @@ pub struct DaemonOptions {
     pub payload_timeout_ms: Option<u64>,
     pub device_name: Option<String>,
     pub wayland_display: Option<String>,
+    /// The policy file. Its folder must be the test's own.
+    pub policy: Option<PathBuf>,
 }
 
 impl Default for DaemonOptions {
@@ -57,6 +59,7 @@ impl Default for DaemonOptions {
             payload_timeout_ms: None,
             device_name: None,
             wayland_display: None,
+            policy: None,
         }
     }
 }
@@ -120,6 +123,17 @@ impl DaemonGuard {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        // Never the desktop of whoever runs the tests: its clipboard, its screen, or its session
+        // bus, where receiving input opens a permission window.
+        cmd.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .env_remove("XDG_SESSION_TYPE");
+        if ["DESKWEAVE_TEST_CLIPBOARD", "DESKWEAVE_TEST_KVM"]
+            .iter()
+            .all(|test| std::env::var_os(test).is_none())
+        {
+            cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+        }
+
         if opts.discovery_targets_unset {
             cmd.env_remove("DESKWEAVE_DISCOVERY_TARGETS");
         } else {
@@ -130,6 +144,11 @@ impl DaemonGuard {
         } else {
             cmd.env_remove("DESKWEAVE_MDNS_PORT");
         }
+        // Never the policy of the computer that runs the tests.
+        let policy = opts
+            .policy
+            .unwrap_or_else(|| tmp.path().join("none/policy.json"));
+        cmd.env("DESKWEAVE_POLICY_FILE", policy);
         if opts.test_mode {
             cmd.env("DESKWEAVE_TEST_MODE", "1");
         } else {
@@ -315,6 +334,13 @@ impl Drop for DaemonGuard {
     }
 }
 
+/// Replaces `config.json` by a folder, so that no setting can be saved.
+pub fn break_config(daemon: &DaemonGuard) {
+    let path = daemon.config_dir.join("config.json");
+    fs::remove_file(&path).expect("remove config");
+    fs::create_dir(&path).expect("a directory in its place");
+}
+
 fn parse_kv(line: &str, key: &str) -> Option<String> {
     let prefix = format!("{key}=");
     line.split_whitespace()
@@ -340,4 +366,9 @@ pub fn free_udp_port() -> u16 {
 pub fn read_mode(path: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).expect("stat path").permissions().mode() & 0o777
+}
+
+/// What a daemon with every feature of this build lists.
+pub fn capabilities() -> deskweave::packet::Capabilities {
+    deskweave::features::Features::default().capabilities()
 }

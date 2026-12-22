@@ -12,6 +12,7 @@ the KDE Connect app.
 - Feature reference: [TwinDesk](https://github.com/InukaAsith/TwinDesk). Deskweave is a new
   implementation, not a fork. See [docs/twindesk-reference.md](docs/twindesk-reference.md).
 - How it gets built, roadmap and status, with diagrams: [the wiki](https://github.com/henildevs/deskweave/wiki).
+- Every feature can be turned off, also by an administrator: [docs/features.md](docs/features.md).
 - Design: [docs/architecture.md](docs/architecture.md). Roadmap: [docs/plan/00-roadmap.md](docs/plan/00-roadmap.md).
 - Contributors and coding agents: read [AGENTS.md](AGENTS.md) first.
 

@@ -327,7 +327,7 @@ impl RawLinkPeer {
                 let (r, mut w) = tokio::io::split(tls);
                 let mut reader = BufReader::new(r);
 
-                let enc = Packet::encrypted_identity(&id_owned, &name_owned, "desktop");
+                let enc = Packet::encrypted_identity(&id_owned, &name_owned, "desktop", &common::capabilities());
                 w.write_all(&packet::encode(&enc))
                     .await
                     .expect("write enc");
@@ -1101,4 +1101,31 @@ fn fetch_refuses_payload_server_with_other_valid_cert() {
         d.stderr_text()
     );
     d.stop();
+}
+
+// No backend runs here, as without a desktop: the transfer must end all the same.
+#[test]
+fn turning_off_ends_a_running_transfer() {
+    let (pmin, pmax) = pick_free_port_range(1);
+    let d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        ..Default::default()
+    });
+    let feature = |on, id| assert!(d.run_cli(&["feature", on, id]).status.success());
+    let peer = RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "SlowPeer");
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, pmin)).expect("bind");
+    for switch in ["clipboard-images", "clipboard"] {
+        feature("on", "clipboard-images");
+        let mut pkt = Packet::clipboard_file("slow.png");
+        pkt.with_payload_info(TINY_PNG.len(), pmin);
+        peer.send(&pkt);
+        // The daemon starts its handshake, and gets no answer.
+        let (mut conn, _) = listener.accept().expect("accept");
+        conn.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        feature("off", switch);
+        let ended = std::io::copy(&mut conn, &mut std::io::sink());
+        assert!(ended.is_ok(), "{switch} off: {ended:?}");
+    }
 }

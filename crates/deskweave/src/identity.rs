@@ -67,6 +67,7 @@ pub struct KvmConfig {
     pub receive: bool,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Config {
     pub announce_to: Vec<String>,
     pub mdns: bool,
@@ -304,11 +305,25 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
     Ok((clean, user_cfg))
 }
 
-fn update_config_section(
+/// Saves one section of the settings in `config.json` atomically (`0600`), preserving every other
+/// field, also unknown ones.
+pub fn save_section(
     config_dir: &Path,
-    key: &str,
-    value: serde_json::Value,
+    config: &Config,
+    section: &str,
 ) -> Result<(), IdentityError> {
+    let value = match section {
+        "mdns" => serde_json::json!(config.mdns),
+        "clipboard" => serde_json::json!({
+            "sync": config.clipboard.sync,
+            "sendConcealed": config.clipboard.send_concealed,
+            "images": config.clipboard.images,
+            "maxImageMB": config.clipboard.max_image_mb,
+        }),
+        "kvm" => serde_json::json!({ "receive": config.kvm.receive }),
+        _ => return Err(IdentityError(format!("no settings called '{section}'"))),
+    };
+
     let cfg_path = config_dir.join("config.json");
     let mut map = if cfg_path.exists() {
         let content = fs::read_to_string(&cfg_path)
@@ -328,42 +343,12 @@ fn update_config_section(
         serde_json::Map::new()
     };
 
-    map.insert(key.to_owned(), value);
+    map.insert(section.to_owned(), value);
     let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(map))
         .map_err(|e| IdentityError(format!("failed to encode config.json: {e}")))?;
     fsutil::write_private(&cfg_path, &bytes)
         .map_err(|e| IdentityError(format!("failed to write {}: {e}", cfg_path.display())))?;
     Ok(())
-}
-
-/// Updates only the `clipboard` key in `config.json` atomically (`0600`),
-/// preserving every other field including unknown fields.
-pub fn update_clipboard_config(
-    config_dir: &Path,
-    clipboard: ClipboardConfig,
-) -> Result<(), IdentityError> {
-    update_config_section(
-        config_dir,
-        "clipboard",
-        serde_json::json!({
-            "sync": clipboard.sync,
-            "sendConcealed": clipboard.send_concealed,
-            "images": clipboard.images,
-            "maxImageMB": clipboard.max_image_mb,
-        }),
-    )
-}
-
-/// Updates only the `kvm` key in `config.json` atomically (`0600`),
-/// preserving every other field including unknown fields.
-pub fn update_kvm_config(config_dir: &Path, kvm: KvmConfig) -> Result<(), IdentityError> {
-    update_config_section(
-        config_dir,
-        "kvm",
-        serde_json::json!({
-            "receive": kvm.receive,
-        }),
-    )
 }
 
 pub fn load_or_create_with_config(
@@ -574,16 +559,16 @@ mod tests {
         assert!(!loaded.clipboard.images);
         assert_eq!(loaded.clipboard.max_image_mb, 10);
 
-        update_clipboard_config(
-            &cfg,
-            ClipboardConfig {
+        let config = Config {
+            clipboard: ClipboardConfig {
                 sync: true,
                 send_concealed: true,
                 images: true,
                 max_image_mb: 20,
             },
-        )
-        .expect("update clipboard");
+            ..Config::default()
+        };
+        save_section(&cfg, &config, "clipboard").expect("save clipboard");
 
         let mode = fs::metadata(cfg.join("config.json"))
             .expect("stat")

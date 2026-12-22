@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod daemon;
 pub mod devices;
 pub mod discovery;
+pub mod features;
 pub mod fsutil;
 pub mod identity;
 #[cfg(feature = "kvm")]
@@ -19,5 +20,6 @@ pub mod packet;
 pub mod pairing;
 #[cfg(feature = "clipboard")]
 pub mod payload;
+pub mod policy;
 pub mod tls;
 pub mod trust;

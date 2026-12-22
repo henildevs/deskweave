@@ -26,6 +26,8 @@ Commands:
   ping <id>           Send a ping to a paired device
   clipboard [on|off|images on|off]  Show or toggle clipboard sync or images
   kvm [receive on|off]              Show or toggle mouse and keyboard receiving
+  features [--json]                 List every feature and whether it is on
+  feature on|off <id>               Turn a feature on or off
 Options: --version, --help";
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -108,7 +110,12 @@ fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<
     }
 
     match resp.result {
-        Some(val) => Ok(val),
+        Some(val) => {
+            if let Some(warning) = val.get("warning").and_then(Value::as_str) {
+                eprintln!("warning: {warning}");
+            }
+            Ok(val)
+        }
         None => {
             eprintln!("error: bad response from deskweaved");
             Err(ExitCode::from(1))
@@ -323,6 +330,60 @@ fn cmd_kvm(sock_path: &Path, set_receive: Option<bool>) -> ExitCode {
     }
 }
 
+/// What a feature's entry in the daemon's list says, for people.
+fn feature_state(entry: &Value) -> Option<String> {
+    Some(match entry.get("state")?.as_str()? {
+        "needs" => {
+            let needs = entry.get("needs")?.as_array()?;
+            let needs: Vec<&str> = needs.iter().filter_map(Value::as_str).collect();
+            format!("off (needs {})", needs.join(", "))
+        }
+        "locked" => "locked off".to_owned(),
+        "not-built" => "not built in".to_owned(),
+        state => state.to_owned(),
+    })
+}
+
+fn cmd_features(sock_path: &Path, json_out: bool) -> ExitCode {
+    let result = match call_daemon(sock_path, "features", Map::new()) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+    if json_out {
+        return print_json(&result);
+    }
+    for entry in result["features"].as_array().into_iter().flatten() {
+        let id = entry["id"].as_str().unwrap_or("?");
+        let state = feature_state(entry).unwrap_or_else(|| "?".to_owned());
+        println!("{id:<18} {state}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_feature(sock_path: &Path, id: &str, on: bool) -> ExitCode {
+    let mut args = id_args(id);
+    args.insert("on".to_owned(), json!(on));
+    let result = match call_daemon(sock_path, "feature", args) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+    for also in result["alsoOn"].as_array().into_iter().flatten() {
+        println!("{} on, because {id} needs it", also.as_str().unwrap_or("?"));
+    }
+    let entries = result["features"].as_array();
+    let entry = entries.and_then(|all| all.iter().find(|e| e["id"] == id));
+    match entry.and_then(feature_state) {
+        Some(state) => {
+            println!("{id} {state}");
+            ExitCode::SUCCESS
+        }
+        None => {
+            eprintln!("error: bad response from deskweaved");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn missing_arg() -> ExitCode {
     eprintln!("deskweave: missing argument\n{USAGE}");
     ExitCode::from(2)
@@ -489,6 +550,19 @@ fn main() -> ExitCode {
         },
         ["kvm", "receive", "off"] => match sock_path() {
             Ok(p) => cmd_kvm(&p, Some(false)),
+            Err(code) => code,
+        },
+        ["features"] => match sock_path() {
+            Ok(p) => cmd_features(&p, false),
+            Err(code) => code,
+        },
+        ["features", "--json"] => match sock_path() {
+            Ok(p) => cmd_features(&p, true),
+            Err(code) => code,
+        },
+        ["feature"] | ["feature", "on" | "off"] => missing_arg(),
+        ["feature", switch @ ("on" | "off"), id] => match sock_path() {
+            Ok(p) => cmd_feature(&p, id, *switch == "on"),
             Err(code) => code,
         },
         [unknown, ..] => {

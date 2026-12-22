@@ -337,7 +337,8 @@ pub fn bind_socket(
 /// Running mDNS: the service and its listening task.
 pub struct Mdns {
     svc: Rc<MdnsService>,
-    listener: JoinHandle<()>,
+    /// `None` when stopped.
+    listener: RefCell<Option<JoinHandle<()>>>,
     adapters: Rc<RefCell<Vec<Adapter>>>,
     test_mode: bool,
 }
@@ -354,7 +355,7 @@ impl Mdns {
         let listen = Rc::clone(&svc).listen_loop(Rc::clone(ctx), Rc::clone(adapters));
         let mdns = Self {
             svc,
-            listener: tokio::task::spawn_local(listen),
+            listener: RefCell::new(Some(tokio::task::spawn_local(listen))),
             adapters: Rc::clone(adapters),
             test_mode: ctx.test_mode,
         };
@@ -364,15 +365,23 @@ impl Mdns {
 
     /// Announces this device on the current network adapters, and looks for others.
     pub async fn announce(&self) {
+        if self.listener.borrow().is_none() {
+            return;
+        }
         let adapters = self.adapters.borrow().clone();
         self.svc
             .startup_announce_and_browse(adapters, self.test_mode)
             .await;
     }
 
-    /// Stops listening and tells the network that this device is gone.
+    /// Ends its tasks and tells the network that this device is gone.
     pub async fn stop(&self) {
-        self.listener.abort();
+        let listener = self.listener.take();
+        let reannounce = self.svc.reannounce_task.take();
+        for task in [listener, reannounce].into_iter().flatten() {
+            task.abort();
+            let _ = task.await;
+        }
         let adapters = self.adapters.borrow().clone();
         self.svc.send_goodbye(&adapters).await;
     }

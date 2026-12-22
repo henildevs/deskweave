@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux/clip.js
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use log::{debug, warn};
 use ring::digest;
+use tokio::task::JoinSet;
 
 use crate::identity::DEFAULT_MAX_IMAGE_MB;
 use crate::packet::{self, Packet};
@@ -24,6 +25,25 @@ pub const PNG_SIGNATURE: &[u8; 8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 
 
 /// Shared single-thread image config `(enabled, max_image_bytes)` read by platform backends.
 pub type SharedImageConfig = Rc<Cell<(bool, usize)>>;
+
+/// Running tasks that end together when the feature is turned off. The set keeps the ones that
+/// are done, small as they are then, until the next one starts.
+#[derive(Clone, Default)]
+pub struct Tasks(Rc<RefCell<JoinSet<()>>>);
+
+impl Tasks {
+    pub fn spawn(&self, task: impl Future<Output = ()> + 'static) {
+        let mut set = self.0.borrow_mut();
+        while set.try_join_next().is_some() {} // forget the ones that are done
+        set.spawn_local(task);
+    }
+
+    /// Ends all of them, and returns when their memory and files are free.
+    pub async fn stop(&self) {
+        let mut set = std::mem::take(&mut *self.0.borrow_mut());
+        set.shutdown().await;
+    }
+}
 
 pub fn max_image_bytes_from_mb(mb: u32) -> usize {
     usize::try_from(mb)
@@ -339,7 +359,8 @@ impl Backend {
         }
     }
 
-    pub fn open(image_cfg: SharedImageConfig) -> Self {
+    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    pub fn open(image_cfg: SharedImageConfig, writes: Tasks) -> Self {
         #[cfg(target_os = "macos")]
         {
             match macos::MacosBackend::open(image_cfg) {
@@ -355,7 +376,7 @@ impl Backend {
         {
             let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
             if has_wayland {
-                match wayland::WaylandBackend::open(Rc::clone(&image_cfg)) {
+                match wayland::WaylandBackend::open(Rc::clone(&image_cfg), writes) {
                     Ok(b) => return Self::Wayland(Box::new(b)),
                     Err(e) => {
                         debug!("clipboard: Wayland data-control unavailable ({e}); trying X11");

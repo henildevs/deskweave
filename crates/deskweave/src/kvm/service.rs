@@ -4,11 +4,9 @@
 
 use std::cell::RefCell;
 use std::net::SocketAddr;
-use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use deskweave_core::ipc::{self, ErrorCode, Response};
 use serde_json::Value;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
@@ -16,11 +14,11 @@ use tokio::task::JoinHandle;
 
 use super::{KvmCtl, KvmManager, lane};
 use crate::devices::{KvmEvent, Registry};
-use crate::identity;
 
-/// How long `kvm receive on` waits for the backend before it answers "starting". Shorter than the
-/// CLI's own timeout.
+/// How long turning receiving on waits for the backend. After it the status says "starting".
 const START_WAIT: Duration = Duration::from_secs(2);
+/// Longer than a backend may take to close, so that all is closed when "off" is answered.
+const STOP_WAIT: Duration = Duration::from_secs(3);
 
 /// The task runs from start to end, also while receiving is off: it holds each link's lane keys
 /// and counters, which exist once per link.
@@ -58,51 +56,22 @@ impl KvmService {
     }
 
     /// `None`: the daemon is stopping.
-    async fn status(&self) -> Option<Value> {
+    pub async fn status(&self) -> Option<Value> {
         let (tx, rx) = oneshot::channel();
         self.ctl_tx.send(KvmCtl::Status(tx)).ok()?;
         rx.await.ok()
     }
 
-    /// Turns receiving on or off and returns the status. `None`: the daemon is stopping.
-    async fn set_receive(&self, enable: bool) -> Option<Value> {
+    /// Turns receiving on or off. Off waits until everything is closed.
+    pub async fn set_receive(&self, enable: bool) {
         let (reply, rx) = oneshot::channel();
-        self.ctl_tx
+        if self
+            .ctl_tx
             .send(KvmCtl::SetReceive { enable, reply })
-            .ok()?;
-        match tokio::time::timeout(START_WAIT, rx).await {
-            Ok(status) => status.ok(),
-            Err(_) => self.status().await,
-        }
-    }
-
-    /// The `kvm` command: turns receiving on or off if asked to, and returns the status.
-    pub async fn handle_command(&self, req: &ipc::Request, config_dir: &Path) -> Response {
-        let status = if let Some(val) = req.args.get("receive") {
-            let Some(enable) = val.as_bool() else {
-                return ipc::err(req.id, ErrorCode::BadArgs, "'receive' must be a boolean");
-            };
-            // Off takes effect even if the setting cannot be saved.
-            let stopped = if enable {
-                None
-            } else {
-                self.set_receive(false).await
-            };
-            let cfg = identity::KvmConfig { receive: enable };
-            if let Err(e) = identity::update_kvm_config(config_dir, cfg) {
-                return ipc::err(req.id, ErrorCode::BadState, e.0);
-            }
-            if enable {
-                self.set_receive(true).await
-            } else {
-                stopped
-            }
-        } else {
-            self.status().await
-        };
-        match status {
-            Some(status) => ipc::ok(req.id, status),
-            None => ipc::err(req.id, ErrorCode::BadState, "daemon is stopping"),
+            .is_ok()
+        {
+            let wait = if enable { START_WAIT } else { STOP_WAIT };
+            let _ = tokio::time::timeout(wait, rx).await;
         }
     }
 }
