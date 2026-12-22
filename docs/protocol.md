@@ -430,8 +430,9 @@ Call rustls `export_keying_material` on the link's TLS session with label
 - Bytes `0..32`: AES-256-GCM key for datagrams sent by the **TLS client**.
 - Bytes `32..64`: AES-256-GCM key for datagrams sent by the **TLS server**.
 
-Only TLS 1.3 links have a lane. Keys, sequence numbers and the replay window live exactly as long
-as the link: unpairing and pairing again on the same link continues them and never starts them again.
+Only TLS 1.3 links have a lane. Keys, sequence numbers and the replay window live as long as the
+link, or until the device is unpaired. After that, the lane of this link is never used again: a device
+that is paired again on it gets one with its next link.
 
 #### Datagram format (at most `1 200` bytes)
 

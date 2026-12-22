@@ -166,7 +166,7 @@ impl KvmManager {
         let connected = |edge: &Edge| {
             let device = self.sending.neighbour(*edge);
             let peer = device.and_then(|device| self.peers.get(device));
-            peer.is_some_and(|peer| peer.paired && peer.takes_enter)
+            peer.is_some_and(|peer| peer.takes_enter)
         };
         let free = self.sending.driving.is_none() && self.sending.driven.is_none();
         let open = placed.iter().copied().filter(connected);
@@ -339,7 +339,7 @@ impl KvmManager {
             (self.lane_socket, self.lane_port) = (Some(socket), port);
         }
         let peer = self.peers.get_mut(&device).ok_or("no link")?;
-        // Routes only go up on a link, also after unpairing and pairing again.
+        // Routes only go up on a link.
         peer.last_sent_route += 1;
         let route = peer.last_sent_route;
         if let Err(e) = self.sending.capture.start().await {
@@ -749,30 +749,35 @@ mod tests {
             (&json!(PEER), &json!("down"))
         );
 
-        // Each session has the next route, also after pairing again.
+        // Each session has the next route.
         h.rig.mgr.go_home("test", None).await;
-        h.rig.mgr.on_unpaired(PEER).await;
+        h.rig.sent();
+        h.push(Edge::Right).await;
+        assert_eq!(h.rig.sent()[0].1["route"], 2);
+
+        // Until the device is unpaired. A new link starts again.
+        h.rig.mgr.on_link_lost(PEER).await;
         assert_eq!(h.capture.watched.borrow().open, [], "not paired");
         assert_eq!(
             h.capture.watched.borrow().placed,
             [Edge::Right],
             "but placed"
         );
-        h.rig.link(PEER, 1, None).await;
+        h.rig.link(PEER, None).await;
         h.rig.sent();
         h.push(Edge::Right).await;
-        assert_eq!(h.rig.sent()[0].1["route"], 2);
+        assert_eq!(h.rig.sent()[0].1["route"], 1);
     }
 
     /// TwinDesk, peer-kvm-auth.js. Else each push would hold the pointer until the wait is over.
     #[tokio::test]
     async fn only_a_computer_that_lets_us_opens_an_edge() {
         let mut h = Home::new().await;
-        h.rig.link_with(PEER, 2, None, false).await;
+        h.rig.link_with(PEER, None, false).await;
         assert_eq!(h.capture.watched.borrow().open, []);
         h.push(Edge::Right).await;
         assert_eq!((h.state(), h.rig.sent()), ("home".to_owned(), vec![]));
-        h.rig.link_with(PEER, 3, None, true).await;
+        h.rig.link_with(PEER, None, true).await;
         assert_eq!(h.capture.watched.borrow().open, [Edge::Right]);
     }
 
@@ -838,11 +843,7 @@ mod tests {
 
         let mut h = Home::driving().await;
         h.rig.mgr.on_link_lost(PEER).await;
-        h.assert_home_once("link lost", true, right);
-
-        let mut h = Home::driving().await;
-        h.rig.mgr.on_unpaired(PEER).await;
-        h.assert_home_once("unpaired", true, right);
+        h.assert_home_once("link lost or unpaired", true, right);
 
         let mut h = Home::driving().await;
         h.rig.mgr.apply_config(settings("left")).await;
@@ -1220,7 +1221,7 @@ mod tests {
         let mut h = Home::new().await;
         h.now += Duration::from_secs(1);
         h.push_by(Edge::Right, 100.0).await;
-        h.rig.mgr.on_unpaired(PEER).await;
+        h.rig.mgr.on_link_lost(PEER).await;
         h.now += Duration::from_millis(100);
         h.push_by(Edge::Right, 100.0).await;
         assert_eq!((h.state().as_str(), h.rig.sent()), ("home", vec![]));
@@ -1256,7 +1257,7 @@ mod tests {
     #[tokio::test]
     async fn the_last_computer_to_come_drives() {
         let mut h = Home::driven().await;
-        h.rig.link("other", 2, None).await;
+        h.rig.link("other", None).await;
         let enter = json!({"route": 1, "edge": "top", "position": 0.5});
         let body = enter.as_object().expect("object").clone();
         let enter = Packet::new(packet::TYPE_KVM_ENTER, body);

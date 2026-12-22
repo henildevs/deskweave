@@ -73,7 +73,6 @@ pub enum FilesEvent {
 pub enum KvmEvent {
     PeerReady {
         device_id: String,
-        link_id: u64,
         peer_ip: IpAddr,
         /// `None`: this link has no lane.
         lane_keys: Option<RawLaneKeys>,
@@ -82,10 +81,8 @@ pub enum KvmEvent {
         /// Weak: the link ends when the registry drops its sender.
         tx: WeakUnboundedSender<LinkMsg>,
     },
-    /// Unpaired; the link itself may stay open, and the device may pair again on it.
-    Unpaired {
-        device_id: String,
-    },
+    /// Also when the device is unpaired. Its link may stay open then, but the lane does not ask for
+    /// each datagram, so it must end.
     LinkLost {
         device_id: String,
     },
@@ -484,7 +481,6 @@ impl Registry {
                 let _ = tx.send(KvmEvent::PeerReady {
                     takes_enter: self.peer_accepts_packet(&meta.id, packet::TYPE_KVM_ENTER),
                     device_id: meta.id,
-                    link_id,
                     peer_ip: meta.addr.ip().to_canonical(),
                     lane_keys: meta.lane_keys,
                     tx: weak_tx,
@@ -591,7 +587,7 @@ impl Registry {
                         let _ = tx.send(ClipboardEvent::PeersChanged);
                     }
                     if let Some(ref tx) = self.kvm_tx {
-                        let _ = tx.send(KvmEvent::Unpaired {
+                        let _ = tx.send(KvmEvent::LinkLost {
                             device_id: device_id.to_owned(),
                         });
                     }

@@ -117,16 +117,14 @@ async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
     match ev {
         KvmEvent::PeerReady {
             device_id,
-            link_id,
             peer_ip,
             lane_keys,
             takes_enter,
             tx,
         } => {
-            mgr.on_peer_ready(device_id, link_id, peer_ip, lane_keys, tx, takes_enter)
+            mgr.on_peer_ready(device_id, peer_ip, lane_keys, tx, takes_enter)
                 .await;
         }
-        KvmEvent::Unpaired { device_id } => mgr.on_unpaired(&device_id).await,
         KvmEvent::LinkLost { device_id } => mgr.on_link_lost(&device_id).await,
         KvmEvent::IncomingPacket { device_id, packet } => {
             mgr.handle_packet(&device_id, packet).await;

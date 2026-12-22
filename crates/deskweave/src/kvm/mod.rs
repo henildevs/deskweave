@@ -319,8 +319,8 @@ fn body_u32(pkt: &Packet, name: &str) -> Option<u32> {
     u32::try_from(pkt.body.get(name)?.as_u64()?).ok()
 }
 
-/// A link's input lane. It lives exactly as long as the link: the keys come from the link's TLS
-/// session, so starting `tx_seq` or `replay` again under them would reuse AES-GCM nonces and
+/// A link's input lane. No other one ever follows it on the same link: the keys come from the link's
+/// TLS session, so starting `tx_seq` or `replay` again under them would reuse AES-GCM nonces and
 /// accept recorded input.
 struct Lane {
     tx_key: LaneKey,
@@ -341,9 +341,6 @@ impl Lane {
 }
 
 struct PeerState {
-    link_id: u64,
-    /// Cleared when the device is unpaired; set again if it pairs on the same link.
-    paired: bool,
     peer_ip: IpAddr,
     /// `None`: everything goes over TLS.
     lane: Option<Lane>,
@@ -529,43 +526,34 @@ impl KvmManager {
         self.receive && self.backend.name() != "none"
     }
 
-    /// The device is connected and paired. Pairing again on the same link carries on with the
-    /// same state (see [`Lane`]).
+    /// The device has a new link, and may control this computer or be controlled by it.
     pub async fn on_peer_ready(
         &mut self,
         device_id: String,
-        link_id: u64,
         peer_ip: IpAddr,
         lane_keys: Option<RawLaneKeys>,
         tx: WeakUnboundedSender<LinkMsg>,
         takes_enter: bool,
     ) {
-        match self.peers.get_mut(&device_id) {
-            Some(peer) if peer.link_id == link_id => peer.paired = true,
-            _ => {
-                self.on_link_lost(&device_id).await;
-                let peer = PeerState {
-                    link_id,
-                    paired: true,
-                    peer_ip,
-                    lane: lane_keys.as_ref().map(Lane::new),
-                    receiver: Receiver::new(),
-                    tx,
-                    takes_enter,
-                    last_sent_route: 0,
-                };
-                self.peers.insert(device_id, peer);
-            }
-        }
+        self.on_link_lost(&device_id).await;
+        let peer = PeerState {
+            peer_ip,
+            lane: lane_keys.as_ref().map(Lane::new),
+            receiver: Receiver::new(),
+            tx,
+            takes_enter,
+            last_sent_route: 0,
+        };
+        self.peers.insert(device_id, peer);
         self.update_capture().await;
     }
 
-    pub async fn on_unpaired(&mut self, device_id: &str) {
+    /// The device is not connected or not paired any more.
+    pub async fn on_link_lost(&mut self, device_id: &str) {
         if self.is_driving_device(device_id) {
             self.go_home("the other computer is gone", None).await;
         }
-        if let Some(peer) = self.peers.get_mut(device_id) {
-            peer.paired = false;
+        if let Some(mut peer) = self.peers.remove(device_id) {
             let ops = peer.receiver.end_session();
             self.backend.clear_scroll();
             self.apply_ops(&ops).await;
@@ -574,14 +562,8 @@ impl KvmManager {
         self.update_capture().await;
     }
 
-    pub async fn on_link_lost(&mut self, device_id: &str) {
-        self.on_unpaired(device_id).await;
-        self.peers.remove(device_id);
-    }
-
     pub async fn handle_packet(&mut self, device_id: &str, pkt: Packet) {
-        let paired = self.peers.get(device_id).is_some_and(|peer| peer.paired);
-        if paired && self.on_driven_packet(device_id, &pkt).await {
+        if self.on_driven_packet(device_id, &pkt).await {
             return;
         }
         if !self.is_active() {
@@ -591,7 +573,7 @@ impl KvmManager {
             );
             return;
         }
-        let Some(peer) = self.peers.get_mut(device_id).filter(|p| p.paired) else {
+        let Some(peer) = self.peers.get_mut(device_id) else {
             debug!("kvm: ignoring {} without link keys", pkt.packet_type);
             return;
         };
@@ -696,11 +678,11 @@ impl KvmManager {
         let src_ip = from.ip().to_canonical();
         let now = Instant::now();
 
-        // Only try keys of connected paired peers matching the source IP.
+        // Only try keys of connected peers matching the source IP.
         let Some((device, receiver, lane, (seq, body))) = self
             .peers
             .iter_mut()
-            .filter(|(_, peer)| peer.paired && peer.peer_ip == src_ip)
+            .filter(|(_, peer)| peer.peer_ip == src_ip)
             .find_map(|(device, peer)| {
                 let lane = peer.lane.as_mut()?;
                 let opened = lane.rx_key.open_body(data)?;
@@ -875,7 +857,7 @@ pub(crate) mod tests {
         Some(RawLaneKeys { tx: TX, rx: RX })
     }
 
-    /// A receiving manager with one paired peer on link 1, driven like the daemon's loop does.
+    /// A receiving manager with one connected peer, driven like the daemon's loop does.
     pub struct Rig {
         pub mgr: KvmManager,
         pub rec: Recorder,
@@ -903,25 +885,24 @@ pub(crate) mod tests {
                 link_tx,
                 link_rx,
             };
-            rig.link(PEER, 1, keys()).await;
+            rig.link(PEER, keys()).await;
             rig
         }
 
-        /// The device is connected and paired.
-        pub async fn link(&mut self, device: &str, link_id: u64, keys: Option<RawLaneKeys>) {
-            self.link_with(device, link_id, keys, true).await;
+        /// The device has a new link.
+        pub async fn link(&mut self, device: &str, keys: Option<RawLaneKeys>) {
+            self.link_with(device, keys, true).await;
         }
 
         pub async fn link_with(
             &mut self,
             device: &str,
-            link_id: u64,
             keys: Option<RawLaneKeys>,
             takes_enter: bool,
         ) {
             let tx = self.link_tx.downgrade();
             self.mgr
-                .on_peer_ready(device.to_owned(), link_id, LOCALHOST, keys, tx, takes_enter)
+                .on_peer_ready(device.to_owned(), LOCALHOST, keys, tx, takes_enter)
                 .await;
         }
 
@@ -984,31 +965,28 @@ pub(crate) mod tests {
         InjectOp::Key { code: 30, pressed }
     }
 
-    // The link's keys survive an unpair, so its counters must too: starting again at 1 would
-    // reuse AES-GCM nonces, and an emptied replay window would accept recorded input.
+    // The link may stay open, but its lane is never used again: with the same keys, starting at 1
+    // would reuse AES-GCM nonces, and an emptied replay window would accept recorded input.
     #[tokio::test]
-    async fn pairing_again_on_the_same_link_keeps_the_lane_counters() {
+    async fn an_unpaired_device_loses_its_lane() {
         let mut rig = Rig::new().await;
         rig.hold_key(1).await;
         assert_eq!(rig.ping(1).await, Some(1));
+        rig.sent();
 
-        rig.mgr.on_unpaired(PEER).await;
+        rig.mgr.on_link_lost(PEER).await;
         assert_eq!(rig.rec.take(), [key(false)], "unpairing releases");
+        assert!(rig.mgr.peers.is_empty(), "nothing is kept of it");
         assert_eq!(rig.ping(2).await, None, "an unpaired device is ignored");
         rig.packet(
             packet::TYPE_KVM_ENTER,
             json!({"route": 2, "edge": "left", "position": 0.5}),
         )
         .await;
-        assert_eq!(rig.rec.take(), []);
-
-        rig.link(PEER, 1, keys()).await;
-        assert_eq!(rig.ping(1).await, None, "a recorded datagram");
-        rig.hold_key(3).await;
-        assert_eq!(rig.ping(3).await, Some(2), "the next nonce, not the first");
+        assert_eq!((rig.rec.take(), rig.sent()), (vec![], vec![]));
 
         // A new link has new keys, and starts again.
-        rig.link(PEER, 2, keys()).await;
+        rig.link(PEER, keys()).await;
         assert_eq!(rig.ping(1).await, Some(1));
     }
 
@@ -1025,10 +1003,10 @@ pub(crate) mod tests {
     async fn a_new_link_or_a_lost_one_releases_held_keys() {
         let mut rig = Rig::new().await;
         rig.hold_key(1).await;
-        rig.link(PEER, 2, keys()).await;
+        rig.link(PEER, keys()).await;
         assert_eq!(rig.rec.take(), [key(false)], "replaced link");
         rig.hold_key(1).await;
-        rig.link(PEER, 3, None).await;
+        rig.link(PEER, None).await;
         assert_eq!(rig.rec.take(), [key(false)], "replaced by one with no lane");
         assert_eq!(rig.ping(1).await, None);
         rig.hold_key(1).await;
@@ -1072,7 +1050,7 @@ pub(crate) mod tests {
             tx: [3; 32],
             rx: [4; 32],
         };
-        rig.link("other", 2, Some(other)).await;
+        rig.link("other", Some(other)).await;
         // Same address, but its lane is found by its key.
         let ping = LaneKey::new(&[4; 32]).seal_body(1, &LaneBody::Ping { t_us: 9 });
         let from = rig.peer_sock.local_addr().expect("addr");
