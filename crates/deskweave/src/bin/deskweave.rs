@@ -297,8 +297,8 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
                 "If it shows no code or another one, a stranger may have answered. Type here:"
             );
             println!("  deskweave unpair {id}");
-            let device = handle(&devices, dev);
-            println!("When it is paired, choose what it may do:  deskweave allow {device}");
+            // Until then, any device can take its name.
+            println!("When it is paired, choose what it may do:  deskweave allow {id}");
         }
         "pair" | "accept" => {
             let (name, id) = (text(dev, "name"), text(dev, "id"));
@@ -471,17 +471,29 @@ fn may_use(entry: &Value) -> String {
     words.collect::<Vec<_>>().join(", ")
 }
 
+/// Whether `allow` takes this word for this device, and for no other one.
+fn means(devices: &[Value], word: &str, id: &str) -> bool {
+    matches!(meant(devices, "allow", word)[..], [one] if text(one, "id") == id)
+}
+
+/// The start of an ID, or all of it if another device has the same one, or has it as its name.
+fn short_id<'a>(devices: &[Value], id: &'a str) -> &'a str {
+    let start = id.get(..8).unwrap_or(id);
+    if means(devices, start, id) { start } else { id }
+}
+
 /// How a printed command names a device. The name comes from the other side and people paste these
-/// lines, so it must be harmless and mean this device only. Else it is the start of the ID.
+/// lines, so it must be harmless and mean this device only. Else it is the ID.
 fn handle<'a>(devices: &[Value], dev: &'a Value) -> &'a str {
     let (name, id) = (text(dev, "name"), text(dev, "id"));
     let is_plain = name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-    match meant(devices, "allow", name)[..] {
-        [one] if is_plain && text(one, "id") == id => name,
-        _ => id.get(..8).unwrap_or(id),
+    if is_plain && means(devices, name, id) {
+        name
+    } else {
+        short_id(devices, id)
     }
 }
 
@@ -1387,6 +1399,15 @@ mod tests {
             assert_eq!(lines, expected);
         }
         assert_eq!(choices(&devices, "dddd4444-4"), None, "not paired");
+
+        // Another one can have the start of the ID as its name, or in its own ID.
+        devices.truncate(2);
+        devices.push(device("cccc3333-3", "a b", true));
+        for (id, name) in [("eeee5555-5", "CCCC3333"), ("cccc3333-4", "Other")] {
+            devices.truncate(3);
+            devices.push(device(id, name, true));
+            assert_eq!(handle(&devices, &devices[2]), "cccc3333-3", "{id} {name}");
+        }
     }
 
     #[test]

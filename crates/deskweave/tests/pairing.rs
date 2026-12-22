@@ -115,8 +115,9 @@ fn pair_accept_saves_private_trust_files_and_logs() {
     let accept = format!("deskweave accept {code_a}");
     assert!(asked.contains(&accept), "{asked}");
     assert!(asked.contains(&format!("({})", b.device_id)), "{asked}");
-    let later = "choose what it may do:  deskweave allow Beta";
-    assert!(asked.contains(later), "{asked}");
+    // Another device can take the name until this one is paired.
+    let later = format!("choose what it may do:  deskweave allow {}\n", b.device_id);
+    assert!(asked.contains(&later), "{asked}");
     // This side does not offer the finished command: the code has to be read on the other one.
     let (_, list) = cli(&b, &["devices"]);
     assert!(list.contains(&code_a) && !list.contains(&accept), "{list}");
