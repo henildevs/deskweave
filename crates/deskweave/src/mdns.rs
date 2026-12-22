@@ -523,16 +523,15 @@ impl MdnsService {
                     continue;
                 }
                 let connect_addr = SocketAddr::new(IpAddr::V4(svc.ip), svc.port);
-                let (dev_id, proto) = (svc.device_id, svc.protocol);
-                let Some(slot) = link::may_call(&ctx, src_ip.into(), connect_addr, &dev_id, proto)
-                else {
+                let (sender_ip, dev_id, proto) = (src_ip.into(), svc.device_id, svc.protocol);
+                let Some(slot) = link::may_call(&ctx, sender_ip, &dev_id, proto) else {
                     continue;
                 };
                 let ctx_clone = Rc::clone(&ctx);
                 tokio::task::spawn_local(async move {
                     let _slot = slot;
-                    if !link::call(&ctx_clone, connect_addr, &dev_id, proto).await {
-                        link::call_again(&ctx_clone, connect_addr, &dev_id, proto).await;
+                    if !link::call(&ctx_clone, sender_ip, connect_addr, &dev_id, proto).await {
+                        link::call_again(&ctx_clone, sender_ip, connect_addr, &dev_id, proto).await;
                     }
                 });
             }

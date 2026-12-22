@@ -11,6 +11,7 @@ use common::peer::{RawLinkPeer, make_cert_with_cn, matching_ck, raw_client_cfg};
 use common::{DaemonGuard, DaemonOptions, free_udp_port, wait_until};
 use deskweave::limits::{MAX_CALLS_PER_SENDER, PAIR_FAIL_LIMIT, RATE_LIMIT_WINDOW};
 use deskweave::packet::{self, Packet};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::json;
 
 #[test]
@@ -95,10 +96,26 @@ struct Pair {
 impl Pair {
     /// IDs of `0` are lower than the daemon's, and IDs of `z` are higher.
     fn new(id: char) -> Self {
+        Self::start(id, DaemonOptions::default())
+    }
+
+    /// Also with the port for mDNS answers.
+    #[cfg(all(feature = "mdns", target_os = "linux"))]
+    fn with_mdns(id: char) -> (Self, u16) {
+        let port = free_udp_port();
+        let options = DaemonOptions {
+            mdns: true,
+            mdns_port: Some(port),
+            ..DaemonOptions::default()
+        };
+        (Self::start(id, options), port)
+    }
+
+    fn start(id: char, options: DaemonOptions) -> Self {
         let udp_port = free_udp_port();
         let daemon = DaemonGuard::start(DaemonOptions {
             udp_port: udp_port.to_string(),
-            ..DaemonOptions::default()
+            ..options
         });
         let id = id.to_string().repeat(32);
         Self {
@@ -483,7 +500,8 @@ fn a_device_that_is_linked_does_not_count_as_a_call() {
     let links: Vec<_> = (0..=MAX_CALLS_PER_SENDER)
         .map(|n| {
             pair.id = format!("{n:032}");
-            let link = link(pair.daemon_calls(), &pair.id);
+            let own = make_cert_with_cn(&pair.id);
+            let link = link(pair.daemon_calls(), &pair.id, own);
             thread::sleep(RATE_LIMIT_WINDOW + Duration::from_millis(50));
             link
         })
@@ -557,13 +575,16 @@ fn connect_from_elsewhere(pair: &Pair) -> TcpStream {
 }
 
 /// Takes a call of the daemon as the device `id`. The link is open as long as the returned value.
-fn link(mut call: TcpStream, id: &str) -> impl Sized + use<> {
+fn link(
+    mut call: TcpStream,
+    id: &str,
+    (cert, key): (CertificateDer<'static>, PrivateKeyDer<'static>),
+) -> impl Sized + use<> {
     call.set_nonblocking(false).expect("blocking");
     let mut byte = [0; 1];
     while byte != *b"\n" {
         call.read_exact(&mut byte).expect("the daemon's identity");
     }
-    let (cert, key) = make_cert_with_cn(id);
     let name = deskweave::tls::peer_server_name(call.peer_addr().expect("address").ip());
     let config = raw_client_cfg(matching_ck(cert, key));
     let tls = rustls::ClientConnection::new(config, name).expect("tls");
@@ -577,60 +598,111 @@ fn link(mut call: TcpStream, id: &str) -> impl Sized + use<> {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_device_with_two_addresses_gets_one_link() {
+    let own = make_cert_with_cn(&"z".repeat(32)); // this takes time, and the calls must cross
     let pair = Pair::new('z');
     let first = pair.announce();
     let second = pair.announce_from(&UdpSocket::bind(ELSEWHERE).expect("bind"), false);
     let call = Pair::answer(&first);
     let mut its_call = connect_from_elsewhere(&pair);
-    let _link = link(call, &pair.id);
+    let _link = link(call, &pair.id, own);
     assert!(!pair.is_accepted(&mut its_call, true));
     thread::sleep(Duration::from_millis(1000));
     assert!(second.accept().is_err());
     assert!(pair.log_has("connected \"Peer\"") && !pair.log_has("disconnected"));
 }
 
+/// Whether the device gets in while somebody else does `attack` all the time: if its own call is
+/// accepted, and if the daemon calls it after its announcement.
+#[cfg(target_os = "linux")]
+fn gets_in(pair: &Pair, mut attack: impl FnMut() + Send) -> (bool, bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let done = AtomicBool::new(false);
+    thread::scope(|s| {
+        s.spawn(|| {
+            let start = Instant::now();
+            while !done.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(20) {
+                attack();
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        thread::sleep(Duration::from_millis(1200));
+        let accepted = pair.is_accepted(&mut pair.connect(), true);
+        thread::sleep(Duration::from_millis(1200));
+        let listener = pair.announce();
+        thread::sleep(Duration::from_millis(1000));
+        done.store(true, Ordering::Relaxed);
+        (accepted, listener.accept().is_ok())
+    })
+}
+
 /// Everybody in the network can learn the ID of a paired device, and say that he is that device.
 #[cfg(target_os = "linux")]
 #[test]
 fn somebody_who_uses_the_id_of_a_device_cannot_keep_it_out() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     let pair = Pair::new('z');
     let udp = UdpSocket::bind(ELSEWHERE).expect("bind");
     let silent = TcpListener::bind(ELSEWHERE).expect("bind");
     let port = silent.local_addr().expect("address").port();
     let announcement = packet::encode(&Packet::udp_announcement(&pair.id, "False", port));
+    let announces = || {
+        udp.send_to(&announcement, ("127.0.0.1", pair.udp_port))
+            .expect("announce");
+    };
+    assert_eq!(gets_in(&pair, announces), (true, true), "announcements");
+
     let identity = packet::encode(&Packet::connection_identity(&pair.id, "False", None));
-    let (done, calls_us) = (AtomicBool::new(false), AtomicBool::new(false));
-    thread::scope(|s| {
-        s.spawn(|| {
-            let mut open = Vec::new();
-            let start = Instant::now();
-            while !done.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(20) {
-                if calls_us.load(Ordering::Relaxed) {
-                    let mut call = connect_from_elsewhere(&pair);
-                    let _ = call.write_all(&identity);
-                    open.push(call);
-                } else {
-                    udp.send_to(&announcement, ("127.0.0.1", pair.udp_port))
-                        .expect("announce");
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-        });
-        let results: Vec<_> = [false, true]
-            .into_iter()
-            .map(|with_calls| {
-                calls_us.store(with_calls, Ordering::Relaxed);
-                thread::sleep(Duration::from_millis(1200));
-                let accepted = pair.is_accepted(&mut pair.connect(), true);
-                thread::sleep(Duration::from_millis(1200));
-                let listener = pair.announce();
-                thread::sleep(Duration::from_millis(1000));
-                (accepted, listener.accept().is_ok())
-            })
-            .collect();
-        done.store(true, Ordering::Relaxed);
-        assert_eq!(results, [(true, true); 2], "(accepted, called)");
-    });
+    let mut open = Vec::new();
+    let calls = || {
+        let mut call = connect_from_elsewhere(&pair);
+        let _ = call.write_all(&identity);
+        open.push(call);
+    };
+    assert_eq!(gets_in(&pair, calls), (true, true), "calls");
+}
+
+/// An mDNS answer can name the address of the device itself, with a port where nobody answers.
+#[cfg(all(feature = "mdns", target_os = "linux"))]
+#[test]
+fn somebody_who_uses_the_id_and_address_of_a_device_cannot_keep_it_out() {
+    for once in [true, false] {
+        let (pair, mdns_port) = Pair::with_mdns('z');
+        let udp = UdpSocket::bind(ELSEWHERE).expect("bind");
+        let silent = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = silent.local_addr().expect("address").port();
+        let ip = "127.0.0.1".parse().expect("address");
+        let answer = deskweave::mdns::build_response(&pair.id, "False", "phone", port, &[ip], 120);
+        let answers = || {
+            udp.send_to(&answer, ("127.0.0.1", mdns_port))
+                .expect("announce");
+        };
+        if once {
+            answers();
+            thread::sleep(Duration::from_millis(100));
+            drop(Pair::answer(&pair.announce()));
+        } else {
+            assert_eq!(gets_in(&pair, answers), (true, true));
+        }
+    }
+}
+
+/// Some routers pass on mDNS answers from another network. Then the sender is not the device.
+#[cfg(all(feature = "mdns", target_os = "linux"))]
+#[test]
+fn a_device_behind_a_router_gets_one_link() {
+    let own = make_cert_with_cn(&"z".repeat(32));
+    let (pair, mdns_port) = Pair::with_mdns('z');
+    let router = UdpSocket::bind(ELSEWHERE).expect("bind");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("address").port();
+    let its_ip = "127.0.0.1".parse().expect("address");
+    let answer = deskweave::mdns::build_response(&pair.id, "Peer", "phone", port, &[its_ip], 120);
+    router
+        .send_to(&answer, ("127.0.0.1", mdns_port))
+        .expect("announce");
+    let call = Pair::answer(&listener);
+    let mut its_call = pair.connect();
+    let _link = link(call, &pair.id, own);
+    assert!(!pair.is_accepted(&mut its_call, true));
 }

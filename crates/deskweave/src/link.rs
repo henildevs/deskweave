@@ -106,15 +106,9 @@ pub fn configure_tcp(stream: &TcpStream) {
 }
 
 /// Whether to call a device that announced itself. Returns what the call has to keep until it ends.
-pub fn may_call(
-    ctx: &LinkContext,
-    sender: IpAddr,
-    addr: SocketAddr,
-    id: &str,
-    version: u16,
-) -> Option<Rc<()>> {
+pub fn may_call(ctx: &LinkContext, sender: IpAddr, id: &str, version: u16) -> Option<Rc<()>> {
     let (mut reg, now) = (ctx.registry.borrow_mut(), Instant::now());
-    let claim = (id.to_owned(), addr.ip().to_canonical());
+    let claim = (id.to_owned(), sender);
     if reg.device_id_limiter.recent(&claim, now) || reg.has_link(id) {
         return None;
     }
@@ -128,17 +122,27 @@ pub fn may_call(
 }
 
 /// Calls a device that announced itself. If this returns `false`, use [`call_again`].
-pub async fn call(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, version: u16) -> bool {
-    let claim = (id.to_owned(), addr.ip().to_canonical());
+///
+/// `sender` has sent the announcement. An mDNS answer can name another address: a router has passed
+/// it on, or somebody wants to use up the limits of the device there. So they count for the sender.
+pub async fn call(
+    ctx: &Rc<LinkContext>,
+    sender: IpAddr,
+    addr: SocketAddr,
+    id: &str,
+    version: u16,
+) -> bool {
+    let its_call = (id.to_owned(), addr.ip().to_canonical());
+    let claim = (id.to_owned(), sender);
     let is_elsewhere = {
         let (reg, now) = (ctx.registry.borrow(), Instant::now());
-        reg.our_calls.elsewhere(&claim, now) || reg.incoming_id_limiter.elsewhere(&claim, now)
+        reg.our_calls.elsewhere(&claim, now) || reg.incoming_id_limiter.elsewhere(&its_call, now)
     };
     if is_elsewhere && other_call_wins(ctx, id).await {
         return true;
     }
     let now = Instant::now();
-    if (ctx.registry.borrow().incoming_id_limiter).recent(&claim, now) {
+    if (ctx.registry.borrow().incoming_id_limiter).recent(&its_call, now) {
         return true; // it has called us since we heard of it
     }
     let _ = (ctx.registry.borrow_mut().our_calls).limited(claim.clone(), now);
@@ -166,19 +170,25 @@ async fn other_call_wins(ctx: &LinkContext, id: &str) -> bool {
 
 /// A firewall can end our call, while the device's own call was refused because of ours. So after a
 /// failed call there is one more, unless the device has called by then.
-pub async fn call_again(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, version: u16) {
+pub async fn call_again(
+    ctx: &Rc<LinkContext>,
+    sender: IpAddr,
+    addr: SocketAddr,
+    id: &str,
+    version: u16,
+) {
     // Of two calls at the same time the one from the lower ID wins, but it may be the one that
     // cannot work. So the lower ID lets the other one go first.
     let turn = if *ctx.identity.device_id < *id { 2 } else { 1 };
     tokio::time::sleep(CALL_AGAIN_AFTER * turn).await;
     let may_call = {
         let mut reg = ctx.registry.borrow_mut();
-        let claim = (id.to_owned(), addr.ip().to_canonical());
+        let claim = (id.to_owned(), sender);
         let is_calling = reg.device_id_limiter.limited(claim, Instant::now());
         !is_calling && !reg.has_link(id)
     };
     if may_call {
-        call(ctx, addr, id, version).await;
+        call(ctx, sender, addr, id, version).await;
     }
 }
 

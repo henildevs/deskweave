@@ -159,7 +159,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
 
         let is_call_back = pkt.body.contains_key("callBack");
         let connect_addr = SocketAddr::new(sender_ip, peer_tcp_port);
-        let Some(slot) = link::may_call(&ctx, sender_ip, connect_addr, &device_id, proto) else {
+        let Some(slot) = link::may_call(&ctx, sender_ip, &device_id, proto) else {
             continue;
         };
         let reverse_port = if ctx.test_mode {
@@ -173,7 +173,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
 
         tokio::task::spawn_local(async move {
             let _slot = slot;
-            if link::call(&ctx_clone, connect_addr, &device_id, proto).await {
+            if link::call(&ctx_clone, sender_ip, connect_addr, &device_id, proto).await {
                 return;
             }
             // Else two devices that both cannot be called would ask each other for ever. KDE
@@ -197,7 +197,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
                     debug!("failed to send reverse-connection announcement to {reverse_addr}: {e}");
                 }
             }
-            link::call_again(&ctx_clone, connect_addr, &device_id, proto).await;
+            link::call_again(&ctx_clone, sender_ip, connect_addr, &device_id, proto).await;
         });
     }
 }

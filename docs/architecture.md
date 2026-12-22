@@ -102,7 +102,8 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - At most one new connection per remote address, and one per device ID, every 500 ms
   (KDE Connect's rate limit). The limiter tracks at most 1024 keys. If a second address uses the
   same device ID in this time, it waits for 500 ms, and gets a connection only if the first one has
-  not got a link: everybody can use the ID of another device. A call of ours that fails is
+  not got a link: everybody can use the ID of another device. An announcement counts for the
+  address that sent it, also if an mDNS answer names another one. A call of ours that fails is
   followed by one more within the same limits, after 1.1 s, or 2.2 s if our ID is the lower
   one.
 - Announcements cause at most 4 calls of ours at the same time for each sender, and 32 in total. A
