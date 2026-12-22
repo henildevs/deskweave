@@ -88,6 +88,8 @@ pub enum KvmEvent {
         device_id: String,
     },
     IncomingPacket {
+        /// It went away by itself. Else this computer took the mouse from it.
+        may_control: bool,
         device_id: String,
         packet: Packet,
     },
@@ -575,6 +577,7 @@ impl Registry {
             });
         }
     }
+                may_control: self.allows(device_id, features::KVM_SEND),
 
     /// The menus of the file managers show the names.
     pub fn renamed(&self) {
@@ -676,6 +679,7 @@ impl Registry {
                         });
                     }
                 }
+                            may_control: false,
                 PairEffect::RecordFailure => {
                     if let Some(ip) = self
                         .devices
