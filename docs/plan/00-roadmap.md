@@ -91,6 +91,10 @@ The `deskweave-ui` binary (Slint), the tray menu, starting at login, the feature
   `intro.js`, `sidebar-model.js`, `atomicfile.js`
 
 ### 07 Files
+Parts: 07a, 07b, 07c
+
+Split into 07a (receiving files, links and text), 07b (sending, and the file manager menus) and
+07c (drag across the edge between computers, folders). Plan for 07a and 07b: `07-files.md`.
 Send and receive (`kdeconnect.share` and payload transfer), Send to, the receive folder, drag
 across the edge between computers, progress and cancel.
 - Behaviour: `linux/filedrop.js`, `linux/filerecv.js`, `linux/dragrecv.js`, `linux/sendto.js`,
@@ -101,6 +105,11 @@ across the edge between computers, progress and cancel.
   `zipstream.js`, `outbox.js`
 
 ### 08 Notifications and small phone features
+Parts: 08a, 08b, 08c, 08d
+
+Split into 08a (list, dismiss, buttons and reply in the CLI), 08b (pop-ups and icons), 08c (this
+computer's notifications to other devices; `08-notifications.md`) and 08d (the small phone
+features, with a plan of their own).
 Notifications both ways with replies and actions; battery, find my phone, ping, media control,
 volume, presenter, phone as touchpad and keyboard, lock, run command, Wake-on-LAN.
 - Behaviour: `linux/notifs.js`, `linux/phone.js`, `linux/wake.js`, `linux/system.js`
