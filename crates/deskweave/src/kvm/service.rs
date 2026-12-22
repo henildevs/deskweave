@@ -44,7 +44,7 @@ impl KvmService {
             let registry = Rc::clone(registry);
             mgr.on_first_crossing = Some(Box::new(move |device| {
                 let registry = registry.borrow();
-                let name = registry.devices.get(device).map_or("?", |d| &d.name);
+                let name = registry.shown_name(device).unwrap_or("?");
                 tokio::task::spawn_local(crate::notify::linux::say_where(name.to_owned()));
             }));
         }

@@ -1526,6 +1526,10 @@ fn file_managers_get_an_entry_for_each_paired_device() {
     thread::sleep(Duration::from_millis(600));
     let _renamed = RawLinkPeer::connect(&computer.daemon, &id, "New", common::capabilities(), key);
     have(&["Send to New (Deskweave)", "mine"]);
+    let args = json!({ "id": id, "label": "Mine" });
+    let args = args.as_object().expect("an object").clone();
+    assert!(computer.daemon.ipc_call("device", args).ok);
+    have(&["Send to Mine (Deskweave)", "mine"]);
 }
 
 /// A slow connection is fine, a silent one is not.

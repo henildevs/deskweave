@@ -142,7 +142,7 @@ fn a_watcher_hears_what_has_changed_and_nothing_else() {
         call(&daemon, "clipboard", args).expect("a setting");
         assert_eq!(watcher.topics(), ["clipboard", "settings"]);
     }
-    if cfg!(feature = "kvm") {
+    if cfg!(all(feature = "kvm", target_os = "linux")) {
         let args = json!({ "place": { "device": id, "edge": "left" } });
         call(&daemon, "kvm", args).expect("a place");
         assert_eq!(watcher.topics(), ["kvm", "settings"]);
@@ -367,13 +367,15 @@ fn a_device_gets_a_label_and_a_colour() {
 
 #[test]
 fn it_is_saved_when_a_device_goes() {
-    let daemon = DaemonGuard::start(DaemonOptions::default());
-    let ids = ["c", "d"].map(|c| c.repeat(32));
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let ids = ["c", "d", "e"].map(|c| c.repeat(32));
     let peers = ids
         .each_ref()
         .map(|id| RawLinkPeer::connect_and_pair(&daemon, id, "Laptop"));
     let out = daemon.run_cli(&["unpair", &ids[1]]);
     assert!(out.status.success());
+    // Somebody ends the trust by hand: the file must not come back.
+    std::fs::remove_file(daemon.trusted_path(&ids[2])).expect("remove");
     drop(peers);
     wait_until("the time", || {
         let device = daemon.find_device(&ids[0]).expect("the device");
@@ -382,6 +384,13 @@ fn it_is_saved_when_a_device_goes() {
     // Unpaired: nothing of it is kept.
     wait_until("it is gone", || daemon.find_device(&ids[1]).is_none());
     assert!(!daemon.trusted_path(&ids[1]).exists());
+    wait_until("its link ended", || {
+        daemon.find_device(&ids[2]).expect("the device")["connected"] == json!(false)
+    });
+    daemon.stop();
+    assert!(!daemon.trusted_path(&ids[2]).exists());
+    let saved = std::fs::read_to_string(daemon.trusted_path(&ids[0])).expect("read");
+    assert!(saved.contains("lastSeen"), "{saved}");
 }
 
 /// One type of a feature is enough: a phone does not know all of ours.
@@ -408,7 +417,7 @@ fn a_device_shows_what_the_other_side_allows() {
 }
 
 /// The whole map or nothing of it.
-#[cfg(feature = "kvm")]
+#[cfg(all(feature = "kvm", target_os = "linux"))]
 #[test]
 fn the_places_change_together_or_not_at_all() {
     let tmp = DaemonGuard::new_temp();
@@ -439,6 +448,11 @@ fn the_places_change_together_or_not_at_all() {
         place(wrong.clone()).expect_err(&wrong.to_string());
         assert_eq!(now(), moved, "{wrong}");
     }
+    // One that is no longer paired stays where it is while another one moves, and goes nowhere else.
+    assert!(daemon.run_cli(&["unpair", two]).status.success());
+    let moved = json!({ "left": one, "right": two });
+    assert_eq!(place(moved.clone()).expect("moved")["neighbours"], moved);
+    place(json!({ "left": one, "top": two })).expect_err("not paired");
     let args = json!({ "places": {}, "unplace": one });
     call(&daemon, "kvm", args).expect_err("two changes at once");
     assert_eq!(now(), moved);

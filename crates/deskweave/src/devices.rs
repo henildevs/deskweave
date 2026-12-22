@@ -451,8 +451,8 @@ impl Registry {
                     warn!("failed to update trust record for {}: {e}", meta.id);
                 }
             }
-            if renamed && let Some(ref tx) = self.files_tx {
-                let _ = tx.send(FilesEvent::Renamed);
+            if renamed {
+                self.renamed();
             }
         }
 
@@ -555,13 +555,14 @@ impl Registry {
         entry.link = None;
         entry.peer_addr = None;
         entry.incoming_capabilities.clear();
+        entry.outgoing_capabilities.clear();
         entry.pairing.on_disconnect();
         info!("disconnected \"{}\" ({})", entry.name, entry.id);
 
         if !entry.paired {
             self.devices.remove(device_id);
         }
-        self.save_last_seen(device_id);
+        self.trust.seen(device_id);
         self.changes.mark(changes::DEVICES);
         #[cfg(feature = "notifications")]
         self.notifications.link_lost(device_id);
@@ -575,28 +576,25 @@ impl Registry {
         }
     }
 
-    /// Not more than once a minute: a link that comes and goes must not cost the disk each time.
-    fn save_last_seen(&mut self, device_id: &str) {
-        let now = packet::now_secs();
-        let device = self.trust.get(device_id);
-        let is_old = |at: i64| now.abs_diff(at) >= 60;
-        let device = device.filter(|d| d.last_seen.is_none_or(is_old));
-        let Some(mut device) = device.cloned() else {
-            return;
-        };
-        device.last_seen = Some(now);
-        if let Err(e) = self.trust.save(device) {
-            warn!("failed to save when {device_id} was here: {e}");
+    /// The menus of the file managers show the names.
+    pub fn renamed(&self) {
+        if let Some(tx) = &self.files_tx {
+            let _ = tx.send(FilesEvent::Renamed);
         }
     }
 
-    /// For the links that end with the daemon.
-    pub fn save_all_last_seen(&mut self) {
-        let linked = self.devices.values().filter(|d| d.link.is_some());
-        let linked: Vec<String> = linked.map(|d| d.id.clone()).collect();
-        for id in linked {
-            self.save_last_seen(&id);
+    /// The name of a device for people: the user's own one before the one that it gives itself.
+    pub fn shown_name(&self, device_id: &str) -> Option<&str> {
+        let trusted = self.trust.get(device_id).map(TrustedDevice::shown_name);
+        trusted.or_else(|| self.devices.get(device_id).map(|d| d.name.as_str()))
+    }
+
+    /// Also for the links that end with the daemon.
+    pub fn save_last_seen(&mut self) {
+        for device in self.devices.values().filter(|d| d.link.is_some()) {
+            self.trust.seen(&device.id);
         }
+        self.trust.save_seen();
     }
 
     pub fn apply_effects(&mut self, device_id: &str, effects: Vec<PairEffect>) {

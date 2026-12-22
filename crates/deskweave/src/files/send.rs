@@ -108,7 +108,7 @@ impl Files {
         if !entry.paired {
             return Err(refusal(ErrorCode::BadState, "not paired"));
         }
-        let name = &entry.name;
+        let name = registry.shown_name(device).unwrap_or(&entry.name);
         if !registry.allows(device, features::FILES_SEND) {
             let msg = format!(
                 "{name} may not get files. To allow it, type:  deskweave allow {device} files"

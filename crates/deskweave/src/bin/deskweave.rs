@@ -1196,8 +1196,13 @@ fn main() -> ExitCode {
                 let mut m = Map::new();
                 m.insert("address".to_owned(), json!(addr));
                 match call_daemon(&p, "connect", m) {
-                    Ok(_) => {
-                        println!("connected to {addr}");
+                    Ok(res) => {
+                        // An older daemon answers before it knows.
+                        let is_there = res["connected"] == json!(true);
+                        println!(
+                            "{} to {addr}",
+                            if is_there { "connected" } else { "connecting" }
+                        );
                         ExitCode::SUCCESS
                     }
                     Err(code) => code,

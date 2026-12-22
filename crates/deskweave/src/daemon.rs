@@ -379,6 +379,8 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     let config = app.features.config(&app.link_ctx.registry.borrow().trust);
     let before = app.applied.replace(config.clone());
     let mut warning = None;
+    #[cfg(feature = "clipboard")]
+    app.clipboard.drop_notes(&app.link_ctx.registry.borrow());
     #[cfg(feature = "mdns")]
     if also.contains(&"mdns") {
         if !config.mdns {
@@ -800,7 +802,7 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
         .await?;
         let registry = registry.borrow();
         if !registry.allows(device, features::KVM_SEND) {
-            let name = registry.devices.get(device).map_or("it", |d| &d.name);
+            let name = registry.shown_name(device).unwrap_or("it");
             let text = format!(
                 "this computer may not control {name} yet. To allow it, type:  \
                  deskweave allow {device} control"
@@ -824,10 +826,19 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
         .await?;
     }
     if let Some(places) = req.args.get("places") {
-        let places = checked_places(places, &app.link_ctx.registry.borrow())?;
-        app.features.check(features::KVM_SEND)?;
-        change_section(app, "kvm", true, |config| {
-            config.kvm.neighbours = places;
+        // Taking away is always possible.
+        let stored = app.features.stored().kvm.neighbours;
+        let adds = places.as_object().is_none_or(|places| {
+            let is_new =
+                |(edge, id): (&String, &Value)| stored.get(edge).map(String::as_str) != id.as_str();
+            places.iter().any(is_new)
+        });
+        if adds {
+            app.features.check(features::KVM_SEND)?;
+        }
+        warning = change_section(app, "kvm", adds, |config| {
+            let registry = app.link_ctx.registry.borrow();
+            config.kvm.neighbours = checked_places(places, &config.kvm.neighbours, &registry)?;
             Ok(())
         })
         .await?;
@@ -843,6 +854,7 @@ async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusa
 #[cfg(feature = "kvm")]
 fn checked_places(
     places: &Value,
+    stored: &BTreeMap<String, String>,
     registry: &Registry,
 ) -> Result<BTreeMap<String, String>, Refusal> {
     let refuse = |code, msg: &str| Err(Refusal(code, msg.to_owned(), None));
@@ -854,14 +866,18 @@ fn checked_places(
             let msg = "an edge must be left, right, top or bottom";
             return refuse(ErrorCode::BadArgs, msg);
         }
+        if places.values().filter(|other| *other == device).count() > 1 {
+            return refuse(ErrorCode::BadArgs, "a device can be at one edge only");
+        }
+        // Whoever moves another device sends this one back as it was, even if it is no longer paired.
+        if stored.get(edge) == Some(device) {
+            continue;
+        }
         let Some(entry) = registry.devices.get(device).filter(|d| d.paired) else {
             return refuse(ErrorCode::NotFound, "device is not paired");
         };
         if features::PHONES.contains(&entry.device_type.as_str()) {
             return refuse(ErrorCode::BadArgs, "a phone cannot be at an edge");
-        }
-        if places.values().filter(|other| *other == device).count() > 1 {
-            return refuse(ErrorCode::BadArgs, "a device can be at one edge only");
         }
     }
     Ok(places)
@@ -889,7 +905,7 @@ async fn after_emergency(app: &Rc<AppState>) {
         let registry = app.link_ctx.registry.borrow();
         let devices = registry.trust.iter();
         let devices = devices.filter(|d| registry.allows(&d.device_id, features::KVM_SEND));
-        let devices = devices.map(|d| (d.device_id.clone(), d.device_name.clone()));
+        let devices = devices.map(|d| (d.device_id.clone(), d.shown_name().to_owned()));
         devices.collect()
     };
     for (id, name) in &devices {
@@ -954,7 +970,13 @@ fn device_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> 
     let mut device = registry.trust.get(id).cloned().ok_or_else(not_paired)?;
     if let Some(label) = req.args.get("label") {
         let label = label.as_str().ok_or_else(|| bad_args(missing("label")))?;
-        device.label = Some(packet::sanitize_name(label)).filter(|label| !label.is_empty());
+        let clean = packet::sanitize_name(label);
+        if clean.is_empty() && !label.trim().is_empty() {
+            return Err(bad_args(
+                "'label' has no letter that can be shown".to_owned(),
+            ));
+        }
+        device.label = Some(clean).filter(|label| !label.is_empty());
     }
     if let Some(colour) = req.args.get("colour") {
         let colour = colour.as_str().filter(|c| COLOURS.contains(c));
@@ -969,6 +991,7 @@ fn device_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> 
         Refusal(ErrorCode::BadState, msg, Some("not_saved"))
     })?;
     registry.changes.mark(changes::DEVICES);
+    registry.renamed();
     let entry = registry.devices.get(id).ok_or_else(not_paired)?;
     Ok(registry.device_json(entry))
 }
@@ -991,7 +1014,12 @@ async fn connect_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
             link.is_some_and(|l| l.addr.ip().to_canonical() == ip)
         };
         let device = registry.devices.values().find(is_it);
-        device.map(|d| (d.id.clone(), d.name.clone()))
+        device.map(|d| {
+            (
+                d.id.clone(),
+                registry.shown_name(&d.id).unwrap_or(&d.name).to_owned(),
+            )
+        })
     };
     // Never open a second link to a device we are already linked with: once the handshake
     // completes, the peer replaces its working link with the new one, and real KDE Connect then
@@ -1003,14 +1031,26 @@ async fn connect_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
     }
     let mut changes = registry.borrow().changes.subscribe();
     let ctx = Rc::clone(&app.link_ctx);
-    let attempt = tokio::task::spawn_local(link::connect_outgoing(ctx, address, None));
-    let result = async {
-        if matches!(attempt.await, Ok(true)) {
+    let mut attempt = tokio::task::spawn_local(link::connect_outgoing(ctx, address, None));
+    // Also if the device calls us while we try.
+    let appears = async { while linked().is_none() && changes.changed().await.is_ok() {} };
+    let fails = async {
+        if matches!((&mut attempt).await, Ok(true)) {
             // The device still has to say who it is.
-            while linked().is_none() && changes.changed().await.is_ok() {}
+            std::future::pending::<()>().await;
+        }
+        // It refuses our call while its own is on the way.
+        tokio::time::sleep(crate::limits::RATE_LIMIT_WINDOW).await;
+    };
+    let result = async {
+        tokio::select! {
+            () = appears => {}
+            () = fails => {}
         }
     };
     let _ = tokio::time::timeout(CONNECT_ANSWER, result).await;
+    // An attempt that goes on after the answer would open a second link beside the next one.
+    attempt.abort();
     if let Some((id, _)) = linked() {
         return Ok(json!({ "connected": true, "id": id }));
     }
@@ -1544,8 +1584,7 @@ async fn serve(
             let app_inner = Rc::clone(&app_watch);
             async move {
                 *app_inner.adapters.borrow_mut() = new_adapters;
-                let changes = app_inner.link_ctx.registry.borrow().changes.clone();
-                changes.mark(changes::SETTINGS);
+                (app_inner.link_ctx.registry.borrow().changes).mark(changes::SETTINGS);
                 let targets = current_targets(&app_inner);
                 if !targets.is_empty() {
                     let _ = discovery::announce(
@@ -1612,7 +1651,6 @@ async fn serve(
         }
     }
 
-    app.link_ctx.registry.borrow_mut().save_all_last_seen();
     #[cfg(feature = "kvm")]
     if let Ok(kvm) = &app.kvm {
         kvm.stop().await;
@@ -1632,6 +1670,8 @@ async fn serve(
             mdns.stop().await;
         }
     }
+    // Last: the disk can be slow, and the keys held on another computer had to come up first.
+    app.link_ctx.registry.borrow_mut().save_last_seen();
 
     drop(listener);
     if let Err(e) = fs::remove_file(sock_path)
