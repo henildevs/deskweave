@@ -678,13 +678,32 @@ fn cmd_files_cancel(sock_path: &Path, number: &str) -> ExitCode {
     cmd_files(sock_path, args)
 }
 
+/// Prints it in pieces that fit into a terminal, each with a mark: no line of it can pretend to be
+/// another entry, or a button.
+fn print_text(mut mark: &str, mut text: &str) {
+    loop {
+        let mut columns = 0;
+        let too_long = text.char_indices().find(|(_, c)| {
+            columns += if *c < '\u{1100}' { 1 } else { 2 };
+            columns > 70
+        });
+        let Some((end, _)) = too_long else {
+            println!("{mark} {text}");
+            return;
+        };
+        let end = text[..end].rfind(' ').map_or(end, |space| space + 1);
+        println!("{mark} {}", &text[..end]);
+        (mark, text) = ("     |", &text[end..]);
+    }
+}
+
 fn print_notification(item: &Value, device: &str) {
     let text = |key: &str| item[key].as_str().unwrap_or("?");
     let number = item["n"].as_u64().unwrap_or(0);
-    println!("{number:<4} {device}, {}: {}", text("app"), text("title"));
-    // The mark shows what is text: it cannot pretend to be another entry, or a button.
+    let title = format!("{device}, {}: {}", text("app"), text("title"));
+    print_text(&format!("{number:<4}"), &title);
     for line in text("text").lines() {
-        println!("     | {line}");
+        print_text("     |", line);
     }
     let buttons = item["buttons"].as_array().into_iter().flatten();
     let buttons = buttons.filter_map(Value::as_str).enumerate();

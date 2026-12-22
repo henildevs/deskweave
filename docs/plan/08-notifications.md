@@ -193,6 +193,8 @@ last: our number, the phone's key, the cleaned texts, the raw button labels, the
   then it wakes the pop-up task. There is no event queue, so one device's flood cannot push out
   another device's `isCancel`.
 - **Our numbers are never used twice while the daemon runs.** `reply 3` must not reach another person.
+  So an update with another app name or title gets a new number.
+- The order is that of the phone's `time`: a phone lists its most important notification first.
 - Entries are looked up by device **and** key. Two devices can use the same key.
 - An update with nothing new to show makes no D-Bus call (KDE Connect compares the same way,
   `notification.cpp` `show()`).
@@ -368,7 +370,7 @@ Control command `notifications`, with no argument or exactly one of: `{"receive"
 - `dismiss` always removes the entry here. It also sends `cancel` if `isClearable` is true and the
   device is connected; entries from a computer never have it. Dismissed while the
   phone is away, it comes back when the phone lists it again.
-- `items` holds the newest 50. `backend` is `dbus`, `osascript` or `none`.
+- `items` holds the newest first, at most 50 for each device. `backend` is `dbus`, `osascript` or `none`.
 - Errors: `NotFound` for an unknown number; `BadState` when the device is not connected (except for
   `dismiss`), or the
   notification has no such button or no reply; `BadArgs` for an empty reply.

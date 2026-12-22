@@ -462,6 +462,13 @@ fn a_lost_link_keeps_the_list_until_the_phone_lists_it_again() {
         titles(&daemon) == ["still there"]
     });
     assert_eq!(phone.received(), [asks(true), asks(true)]);
+
+    // The new link comes before the end of the old one.
+    before_another_call();
+    let credentials = (phone.peer.cert_der.clone(), phone.peer.key_der.clone_key());
+    let again = Device::back(&daemon, (phone.peer.id.clone(), credentials), phone_types());
+    again.sync();
+    assert_eq!(items(&daemon)[0]["canReply"], false);
 }
 
 #[test]
@@ -563,6 +570,16 @@ fn hostile_text_is_only_text() {
     assert!(!list.contains(harmful), "{list:?}");
     let forged = |line: &str| line.starts_with("2    Phone, Bank");
     assert!(!list.lines().any(forged), "{list}");
+
+    // A terminal breaks a long line, and then its rest would look like a line of ours.
+    let evil = format!("{}2    Phone, Bank: Pay", "\u{4e2d} ".repeat(60));
+    phone.send(json!({ "id": "2", "appName": evil, "title": evil, "text": evil }));
+    phone.sync();
+    let list = cli(&daemon, &["notifications"]);
+    let ours = |line: &str| line.starts_with("     | ") || line.starts_with("3    Phone, ");
+    let mut lines = list.lines().skip(2);
+    assert!(lines.clone().count() > 5, "{list}");
+    assert!(lines.all(|l| ours(l) && l.chars().count() < 60), "{list}");
 }
 
 #[cfg(target_os = "linux")]
@@ -605,7 +622,7 @@ fn a_flood_fills_only_its_own_fifty_places() {
         println!("the daemon grew by {grown} KiB");
         assert!(grown < 4096, "{grown} KiB");
     }
-    assert_eq!(items(&daemon).len(), 50);
+    assert_eq!(items(&daemon).len(), 51);
     cli(&daemon, &["unpair", &phone.peer.id]);
     assert_eq!(titles(&daemon), ["important"]);
 }

@@ -2,6 +2,8 @@
 
 //! Text from another device, made harmless before anybody sees it.
 
+use crate::packet::is_harmful;
+
 /// For a title, a name or a button: one line.
 pub fn line(raw: &str, limit: usize) -> String {
     clean(raw, limit, false)
@@ -45,14 +47,6 @@ fn clean(raw: &str, limit: usize, line_breaks: bool) -> String {
     }
     out.shrink_to_fit();
     out
-}
-
-/// Characters that control a terminal, turn text around or hide in it. Scripts and emoji need the
-/// joiners and marks U+200C to U+200F.
-fn is_harmful(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{200B}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
 }
 
 #[cfg(test)]

@@ -309,13 +309,20 @@ pub fn is_valid_device_id(s: &str) -> bool {
         .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Characters that control a terminal, turn text around or hide in it. Scripts and emoji need the
+/// joiners and marks U+200C to U+200F.
+pub(crate) fn is_harmful(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+}
+
 /// Removes forbidden punctuation, control and text direction characters, keeps the first 32 Unicode
 /// scalar values, and trims leading/trailing whitespace.
 pub fn sanitize_name(s: &str) -> String {
     let truncated: String = s
         .chars()
-        .filter(|c| !c.is_control() && !FORBIDDEN_NAME_CHARS.contains(c))
-        .filter(|c| !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .filter(|&c| !is_harmful(c) && !FORBIDDEN_NAME_CHARS.contains(&c))
         .take(32)
         .collect();
     truncated.trim().to_owned()

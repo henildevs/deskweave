@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use deskweave_core::ipc::ErrorCode;
 use log::debug;
@@ -25,7 +25,7 @@ use crate::link::{CONNECT_TIMEOUT, LinkContext};
 use crate::packet::{self, Packet};
 use crate::payload::{self, PayloadLimits};
 
-/// For each device, and in the answer of the `notifications` command.
+/// For each device.
 const MAX_ENTRIES: usize = 50;
 const MAX_KEY_BYTES: usize = 1024;
 const MAX_REPLY_ID_BYTES: usize = 128;
@@ -61,12 +61,8 @@ struct Entry {
     clearable: bool,
     /// Not mentioned since the link began.
     unconfirmed: bool,
-}
-
-impl Entry {
-    fn texts(&self) -> [&str; 3] {
-        [&self.app, &self.title, &self.text]
-    }
+    /// When the phone showed it, in milliseconds. A phone lists its most important one first.
+    time: u128,
 }
 
 #[derive(Default)]
@@ -114,6 +110,8 @@ impl Store {
         let reply_id = Some(field("requestReplyId"));
         let reply_id = reply_id.filter(|id| !id.is_empty() && id.len() <= MAX_REPLY_ID_BYTES);
 
+        let now = || UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis());
+
         let mut entry = Entry {
             n: self.last_n + 1,
             device: device.to_owned(),
@@ -125,21 +123,25 @@ impl Store {
             reply_id: reply_id.map(str::to_owned),
             clearable: packet.body_bool("isClearable") == Some(true),
             unconfirmed: false,
+            time: field("time").parse().unwrap_or_else(|_| now()),
             key,
         };
         if let Some(at) = at {
-            let old = &mut self.entries[at];
-            (entry.n, entry.shown) = (old.n, std::mem::take(&mut old.shown));
-            if old.texts() == entry.texts() {
-                // Not newer: a phone lists everything again after each connection.
-                *old = entry;
-                return;
+            let old = self.entries.remove(at);
+            // With another title it can be from another person, and gets another number.
+            if (&old.app, &old.title) == (&entry.app, &entry.title) {
+                (entry.n, entry.shown) = (old.n, old.shown);
+                if old.text == entry.text {
+                    // Not newer: a phone lists everything again after each connection.
+                    entry.time = old.time;
+                    self.entries.insert(at, entry);
+                    return;
+                }
             }
-            self.entries.remove(at);
-        } else {
-            self.last_n = entry.n;
         }
-        self.entries.push(entry);
+        self.last_n = self.last_n.max(entry.n);
+        let older = self.entries.iter().rposition(|e| e.time <= entry.time);
+        self.entries.insert(older.map_or(0, |at| at + 1), entry);
         let of_device = |e: &&Entry| e.device == device;
         if self.entries.iter().filter(of_device).count() > MAX_ENTRIES
             && let Some(oldest) = self.entries.iter().position(|e| e.device == device)
@@ -154,7 +156,7 @@ impl Store {
 
     /// The newest first.
     fn list(&mut self) -> Vec<Value> {
-        let newest = self.entries.iter_mut().rev().take(MAX_ENTRIES);
+        let newest = self.entries.iter_mut().rev();
         newest
             .map(|e| {
                 e.shown.clone_from(&e.buttons);
@@ -307,6 +309,9 @@ impl Registry {
         let Some(running) = &mut self.notifications.running else {
             return;
         };
+        // The old link may still be there. The phone took its reply IDs back with it.
+        let entries = self.notifications.store.of(device);
+        entries.for_each(|e| e.reply_id = None);
         let mut tasks = JoinSet::new();
         if is_phone {
             // A computer never lists its notifications again, so it keeps those it has.
@@ -535,7 +540,8 @@ mod tests {
         // Listed again as it is: not newer.
         store.apply("phone", &packet(json!({ "id": "a", "title": "one" })));
         assert_eq!(numbers(&mut store), [2, 1]);
-        store.apply("phone", &packet(json!({ "id": "a", "title": "new" })));
+        let more = json!({ "id": "a", "title": "one", "text": "more" });
+        store.apply("phone", &packet(more));
         assert_eq!(numbers(&mut store), [1, 2]);
         // The same key on another device is another notification.
         store.apply("tablet", &packet(json!({ "id": "a", "title": "x" })));
@@ -557,7 +563,44 @@ mod tests {
         assert_eq!(store.entries.len(), 51);
         assert_eq!(store.entries[0].device, "tablet");
         assert_eq!(store.entries[1].key, "2");
-        assert_eq!(numbers(&mut store).len(), 50);
+        assert_eq!(numbers(&mut store).len(), 51);
+    }
+
+    // A chat app can use the same key for its next message, from somebody else.
+    #[test]
+    fn a_reply_never_reaches_another_person() {
+        for (app, title) in [("Chat", "Bob"), ("Bank", "Alice")] {
+            let actions = json!(["Mark as read"]);
+            let of = |app: &str, title: &str| json!({ "id": "a", "appName": app, "title": title, "actions": actions });
+            let mut store = after(&[of("Chat", "Alice")]);
+            assert_eq!(numbers(&mut store), [1]);
+            store.apply("phone", &packet(of(app, title)));
+            assert!(store.entries[0].shown.is_empty());
+            assert_eq!(numbers(&mut store), [2]);
+        }
+    }
+
+    #[test]
+    fn a_phone_that_lists_the_newest_first_changes_nothing() {
+        let list: Vec<_> = (1..=60)
+            .rev()
+            .map(|time| json!({ "id": time, "time": time.to_string() }))
+            .collect();
+        let mut store = after(&list);
+        let keys = |store: &Store| -> Vec<String> {
+            store.entries.iter().map(|e| e.key.clone()).collect()
+        };
+        let newest: Vec<_> = (11..=60).map(|time| time.to_string()).collect();
+        assert_eq!(keys(&store), newest);
+        let before = numbers(&mut store);
+        for body in &list {
+            store.apply("phone", &packet(body.clone()));
+        }
+        assert_eq!(keys(&store), newest);
+        assert_eq!(numbers(&mut store), before);
+        // Without a time it is from now.
+        store.apply("phone", &packet(json!({ "id": "x" })));
+        assert_eq!(keys(&store)[49], "x");
     }
 
     #[test]
