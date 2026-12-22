@@ -28,6 +28,7 @@ Four PRs, each useful alone:
 | The icon in the menu bar of a Mac | It has to live on the main thread of a program with an AppKit loop, and macOS shows it reliably only for an `.app`. It comes with the `.app` (18). Until then: the window. |
 | Slint's own tray icon (`system-tray`) | The icon must be there while the window is closed, so it belongs to the daemon, and Slint is never linked there. |
 | Pages for features that do not exist yet | The window draws rows from the table of the daemon, so a later feature adds a row and, if it runs, one line on top. |
+| Support for screen readers | The owner does not want it now. It is one feature of Slint (`accessibility`, about 0.8 MB) and a name for each part, and can be added later. |
 | Other languages | Not planned now. All texts are in one file, so that it stays possible. |
 
 ## References
@@ -117,7 +118,7 @@ crates/deskweave-ui/
 
 - Dependencies: `deskweave-core`; `serde_json` as in the workspace; `slint = "=1.19.1"` and `slint-build = "=1.19.1"`,
   `default-features = false`, features `std`, `compat-1-2`, `backend-winit-x11`, `backend-winit-wayland`,
-  `renderer-software`, `software-renderer-path`, `accessibility`. For tests `i-slint-backend-testing = "=1.19.1"`. No
+  `renderer-software`, `software-renderer-path`. For tests `i-slint-backend-testing = "=1.19.1"`. No
   tokio: the Slint loop is the main thread, one thread reads the `watch` connection, one sends commands and reads their
   answers. Both end with the window.
 - On start it connects. If no daemon runs, it starts `deskweaved` from its own folder, waits for the socket for up to
@@ -172,7 +173,7 @@ main button is filled with it. Every text has a contrast of at least 4.5, measur
 if longer than 34 characters, 23 under 640). Corners: 9 for what can be pressed, 12 for groups and the window.
 
 **What can be pressed looks like it.** A button has a surface. No underlined words in place of buttons, no icon without
-a name for a screen reader and a hint on hover.
+a hint on hover.
 
 ### One device
 
@@ -212,11 +213,10 @@ All of these are drawn and have a test in `state.rs`. The words are in `words.rs
 - **Why there is no answer** is said only as far as we know it. "No yes from the MacBook" covers a refusal and a
   time-out.
 
-### By keyboard and screen reader
+### By keyboard
 
-Everything can be reached with Tab in the order of reading; Escape goes back; the focus is visible on every surface.
-Each device on the map is one button that is read as "MacBook, right, connected". A change of state is announced
-once. If the system asks for less motion, nothing moves.
+Everything can be reached with Tab in the order of reading; Escape goes back; the focus is visible on every surface. If
+the system asks for less motion, nothing moves.
 
 ## 06c: files, clipboard, messages
 
@@ -258,10 +258,10 @@ once. If the system asks for less motion, nothing moves.
 
 | | Limit | Today, measured with a test window of this design on X11 |
 |---|---|---|
-| Size of `deskweave-ui` | 14 MiB | 11.1 MB, 0.8 MB of it for screen readers |
-| Memory (PSS) with the map open | 28 MiB | 14.0 MB |
+| Size of `deskweave-ui` | 14 MiB | 10.3 MB |
+| Memory (PSS) with the map open | 28 MiB | 12.7 MB |
 | CPU at rest, 10 s | 20 ms | 0 ms |
-| CPU while a transfer runs, 10 s | 200 ms | 70 ms at four steps a second |
+| CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
 | Processes after closing | none | |
 | Daemon with 06a and 06d | the limits of today | under 60 KiB more is expected |
 
@@ -290,7 +290,7 @@ less than the table.
   the table of features passes. `show` never gives a marked text, and nothing after something else was copied.
 - **06d:** against a fake watcher on a private bus: registers, hears a new one, six states, the menu does what it says.
   The entry for the login: paths with a space, a quote, `$`, `%` and a backslash start the program.
-- **By hand**, in the issue for manual tests: GNOME, Plasma and sway; the Mac; a screen reader once.
+- **By hand**, in the issue for manual tests: GNOME, Plasma and sway; the Mac.
 
 ### TwinDesk tests
 
@@ -342,5 +342,4 @@ less than the table.
 
 - That Slint's testing backend gives the places of all elements for a window drawn by the software renderer.
 - That Plasma and the GNOME extension take an icon as pixels at 22 and 44, and a menu without submenus.
-- That a screen reader reads the window well on both systems. Only what the support costs was measured.
 - That a window with this design starts and draws on the Intel Mac: only Linux was measured.
