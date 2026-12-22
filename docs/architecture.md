@@ -214,7 +214,8 @@ budget is raised only by the architect, in the plan, with the reason.
 What it measures: stripped binary size, memory (RSS) after 10 s idle, CPU time used over 30 s
 idle, and on Linux the thread count and the memory the daemon allocated itself (`RssAnon`). That
 last one is the strict limit. Total RSS also counts code pages, which the system shares and can
-drop, and varies from run to run; its limit is a backstop.
+drop, and varies from run to run; its limit is a backstop. Memory, CPU time and threads are
+measured three times: idle, with clipboard sync on, and (Linux) with receiving input on.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
 settings window under 30 MB; nothing at all for the media process while no session runs.
@@ -223,7 +224,7 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 
 | Kind | Where | Runs in CI |
 |---|---|---|
-| Unit tests | next to the code | Linux and macOS Intel |
+| Unit tests | next to the code | Linux and macOS Intel; Apple Silicon after a merge |
 | Integration tests | `crates/*/tests/`, starting real binaries with separate temp folders and loopback ports | Linux and macOS Intel |
 | Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
 | Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless` | Linux |
