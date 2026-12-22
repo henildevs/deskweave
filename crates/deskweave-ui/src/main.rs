@@ -915,7 +915,12 @@ impl Desk {
             ("on", false) => vec![("allow", args)],
             _ => return,
         };
-        let they = device["theyAllow"].clone();
+        // After another switch the link may be away just now; then it is as it was before that.
+        let before = self.busy.iter().find(|b| b.id == id && b.they.is_array());
+        let they = match &device["theyAllow"] {
+            Value::Null => before.map_or(Value::Null, |b| b.they.clone()),
+            they => they.clone(),
+        };
         let word = word.to_owned();
         let of = (id.clone(), word.clone());
         self.busy.push(Busy {
@@ -1388,6 +1393,22 @@ mod tests {
             let bar = desk.bar.expect("it says so").text;
             assert!(bar.starts_with(text), "{bar}");
         }
+    }
+
+    #[test]
+    fn a_second_switch_while_the_link_starts_again() {
+        let mut device = asks("");
+        (device["paired"], device["offers"]) = (json!(true), json!(["clipboard", "files"]));
+        device["features"] = json!({ "clipboard": "on", "files-send": "on" });
+        device["theyAllow"] = json!(["clipboard"]);
+        let mut desk = desk(Step::Looking, device);
+        desk.open = Open::Device("b".into());
+        desk.act(Act::Choice, "files off");
+        let there = &mut desk.all["devices"]["devices"][0];
+        (there["connected"], there["theyAllow"]) = (json!(false), Value::Null);
+        desk.act(Act::Choice, "clipboard off");
+        desk.busy.remove(0);
+        assert!(desk.known().devices[0].here, "nothing flickers");
     }
 
     #[test]
