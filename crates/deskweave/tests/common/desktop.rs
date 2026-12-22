@@ -17,7 +17,7 @@ use zbus::message::Type;
 use zbus::zvariant::OwnedValue;
 use zbus::{Connection, Message, MessageStream};
 
-use super::{DaemonGuard, wait_until};
+use super::{DaemonGuard, spawn, wait_until};
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -225,13 +225,12 @@ impl Desktop {
 
 /// Returns when it takes connections.
 fn bus(dir: &Path) -> Child {
-    let bus = Command::new("dbus-daemon")
-        .arg(format!("--config-file={}", dir.join("bus.conf").display()))
+    let mut cmd = Command::new("dbus-daemon");
+    cmd.arg(format!("--config-file={}", dir.join("bus.conf").display()))
         .args(["--nofork", "--nopidfile"])
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
-        .stdin(Stdio::null())
-        .spawn()
-        .expect("this test needs dbus-daemon");
+        .stdin(Stdio::null());
+    let bus = spawn(&mut cmd);
     let address = format!("unix:path={}/bus", dir.display());
     wait_until("the bus", || runtime().block_on(connect(&address)).is_ok());
     bus
