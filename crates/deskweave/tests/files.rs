@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use common::peer::*;
-use common::{DaemonGuard, DaemonOptions, free_ports, wait_until};
+use common::{DaemonGuard, DaemonOptions, free_ports, output, spawn, wait_until};
 use deskweave::packet::{self, Packet};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::CertifiedKey;
@@ -378,11 +378,11 @@ fn a_file_arrives_with_its_time_and_without_execute_bits() {
     assert_eq!(done["received"][0]["sizeUnknown"], false);
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("xattr")
-            .args(["-p", "com.apple.quarantine"])
-            .arg(&path)
-            .output()
-            .expect("xattr");
+        let out = output(
+            std::process::Command::new("xattr")
+                .args(["-p", "com.apple.quarantine"])
+                .arg(&path),
+        );
         let mark = String::from_utf8_lossy(&out.stdout);
         assert!(
             mark.starts_with("0081;") && mark.contains(";Deskweave;"),
@@ -728,11 +728,13 @@ fn only_old_partial_files_of_our_own_are_swept() {
     make("other.part", old);
     let link = downloads.join(".deskweave-bbbbbbbbbbbbbbbb.part");
     std::os::unix::fs::symlink(downloads.join("other.part"), &link).expect("link");
-    let age = Command::new("touch")
-        .args(["-h", "-t", "202001010000"])
-        .arg(&link)
-        .status();
-    assert!(age.expect("touch").success());
+    let age = output(
+        Command::new("touch")
+            .args(["-h", "-t", "202001010000"])
+            .arg(&link),
+    )
+    .status;
+    assert!(age.success());
     computer.cli(&["feature", "off", "files-receive"]);
     computer.cli(&["feature", "on", "files-receive"]);
     let kept = [
@@ -1180,13 +1182,7 @@ fn one_wrong_item_stops_the_whole_command() {
     };
     let (folder, pipe, missing) = (path("folder"), path("pipe"), path("missing"));
     fs::create_dir(&folder).expect("mkdir");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&pipe)
-            .status()
-            .expect("run")
-            .success()
-    );
+    assert!(output(Command::new("mkfifo").arg(&pipe)).status.success());
     for (wrong, error) in [
         (&*folder, "'folder' is a folder; folders cannot be sent yet"),
         (&*pipe, "'pipe' is not a file"),
@@ -1418,12 +1414,12 @@ fn file_managers_get_an_entry_for_each_paired_device() {
     computer.cli(&["feature", "on", "files-send"]);
     have(&[entry, "mine"]);
     computer.file("a\nb", b"content");
-    let script = Command::new(scripts.join(entry))
-        .arg("a\nb")
-        .current_dir(tmp)
-        .env("DESKWEAVE_RUNTIME_DIR", &computer.daemon.runtime_dir)
-        .output();
-    let script = script.expect("run the script");
+    let script = output(
+        Command::new(scripts.join(entry))
+            .arg("a\nb")
+            .current_dir(tmp)
+            .env("DESKWEAVE_RUNTIME_DIR", &computer.daemon.runtime_dir),
+    );
     assert!(script.status.success(), "{script:?}");
     let share = phone.share_number(0);
     assert_eq!(share.body["filename"], "a\nb");
@@ -1642,14 +1638,15 @@ fn the_command_fails_if_a_file_was_not_sent() {
     let phone = computer.device(0);
     let path = computer.file("a\u{1b}[31m", b"1");
     let start = |n: usize| {
-        let command = Command::new(env!("CARGO_BIN_EXE_deskweave"))
-            .args(["send", "Phone", &path])
-            .env("DESKWEAVE_RUNTIME_DIR", &computer.daemon.runtime_dir)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn();
+        let command = spawn(
+            Command::new(env!("CARGO_BIN_EXE_deskweave"))
+                .args(["send", "Phone", &path])
+                .env("DESKWEAVE_RUNTIME_DIR", &computer.daemon.runtime_dir)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        );
         phone.share_number(n);
-        command.expect("run")
+        command
     };
     let fails_with = |command: std::process::Child, error: &str| {
         let out = command.wait_with_output().expect("wait");

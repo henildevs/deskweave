@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{DaemonGuard, DaemonOptions, read_mode, wait_until};
+use common::{DaemonGuard, DaemonOptions, output, read_mode, spawn, wait_until};
 use deskweave::packet::{self, Packet};
 use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -166,13 +166,13 @@ fn write_system_clipboard(mode: &str, text: &str) {
         "macos" => ("pbcopy", &[]),
         other => panic!("unsupported clipboard mode: {other}"),
     };
-    let mut child = Command::new(prog)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap_or_else(|e| panic!("spawn {prog}: {e}"));
+    let mut child = spawn(
+        Command::new(prog)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
     {
         let mut stdin = child.stdin.take().expect("stdin pipe");
         stdin.write_all(text.as_bytes()).expect("write clipboard");
@@ -188,10 +188,7 @@ fn read_system_clipboard(mode: &str) -> String {
         "macos" => ("pbpaste", &[]),
         other => panic!("unsupported clipboard mode: {other}"),
     };
-    let out = Command::new(prog)
-        .args(args)
-        .output()
-        .unwrap_or_else(|e| panic!("run {prog}: {e}"));
+    let out = output(Command::new(prog).args(args));
     if !out.status.success() {
         return String::new();
     }
@@ -218,13 +215,13 @@ fn wait_for_clipboard(mode: &str, expected: &str, timeout: Duration) {
 fn write_system_clipboard_png(mode: &str, png: &[u8]) {
     match mode {
         "x11" => {
-            let mut child = Command::new("xclip")
-                .args(["-selection", "clipboard", "-t", "image/png", "-i"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("spawn xclip image/png");
+            let mut child = spawn(
+                Command::new("xclip")
+                    .args(["-selection", "clipboard", "-t", "image/png", "-i"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null()),
+            );
             child
                 .stdin
                 .take()
@@ -234,13 +231,13 @@ fn write_system_clipboard_png(mode: &str, png: &[u8]) {
             assert!(child.wait().expect("wait xclip").success());
         }
         "wayland" => {
-            let mut child = Command::new("wl-copy")
-                .args(["-t", "image/png"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("spawn wl-copy image/png");
+            let mut child = spawn(
+                Command::new("wl-copy")
+                    .args(["-t", "image/png"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null()),
+            );
             child
                 .stdin
                 .take()
@@ -264,10 +261,8 @@ pb.clearContents;
 pb.setDataForType(d, $.NSPasteboardTypePNG);
 "#
             );
-            let status = Command::new("osascript")
-                .args(["-l", "JavaScript", "-e", &script])
-                .status()
-                .expect("run osascript set png");
+            let status =
+                output(Command::new("osascript").args(["-l", "JavaScript", "-e", &script])).status;
             assert!(status.success(), "osascript set png failed");
         }
         other => panic!("unsupported clipboard mode: {other}"),
@@ -277,10 +272,13 @@ pb.setDataForType(d, $.NSPasteboardTypePNG);
 fn read_system_clipboard_png(mode: &str) -> Vec<u8> {
     match mode {
         "x11" => {
-            let out = Command::new("xclip")
-                .args(["-o", "-selection", "clipboard", "-t", "image/png"])
-                .output()
-                .expect("run xclip -o image/png");
+            let out = output(Command::new("xclip").args([
+                "-o",
+                "-selection",
+                "clipboard",
+                "-t",
+                "image/png",
+            ]));
             if out.status.success() {
                 out.stdout
             } else {
@@ -288,10 +286,7 @@ fn read_system_clipboard_png(mode: &str) -> Vec<u8> {
             }
         }
         "wayland" => {
-            let out = Command::new("wl-paste")
-                .args(["-t", "image/png"])
-                .output()
-                .expect("run wl-paste image/png");
+            let out = output(Command::new("wl-paste").args(["-t", "image/png"]));
             if out.status.success() {
                 out.stdout
             } else {
@@ -311,10 +306,8 @@ var d = pb.dataForType($.NSPasteboardTypePNG);
 if (d) {{ d.writeToFileAtomically($( '{path}' ), true); }}
 "#
             );
-            let status = Command::new("osascript")
-                .args(["-l", "JavaScript", "-e", &script])
-                .status()
-                .expect("run osascript get png");
+            let status =
+                output(Command::new("osascript").args(["-l", "JavaScript", "-e", &script])).status;
             if !status.success() {
                 return Vec::new();
             }
@@ -773,10 +766,7 @@ pb.clearContents;
 pb.writeObjects($([item]));
 "#
     );
-    let status = Command::new("osascript")
-        .args(["-l", "JavaScript", "-e", &script])
-        .status()
-        .expect("run osascript");
+    let status = output(Command::new("osascript").args(["-l", "JavaScript", "-e", &script])).status;
     assert!(status.success(), "osascript failed");
 }
 
@@ -1449,10 +1439,7 @@ pb.setStringForType($( '{text}' ), $.NSPasteboardTypeString);
 pb.setDataForType(d, $.NSPasteboardTypePNG);
 "#
     );
-    let status = Command::new("osascript")
-        .args(["-l", "JavaScript", "-e", &script])
-        .status()
-        .expect("run osascript text+png");
+    let status = output(Command::new("osascript").args(["-l", "JavaScript", "-e", &script])).status;
     assert!(status.success(), "osascript text+png failed");
 }
 
@@ -1467,13 +1454,14 @@ fn set_macos_tiff_from_png(png: &[u8]) {
         .tempfile()
         .expect("temp tiff");
     fs::write(tmp_png.path(), png).expect("write png");
-    let sips = Command::new("sips")
-        .args(["-s", "format", "tiff"])
-        .arg(tmp_png.path())
-        .args(["--out"])
-        .arg(tmp_tiff.path())
-        .status()
-        .expect("run sips");
+    let sips = output(
+        Command::new("sips")
+            .args(["-s", "format", "tiff"])
+            .arg(tmp_png.path())
+            .args(["--out"])
+            .arg(tmp_tiff.path()),
+    )
+    .status;
     assert!(sips.success(), "sips failed");
     let path = tmp_tiff.path().to_string_lossy();
     let script = format!(
@@ -1484,10 +1472,7 @@ pb.clearContents;
 pb.setDataForType(d, $.NSPasteboardTypeTIFF);
 "#
     );
-    let status = Command::new("osascript")
-        .args(["-l", "JavaScript", "-e", &script])
-        .status()
-        .expect("run osascript set tiff");
+    let status = output(Command::new("osascript").args(["-l", "JavaScript", "-e", &script])).status;
     assert!(status.success(), "osascript set tiff failed");
 }
 
