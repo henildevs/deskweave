@@ -958,7 +958,8 @@ impl Registry {
     }
 
     pub fn next_pop_up_job(&mut self) -> Job {
-        let name = |id: &str| self.devices.get(id).map_or("?", |d| &d.name).to_owned();
+        let trust = &self.trust;
+        let name = |id: &str| trust.get(id).map_or("?", |d| d.shown_name()).to_owned();
         match self.notifications.store.next_job(name, Instant::now()) {
             Job::Wait(_) if self.notifications.running.is_none() => Job::Stop,
             job => job,
@@ -985,7 +986,9 @@ impl Registry {
     }
 
     pub fn on_pop_up_event(&mut self, event: Event) {
-        self.changes.mark(changes::NOTIFICATIONS);
+        if matches!(event, Event::NewService | Event::Closed { .. }) {
+            self.changes.mark(changes::NOTIFICATIONS);
+        }
         let store = &mut self.notifications.store;
         let (id, button, text) = match event {
             Event::NewService => return store.forget_desktop(),

@@ -628,6 +628,7 @@ async fn run_after_tls(
                         if let Some(device) = registry.devices.get_mut(&device_id) {
                             device.request_ends = Some(ends);
                         }
+                        registry.changes.mark(crate::changes::DEVICES);
                     }
                     Some(LinkMsg::StopPairTimer) => {
                         pair_timer = None;

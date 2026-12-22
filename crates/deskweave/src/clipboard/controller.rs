@@ -137,6 +137,17 @@ impl ClipboardController {
         }
     }
 
+    /// The notes are about images: they go with the right to send them.
+    pub fn drop_notes(&self, registry: &Registry) {
+        let mut sync = self.sync.borrow_mut();
+        let before = sync.notes.len();
+        let gets_images = |id: &str| registry.allows(id, features::CLIPBOARD_IMAGES);
+        sync.notes.retain(|id, _| gets_images(id));
+        if sync.notes.len() != before {
+            registry.changes.mark(crate::changes::CLIPBOARD);
+        }
+    }
+
     pub fn status_json(&self, registry: &Registry) -> Value {
         let cfg = self.config();
         let backend = *self.backend_name.borrow();
@@ -153,9 +164,8 @@ impl ClipboardController {
         {
             map.insert("reason".to_owned(), json!(reason));
         }
-        let mut sync = self.sync.borrow_mut();
-        let gets_images = |id: &str| registry.allows(id, features::CLIPBOARD_IMAGES);
-        sync.notes.retain(|id, _| gets_images(id));
+        self.drop_notes(registry);
+        let sync = self.sync.borrow();
         obj["notes"] = json!(sync.notes.values().collect::<Vec<_>>());
         if cfg.sync && backend == "none" {
             obj["why"] = json!("not_possible");
@@ -370,8 +380,7 @@ impl ClipboardController {
 
 fn device_name(link_ctx: &LinkContext, id: &str) -> String {
     let registry = link_ctx.registry.borrow();
-    let device = registry.devices.get(id);
-    device.map_or_else(|| id.to_owned(), |d| d.name.clone())
+    registry.shown_name(id).unwrap_or(id).to_owned()
 }
 
 fn handle_local_change(

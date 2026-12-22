@@ -2,10 +2,9 @@
 
 //! Tells a watcher which parts of the state have changed. Never what: it asks for that.
 
-use std::io;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, watch};
 
@@ -33,6 +32,10 @@ pub struct Changes(watch::Sender<[u64; TOPICS.len()]>);
 
 impl Changes {
     pub fn mark(&self, topic: usize) {
+        // A new watcher asks for everything first.
+        if self.0.receiver_count() == 0 {
+            return;
+        }
         self.0.send_modify(|counts| counts[topic] += 1);
     }
 
@@ -50,29 +53,25 @@ impl Changes {
     ) {
         let mut counts = self.subscribe();
         let tell = async {
-            let mut told: Option<[u64; TOPICS.len()]> = None;
-            loop {
-                let now = *counts.borrow_and_update();
-                let is_new = |i: &usize| told.is_none_or(|told| told[*i] != now[*i]);
-                let new = (0..TOPICS.len()).filter(is_new).map(|i| TOPICS[i]);
-                let new: Vec<&str> = new.collect();
-                if !new.is_empty() {
-                    let line = json!({ "changed": new });
-                    if write_line(&mut writer, &line).await.is_err() {
-                        return;
-                    }
-                }
-                told = Some(now);
+            let mut told = *counts.borrow_and_update();
+            let mut line = json!({ "changed": TOPICS });
+            while writer
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .is_ok()
+            {
                 tokio::time::sleep(PAUSE).await;
-                tokio::select! {
-                    _ = counts.changed() => {}
-                    () = front.notified() => {
-                        let line = json!({ "front": true });
-                        if write_line(&mut writer, &line).await.is_err() {
-                            return;
-                        }
+                line = tokio::select! {
+                    _ = counts.changed() => {
+                        let now = *counts.borrow_and_update();
+                        let is_new = |i: &usize| told[*i] != now[*i];
+                        let new = (0..TOPICS.len()).filter(is_new).map(|i| TOPICS[i]);
+                        let new: Vec<&str> = new.collect();
+                        told = now;
+                        json!({ "changed": new })
                     }
-                }
+                    () = front.notified() => json!({ "front": true }),
+                };
             }
         };
         let hangs_up = async {
@@ -88,10 +87,6 @@ impl Changes {
             () = hangs_up => {}
         }
     }
-}
-
-async fn write_line(writer: &mut (impl AsyncWrite + Unpin), line: &Value) -> io::Result<()> {
-    writer.write_all(format!("{line}\n").as_bytes()).await
 }
 
 #[cfg(test)]

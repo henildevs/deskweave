@@ -385,7 +385,7 @@ pub struct Files {
     folder: RefCell<String>,
     state: RefCell<State>,
     /// So that a watcher hears of a batch that ends because its next file does not come.
-    batch_end: RefCell<Option<Task<()>>>,
+    batch_ends: RefCell<HashMap<String, Task<()>>>,
     /// One for each direction.
     running: RefCell<[Option<Running>; 2]>,
     /// Listens to the devices while one of the two runs.
@@ -413,7 +413,7 @@ impl Files {
                 changes: ctx.registry.borrow().changes.clone(),
                 ..State::default()
             }),
-            batch_end: RefCell::default(),
+            batch_ends: RefCell::default(),
             running: RefCell::default(),
             events: RefCell::default(),
             #[cfg(target_os = "linux")]
@@ -510,7 +510,7 @@ impl Files {
                 }
             }
             let devices = devices.into_iter();
-            let devices = devices.map(|d| (d.device_id.clone(), d.device_name.clone()));
+            let devices = devices.map(|d| (d.device_id.clone(), d.shown_name().to_owned()));
             self.menus.update(devices.collect(), guard);
         }
     }
@@ -634,7 +634,8 @@ impl Files {
         let Some(t) = state.transfers.iter_mut().rev().find(active) else {
             return;
         };
-        let (id, What::Files(batch)) = (t.id, &mut t.what) else {
+        let id = t.id;
+        let Some(batch) = state.batch(id) else {
             return;
         };
         let known = batch.files_done + batch.waiting + u64::from(batch.name.is_some());
@@ -729,10 +730,11 @@ impl Files {
             state.file_ended(id, result);
             if state.open_batch(&device).is_some_and(|(_, b)| b.is_idle()) {
                 let (changes, gap) = (state.changes.clone(), self.batch_gap);
-                *self.batch_end.borrow_mut() = Some(Task::spawn(async move {
+                let end = Task::spawn(async move {
                     tokio::time::sleep(gap).await;
                     changes.mark(changes::FILES);
-                }));
+                });
+                self.batch_ends.borrow_mut().insert(device.clone(), end);
             }
         }
     }
