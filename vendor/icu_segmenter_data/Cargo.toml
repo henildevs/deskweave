@@ -1,0 +1,6 @@
+[package]
+name = "icu_segmenter_data"
+version = "2.4.0"
+edition = "2024"
+license = "Unicode-3.0"
+publish = false

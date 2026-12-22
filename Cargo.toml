@@ -34,6 +34,7 @@ zbus.opt-level = "s"
 zbus_names.opt-level = "s"
 zvariant.opt-level = "s"
 
+
 # For CI jobs that check behaviour, not size or speed: builds in a fraction of the time.
 [profile.interop]
 inherits = "release"
@@ -43,3 +44,7 @@ opt-level = 1
 
 [profile.interop.package]
 "*".opt-level = 1
+
+# Without its word lists, which are 3 MB. Only the window uses it. See vendor/icu_segmenter_data/README.md.
+[patch.crates-io]
+icu_segmenter_data = { path = "vendor/icu_segmenter_data" }
