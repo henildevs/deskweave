@@ -1,6 +1,6 @@
 # 05c: A choice for each device
 
-Revision 1. Nothing here is built or tried yet; what was only read is marked at the end. Fits the code with 08b
+Revision 2, after gate 0. Nothing here is built or tried yet; what was only read is marked at the end. Fits the code with 08b
 (pop-ups) in it.
 
 ## Goal
@@ -13,8 +13,8 @@ Two PRs, each useful alone:
 
 | PR | Content |
 |---|---|
-| **05c** | the choice for each device: saved, checked in one place, told to the other device; `allow` and `deny` |
-| **05d** | what is offered: only what fits the device, in `pair`, `devices` and `features`, and the data for the window (06) |
+| **05c** | the choice for each device: saved, checked in one place, told to the other device; `allow` and `deny`; `accept` says that the device may do nothing yet |
+| **05d** | what is offered: only what fits the device, after pairing and in `devices` and `features`, and the data for the window (06) |
 
 ### Left out
 
@@ -22,7 +22,7 @@ Two PRs, each useful alone:
 |---|---|
 | A switch for the whole computer beside the one for each device | Two switches for one thing: "allowed, but off" is a riddle. See decision 1. |
 | Setting the other computer's choice from here, as TwinDesk does | A paired device could then give itself rights. Each computer decides for itself. |
-| A new packet for "my choice has changed" | The phone would not know it. A new connection works with every KDE Connect program. |
+| A new packet for "my choice has changed" | The phone would not know it. A new connection works with every KDE Connect program. Between two Deskweaves a new identity on the open link would do, but that is a second way to stop things, for a change that is rare. |
 
 ## References
 
@@ -52,8 +52,9 @@ only some features start off (`FRESH_OFF`). Here all start off, and there is no 
    administrator, and allowed for this device (and so is what it needs). A feature **runs** if it is allowed for at
    least one paired device. Else it is off exactly as today: no socket, no clipboard watching, no input backend. Only
    `mdns` keeps its switch, as it belongs to no device.
-2. **Taking away everywhere** stays possible: `deskweave feature off clipboard` takes it from every device. `feature
-   on clipboard` changes nothing and says which command to use, because it would have to guess the device.
+2. **Taking away everywhere** stays possible: `deskweave feature off <word>` is `deny` for every device and takes the
+   same words, so `clipboard` takes the images too. `feature on clipboard` changes nothing and says which command to
+   use, because it would have to guess the device. `feature on|off mdns` works as before.
 3. **What a device may do is fixed for as long as a link lives.** A change closes the link, and a new one starts by
    itself. So the phone reads the new lists, held keys are released, the mouse goes home, and all of that is the code
    that runs today when a link is lost. No second way to stop things.
@@ -65,17 +66,17 @@ only some features start off (`FRESH_OFF`). Here all start off, and there is no 
 
 | Word | Features | Offered for | What we print |
 |---|---|---|---|
-| `clipboard` | `clipboard`, `clipboard-images` | both | share copied text and images, both ways |
+| `clipboard` | `clipboard`, `clipboard-images` | both | share copied text and images, both ways. For a phone: copied text goes to it by itself; from it, tap "Send clipboard" in the app |
 | `files` | `files-receive`, `files-send` | both | send it files and links, and receive them |
-| `kvm-send` | `kvm-send` | computers | use this mouse and keyboard on it |
-| `kvm-receive` | `kvm-receive` | computers | let it control the mouse and keyboard **here** |
+| `control` | `kvm-send` | computers | use this mouse and keyboard on it |
+| `be-controlled` | `kvm-receive` | computers | let it control the mouse and keyboard **here** |
 | `notifications` | `notifications-receive` | phones | show its notifications here |
 
 - A word gives all its features that are built in and not locked. If none is left, it is an error with the reason.
 - The ID of one feature works too: `deskweave deny MacBook clipboard-images` leaves the text. If a word and an ID are
   the same (`clipboard`), the word counts. Allowing a feature also allows what it needs.
-- **Direction:** the IDs are seen from this computer. "Allow MacBook `kvm-receive`" could be read the wrong way round,
-  so each answer says in a sentence what the device may do now.
+- `kvm-send` and `kvm-receive` stay the IDs, in files, policies and the protocol, and are still accepted. What we print
+  for people are the words. Each answer also says in a sentence what the device may do now.
 - A later feature gets its own row. 08c (sending this computer's notifications) must never join `notifications`: a
   word that somebody allowed must not start to mean more.
 
@@ -93,12 +94,21 @@ paired`. If one word is unknown, nothing changes, and the words are listed. With
 (05d; in 05c it is an error with the words). In the control protocol: `{"id": 1, "cmd": "allow", "args": {"id":
 "<device ID>", "features": ["clipboard", "files"]}}`. `deny` is the same. Both answer with the entry of the device in
 `devices`, and a `warning` as `feature` does. `feature` and `features` stay. These older ways to turn something on or
-off go away, in the CLI and in the protocol; the CLI names the new command: `clipboard on|off`, `clipboard images
+off go away, in the CLI and in the protocol; the CLI names the new command (and if an older daemon answers `unknown
+command`, it adds "restart deskweaved"): `clipboard on|off`, `clipboard images
 on|off`, `kvm receive|send on|off`, `notifications receive on|off`. The rest of these commands stays (status, `kvm
-place`, `files folder`, `reply`). `kvm place` works also before `kvm-send` is allowed and then says how to allow it.
+place`, `files folder`, `reply`). `kvm place` works also before `control` is allowed and then says how to allow it.
 The place is kept when it is denied.
 
-The emergency keys (Ctrl+Alt+Super+Esc) take `kvm-send` from every device, as they turn it off today.
+`accept` ends with: `MacBook is paired. It may do nothing yet. To allow something: deskweave allow <id> clipboard files`.
+If the pairing itself could not be saved (`SaveTrust` only warns today, and `devices` says "paired"), `allow` says that,
+not `not paired`.
+
+The new link ends the rest of a selection of files that is on its way. If a transfer with this device is running, the
+answer of `allow` and `deny` says so.
+
+The emergency keys (Ctrl+Alt+Super+Esc) take `control` from every device, as they turn it off today. The log names
+these devices and the command that allows it again.
 
 ### Where it is saved
 
@@ -107,20 +117,24 @@ starts with nothing: `"allow": ["clipboard", "clipboard-images", "kvm-send"]`.
 
 - Not a list: nothing is allowed, and the pairing stays (as `lastAddress`). An ID that this version does not know is
   kept and ignored.
-- `allow` saves first; if that fails, nothing changes. `deny` works also if it cannot be saved, with the warning of
-  today ("it will be on again after a restart").
+- `TrustStore::set_allowed(&mut self, id, ids, on)`: `allow` saves first (as `save` does), and if that fails, nothing
+  changes. `deny` changes the memory first and works also if it cannot be saved, with the warning of today ("it will be
+  on again after a restart").
 
 **Existing installs.** Until now one switch in `config.json` counted for all devices (`clipboard.sync`,
 `clipboard.images`, `files.receive`, `files.send`, `kvm.receive`, `kvm.send`, `notifications.receive`). Once at start,
-before the first link, each paired device whose file has **no** `allow` gets the features that are on there and fit
-it. Then these switches are saved as off. So what works today still works, and nothing else is turned on; a phone does
-not get `kvm-receive`, which does nothing for it today. The new program always writes `allow`, also an empty one, so a
+before the first link, each paired device whose file has **no** `allow` gets all that is on there, except `kvm-*` for
+phones and tablets, which does nothing for them today. (Not "what fits": KDE Connect on a computer sends notifications
+too, and they are shown today.) The **saved** switches count (`Features::stored`), not what a policy leaves of them:
+else a lock that is lifted later would have cost the choice. The switches are saved as off only when every device file
+was saved; else the next start tries again. So what works today still works, and nothing else is turned on. The new program always writes `allow`, also an empty one, so a
 choice that somebody made is never changed by this. No version number is needed, and a stop half-way is harmless.
 
 | Case | What happens |
 |---|---|
 | An older program after a newer one | It finds its switches off: nothing is shared with the wrong device. It may drop `allow` when it saves a file. |
 | The newer one again | What was dropped is off. If the older one had something turned on, the devices without `allow` get it. |
+| A device file cannot be saved | A warning. That device keeps its choice in memory, `config.json` stays, and the next start does the rest. |
 | `config.json` cannot be saved | A warning. Harmless: all devices have their `allow` now. |
 | A switch is on, but no device is paired | It is turned off, with a line in the log. |
 
@@ -128,15 +142,19 @@ choice that somebody made is never changed by this. No version number is needed,
 
 `Features` (the table, the policy) goes into an `Rc` that the registry has too. The whole rule is one function,
 `Features::allows(&self, device: &TrustedDevice, id: &str) -> bool`: built, not locked, allowed, and so is what it
-needs. `Registry::allows(device_id, id)` adds "paired" (there is a trust record). Everything else asks these two:
+needs. `Registry::allows(device_id, id)` adds "paired" (there is a trust record), and `Registry::may_send(device_id,
+type)` asks it for a packet type. `Features::config(&self, trust: &TrustStore)` works out what has to run; `serve` in
+`daemon.rs` calls it after the trust records were read, then every change does. Everything else asks these:
 
 | Way | Where it is checked |
 |---|---|
 | A packet comes in | `handle_packet`, in the one arm that today looks at `incoming_types`: the type must be in `incoming` of a feature that this device may use. The fixed list `incoming_types` goes away. |
-| A packet goes out | **The task of the link, right before it writes.** `LinkMsg::Send` carries the `Packet` instead of its bytes, and the task drops a type that is not in `outgoing` of an allowed feature. `identity`, `pair` and `ping` always pass. |
-| An answer to the user is right | `send_to_peer_if_capable`, `send_to_capable_peers`, `capable_peers`, `peer_accepts_packet`, `has_connected_clipboard_peer` and `Files::target` share one helper: paired, linked, the peer lists the type, and allowed. So nobody hears "sent" for something that was dropped. |
-| The UDP lane for the mouse | It passes both. So a device gets lane keys only if it may use `kvm-receive` or `kvm-send` (`add_link` gives `PeerReady` only then), and a session starts only with `deskweave.kvm.enter`, which is checked above. |
-| Which edges and menus there are | `Features::config` fills the switches in `Config` (on for at least one device) and leaves out the neighbours that are not allowed. "Send to" menus list only devices with `files-send`. |
+| A packet goes out | **The task of the link, right before it writes.** `LinkMsg::Send` carries the `Packet` instead of its bytes, and the task drops a type for which `may_send` says no (not in `outgoing` of an allowed feature). `identity`, `pair` and `ping` always pass. |
+| An answer to the user is right | `send_to_peer_if_capable`, `send_to_capable_peers`, `capable_peers`, `peer_accepts_packet`, `has_connected_clipboard_peer` and `Files::target` share one helper on `may_send`: paired, linked, the peer lists the type, and allowed. So nobody hears "sent" for something that was dropped. |
+| The UDP lane for the mouse | It passes both. So a device gets lane keys only if it may use `kvm-receive` or `kvm-send` (`add_link` gives `PeerReady` only then), and a session starts only with `deskweave.kvm.enter`, which is checked above. **The lane does not ask for each datagram; it ends with the link.** So a change closes the link first (below). |
+| A shared text or link goes to the clipboard | It comes as `kdeconnect.share.request`, so `files` alone would let it through. `put_on_clipboard(device, text)` asks `allows(device, "clipboard")`. `files text` shows it anyway. |
+| An image that was offered waits in the queue of the clipboard | `ClipboardEvent::IncomingFile` asks `allows` once more before the fetch. |
+| Which edges and menus there are | `Features::config` fills the switches in `Config` (on for at least one device) and leaves out the neighbours that are not allowed. An edge opens only if the other side lists `deskweave.kvm.enter` (new in `KvmEvent::PeerReady`); else each push at it would hold the pointer for a second (`ACCEPT_WAIT`). "Send to" menus list only devices with `files-send`. |
 
 A feature that is added later cannot forget the check: a packet type that is not in the table goes neither in nor out.
 
@@ -148,9 +166,16 @@ A feature that is added later cannot forget the check: a packet type that is not
 `set_allowed(app, devices, ids, on)` in `daemon.rs`, under the same lock as `change_section`:
 
 1. Save, and change the choice in memory. From here on the gate is closed (or open).
-2. `apply` the modules whose switch in `Features::config` has changed or that lost something. Turning off waits as
+2. Tell the modules what this device lost (the table). These are events in their queues; nothing waits.
+3. If the device is connected and its lists differ from **those this link was sent**: close the link (`remove_link`, and a
+   new `LinkMsg::Close`, because a running file transfer holds a sender too). This comes before step 4, which can wait
+   for seconds (`SHUTDOWN_WAIT`, `RELEASE_WAIT`): until the link ends, a mouse on the lane still works.
+4. `apply` the modules whose switch in `Features::config` has changed or that lost something. Turning off waits as
    today.
-3. Tell the modules that go on without a link:
+5. `CALL_AGAIN_AFTER` (1.1 s) after the close, and not before step 4 is done, announce once, **only to the address that the link had**, unless the
+   device is linked again by then. Not as `refresh` does: a phone that hears an announcement calls back even if it is
+   linked, so every other phone would get a new link too. Only if the link was not IPv4 (our UDP socket is), it is
+   announced as `refresh` does.
 
 | Running thing | When it is taken away |
 |---|---|
@@ -160,13 +185,14 @@ A feature that is added later cannot forget the check: a packet type that is not
 | Notifications, pop-ups, icons | `notifications.forget(device)`, as at unpairing |
 | Mouse session, either direction | ends with the link: keys released, pointer home |
 
-4. If the device is connected and its lists differ from before: close the link (`remove_link`, and a new
-   `LinkMsg::Close`, because a running file transfer holds a sender too). After `CALL_AGAIN_AFTER` (1.1 s) announce
-   once, as `refresh` does, plus once to the address that the link had. This is what a restart does today.
-
 The 1.1 s are one sleep in a one-shot task, not a timer that repeats. They are needed: see the two lines on the 300 ms
-and the 1 s above. Of several changes in this time only the first finds a link to close; the new link starts with the
-last state. The command does not wait for the new link.
+and the 1 s above. The command does not wait for the new link.
+
+**A change while a link is starting.** `run_after_tls` sends our lists and then waits up to a second for the other
+identity, so a change in that time finds no link to close. Therefore `LinkMeta` and `ActiveLink` remember the lists that
+were sent, and `add_link` works them out again: if they differ, it closes the link and calls again as in step 5.
+Unpairing forgets the remembered lists, so a device that is paired again on the same link gets a new link with the first
+`allow`.
 
 Unpairing changes what runs, too. The task `save_emergencies` becomes `follow_changes`: it waits for the emergency
 keys or for a `Notify` of the registry (`RemoveTrust`), and applies the settings. No new task.
@@ -189,7 +215,8 @@ each computer sees what the other one allows.
 
 - `send` to a device that may not: `MacBook may not get files. To allow it, type: deskweave allow MacBook files`.
 - `reply`, `action`, `dismiss`: the notifications of this device are gone, so "there is no notification 3".
-- The note "images are off here" in the clipboard status goes: the other computer knows, and does not offer them.
+- Both notes in the clipboard status that name `feature on clipboard-images` go (images are off here; they may be off
+  there): each side now lists only what it allows, so an image is not even offered.
 
 ## 05d: what is offered
 
@@ -200,20 +227,21 @@ each computer sees what the other one allows.
 MacBook is paired. It may do nothing yet. Choose:
   deskweave allow MacBook clipboard     share copied text and images, both ways
   deskweave allow MacBook files         send it files and links, and receive them
-  deskweave allow MacBook kvm-send      use this mouse and keyboard on it
-  deskweave allow MacBook kvm-receive   let it control the mouse and keyboard here
+  deskweave allow MacBook control       use this mouse and keyboard on it
+  deskweave allow MacBook be-controlled let it control the mouse and keyboard here
 Several at once: deskweave allow MacBook clipboard files
 ```
 
 - A name comes from the other device, and people paste these lines. So the name is printed in a command only if it
-  consists of letters, digits, `-` and `_`; else the first 8 characters of the ID, as `devices` does today.
-- `allow` answers `MacBook may now:` with the sentences, `deny` with `MacBook may no longer:`. After `kvm-send`
+  consists of letters, digits, `-` and `_`, starts with a letter or digit (not `--help`), and no other paired device has
+  it; else the first 8 characters of the ID, as `devices` does today. 05c prints the ID always.
+- `allow` answers `MacBook may now:` with the sentences, `deny` with `MacBook may no longer:`. After `control`
   without a place it adds the `kvm place` command. If the other computer does not list the feature, it adds: `MacBook
   does not allow this yet. Allow it there too.` (from the lists of the link before it closes).
-- `devices` prints one more line for a paired device: `may: clipboard, kvm-send` or `may: nothing yet`.
+- `devices` prints one more line for a paired device: `may: clipboard, control` or `may: nothing yet`.
 - `features` prints the devices behind each feature, and hides what fits no paired device and is allowed for none. One
-  line is `clipboard  MacBook, Kitchen laptop` or `files-send  off`. If something is hidden, it ends with `More that
-  fits none of your devices: deskweave features --all`.
+  line is `clipboard  MacBook, Kitchen laptop` or `files-send  off`. If something is hidden, the last line names it:
+  `Fits none of your devices: notifications`.
 - `--help` cannot know the devices, so its lines for the phone move to the end, under "With a phone".
 
 ### For the window (06)
@@ -221,16 +249,27 @@ Several at once: deskweave allow MacBook clipboard files
 `features` gets the table, so that the window has no list of its own:
 
 ```json
-{ "features": [{ "id": "clipboard", "state": "on", "devices": ["<id>"], "fits": true, "needs": [] }],
+{ "features": [{ "id": "clipboard", "state": "on", "devices": ["<id>"], "needs": [] }],
   "choices": [{ "word": "clipboard", "text": "share copied text and images, both ways",
                 "features": ["clipboard", "clipboard-images"] }] }
 ```
 
 An entry of `devices` gets, if it is paired, `"offers": ["clipboard", "files"]` (words, what fits first and then what
-is allowed though it does not fit), `"features": {"clipboard": "on", "kvm-send": "locked"}` (each ID with one of `on`,
-`off`, `needs`, `locked`, `not-built`) and `"notThere": ["files-send"]` (allowed here, but not listed by the other
-side; empty while offline). The old field `on` in `features` stays: true if a device has it. The window turns a choice
-with `allow` and `deny`. How the window hears of changes is for 06.
+is allowed though it does not fit) and `"features": {"clipboard": "on", "kvm-send": "locked"}` (each ID with one of
+`on`, `off`, `needs`, `locked`, `not-built`). The old field `on` in `features` stays: true if a device has it. The
+window turns a choice with `allow` and `deny`.
+
+The design of the window is chosen: one block for each device. What it needs, and where it comes from:
+
+| In the window | Source |
+|---|---|
+| name, kind, connected or not | `devices`, there today. "Asleep" is a guess: we only know that it is not connected. |
+| what it may do, and what is offered | `devices` (05d) |
+| where it stands (left, right, above, below) | `kvm` status and `kvm place`, there today |
+| last file with its time, progress of a transfer | `files` (`transfers`: `name`, `at`, `bytes`, `bytesDone`), there today |
+| last text that was copied, and on which device | **new, in 06**: only the start of it, only in memory, never logged, and not for what a password manager hides. Any program of the same user can read the clipboard anyway. |
+| forget a device | `unpair`, there today |
+| hear of changes without asking again and again | for 06 |
 
 ## Security
 
@@ -240,6 +279,7 @@ with `allow` and `deny`. How the window hears of changes is for 06.
 - **A paired but malicious device** can still send any packet: not allowed means dropped with a `debug` line that has
   the type and the device ID, never the content.
 - A device that was unpaired and is paired again on the same link starts with nothing: the record is new.
+- After `deny`, nothing more comes in on the lane once the link is closed, and that is before anything is waited for.
 - Any program of the same user can call `allow` on the control socket, as it can turn on features today.
 
 ## TwinDesk tests
@@ -257,25 +297,36 @@ with `allow` and `deny`. How the window hears of changes is for 06.
 - **`nothing_passes_that_is_not_allowed`** (unit, `devices.rs`): loops over the whole table, so a new feature is in it
   without a new line. For each feature and each of its types, in both directions: a paired device with everything
   except this feature gets nothing through (no event in any module, nothing written), and a device with only this
-  feature and its needs does. The second half shows that the first one tests something. It fails if a row has no
-  packet type at all, except `mdns`.
+  feature and its needs does. For what goes out it asks `may_send`; one more test does it over a real link, as the check
+  is in the task of the link. It fails if a row has no packet type at all, except `mdns`.
+- **A text shared by a device with `files` but without `clipboard`** does not reach the clipboard, also while another
+  device has `clipboard`. The loop cannot see this one.
 - Integration, `tests/allow.rs`, with the test peer: before pairing only ping is listed; after `allow` the link ends,
   the next one has the right lists, and the feature works; after `deny` it does not. Two peers with different choices
   at once.
 - Taken away while running: a file half-way (partial file gone), a held key (released), a pop-up and its icon (gone),
   the menu entry.
-- The lane: a device without a `kvm` right gets no answer to a ping on the UDP lane while another device may use it.
+- The lane: a device without a `kvm` right gets no answer to a ping on the UDP lane while another device may use it,
+  also right after `deny`. An edge to a computer that does not list `deskweave.kvm.enter` stays closed.
 - Costs nothing: after the last `deny`, and after unpairing the last allowed device, no lane socket, no clipboard
   backend.
 - Old settings: each row of the table of old and new programs; a phone does not get `kvm-receive`; a device with an
-  empty `allow` gets nothing; a damaged `allow` costs the choice, not the pairing.
+  empty `allow` gets nothing; a damaged `allow` costs the choice, not the pairing; a computer keeps `notifications`; a
+  device file that cannot be saved leaves `config.json` alone; a locked feature is taken over and works when the lock is
+  gone.
+- A change while the new link is starting: the link that stays has the new lists. The same after unpairing and pairing
+  on one link.
+- After `allow` for one device, another one keeps its link.
 - Policy: a locked feature cannot be allowed, can be denied, and is in no list.
-- CLI (05d): a name with a backtick or `|` is never in a printed command; no phone, no phone word in `features` and
+- CLI (05d): a name with a backtick or `|`, the name `--help` and a name that two devices have are never in a printed
+  command; no phone, no phone word in `features` and
   after pairing.
 - With the emulator (`interop-android.sh`): `allow` instead of `feature on`; the app offers to send files only after
   it, without a new pairing, and no longer after `deny`. With `kdeconnectd` the same for the clipboard.
-- Existing tests turn features on in `config.json`, mostly before they pair. A helper in `tests/common` writes a trust
-  record with `allow` before the start; tests that need a real pairing pair, allow, and connect again.
+- **Existing tests** keep their switches in `config.json`. With a device that was paired before the start, the
+  take-over above gives it the features. For those that pair live, only `RawLinkPeer::connect_and_pair_as` changes: pair,
+  `allow` over the socket, connect again with the same certificate (`files`, `kvm`, `notifications` and `payload` use
+  it). `clipboard` and `kvm_capture` pair in their own way and each need that in their own helper.
 
 ## Budgets
 
@@ -283,8 +334,8 @@ Existing limits stay: one thread, idle memory and CPU as now. The sizes are gues
 
 | PR | Program | Code without tests |
 |---|---|---|
-| 05c | under 30 KiB more | about 430 lines new, 190 away |
-| 05d | under 15 KiB more | about 190 new, 40 away |
+| 05c | under 30 KiB more | about 470 lines new, 190 away |
+| 05d | under 15 KiB more | about 170 new, 40 away |
 
 `scripts/budget.sh` measures "on" without a paired device; then nothing would run any more, and the row would be a
 lie. It has to write a trust record with `allow` (with the certificate of a second daemon, as it starts one for
@@ -297,7 +348,8 @@ lie. It has to write a trust record with `allow` (with the certificate of a seco
   `kvm/mod.rs` (the last three only for `LinkMsg::Send`); new `tests/allow.rs`, the helpers in `tests/common/`, the
   tests that turn features on; `scripts/budget.sh`, `interop-android.sh`, `interop-kdeconnect.sh`,
   `clipboard-desktop-test.sh`. Documents: `docs/architecture.md` section 5 (the layers), `docs/protocol.md` (the
-  lists), `docs/features.md`, `AGENTS.md` (the rule on the runtime switch).
+  lists), `docs/features.md` (all of it, with: "A link or text that a device shares is copied to your clipboard only if
+  this device may use `clipboard`"), `AGENTS.md` (the rule on the runtime switch).
 - **05d:** `features.rs`, `devices.rs`, `bin/deskweave.rs`, `tests/allow.rs`, `tests/features.rs`, `docs/features.md`.
 - `scripts/progress.py` needs no change: it reads every `###` entry with its number, in the order of the file, so also
   `08c` and `08d` at the end, and the titles `05c:` and `05d:` fit it.
@@ -308,25 +360,29 @@ their features gets a row in the table of words, and the lists are no longer "li
 ## Known limits
 
 - After each change the device is away for one to two seconds. The mouse comes home, and if several files are being
-  sent to it, the next one fails with "not connected". A phone that sleeps deeply may need `deskweave refresh`.
+  sent to it, the next one fails with "not connected".
+- If a phone sleeps through the close, its new connection can replace the old one: it has the new lists, but shows the old
+  buttons. `refresh` does not help, as it replaces the link too; Wi-Fi off and on at the phone does. Nothing gets past
+  the gate meanwhile. In the hands-on test: `deny` while the screen is off.
 - The app has one plugin for sharing. With only one of `files-receive` and `files-send` its button is there anyway,
   but what it sends goes nowhere. The word `files` gives both.
 - After unpairing, the other side keeps the old lists until the next link. The gate is closed at once.
 
 ## Questions for the owner
 
-1. **No switch for the whole computer any more?** `deskweave feature off clipboard` takes it from all devices, but
-   then nobody remembers which ones had it. Recommendation: yes, one choice in one place; a "pause" can come with the
+1. **No switch for the whole computer any more?** The price: after `feature off` or the emergency keys, each device has
+   to be allowed again, and only the log remembers which ones had it. Recommendation: yes, one choice in one place; a "pause" can come with the
    tray.
-2. **Are `kvm-send` and `kvm-receive` good words?** They are used everywhere now, but one has to think about the
-   direction. Recommendation: keep them, as each answer says it in a sentence, and the window shows only the sentence.
+2. **`control` and `be-controlled` as the words to type?** Until now they are `kvm-send` and `kvm-receive`, where one has
+   to think about the direction. The old ones still work. Recommendation: yes; it is cheap now and not later.
 3. **Do messages and calls (09) and the phone's screen (10) also wait until the parts for computers (11 to 14) are
    done?** They are the deepest phone parts. The roadmap has them before 11 for now. Recommendation: yes, move them
-   behind 14.
+   behind 14. 05c does not depend on it.
 
 ## Read, not tried
 
 - That the app loads its plugins again after the link was closed for 1.1 s, that its open page then shows the other
   buttons, and that it pairs well while our lists have only ping.
-- That a phone with its screen off comes back after one announcement. It does after a restart (02b, #33).
+- That a phone with its screen off comes back after one announcement to its address. It does after a restart (02b, #33).
+- That KDE Connect on a computer, like the phone, calls back when it is announced to while it is linked.
 - That closing a link never makes the portal on GNOME or KDE ask again: the capture stays open without a link (04b).

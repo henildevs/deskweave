@@ -90,7 +90,8 @@ features, and 05d shows only what fits the user's devices (`05c-choice-per-devic
 
 ### 06 Tray, settings window, autostart
 The `deskweave-ui` binary (Slint), the tray menu, starting at login, the feature switches
-(everything off by default), the first-run flow.
+(everything off by default), the first-run flow. The design is chosen: one block for each device. What
+it needs to know is listed in `05c-choice-per-device.md` ("For the window").
 - Behaviour: `linux/ui-*.js`, `linux/autostart.js`, `linux/settings.js`, `linux/store.js`,
   `docs/guide/getting-started.md`
 - Tests: `traymenu.js`, `linux-autostart.js`, `modules.js`, `lazy-features.js`, `welcome.js`,
