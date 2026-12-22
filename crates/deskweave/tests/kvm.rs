@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use common::{DaemonGuard, DaemonOptions, read_mode, wait_until};
+use common::{DaemonGuard, DaemonOptions, wait_until};
 use deskweave::kvm::lane::{self, EventKind, InputEvent, LaneBody, LaneKey, ScrollAxis, TlsRole};
 use deskweave::packet::{self, Packet};
 use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
@@ -169,12 +169,12 @@ fn require_specific(test_name: &str, expected: &str) -> bool {
     }
 }
 
-fn set_kvm_receive(daemon: &DaemonGuard, receive: bool) -> Value {
-    let mut args = Map::new();
-    args.insert("receive".to_owned(), json!(receive));
-    let resp = daemon.ipc_call("kvm", args);
-    assert!(resp.ok, "kvm ipc failed: {:?}", resp.error);
-    resp.result.expect("kvm result")
+/// Its devices may control this computer.
+fn start_daemon() -> DaemonGuard {
+    DaemonGuard::start(DaemonOptions {
+        allow: &["be-controlled"],
+        ..DaemonOptions::default()
+    })
 }
 
 fn get_kvm_status(daemon: &DaemonGuard) -> Value {
@@ -184,6 +184,9 @@ fn get_kvm_status(daemon: &DaemonGuard) -> Value {
 }
 
 struct PairedPeer {
+    id: String,
+    cert: (CertificateDer<'static>, PrivateKeyDer<'static>),
+    version: &'static rustls::SupportedProtocolVersion,
     rt: tokio::runtime::Runtime,
     reader: BufReader<tokio::io::ReadHalf<tokio_rustls::server::TlsStream<TcpStream>>>,
     writer: tokio::io::WriteHalf<tokio_rustls::server::TlsStream<TcpStream>>,
@@ -203,13 +206,39 @@ impl PairedPeer {
         peer_id: &str,
         version: &'static rustls::SupportedProtocolVersion,
     ) -> Self {
+        let cert = make_cert_with_cn(peer_id);
+        let mut peer = common::until_some("a link", || {
+            Self::try_connect(daemon, peer_id, &cert, version)
+        });
+        peer.pair(daemon);
+        if !daemon.allow.is_empty() {
+            daemon.choose("allow", peer_id, daemon.allow);
+            peer.connect_again(daemon);
+        }
+        peer
+    }
+
+    fn connect_again(&mut self, daemon: &DaemonGuard) {
+        *self = common::until_some("a new link", || {
+            Self::try_connect(daemon, &self.id, &self.cert, self.version)
+        });
+        daemon.wait_for_link(&self.id);
+    }
+
+    /// None if the daemon does not take the call.
+    fn try_connect(
+        daemon: &DaemonGuard,
+        peer_id: &str,
+        cert: &(CertificateDer<'static>, PrivateKeyDer<'static>),
+        version: &'static rustls::SupportedProtocolVersion,
+    ) -> Option<Self> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .enable_time()
             .build()
             .expect("build tokio rt");
 
-        let (cert_der, key_der) = make_cert_with_cn(peer_id);
+        let (cert_der, key_der) = (cert.0.clone(), cert.1.clone_key());
         #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let server_cfg = Arc::new(
@@ -234,7 +263,7 @@ impl PairedPeer {
             tcp.flush().await.expect("flush conn id");
 
             let acceptor = TlsAcceptor::from(server_cfg);
-            let mut tls = acceptor.accept(tcp).await.expect("tls accept");
+            let mut tls = acceptor.accept(tcp).await.ok()?;
 
             let mut exported = [0u8; lane::EXPORTER_LEN];
             tls.get_ref()
@@ -245,22 +274,18 @@ impl PairedPeer {
 
             let enc_id =
                 Packet::encrypted_identity(peer_id, "TestPeer", "desktop", &common::capabilities());
-            tls.write_all(&packet::encode(&enc_id))
-                .await
-                .expect("write enc id");
-            tls.flush().await.expect("flush enc id");
-            (tls, keys)
-        });
+            tls.write_all(&packet::encode(&enc_id)).await.ok()?;
+            tls.flush().await.ok()?;
+            Some((tls, keys))
+        })?;
 
         let (read_half, writer) = tokio::io::split(tls_stream);
         let mut reader = BufReader::new(read_half);
         let mut line = String::new();
-        rt.block_on(async {
-            reader
-                .read_line(&mut line)
-                .await
-                .expect("read daemon enc id");
-        });
+        let read = rt.block_on(reader.read_line(&mut line));
+        if !matches!(read, Ok(n) if n > 0) {
+            return None;
+        }
 
         let udp = UdpSocket::bind("127.0.0.1:0").expect("bind peer udp");
         udp.set_read_timeout(Some(Duration::from_secs(2)))
@@ -268,7 +293,10 @@ impl PairedPeer {
 
         let tx_key = LaneKey::new(&lane_keys.tx);
         let rx_key = LaneKey::new(&lane_keys.rx);
-        let mut peer = Self {
+        Some(Self {
+            id: peer_id.to_owned(),
+            cert: (cert.0.clone(), cert.1.clone_key()),
+            version,
             rt,
             reader,
             writer,
@@ -276,12 +304,11 @@ impl PairedPeer {
             rx_key,
             udp,
             tx_seq: 0,
-        };
-        peer.pair(daemon, peer_id);
-        peer
+        })
     }
 
-    fn pair(&mut self, daemon: &DaemonGuard, peer_id: &str) {
+    fn pair(&mut self, daemon: &DaemonGuard) {
+        let peer_id = &*self.id.clone();
         // Wait until daemon sees the peer, then pair it via CLI.
         wait_until("daemon sees peer", || daemon.find_device(peer_id).is_some());
         let out = daemon.run_cli(&["pair", peer_id]);
@@ -305,10 +332,17 @@ impl PairedPeer {
     fn ping(&mut self, lane_port: u16) -> u64 {
         self.send_lane(lane_port, &LaneBody::Ping { t_us: 424242 });
         let mut buf = [0u8; 128];
-        let (n, _) = self.udp.recv_from(&mut buf).expect("recv pong");
+        let (n, _) = self.udp.recv_from(&mut buf).expect("a PONG");
         let (seq, pong) = self.rx_key.open_body(&buf[..n]).expect("open pong");
         assert_eq!(pong, LaneBody::Pong { t_us: 424242 });
         seq
+    }
+
+    fn gets_no_pong(&mut self, lane_port: u16) -> bool {
+        self.send_lane(lane_port, &LaneBody::Ping { t_us: 1 });
+        let short = Some(Duration::from_millis(200));
+        self.udp.set_read_timeout(short).expect("timeout");
+        self.udp.recv_from(&mut [0u8; 64]).is_err()
     }
 
     fn udp_port(&self) -> u16 {
@@ -450,21 +484,22 @@ fn read_thread_count(pid: u32) -> usize {
 }
 
 #[test]
-fn kvm_default_off_and_persists_mode_0600() {
+fn kvm_is_off_until_a_device_may_use_it() {
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    let status = get_kvm_status(&daemon);
-    assert_eq!(status["receive"], false);
-    assert_eq!(status["backend"], "none");
-    assert_eq!(status["lanePort"], 0);
-    assert_eq!(status["sessions"], json!([]));
-
-    let cfg_path = daemon.config_dir.join("config.json");
-    let _ = set_kvm_receive(&daemon, false);
-    assert_eq!(read_mode(&cfg_path), 0o600);
-    let cfg: Value =
-        serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read cfg")).expect("json");
-    assert_eq!(cfg["kvm"]["receive"], false);
+    let is_off = || {
+        let status = get_kvm_status(&daemon);
+        assert_eq!(status["receive"], false);
+        assert_eq!(status["backend"], "none");
+        assert_eq!(status["lanePort"], 0);
+        assert_eq!(status["sessions"], json!([]));
+    };
+    is_off();
+    let _peer = PairedPeer::connect_and_pair(&daemon, "0023456789abcdef0123456789abcdef");
+    is_off();
+    let old = Map::from_iter([("receive".to_owned(), json!(true))]);
+    assert!(!daemon.ipc_call("kvm", old).ok, "a switch for all devices");
+    is_off();
 
     let status_off = daemon.run_cli(&["kvm"]);
     assert!(status_off.status.success());
@@ -479,8 +514,9 @@ fn kvm_x11_warp_move_button_and_key() {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    let status = set_kvm_receive(&daemon, true);
+    let mut daemon = start_daemon();
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "0123456789abcdef0123456789abcdef");
+    let status = get_kvm_status(&daemon);
     assert_eq!(status["backend"], "x11", "expected x11 backend: {status}");
     let daemon_port = u16::try_from(status["lanePort"].as_u64().expect("lanePort")).expect("u16");
     assert!(daemon_port > 0);
@@ -521,7 +557,6 @@ fn kvm_x11_warp_move_button_and_key() {
         .expect("focus window");
     conn.flush().expect("flush");
 
-    let mut peer = PairedPeer::connect_and_pair(&daemon, "0123456789abcdef0123456789abcdef");
     let lane_port = peer.enter_and_get_lane_port(1, "left", 0.5);
     assert_eq!(lane_port, daemon_port);
     x11_wait_mouse_near((1, expected_y), 1);
@@ -636,9 +671,7 @@ fn kvm_x11_link_loss_releases_held_key() {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    let status = set_kvm_receive(&daemon, true);
-    assert_eq!(status["backend"], "x11");
+    let mut daemon = start_daemon();
 
     let mut peer = PairedPeer::connect_and_pair(&daemon, "1123456789abcdef0123456789abcdef");
     let lane_port = peer.enter_and_get_lane_port(2, "left", 0.5);
@@ -673,52 +706,59 @@ fn kvm_x11_link_loss_releases_held_key() {
     let _ = daemon.stop();
 }
 
+/// Deny and unpair end the link at once, and the keys of its lane with it. The next link has new
+/// ones, so no number is used twice.
 #[cfg(target_os = "linux")]
 #[test]
-fn kvm_x11_unpair_releases_and_pairing_again_keeps_the_lane_counters() {
-    if !require_specific("kvm_x11_unpair_releases", "x11") {
+fn kvm_x11_a_device_that_loses_the_right_loses_the_lane() {
+    if !require_specific("kvm_x11_loses_the_lane", "x11") {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    set_kvm_receive(&daemon, true);
+    let mut daemon = start_daemon();
+    let mut other = PairedPeer::connect_and_pair(&daemon, "4223456789abcdef0123456789abcdef");
     let id = "4123456789abcdef0123456789abcdef";
     let mut peer = PairedPeer::connect_and_pair(&daemon, id);
-    let lane_port = peer.enter_and_get_lane_port(1, "left", 0.5);
-    let press = json!([
-        {"seq": 1, "moveSeq": 0, "fence": [0, 0], "key": {"code": 30, "pressed": true}},
-    ]);
-    let mut evs = Map::new();
-    evs.insert("route".to_owned(), json!(1));
-    evs.insert("events".to_owned(), press);
-    peer.send_packet(&Packet::new(packet::TYPE_KVM_EVENTS, evs));
-    wait_until("KEY_A is held on X11", || x11_key_pressed(30));
-    assert_eq!(peer.ping(lane_port), 1);
+    for args in [&["deny", id, "be-controlled"][..], &["unpair", id]] {
+        let lane_port = peer.enter_and_get_lane_port(1, "left", 0.5);
+        hold_key_a(&mut peer, 1);
+        assert_eq!(peer.ping(lane_port), 1);
+        assert!(daemon.run_cli(args).status.success());
+        // Unpairing is answered before the session ends.
+        wait_until("KEY_A is released", || !x11_key_pressed(30));
+        assert!(peer.gets_no_pong(lane_port), "right after {args:?}");
+        // The lane is still there for the other device, on the link that it had.
+        other.ping(lane_port);
 
-    assert!(daemon.run_cli(&["unpair", id]).status.success());
-    wait_until("KEY_A is released by unpairing", || !x11_key_pressed(30));
-    assert_eq!(peer.read_packet().packet_type, packet::TYPE_PAIR);
-
-    peer.pair(&daemon, id);
-    assert_eq!(peer.ping(lane_port), 2, "a nonce was used twice");
+        peer.connect_again(&daemon);
+        assert!(peer.gets_no_pong(lane_port), "a new link after {args:?}");
+        if args[0] == "unpair" {
+            peer.pair(&daemon);
+            assert!(peer.gets_no_pong(lane_port), "paired, but not allowed");
+        }
+        daemon.choose("allow", id, &["be-controlled"]);
+        peer.connect_again(&daemon);
+    }
     let _ = daemon.stop();
 }
 
-// The switch must fail safe: a setting that cannot be saved is no reason to go on receiving.
+// To take it away must fail safe: a choice that cannot be saved is no reason to go on receiving.
 #[cfg(target_os = "linux")]
 #[test]
-fn kvm_x11_receive_off_works_even_if_it_cannot_be_saved() {
-    if !require_specific("kvm_x11_receive_off_unsaved", "x11") {
+fn kvm_x11_denying_works_even_if_it_cannot_be_saved() {
+    if !require_specific("kvm_x11_deny_unsaved", "x11") {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    set_kvm_receive(&daemon, true);
-    common::break_config(&daemon);
+    let mut daemon = start_daemon();
+    let peer = PairedPeer::connect_and_pair(&daemon, "4323456789abcdef0123456789abcdef");
+    common::break_trust(&daemon);
 
-    let status = set_kvm_receive(&daemon, false);
-    assert_eq!(status["receive"], false);
-    assert!(status["warning"].is_string(), "the problem is reported");
+    let args = json!({ "id": peer.id, "features": ["be-controlled"] });
+    let answer = daemon.ipc_call("deny", args.as_object().expect("an object").clone());
+    let warning = answer.result.expect("a result")["warning"].clone();
+    assert!(warning.is_string(), "the problem is reported");
+    assert_eq!(get_kvm_status(&daemon)["receive"], false);
     let _ = daemon.stop();
 }
 
@@ -743,36 +783,12 @@ fn kvm_x11_stopping_the_daemon_releases_held_keys() {
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     // Xvfb resets, and forgets held keys, when its last client leaves.
     let _x11 = x11rb::rust_connection::RustConnection::connect(None).expect("x11");
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    set_kvm_receive(&daemon, true);
+    let mut daemon = start_daemon();
     let mut peer = PairedPeer::connect_and_pair(&daemon, "6123456789abcdef0123456789abcdef");
     peer.enter_and_get_lane_port(1, "left", 0.5);
     hold_key_a(&mut peer, 1);
     assert_eq!(daemon.stop().code(), Some(0));
     wait_until("KEY_A is released by stopping", || !x11_key_pressed(30));
-}
-
-// A link gets its keys once. Off must not forget how far its numbers went.
-#[cfg(target_os = "linux")]
-#[test]
-fn kvm_x11_receive_off_and_on_keeps_the_lane_counters() {
-    if !require_specific("kvm_x11_off_on", "x11") {
-        return;
-    }
-    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    set_kvm_receive(&daemon, true);
-    let mut peer = PairedPeer::connect_and_pair(&daemon, "7123456789abcdef0123456789abcdef");
-    let port = peer.enter_and_get_lane_port(1, "left", 0.5);
-    assert_eq!(peer.ping(port), 1);
-    hold_key_a(&mut peer, 1);
-    set_kvm_receive(&daemon, false);
-    assert!(!x11_key_pressed(30));
-    assert_eq!(peer.read_packet().packet_type, packet::TYPE_KVM_RETURN);
-    set_kvm_receive(&daemon, true);
-    let port = peer.enter_and_get_lane_port(2, "left", 0.5);
-    assert_eq!(peer.ping(port), 2, "a nonce was used twice");
-    let _ = daemon.stop();
 }
 
 #[cfg(target_os = "linux")]
@@ -782,10 +798,8 @@ fn kvm_x11_enter_is_answered_on_the_link_it_came_from() {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    set_kvm_receive(&daemon, true);
+    let mut daemon = start_daemon();
     let mut a = PairedPeer::connect_and_pair(&daemon, "8123456789abcdef0123456789abcdef");
-    std::thread::sleep(Duration::from_millis(600)); // one connection per address per 500 ms
     let mut b = PairedPeer::connect_and_pair(&daemon, "9123456789abcdef0123456789abcdef");
     assert!(a.enter_and_get_lane_port(1, "left", 0.5) > 0);
     assert!(b.enter_and_get_lane_port(1, "left", 0.5) > 0);
@@ -799,8 +813,7 @@ fn kvm_x11_silence_releases_a_held_key() {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    set_kvm_receive(&daemon, true);
+    let mut daemon = start_daemon();
     let mut peer = PairedPeer::connect_and_pair(&daemon, "a123456789abcdef0123456789abcdef");
     peer.enter_and_get_lane_port(1, "left", 0.5);
     hold_key_a(&mut peer, 1);
@@ -814,7 +827,7 @@ fn kvm_x11_silence_releases_a_held_key() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn kvm_x11_receive_on_survives_a_restart() {
+fn kvm_x11_a_choice_survives_a_restart() {
     if !require_specific("kvm_x11_restart", "x11") {
         return;
     }
@@ -822,17 +835,19 @@ fn kvm_x11_receive_on_survives_a_restart() {
     let tmp = DaemonGuard::new_temp();
     let dirs = ["config", "data", "run"].map(|n| tmp.path().join(n));
     let [c, d, r] = dirs;
-    fs::create_dir_all(&c).expect("mkdir");
-    fs::write(
-        c.join("config.json"),
-        r#"{"deviceName":"K","mdns":false,"kvm":{"receive":true}}"#,
-    )
-    .expect("config");
-    let opts = DaemonOptions {
-        mdns: true,
-        ..DaemonOptions::default()
+    let start = || {
+        let opts = DaemonOptions {
+            allow: &["be-controlled"],
+            ..DaemonOptions::default()
+        };
+        let own = DaemonGuard::new_temp();
+        DaemonGuard::start_with_dirs(own, opts, c.clone(), d.clone(), r.clone())
     };
-    let mut daemon = DaemonGuard::start_with_dirs(tmp, opts, c, d, r);
+    let mut daemon = start();
+    let peer = PairedPeer::connect_and_pair(&daemon, "4423456789abcdef0123456789abcdef");
+    drop(peer);
+    let _ = daemon.stop();
+    let mut daemon = start();
     wait_until("the X11 backend is open", || {
         get_kvm_status(&daemon)["backend"] == "x11"
     });
@@ -847,21 +862,14 @@ fn kvm_x11_tls12_link_has_no_lane_but_still_drives() {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    let status = set_kvm_receive(&daemon, true);
+    let mut daemon = start_daemon();
     let id = "5123456789abcdef0123456789abcdef";
     let mut peer = PairedPeer::connect_with(&daemon, id, &rustls::version::TLS12);
+    let status = get_kvm_status(&daemon);
     assert_eq!(peer.enter_and_get_lane_port(1, "left", 0.5), 0);
 
     let port = u16::try_from(status["lanePort"].as_u64().expect("lanePort")).expect("u16");
-    peer.send_lane(port, &LaneBody::Ping { t_us: 1 });
-    peer.udp
-        .set_read_timeout(Some(Duration::from_millis(200)))
-        .expect("timeout");
-    assert!(
-        peer.udp.recv_from(&mut [0u8; 64]).is_err(),
-        "no lane, no PONG"
-    );
+    assert!(peer.gets_no_pong(port), "no lane, no PONG");
 
     let (_w, h) = x11_screen_size();
     let y = ((h - 1) as f64 * 0.5).round() as i32;
@@ -880,9 +888,7 @@ fn kvm_lane_security_and_tls_fallback() {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    let status = set_kvm_receive(&daemon, true);
-    assert_eq!(status["backend"], "x11");
+    let mut daemon = start_daemon();
 
     let (_w, h) = x11_screen_size();
     let expected_y = ((h - 1) as f64 * 0.5).round() as i32;
@@ -1001,12 +1007,14 @@ fn kvm_wayland_wlroots_starts_cleanly_and_stays_single_threaded() {
         .any(|s| s["capabilities"].as_u64().is_some_and(|c| c & 0x2 != 0));
 
     let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "3123456789abcdef0123456789abcdef");
     let started = Instant::now();
-    let status = set_kvm_receive(&daemon, true);
+    daemon.choose("allow", &peer.id, &["be-controlled"]);
     let elapsed = started.elapsed();
+    let status = get_kvm_status(&daemon);
     assert!(
         elapsed < Duration::from_secs(2),
-        "kvm receive on took too long ({elapsed:?}): {status}"
+        "allow took too long ({elapsed:?}): {status}"
     );
     assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
 
@@ -1037,7 +1045,7 @@ fn kvm_wayland_wlroots_starts_cleanly_and_stays_single_threaded() {
         "expected wlroots backend on sway seat with keyboard: {status}"
     );
 
-    let mut peer = PairedPeer::connect_and_pair(&daemon, "3123456789abcdef0123456789abcdef");
+    peer.connect_again(&daemon);
     let lane_port = peer.enter_and_get_lane_port(1, "left", 0.5);
     assert!(lane_port > 0);
     peer.send_lane(
@@ -1106,7 +1114,9 @@ fn without_portal_support_a_wayland_session_says_so() {
         wayland_display: Some("/nonexistent/wayland-0".to_owned()),
         ..DaemonOptions::default()
     });
-    let status = set_kvm_receive(&daemon, true);
+    let peer = PairedPeer::connect_and_pair(&daemon, "3223456789abcdef0123456789abcdef");
+    daemon.choose("allow", &peer.id, &["be-controlled"]);
+    let status = get_kvm_status(&daemon);
     assert_eq!(status["backend"], "none", "{status}");
     let reason = status["reason"].as_str().unwrap_or("");
     assert!(reason.contains("built without portal support"), "{status}");
@@ -1240,10 +1250,10 @@ fn kvm_macos_a_push_at_the_edge_gives_the_pointer_back() {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    let status = set_kvm_receive(&daemon, true);
-    assert_eq!(status["backend"], "macos", "no permission? {status}");
+    let mut daemon = start_daemon();
     let mut peer = PairedPeer::connect_and_pair(&daemon, "5123456789abcdef0123456789abcdef");
+    let status = get_kvm_status(&daemon);
+    assert_eq!(status["backend"], "macos", "no permission? {status}");
 
     // To the bottom right corner, then 600 px back: towards the edge, but not at it.
     for (route, step) in [(1, (100, 100)), (2, (-10, 0))] {

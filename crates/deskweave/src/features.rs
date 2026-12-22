@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Every feature of the program, and the one gate that decides whether it runs. A feature is
+//! Every feature of the program, and the one gate that decides which device may use it. A feature is
 //! declared here and nowhere else.
 
 use std::cell::RefCell;
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::identity::Config;
 use crate::packet;
+use crate::trust::{TrustStore, TrustedDevice};
 
 pub const MDNS: &str = "mdns";
 pub const CLIPBOARD: &str = "clipboard";
@@ -23,14 +24,14 @@ pub const NOTIFICATIONS_RECEIVE: &str = "notifications-receive";
 
 pub struct Feature {
     pub id: &'static str,
-    /// The key in `config.json` that holds its switch. What a feature needs is in the same one.
+    /// The key of its settings in `config.json`. What a feature needs is in the same one.
     pub section: &'static str,
     built: bool,
     needs: &'static [&'static str],
-    /// The packet types it adds to our capability lists.
+    /// The packet types that a device may send, or get, if it may use this. No other one passes.
     incoming: &'static [&'static str],
     outgoing: &'static [&'static str],
-    /// Its switch. The default is the one of [`Config`].
+    /// Where a module looks whether it runs. The default is the one of [`Config`].
     switch: fn(&mut Config) -> &mut bool,
 }
 
@@ -131,6 +132,16 @@ static FEATURES: &[Feature] = &[
     },
 ];
 
+/// What people type, and the features it stands for. A word never gets another feature later: what
+/// somebody allowed must not start to mean more.
+pub const WORDS: &[(&str, &[&str])] = &[
+    (CLIPBOARD, &[CLIPBOARD, CLIPBOARD_IMAGES]),
+    ("files", &[FILES_RECEIVE, FILES_SEND]),
+    ("control", &[KVM_SEND]),
+    ("be-controlled", &[KVM_RECEIVE]),
+    ("notifications", &[NOTIFICATIONS_RECEIVE]),
+];
+
 /// Why a feature cannot be changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal(pub ErrorCode, pub String);
@@ -147,14 +158,22 @@ pub enum Policy {
 /// The features that this program has.
 #[derive(Default)]
 pub struct Features {
-    /// The user's choices, as saved. A policy never changes them.
+    /// The user's settings, as saved. A policy never changes them. Of the switches only `mdns`
+    /// counts: the others are those of an older version, see [`Self::old_switches`].
     stored: RefCell<Config>,
     policy: Policy,
 }
 
 pub fn find(id: &str) -> Result<&'static Feature, Refusal> {
-    let unknown = || Refusal(ErrorCode::NotFound, format!("unknown feature '{id}'"));
-    FEATURES.iter().find(|f| f.id == id).ok_or_else(unknown)
+    FEATURES.iter().find(|f| f.id == id).ok_or_else(|| {
+        let words: Vec<&str> = WORDS.iter().map(|w| w.0).collect();
+        let msg = format!("unknown feature '{id}'; there are: {}", words.join(", "));
+        Refusal(ErrorCode::NotFound, msg)
+    })
+}
+
+fn has(device: &TrustedDevice, id: &str) -> bool {
+    device.allow.iter().flatten().any(|allowed| allowed == id)
 }
 
 impl Features {
@@ -178,15 +197,44 @@ impl Features {
         *self.stored.borrow_mut() = config;
     }
 
-    /// The settings to use, and the gate: the user's, with every switch off that is locked or not
-    /// built. A switch stays on if only something it needs is off.
-    pub fn config(&self) -> Config {
+    /// The gate: whether this paired device may use a feature. It is built, not locked and allowed,
+    /// and so is all it needs. Everything that comes from a device or goes to it asks this.
+    pub fn allows(&self, device: &TrustedDevice, id: &str) -> bool {
+        self.check(id).is_ok_and(|f| {
+            has(device, f.id) && f.needs.iter().all(|need| self.allows(device, need))
+        })
+    }
+
+    fn allowed(&self, device: &TrustedDevice) -> impl Iterator<Item = &'static Feature> {
+        FEATURES.iter().filter(|f| self.allows(device, f.id))
+    }
+
+    /// Whether we take this packet type from the device. One that is in no feature: never.
+    pub fn may_receive(&self, device: &TrustedDevice, packet_type: &str) -> bool {
+        self.allowed(device)
+            .any(|f| f.incoming.contains(&packet_type))
+    }
+
+    /// The same for what we send to it.
+    pub fn may_send(&self, device: &TrustedDevice, packet_type: &str) -> bool {
+        self.allowed(device)
+            .any(|f| f.outgoing.contains(&packet_type))
+    }
+
+    /// The settings to use. A feature runs if at least one paired device may use it, and only the
+    /// computers that we may control are neighbours.
+    pub fn config(&self, trust: &TrustStore) -> Config {
         let mut config = self.stored();
         for f in FEATURES {
-            if self.refusal(f).is_some() {
-                *(f.switch)(&mut config) = false;
-            }
+            let runs = if f.id == MDNS {
+                config.mdns && self.refusal(f).is_none()
+            } else {
+                trust.iter().any(|device| self.allows(device, f.id))
+            };
+            *(f.switch)(&mut config) = runs;
         }
+        let may_control = |id: &str| trust.get(id).is_some_and(|d| self.allows(d, KVM_SEND));
+        config.kvm.neighbours.retain(|_, id| may_control(id));
         config
     }
 
@@ -209,10 +257,6 @@ impl Features {
         }
     }
 
-    fn is_switched_on(&self, f: &Feature) -> bool {
-        *(f.switch)(&mut self.stored.borrow_mut())
-    }
-
     /// Whether the feature is built and not locked, and so is all it needs.
     pub fn check(&self, id: &str) -> Result<&'static Feature, Refusal> {
         let f = find(id)?;
@@ -225,53 +269,55 @@ impl Features {
         Ok(f)
     }
 
-    /// Built, switched on, not locked, and everything it needs runs.
-    fn runs(&self, id: &str) -> bool {
-        self.check(id)
-            .is_ok_and(|f| self.is_switched_on(f) && f.needs.iter().all(|need| self.runs(need)))
-    }
-
-    /// Sets one switch in `config`, and returns its feature. A locked one can be switched off.
-    pub fn switch(
-        &self,
-        config: &mut Config,
-        id: &str,
-        on: bool,
-    ) -> Result<&'static Feature, Refusal> {
-        let f = match find(id)? {
-            f if f.built && !on => f,
-            _ => self.check(id)?,
+    /// The features that a word or an ID stands for. To allow: only those that can be used, with
+    /// what they need. To deny: all of them, also a locked one.
+    pub fn choose(&self, word: &str, on: bool) -> Result<Vec<&'static str>, Refusal> {
+        let ids = match WORDS.iter().find(|w| w.0 == word) {
+            Some((_, ids)) => ids.to_vec(),
+            None => vec![find(word).map(|f| f.id).and_then(|id| match id {
+                MDNS => Err(Refusal(
+                    ErrorCode::BadArgs,
+                    "'mdns' is not for one device".to_owned(),
+                )),
+                id => Ok(id),
+            })?],
         };
-        *(f.switch)(config) = on;
-        Ok(f)
-    }
-
-    /// Like [`Self::switch`], and turns on what the feature needs. Returns what that was.
-    pub fn switch_with_needs(
-        &self,
-        config: &mut Config,
-        id: &str,
-        on: bool,
-    ) -> Result<Vec<&'static str>, Refusal> {
-        let f = self.switch(config, id, on)?;
-        let mut also = Vec::new();
-        if on {
-            for need in f.needs {
-                if !*(find(need)?.switch)(config) {
-                    also.push(*need);
+        if !on {
+            return Ok(ids);
+        }
+        let mut chosen = Vec::new();
+        let mut why_not = None;
+        for id in ids {
+            match self.check(id) {
+                Ok(f) => {
+                    let ids = f.needs.iter().copied().chain([id]);
+                    let new: Vec<_> = ids.filter(|id| !chosen.contains(id)).collect();
+                    chosen.extend(new);
                 }
-                also.extend(self.switch_with_needs(config, need, true)?);
+                Err(refusal) => why_not = why_not.or(Some(refusal)),
             }
         }
-        Ok(also)
+        match why_not {
+            Some(refusal) if chosen.is_empty() => Err(refusal),
+            _ => Ok(chosen),
+        }
     }
 
-    /// The packet types of every feature that can be turned on, on or not: a peer learns them only
-    /// when a link starts. KDE Connect ignores empty lists, so ping is always there.
-    pub fn capabilities(&self) -> packet::Capabilities {
+    /// The switches of a version in which each counted for all devices: those that are on, and the
+    /// settings without them. A policy does not count: its lock may be lifted later.
+    pub fn old_switches(&self) -> (Vec<&'static Feature>, Config) {
+        let mut config = self.stored();
+        let old = FEATURES.iter().filter(|f| f.id != MDNS);
+        let on = old.filter(|f| std::mem::take((f.switch)(&mut config)));
+        (on.collect(), config)
+    }
+
+    /// The packet types that we list for a device: only ping, and what a paired one may use. KDE
+    /// Connect ignores empty lists, so ping is always there.
+    pub fn capabilities(&self, device: Option<&TrustedDevice>) -> packet::Capabilities {
         let types = |list: fn(&Feature) -> &'static [&'static str]| {
-            let available = FEATURES.iter().filter(|f| self.check(f.id).is_ok());
-            let types = available.flat_map(|f| list(f).iter().copied());
+            let allowed = device.into_iter().flat_map(|device| self.allowed(device));
+            let types = allowed.flat_map(|f| list(f).iter().copied());
             std::iter::once(packet::TYPE_PING).chain(types).collect()
         };
         packet::Capabilities {
@@ -280,48 +326,73 @@ impl Features {
         }
     }
 
-    /// The answer of the control command `features`.
-    pub fn list(&self) -> Value {
-        let features: Vec<Value> = FEATURES
-            .iter()
-            .map(|f| {
-                let on = self.is_switched_on(f);
-                let state = if !f.built {
-                    "not-built"
-                } else if self.is_locked(f) {
-                    "locked"
-                } else if !on {
-                    "off"
-                } else if self.runs(f.id) {
-                    "on"
-                } else {
-                    "needs"
-                };
-                json!({ "id": f.id, "on": on, "state": state, "needs": f.needs })
-            })
-            .collect();
-        json!({ "features": features })
+    fn state<'a>(
+        &self,
+        f: &Feature,
+        devices: impl Iterator<Item = &'a TrustedDevice>,
+    ) -> &'static str {
+        if !f.built {
+            return "not-built";
+        }
+        if self.is_locked(f) {
+            return "locked";
+        }
+        let mut state = "off";
+        for device in devices.filter(|device| has(device, f.id)) {
+            if self.allows(device, f.id) {
+                return "on";
+            }
+            state = "needs";
+        }
+        state
+    }
+
+    /// The state of each feature for one device.
+    pub fn of_device(&self, device: &TrustedDevice) -> Value {
+        let features = FEATURES.iter().filter(|f| f.id != MDNS);
+        let state = |f: &Feature| json!(self.state(f, std::iter::once(device)));
+        Value::Object(features.map(|f| (f.id.to_owned(), state(f))).collect())
+    }
+
+    /// The answer of the control command `features`: on is what at least one device may use.
+    pub fn list(&self, trust: &TrustStore) -> Value {
+        let mdns = self.stored.borrow().mdns;
+        let entry = |f: &Feature| {
+            let on = match f.id {
+                MDNS => mdns,
+                id => trust.iter().any(|device| has(device, id)),
+            };
+            let state = match self.state(f, trust.iter()) {
+                "off" if f.id == MDNS && mdns => "on",
+                state => state,
+            };
+            json!({ "id": f.id, "on": on, "state": state, "needs": f.needs })
+        };
+        json!({ "features": FEATURES.iter().map(entry).collect::<Vec<_>>() })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trust::tests::device;
 
-    fn features(ids: &[&str], locked: &[&str]) -> Features {
-        let mut config = Config {
-            mdns: false,
-            ..Config::default()
-        };
-        for id in ids {
-            *(find(id).expect("feature").switch)(&mut config) = true;
-        }
+    fn features(locked: &[&str]) -> Features {
         let locked = locked.iter().map(|id| (*id).to_owned()).collect();
-        Features::new(config, Policy::Off(locked))
+        Features::new(Config::default(), Policy::Off(locked))
     }
 
-    fn state(f: &Features, id: &str) -> String {
-        let list = f.list();
+    /// Paired devices with these choices. Their files are gone with the folder.
+    fn paired(devices: &[(&str, &[&str])]) -> TrustStore {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut trust = TrustStore::load(tmp.path()).expect("load");
+        for (id, allow) in devices {
+            trust.save(device(id, allow)).expect("save");
+        }
+        trust
+    }
+
+    fn state(list: &Value, id: &str) -> String {
         let all = list["features"].as_array().expect("list");
         let entry = all.iter().find(|e| e["id"] == id).expect("entry");
         entry["state"].as_str().expect("state").to_owned()
@@ -331,15 +402,13 @@ mod tests {
     fn the_table_is_consistent() {
         let mut defaults = Config::default();
         for f in FEATURES {
-            assert_eq!(
-                *(f.switch)(&mut defaults),
-                f.id == MDNS,
-                "default of {}",
-                f.id
-            );
+            let default = *(f.switch)(&mut defaults);
+            assert_eq!(default, f.id == MDNS, "default of {}", f.id);
             for need in f.needs {
                 assert_eq!(find(need).expect("known").section, f.section);
             }
+            let words = WORDS.iter().filter(|w| w.1.contains(&f.id)).count();
+            assert_eq!(words, usize::from(f.id != MDNS), "words for {}", f.id);
         }
     }
 
@@ -347,27 +416,32 @@ mod tests {
     fn unknown_features_are_not_found() {
         let err = Features::default().check("nope").err().expect("error");
         assert_eq!(err.0, ErrorCode::NotFound);
+        assert_eq!(
+            err.1,
+            "unknown feature 'nope'; there are: clipboard, files, control, be-controlled, \
+             notifications"
+        );
     }
 
     #[test]
     #[cfg(not(feature = "clipboard"))]
     fn a_feature_that_is_not_built_never_runs() {
-        let f = features(&[CLIPBOARD], &[]);
-        assert!(!f.runs(CLIPBOARD) && !f.config().clipboard.sync);
-        assert_eq!(state(&f, CLIPBOARD), "not-built");
-        let err = f
-            .switch(&mut f.stored(), CLIPBOARD, true)
-            .err()
-            .expect("error");
+        let f = features(&[]);
+        let trust = paired(&[("a", &[CLIPBOARD])]);
+        let device = trust.get("a").expect("paired");
+        assert!(!f.allows(device, CLIPBOARD) && !f.config(&trust).clipboard.sync);
+        assert_eq!(state(&f.list(&trust), CLIPBOARD), "not-built");
+        let err = f.choose("clipboard", true).expect_err("not built");
         assert_eq!(err.1, "feature 'clipboard' is not built into this program");
+        assert!(f.choose("clipboard", false).is_ok());
     }
 
     #[test]
     #[cfg(feature = "clipboard")]
     fn the_gate() {
-        // switched on, locked: runs clipboard, runs images, states
+        // allowed, locked: may use clipboard, may use images, states
         let both = &[CLIPBOARD, CLIPBOARD_IMAGES][..];
-        for (on, locked, runs, states) in [
+        for (allow, locked, uses, states) in [
             (&[][..], &[][..], (false, false), ("off", "off")),
             (&[CLIPBOARD], &[], (true, false), ("on", "off")),
             (&[CLIPBOARD_IMAGES], &[], (false, false), ("off", "needs")),
@@ -375,62 +449,126 @@ mod tests {
             (both, &[CLIPBOARD], (false, false), ("locked", "needs")),
             (both, &[CLIPBOARD_IMAGES], (true, false), ("on", "locked")),
             (both, &["other"], (true, true), ("on", "on")),
+            (
+                &["Clipboard", "clip", "", "nope"],
+                &[],
+                (false, false),
+                ("off", "off"),
+            ),
         ] {
-            let f = features(on, locked);
-            let case = format!("on {on:?}, locked {locked:?}");
-            assert_eq!(
-                (f.runs(CLIPBOARD), f.runs(CLIPBOARD_IMAGES)),
-                runs,
-                "{case}"
-            );
-            let got = (state(&f, CLIPBOARD), state(&f, CLIPBOARD_IMAGES));
+            let f = features(locked);
+            let case = format!("allowed {allow:?}, locked {locked:?}");
+            let trust = paired(&[("a", &[]), ("b", allow)]);
+            let [a, b] = ["a", "b"].map(|id| trust.get(id).expect("paired"));
+            let may = |device| {
+                (
+                    f.allows(device, CLIPBOARD),
+                    f.allows(device, CLIPBOARD_IMAGES),
+                )
+            };
+            assert_eq!((may(a), may(b)), ((false, false), uses), "{case}");
+            let config = f.config(&trust).clipboard;
+            assert_eq!((config.sync, config.images), uses, "{case}");
+            let list = f.list(&trust);
+            let got = (state(&list, CLIPBOARD), state(&list, CLIPBOARD_IMAGES));
             assert_eq!((got.0.as_str(), got.1.as_str()), states, "{case}");
-            // A policy never changes what is saved.
-            assert_eq!(f.stored().clipboard.sync, on.contains(&CLIPBOARD));
-            let locked_off = locked.contains(&CLIPBOARD);
-            assert_eq!(
-                f.config().clipboard.sync,
-                on.contains(&CLIPBOARD) && !locked_off
-            );
+            let of_b = f.of_device(b);
+            assert_eq!(of_b[CLIPBOARD], states.0, "{case}");
+            assert_eq!(of_b[CLIPBOARD_IMAGES], states.1, "{case}");
         }
-        let all_off = Features::new(features(both, &[]).stored(), Policy::AllOff);
-        assert!(FEATURES.iter().all(|f| !all_off.runs(f.id)));
+        let all_off = Features::new(Config::default(), Policy::AllOff);
+        let all: Vec<&str> = FEATURES.iter().map(|f| f.id).collect();
+        let device = device("a", &all);
+        assert!(all.iter().all(|id| !all_off.allows(&device, id)));
+    }
+
+    // TwinDesk's consent.test.js: each device, each feature and each direction on its own, and
+    // `any`.
+    #[test]
+    #[cfg(all(feature = "clipboard", feature = "files"))]
+    fn devices_with_different_choices() {
+        let f = features(&[]);
+        let trust = paired(&[("a", &[FILES_RECEIVE]), ("b", &[FILES_SEND, CLIPBOARD])]);
+        let [a, b] = ["a", "b"].map(|id| trust.get(id).expect("paired"));
+        let share = packet::TYPE_SHARE;
+        assert!(f.may_receive(a, share) && !f.may_send(a, share));
+        assert!(!f.may_receive(b, share) && f.may_send(b, share));
+        assert!(f.may_send(b, packet::TYPE_CLIPBOARD) && !f.may_send(a, packet::TYPE_CLIPBOARD));
+        let config = f.config(&trust);
+        assert!(config.files.receive && config.files.send && config.clipboard.sync);
+        assert!(!config.clipboard.images && !config.kvm.send && !config.notifications.receive);
+        // What is in no feature never passes, and the list for each has only its own types.
+        assert!(!f.may_receive(b, "kdeconnect.runcommand") && !f.may_send(b, "kdeconnect.sms"));
+        assert_eq!(
+            f.capabilities(Some(a)).incoming,
+            [packet::TYPE_PING, share, packet::TYPE_SHARE_UPDATE]
+        );
+        assert_eq!(f.capabilities(Some(a)).outgoing, [packet::TYPE_PING]);
+        let nobody = f.capabilities(None);
+        assert_eq!(
+            (nobody.incoming, nobody.outgoing),
+            (vec![packet::TYPE_PING], vec![packet::TYPE_PING])
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg(feature = "kvm")]
+    fn only_a_computer_that_we_may_control_is_a_neighbour() {
+        let mut config = Config::default();
+        let places = [("left", "a"), ("right", "b"), ("top", "gone")];
+        let places = places.map(|(edge, id)| (edge.to_owned(), id.to_owned()));
+        config.kvm.neighbours = places.into();
+        let f = Features::new(config, Policy::None);
+        let trust = paired(&[("a", &[KVM_RECEIVE]), ("b", &[KVM_SEND])]);
+        let kvm = f.config(&trust).kvm;
+        assert!(kvm.receive && kvm.send);
+        assert_eq!(
+            kvm.neighbours,
+            [("right".to_owned(), "b".to_owned())].into()
+        );
+        assert_eq!(f.stored().kvm.neighbours.len(), 3, "the places are kept");
     }
 
     #[test]
     #[cfg(feature = "clipboard")]
-    fn turning_on_brings_what_is_needed_or_changes_nothing() {
-        let f = features(&[], &[]);
-        let mut config = f.stored();
-        let also = f.switch_with_needs(&mut config, CLIPBOARD_IMAGES, true);
-        assert_eq!(also, Ok(vec![CLIPBOARD]));
-        assert!(config.clipboard.sync && config.clipboard.images);
-        let again = f.switch_with_needs(&mut config, CLIPBOARD_IMAGES, true);
-        assert_eq!(again, Ok(vec![]));
-        // Off leaves the others alone, so the images come back with the clipboard.
+    fn words_and_ids() {
+        let f = features(&[]);
+        let both = Ok(vec![CLIPBOARD, CLIPBOARD_IMAGES]);
+        for on in [true, false] {
+            assert_eq!(f.choose("clipboard", on), both);
+            assert_eq!(
+                f.choose("nope", on).expect_err("unknown").0,
+                ErrorCode::NotFound
+            );
+            assert_eq!(
+                f.choose(MDNS, on).expect_err("no choice").0,
+                ErrorCode::BadArgs
+            );
+        }
+        assert_eq!(f.choose(CLIPBOARD_IMAGES, true), both, "with what it needs");
         assert_eq!(
-            f.switch_with_needs(&mut config, CLIPBOARD, false),
-            Ok(vec![])
+            f.choose(CLIPBOARD_IMAGES, false),
+            Ok(vec![CLIPBOARD_IMAGES])
         );
-        assert!(!config.clipboard.sync && config.clipboard.images);
 
-        let f = features(&[], &[CLIPBOARD]);
-        let mut config = f.stored();
-        let Refusal(code, msg) = f
-            .switch_with_needs(&mut config, CLIPBOARD_IMAGES, true)
-            .expect_err("locked need");
-        assert_eq!(code, ErrorCode::BadState);
-        assert_eq!(
-            msg,
-            "feature 'clipboard' is turned off by your administrator"
-        );
-        assert!(config == f.stored());
-        assert!(f.switch(&mut config, CLIPBOARD, false).is_ok());
+        // A locked feature cannot be allowed, and can be denied.
+        let f = features(&[CLIPBOARD_IMAGES]);
+        assert_eq!(f.choose("clipboard", true), Ok(vec![CLIPBOARD]));
+        assert_eq!(f.choose("clipboard", false), both);
+        let locked = |id: &str| format!("feature '{id}' is turned off by your administrator");
+        let f = features(&[CLIPBOARD]);
+        for word in ["clipboard", CLIPBOARD_IMAGES] {
+            let Refusal(code, msg) = f.choose(word, true).expect_err("locked");
+            assert_eq!((code, msg), (ErrorCode::BadState, locked(CLIPBOARD)));
+        }
     }
 
     #[test]
-    fn capabilities_hold_what_can_be_turned_on() {
-        let none = Features::new(Config::default(), Policy::AllOff).capabilities();
+    fn capabilities_hold_what_the_device_may_use() {
+        let all: Vec<&str> = FEATURES.iter().map(|f| f.id).collect();
+        let device = device("a", &all);
+        let none = Features::new(Config::default(), Policy::AllOff).capabilities(Some(&device));
         assert_eq!(none.incoming, ["kdeconnect.ping"]);
         assert_eq!(none.outgoing, ["kdeconnect.ping"]);
 
@@ -477,12 +615,12 @@ mod tests {
                 "kdeconnect.notification.action",
             ]);
         }
-        let all = features(&[], &[]).capabilities();
+        let all = features(&[]).capabilities(Some(&device));
         assert_eq!(all.outgoing, outgoing);
         assert_eq!(all.incoming, incoming);
 
         // Without the clipboard there are no images either.
-        let caps = features(&[], &[CLIPBOARD]).capabilities();
+        let caps = features(&[CLIPBOARD]).capabilities(Some(&device));
         assert!(!caps.incoming.iter().any(|t| t.contains("clipboard")));
     }
 }

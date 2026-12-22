@@ -2,12 +2,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::rc::Rc;
 use std::time::Instant;
 
 use log::{debug, info, warn};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 
+use crate::features::{self, Features};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
@@ -15,7 +18,7 @@ use crate::limits::{AnnouncedCalls, Claim, PairFailures, RateLimiter};
 use crate::netif::is_local;
 #[cfg(feature = "notifications")]
 use crate::notify::Notifications;
-use crate::packet::{self, Packet};
+use crate::packet::{self, Capabilities, Packet};
 use crate::pairing::{PairEffect, PairingMachine};
 use crate::tls;
 use crate::trust::{TrustStore, TrustedDevice, der_to_cert_pem};
@@ -27,7 +30,10 @@ type RawLaneKeys = std::convert::Infallible;
 pub const MAX_UNPAIRED_LINKS: usize = 42;
 
 pub enum LinkMsg {
-    Send(Vec<u8>),
+    /// The link sends it only if the device may get it.
+    Send(Packet),
+    /// Ends the link. Dropping the registry's sender may not be enough: a transfer has one too.
+    Close,
     StartPairTimer,
     StopPairTimer,
 }
@@ -56,10 +62,12 @@ pub enum FilesEvent {
         peer_ip: IpAddr,
         packet: Packet,
     },
-    Unpaired {
+    /// The device may not send us files any more, or not get any. Also when it is unpaired.
+    NotAllowed {
         device_id: String,
+        feature: &'static str,
     },
-    PairedOrRenamed,
+    Renamed,
 }
 
 pub enum KvmEvent {
@@ -67,8 +75,10 @@ pub enum KvmEvent {
         device_id: String,
         link_id: u64,
         peer_ip: IpAddr,
-        /// `None`: this link has no lane, or its keys were handed over before.
+        /// `None`: this link has no lane.
         lane_keys: Option<RawLaneKeys>,
+        /// We may control it, and it lets us.
+        takes_enter: bool,
         /// Weak: the link ends when the registry drops its sender.
         tx: WeakUnboundedSender<LinkMsg>,
     },
@@ -89,8 +99,8 @@ pub struct ActiveLink {
     pub id: u64,
     pub tx: UnboundedSender<LinkMsg>,
     pub addr: SocketAddr,
-    /// Taken when the device is first ready for KVM.
-    pub lane_keys: Option<RawLaneKeys>,
+    /// The lists that this link was sent. `None`: they count no more, the device was unpaired.
+    listed: Option<Capabilities>,
 }
 
 pub struct DeviceEntry {
@@ -116,12 +126,17 @@ pub struct LinkMeta {
     pub cert_der: Vec<u8>,
     pub addr: SocketAddr,
     pub incoming_capabilities: HashSet<String>,
+    /// The lists that we sent.
+    pub listed: Capabilities,
     pub lane_keys: Option<RawLaneKeys>,
 }
 
 pub struct Registry {
     pub devices: HashMap<String, DeviceEntry>,
     pub trust: TrustStore,
+    features: Rc<Features>,
+    /// Told when a device is unpaired: maybe something needs to run no more.
+    pub unpaired: Rc<Notify>,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
     pub tcp_ip_limiter: RateLimiter<IpAddr>,
     pub device_id_limiter: RateLimiter<Claim>,
@@ -142,8 +157,6 @@ pub struct Registry {
     kvm_tx: Option<UnboundedSender<KvmEvent>>,
     #[cfg(feature = "notifications")]
     pub notifications: Notifications,
-    /// The packet types we take, for as long as the program runs.
-    incoming_types: Vec<&'static str>,
 }
 
 /// The address, if `announce_targets` could ever use it. Another one (public, or of Tailscale)
@@ -156,7 +169,7 @@ fn local_ipv4(addr: SocketAddr) -> Option<Ipv4Addr> {
 }
 
 impl Registry {
-    pub fn new(trust: TrustStore, identity: &Identity, incoming_types: Vec<&'static str>) -> Self {
+    pub fn new(trust: TrustStore, identity: &Identity, features: Rc<Features>) -> Self {
         let mut devices = HashMap::new();
         for td in trust.iter() {
             devices.insert(
@@ -181,6 +194,8 @@ impl Registry {
         Self {
             devices,
             trust,
+            features,
+            unpaired: Rc::default(),
             udp_ip_limiter: RateLimiter::new(),
             tcp_ip_limiter: RateLimiter::new(),
             device_id_limiter: RateLimiter::new(),
@@ -196,7 +211,61 @@ impl Registry {
             kvm_tx: None,
             #[cfg(feature = "notifications")]
             notifications: Notifications::default(),
-            incoming_types,
+        }
+    }
+
+    /// Whether this device is paired and may use a feature: [`Features::allows`].
+    pub fn allows(&self, device_id: &str, feature: &str) -> bool {
+        let device = self.trust.get(device_id);
+        device.is_some_and(|device| self.features.allows(device, feature))
+    }
+
+    /// Whether we send this device a packet. The link asks this for each one that goes out.
+    pub fn may_send(&self, device_id: &str, packet_type: &str) -> bool {
+        let always = [packet::TYPE_IDENTITY, packet::TYPE_PAIR, packet::TYPE_PING];
+        let device = self.trust.get(device_id);
+        always.contains(&packet_type)
+            || device.is_some_and(|device| self.features.may_send(device, packet_type))
+    }
+
+    /// The lists for whoever has this certificate: only the one in the trust record counts.
+    pub fn capabilities_for(&self, cert_der: &[u8]) -> Capabilities {
+        let id = tls::cert_device_id(cert_der);
+        let device = id.and_then(|id| self.trust.get(&id));
+        let device = device.filter(|device| device.cert_der == cert_der);
+        self.features.capabilities(device)
+    }
+
+    /// Closes the link of a paired device if it was sent other lists than the device should have
+    /// now, and returns its address. What a device may do is fixed for as long as a link lives.
+    pub fn close_outdated_link(&mut self, device_id: &str) -> Option<SocketAddr> {
+        let lists = self.features.capabilities(Some(self.trust.get(device_id)?));
+        let link = self.devices.get(device_id)?.link.as_ref()?;
+        if link.listed.as_ref() == Some(&lists) {
+            return None;
+        }
+        let (id, addr) = (link.id, link.addr);
+        let _ = link.tx.send(LinkMsg::Close);
+        self.remove_link(device_id, id);
+        Some(addr)
+    }
+
+    /// Ends what still runs for a device that has just lost these features. The rest ends with
+    /// the link.
+    pub fn take_away(&mut self, device_id: &str, lost: &[&'static str]) {
+        #[cfg(feature = "notifications")]
+        if lost.contains(&features::NOTIFICATIONS_RECEIVE) {
+            self.notifications.forget(device_id);
+        }
+        for &feature in lost {
+            if [features::FILES_RECEIVE, features::FILES_SEND].contains(&feature)
+                && let Some(ref tx) = self.files_tx
+            {
+                let _ = tx.send(FilesEvent::NotAllowed {
+                    device_id: device_id.to_owned(),
+                    feature,
+                });
+            }
         }
     }
 
@@ -208,9 +277,11 @@ impl Registry {
         self.files_tx = tx;
     }
 
-    /// Does nothing while clipboard sync is off.
-    pub fn put_on_clipboard(&self, text: &str) {
-        if let Some(ref tx) = self.clipboard_tx {
+    /// Only if this device may use the clipboard. A text that it shares comes as a file does.
+    pub fn put_on_clipboard(&self, device_id: &str, text: &str) {
+        if self.allows(device_id, features::CLIPBOARD)
+            && let Some(ref tx) = self.clipboard_tx
+        {
             let _ = tx.send(ClipboardEvent::Incoming {
                 content: text.to_owned(),
             });
@@ -227,20 +298,22 @@ impl Registry {
             .is_some_and(|d| d.link.is_some())
     }
 
+    /// The link of a device that may get this packet type and takes it.
+    pub fn link_for(&self, device_id: &str, pkt_type: &str) -> Option<&ActiveLink> {
+        let entry = self.devices.get(device_id)?;
+        let takes = entry.incoming_capabilities.contains(pkt_type);
+        let link = entry.link.as_ref().filter(|_| takes)?;
+        self.may_send(device_id, pkt_type).then_some(link)
+    }
+
     pub fn peer_accepts_packet(&self, device_id: &str, pkt_type: &str) -> bool {
-        self.devices.get(device_id).is_some_and(|d| {
-            d.paired && d.link.is_some() && d.incoming_capabilities.contains(pkt_type)
-        })
+        self.link_for(device_id, pkt_type).is_some()
     }
 
     pub fn has_connected_clipboard_peer(&self) -> bool {
-        self.devices.values().any(|d| {
-            d.paired
-                && d.link.is_some()
-                && (d.incoming_capabilities.contains(packet::TYPE_CLIPBOARD)
-                    || d.incoming_capabilities
-                        .contains(packet::TYPE_CLIPBOARD_FILE))
-        })
+        let types = [packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_FILE];
+        let takes_one = |id: &String| types.iter().any(|t| self.peer_accepts_packet(id, t));
+        self.devices.keys().any(takes_one)
     }
 
     pub fn capable_peers(
@@ -250,10 +323,7 @@ impl Registry {
         self.devices
             .values()
             .filter_map(|entry| {
-                if !entry.paired || !entry.incoming_capabilities.contains(pkt_type) {
-                    return None;
-                }
-                let link = entry.link.as_ref()?;
+                let link = self.link_for(&entry.id, pkt_type)?;
                 Some((
                     entry.id.clone(),
                     link.addr.ip().to_canonical(),
@@ -265,31 +335,14 @@ impl Registry {
     }
 
     pub fn send_to_peer_if_capable(&self, device_id: &str, pkt: &Packet) -> bool {
-        let Some(entry) = self.devices.get(device_id) else {
-            return false;
-        };
-        if !entry.paired || !entry.incoming_capabilities.contains(&pkt.packet_type) {
-            return false;
-        }
-        let Some(ref link) = entry.link else {
-            return false;
-        };
-        link.tx.send(LinkMsg::Send(packet::encode(pkt))).is_ok()
+        self.link_for(device_id, &pkt.packet_type)
+            .is_some_and(|link| link.tx.send(LinkMsg::Send(pkt.clone())).is_ok())
     }
 
     pub fn send_to_capable_peers(&self, pkt: &Packet) -> Vec<String> {
-        let encoded = packet::encode(pkt);
-        let mut sent = Vec::new();
-        for entry in self.devices.values() {
-            if entry.paired
-                && entry.incoming_capabilities.contains(&pkt.packet_type)
-                && let Some(ref link) = entry.link
-                && link.tx.send(LinkMsg::Send(encoded.clone())).is_ok()
-            {
-                sent.push(entry.id.clone());
-            }
-        }
-        sent
+        let ids = self.devices.keys();
+        let sent = ids.filter(|id| self.send_to_peer_if_capable(id, pkt));
+        sent.cloned().collect()
     }
 
     pub fn is_trusted_downgrade(&self, device_id: &str, proto_version: u16) -> bool {
@@ -364,7 +417,7 @@ impl Registry {
                 }
             }
             if renamed && let Some(ref tx) = self.files_tx {
-                let _ = tx.send(FilesEvent::PairedOrRenamed);
+                let _ = tx.send(FilesEvent::Renamed);
             }
         }
 
@@ -395,14 +448,13 @@ impl Registry {
         entry.last_connected = Some(Instant::now());
         entry.incoming_capabilities = meta.incoming_capabilities;
 
-        let mut lane_keys = meta.lane_keys;
         let weak_tx = tx.downgrade();
         // Dropping the old ActiveLink closes the old sender channel so the old task exits.
         entry.link = Some(ActiveLink {
             id: link_id,
             tx,
             addr: meta.addr,
-            lane_keys: if is_paired { None } else { lane_keys.take() },
+            listed: Some(meta.listed),
         });
 
         info!(
@@ -420,12 +472,17 @@ impl Registry {
             }
             #[cfg(feature = "notifications")]
             self.notifications_ready(&meta.id);
-            if let Some(ref tx) = self.kvm_tx {
+            // The lane does not ask for each datagram, so only a device that may use it gets keys.
+            let kvm = [features::KVM_RECEIVE, features::KVM_SEND];
+            if kvm.iter().any(|id| self.allows(&meta.id, id))
+                && let Some(ref tx) = self.kvm_tx
+            {
                 let _ = tx.send(KvmEvent::PeerReady {
+                    takes_enter: self.peer_accepts_packet(&meta.id, packet::TYPE_KVM_ENTER),
                     device_id: meta.id,
                     link_id,
                     peer_ip: meta.addr.ip().to_canonical(),
-                    lane_keys,
+                    lane_keys: meta.lane_keys,
                     tx: weak_tx,
                 });
             }
@@ -470,7 +527,7 @@ impl Registry {
                     if let Some(entry) = self.devices.get(device_id)
                         && let Some(ref link) = entry.link
                     {
-                        let _ = link.tx.send(LinkMsg::Send(packet::encode(&pkt)));
+                        let _ = link.tx.send(LinkMsg::Send(pkt));
                     }
                 }
                 PairEffect::StartTimer => {
@@ -487,8 +544,8 @@ impl Registry {
                         let _ = link.tx.send(LinkMsg::StopPairTimer);
                     }
                 }
+                // The device may do nothing yet, so no module hears of it.
                 PairEffect::SaveTrust => {
-                    let mut kvm_ready = None;
                     if let Some(entry) = self.devices.get_mut(device_id) {
                         entry.paired = true;
                         let dev = TrustedDevice {
@@ -500,52 +557,34 @@ impl Registry {
                             cert_der: entry.cert_der.clone(),
                             paired_at: packet::now_secs(),
                             last_address: entry.peer_addr.and_then(local_ipv4),
+                            allow: Some(Vec::new()),
                         };
                         if let Err(e) = self.trust.save(dev) {
                             warn!("failed to save trust file for {device_id}: {e}");
                         }
-                        if let Some(ref mut link) = entry.link {
-                            let peer_ip = link.addr.ip().to_canonical();
-                            let lane_keys = link.lane_keys.take();
-                            kvm_ready = Some(KvmEvent::PeerReady {
-                                device_id: device_id.to_owned(),
-                                link_id: link.id,
-                                peer_ip,
-                                lane_keys,
-                                tx: link.tx.downgrade(),
-                            });
-                        }
                     }
-                    if let Some(ref tx) = self.clipboard_tx {
-                        let _ = tx.send(ClipboardEvent::PeerReady(device_id.to_owned()));
-                    }
-                    if let Some(ref tx) = self.files_tx {
-                        let _ = tx.send(FilesEvent::PairedOrRenamed);
-                    }
-                    if let Some(ready) = kvm_ready
-                        && let Some(ref tx) = self.kvm_tx
-                    {
-                        let _ = tx.send(ready);
-                    }
-                    #[cfg(feature = "notifications")]
-                    self.notifications_ready(device_id);
                 }
                 PairEffect::RemoveTrust => {
                     if let Some(entry) = self.devices.get_mut(device_id) {
                         entry.paired = false;
+                        if let Some(ref mut link) = entry.link {
+                            link.listed = None;
+                        }
                     }
                     if let Err(e) = self.trust.remove(device_id) {
                         warn!("failed to remove trust file for {device_id}: {e}");
                     }
-                    #[cfg(feature = "notifications")]
-                    self.notifications.forget(device_id);
+                    self.unpaired.notify_one();
+                    self.take_away(
+                        device_id,
+                        &[
+                            features::NOTIFICATIONS_RECEIVE,
+                            features::FILES_RECEIVE,
+                            features::FILES_SEND,
+                        ],
+                    );
                     if let Some(ref tx) = self.clipboard_tx {
                         let _ = tx.send(ClipboardEvent::PeersChanged);
-                    }
-                    if let Some(ref tx) = self.files_tx {
-                        let _ = tx.send(FilesEvent::Unpaired {
-                            device_id: device_id.to_owned(),
-                        });
                     }
                     if let Some(ref tx) = self.kvm_tx {
                         let _ = tx.send(KvmEvent::Unpaired {
@@ -627,15 +666,15 @@ impl Registry {
                     pkt.packet_type
                 );
             }
-            // Also the packets of a feature that is not built or is locked.
-            other if !self.incoming_types.contains(&other) => {
-                debug!("ignoring unsupported packet {other} from paired device {device_id}");
-            }
             packet::TYPE_PING => {
                 if let Some(entry) = self.devices.get_mut(device_id) {
                     entry.pings_received += 1;
                     info!("ping from \"{}\" ({})", entry.name, entry.id);
                 }
+            }
+            // The gate for all that comes in. Also the packets of a feature that we do not have.
+            other if !self.may_receive(device_id, other) => {
+                debug!("dropping packet {other} from {device_id}: not allowed");
             }
             packet::TYPE_CLIPBOARD => {
                 if let Some(content) = pkt.body_str("content") {
@@ -715,6 +754,11 @@ impl Registry {
         }
     }
 
+    fn may_receive(&self, device_id: &str, packet_type: &str) -> bool {
+        let device = self.trust.get(device_id);
+        device.is_some_and(|device| self.features.may_receive(device, packet_type))
+    }
+
     pub fn handle_pair_timeout(&mut self, device_id: &str, link_id: u64) {
         let effects = match self.devices.get_mut(device_id) {
             Some(entry) if entry.link.as_ref().is_some_and(|l| l.id == link_id) => {
@@ -728,25 +772,28 @@ impl Registry {
     pub fn list_devices_json(&self) -> Vec<Value> {
         let mut items: Vec<&DeviceEntry> = self.devices.values().collect();
         items.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-        items
-            .into_iter()
-            .map(|d| {
-                let addr = d
-                    .peer_addr
-                    .map(|a| format!("{}:{}", a.ip().to_canonical(), a.port()));
-                json!({
-                    "id": d.id,
-                    "name": d.name,
-                    "type": d.device_type,
-                    "paired": d.paired,
-                    "connected": d.link.is_some(),
-                    "address": addr,
-                    "pair_state": d.pairing.state().as_str(),
-                    "verification": d.pairing.pending_code(),
-                    "pings_received": d.pings_received,
-                })
-            })
-            .collect()
+        items.into_iter().map(|d| self.device_json(d)).collect()
+    }
+
+    pub fn device_json(&self, d: &DeviceEntry) -> Value {
+        let addr = d
+            .peer_addr
+            .map(|a| format!("{}:{}", a.ip().to_canonical(), a.port()));
+        let mut entry = json!({
+            "id": d.id,
+            "name": d.name,
+            "type": d.device_type,
+            "paired": d.paired,
+            "connected": d.link.is_some(),
+            "address": addr,
+            "pair_state": d.pairing.state().as_str(),
+            "verification": d.pairing.pending_code(),
+            "pings_received": d.pings_received,
+        });
+        if let Some(device) = self.trust.get(&d.id) {
+            entry["features"] = self.features.of_device(device);
+        }
+        entry
     }
 
     pub fn our_spki(&self) -> &[u8] {
@@ -777,9 +824,10 @@ mod tests {
             cert_pem,
             paired_at: 0,
             last_address: None,
+            allow: None,
         };
         trust.save(phone).expect("save");
-        let mut registry = Registry::new(trust, &ours.expect("identity"), Vec::new());
+        let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
         let mut connect = |address: &str| {
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
             let meta = LinkMeta {
@@ -790,6 +838,7 @@ mod tests {
                 cert_der: cert_der.clone(),
                 addr: format!("{address}:1716").parse().expect("address"),
                 incoming_capabilities: HashSet::new(),
+                listed: Features::default().capabilities(None),
                 lane_keys: None,
             };
             registry.add_link(meta, tx).expect("accepted");

@@ -350,6 +350,9 @@ struct PeerState {
     receiver: Receiver,
     /// Weak: the link ends when the registry drops its sender.
     tx: WeakUnboundedSender<LinkMsg>,
+    /// Its edge opens only then: else each push there would hold the pointer until it is clear that
+    /// nobody answers.
+    takes_enter: bool,
     /// The route of the last `enter` that we sent on this link.
     last_sent_route: u32,
 }
@@ -535,6 +538,7 @@ impl KvmManager {
         peer_ip: IpAddr,
         lane_keys: Option<RawLaneKeys>,
         tx: WeakUnboundedSender<LinkMsg>,
+        takes_enter: bool,
     ) {
         match self.peers.get_mut(&device_id) {
             Some(peer) if peer.link_id == link_id => peer.paired = true,
@@ -547,6 +551,7 @@ impl KvmManager {
                     lane: lane_keys.as_ref().map(Lane::new),
                     receiver: Receiver::new(),
                     tx,
+                    takes_enter,
                     last_sent_route: 0,
                 };
                 self.peers.insert(device_id, peer);
@@ -773,7 +778,7 @@ impl KvmManager {
             if let Err(e) = self.backend.apply(op).await {
                 // The display server or the portal session is gone, and every held key with it.
                 let reason = format!("{} input stopped working: {e}", self.backend.name());
-                warn!("kvm: {reason}; turn receiving on again to retry");
+                warn!("kvm: {reason}; to retry, allow be-controlled again");
                 self.end_sessions();
                 self.close_backend(reason).await;
                 return;
@@ -904,17 +909,26 @@ pub(crate) mod tests {
 
         /// The device is connected and paired.
         pub async fn link(&mut self, device: &str, link_id: u64, keys: Option<RawLaneKeys>) {
+            self.link_with(device, link_id, keys, true).await;
+        }
+
+        pub async fn link_with(
+            &mut self,
+            device: &str,
+            link_id: u64,
+            keys: Option<RawLaneKeys>,
+            takes_enter: bool,
+        ) {
             let tx = self.link_tx.downgrade();
             self.mgr
-                .on_peer_ready(device.to_owned(), link_id, LOCALHOST, keys, tx)
+                .on_peer_ready(device.to_owned(), link_id, LOCALHOST, keys, tx, takes_enter)
                 .await;
         }
 
         /// The KVM packets sent on TLS since the last call: type and body.
         pub fn sent(&mut self) -> Vec<(String, Value)> {
             let mut sent = Vec::new();
-            while let Ok(LinkMsg::Send(bytes)) = self.link_rx.try_recv() {
-                let packet = packet::decode(&bytes).expect("packet");
+            while let Ok(LinkMsg::Send(packet)) = self.link_rx.try_recv() {
                 let name = packet.packet_type.replace(packet::KVM_PREFIX, "");
                 sent.push((name, Value::Object(packet.body)));
             }

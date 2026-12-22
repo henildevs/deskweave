@@ -19,7 +19,7 @@ use tokio_rustls::server::TlsStream;
 use super::disk::{self, Source};
 use super::{BUFFER_BYTES, Files, Out, Progress, ReleaseMemory, Task, What, is_link, new_batch};
 use crate::devices::LinkMsg;
-use crate::features::Refusal;
+use crate::features::{self, Refusal};
 use crate::packet::{self, Packet};
 use crate::payload::{self, OfferTarget, PayloadError};
 
@@ -44,12 +44,9 @@ impl Files {
         urls: Vec<String>,
     ) -> Result<Option<u64>, Refusal> {
         let bad_args = |msg: String| Refusal(ErrorCode::BadArgs, msg);
-        let is_off = || {
-            let msg = "sending is off; to turn it on: deskweave feature on files-send";
-            Refusal(ErrorCode::BadState, msg.to_owned())
-        };
-        let guard = self.guard(Out).ok_or_else(is_off)?;
+        let is_off = || Refusal(ErrorCode::BadState, "sending is off".to_owned());
         self.target(device)?;
+        let guard = self.guard(Out).ok_or_else(is_off)?;
         if paths.len() > MAX_FILES {
             return Err(bad_args(format!("more than {MAX_FILES} files at once")));
         }
@@ -66,8 +63,8 @@ impl Files {
         let (paths, bytes) = checked.map_err(|e| bad_args(e.to_string()))?;
 
         // Again: the disk may have taken its time.
-        let guard = self.guard(Out).ok_or_else(is_off)?;
         let target = self.target(device)?;
+        let guard = self.guard(Out).ok_or_else(is_off)?;
         let mut state = self.state.borrow_mut();
         let active = state.transfers.iter().filter(|t| t.is_active(device, Out));
         let active: Vec<_> = active.filter_map(|t| t.sending.as_ref()).collect();
@@ -96,7 +93,7 @@ impl Files {
         Ok(Some(id))
     }
 
-    /// Where to send to, if this device takes files now.
+    /// Where to send to, if this device may get files and takes them now.
     fn target(&self, device: &str) -> Result<OfferTarget, Refusal> {
         let refusal = |code, msg: &str| Refusal(code, msg.to_owned());
         let registry = self.ctx.registry.borrow();
@@ -105,12 +102,20 @@ impl Files {
         if !entry.paired {
             return Err(refusal(ErrorCode::BadState, "not paired"));
         }
-        let link = entry.link.as_ref();
-        let link = link.ok_or_else(not_connected)?;
-        if !entry.incoming_capabilities.contains(packet::TYPE_SHARE) {
-            let msg = "this device does not take files";
-            return Err(refusal(ErrorCode::BadState, msg));
+        let name = &entry.name;
+        if !registry.allows(device, features::FILES_SEND) {
+            let msg = format!(
+                "{name} may not get files. To allow it, type:  deskweave allow {device} files"
+            );
+            return Err(refusal(ErrorCode::BadState, &msg));
         }
+        if entry.link.is_none() {
+            return Err(not_connected());
+        }
+        let Some(link) = registry.link_for(device, packet::TYPE_SHARE) else {
+            let msg = format!("{name} does not take files from here. Allow it there too.");
+            return Err(refusal(ErrorCode::BadState, &msg));
+        };
         Ok(OfferTarget {
             peer_ip: link.addr.ip().to_canonical(),
             cert_der: entry.cert_der.clone(),
@@ -262,7 +267,7 @@ fn share_packet(body: Value) -> Packet {
 }
 
 fn send_packet(target: &OfferTarget, packet: &Packet) -> Result<(), Refusal> {
-    let sent = target.tx.send(LinkMsg::Send(packet::encode(packet)));
+    let sent = target.tx.send(LinkMsg::Send(packet.clone()));
     sent.map_err(|_| not_connected())
 }
 

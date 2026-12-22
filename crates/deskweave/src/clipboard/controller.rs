@@ -22,6 +22,7 @@ use tokio::time::Instant;
 use super::{Backend as ClipboardBackend, Tasks};
 use crate::clipboard;
 use crate::devices::{ClipboardEvent, Registry};
+use crate::features;
 use crate::identity;
 use crate::link::LinkContext;
 use crate::packet;
@@ -152,8 +153,8 @@ impl ClipboardController {
             map.insert("reason".to_owned(), json!(reason));
         }
         let mut sync = self.sync.borrow_mut();
-        let is_paired = |id: &str| registry.devices.get(id).is_some_and(|d| d.paired);
-        sync.notes.retain(|id, _| is_paired(id));
+        let gets_images = |id: &str| registry.allows(id, features::CLIPBOARD_IMAGES);
+        sync.notes.retain(|id, _| gets_images(id));
         obj["notes"] = json!(sync.notes.values().collect::<Vec<_>>());
         obj
     }
@@ -232,9 +233,14 @@ impl ClipboardController {
             return self.stop_backend().await;
         }
         if !new_cfg.images {
-            self.transfers.stop().await;
+            self.end_transfers().await;
         }
         self.start_backend(link_ctx);
+    }
+
+    /// Ends all images on their way, from and to every device, and waits for that.
+    pub async fn end_transfers(&self) {
+        self.transfers.stop().await;
     }
 
     fn send_to_backend(&self, text: String) {
@@ -288,21 +294,12 @@ impl ClipboardController {
                     let filename = packet.body_str("filename").unwrap_or("");
                     (s.should_fetch_image(filename), s.max_image_bytes())
                 };
-                if !should_fetch {
-                    let mut sync = self.sync.borrow_mut();
-                    if sync.sync_enabled() && !sync.images_enabled() {
-                        let name = device_name(link_ctx, &device_id);
-                        let note = format!(
-                            "{name} sent an image, but images are off here. To turn them on, \
-                             type:  deskweave feature on clipboard-images"
-                        );
-                        // One line in the log, not one for each image.
-                        if sync.notes.insert(device_id.clone(), note).is_none() {
-                            info!("clipboard: {device_id} sends images, but they are off here");
-                        }
-                    }
+                // It may have waited here while the device lost the right.
+                let registry = link_ctx.registry.borrow();
+                if !should_fetch || !registry.allows(&device_id, features::CLIPBOARD_IMAGES) {
                     return;
                 }
+                drop(registry);
                 let client_cfg = Arc::clone(&link_ctx.client_cfg);
                 let limits = self.payload_state.limits;
                 let sync = Rc::clone(&self.sync);
@@ -424,8 +421,7 @@ fn handle_local_change(
                             info!("clipboard: {peer_id} did not fetch an image");
                             let note = format!(
                                 "{name} did not fetch the last image. A firewall on this computer \
-                                 may block deskweaved. Or images are off there: then type there:  \
-                                 deskweave feature on clipboard-images"
+                                 may block deskweaved."
                             );
                             sync.borrow_mut().notes.insert(peer_id, note);
                         }

@@ -206,7 +206,30 @@ fn status(daemon: &DaemonGuard) -> Value {
     kvm(daemon, json!({}))
 }
 
-/// Starts two daemons and pairs them.
+fn signal(daemon: &DaemonGuard, name: &str) {
+    let pid = daemon.pid().expect("pid").to_string();
+    let done = Command::new("kill").args([name, &pid]).status();
+    assert!(done.expect("kill").success());
+}
+
+/// Connects them again after a change of what they may do.
+fn connect_again(a: &DaemonGuard, b: &DaemonGuard) {
+    let connected = |x: &DaemonGuard, y: &DaemonGuard| {
+        let device = x.find_device(&y.device_id);
+        device.is_some_and(|device| device["connected"] == true)
+    };
+    wait_until("the old link is gone", || {
+        !connected(a, b) && !connected(b, a)
+    });
+    let address = format!("127.0.0.1:{}", b.tcp_port);
+    common::until_some("a new link", || {
+        a.run_cli(&["connect", &address]);
+        sleep(ms(500)); // B takes one call in this time
+        (connected(a, b) && connected(b, a)).then_some(())
+    });
+}
+
+/// Starts two daemons and pairs them. B is on the right of A, and may be controlled by it.
 fn pair(a: DaemonOptions, b: DaemonOptions) -> (DaemonGuard, DaemonGuard) {
     let (a, b) = (DaemonGuard::start(a), DaemonGuard::start(b));
     let run = |daemon: &DaemonGuard, args: &[&str]| {
@@ -230,6 +253,13 @@ fn pair(a: DaemonOptions, b: DaemonOptions) -> (DaemonGuard, DaemonGuard) {
     wait_until("paired", || {
         sees(&a, &b, "paired") && sees(&b, &a, "paired")
     });
+    b.choose("allow", &a.device_id, &["be-controlled"]);
+    a.choose("allow", &b.device_id, &["control"]);
+    connect_again(&a, &b);
+    kvm(
+        &a,
+        json!({"place": {"device": b.device_id, "edge": "right"}}),
+    );
     (a, b)
 }
 
@@ -255,11 +285,9 @@ impl Desk {
             ..DaemonOptions::default()
         };
         let (driver, driven) = pair(on(&a, env), on(&b, Vec::new()));
-        let received = kvm(&driven, json!({"receive": true}));
+        let received = status(&driven);
         assert_eq!(received["backend"], "x11", "{received}");
-        let place = json!({"device": driven.device_id, "edge": "right"});
-        kvm(&driver, json!({ "place": place }));
-        let sent = kvm(&driver, json!({"send": true}));
+        let sent = status(&driver);
         assert_eq!(sent["capture"], "x11", "{sent}");
         assert_eq!(sent["state"], "home", "{sent}");
         Self {
@@ -448,10 +476,13 @@ fn capture_4_the_emergency_chord() {
     wait_until("B releases everything", || desk.b.keys_held().is_empty());
     assert!(start.elapsed() < ms(1000), "told, not after 3 s of silence");
     wait_until("it is saved", || {
-        let config = desk.driver.config_dir.join("config.json");
-        let config = std::fs::read_to_string(config).expect("config");
-        let config: Value = serde_json::from_str(&config).expect("json");
-        config["kvm"]["send"] == false && config["kvm"]["neighbours"]["right"].is_string()
+        desk.driver.saved_choice(&desk.driven.device_id) == json!([])
+    });
+    let place = &status(&desk.driver)["neighbours"]["right"];
+    assert_eq!(*place, desk.driven.device_id, "it is kept");
+    let help = format!("deskweave allow {} control", desk.driven.device_id);
+    wait_until("the log says how to go on", || {
+        desk.driver.stderr_text().contains(&help)
     });
     // Else they would reach the program here.
     assert_eq!(desk.a.grabbed(), (false, true), "until the keys are let go");
@@ -468,15 +499,10 @@ fn capture_5_a_frozen_computer_is_left() {
     }
     let desk = Desk::new();
     desk.drive();
-    let pid = desk.driven.pid().expect("pid").to_string();
-    let signal = |name| {
-        let done = Command::new("kill").args([name, pid.as_str()]).status();
-        assert!(done.expect("kill").success());
-    };
-    signal("-STOP");
+    signal(&desk.driven, "-STOP");
     desk.wait_home(ms(2500));
     let grabbed = desk.a.grabbed();
-    signal("-CONT");
+    signal(&desk.driven, "-CONT");
     assert_eq!(grabbed, FREE);
 }
 
@@ -486,11 +512,44 @@ fn capture_6_a_computer_that_does_not_accept() {
         return;
     }
     let desk = Desk::new();
-    kvm(&desk.driven, json!({"receive": false}));
+    signal(&desk.driven, "-STOP");
     desk.cross();
     assert_eq!(desk.a.grabbed(), TAKEN);
     desk.wait_home(ms(1500));
     assert_eq!(desk.a.grabbed(), FREE);
+}
+
+/// Each push would hold the pointer for a second.
+#[test]
+fn the_edge_to_a_computer_that_may_not_be_controlled_stays_closed() {
+    if !mode_is("the_edge_stays_closed", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let (a, b) = (&desk.driver, &desk.driven);
+    let push = || {
+        desk.a.put_pointer(WIDTH - 20, HEIGHT / 4);
+        for _ in 0..20 {
+            desk.a.move_by(30, 0);
+            sleep(ms(20));
+            assert_eq!(desk.state(), "home");
+        }
+        assert_eq!(desk.a.grabbed(), FREE);
+    };
+    desk.drive();
+    b.choose("deny", &a.device_id, &["be-controlled"]);
+    desk.wait_home(ms(500));
+    connect_again(a, b);
+    push();
+    b.choose("allow", &a.device_id, &["be-controlled"]);
+    connect_again(a, b);
+    desk.drive();
+    // The same from the other end.
+    a.choose("deny", &b.device_id, &["control"]);
+    assert_eq!(desk.state(), "home");
+    assert_eq!(status(a)["capture"], "none");
+    connect_again(a, b);
+    push();
 }
 
 #[test]
@@ -600,9 +659,7 @@ fn capture_8_wayland_layer_shell() {
         return;
     }
     let (mut a, b) = pair(DaemonOptions::default(), DaemonOptions::default());
-    let place = json!({"device": b.device_id, "edge": "right"});
-    kvm(&a, json!({ "place": place }));
-    let sent = kvm(&a, json!({"send": true}));
+    let sent = status(&a);
     assert_eq!(sent["capture"], "wayland", "{sent}");
     wait_until("a surface at the edge", || {
         a.stderr_text()
@@ -620,8 +677,8 @@ fn capture_8_wayland_layer_shell() {
         sleep(ms(100));
     }
     assert!(a.ipc_call("status", Map::new()).ok);
-    let off = kvm(&a, json!({"send": false}));
-    assert_eq!(off["capture"], "none");
+    a.choose("deny", &b.device_id, &["control"]);
+    assert_eq!(status(&a)["capture"], "none");
     assert!(a.stop().success());
 }
 
@@ -656,10 +713,8 @@ fn capture_the_compositor_ends() {
         wayland_display: Some(socket.to_string_lossy().into_owned()),
         ..DaemonOptions::default()
     };
-    let (a, b) = pair(on_sway, DaemonOptions::default());
-    let place = json!({"device": b.device_id, "edge": "right"});
-    kvm(&a, json!({ "place": place }));
-    assert_eq!(kvm(&a, json!({"send": true}))["capture"], "wayland");
+    let (a, _b) = pair(on_sway, DaemonOptions::default());
+    assert_eq!(status(&a)["capture"], "wayland");
     sway.kill().expect("kill sway");
     sway.wait().expect("wait for sway");
     wait_until("the capture is closed", || status(&a)["capture"] == "none");
@@ -800,11 +855,8 @@ fn wayland_cross_and_come_home() {
     }
     let mut mouse = virtual_pointer::Mouse::new();
     let (a, b) = pair(DaemonOptions::default(), DaemonOptions::default());
-    kvm(
-        &a,
-        json!({"place": {"device": b.device_id, "edge": "right"}}),
-    );
-    assert_eq!(kvm(&a, json!({"send": true}))["capture"], "wayland");
+    assert_eq!(status(&a)["capture"], "wayland");
+    signal(&b, "-STOP");
     wait_until("a surface at the edge", || {
         a.stderr_text()
             .contains("adding capture for position right")
@@ -824,7 +876,7 @@ fn wayland_cross_and_come_home() {
             }
         }
         assert!(crossed, "round {round}: {}", a.stderr_text());
-        // B does not receive, so it does not accept.
+        // B does not answer.
         wait_until("home", || status(&a)["state"] == "home");
         sleep(ms(600));
     }

@@ -18,7 +18,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, client, server};
 
 use crate::devices::LinkMsg;
 use crate::link::{self, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT};
-use crate::packet::{self, Packet};
+use crate::packet::Packet;
 use crate::tls;
 
 pub const PAYLOAD_PORT_MIN: u16 = 1739;
@@ -248,11 +248,7 @@ pub(crate) async fn accept_peer(
     };
 
     packet.with_payload_info(size, port);
-    if target
-        .tx
-        .send(LinkMsg::Send(packet::encode(&packet)))
-        .is_err()
-    {
+    if target.tx.send(LinkMsg::Send(packet)).is_err() {
         debug!("payload: link closed before sending offer on port {port}");
         return Err(PayloadError::LinkClosed);
     }

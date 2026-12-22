@@ -120,9 +120,10 @@ async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
             link_id,
             peer_ip,
             lane_keys,
+            takes_enter,
             tx,
         } => {
-            mgr.on_peer_ready(device_id, link_id, peer_ip, lane_keys, tx)
+            mgr.on_peer_ready(device_id, link_id, peer_ip, lane_keys, tx, takes_enter)
                 .await;
         }
         KvmEvent::Unpaired { device_id } => mgr.on_unpaired(&device_id).await,

@@ -22,7 +22,7 @@ use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
 use crate::limits::RATE_LIMIT_WINDOW;
-use crate::packet::{self, Capabilities, Packet};
+use crate::packet::{self, Packet};
 use crate::tls;
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -30,7 +30,7 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const IDENTITY_TIMEOUT: Duration = Duration::from_secs(1);
 /// Longer than any device refuses another call: 500 ms here, 1 s on Android
 /// (`MILLIS_DELAY_BETWEEN_CONNECTIONS_TO_SAME_DEVICE`).
-const CALL_AGAIN_AFTER: Duration = Duration::from_millis(1100);
+pub const CALL_AGAIN_AFTER: Duration = Duration::from_millis(1100);
 
 pub enum ReadLine {
     Eof,
@@ -77,8 +77,6 @@ pub async fn read_line_limited<R: AsyncBufReadExt + Unpin>(
 }
 
 pub struct LinkContext {
-    /// The packet types we list. They are fixed when the program starts.
-    pub capabilities: Capabilities,
     pub identity: Rc<Identity>,
     pub server_cfg: Arc<ServerConfig>,
     pub client_cfg: Arc<ClientConfig>,
@@ -468,11 +466,12 @@ async fn run_after_tls(
     let (read_half, mut write_half) = tokio::io::split(tls_stream);
     let mut reader = BufReader::new(read_half);
 
+    let listed = ctx.registry.borrow().capabilities_for(&peer_cert_der);
     let our_id = Packet::encrypted_identity(
         &ctx.identity.device_id,
         &ctx.identity.device_name,
         ctx.identity.device_type,
-        &ctx.capabilities,
+        &listed,
     );
     let encoded = packet::encode(&our_id);
     if let Err(e) = write_half.write_all(&encoded).await {
@@ -570,6 +569,7 @@ async fn run_after_tls(
         cert_der: peer_cert_der,
         addr,
         incoming_capabilities,
+        listed,
         lane_keys,
     };
 
@@ -608,8 +608,13 @@ async fn run_after_tls(
             }
             msg = rx.recv() => {
                 match msg {
-                    Some(LinkMsg::Send(bytes)) => {
-                        if write_half.write_all(&bytes).await.is_err()
+                    // The gate for all that goes out: whoever sends it cannot forget to ask.
+                    Some(LinkMsg::Send(pkt)) => {
+                        if !ctx.registry.borrow().may_send(&device_id, &pkt.packet_type) {
+                            debug!("not sending {} to {device_id}: not allowed", pkt.packet_type);
+                            continue;
+                        }
+                        if write_half.write_all(&packet::encode(&pkt)).await.is_err()
                             || write_half.flush().await.is_err()
                         {
                             break;
@@ -621,7 +626,7 @@ async fn run_after_tls(
                     Some(LinkMsg::StopPairTimer) => {
                         pair_timer = None;
                     }
-                    None => break,
+                    Some(LinkMsg::Close) | None => break,
                 }
             }
             () = wait_timer(&mut pair_timer) => {

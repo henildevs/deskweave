@@ -11,6 +11,9 @@ use common::{DaemonGuard, DaemonOptions};
 use deskweave_core::ipc::ErrorCode;
 use serde_json::{Map, Value, json};
 
+#[cfg(any(feature = "clipboard", feature = "kvm"))]
+const ID: &str = "0123456789abcdef0123456789abcdef";
+
 fn state(d: &DaemonGuard, id: &str) -> String {
     let list = d.ipc_call("features", Map::new()).result.expect("features");
     let all = list["features"].as_array().expect("list");
@@ -44,14 +47,20 @@ fn bad_requests_change_nothing() {
     }
     assert_eq!(state(&d, "mdns"), before);
     if cfg!(feature = "clipboard") {
-        let mixed = args(json!({ "sync": false, "images": true }));
-        let err = d.ipc_call("clipboard", mixed).error.expect("error");
+        let old = args(json!({ "sendConcealed": true, "sync": true }));
+        let err = d.ipc_call("clipboard", old).error.expect("error");
         assert_eq!(err.code, ErrorCode::BadArgs);
+        let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+        assert_eq!(status["sendConcealed"], false);
     }
     let (ok, text) = cli(&d, "feature on nope");
     assert_eq!(
         (ok, text.as_str()),
-        (false, "error: unknown feature 'nope'")
+        (
+            false,
+            "error: unknown feature 'nope'; there are: clipboard, files, control, be-controlled, \
+             notifications"
+        )
     );
 }
 
@@ -76,53 +85,56 @@ fn mdns_turns_off_and_on_while_running() {
     assert!(running());
 }
 
+/// A daemon that knows one paired computer, which is away.
+#[cfg(feature = "clipboard")]
+fn with_a_device(allow: Value) -> DaemonGuard {
+    let tmp = DaemonGuard::new_temp();
+    common::peer::write_trusted(&tmp.path().join("data"), ID, "desktop", Some(allow));
+    DaemonGuard::start_in(tmp, DaemonOptions::default())
+}
+
 #[test]
 #[cfg(feature = "clipboard")]
 fn a_feature_brings_what_it_needs() {
-    let d = DaemonGuard::start(DaemonOptions::default());
-    let (ok, text) = cli(&d, "clipboard images on");
-    assert!(ok, "{text}");
-    assert_eq!(
-        state(&d, "clipboard"),
-        "off",
-        "the old command changes one switch"
-    );
+    // So it is saved if the old switches were like this.
+    let d = with_a_device(json!(["clipboard-images"]));
     let (_, list) = cli(&d, "features");
     assert!(
         list.contains("clipboard-images   off (needs clipboard)"),
         "{list}"
     );
 
-    let (ok, text) = cli(&d, "feature on clipboard-images");
-    assert!(ok);
-    let expected = "clipboard on, because clipboard-images needs it\nclipboard-images on";
-    assert_eq!(text, expected);
-    assert_eq!(state(&d, "clipboard"), "on");
+    let (ok, text) = cli(&d, &format!("allow {ID} clipboard-images"));
+    assert_eq!((ok, text.as_str()), (true, "Peer may now use: clipboard"));
+    let states = || [state(&d, "clipboard"), state(&d, "clipboard-images")];
+    assert_eq!(states(), ["on", "on"]);
+    let (ok, text) = cli(&d, &format!("deny {ID} clipboard-images"));
+    let left = "Peer may now use: clipboard (without clipboard-images)";
+    assert_eq!((ok, text.as_str()), (true, left));
+    assert_eq!(states(), ["on", "off"]);
 
-    // The images come back with the clipboard.
-    assert!(cli(&d, "feature off clipboard").0);
-    assert_eq!(state(&d, "clipboard-images"), "needs");
-    assert!(cli(&d, "feature on clipboard").0);
-    assert_eq!(state(&d, "clipboard-images"), "on");
+    // The word stands for both.
+    let (ok, text) = cli(&d, &format!("allow {ID} clipboard"));
+    assert_eq!((ok, text.as_str()), (true, "Peer may now use: clipboard"));
+    let (ok, text) = cli(&d, &format!("deny {ID} clipboard"));
+    assert_eq!((ok, text.as_str()), (true, "Peer may now use: nothing"));
+    assert_eq!(states(), ["off", "off"]);
+    assert_eq!(d.saved_choice(ID), json!([]));
 }
 
 #[test]
 #[cfg(feature = "clipboard")]
-fn turning_off_works_even_if_it_cannot_be_saved() {
-    let d = DaemonGuard::start(DaemonOptions::default());
-    assert!(cli(&d, "feature on clipboard").0);
-    common::break_config(&d);
+fn taking_away_works_even_if_it_cannot_be_saved() {
+    let d = with_a_device(json!(["clipboard", "clipboard-images"]));
+    common::break_trust(&d);
+    let warning = "warning: it will be on again after a restart";
+    let (ok, text) = cli(&d, &format!("deny {ID} clipboard-images"));
+    assert!(ok && text.contains(warning), "{text}");
     let (ok, text) = cli(&d, "feature off clipboard");
-    assert!(ok, "{text}");
-    assert!(
-        text.contains("warning: it will be on again after a restart"),
-        "{text}"
-    );
+    assert!(ok && text.contains(warning), "{text}");
     assert_eq!(state(&d, "clipboard"), "off");
-    let (ok, text) = cli(&d, "clipboard images off");
-    assert!(ok && text.contains("warning: "), "the old command: {text}");
-    // Turning on is not worth a promise that is not kept.
-    assert!(!cli(&d, "feature on clipboard").0);
+    // Allowing is not worth a promise that is not kept.
+    assert!(!cli(&d, &format!("allow {ID} clipboard")).0);
     assert_eq!(state(&d, "clipboard"), "off");
 }
 
@@ -136,7 +148,9 @@ fn a_policy_locks_features_off() {
         fs::create_dir(dir).expect("mkdir");
         fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).expect("chmod");
     }
+    // Of an older version. A lock that is lifted later must not have cost the choice.
     let saved = json!({ "mdns": true, "clipboard": { "sync": true }, "kvm": { "receive": true } });
+    common::peer::write_trusted(&data, ID, "desktop", None);
     fs::write(config.join("config.json"), saved.to_string()).expect("write config");
     let policy = policy.join("policy.json");
     let off = [
@@ -151,33 +165,36 @@ fn a_policy_locks_features_off() {
     let off = json!({ "off": off });
     fs::write(&policy, off.to_string()).expect("write policy");
     fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
-    let opts = DaemonOptions {
-        mdns: true, // keeps the helper from writing its own config
-        policy: Some(policy),
-        ..DaemonOptions::default()
+    let start = |tmp, policy| {
+        let opts = DaemonOptions {
+            mdns: true, // keeps the helper from writing its own config
+            mdns_port: Some(common::free_udp_port()),
+            policy,
+            ..DaemonOptions::default()
+        };
+        DaemonGuard::start_with_dirs(tmp, opts, config.clone(), data.clone(), run.clone())
     };
-    let mut d = DaemonGuard::start_with_dirs(tmp, opts, config.clone(), data, run);
+    let mut d = start(tmp, Some(policy));
 
     let locked = "is turned off by your administrator";
     for line in [
         "feature on clipboard",
-        "clipboard on",
-        "feature on clipboard-images",
+        &format!("allow {ID} clipboard"),
+        &format!("allow {ID} clipboard-images"),
     ] {
         let expected = format!("error: feature 'clipboard' {locked}");
         assert_eq!(cli(&d, line), (false, expected), "{line}");
     }
     for line in [
         "feature on kvm-receive",
-        "kvm receive on",
-        "kvm receive off",
+        &format!("allow {ID} be-controlled"),
         "kvm",
     ] {
         let expected = format!("error: feature 'kvm-receive' {locked}");
         assert_eq!(cli(&d, line), (false, expected), "{line}");
     }
     for line in [
-        "feature on files-receive",
+        &format!("allow {ID} files"),
         "files",
         "files text",
         "files folder /tmp",
@@ -195,22 +212,34 @@ fn a_policy_locks_features_off() {
             .contains("unknown feature: \"from-the-future\"")
     );
 
+    // What is locked can be taken away.
+    let (ok, text) = cli(&d, &format!("deny {ID} be-controlled"));
+    assert!(ok, "{text}");
+    assert_eq!(d.saved_choice(ID), json!(["clipboard"]));
     // Changing something else in the same section does not save the lock.
-    assert!(cli(&d, "clipboard images off").0);
+    let concealed = args(json!({ "sendConcealed": true }));
+    assert!(d.ipc_call("clipboard", concealed).ok);
     let status = d.ipc_call("status", Map::new()).result.expect("status");
     assert_eq!(status["clipboard"]["sync"], false, "and does not start it");
+    let own = std::mem::replace(&mut d.tmp, DaemonGuard::new_temp());
     assert_eq!(d.stop().code(), Some(0));
-    let text = fs::read_to_string(config.join("config.json")).expect("read config");
-    let after: Value = serde_json::from_str(&text).expect("parse config");
-    assert_eq!(after["clipboard"]["sync"], true);
-    assert_eq!(after["kvm"]["receive"], true);
+
+    let d = start(DaemonGuard::new_temp(), None);
+    assert_eq!(state(&d, "clipboard"), "on", "the lock is gone");
+    assert_eq!(state(&d, "kvm-receive"), "off");
+    let status = d.ipc_call("status", Map::new()).result.expect("status");
+    assert_eq!(status["mdns"], cfg!(feature = "mdns"));
+    drop((d, own));
 }
 
 /// Driving others and being driven are locked one by one.
 #[test]
 #[cfg(all(feature = "kvm", target_os = "linux"))]
 fn a_policy_locks_one_half_of_kvm_and_files() {
-    for (locked, other) in [("receive", "send"), ("send", "receive")] {
+    for (locked, other, word, other_word) in [
+        ("receive", "send", "be-controlled", "control"),
+        ("send", "receive", "control", "be-controlled"),
+    ] {
         let tmp = DaemonGuard::new_temp();
         let folder = tmp.path().join("policy");
         fs::create_dir(&folder).expect("mkdir");
@@ -223,20 +252,25 @@ fn a_policy_locks_one_half_of_kvm_and_files() {
             policy: Some(policy),
             ..DaemonOptions::default()
         };
+        common::peer::write_trusted(&tmp.path().join("data"), ID, "desktop", Some(json!([])));
         let d = DaemonGuard::start_in(tmp, opts);
-        let (ok, text) = cli(&d, &format!("kvm {locked} on"));
+        let (ok, text) = cli(&d, &format!("allow {ID} {word}"));
         assert!(
             !ok && text.contains("turned off by your administrator"),
             "{text}"
         );
-        let (ok, text) = cli(&d, &format!("kvm {other} on"));
+        assert!(cli(&d, &format!("allow {ID} {other_word}")).0);
+        let (ok, text) = cli(&d, "kvm");
         assert!(ok && text.contains(&format!("{other} on")), "{text}");
         assert!(text.contains(&format!("{locked} off")), "{text}");
         if cfg!(feature = "files") {
-            let (ok, text) = cli(&d, &format!("feature on files-{locked}"));
+            let (ok, text) = cli(&d, &format!("allow {ID} files-{locked}"));
             assert!(!ok && text.contains("by your administrator"), "{text}");
-            let (ok, text) = cli(&d, &format!("feature on files-{other}"));
+            // The word gives what there is.
+            let (ok, text) = cli(&d, &format!("allow {ID} files"));
             assert!(ok, "{text}");
+            assert_eq!(state(&d, &format!("files-{other}")), "on");
+            assert_eq!(state(&d, &format!("files-{locked}")), "locked");
             let (ok, text) = cli(&d, "files");
             assert!(ok && text.contains(&format!("{locked}: ")), "{text}");
         }

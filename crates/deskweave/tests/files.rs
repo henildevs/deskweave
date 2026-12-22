@@ -53,18 +53,17 @@ impl Computer {
             listener
         });
         let daemon = DaemonGuard::start(DaemonOptions {
+            allow: &["files-receive"],
             env: env.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),
             ..options(ports, 6)
         });
-        let computer = Self { daemon, listeners };
-        computer.cli(&["feature", "on", "files-receive"]);
-        computer
+        Self { daemon, listeners }
     }
 
     /// One that sends files, too.
     fn sending(env: &[(&'static str, &str)]) -> Self {
-        let computer = Self::start(env);
-        computer.cli(&["feature", "on", "files-send"]);
+        let mut computer = Self::start(env);
+        computer.daemon.allow = &["files"];
         computer
     }
 
@@ -208,6 +207,10 @@ struct Device<'a> {
 }
 
 impl Device<'_> {
+    fn choose(&mut self, verb: &str, words: &[&str]) {
+        self.peer.choose(&self.computer.daemon, verb, words);
+    }
+
     fn share(&self, body: Value) {
         self.send(packet::TYPE_SHARE, body, None);
     }
@@ -488,8 +491,8 @@ fn only_complete_files_are_kept() {
 #[test]
 fn a_transfer_that_is_stopped_leaves_nothing() {
     let computer = Computer::start(&[]);
-    let phone = computer.device(0);
-    let start = |name: &str| {
+    let mut phone = computer.device(0);
+    let start = |phone: &Device, name: &str| {
         phone.announce_of(3, name, 1_000_000);
         phone.announce_of(3, "next", 10);
         let mut stream = phone.accept();
@@ -501,7 +504,7 @@ fn a_transfer_that_is_stopped_leaves_nothing() {
         (stream.sock, phone.accept_tcp())
     };
 
-    let (mut stream, _next) = start("cancelled");
+    let (mut stream, _next) = start(&phone, "cancelled");
     let id = computer.wait_for("running")["id"].clone();
     computer.cli(&["files", "cancel", &id.to_string()]);
     assert!(is_closed(&mut stream));
@@ -511,16 +514,30 @@ fn a_transfer_that_is_stopped_leaves_nothing() {
     computer.wait_for("done");
     fs::remove_file(computer.downloads().join("after")).expect("remove");
 
-    let (mut stream, _next) = start("off");
-    computer.cli(&["feature", "off", "files-receive"]);
-    // When "off" is answered, all is gone already.
+    let (mut stream, _next) = start(&phone, "off");
+    computer
+        .daemon
+        .choose("deny", &phone.peer.id, &["files-receive"]);
+    // When this is answered, all is gone already.
     assert!(computer.names().is_empty() && computer.transfers().is_empty());
     assert!(is_closed(&mut stream));
+    phone.peer.connect_again(&computer.daemon);
     phone.announce("while off", 10);
     assert!(phone.is_not_called());
-    computer.cli(&["feature", "on", "files-receive"]);
+    phone.choose("allow", &["files-receive"]);
 
-    let (mut stream, _next) = start("unpaired");
+    // While another device may still send files, it is a failure like others.
+    let _other = computer.device(1);
+    let (mut stream, _next) = start(&phone, "denied");
+    phone.choose("deny", &["files-receive"]);
+    assert!(is_closed(&mut stream));
+    let failed = computer.wait_for("failed");
+    let error = failed["error"].as_str().expect("an error");
+    assert!(error.contains("no longer allowed"), "{error}");
+    computer.wait_until_empty();
+    phone.choose("allow", &["files-receive"]);
+
+    let (mut stream, _next) = start(&phone, "unpaired");
     computer.cli(&["unpair", &phone.peer.id]);
     assert!(is_closed(&mut stream));
     computer.wait_until_empty();
@@ -703,7 +720,7 @@ fn a_chosen_folder_is_used_while_it_exists() {
     let config: Value = serde_json::from_slice(&fs::read(config).expect("read")).expect("json");
     assert_eq!(
         config["files"],
-        json!({ "receive": true, "send": false, "folder": chosen })
+        json!({ "receive": false, "send": false, "folder": chosen })
     );
     computer.cli(&["files", "folder", "default"]);
     assert_eq!(
@@ -735,8 +752,7 @@ fn only_old_partial_files_of_our_own_are_swept() {
     )
     .status;
     assert!(age.success());
-    computer.cli(&["feature", "off", "files-receive"]);
-    computer.cli(&["feature", "on", "files-receive"]);
+    let _phone = computer.device(0);
     let kept = [
         ".deskweave-aaaaaaaaaaaaaaaa.part",
         ".deskweave-bbbbbbbbbbbbbbbb.part",
@@ -826,7 +842,8 @@ fn turning_off_waits_until_the_partial_file_is_gone() {
     phone.announce("a", 1000);
     let _stream = phone.accept();
     wait_until("a partial file", || !computer.names().is_empty());
-    computer.cli(&["feature", "off", "files-receive"]);
+    let id = &phone.peer.id;
+    computer.daemon.choose("deny", id, &["files-receive"]);
     assert!(computer.names().is_empty());
 }
 
@@ -875,7 +892,6 @@ fn only_the_ports_for_files_are_called() {
 fn devices_do_not_change_each_others_transfers() {
     let computer = Computer::start(&[]);
     let one = computer.device(0);
-    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
     let two = computer.device(1);
     one.announce_of(3, "one", 3);
     let first = one.accept();
@@ -914,13 +930,11 @@ fn turning_off_does_not_wait_for_ever_for_the_disk() {
     phone.announce("a", 1000);
     let mut stream = phone.accept();
     stream.write_all(&[0; 10]).expect("send");
-    let off = Map::from_iter([
-        ("id".to_owned(), json!("files-receive")),
-        ("on".to_owned(), json!(false)),
-    ]);
+    let off = json!({ "id": phone.peer.id, "features": ["files-receive"] });
+    let off = off.as_object().expect("an object").clone();
     let start = Instant::now();
     thread::scope(|scope| {
-        let answer = scope.spawn(|| computer.daemon.ipc_call("feature", off));
+        let answer = scope.spawn(|| computer.daemon.ipc_call("deny", off));
         thread::sleep(Duration::from_millis(300));
         answers_at_once(&computer);
         let answer = answer.join().expect("answer").result.expect("result");
@@ -959,7 +973,6 @@ fn a_device_cannot_make_an_endless_queue() {
 fn a_silent_device_does_not_hold_up_another() {
     let computer = Computer::start(&[]);
     let silent = computer.device(0);
-    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
     let other = computer.device(1);
     silent.announce("never", 1000);
     let mut stream = silent.accept();
@@ -1232,24 +1245,28 @@ fn one_wrong_item_stops_the_whole_command() {
 
 #[test]
 fn only_a_paired_device_that_takes_files_gets_them() {
-    let computer = Computer::start(&[]);
+    let mut computer = Computer::start(&[]);
+    let good = computer.file("good", b"1");
     let phone = computer.device(0);
     let id = phone.peer.id.clone();
-    let good = computer.file("good", b"1");
     let refusal = || computer.refuses_to_send(json!({ "id": id, "paths": [good] }));
-    assert!(refusal().contains("feature on files-send"), "{}", refusal());
-    computer.cli(&["feature", "on", "files-send"]);
+    let help = format!("deskweave allow {id} files");
+    assert!(refusal().contains(&help), "{}", refusal());
     computer.cli(&["unpair", &id]);
     assert_eq!(refusal(), "not paired");
     assert!(phone.shares().is_empty());
+    drop(phone);
+    computer.daemon.allow = &["files"];
 
-    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
     let mut takes_nothing = common::capabilities();
     takes_nothing.incoming.retain(|t| *t != packet::TYPE_SHARE);
     let id = "7".repeat(32);
     let peer = RawLinkPeer::connect_and_pair_as(&computer.daemon, &id, "Other", takes_nothing);
     let refusal = || computer.refuses_to_send(json!({ "id": id, "paths": [good] }));
-    assert_eq!(refusal(), "this device does not take files");
+    assert_eq!(
+        refusal(),
+        "Other does not take files from here. Allow it there too."
+    );
     drop(peer);
     wait_until("the link is gone", || {
         refusal() == "device is not connected"
@@ -1297,10 +1314,10 @@ fn a_file_that_changes_is_never_wrong_and_complete() {
 #[test]
 fn a_transfer_can_be_stopped_from_both_sides() {
     let computer = Computer::sending(&[]);
-    let phone = computer.device(0);
+    let mut phone = computer.device(0);
     let id = phone.peer.id.clone();
     let (long, small) = (computer.long_file(), computer.file("small", b"small"));
-    let start = || {
+    let start = |phone: &Device| {
         let known = phone.shares().len();
         let transfer = computer.send(&id, &[&long, &small]);
         let mut stream = phone.fetch(&phone.share_number(known));
@@ -1308,40 +1325,46 @@ fn a_transfer_can_be_stopped_from_both_sides() {
         (transfer, stream)
     };
 
-    let (transfer, stream) = start();
+    let (transfer, stream) = start(&phone);
     drop(stream);
     let error = computer.wait_for_failure(transfer);
     assert!(error.contains("the device stopped it"), "{error}");
 
-    let (transfer, mut stream) = start();
+    let (transfer, mut stream) = start(&phone);
     computer.cli(&["files", "cancel", &transfer.to_string()]);
     assert!(stream.is_broken_off());
     assert_eq!(computer.transfer(transfer)["state"], "cancelled");
 
-    let (_, mut stream) = start();
+    let (_, mut stream) = start(&phone);
     phone.share(json!({ "text": "received" }));
     wait_until("the text", || computer.transfers()[0]["kind"] == "text");
-    computer.cli(&["feature", "off", "files-send"]);
+    computer.daemon.choose("deny", &id, &["files-send"]);
     assert_eq!(computer.transfers().len(), 1); // the text
     assert!(stream.is_broken_off());
-    computer.cli(&["feature", "on", "files-send"]);
+    phone.choose("allow", &["files"]);
 
-    // Off, while a device could still connect.
+    // Taken away, while the device could still connect.
     computer.send(&id, &[&small]);
-    let share = phone.share_number(3);
-    computer.cli(&["feature", "off", "files-send"]);
+    let share = phone.share_number(0);
+    computer.daemon.choose("deny", &id, &["files-send"]);
     let port = share.payload_port().expect("a port");
     assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
-    computer.cli(&["feature", "on", "files-send"]);
+    phone.choose("allow", &["files"]);
 
-    let (transfer, mut stream) = start();
-    computer.cli(&["unpair", &id]);
-    assert!(stream.is_broken_off());
-    let error = computer.wait_for_failure(transfer);
-    assert!(error.contains("the device was unpaired"), "{error}");
+    // While another device may still get files, it is a failure like others.
+    let other = computer.device(1);
+    for args in [&["deny", &id, "files-send"][..], &["unpair", &id]] {
+        let (transfer, mut stream) = start(&phone);
+        computer.cli(args);
+        assert!(stream.is_broken_off());
+        let error = computer.wait_for_failure(transfer);
+        assert!(error.contains("no longer allowed"), "{error}");
+        if args[0] == "deny" {
+            phone.choose("allow", &["files"]);
+        }
+    }
 
-    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
-    let phone = computer.device(1);
+    let phone = other;
     let id = phone.peer.id.clone();
     let transfer = computer.send(&id, &[&long, &small]);
     let mut stream = phone.fetch(&phone.share_number(0));
@@ -1362,7 +1385,6 @@ fn transfers_to_one_device_wait_for_each_other() {
     // The limit for files that a device announced says nothing about ours.
     let computer = Computer::sending(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "100")]);
     let phone = computer.device(0);
-    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
     let other = computer.device(1);
     let long = computer.long_file();
     let first = computer.send(&phone.peer.id, &[&long]);
@@ -1400,7 +1422,7 @@ fn file_managers_get_an_entry_for_each_paired_device() {
     fs::write(&nautilus, "").expect("write");
     fs::write(bin.path().join("nemo"), "not a program").expect("write");
     fs::set_permissions(&nautilus, fs::Permissions::from_mode(0o755)).expect("chmod");
-    let computer = Computer::start(&[("PATH", &bin.path().to_string_lossy())]);
+    let computer = Computer::sending(&[("PATH", &bin.path().to_string_lossy())]);
     let tmp = computer.daemon.tmp.path();
     let scripts = tmp.join(".local/share/nautilus/scripts");
     fs::create_dir_all(&scripts).expect("mkdir");
@@ -1410,8 +1432,7 @@ fn file_managers_get_an_entry_for_each_paired_device() {
         wait_until("the entries", || names_in(&scripts) == expected);
     };
 
-    let phone = computer.device(0);
-    computer.cli(&["feature", "on", "files-send"]);
+    let mut phone = computer.device(0);
     have(&[entry, "mine"]);
     computer.file("a\nb", b"content");
     let script = output(
@@ -1426,21 +1447,20 @@ fn file_managers_get_an_entry_for_each_paired_device() {
     assert!(phone.fetch(&share).rest() == (b"content".to_vec(), true));
     assert!(!tmp.join(".local/share/nemo").exists() && !tmp.join(".config").exists());
 
-    computer.cli(&["feature", "off", "files-send"]);
+    let id = &phone.peer.id;
+    computer.daemon.choose("deny", id, &["files-send"]);
     // At once: the answer comes when they are gone.
     assert_eq!(names_in(&scripts), ["mine"]);
-    computer.cli(&["feature", "on", "files-send"]);
+    phone.choose("allow", &["files-send"]);
     have(&[entry, "mine"]);
     computer.cli(&["unpair", &phone.peer.id]);
     have(&["mine"]);
 
-    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
     let id = "1".repeat(32);
     let old = RawLinkPeer::connect_and_pair(&computer.daemon, &id, "Old");
     have(&["Send to Old (Deskweave)", "mine"]);
     let key = (old.cert_der.clone(), old.key_der.clone_key());
     drop(old);
-    thread::sleep(Duration::from_millis(600));
     let same = "00".to_owned() + &"2".repeat(30);
     let _same = RawLinkPeer::connect_and_pair(&computer.daemon, &same, "Old");
     let label = |id: &str| format!("Send to Old {id} (Deskweave)");
@@ -1512,20 +1532,16 @@ fn the_next_file_is_ready_before_one_ends() {
 /// Two programs of our own, in both directions at once.
 #[test]
 fn two_computers_send_to_each_other() {
-    let (ports, udp_port) = (free_ports(4), free_ports(1));
-    let start = |targets: String, udp_port: u16| {
-        let daemon = DaemonGuard::start(DaemonOptions {
+    let (ports, udp) = (free_ports(4), free_ports(2));
+    let start = |udp_port: u16, target: u16| {
+        DaemonGuard::start(DaemonOptions {
             udp_port: udp_port.to_string(),
-            discovery_targets: targets,
+            discovery_targets: format!("127.0.0.1:{target}"),
             ..options(ports, 4)
-        });
-        for switch in ["files-receive", "files-send"] {
-            assert!(daemon.run_cli(&["feature", "on", switch]).status.success());
-        }
-        daemon
+        })
     };
-    let a = start(String::new(), udp_port);
-    let b = start(format!("127.0.0.1:{udp_port}"), 0);
+    let a = start(udp, udp + 1);
+    let b = start(udp + 1, udp);
     let sees = |x: &DaemonGuard, y: &DaemonGuard, key: &str, value: Value| {
         wait_until(key, || {
             x.find_device(&y.device_id).is_some_and(|d| d[key] == value)
@@ -1537,6 +1553,15 @@ fn two_computers_send_to_each_other() {
     sees(&b, &a, "pair_state", json!("requested_by_peer"));
     assert!(b.run_cli(&["accept", &a.device_id]).status.success());
     sees(&a, &b, "paired", json!(true));
+    // Each change ends the link, and they connect again by themselves.
+    a.choose("allow", &b.device_id, &["files"]);
+    b.choose("allow", &a.device_id, &["files"]);
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        wait_until("a link with the new lists", || {
+            let args = ["send", &to.device_id, "https://example.org/"];
+            from.run_cli(&args).status.success()
+        });
+    }
 
     let exchange = |from: &DaemonGuard, to: &DaemonGuard, len: usize| {
         let paths = ["one", "empty", "two"].map(|name| from.tmp.path().join(name));
@@ -1610,7 +1635,7 @@ fn sending_needs_little_memory_and_no_lasting_thread() {
 #[test]
 fn what_is_checked_before_a_slow_disk_is_checked_again_after_it() {
     let computer = Computer::sending(&[("DESKWEAVE_DISK_DELAY_MS", "1500")]);
-    let phone = computer.device(0);
+    let mut phone = computer.device(0);
     let id = phone.peer.id.clone();
     let path = computer.file("a", b"1");
     let refusal_after = |args: &[&str]| {
@@ -1624,9 +1649,9 @@ fn what_is_checked_before_a_slow_disk_is_checked_again_after_it() {
             send.join().expect("a refusal")
         })
     };
-    let refusal = refusal_after(&["feature", "off", "files-send"]);
-    assert!(refusal.contains("sending is off"), "{refusal}");
-    computer.cli(&["feature", "on", "files-send"]);
+    let refusal = refusal_after(&["deny", &id, "files-send"]);
+    assert!(refusal.contains("may not get files"), "{refusal}");
+    phone.choose("allow", &["files-send"]);
     assert_eq!(refusal_after(&["unpair", &id]), "not paired");
     assert!(phone.shares().is_empty());
 }
@@ -1635,7 +1660,7 @@ fn what_is_checked_before_a_slow_disk_is_checked_again_after_it() {
 #[test]
 fn the_command_fails_if_a_file_was_not_sent() {
     let computer = Computer::sending(&[]);
-    let phone = computer.device(0);
+    let mut phone = computer.device(0);
     let path = computer.file("a\u{1b}[31m", b"1");
     let start = |n: usize| {
         let command = spawn(
@@ -1665,10 +1690,12 @@ fn the_command_fails_if_a_file_was_not_sent() {
     fails_with(command, "it was cancelled");
 
     let command = start(2);
-    computer.cli(&["feature", "off", "files-send"]);
+    computer
+        .daemon
+        .choose("deny", &phone.peer.id, &["files-send"]);
     fails_with(command, "not listed any more");
 
-    computer.cli(&["feature", "on", "files-send"]);
+    phone.choose("allow", &["files-send"]);
     let missing = computer.cli_fails(&["send", "Phone", "/missing\u{1b}[31m"]);
     assert!(
         missing.contains("No such file") && !missing.contains('\u{1b}'),
@@ -1676,7 +1703,7 @@ fn the_command_fails_if_a_file_was_not_sent() {
     );
 }
 
-/// The other switch changes nothing for what is sent.
+/// The other direction changes nothing for a file that moves.
 #[test]
 fn sending_goes_on_without_receiving() {
     let computer = Computer::sending(&[]);
@@ -1684,7 +1711,9 @@ fn sending_goes_on_without_receiving() {
     let id = computer.send(&phone.peer.id, &[&computer.long_file()]);
     let mut stream = phone.fetch(&phone.share_number(0));
     stream.read(1000);
-    computer.cli(&["feature", "off", "files-receive"]);
+    computer
+        .daemon
+        .choose("deny", &phone.peer.id, &["files-receive"]);
     assert_eq!(computer.transfer(id)["state"], "running");
     assert!(stream.rest().1);
     wait_until("the end", || computer.transfer(id)["state"] == "done");

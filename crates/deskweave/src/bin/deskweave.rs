@@ -7,8 +7,9 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use deskweave::features::WORDS;
 use deskweave::packet::sanitize_name;
-use deskweave_core::ipc::{self, Request, Response};
+use deskweave_core::ipc::{self, ErrorCode, Request, Response};
 use deskweave_core::paths;
 use serde_json::{Map, Value, json};
 
@@ -25,7 +26,15 @@ Commands:
   reject <code>       Reject or cancel the request with this code
   unpair <device>     Unpair a paired device
   ping <device>       Send a ping to a paired device
-  clipboard [on|off|images on|off]  Show or toggle clipboard sync or images
+  allow <device> <word>...          Let a paired device use a feature; after pairing it may do
+       nothing. The words, for this computer's side:
+         clipboard      share copied text and images, both ways
+         files          send it files and links, and receive them
+         control        use this mouse and keyboard on it
+         be-controlled  let it control the mouse and keyboard here
+         notifications  show its notifications here
+  deny <device> <word>...           Take it away
+  clipboard                         Show how the clipboard works now
   send <device> <file or link>...   Send files and links to a paired device
        After --, everything is a file. \"sent\": all bytes left this computer; the other device
        does not confirm that it saved them. --no-wait after \"send\": do not wait for the end.
@@ -33,16 +42,16 @@ Commands:
   files folder <path>|default       Choose the folder for received files
   files cancel <number>             Stop a transfer
   files text                        Print the last received text
-  kvm [receive|send on|off]         Show or toggle being driven, and driving others
+  kvm                               Show how sharing the mouse and keyboard works now
   kvm place <device> <edge>         Say at which edge a computer is: left, right, top or bottom
   kvm unplace <device>              Take a computer away from its edge
   notifications                     Show the notifications of your phones
-  notifications receive on|off      Receive them, or stop and forget them
   notifications dismiss <number>    Take one away, on the phone too
   notifications action <number> <button>  Press its button 1, 2 or 3
   notifications reply <number>      Send the text from standard input as a reply
   features [--json]                 List every feature and whether it is on
-  feature on|off <id>               Turn a feature on or off
+  feature off <word>                Take a feature away from all devices
+  feature on|off mdns               Turn finding devices by mDNS on or off
 A <device> is a name, an ID, or the start of an ID (4 characters or more).
 Options: --version, --help";
 
@@ -69,8 +78,8 @@ enum SendError {
 }
 
 fn answer_timeout(cmd: &str) -> Duration {
-    // Both may have to wait for a sleeping disk.
-    if matches!(cmd, "send" | "files") {
+    // They may have to wait for a sleeping disk, or until everything is closed.
+    if matches!(cmd, "send" | "files" | "allow" | "deny" | "feature") {
         SEND_TIMEOUT
     } else {
         IO_TIMEOUT
@@ -146,11 +155,11 @@ fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<
     };
 
     if !resp.ok {
-        let msg = resp
-            .error
-            .map(|e| e.message)
-            .unwrap_or_else(|| "unknown error".to_owned());
-        eprintln!("error: {}", for_terminal(&msg));
+        let error = resp.error;
+        let is_older = error.as_ref().map(|e| e.code) == Some(ErrorCode::UnknownCmd);
+        let msg = error.map_or_else(|| "unknown error".to_owned(), |e| e.message);
+        let hint = if is_older { "; restart deskweaved" } else { "" };
+        eprintln!("error: {}{hint}", for_terminal(&msg));
         return Err(ExitCode::from(1));
     }
 
@@ -210,8 +219,9 @@ fn ambiguous(error: &str, devices: &[&Value]) -> ExitCode {
     ExitCode::from(1)
 }
 
-/// The ID of the device that the user means, for `kvm place` and `send` (only a paired one) and
-/// `kvm unplace`. What fits none goes to the daemon as it is, which says what is wrong.
+/// The ID of the device that the user means, for `kvm place`, `send`, `allow` and `deny` (only a
+/// paired one) and `kvm unplace`. What fits none goes to the daemon as it is, which says what is
+/// wrong.
 fn device_id(sock_path: &Path, cmd: &str, word: &str) -> Result<String, ExitCode> {
     let result = call_daemon(sock_path, "devices", Map::new())?;
     let devices = result["devices"].as_array().into_iter().flatten();
@@ -269,7 +279,11 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
             );
             println!("  deskweave unpair {id}");
         }
-        "pair" | "accept" => println!("paired"),
+        "pair" | "accept" => {
+            let (name, id) = (text(dev, "name"), text(dev, "id"));
+            println!("{name} is paired. It may do nothing yet. To allow something:");
+            println!("  deskweave allow {id} clipboard files");
+        }
         "reject" => println!("rejected"),
         "unpair" => println!("unpaired"),
         _ => println!("ping sent"),
@@ -412,15 +426,54 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn cmd_clipboard(sock_path: &Path, set_sync: Option<bool>, set_images: Option<bool>) -> ExitCode {
-    let mut args = Map::new();
-    if let Some(enabled) = set_sync {
-        args.insert("sync".to_owned(), json!(enabled));
+/// What a paired device may use, in words. IDs stand only where the parts of a word differ.
+fn may_use(entry: &Value) -> String {
+    let is_off = |id: &&&str| entry["features"][**id] != "on";
+    let mut names = Vec::new();
+    for (word, ids) in WORDS {
+        let off: Vec<&str> = ids.iter().filter(is_off).copied().collect();
+        if off.is_empty() {
+            names.push((*word).to_owned());
+        } else if off.len() < ids.len() {
+            names.push(format!("{word} (without {})", off.join(", ")));
+        }
     }
-    if let Some(enabled) = set_images {
-        args.insert("images".to_owned(), json!(enabled));
+    if names.is_empty() {
+        return "nothing".to_owned();
     }
-    let result = match call_daemon(sock_path, "clipboard", args) {
+    names.join(", ")
+}
+
+/// `allow` and `deny`.
+fn cmd_choice(sock_path: &Path, cmd: &str, device: &str, features: &[&str]) -> ExitCode {
+    let args = |id: String| {
+        let args = json!({ "id": id, "features": features });
+        args.as_object().cloned().unwrap_or_default()
+    };
+    let changed = device_id(sock_path, cmd, device);
+    match changed.and_then(|id| call_daemon(sock_path, cmd, args(id))) {
+        Ok(entry) => {
+            println!("{} may now use: {}", text(&entry, "name"), may_use(&entry));
+            ExitCode::SUCCESS
+        }
+        Err(code) => code,
+    }
+}
+
+/// For the switches of older versions, which counted for all devices.
+fn moved(switch: &str, word: &str) -> ExitCode {
+    eprintln!("error: each device has its own choice now. Type:");
+    if switch == "on" {
+        eprintln!("  deskweave allow <device> {word}");
+    } else {
+        eprintln!("  deskweave deny <device> {word}");
+        eprintln!("or, for all devices:  deskweave feature off {word}");
+    }
+    ExitCode::from(2)
+}
+
+fn cmd_clipboard(sock_path: &Path) -> ExitCode {
+    let result = match call_daemon(sock_path, "clipboard", Map::new()) {
         Ok(r) => r,
         Err(code) => return code,
     };
@@ -833,8 +886,9 @@ fn cmd_feature(sock_path: &Path, id: &str, on: bool) -> ExitCode {
         Ok(r) => r,
         Err(code) => return code,
     };
-    for also in result["alsoOn"].as_array().into_iter().flatten() {
-        println!("{} on, because {id} needs it", also.as_str().unwrap_or("?"));
+    if id != "mdns" {
+        println!("no device may use {id} now");
+        return ExitCode::SUCCESS;
     }
     let entries = result["features"].as_array();
     let entry = entries.and_then(|all| all.iter().find(|e| e["id"] == id));
@@ -949,26 +1003,20 @@ fn main() -> ExitCode {
                 Err(code) => code,
             }
         }
+        ["allow" | "deny"] => missing_arg(),
+        [cmd @ ("allow" | "deny"), device, words @ ..] => match sock_path() {
+            Ok(p) => cmd_choice(&p, cmd, device, words),
+            Err(code) => code,
+        },
         ["clipboard"] => match sock_path() {
-            Ok(p) => cmd_clipboard(&p, None, None),
+            Ok(p) => cmd_clipboard(&p),
             Err(code) => code,
         },
-        ["clipboard", "on"] => match sock_path() {
-            Ok(p) => cmd_clipboard(&p, Some(true), None),
-            Err(code) => code,
-        },
-        ["clipboard", "off"] => match sock_path() {
-            Ok(p) => cmd_clipboard(&p, Some(false), None),
-            Err(code) => code,
-        },
-        ["clipboard", "images", "on"] => match sock_path() {
-            Ok(p) => cmd_clipboard(&p, None, Some(true)),
-            Err(code) => code,
-        },
-        ["clipboard", "images", "off"] => match sock_path() {
-            Ok(p) => cmd_clipboard(&p, None, Some(false)),
-            Err(code) => code,
-        },
+        ["clipboard", on @ ("on" | "off")] => moved(on, "clipboard"),
+        ["clipboard", "images", on @ ("on" | "off")] => moved(on, "clipboard-images"),
+        ["kvm", "receive", on @ ("on" | "off")] => moved(on, "be-controlled"),
+        ["kvm", "send", on @ ("on" | "off")] => moved(on, "control"),
+        ["notifications", "receive", on @ ("on" | "off")] => moved(on, "notifications"),
         ["send", args @ ..] => match sock_path() {
             Ok(p) => cmd_send(&p, args),
             Err(code) => code,
@@ -994,10 +1042,6 @@ fn main() -> ExitCode {
             Ok(p) => cmd_kvm(&p, None),
             Err(code) => code,
         },
-        ["kvm", switch @ ("receive" | "send"), on @ ("on" | "off")] => match sock_path() {
-            Ok(p) => cmd_kvm(&p, Some((switch, json!(*on == "on")))),
-            Err(code) => code,
-        },
         ["kvm", "place", device @ .., edge] if !device.is_empty() => {
             let place = |p: PathBuf| {
                 let place =
@@ -1015,10 +1059,6 @@ fn main() -> ExitCode {
         }
         ["notifications"] => match sock_path() {
             Ok(p) => cmd_notifications(&p, None),
-            Err(code) => code,
-        },
-        ["notifications", "receive", on @ ("on" | "off")] => match sock_path() {
-            Ok(p) => cmd_notifications(&p, Some(("receive", json!(*on == "on")))),
             Err(code) => code,
         },
         ["notifications", "dismiss" | "action" | "reply"] | ["notifications", "action", _] => {
@@ -1059,6 +1099,31 @@ mod tests {
     fn terminal_codes_are_not_printed() {
         let text = for_terminal("a\u{1b}[2J\r\u{9b}b\n\tc\u{e9}");
         assert_eq!(text, "a?[2J??b\n\tc\u{e9}");
+    }
+
+    #[test]
+    fn what_a_device_may_use_in_words() {
+        let entry = |on: &[&str]| {
+            let features = on.iter().map(|id| ((*id).to_owned(), json!("on")));
+            let mut entry = json!({ "features": Map::from_iter(features) });
+            entry["features"]["notifications-receive"] = json!("locked");
+            may_use(&entry)
+        };
+        assert_eq!(entry(&[]), "nothing");
+        assert_eq!(
+            entry(&["clipboard"]),
+            "clipboard (without clipboard-images)"
+        );
+        let some = entry(&["files-send", "kvm-receive"]);
+        assert_eq!(some, "files (without files-receive), be-controlled");
+        let all = [
+            "clipboard",
+            "clipboard-images",
+            "files-receive",
+            "files-send",
+            "kvm-send",
+        ];
+        assert_eq!(entry(&all), "clipboard, files, control");
     }
 
     #[test]

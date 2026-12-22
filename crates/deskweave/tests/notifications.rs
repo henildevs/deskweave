@@ -19,12 +19,12 @@ use deskweave::packet::{self, Capabilities, Packet};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::{Map, Value, json};
 
-const ON: [&str; 3] = ["notifications", "receive", "on"];
-const OFF: [&str; 3] = ["notifications", "receive", "off"];
+const WORD: &[&str] = &["notifications"];
 const KEY: &str = "0|org.example.chat|7|null|10123";
 
 fn start(env: &[(&'static str, &str)]) -> DaemonGuard {
     DaemonGuard::start(DaemonOptions {
+        allow: WORD,
         log_filter: Some("trace".to_owned()),
         env: env.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),
         ..Default::default()
@@ -115,6 +115,15 @@ impl<'a> Device<'a> {
         device
     }
 
+    fn allow(&mut self) {
+        self.peer.choose(self.daemon, "allow", WORD);
+    }
+
+    /// It ends the link too.
+    fn deny(&self) {
+        self.daemon.choose("deny", &self.peer.id, WORD);
+    }
+
     fn wait_for_link(&self, connected: bool) {
         wait_until("the state of the link", || {
             let device = self.daemon.find_device(&self.peer.id);
@@ -198,7 +207,6 @@ fn replies(id: &str, text: &str) -> (String, Value) {
 #[test]
 fn a_notification_is_listed_until_it_is_gone_on_the_phone() {
     let daemon = start(&[]);
-    cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
     phone.send(json!({
         "id": KEY, "appName": "Chat", "title": "Alice", "text": "Hello\nthere",
@@ -231,9 +239,9 @@ fn a_notification_is_listed_until_it_is_gone_on_the_phone() {
 
 /// TwinDesk: a device with receive off shows nothing.
 #[test]
-fn receiving_is_off_until_it_is_turned_on_and_off_forgets_all() {
-    let mut daemon = start(&[]);
-    let phone = Device::phone(&daemon, 1, "Phone");
+fn nothing_is_taken_until_it_is_allowed_and_deny_forgets_all() {
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let mut phone = Device::phone(&daemon, 1, "Phone");
     let news = json!({ "id": KEY, "title": "Alice" });
     phone.send(news.clone());
     phone.sync();
@@ -241,42 +249,32 @@ fn receiving_is_off_until_it_is_turned_on_and_off_forgets_all() {
     let list = cli(&daemon, &["notifications"]);
     assert!(list.starts_with("receive: off\n") && !list.contains("Alice"));
 
-    let config = daemon.config_dir.join("config.json");
-    let saved = || {
-        let text = fs::read_to_string(&config).expect("config");
-        serde_json::from_str::<Value>(&text).expect("json")["notifications"].clone()
-    };
-    cli(&daemon, &ON);
-    assert_eq!(saved(), json!({ "receive": true }));
+    phone.allow();
     assert_eq!(phone.received(), [asks(true)]);
     phone.send(news.clone());
     phone.sync();
     assert_eq!(items(&daemon)[0]["n"], 1);
 
-    let answer = cli(&daemon, &OFF);
-    assert!(answer.starts_with("receive: off\n") && !answer.contains("Alice"));
-    assert_eq!(saved(), json!({ "receive": false }));
-    assert_eq!(phone.received(), [asks(false)]);
+    phone.deny();
+    let list = cli(&daemon, &["notifications"]);
+    assert!(list.starts_with("receive: off\n") && !list.contains("Alice"));
+    phone.peer.connect_again(&daemon);
+    assert_eq!(phone.received(), []);
     phone.send(news.clone());
     phone.sync();
     assert!(items(&daemon).is_empty());
 
-    // On again: the old number does not come back.
-    cli(&daemon, &["feature", "on", "notifications-receive"]);
+    // Allowed again: the old number does not come back.
+    phone.allow();
     phone.send(news);
     phone.sync();
     assert_eq!(items(&daemon)[0]["n"], 2);
     drop(phone);
 
-    // Still on after a restart, with an empty list.
+    // Still allowed after a restart, with an empty list.
     daemon.stop();
     let tmp = std::mem::replace(&mut daemon.tmp, DaemonGuard::new_temp());
-    let options = DaemonOptions {
-        mdns: true, // keeps the settings; no other computer hears it
-        mdns_port: Some(common::free_udp_port()),
-        ..Default::default()
-    };
-    let daemon = DaemonGuard::start_in(tmp, options);
+    let daemon = DaemonGuard::start_in(tmp, DaemonOptions::default());
     assert_eq!(
         cli(&daemon, &["notifications"]).lines().next(),
         Some("receive: on")
@@ -294,22 +292,24 @@ fn the_administrator_can_lock_it_off() {
     };
     let daemon = DaemonGuard::start_in(tmp, options);
     let locked = "feature 'notifications-receive' is turned off by your administrator";
-    assert!(error(&daemon, &ON).contains(locked));
     assert!(error(&daemon, &["notifications"]).contains(locked));
     let phone = Device::phone(&daemon, 1, "Phone");
+    let refused = error(&daemon, &["allow", &phone.peer.id, "notifications"]);
+    assert!(refused.contains(locked), "{refused}");
     phone.send(json!({ "id": KEY }));
     phone.sync();
     assert_eq!(phone.received(), []);
 }
 
 #[test]
-fn a_phone_is_asked_when_it_connects_and_when_it_is_paired() {
+fn a_phone_is_asked_when_it_connects_and_may_send_them() {
     let daemon = start(&[]);
-    cli(&daemon, &ON);
-    let phone = Device::unpaired(&daemon);
+    let mut phone = Device::unpaired(&daemon);
     let packets = phone.peer.packets.lock().expect("lock").len();
     assert_eq!(packets, 0, "a stranger is asked nothing");
     phone.peer.pair(&daemon);
+    assert_eq!(phone.received(), [], "paired, but nothing is allowed yet");
+    phone.allow();
     assert_eq!(phone.received(), [asks(true)]);
     let phone = Device::back(&daemon, phone.leave(), phone_types());
     assert_eq!(phone.received(), [asks(true)]);
@@ -323,7 +323,6 @@ fn a_phone_is_asked_when_it_connects_and_when_it_is_paired() {
 #[test]
 fn dismissing_takes_it_away_on_the_phone_only_if_the_phone_allows_it() {
     let daemon = start(&[]);
-    cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
     phone.send(json!({ "id": KEY, "title": "a", "isClearable": true }));
     // As KDE Connect on a computer writes it.
@@ -346,7 +345,6 @@ fn dismissing_takes_it_away_on_the_phone_only_if_the_phone_allows_it() {
 #[test]
 fn a_button_sends_its_label_as_it_came_and_only_for_what_the_list_said() {
     let daemon = start(&[]);
-    cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
     let raw = "Mark\u{2063} as read";
     let news = |labels: Value| json!({ "id": KEY, "title": "a", "actions": labels });
@@ -387,7 +385,6 @@ fn a_button_sends_its_label_as_it_came_and_only_for_what_the_list_said() {
 #[test]
 fn a_reply_id_works_once() {
     let daemon = start(&[]);
-    cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
     phone.send(json!({ "id": KEY, "text": "a", "requestReplyId": "r1" }));
     phone.sync();
@@ -419,7 +416,6 @@ fn a_reply_id_works_once() {
 #[test]
 fn two_phones_with_the_same_key_never_cross() {
     let daemon = start(&[]);
-    cli(&daemon, &ON);
     let one = Device::phone(&daemon, 1, "One");
     before_another_call();
     let two = Device::phone(&daemon, 2, "Two");
@@ -451,7 +447,6 @@ fn two_phones_with_the_same_key_never_cross() {
 #[test]
 fn a_lost_link_keeps_the_list_until_the_phone_lists_it_again() {
     let daemon = start(&[("DESKWEAVE_NOTIFY_SYNC_MS", "400")]);
-    cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
     let news = |title: &str| {
         json!({
@@ -490,7 +485,6 @@ fn a_lost_link_keeps_the_list_until_the_phone_lists_it_again() {
 #[test]
 fn a_computer_lists_nothing_again_so_its_entries_stay() {
     let daemon = start(&[("DESKWEAVE_NOTIFY_SYNC_MS", "50")]);
-    cli(&daemon, &ON);
     let computer = Device::computer(&daemon);
     computer.send(json!({ "id": "7", "title": "backup done" }));
     computer.send(json!({ "id": "8", "title": "loop", "appName": "Deskweave" }));
@@ -514,8 +508,8 @@ fn an_icon_that_nobody_wants_does_not_keep_the_phone_waiting() {
         payload_port_max: Some(port),
         ..Default::default()
     });
-    let phone = Device::phone(&daemon, 1, "Phone");
-    let send = |port: u16| {
+    let mut phone = Device::phone(&daemon, 1, "Phone");
+    let send = |phone: &Device, port: u16| {
         let body = Map::from_iter([("id".to_owned(), json!(KEY))]);
         let mut packet = Packet::new(packet::TYPE_NOTIFICATION, body);
         packet.with_payload_info(256 * 1024 + 1, port); // too big for an icon
@@ -524,11 +518,11 @@ fn an_icon_that_nobody_wants_does_not_keep_the_phone_waiting() {
     };
     let is_not_called =
         |l: &TcpListener| matches!(l.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock);
-    send(port);
-    cli(&daemon, &ON);
-    send(port + 1);
-    assert!(is_not_called(&listener), "receiving was off");
-    send(port);
+    send(&phone, port);
+    phone.allow();
+    send(&phone, port + 1);
+    assert!(is_not_called(&listener), "it was not allowed");
+    send(&phone, port);
     let mut call = None;
     wait_until("the daemon calls", || {
         call = listener.accept().ok();
@@ -545,7 +539,6 @@ fn an_icon_that_nobody_wants_does_not_keep_the_phone_waiting() {
 #[test]
 fn an_unpaired_device_can_do_nothing() {
     let daemon = start(&[]);
-    cli(&daemon, &ON);
     let stranger = Device::unpaired(&daemon);
     before_another_call();
     let phone = Device::phone(&daemon, 1, "Phone");
@@ -563,7 +556,6 @@ fn an_unpaired_device_can_do_nothing() {
 #[test]
 fn hostile_text_is_only_text() {
     let daemon = start(&[]);
-    cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Pho\u{202e}ne");
     let evil = "<a href=\"http://x\">&amp;</a><img src=\"file:///etc/passwd\">";
     phone.send(json!({
@@ -609,8 +601,10 @@ fn own_memory_kib(daemon: &DaemonGuard) -> u64 {
 
 #[test]
 fn a_flood_fills_only_its_own_fifty_places() {
-    let daemon = DaemonGuard::start(DaemonOptions::default());
-    cli(&daemon, &ON);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        allow: WORD,
+        ..Default::default()
+    });
     let phone = Device::phone(&daemon, 1, "Phone");
     before_another_call();
     let other = Device::phone(&daemon, 2, "Other");
@@ -649,8 +643,7 @@ fn a_flood_fills_only_its_own_fifty_places() {
 #[test]
 fn no_word_of_it_is_ever_logged() {
     let mut daemon = start(&[]);
-    cli(&daemon, &ON);
-    let phone = Device::phone(&daemon, 1, "Phone");
+    let mut phone = Device::phone(&daemon, 1, "Phone");
     const MARK: &str = "xyzzy";
     let full = json!({
         "id": format!("{MARK}-id"), "appName": format!("{MARK}-app"),
@@ -683,14 +676,15 @@ fn no_word_of_it_is_ever_logged() {
         "{{\"id\":1,\"type\":\"{kind}\",\"body\":{{\"{MARK}\"}}}}\n"
     ));
     phone.sync();
-    cli(&daemon, &OFF);
+    phone.deny();
+    phone.peer.connect_again(&daemon);
     phone.send(full);
     phone.sync();
     drop(phone);
     daemon.stop();
     let log = daemon.stderr_text();
     assert_eq!(log.matches("ignoring malformed packet").count(), 3, "{log}");
-    assert!(log.contains("receiving is off") && log.contains("sent back"));
+    assert!(log.contains(": not allowed") && log.contains("sent back"));
     assert!(!log.contains(MARK), "{log}");
 }
 
@@ -698,12 +692,10 @@ fn no_word_of_it_is_ever_logged() {
 fn the_control_command_checks_what_it_gets() {
     let daemon = start(&[]);
     for on in [false, true] {
-        if on {
-            cli(&daemon, &ON);
-        }
+        let _phone = on.then(|| Device::phone(&daemon, 1, "Phone"));
         for (args, says) in [
-            (json!({ "receive": 1 }), "'receive' must be a boolean"),
-            (json!({ "receive": true, "dismiss": 1 }), "one thing"),
+            (json!({ "receive": true }), "unknown argument"),
+            (json!({ "action": 9, "dismiss": 1 }), "one thing"),
             (json!({ "dismiss": "1" }), "has a number"),
             (json!({ "dismiss": 9 }), "no notification 9"),
             (json!({ "action": { "n": 9, "button": 4 } }), "1, 2 or 3"),
@@ -727,7 +719,6 @@ fn the_control_command_checks_what_it_gets() {
 #[test]
 fn dismissing_works_while_the_phone_is_away() {
     let daemon = start(&[]);
-    cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
     let news = json!({ "id": KEY, "title": "a", "isClearable": true });
     phone.send(news.clone());
@@ -746,7 +737,6 @@ fn dismissing_works_while_the_phone_is_away() {
 #[test]
 fn a_device_that_takes_no_answer_gets_none() {
     let daemon = start(&[]);
-    cli(&daemon, &ON);
     let mut types = phone_types();
     types.incoming.truncate(2); // neither replies nor buttons
     let peer = RawLinkPeer::connect_and_pair_as(&daemon, &"1".repeat(32), "Phone", types);
@@ -771,7 +761,6 @@ fn a_device_that_takes_no_answer_gets_none() {
 #[test]
 fn a_phone_that_leaves_again_at_once_loses_nothing() {
     let daemon = start(&[("DESKWEAVE_NOTIFY_SYNC_MS", "1000")]);
-    cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
     phone.send(json!({ "id": KEY, "title": "unread" }));
     phone.sync();
@@ -788,7 +777,6 @@ fn a_phone_that_leaves_again_at_once_loses_nothing() {
 #[test]
 fn a_phone_can_answer_the_second_request() {
     let daemon = start(&[("DESKWEAVE_NOTIFY_SYNC_MS", "1500")]);
-    cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
     let news = |title: &str| json!({ "id": title, "title": title });
     phone.send(news("read meanwhile"));
@@ -826,9 +814,9 @@ fn icon_offers_cannot_use_up_the_sockets() {
     let daemon = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(port),
         payload_port_max: Some(port),
+        allow: WORD,
         ..Default::default()
     });
-    cli(&daemon, &ON);
     let phone = Device::phone(&daemon, 1, "Phone");
     for n in 0..40 {
         let body = Map::from_iter([("id".to_owned(), json!(n))]);
@@ -867,7 +855,8 @@ mod pop_ups {
 
     /// With this port and the next one for icons.
     fn start_on(desktop: &Desktop, icon_port: u16) -> DaemonGuard {
-        let daemon = DaemonGuard::start(DaemonOptions {
+        DaemonGuard::start(DaemonOptions {
+            allow: WORD,
             log_filter: Some("trace".to_owned()),
             env: vec![
                 ("DBUS_SESSION_BUS_ADDRESS", desktop.address()),
@@ -877,9 +866,7 @@ mod pop_ups {
             payload_port_min: Some(icon_port),
             payload_port_max: Some(icon_port + 1),
             ..Default::default()
-        });
-        cli(&daemon, &ON);
-        daemon
+        })
     }
 
     fn start(desktop: &Desktop) -> DaemonGuard {
@@ -937,8 +924,8 @@ mod pop_ups {
         let desktop = Desktop::start(PLASMA);
         let port = free_ports(2);
         let daemon = start_on(&desktop, port);
-        assert_eq!(pop_ups(&daemon), "pop-ups: dbus");
         let phone = Device::phone(&daemon, 1, "Phone");
+        assert_eq!(pop_ups(&daemon), "pop-ups: dbus");
         phone.send(json!({ "id": "old", "title": "Old", "silent": true }));
 
         let server = phone.serve(port, TINY_PNG);
@@ -1408,12 +1395,12 @@ mod pop_ups {
         phone.send(news("late"));
         wait_until("it is closed", || desktop.closed() == [5]);
 
-        // Turned off while the desktop is busy.
+        // Taken away while the desktop is busy.
         desktop.during(During::Wait(Duration::from_millis(2300)));
         thread::sleep(Duration::from_secs(1));
         phone.send(news("off"));
         desktop.wait_for(6);
-        cli(&daemon, &OFF);
+        phone.deny();
         wait_until("all that it knows are closed", || {
             let mut closed = desktop.closed();
             closed.sort_unstable();
@@ -1440,7 +1427,7 @@ mod pop_ups {
     }
 
     #[test]
-    fn nothing_pops_up_after_receiving_was_turned_off() {
+    fn nothing_pops_up_after_it_was_taken_away() {
         let desktop = Desktop::start(GNOME);
         desktop.thinks(Duration::from_millis(1500));
         let daemon = start(&desktop);
@@ -1448,7 +1435,7 @@ mod pop_ups {
         phone.send(json!({ "id": 1, "title": "x" }));
         phone.sync();
         thread::sleep(A_MOMENT);
-        cli(&daemon, &OFF); // it waits until all is over
+        phone.deny(); // it waits until all is over
         assert_eq!(desktop.shown().len(), 0);
     }
 
@@ -1485,39 +1472,49 @@ mod pop_ups {
     }
 
     #[test]
-    fn off_takes_everything_from_the_desktop() {
+    fn deny_takes_everything_of_the_device_from_the_desktop() {
         let desktop = Desktop::start(GNOME);
         let port = free_ports(2);
         let mut daemon = start_on(&desktop, port);
-        let phone = Device::phone(&daemon, 1, "Phone");
-        let icon = |id: u32| {
+        let mut phone = Device::phone(&daemon, 1, "Phone");
+        let other = Device::phone(&daemon, 2, "Other");
+        let icon = |phone: &Device, id: u32| {
             let server = phone.serve(port, TINY_PNG);
             let body = json!({ "id": id, "title": "x", "payloadHash": "h" });
             phone.offer(body, TINY_PNG.len(), port);
             server.join().expect("the icon");
         };
-        icon(1);
+        icon(&phone, 1);
         phone.send(json!({ "id": 2, "title": "y" }));
         desktop.wait_for(2);
-        assert_eq!((desktop.is_connected(), icons(&daemon)), (true, 1));
-        cli(&daemon, &OFF);
+        icon(&other, 1);
+        desktop.wait_for(3);
+        assert_eq!((desktop.is_connected(), icons(&daemon)), (true, 2));
+        phone.deny();
         wait_until("they are closed", || {
             let mut closed = desktop.closed();
             closed.sort_unstable();
             closed == [1, 2]
         });
+        wait_until("its icon is gone", || icons(&daemon) == 1);
+        assert_eq!(items(&daemon).len(), 1, "the other device keeps its own");
+        assert!(desktop.is_connected());
+
+        // The last one.
+        other.deny();
+        wait_until("it is closed", || desktop.closed().contains(&3));
         assert!(!daemon.runtime_dir.join("icons").exists());
         wait_until("D-Bus is closed", || !desktop.is_connected());
         wait_until("one thread", || threads(&daemon) == 1);
 
-        cli(&daemon, &ON);
-        icon(1);
-        assert_eq!(desktop.wait_for(3).id, 3);
+        phone.allow();
+        icon(&phone, 1);
+        assert_eq!(desktop.wait_for(4).id, 4);
         assert_eq!(icons(&daemon), 1);
         // The end of the program is the same.
-        drop(phone);
+        drop((phone, other));
         daemon.stop();
-        wait_until("it is closed", || desktop.closed().contains(&3));
+        wait_until("it is closed", || desktop.closed().contains(&4));
         assert!(!daemon.runtime_dir.join("icons").exists());
     }
 
@@ -1693,7 +1690,7 @@ mod pop_ups {
         wait_until("the refusal", || {
             daemon.stderr_text().contains("no answer sent")
         });
-        cli(&daemon, &OFF);
+        phone.deny();
         daemon.stop();
         let log = daemon.stderr_text();
         assert!(!log.contains(MARK), "{log}");

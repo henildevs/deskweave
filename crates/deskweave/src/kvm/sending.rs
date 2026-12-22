@@ -166,7 +166,7 @@ impl KvmManager {
         let connected = |edge: &Edge| {
             let device = self.sending.neighbour(*edge);
             let peer = device.and_then(|device| self.peers.get(device));
-            peer.is_some_and(|peer| peer.paired)
+            peer.is_some_and(|peer| peer.paired && peer.takes_enter)
         };
         let free = self.sending.driving.is_none() && self.sending.driven.is_none();
         let open = placed.iter().copied().filter(connected);
@@ -201,7 +201,7 @@ impl KvmManager {
     }
 
     pub(super) async fn capture_failed(&mut self, reason: String) {
-        log::warn!("kvm: input capture stopped working: {reason}; turn sending on again to retry");
+        log::warn!("kvm: input capture stopped working: {reason}; to retry, allow control again");
         self.sending.failed = true;
         self.go_home("the input capture ended", None).await;
         self.close_capture(reason).await;
@@ -591,7 +591,7 @@ impl KvmManager {
     pub(super) fn send_tls(&self, device: &str, packet: &Packet) {
         let peer = self.peers.get(device);
         if let Some(tx) = peer.and_then(|peer| peer.tx.upgrade()) {
-            let _ = tx.send(crate::devices::LinkMsg::Send(packet::encode(packet)));
+            let _ = tx.send(crate::devices::LinkMsg::Send(packet.clone()));
         } else {
             debug!("kvm: {} not sent, no link", packet.packet_type);
         }

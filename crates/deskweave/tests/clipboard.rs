@@ -335,6 +335,8 @@ fn wait_for_clipboard_png(mode: &str, expected: &[u8], timeout: Duration) {
 }
 
 struct RawPeer {
+    addr: SocketAddr,
+    name: String,
     pub id: String,
     cert_der: CertificateDer<'static>,
     key_der: PrivateKeyDer<'static>,
@@ -346,9 +348,21 @@ struct RawPeer {
 
 impl RawPeer {
     fn connect(addr: SocketAddr, id: &str, name: &str) -> Self {
+        let (cert, key) = make_cert_with_cn(id);
+        common::until_some("a link", || {
+            Self::try_connect(addr, id, name, (cert.clone(), key.clone_key()))
+        })
+    }
+
+    /// None if the daemon does not take the call.
+    fn try_connect(
+        addr: SocketAddr,
+        id: &str,
+        name: &str,
+        (cert, key): (CertificateDer<'static>, PrivateKeyDer<'static>),
+    ) -> Option<Self> {
         let id_owned = id.to_owned();
         let name_owned = name.to_owned();
-        let (cert, key) = make_cert_with_cn(id);
         let cert_ret = cert.clone().into_owned();
         let key_ret = key.clone_key();
         let (send_tx, mut send_rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -381,7 +395,9 @@ impl RawPeer {
                 tcp.flush().await.expect("flush plain");
 
                 let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
-                let tls = acceptor.accept(tcp).await.expect("peer tls accept");
+                let Ok(tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
                 let daemon_cert = tls
                     .get_ref()
                     .1
@@ -393,15 +409,14 @@ impl RawPeer {
                 let mut reader = BufReader::new(r);
 
                 let enc = Packet::encrypted_identity(&id_owned, &name_owned, "desktop", &common::capabilities());
-                w.write_all(&packet::encode(&enc))
-                    .await
-                    .expect("send enc identity");
-                w.flush().await.expect("flush enc");
+                let _ = w.write_all(&packet::encode(&enc)).await;
+                let _ = w.flush().await;
 
                 // Read daemon's encrypted identity.
                 let mut line = Vec::new();
-                let n = reader.read_until(b'\n', &mut line).await.expect("read id");
-                assert!(n > 0, "daemon closed before encrypted identity");
+                if !matches!(reader.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
+                    return;
+                }
                 let _ = ready_tx.send(daemon_cert);
 
                 loop {
@@ -433,11 +448,11 @@ impl RawPeer {
             });
         });
 
-        let daemon_cert_der = ready_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("peer handshake ready");
+        let daemon_cert_der = ready_rx.recv_timeout(Duration::from_secs(5)).ok()?;
 
-        Self {
+        Some(Self {
+            addr,
+            name: name.to_owned(),
             id: id.to_owned(),
             cert_der: cert_ret,
             key_der: key_ret,
@@ -445,7 +460,17 @@ impl RawPeer {
             send_tx,
             recv_rx: Mutex::new(recv_rx),
             thread: Some(thread),
-        }
+        })
+    }
+
+    /// A new link, which has the lists for what this device may use now.
+    fn connect_again(&mut self, daemon: &DaemonGuard) {
+        self.hang_up();
+        *self = common::until_some("a new link", || {
+            let cert = (self.cert_der.clone(), self.key_der.clone_key());
+            Self::try_connect(self.addr, &self.id, &self.name, cert)
+        });
+        daemon.wait_for_link(&self.id);
     }
 
     fn fetch_payload(&self, pkt: &Packet, limits: &deskweave::payload::PayloadLimits) -> Vec<u8> {
@@ -513,7 +538,7 @@ impl RawPeer {
             .expect("send pkt to peer task");
     }
 
-    fn pair_with(&self, daemon: &DaemonGuard) {
+    fn pair_with(&mut self, daemon: &DaemonGuard) {
         self.send(&Packet::pair_request(packet::now_secs()));
         wait_until("daemon sees requested_by_peer", || {
             daemon
@@ -542,6 +567,11 @@ impl RawPeer {
                 .and_then(|d| d.get("paired").and_then(Value::as_bool))
                 == Some(true)
         });
+        if !daemon.allow.is_empty() {
+            daemon.choose("allow", &self.id, daemon.allow);
+            self.connect_again(daemon);
+            check_backend(daemon);
+        }
     }
 
     fn recv_matching<F: Fn(&Packet) -> bool>(&self, timeout: Duration, pred: F) -> Option<Packet> {
@@ -567,8 +597,8 @@ impl RawPeer {
     }
 }
 
-impl Drop for RawPeer {
-    fn drop(&mut self) {
+impl RawPeer {
+    fn hang_up(&mut self) {
         let (dummy_tx, _) = mpsc::unbounded_channel();
         let old = std::mem::replace(&mut self.send_tx, dummy_tx);
         drop(old);
@@ -578,22 +608,20 @@ impl Drop for RawPeer {
     }
 }
 
-fn enable_clipboard(daemon: &DaemonGuard, mode: &str) {
-    let out = daemon.run_cli(&["clipboard", "on"]);
-    assert!(
-        out.status.success(),
-        "clipboard on failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("sync on"),
-        "expected 'sync on' in CLI output, got: {stdout}"
-    );
+impl Drop for RawPeer {
+    fn drop(&mut self) {
+        self.hang_up();
+    }
+}
+
+fn check_backend(daemon: &DaemonGuard) {
+    let Some(mode) = clipboard_mode() else {
+        return;
+    };
     let resp = daemon.ipc_call("clipboard", Map::new());
     let res = resp.result.expect("clipboard result");
     let backend = res["backend"].as_str().expect("backend str");
-    match mode {
+    match mode.as_str() {
         "x11" => assert_eq!(backend, "x11"),
         "wayland" => assert!(
             backend == "wayland-ext" || backend == "wayland-wlr",
@@ -789,6 +817,7 @@ fn clipboard_command_and_cli_persist_config() {
         DaemonOptions {
             mdns: true,
             mdns_port: Some(common::free_udp_port()),
+            allow: &["clipboard"],
             ..Default::default()
         },
         cfg_dir.clone(),
@@ -809,45 +838,45 @@ fn clipboard_command_and_cli_persist_config() {
     assert_eq!(status["clipboard"]["images"], false);
     assert_eq!(status["clipboard"]["backend"], "none");
 
-    // Turn on via CLI; verify config.json preserves unknown fields and mode 0600.
-    let out = d.run_cli(&["clipboard", "on"]);
-    assert!(out.status.success());
-    assert_eq!(read_mode(&cfg_path), 0o600);
-    let raw: Value =
-        serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read cfg")).expect("parse cfg");
-    assert_eq!(raw["deviceName"], "ClipBox");
-    assert_eq!(raw["extraField"]["k"], "v");
-    assert_eq!(raw["clipboard"]["sync"], true);
-    assert_eq!(raw["clipboard"]["sendConcealed"], false);
-    assert_eq!(raw["clipboard"]["images"], false);
-    assert_eq!(raw["clipboard"]["maxImageMB"], 10);
-
-    // Toggle images via CLI.
-    let out = d.run_cli(&["clipboard", "images", "on"]);
-    assert!(out.status.success());
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("images on"),
-        "expected 'images on' in CLI output"
-    );
+    // Devices turn it on.
+    let peer_id = "c".repeat(32);
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let mut peer = RawPeer::connect(addr, &peer_id, "ClipPeerC");
+    peer.pair_with(&d);
     let status2 = d.ipc_call("status", Map::new()).result.expect("status2");
+    assert_eq!(status2["clipboard"]["sync"], true);
     assert_eq!(status2["clipboard"]["images"], true);
 
-    // Toggle sendConcealed via IPC.
+    // Toggle sendConcealed via IPC; config.json keeps unknown fields and mode 0600.
     let mut args = Map::new();
     args.insert("sendConcealed".to_owned(), json!(true));
     let resp = d.ipc_call("clipboard", args);
     assert!(resp.ok);
     assert_eq!(resp.result.expect("res")["sendConcealed"], true);
+    assert_eq!(read_mode(&cfg_path), 0o600);
+    let raw: Value =
+        serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read cfg")).expect("parse cfg");
+    assert_eq!(raw["deviceName"], "ClipBox");
+    assert_eq!(raw["extraField"]["k"], "v");
+    assert_eq!(raw["clipboard"]["sendConcealed"], true);
+    assert_eq!(raw["clipboard"]["maxImageMB"], 10);
+    assert_eq!(raw["clipboard"]["sync"], false, "no switch for all devices");
 
-    // Bad arg type rejected.
-    let mut bad = Map::new();
-    bad.insert("sync".to_owned(), json!("yes"));
-    assert!(!d.ipc_call("clipboard", bad).ok);
-    let mut bad_img = Map::new();
-    bad_img.insert("images".to_owned(), json!("yes"));
-    assert!(!d.ipc_call("clipboard", bad_img).ok);
+    // The old ways to turn it on name the new one.
+    for old in [&["clipboard", "on"][..], &["clipboard", "images", "off"]] {
+        let out = d.run_cli(old);
+        assert_eq!(out.status.code(), Some(2), "{old:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("deskweave "), "{stderr}");
+        assert!(stderr.contains("clipboard"), "{stderr}");
+    }
+    for (name, value) in [("sendConcealed", json!("yes")), ("sync", json!(false))] {
+        let args = Map::from_iter([(name.to_owned(), value)]);
+        assert!(!d.ipc_call("clipboard", args).ok, "{name}");
+    }
 
     // Restart and confirm values survived (mdns: true prevents start_with_dirs from rewriting config.json).
+    drop(peer);
     d.stop();
     let tmp2 = DaemonGuard::new_temp();
     let mut d2 = DaemonGuard::start_with_dirs(
@@ -864,41 +893,31 @@ fn clipboard_command_and_cli_persist_config() {
     let q = d2.ipc_call("clipboard", Map::new()).result.expect("query");
     assert_eq!(q["sync"], true);
     if clipboard_mode().is_some() {
-        assert_ne!(q["backend"], "none", "a saved setting starts the clipboard");
+        assert_ne!(q["backend"], "none", "a saved choice starts the clipboard");
     }
     assert_eq!(q["sendConcealed"], true);
     assert_eq!(q["images"], true);
     assert_eq!(q["maxImageMB"], 10);
 
-    // Turn off again via CLI.
-    let out = d2.run_cli(&["clipboard", "off"]);
-    assert!(out.status.success());
+    // Taken away again.
+    d2.choose("deny", &peer_id, &["clipboard-images"]);
+    let line = |out: std::process::Output| String::from_utf8(out.stdout).expect("text");
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "sync off, images on, concealed items sent, backend none"
+        line(d2.run_cli(&["clipboard"])).split(", backend").next(),
+        Some("sync on, images off, concealed items sent")
     );
-    let out = d2.run_cli(&["clipboard", "images", "off"]);
-    assert!(out.status.success());
+    d2.choose("deny", &peer_id, &["clipboard"]);
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
+        line(d2.run_cli(&["clipboard"])).trim(),
         "sync off, images off, concealed items sent, backend none"
     );
-    let raw2: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read cfg2"))
-        .expect("parse cfg2");
-    assert_eq!(raw2["clipboard"]["sync"], false);
-    assert_eq!(raw2["clipboard"]["sendConcealed"], true);
-    assert_eq!(raw2["clipboard"]["images"], false);
-    assert_eq!(raw2["clipboard"]["maxImageMB"], 10);
-    assert_eq!(raw2["extraField"]["k"], "v");
 
-    // What cannot be saved is not turned on.
-    fs::remove_file(&cfg_path).expect("remove config");
-    fs::create_dir(&cfg_path).expect("a directory in its place");
-    let mut images = Map::new();
-    images.insert("images".to_owned(), json!(true));
-    assert!(!d2.ipc_call("clipboard", images).ok);
+    // What cannot be saved is not allowed.
+    common::break_trust(&d2);
+    let out = d2.run_cli(&["allow", &peer_id, "clipboard"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
     let q = d2.ipc_call("clipboard", Map::new()).result.expect("query");
-    assert_eq!(q["images"], false);
+    assert_eq!(q["sync"], false);
     d2.stop();
 }
 
@@ -911,10 +930,12 @@ fn incoming_and_no_echo() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let mut d = DaemonGuard::start(DaemonOptions::default());
-    enable_clipboard(&d, &mode);
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard"],
+        ..Default::default()
+    });
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "11111111111111111111111111111111", "ClipPeer");
+    let mut peer = RawPeer::connect(addr, "11111111111111111111111111111111", "ClipPeer");
     peer.pair_with(&d);
 
     let sample = "héllo";
@@ -934,17 +955,47 @@ fn incoming_and_no_echo() {
         "daemon logged clipboard text"
     );
 
-    // A shared text goes to the clipboard too.
-    assert!(
-        d.run_cli(&["feature", "on", "files-receive"])
-            .status
-            .success()
-    );
-    let mut share = Packet::ping(None);
-    share.packet_type = "kdeconnect.share.request".to_owned();
-    share.body = Map::from_iter([("text".to_owned(), json!("shared"))]);
-    peer.send(&share);
-    wait_for_clipboard(&mode, "shared", Duration::from_secs(2));
+    d.stop();
+}
+
+/// It comes as a file does, but it needs the right to the clipboard too.
+#[cfg(feature = "files")]
+#[test]
+fn a_shared_text_needs_the_right_to_the_clipboard() {
+    let Some(mode) = require_mode("a_shared_text_needs_the_right_to_the_clipboard") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    fn shared(text: &str) -> Packet {
+        let mut share = Packet::ping(None);
+        share.packet_type = "kdeconnect.share.request".to_owned();
+        share.body = Map::from_iter([("text".to_owned(), json!(text))]);
+        share
+    }
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard", "files"],
+        ..Default::default()
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let mut both = RawPeer::connect(addr, &"1a".repeat(16), "Both");
+    both.pair_with(&d);
+    both.send(&shared("from both"));
+    wait_for_clipboard(&mode, "from both", Duration::from_secs(2));
+
+    // The clipboard is on, for the other device.
+    d.allow = &["files"];
+    let mut only_files = RawPeer::connect(addr, &"2b".repeat(16), "Files");
+    only_files.pair_with(&d);
+    only_files.send(&shared("from files"));
+    wait_until("the text is kept", || {
+        let out = d.run_cli(&["files", "text"]);
+        String::from_utf8_lossy(&out.stdout).contains("from files")
+    });
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(read_system_clipboard(&mode), "from both");
+    assert!(both.recv_clipboard(Duration::from_millis(100)).is_none());
     d.stop();
 }
 
@@ -957,10 +1008,12 @@ fn outgoing_sends_clipboard_once() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let mut d = DaemonGuard::start(DaemonOptions::default());
-    enable_clipboard(&d, &mode);
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard"],
+        ..Default::default()
+    });
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "22222222222222222222222222222222", "ClipPeer2");
+    let mut peer = RawPeer::connect(addr, "22222222222222222222222222222222", "ClipPeer2");
     peer.pair_with(&d);
 
     let sample = "deskweave-outgoing-unique-94827";
@@ -997,7 +1050,7 @@ fn off_ignores_incoming_and_outgoing() {
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "33333333333333333333333333333333", "ClipPeer3");
+    let mut peer = RawPeer::connect(addr, "33333333333333333333333333333333", "ClipPeer3");
     peer.pair_with(&d);
 
     let initial = "stay-local-when-off-111";
@@ -1017,11 +1070,9 @@ fn off_ignores_incoming_and_outgoing() {
     d.stop();
 }
 
-// The peer learns what we can do only when the link starts, so the types are listed also while the
-// feature is off.
 #[test]
-fn turned_on_over_an_open_link() {
-    let Some(mode) = require_mode("turned_on_over_an_open_link") else {
+fn allowed_and_denied_while_connected() {
+    let Some(mode) = require_mode("allowed_and_denied_while_connected") else {
         return;
     };
     let _guard = CLIP_LOCK
@@ -1030,14 +1081,17 @@ fn turned_on_over_an_open_link() {
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "34343434343434343434343434343434", "ClipPeer34");
+    let mut peer = RawPeer::connect(addr, "34343434343434343434343434343434", "ClipPeer34");
     peer.pair_with(&d);
 
-    enable_clipboard(&d, &mode);
+    d.choose("allow", &peer.id, &["clipboard"]);
+    check_backend(&d);
+    peer.connect_again(&d);
     peer.send(&Packet::clipboard("after-turning-on"));
     wait_for_clipboard(&mode, "after-turning-on", Duration::from_secs(2));
 
-    assert!(d.run_cli(&["feature", "off", "clipboard"]).status.success());
+    d.choose("deny", &peer.id, &["clipboard"]);
+    peer.connect_again(&d);
     peer.send(&Packet::clipboard("after-turning-off"));
     thread::sleep(Duration::from_millis(300));
     assert_ne!(read_system_clipboard(&mode), "after-turning-off");
@@ -1053,17 +1107,18 @@ fn commands_at_the_same_time_run_one_after_the_other() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut d = DaemonGuard::start(DaemonOptions::default());
-    let sync = |on: bool| {
-        d.ipc_call(
-            "clipboard",
-            Map::from_iter([("sync".to_owned(), json!(on))]),
-        )
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let mut peer = RawPeer::connect(addr, &"35".repeat(16), "ClipPeer35");
+    peer.pair_with(&d);
+    let choose = |verb: &str| {
+        let args = json!({ "id": peer.id, "features": ["clipboard"] });
+        d.ipc_call(verb, args.as_object().expect("an object").clone())
     };
     for round in 0..20 {
-        assert!(sync(true).ok);
+        assert!(choose("allow").ok);
         thread::scope(|s| {
-            s.spawn(|| sync(false));
-            s.spawn(|| sync(true));
+            s.spawn(|| choose("deny"));
+            s.spawn(|| choose("allow"));
         });
         let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
         let runs = status["backend"] != "none";
@@ -1084,6 +1139,9 @@ fn turning_off_and_on_leaks_nothing() {
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
     let pid = d.pid().expect("pid");
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let mut peer = RawPeer::connect(addr, &"36".repeat(16), "ClipPeer36");
+    peer.pair_with(&d);
     // (threads, open files, allocated memory in KiB)
     let usage = || {
         let status = fs::read_to_string(format!("/proc/{pid}/status")).expect("status");
@@ -1096,9 +1154,9 @@ fn turning_off_and_on_leaks_nothing() {
         (field("Threads:"), files.count(), field("RssAnon:"))
     };
     let round = |text: &str| {
-        assert!(d.run_cli(&["feature", "on", "clipboard"]).status.success());
+        d.choose("allow", &peer.id, &["clipboard"]);
         write_system_clipboard(&mode, text);
-        assert!(d.run_cli(&["feature", "off", "clipboard"]).status.success());
+        d.choose("deny", &peer.id, &["clipboard"]);
     };
     round("warm-up");
     let before = usage();
@@ -1131,10 +1189,12 @@ fn concealed_skipped_then_allowed() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let mut d = DaemonGuard::start(DaemonOptions::default());
-    enable_clipboard(&d, &mode);
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard"],
+        ..Default::default()
+    });
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "44444444444444444444444444444444", "ClipPeer4");
+    let mut peer = RawPeer::connect(addr, "44444444444444444444444444444444", "ClipPeer4");
     peer.pair_with(&d);
 
     let secret1 = "concealed-secret-one-999";
@@ -1180,33 +1240,26 @@ fn connect_packet_sent_on_new_paired_peer() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let mut d = DaemonGuard::start(DaemonOptions::default());
-    enable_clipboard(&d, &mode);
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard"],
+        ..Default::default()
+    });
 
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    // On macOS the 500 ms changeCount check only runs while a clipboard peer is connected.
-    let _seed_peer = if mode == "macos" {
-        let p = RawPeer::connect(addr, "55555555555555555555555555555550", "ClipSeed");
-        p.pair_with(&d);
-        Some(p)
-    } else {
-        None
-    };
+    // The clipboard is only watched for a device that may use it.
+    let mut seed = RawPeer::connect(addr, "55555555555555555555555555555550", "ClipSeed");
+    seed.pair_with(&d);
 
     let sample = "copied-before-connect-555";
     write_system_clipboard(&mode, sample);
-    if let Some(ref seed) = _seed_peer {
-        let pkt = seed
-            .recv_matching(Duration::from_secs(2), |p| {
-                p.packet_type == packet::TYPE_CLIPBOARD
-            })
-            .expect("seed peer receives clipboard before second peer connects");
-        assert_eq!(pkt.body_str("content"), Some(sample));
-    } else {
-        thread::sleep(Duration::from_millis(250));
-    }
+    let pkt = seed
+        .recv_matching(Duration::from_secs(2), |p| {
+            p.packet_type == packet::TYPE_CLIPBOARD
+        })
+        .expect("seed peer receives clipboard before second peer connects");
+    assert_eq!(pkt.body_str("content"), Some(sample));
 
-    let peer = RawPeer::connect(addr, "55555555555555555555555555555555", "ClipPeer5");
+    let mut peer = RawPeer::connect(addr, "55555555555555555555555555555555", "ClipPeer5");
     peer.pair_with(&d);
 
     let pkt = peer
@@ -1231,10 +1284,12 @@ fn large_text_round_trips_both_ways() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let mut d = DaemonGuard::start(DaemonOptions::default());
-    enable_clipboard(&d, &mode);
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard"],
+        ..Default::default()
+    });
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "66666666666666666666666666666666", "ClipPeer6");
+    let mut peer = RawPeer::connect(addr, "66666666666666666666666666666666", "ClipPeer6");
     peer.pair_with(&d);
 
     let incoming = "L".repeat(200_000);
@@ -1253,21 +1308,6 @@ fn large_text_round_trips_both_ways() {
 }
 
 const TINY_PNG: &[u8] = include_bytes!("fixtures/tiny.png");
-
-fn enable_clipboard_images(daemon: &DaemonGuard, mode: &str) {
-    enable_clipboard(daemon, mode);
-    let out = daemon.run_cli(&["clipboard", "images", "on"]);
-    assert!(
-        out.status.success(),
-        "clipboard images on failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("images on"),
-        "expected 'images on' in CLI output, got: {stdout}"
-    );
-}
 
 fn free_payload_port_range() -> (u16, u16) {
     let base = common::free_ports(5);
@@ -1489,12 +1529,14 @@ fn images_off_ignores_local_and_incoming_image() {
     let mut d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    enable_clipboard(&d, &mode);
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "77770000777700007777000077770001", "ImgOffPeer");
+    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770001", "ImgOffPeer");
     peer.pair_with(&d);
+    d.choose("deny", &peer.id, &["clipboard-images"]);
+    peer.connect_again(&d);
 
     write_system_clipboard_png(&mode, TINY_PNG);
     assert!(
@@ -1523,17 +1565,9 @@ fn images_off_ignores_local_and_incoming_image() {
         );
         thread::sleep(Duration::from_millis(20));
     }
-    let note = d.run_cli(&["clipboard"]).stdout;
-    let note = String::from_utf8(note).expect("text");
-    let expected = "\nImgOffPeer sent an image, but images are off here.";
-    assert!(note.contains(expected), "{note}");
-    assert!(
-        d.run_cli(&["unpair", "77770000777700007777000077770001"])
-            .status
-            .success()
-    );
     let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
-    assert_eq!(status["notes"], json!([]), "a device that is not paired");
+    assert_eq!(status["sync"], true);
+    assert_eq!(status["notes"], json!([]), "it was told that we take none");
     d.stop();
 }
 
@@ -1550,11 +1584,11 @@ fn outgoing_image_sends_payload_and_matches_fixture() {
     let mut d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    enable_clipboard_images(&d, &mode);
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "77770000777700007777000077770002", "ImgOutPeer");
+    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770002", "ImgOutPeer");
     peer.pair_with(&d);
 
     write_system_clipboard_png(&mode, TINY_PNG);
@@ -1594,23 +1628,21 @@ fn four_long_sends_do_not_hold_up_an_image() {
     let d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(ports),
         payload_port_max: Some(ports + 7),
+        allow: &["clipboard", "files"],
         ..Default::default()
     });
-    enable_clipboard_images(&d, &mode);
-    assert!(d.run_cli(&["feature", "on", "files-send"]).status.success());
     let file = d.tmp.path().join("file");
     std::fs::write(&file, "content").expect("write");
     let file = file.to_string_lossy();
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
     let peers = ["1", "2", "3", "4"].map(|n| {
-        let peer = RawPeer::connect(addr, &n.repeat(32), "ImgSendPeer");
+        let mut peer = RawPeer::connect(addr, &n.repeat(32), "ImgSendPeer");
         peer.pair_with(&d);
         let out = d.run_cli(&["send", "--no-wait", &peer.id, &file]);
         assert!(out.status.success(), "{out:?}");
         let is_file = |p: &Packet| p.packet_type == packet::TYPE_SHARE;
         let share = peer.recv_matching(Duration::from_secs(3), is_file);
         assert!(share.is_some(), "the file is announced");
-        thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
         peer
     });
     write_system_clipboard_png(&mode, TINY_PNG);
@@ -1635,11 +1667,11 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
         payload_timeout_ms: Some(1000),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    enable_clipboard_images(&d, &mode);
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "77770000777700007777000077770013", "ImgAgainPeer");
+    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770013", "ImgAgainPeer");
     peer.pair_with(&d);
     let is_image = |p: &Packet| p.packet_type == packet::TYPE_CLIPBOARD_FILE;
     let saved_again = [TINY_PNG, b"again"].concat();
@@ -1664,8 +1696,10 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
             note.starts_with("ImgAgainPeer did not fetch the last image.")
         };
         wait_until("a note", not_fetched);
-        assert!(d.run_cli(&["clipboard", "images", "on"]).status.success());
-        assert_eq!(notes(), json!([]), "after a change of the settings");
+        d.choose("deny", &peer.id, &["clipboard-images"]);
+        assert_eq!(notes(), json!([]), "of a device that may not have images");
+        d.choose("allow", &peer.id, &["clipboard"]);
+        peer.connect_again(&d);
 
         write_system_clipboard_png(&mode, &[TINY_PNG, b"second"].concat());
         assert!(
@@ -1718,10 +1752,12 @@ fn an_image_waits_a_moment_but_not_for_ever() {
     let _guard = CLIP_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut d = DaemonGuard::start(DaemonOptions::default());
-    enable_clipboard_images(&d, &mode);
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard"],
+        ..Default::default()
+    });
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "77770000777700007777000077770014", "ImgWaitPeer");
+    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770014", "ImgWaitPeer");
     peer.pair_with(&d);
     let next_image = || {
         peer.recv_matching(Duration::from_secs(1), |p| {
@@ -1765,11 +1801,11 @@ fn incoming_image_applies_and_does_not_echo() {
     let mut d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    enable_clipboard_images(&d, &mode);
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "77770000777700007777000077770003", "ImgInPeer");
+    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770003", "ImgInPeer");
     peer.pair_with(&d);
 
     let srv = peer.offer_payload("998877.PNG", TINY_PNG.to_vec(), pmin);
@@ -1806,11 +1842,11 @@ fn text_wins_over_image() {
     let mut d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    enable_clipboard_images(&d, &mode);
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "77770000777700007777000077770004", "TextWinsPeer");
+    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770004", "TextWinsPeer");
     peer.pair_with(&d);
 
     let sample = "text-wins-over-png-444";
@@ -1837,9 +1873,9 @@ fn text_wins_over_image() {
 
 #[test]
 fn non_png_incoming_filename_ignored_without_fetch() {
-    let Some(mode) = require_mode("non_png_incoming_filename_ignored_without_fetch") else {
+    if require_mode("non_png_incoming_filename_ignored_without_fetch").is_none() {
         return;
-    };
+    }
     let _guard = CLIP_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1848,11 +1884,11 @@ fn non_png_incoming_filename_ignored_without_fetch() {
     let mut d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    enable_clipboard_images(&d, &mode);
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "77770000777700007777000077770005", "NonPngPeer");
+    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770005", "NonPngPeer");
     peer.pair_with(&d);
 
     let listener = std::net::TcpListener::bind(std::net::SocketAddrV4::new(
@@ -1894,11 +1930,11 @@ fn short_payload_leaves_clipboard_unchanged() {
     let mut d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    enable_clipboard_images(&d, &mode);
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "77770000777700007777000077770006", "ShortImgPeer");
+    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770006", "ShortImgPeer");
     peer.pair_with(&d);
 
     let sentinel = "keep-this-clipboard-text-666";
@@ -1956,11 +1992,11 @@ fn macos_tiff_is_sent_as_valid_png() {
     let mut d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    enable_clipboard_images(&d, &mode);
     let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peer = RawPeer::connect(addr, "77770000777700007777000077770007", "TiffPeer");
+    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770007", "TiffPeer");
     peer.pair_with(&d);
 
     set_macos_tiff_from_png(TINY_PNG);

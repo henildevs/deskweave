@@ -234,6 +234,28 @@ pub fn pick_free_port_range(count: u16) -> (u16, u16) {
     (base, base + count - 1)
 }
 
+/// Writes the file of a paired device, before the daemon starts. Without `allow` it is as an
+/// older version wrote it.
+pub fn write_trusted(
+    data_dir: &std::path::Path,
+    id: &str,
+    kind: &str,
+    allow: Option<serde_json::Value>,
+) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+    let (cert, key) = make_cert_with_cn(id);
+    let mut record = serde_json::json!({
+        "deviceId": id, "deviceName": "Peer", "deviceType": kind, "protocolVersion": 8,
+        "certificate": deskweave::trust::der_to_cert_pem(&cert), "pairedAt": 1,
+    });
+    if let Some(allow) = allow {
+        record["allow"] = allow;
+    }
+    let folder = data_dir.join("trusted");
+    std::fs::create_dir_all(&folder).expect("mkdir");
+    std::fs::write(folder.join(format!("{id}.json")), record.to_string()).expect("write");
+    (cert, key)
+}
+
 pub struct RawLinkPeer {
     pub id: String,
     pub cert_der: CertificateDer<'static>,
@@ -241,6 +263,10 @@ pub struct RawLinkPeer {
     pub send_tx: mpsc::UnboundedSender<Vec<u8>>,
     /// All that came after the identity.
     pub packets: Arc<Mutex<Vec<Packet>>>,
+    name: String,
+    lists: Capabilities,
+    /// The identity that the daemon sent.
+    pub listed: Packet,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -255,9 +281,32 @@ impl RawLinkPeer {
         name: &str,
         capabilities: Capabilities,
     ) -> Self {
-        let peer = Self::connect(daemon, id, name, capabilities, make_cert_with_cn(id));
+        let cert = make_cert_with_cn(id);
+        let mut peer = super::until_some("a link", || {
+            let cert = (cert.0.clone(), cert.1.clone_key());
+            Self::try_connect(daemon, id, name, capabilities.clone(), cert)
+        });
         peer.pair(daemon);
+        if !daemon.allow.is_empty() {
+            peer.choose(daemon, "allow", daemon.allow);
+        }
         peer
+    }
+
+    /// Changes what this device may use, and connects it again.
+    pub fn choose(&mut self, daemon: &DaemonGuard, verb: &str, words: &[&str]) {
+        daemon.choose(verb, &self.id, words);
+        self.connect_again(daemon);
+    }
+
+    /// The same device on a new link. The daemon takes one call in 500 ms.
+    pub fn connect_again(&mut self, daemon: &DaemonGuard) {
+        self.hang_up();
+        *self = super::until_some("a new link", || {
+            let cert = (self.cert_der.clone(), self.key_der.clone_key());
+            Self::try_connect(daemon, &self.id, &self.name, self.lists.clone(), cert)
+        });
+        daemon.wait_for_link(&self.id);
     }
 
     /// Only the link. With the certificate of an earlier one it is the same device.
@@ -266,18 +315,30 @@ impl RawLinkPeer {
         id: &str,
         name: &str,
         capabilities: Capabilities,
-        (cert, key): (CertificateDer<'static>, PrivateKeyDer<'static>),
+        cert: (CertificateDer<'static>, PrivateKeyDer<'static>),
     ) -> Self {
+        Self::try_connect(daemon, id, name, capabilities, cert).expect("peer handshake ready")
+    }
+
+    /// None if the daemon does not take the call.
+    pub fn try_connect(
+        daemon: &DaemonGuard,
+        id: &str,
+        name: &str,
+        capabilities: Capabilities,
+        (cert, key): (CertificateDer<'static>, PrivateKeyDer<'static>),
+    ) -> Option<Self> {
         let addr: SocketAddr = format!("127.0.0.1:{}", daemon.tcp_port)
             .parse()
             .expect("daemon addr");
         let id_owned = id.to_owned();
         let name_owned = name.to_owned();
+        let lists = capabilities.clone();
         let cert_ret = cert.clone().into_owned();
         let key_ret = key.clone_key();
 
         let (send_tx, mut send_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Packet>();
         let packets = Arc::new(Mutex::new(Vec::new()));
         let received = Arc::clone(&packets);
 
@@ -296,24 +357,22 @@ impl RawLinkPeer {
                     .expect("write plain");
                 tcp.flush().await.expect("flush plain");
 
-                let tls = TlsAcceptor::from(server_cfg)
-                    .accept(tcp)
-                    .await
-                    .expect("tls accept");
+                let Ok(tls) = TlsAcceptor::from(server_cfg).accept(tcp).await else {
+                    return;
+                };
                 let (r, mut w) = tokio::io::split(tls);
                 let mut reader = BufReader::new(r);
 
                 let (id, name) = (&id_owned, &name_owned);
                 let enc = Packet::encrypted_identity(id, name, "desktop", &capabilities);
-                w.write_all(&packet::encode(&enc))
-                    .await
-                    .expect("write enc");
-                w.flush().await.expect("flush enc");
+                let _ = w.write_all(&packet::encode(&enc)).await;
+                let _ = w.flush().await;
 
                 let mut line = Vec::new();
-                let n = reader.read_until(b'\n', &mut line).await.expect("read enc");
-                assert!(n > 0);
-                let _ = ready_tx.send(());
+                if !matches!(reader.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
+                    return;
+                }
+                let _ = ready_tx.send(packet::decode(&line).expect("an identity"));
                 line.clear();
 
                 loop {
@@ -343,18 +402,24 @@ impl RawLinkPeer {
             });
         });
 
-        ready_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("peer handshake ready");
+        let listed = ready_rx.recv_timeout(Duration::from_secs(5)).ok()?;
 
-        Self {
+        Some(Self {
             id: id.to_owned(),
             cert_der: cert_ret,
             key_der: key_ret,
             send_tx,
             packets,
+            name: name.to_owned(),
+            lists,
+            listed,
             thread: Some(thread),
-        }
+        })
+    }
+
+    /// Whether the daemon ended this link.
+    pub fn is_closed(&self) -> bool {
+        self.send_tx.is_closed()
     }
 
     pub fn pair(&self, daemon: &DaemonGuard) {
@@ -389,6 +454,12 @@ impl RawLinkPeer {
 
 impl Drop for RawLinkPeer {
     fn drop(&mut self) {
+        self.hang_up();
+    }
+}
+
+impl RawLinkPeer {
+    fn hang_up(&mut self) {
         let (dummy, _) = mpsc::unbounded_channel();
         let old = std::mem::replace(&mut self.send_tx, dummy);
         drop(old);

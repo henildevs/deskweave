@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use deskweave::features;
+use deskweave::packet::Capabilities;
+use deskweave::trust::TrustedDevice;
 use deskweave_core::ipc::{self, Request, Response};
 use serde_json::{Map, Value};
 use tempfile::TempDir;
@@ -48,6 +51,8 @@ pub struct DaemonOptions {
     pub x_display: Option<String>,
     /// The policy file. Its folder must be the test's own.
     pub policy: Option<PathBuf>,
+    /// What the helpers allow each device that they pair, as for `deskweave allow`.
+    pub allow: &'static [&'static str],
 }
 
 impl Default for DaemonOptions {
@@ -72,6 +77,7 @@ impl Default for DaemonOptions {
             wayland_display: None,
             x_display: None,
             policy: None,
+            allow: &[],
         }
     }
 }
@@ -87,6 +93,7 @@ pub struct DaemonGuard {
     pub device_id: String,
     pub tcp_port: u16,
     pub udp_port: u16,
+    pub allow: &'static [&'static str],
 }
 
 impl DaemonGuard {
@@ -255,6 +262,7 @@ impl DaemonGuard {
             device_id,
             tcp_port,
             udp_port,
+            allow: opts.allow,
         }
     }
 
@@ -277,6 +285,12 @@ impl DaemonGuard {
         self.data_dir
             .join("trusted")
             .join(format!("{peer_id}.json"))
+    }
+
+    /// What is saved of the choice for this device.
+    pub fn saved_choice(&self, peer_id: &str) -> Value {
+        let text = fs::read_to_string(self.trusted_path(peer_id)).expect("read");
+        serde_json::from_str::<Value>(&text).expect("json")["allow"].clone()
     }
 
     pub fn stderr_text(&self) -> String {
@@ -313,6 +327,12 @@ impl DaemonGuard {
         ipc::decode_response(&line).expect("decode ipc resp")
     }
 
+    /// `allow` or `deny`, for one device.
+    pub fn choose(&self, verb: &str, device_id: &str, words: &[&str]) {
+        let out = self.run_cli(&[&[verb, device_id], words].concat());
+        assert!(out.status.success(), "{verb} {words:?}: {out:?}");
+    }
+
     pub fn devices_json(&self) -> Vec<Value> {
         let out = self.run_cli(&["devices", "--json"]);
         assert!(
@@ -328,6 +348,12 @@ impl DaemonGuard {
         self.devices_json()
             .into_iter()
             .find(|d| d.get("id").and_then(Value::as_str) == Some(id))
+    }
+
+    pub fn wait_for_link(&self, id: &str) {
+        wait_until("the device is connected", || {
+            self.find_device(id).is_some_and(|d| d["connected"] == true)
+        });
     }
 
     pub fn stop(&mut self) -> ExitStatus {
@@ -353,6 +379,13 @@ impl Drop for DaemonGuard {
     }
 }
 
+/// Replaces the folder of the paired devices by a file, so that no choice can be saved.
+pub fn break_trust(daemon: &DaemonGuard) {
+    let path = daemon.data_dir.join("trusted");
+    fs::rename(&path, daemon.data_dir.join("away")).expect("move the folder away");
+    fs::write(&path, "").expect("a file in its place");
+}
+
 /// Replaces `config.json` by a folder, so that no setting can be saved.
 pub fn break_config(daemon: &DaemonGuard) {
     let path = daemon.config_dir.join("config.json");
@@ -373,6 +406,18 @@ pub fn wait_until<F: FnMut() -> bool>(desc: &str, mut cond: F) {
             return;
         }
         thread::sleep(Duration::from_millis(25));
+    }
+    panic!("timed out waiting for: {desc}");
+}
+
+/// Asks every 100 ms, because each question here is a call to the daemon.
+pub fn until_some<T>(desc: &str, mut get: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while Instant::now() < deadline {
+        if let Some(value) = get() {
+            return value;
+        }
+        thread::sleep(Duration::from_millis(100));
     }
     panic!("timed out waiting for: {desc}");
 }
@@ -423,7 +468,19 @@ pub fn read_mode(path: &Path) -> u32 {
     fs::metadata(path).expect("stat path").permissions().mode() & 0o777
 }
 
-/// What a daemon with every feature of this build lists.
-pub fn capabilities() -> deskweave::packet::Capabilities {
-    deskweave::features::Features::default().capabilities()
+/// What a daemon with every feature of this build lists for a device that may use them all.
+pub fn capabilities() -> Capabilities {
+    let ids = features::WORDS.iter().flat_map(|(_, ids)| *ids);
+    let device = TrustedDevice {
+        device_id: "a".repeat(32),
+        device_name: "Device".to_owned(),
+        device_type: "desktop".to_owned(),
+        protocol_version: 8,
+        cert_der: Vec::new(),
+        cert_pem: String::new(),
+        paired_at: 0,
+        last_address: None,
+        allow: Some(ids.map(|id| (*id).to_owned()).collect()),
+    };
+    features::Features::default().capabilities(Some(&device))
 }

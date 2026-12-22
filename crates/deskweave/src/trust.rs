@@ -25,6 +25,9 @@ pub struct TrustedDevice {
     pub paired_at: i64,
     /// Where it was last connected. We announce ourselves there too, see `announce_targets`.
     pub last_address: Option<Ipv4Addr>,
+    /// The IDs of the features that it may use, also those that this version does not know.
+    /// `None`: saved by a version in which one switch counted for all devices.
+    pub allow: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,12 +50,23 @@ struct TrustRecord {
         skip_serializing_if = "Option::is_none"
     )]
     last_address: Option<Ipv4Addr>,
+    #[serde(default, deserialize_with = "list_or_nothing")]
+    allow: Option<Vec<String>>,
 }
 
 /// What cannot be read costs the address, and not the pairing.
 fn address_or_none<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Ipv4Addr>, D::Error> {
     let value = Value::deserialize(from)?;
     Ok(value.as_str().and_then(|s| s.parse().ok()))
+}
+
+/// What is not a list allows nothing, and the device stays paired.
+fn list_or_nothing<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Vec<String>>, D::Error> {
+    let value = Value::deserialize(from)?;
+    let ids = value.as_array().into_iter().flatten();
+    Ok(Some(
+        ids.filter_map(Value::as_str).map(str::to_owned).collect(),
+    ))
 }
 
 pub struct TrustStore {
@@ -131,6 +145,7 @@ impl TrustStore {
                     cert_pem: rec.certificate,
                     paired_at: rec.paired_at,
                     last_address: rec.last_address,
+                    allow: rec.allow,
                 },
             );
         }
@@ -146,6 +161,27 @@ impl TrustStore {
         self.devices.values()
     }
 
+    /// Lets a device use features, or takes them away. Allowing changes nothing if it cannot be
+    /// saved. Denying works even then, until the program starts again.
+    pub fn set_allowed(&mut self, device_id: &str, ids: &[&str], on: bool) -> io::Result<()> {
+        let Some(mut dev) = self.devices.get(device_id).cloned() else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        let allow = dev.allow.get_or_insert_default();
+        allow.retain(|id| !ids.contains(&id.as_str()));
+        if on {
+            allow.extend(ids.iter().map(|id| (*id).to_owned()));
+            return self.save(dev);
+        }
+        self.keep(dev)
+    }
+
+    /// Like [`Self::save`], but the change counts until the next start also if it cannot be saved.
+    pub fn keep(&mut self, dev: TrustedDevice) -> io::Result<()> {
+        self.devices.insert(dev.device_id.clone(), dev.clone());
+        self.save(dev)
+    }
+
     pub fn save(&mut self, dev: TrustedDevice) -> io::Result<()> {
         let path = self.device_path(&dev.device_id);
         let rec = TrustRecord {
@@ -156,6 +192,8 @@ impl TrustStore {
             certificate: dev.cert_pem.clone(),
             paired_at: dev.paired_at,
             last_address: dev.last_address,
+            // Always there, so that the old switches count only once.
+            allow: Some(dev.allow.clone().unwrap_or_default()),
         };
         let bytes = serde_json::to_vec_pretty(&rec)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -222,10 +260,25 @@ pub fn der_to_cert_pem(der: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::identity;
     use std::os::unix::fs::PermissionsExt;
+
+    /// A paired laptop. Its certificate is only good enough for memory.
+    pub(crate) fn device(id: &str, allow: &[&str]) -> TrustedDevice {
+        TrustedDevice {
+            device_id: id.to_owned(),
+            device_name: "Laptop".to_owned(),
+            device_type: "laptop".to_owned(),
+            protocol_version: 8,
+            cert_der: Vec::new(),
+            cert_pem: String::new(),
+            paired_at: 0,
+            last_address: None,
+            allow: Some(allow.iter().map(|id| (*id).to_owned()).collect()),
+        }
+    }
 
     #[test]
     fn save_load_remove_and_permissions() {
@@ -252,6 +305,7 @@ mod tests {
                 cert_pem: cert_pem.clone(),
                 paired_at: 1797865371,
                 last_address: Some(Ipv4Addr::new(10, 0, 0, 7)),
+                allow: Some(vec!["clipboard".to_owned(), "of-the-future".to_owned()]),
             })
             .expect("save");
 
@@ -286,10 +340,66 @@ mod tests {
             assert_eq!(dev.last_address, None, "{other}");
         }
 
+        // A choice that cannot be read is lost, and the pairing is not.
+        let choice = |store: &TrustStore| store.get(&id).expect("still paired").allow.clone();
+        let both = vec!["clipboard".to_owned(), "of-the-future".to_owned()];
+        assert_eq!(choice(&reloaded), Some(both));
+        let mut file: Value = serde_json::from_str(&saved).expect("JSON");
+        for (allow, read) in [
+            (serde_json::json!("clipboard"), &[][..]),
+            (serde_json::json!(null), &[]),
+            (serde_json::json!({ "clipboard": true }), &[]),
+            (serde_json::json!([]), &[]),
+            (serde_json::json!([1, "files-send", null]), &["files-send"]),
+        ] {
+            file["allow"] = allow;
+            fs::write(&file_path, file.to_string()).expect("write");
+            let read = read.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+            let store = TrustStore::load(tmp.path()).expect("reload");
+            assert_eq!(choice(&store), Some(read), "{}", file["allow"]);
+        }
+        file.as_object_mut().expect("object").remove("allow");
+        fs::write(&file_path, file.to_string()).expect("write");
+        let store = TrustStore::load(tmp.path()).expect("reload");
+        assert_eq!(choice(&store), None, "of an older version");
+
         let mut store = reloaded;
         store.remove(&id).expect("remove");
         assert!(!file_path.exists());
         assert!(store.get(&id).is_none());
+    }
+
+    #[test]
+    fn allowing_needs_the_disk_and_denying_does_not() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
+        let mut store = TrustStore::load(tmp.path()).expect("load");
+        assert!(store.set_allowed(&id, &["a"], true).is_err(), "not paired");
+        let mut dev = device(&id, &[]);
+        (dev.cert_pem, dev.allow) = (cert_pem, None);
+        store.save(dev).expect("save");
+        let choice = |store: &TrustStore| store.get(&id).and_then(|d| d.allow.clone());
+        let list = |ids: &[&str]| Some(ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());
+        let reload = || choice(&TrustStore::load(tmp.path()).expect("reload"));
+        assert_eq!(reload(), list(&[]), "always written");
+
+        store.set_allowed(&id, &["a", "b"], true).expect("allow");
+        store.set_allowed(&id, &["b", "c"], true).expect("allow");
+        assert_eq!(choice(&store), list(&["a", "b", "c"]), "each once");
+        store.set_allowed(&id, &["b", "x"], false).expect("deny");
+        assert_eq!(
+            (choice(&store), reload()),
+            (list(&["a", "c"]), list(&["a", "c"]))
+        );
+
+        fs::remove_dir_all(tmp.path().join("trusted")).expect("remove");
+        fs::write(tmp.path().join("trusted"), "").expect("a file in its place");
+        store.set_allowed(&id, &["b"], true).expect_err("no folder");
+        assert_eq!(choice(&store), list(&["a", "c"]));
+        store
+            .set_allowed(&id, &["a"], false)
+            .expect_err("no folder");
+        assert_eq!(choice(&store), list(&["c"]));
     }
 
     #[test]

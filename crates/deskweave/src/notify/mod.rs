@@ -33,7 +33,7 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::devices::Registry;
-use crate::features::Refusal;
+use crate::features::{self, Refusal};
 use crate::fsutil;
 use crate::link::{CONNECT_TIMEOUT, LinkContext};
 use crate::packet::{self, Packet};
@@ -685,7 +685,7 @@ impl Notifications {
         self.store.lost_link(device);
     }
 
-    /// The device was unpaired.
+    /// The device was unpaired, or may not send them any more.
     pub fn forget(&mut self, device: &str) {
         self.link_lost(device);
         self.store.remove(|e| e.device == device);
@@ -812,8 +812,11 @@ fn start(ctx: &LinkContext, limits: PayloadLimits, icons: PathBuf) {
 }
 
 impl Registry {
-    /// A paired device has a new link, or a linked one was paired.
+    /// A paired device has a new link.
     pub fn notifications_ready(&mut self, device: &str) {
+        if !self.allows(device, features::NOTIFICATIONS_RECEIVE) {
+            return;
+        }
         let is_phone = self.peer_accepts_packet(device, packet::TYPE_NOTIFICATION_REPLY);
         let Some(running) = &mut self.notifications.running else {
             return;

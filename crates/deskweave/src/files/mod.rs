@@ -31,13 +31,11 @@ use tokio_rustls::client::TlsStream;
 
 use crate::daemon::release_memory;
 use crate::devices::FilesEvent;
-use crate::features::Refusal;
+use crate::features::{self, Refusal};
 use crate::identity::FilesConfig;
 use crate::link::{HANDSHAKE_TIMEOUT, LinkContext};
 use crate::packet::{self, Packet};
 use crate::payload::{self, PayloadError, PayloadLimits};
-#[cfg(target_os = "linux")]
-use crate::trust::TrustedDevice;
 use disk::Partial;
 
 const BUFFER_BYTES: usize = 256 * 1024;
@@ -411,6 +409,7 @@ impl Files {
                 files.turn_on(direction);
             }
         }
+        files.update_menus();
         files
     }
 
@@ -418,7 +417,7 @@ impl Files {
     pub async fn apply(self: &Rc<Self>, cfg: FilesConfig) -> Option<String> {
         *self.folder.borrow_mut() = cfg.folder;
         if !cfg.send {
-            self.update_menus(false);
+            self.update_menus(); // turning it off waits for this
         }
         let mut warning = None;
         for (direction, on, slow) in [
@@ -431,7 +430,16 @@ impl Files {
                 warning = Some(format!("the disk is slow; {slow} when it answers"));
             }
         }
+        self.update_menus(); // sending may be on only now
         warning
+    }
+
+    /// Whether files are on their way from or to this device.
+    pub fn is_busy(&self, device: &str) -> bool {
+        let mut state = self.state.borrow_mut();
+        state.end_overdue(self.batch_gap);
+        let active = |t: &Transfer| t.is_active(device, t.direction);
+        state.transfers.iter().any(active)
     }
 
     pub async fn is_folder(path: &str) -> bool {
@@ -459,9 +467,6 @@ impl Files {
             self.sweep(guard.clone());
         }
         self.running.borrow_mut()[direction as usize] = Some(Running { guard, all_ended });
-        if direction == Out {
-            self.update_menus(true);
-        }
         let mut events = self.events.borrow_mut();
         if events.is_none() {
             let (tx, mut rx) = mpsc::unbounded_channel();
@@ -475,24 +480,21 @@ impl Files {
         }
     }
 
-    /// The entries in the file managers: one for each paired device, or none. Sending is still on,
-    /// so that turning it off waits for this.
-    fn update_menus(&self, on: bool) {
+    /// The entries in the file managers: one for each device that may get files. Does nothing while
+    /// sending is off.
+    fn update_menus(&self) {
         #[cfg(target_os = "linux")]
         if let Some(guard) = self.guard(Out) {
             let registry = self.ctx.registry.borrow();
             // The oldest first: a new device with the same name does not take over the entry.
-            let mut devices: Vec<&TrustedDevice> = Vec::new();
-            for device in registry.trust.iter().filter(|_| on) {
-                let at = devices.partition_point(|d| d.paired_at <= device.paired_at);
-                devices.insert(at, device);
-            }
+            let may_send = |id: &str| registry.allows(id, features::FILES_SEND);
+            let devices = registry.trust.iter().filter(|d| may_send(&d.device_id));
+            let mut devices: Vec<_> = devices.collect();
+            devices.sort_by_key(|d| d.paired_at);
             let devices = devices.into_iter();
             let devices = devices.map(|d| (d.device_id.clone(), d.device_name.clone()));
             self.menus.update(devices.collect(), guard);
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = on;
     }
 
     fn sweep(&self, guard: mpsc::Sender<()>) {
@@ -555,14 +557,18 @@ impl Files {
                     self.add_link(&device_id, url);
                 }
             }
-            FilesEvent::Unpaired { device_id } => {
+            FilesEvent::NotAllowed { device_id, feature } => {
+                let direction = if feature == features::FILES_SEND {
+                    Out
+                } else {
+                    In
+                };
+                let why = Some("no longer allowed");
                 let mut state = self.state.borrow_mut();
-                let why = Some("the device was unpaired");
-                state.end_device(&device_id, In, Progress::Failed, why);
-                state.end_device(&device_id, Out, Progress::Failed, why);
-                self.update_menus(true);
+                state.end_device(&device_id, direction, Progress::Failed, why);
+                self.update_menus();
             }
-            FilesEvent::PairedOrRenamed => self.update_menus(true),
+            FilesEvent::Renamed => self.update_menus(),
         }
     }
 
@@ -589,7 +595,8 @@ impl Files {
             text: Some(text.to_owned()),
         };
         state.add(device, In, Progress::Done, what);
-        self.ctx.registry.borrow().put_on_clipboard(text);
+        let registry = self.ctx.registry.borrow();
+        registry.put_on_clipboard(device, text);
     }
 
     fn add_link(&self, device: &str, url: &str) {
@@ -600,7 +607,7 @@ impl Files {
         info!("files: received a link from {device}");
         let mut state = self.state.borrow_mut();
         state.add(device, In, Progress::Done, What::Link(url.to_owned()));
-        self.ctx.registry.borrow().put_on_clipboard(url);
+        self.ctx.registry.borrow().put_on_clipboard(device, url);
     }
 
     fn update_batch(&self, device: &str, packet: &Packet) {

@@ -15,10 +15,10 @@ use common::peer::*;
 use common::{DaemonGuard, DaemonOptions, wait_until};
 use deskweave::clipboard::{PNG_SIGNATURE, sha256};
 use deskweave::devices::LinkMsg;
-use deskweave::packet::{self, Packet};
+use deskweave::packet::Packet;
 use deskweave::payload::{self, OfferTarget, PayloadError, PayloadLimits, PayloadState};
 use deskweave::tls;
-use serde_json::{Map, json};
+use serde_json::Map;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::mpsc;
@@ -73,13 +73,9 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
     let mut d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-
-    let mut args = Map::new();
-    args.insert("sync".to_owned(), json!(true));
-    args.insert("images".to_owned(), json!(true));
-    assert!(d.ipc_call("clipboard", args).ok);
 
     let peer = RawLinkPeer::connect_and_pair(&d, "aaaa1111111111111111111111111111", "PayloadPeer");
     let data = deterministic_png_payload(1_048_576);
@@ -165,15 +161,14 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
             .await
         });
         let msg = rx.recv().await.expect("offer packet");
-        let LinkMsg::Send(raw) = msg else {
+        let LinkMsg::Send(pkt) = msg else {
             panic!("expected Send");
         };
-        let offer_pkt = packet::decode(raw.strip_suffix(b"\n").unwrap_or(&raw)).expect("decode");
         let got = payload::fetch(
             recv_cli,
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             send_cert.as_ref(),
-            &offer_pkt,
+            &pkt,
             10 * 1024 * 1024,
             &limits,
         )
@@ -230,10 +225,9 @@ fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
                 )
                 .await
             });
-            let LinkMsg::Send(raw) = rx.recv().await.expect("pkt") else {
+            let LinkMsg::Send(pkt) = rx.recv().await.expect("pkt") else {
                 panic!("expected Send");
             };
-            let pkt = packet::decode(raw.strip_suffix(b"\n").unwrap_or(&raw)).expect("decode");
             let cli_cfg =
                 tls::build_client_config(good_cert.clone(), good_key).expect("good client");
             let got = payload::fetch(
@@ -271,10 +265,9 @@ fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
                 )
                 .await
             });
-            let LinkMsg::Send(raw) = rx.recv().await.expect("pkt") else {
+            let LinkMsg::Send(pkt) = rx.recv().await.expect("pkt") else {
                 panic!("expected Send");
             };
-            let pkt = packet::decode(raw.strip_suffix(b"\n").unwrap_or(&raw)).expect("decode");
             let port = pkt.payload_port().expect("port");
             let wrong_cli = raw_client_cfg(matching_ck(wrong_cert, wrong_key));
             let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
@@ -315,10 +308,9 @@ fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
                 )
                 .await
             });
-            let LinkMsg::Send(raw) = rx.recv().await.expect("pkt") else {
+            let LinkMsg::Send(pkt) = rx.recv().await.expect("pkt") else {
                 panic!("expected Send");
             };
-            let pkt = packet::decode(raw.strip_suffix(b"\n").unwrap_or(&raw)).expect("decode");
             let port = pkt.payload_port().expect("port");
             let stolen_cli = raw_client_cfg(make_mismatched_certified_key(good_cert));
             let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
@@ -386,10 +378,9 @@ fn offer_closes_wrong_source_ip_and_serves_right_ip() {
             )
             .await
         });
-        let LinkMsg::Send(raw) = rx.recv().await.expect("pkt") else {
+        let LinkMsg::Send(pkt) = rx.recv().await.expect("pkt") else {
             panic!("expected Send");
         };
-        let pkt = packet::decode(raw.strip_suffix(b"\n").unwrap_or(&raw)).expect("decode");
         let port = pkt.payload_port().expect("port");
 
         // Wrong source IP (127.0.0.2) must be closed with zero bytes.
@@ -514,12 +505,9 @@ fn a_silent_sender_is_reported() {
     let d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    let mut args = Map::new();
-    args.insert("sync".to_owned(), json!(true));
-    args.insert("images".to_owned(), json!(true));
-    assert!(d.ipc_call("clipboard", args).ok);
 
     let peer = RawLinkPeer::connect_and_pair(&d, "77770000777700007777000077770000", "SilentPeer");
     let _listener =
@@ -541,12 +529,9 @@ fn oversized_declaration_and_out_of_range_port_not_fetched() {
     let mut d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    let mut args = Map::new();
-    args.insert("sync".to_owned(), json!(true));
-    args.insert("images".to_owned(), json!(true));
-    assert!(d.ipc_call("clipboard", args).ok);
 
     let peer =
         RawLinkPeer::connect_and_pair(&d, "88880000888800008888000088880000", "OversizePeer");
@@ -635,10 +620,9 @@ fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
             .await;
             assert!(matches!(res, Err(PayloadError::Timeout)));
             assert!(start.elapsed() >= Duration::from_millis(450));
-            let LinkMsg::Send(raw) = rx.recv().await.expect("pkt") else {
+            let LinkMsg::Send(pkt) = rx.recv().await.expect("pkt") else {
                 panic!("expected Send");
             };
-            let pkt = packet::decode(raw.strip_suffix(b"\n").unwrap_or(&raw)).expect("decode");
             let port = pkt.payload_port().expect("port");
             // A program that another test starts right now shares the port for an instant.
             let closed = async {
@@ -726,12 +710,9 @@ fn fetch_refuses_payload_server_with_other_valid_cert() {
     let mut d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    let mut args = Map::new();
-    args.insert("sync".to_owned(), json!(true));
-    args.insert("images".to_owned(), json!(true));
-    assert!(d.ipc_call("clipboard", args).ok);
 
     let peer = RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "PayloadPeer");
     let data = deterministic_png_payload(4096);
@@ -784,11 +765,11 @@ fn turning_off_ends_a_running_transfer() {
         payload_port_max: Some(pmax),
         ..Default::default()
     });
-    let feature = |on, id| assert!(d.run_cli(&["feature", on, id]).status.success());
-    let peer = RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "SlowPeer");
+    let mut peer =
+        RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "SlowPeer");
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, pmin)).expect("bind");
     for switch in ["clipboard-images", "clipboard"] {
-        feature("on", "clipboard-images");
+        peer.choose(&d, "allow", &["clipboard-images"]);
         let mut pkt = Packet::clipboard_file("slow.png");
         pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
         peer.send(&pkt);
@@ -796,9 +777,9 @@ fn turning_off_ends_a_running_transfer() {
         let (mut conn, _) = listener.accept().expect("accept");
         conn.set_read_timeout(Some(Duration::from_secs(2)))
             .expect("timeout");
-        feature("off", switch);
+        d.choose("deny", &peer.id, &[switch]);
         let ended = std::io::copy(&mut conn, &mut std::io::sink());
-        assert!(ended.is_ok(), "{switch} off: {ended:?}");
+        assert!(ended.is_ok(), "{switch} denied: {ended:?}");
     }
 }
 
@@ -809,10 +790,9 @@ fn a_new_image_ends_the_fetch_of_the_last_one() {
     let d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    let on = d.run_cli(&["feature", "on", "clipboard-images"]);
-    assert!(on.status.success());
     let peer = RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "SlowPeer");
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, pmin)).expect("bind");
     let mut fetches = [1, 2].map(|_| {
@@ -839,12 +819,9 @@ fn a_firewall_is_not_blamed_for_a_broken_connection() {
         payload_port_min: Some(pmin),
         payload_port_max: Some(pmax),
         log_filter: Some("debug".to_owned()),
+        allow: &["clipboard"],
         ..Default::default()
     });
-    let mut args = Map::new();
-    args.insert("sync".to_owned(), json!(true));
-    args.insert("images".to_owned(), json!(true));
-    assert!(d.ipc_call("clipboard", args).ok);
 
     let peer = RawLinkPeer::connect_and_pair(&d, "77770000777700007777000077770000", "BrokenPeer");
     let listener =
