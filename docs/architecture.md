@@ -261,7 +261,8 @@ measured idle, with clipboard sync on, and on Linux also with receiving input on
 neighbour to drive.
 The smallest build (`--no-default-features`) has its own, tighter limits.
 
-The window has limits of its own (`scripts/budget.sh <target-dir> window`): size, memory (PSS) with the
+The window has a build profile (`--profile window`) and limits of its own
+(`scripts/budget.sh target/window window`): size, memory (PSS) with the
 map open, CPU time at rest and while files are sent, and that closing it ends the program. On macOS only
 the size counts.
 
@@ -288,7 +289,8 @@ unless the plan says so.
 GPL-3.0-only, because we may copy from TwinDesk (GPL-3.0-only). Every source file starts with
 `// SPDX-License-Identifier: GPL-3.0-only`. `deny.toml` keeps every dependency on a licence
 compatible with that. The window's font is under the SIL Open Font License; its source and licence
-stand in `crates/deskweave-ui/ui/font-license.txt`, which must go along with every package.
+stand in `crates/deskweave-ui/ui/font-license.txt`, which must go along with every package. `vendor/`
+holds changed copies of other people's packages, each with its licence and the reason.
 
 ## 12. Known limitations
 

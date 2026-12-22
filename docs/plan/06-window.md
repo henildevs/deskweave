@@ -235,8 +235,9 @@ Neutral, light and dark: window `#f4f4f2` `#232527`, text `#1e2022` `#f0f0ee`, s
 the main button is filled with it. No text stands on 20 %, also not on a pressed button, and second text on a coloured
 side is not paler than the first. Every text has a contrast of at least 4.5, measured in a test.
 
-**Type.** Mona Sans (OFL), in the program: 13 small, 14 text, 28 name of the open device (weight 750; 25 if longer
-than 34 characters, 23 under 640). Corners: 9 for what can be pressed, 12 for groups and the window.
+**Type.** Mona Sans (OFL), cut to what the window uses and with a name of its own, in the program: 13 small, 14 text,
+28 name of the open device (weight 750; 25 if longer than 34 characters, 23 under 640). Corners: 9 for what can be
+pressed, 12 for groups and the window.
 
 **What can be pressed looks like it.** A button has a surface. No underlined words in place of buttons, no icon
 without a hint on hover.
@@ -346,8 +347,8 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 
 | | Limit | Today, measured with a test window of this design on X11 |
 |---|---|---|
-| Size of `deskweave-ui` | 14 MiB | 10.3 MB |
-| Memory (PSS) with the map open | 28 MiB | 12.7 MB |
+| Size of `deskweave-ui` | 9.5 MiB | 10.3 MB |
+| Memory (PSS) with the map open | 20 MiB | 12.7 MB |
 | Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
 | CPU at rest, 10 s | 20 ms | 0 ms |
 | CPU while a transfer runs, 10 s | 400 ms | 100 ms at four steps a second |
@@ -364,6 +365,12 @@ measuring it again.
 (17.6 MB at 1400 wide), 0 ms at rest. A transfer takes 150 ms in 9 s, at 1400 wide 180 ms, and up to 340 ms if the
 machine builds something at the same time. So 200 ms would fail by chance. The limit is now 400 ms, in a CI job without
 other work beside it.
+
+**Smaller after the review:** 8.65 MiB in place of 13.3, measured on Linux. 3.0 MB were word lists for breaking
+lines in Chinese, Japanese, Thai, Lao, Khmer and Burmese (`vendor/icu_segmenter_data/README.md`), 1.6 MB came from
+`opt-level = 3`, and 0.25 MB from the fonts. So the window has a build profile of its own, `window`, and the daemon's is
+unchanged. The price: a Thai, Lao, Khmer or Burmese name can break inside a word. Chinese and Japanese break as before.
+The limits are now 9.5 MiB, for 10 % more with what 06c brings, and 20 MiB of memory.
 
 **CI.** One new job, `window`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
 `crates/deskweave-ui`, `crates/deskweave-core`, `Cargo.lock` or the daemon's `daemon.rs` changes, because it also

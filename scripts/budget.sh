@@ -5,7 +5,9 @@
 set -euo pipefail
 
 # minimal: a build without any feature: only the idle daemon, and tighter limits.
-# window: only the window, with made-up devices (crates/deskweave-ui/examples/look.rs).
+# window: only the window, with made-up devices (crates/deskweave-ui/examples/look.rs), from the profile
+# `window`. Its limit for the size also finds the 3 MB of word lists, if an update brings them back
+# (vendor/icu_segmenter_data/README.md).
 KIND="${2:-}"
 if [[ $# -lt 1 || $# -gt 2 || ! "${KIND:-minimal}" =~ ^(minimal|window)$ ]]; then
   echo "Usage: $0 <target-dir> [minimal|window]" >&2
@@ -177,7 +179,7 @@ if [[ "$OS" == "Linux" && "$KIND" != "minimal" ]]; then
 fi
 
 if [[ "$KIND" == "window" ]]; then
-  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" 14680064 bytes
+  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" 9961472 bytes
   if [[ "$OS" == "Darwin" ]]; then report; fi  # CI cannot open and press a window on a Mac reliably
   mkdir "${TMP}/window"
   env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS "$WINDOW_BIN" device light 1060x640 > "${TMP}/window/log" 2>&1 &
@@ -186,7 +188,7 @@ if [[ "$KIND" == "window" ]]; then
   pid="$(pid_of window)"
   wait_for "the window" xdotool search --onlyvisible --pid "$pid"
   sleep 3
-  check "Window: memory (PSS)" "$(awk '$1 == "Pss:" {print $2}' "/proc/${pid}/smaps_rollup")" "<=" 28672 KiB
+  check "Window: memory (PSS)" "$(awk '$1 == "Pss:" {print $2}' "/proc/${pid}/smaps_rollup")" "<=" 20480 KiB
   before="$(read_cpu_ms "$pid")"
   sleep 10
   check "Window: CPU time over 10 s, at rest" "$(($(read_cpu_ms "$pid") - before))" "<=" 20 ms

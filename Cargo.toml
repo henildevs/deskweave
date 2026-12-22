@@ -34,6 +34,12 @@ zbus.opt-level = "s"
 zbus_names.opt-level = "s"
 zvariant.opt-level = "s"
 
+# The window: all small, which saves 1.6 MB. Sending files still takes about 100 ms of processor time in 10 s.
+[profile.window]
+inherits = "release"
+
+[profile.window.package]
+"*".opt-level = "s"
 
 # For CI jobs that check behaviour, not size or speed: builds in a fraction of the time.
 [profile.interop]
