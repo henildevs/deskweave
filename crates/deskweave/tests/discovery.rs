@@ -244,7 +244,9 @@ fn a_failed_call_is_tried_once_more() {
 #[test]
 fn a_device_that_has_called_is_not_called_once_more() {
     let pair = Pair::new('0');
-    let listener = pair.announce();
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    udp.set_nonblocking(true).expect("nonblocking");
+    let listener = pair.announce_from(&udp, false);
     let call = Pair::answer(&listener);
     thread::sleep(Duration::from_millis(600)); // now they are not at the same time
     let credentials = make_cert_with_cn(&pair.id);
@@ -252,9 +254,11 @@ fn a_device_that_has_called_is_not_called_once_more() {
     let _link = RawLinkPeer::connect(&pair.daemon, &pair.id, "Peer", capabilities, credentials);
     thread::sleep(Duration::from_millis(600)); // the failure is no longer that of a crossed call
     drop(call);
-    wait_until("the failed call", || pair.log_has(FAILED));
+    wait_until("the end of the daemon's call", || pair.log_has(CALLED_US));
     thread::sleep(Duration::from_millis(1300));
     assert!(listener.accept().is_err());
+    assert!(!pair.log_has(FAILED), "no reason for a warning");
+    assert!(udp.recv(&mut [0; 8192]).is_err(), "asked to call back");
 }
 
 /// A firewall may also let the call through and stay silent.

@@ -237,12 +237,18 @@ pub async fn connect_outgoing(
     }
 
     let acceptor = TlsAcceptor::from(Arc::clone(&ctx.server_cfg));
-    let tls_stream = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
+    let done = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+        Ok(Ok(s)) => Ok(s),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_elapsed) => Err("timed out".to_owned()),
+    };
+    let tls_stream = match done {
+        Ok(s) => s,
+        Err(e) => {
             let crossed = target.as_ref().is_some_and(|(id, _)| {
+                let (reg, now) = (ctx.registry.borrow(), Instant::now());
                 let claim = (id.clone(), addr.ip().to_canonical());
-                (ctx.registry.borrow().incoming_id_limiter).recent(&claim, Instant::now())
+                reg.has_link(id) || reg.incoming_id_limiter.recent(&claim, now)
             });
             if crossed {
                 debug!("our call to {addr} was refused; the device has called us");
@@ -250,10 +256,6 @@ pub async fn connect_outgoing(
                 warn!("tls handshake failed with {addr}: {e}");
             }
             return crossed;
-        }
-        Err(_elapsed) => {
-            warn!("tls handshake failed with {addr}: timed out");
-            return false;
         }
     };
 
