@@ -5,16 +5,19 @@ import { Look, Ink, Press, Act, Line, LineKind, File, Problem, Shades, Switch, T
 // Every text. The description is for the tests: the colour, and whether something is missing.
 export component Words inherits Text {
     in property <color> ink: Look.plain.text;
+    // Whoever limits the height of a text of several lines says here whether that takes a line away.
+    in property <bool> low;
     color: ink;
     font-size: 14px;
     overflow: elide;
-    accessible-description: "\{ink.red} \{ink.green} \{ink.blue} \{self.wrap == TextWrap.no-wrap && self.preferred-width > self.width + 0.5px ? "cut" : ""}";
+    accessible-description: "\{ink.red} \{ink.green} \{ink.blue} \{self.wrap == TextWrap.no-wrap && self.preferred-width > self.width + 0.5px ? "cut" : ""} \{low ? "low" : ""}";
 }
 
 export component Small inherits Words {
     font-size: 13px;
     line-height-factor: 0.957;
     wrap: word-wrap;
+    low: self.preferred-height > self.height + 0.5px;
 }
 
 // Slint fits a path into its size minus the stroke. This gives the stroke back, so that a drawing has its true size.

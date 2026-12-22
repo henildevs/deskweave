@@ -29,7 +29,7 @@ component Bar inherits Rectangle {
                 text: root.problem.title + root.problem.text;
                 font-weight: root.problem.text == "" ? 650 : 400;
                 wrap: word-wrap;
-                height: Math.min(self.preferred-height, 60px);
+                height: Math.min(self.preferred-height, 60px); low: self.preferred-height > self.height + 0.5px;
             }
         }
         VerticalLayout { alignment: center; Button { once: true; press: root.problem.press; } }

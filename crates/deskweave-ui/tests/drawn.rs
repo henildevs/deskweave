@@ -496,10 +496,14 @@ fn every_text_can_be_read(theme: Theme) {
                 .map(|n| n.parse().unwrap())
                 .collect();
             let r = Rect::of(&e);
+            let mut far = u8::MAX;
             let mut behind = std::collections::HashMap::new();
             for y in r.y.max(0.0) as usize..(r.bottom.min(c.h)) as usize {
                 for x in r.x as usize..(r.right.min(c.w)) as usize {
                     let p = pixel(x, y);
+                    let off =
+                        [(p.r, ink[0]), (p.g, ink[1]), (p.b, ink[2])].map(|(a, b)| a.abs_diff(b));
+                    far = far.min(off[0].max(off[1]).max(off[2]));
                     if [p.r, p.g, p.b] != ink[..] {
                         *behind.entry([p.r, p.g, p.b]).or_insert(0) += 1;
                     }
@@ -509,6 +513,11 @@ fn every_text_can_be_read(theme: Theme) {
             let Some((back, _)) = behind.into_iter().max_by_key(|b| b.1) else {
                 continue;
             };
+            assert!(
+                far <= 24 || r.bottom > c.h,
+                "{}: “{text}” is not to be seen",
+                c.what
+            );
             let contrast = contrast([ink[0], ink[1], ink[2]], back);
             assert!(
                 contrast >= 4.5,

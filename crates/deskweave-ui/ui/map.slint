@@ -166,7 +166,7 @@ component Toast inherits Rectangle {
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            Words { text: root.said; ink: Look.plain.surface; wrap: word-wrap; height: Math.min(self.preferred-height, 80px); }
+            Words { text: root.said; ink: Look.plain.surface; wrap: word-wrap; height: Math.min(self.preferred-height, 80px); low: self.preferred-height > self.height + 0.5px; }
         }
         VerticalLayout {
             alignment: center;
