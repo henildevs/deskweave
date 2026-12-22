@@ -1,7 +1,7 @@
 # 08d: Small phone features
 
-Revision 2: the findings of gate 0 are applied. Nothing here is built or tried yet; what was only read is marked at
-the end. Fits 08b as of its last review fixes.
+Revision 3: the findings of gate 0 and of the second look are applied. Nothing here is built or tried yet; what was
+only read is marked at the end. Fits 08b with the second round of its review fixes.
 
 ## Goal
 
@@ -12,11 +12,11 @@ Four PRs, each useful alone:
 |---|---|---|---|---|
 | **08d1** | battery of the phone, one warning when it is low, make the phone ring, ping with a text | yes | yes, without pop-ups | 08b |
 | **08d2** | the phone controls the players of this computer | yes | `not built in` | 08b |
-| **08d3** | the phone starts commands that you wrote down here | yes | yes | nothing open |
+| **08d3** | the phone starts commands that you wrote down here | yes | yes | 08b |
 | **08d4** | the phone as touchpad and presenter | yes | yes | nothing open |
 
-The order is use against risk: the first two give the phone little or no control. 08d3 and 08d4 need no D-Bus, so
-they can be built beside the others. The first of the four lets `scripts/progress.py` know the form `08d1`
+The order is use against risk: the first two give the phone little or no control. 08d3 and 08d4 do not need them, so
+they can be built beside them. The first of the four lets `scripts/progress.py` know the form `08d1`
 (`\d\d(?:[a-z]\d?)?`, in `STEP` and in `roadmap`, with a line in its self-test) and names the four parts in the
 roadmap. Until then no title may start with `08d:`, or 08d looks done.
 
@@ -48,7 +48,8 @@ roadmap. Until then no title may start with `08d:`, or 08d looks done.
 | Commands: the list, the request; a link can start one | `runcommand/RunCommandPlugin.kt` 30, 104-140, 200-229; `RunCommandUrlActivity.kt` 28-53, `AndroidManifest.xml` 269-282 |
 | Touchpad, `keyboardstate`; key codes; presenter | `mousepad/MousePadPlugin.kt` 24-27, 78-133, 199-200; `mousepad/KeyListenerView.kt` 117-152; `presenter/PresenterPlugin.kt` 54-103 |
 | A plugin loads if one packet type matches; a type we do not list is not sent | `PluginFactory.kt` 53-69, `../Device.kt` 141-142, 550-553 |
-| At each connection a plugin starts afresh: media asks for the players, commands for the list | `Plugin.kt` 97-108, 181-189; `mpris/MprisPlugin.kt` 241-257; `runcommand/RunCommandPlugin.kt` 94-96 |
+| At a new link a plugin starts afresh: media asks for the players, commands for the list | `Plugin.kt` 97-108, 181-189; `mpris/MprisPlugin.kt` 241-257; `runcommand/RunCommandPlugin.kt` 94-96 |
+| **But** a quick reconnect can reuse the old link; then no plugin is made again, and none asks | `../backends/lan/LanLinkProvider.kt` 409-427, `../backends/lan/LanLink.kt` 90-98 |
 
 **KDE Connect desktop** @ `86f967a4252e9f40f349d3d8619e9981cf7595ea`, `plugins/`:
 `mpriscontrol/mpriscontrolplugin.cpp`, `runcommand/runcommandplugin.cpp`, `mousepad/x11remoteinput.cpp`,
@@ -92,26 +93,30 @@ roadmap. Until then no title may start with `08d:`, or 08d looks done.
 - **Battery.** `deskweave devices` gets `battery 82%, charging`, and `--json` gets `"battery": {"charge": 82,
   "charging": true}` or `null`.
   - Known only while the phone is connected. After turning the feature on over an open link it is `not known yet`:
-    there is no packet to ask, the phone sends it at the next change or connection.
+    there is no packet to ask. The phone sends it at the next change, and usually at a connection.
   - **One warning for each discharge**, TwinDesk's rule: at 15 % or less and not charging. It is ready again at 20 %
     or more, or when charging starts. The phone's `thresholdEvent` is lost if it is away.
   - Unlike TwinDesk, a reconnect does **not** start a new cycle. Phones can reconnect many times a day. Only
     unpairing, turning the feature off or a restart forgets it; time alone never does. And whatever the phone
-    reports, it gets at most one warning in 10 minutes.
+    reports, it gets at most one warning in 10 minutes. One that was held back comes with the first packet after
+    them, if the battery is still low.
+  - `features.md` says: a phone that was charged and emptied again while it was away gives no second warning.
 - **Ring.** `deskweave ring <device>`. It prints `asked My phone to ring. Touch it there to stop.` There is no
   packet that answers or stops it. The app uses the alarm sound at full volume (177-184), so a silent phone rings
   too. **It needs two permissions on the phone**, and the user page says where: notifications (225-229), and
-  full-screen notifications (manifest 62), without which a phone with its screen off shows a message but makes no
-  sound (125-127, 163-167).
+  full-screen notifications (manifest 62; on the phone under Special app access). Without the second, a phone with
+  its screen off shows a message with at most the normal notification sound; the alarm starts only when it is tapped
+  (125-127, 163-167).
 - **Ping.** `deskweave ping <device> [text]`, up to 200 characters. It also replaces TwinDesk's task alert: `make;
   deskweave ping "My phone" "make is done"`. The user page says that other users of this computer can see a command
   line while it runs. A text that is empty after cleaning counts as no text, both ways. An incoming ping shows a
   pop-up, at most one for each device in 10 s; the others are only counted, as today. While `phone` is off, ping
   stays as it is: a count and a log line.
 - **Pop-ups.** 08b's `say_where` becomes `say(title, line)`: its own short D-Bus connection for one pop-up, then
-  closed. It goes through 08b's `show`, which asks the bus who the service is and sends only there. 08b's limit (5,
-  then one a second) is for notifications; here the two above count. No session bus, or macOS: no pop-up, everything
-  else works, and `features.md` says so.
+  closed. It goes through 08b's `show`, which asks the bus who the service is and sends only there. It also stops if
+  receiving was turned off meanwhile; here the feature's own switch counts. 08b's limit (5, then one a second) is
+  for notifications; here the two above count. No session bus, or macOS: no pop-up, everything else works, and
+  `features.md` says so.
 - **Errors:** `feature 'phone' is off; turn it on with: deskweave feature on phone`; `"My phone" is not connected`;
   `"My phone" does not offer to ring`.
 
@@ -129,9 +134,9 @@ The phone shows what plays on this computer, in its app and in its media notific
 
 | Field | Use |
 |---|---|
-| `requestPlayerList` | we send the list, and then the state of every player |
+| `requestPlayerList` | always answered: the list, and then the state of every player |
 | `player` | which one; unknown: we send the list again and do nothing else |
-| `requestNowPlaying`, `requestVolume` | we send the state |
+| `requestNowPlaying`, `requestVolume` | always answered with the state, also if nothing changed |
 | `action` | only `Play`, `Pause`, `PlayPause`, `Stop`, `Next`, `Previous`. KDE Connect calls any method that the phone names (283-286); we do not |
 | `setVolume` | 0 to 100, cut to that |
 | `Seek` | microseconds, passed on as they are |
@@ -144,10 +149,11 @@ The phone shows what plays on this computer, in its app and in its media notific
 - **Never `url` or `albumArtUrl`**: the page you look at, and a picture that the phone loads from the internet.
 - `title`, `artist` and `album` are always there, also empty: the phone keeps the old one for a missing field
   (293-295).
-- **Nothing is sent at a connection.** The phone asks for the list by itself (241-245). Without being asked we send
-  the list when players come or go and when the feature is turned on, and a state when it changed.
-- No phone gets a state that is equal to the last one it got since its last `requestPlayerList`. `pos` counts only
-  after `Seeked`, because it always differs while something plays.
+- **When a device is ready, or the feature is turned on, we send the list, then every state**: a phone that reused
+  its link does not ask. Later the list goes out when players come or go, and a state when it changed.
+- **A question is always answered**, from a new `GetAll`. Only a state that we send by ourselves is left out if it
+  equals the last one that this phone got. `pos` counts there only after `Seeked`, because it always differs while
+  something plays. What a phone got is forgotten when its link ends or is replaced, and when the player leaves.
 - When the feature is turned off we send an empty list, so that the phone's notification goes away.
 
 **How it listens.** One task and one D-Bus connection, open only while the feature is on **and** a connected paired
@@ -160,15 +166,17 @@ device lists `kdeconnect.mpris` as incoming.
   name. A signal counts only from there and marks all players of that owner; an answer also from the bus.
 - **Questions never wait for each other.** One loop reads everything. A table holds `serial -> (player, deadline)`,
   with at most one open question for each player (first its `Identity`, then its state) and one timer for the
-  nearest deadline, 3 s. What comes later finds no entry and is dropped. Actions ask for no answer.
-- A signal only marks its player. Then one `GetAll` reads everything, `Position` too, and one packet goes out. The
-  next `GetAll` for the same player waits until 500 ms have passed, so a player that signals all the time costs two
-  questions a second, and the last state is never lost. `SetPosition` uses the next answer.
+  nearest deadline, 3 s. Later answers are dropped. Actions ask for none.
+- A signal only marks its player; a question marks it too, with the device that asked. Then one `GetAll` reads
+  everything, `Position` too, and at most one packet goes to each phone. The next `GetAll` for the same player waits
+  until 500 ms have passed, so a player that signals all the time costs two questions a second, and the last state
+  is never lost. `SetPosition` uses the next answer.
 - Nothing asks for the position while something plays: the phone counts on by itself (`MprisPlugin.kt` 129-135).
 - Skipped: `playerctld`, which repeats the others, and `org.mpris.MediaPlayer2.kdeconnect.*`, players on phones.
 - The name on the phone is the player's `Identity`, or the end of its bus name. A second one with the same name gets
   ` [2]`, as in KDE Connect.
-- **Limits:** 16 players; 100 characters for a name, 200 for each text; 8 packets of phones wait, more are dropped.
+- **Limits:** 16 players; 100 characters for a name, 200 for each text; 8 actions of phones wait, more are dropped.
+  Questions only set a mark and do not count there; the list goes to a phone at most once in 500 ms.
 - **Costs that remain:** while a phone is connected, each change of a player wakes this computer and sends a packet
   that wakes the phone's radio, also if nobody looks. And a `GetAll` can be large for a moment, because some players
   put a whole cover into it.
@@ -198,8 +206,8 @@ deskweave commands remove <number>
 **Packets**
 - In, `kdeconnect.runcommand.request`: `requestCommandList: true`, or `key`. `setup` and `stop` are ignored.
 - Out, `kdeconnect.runcommand`: `commandList`, a **string** that holds the JSON `{"<key>": {"name": "...",
-  "command": ""}}`, and `canAddCommand: false`. Sent when a phone asks, which it does at each connection, and after
-  a change; turning on is one, turning off sends `{}`.
+  "command": ""}}`, and `canAddCommand: false`. Sent when a device is ready, when a phone asks, and after a change;
+  turning on is one, turning off sends `{}`.
 - `command` is always empty. The app wants the field (30) and would show the program line on its screen and save it
   (121-125), and it can hold a password.
 
@@ -229,15 +237,17 @@ deskweave commands remove <number>
 **Done when**
 - [ ] A tap in the real app starts the program; an unknown key, a flood and shell characters start nothing else.
 - [ ] A started program goes on when the daemon ends. No process is left over (zombie), and the thread count stays
-      at one after 100 starts.
+      at one after 100 starts (called directly, below the start limit).
 
 ## 08d4: `kvm-phone`
 
 `kdeconnect.mousepad.request` goes to the KVM task, as `deskweave.kvm.*` does, and from there to its input backend.
 **The two switches are apart:**
-- The backend is open while `kvm-receive` **or** `kvm-phone` is on. Neither turns the other on or off.
-- `deskweave.kvm.*` and the input lane count only with `kvm-receive`, `kdeconnect.mousepad.request` only with
-  `kvm-phone`. So with `kvm-phone` alone no paired device can press a letter, also not with a changed app.
+- The backend is open while `kvm-receive` **or** `kvm-phone` is on. Neither turns the other on or off; with
+  `kvm-phone` on, `stop_receiving` ends the sessions but no longer closes the backend.
+- `deskweave.kvm.*` counts, and the socket of the input lane is open, only with `kvm-receive`;
+  `kdeconnect.mousepad.request` counts only with `kvm-phone`. So with `kvm-phone` alone no paired device can press a
+  letter, also not with a changed app.
 - The user page says that `kvm-receive` lets **every** paired device use mouse and keyboard.
 - `kvm-phone` alone needs the same permission: on GNOME and KDE with Wayland the desktop asks when it is turned on,
   on a Mac it is Accessibility. With `kvm-receive` on already, nothing is asked again.
@@ -292,7 +302,7 @@ of the last three prints, in one line, what it allows and to which paired device
 
 | File in `shared/test/` | Result |
 |---|---|
-| `battery-alerts.js` | **ported**: off by default, low once, ready again at 20 % or when charging, invalid levels, two phones apart, unpaired ignored. **Changed**: a new session does not start a new cycle. n/a: full battery; the desktop's own window, which 08b tests |
+| `battery-alerts.js` | **ported**: off by default, low once, ready again at 20 % or when charging, invalid levels, two phones apart, unpaired ignored. **Changed**: a new session does not start a new cycle; at most one warning in 10 minutes, a held-back one comes later. n/a: full battery; the desktop's own window, which 08b tests |
 | `lazy-features.js` | **ported**: nothing loads while it is off. With all four off: no D-Bus connection, no program started, no input backend |
 | `task-alerts.js` | **ported**: only paired devices get it, label only; the direction mark was ported in 08a. n/a: wrapper, watch slots, local API, because a shell and `ping` do it |
 | `pcnow.js` | **ported**: reading only while a phone is there, first state, only known actions, nothing after it left. Changed: a paired computer may control too |
@@ -311,18 +321,20 @@ headless compositor as in `tests/kvm.rs`.
 ms rule and the limits of pop-ups and starts, with a clock passed in; the key codes; the `commandList` string.
 
 **Integration**, with a raw paired peer:
-1. 08d1: battery in `devices`; one pop-up at 15 %, none after a reconnect; `ring` and `ping` send exactly their
-   packets; a device without the type gets a plain error.
+1. 08d1: battery in `devices`; one pop-up at 15 %, none after a reconnect; one with `notifications` off; `ring` and
+   `ping` send exactly their packets; a device without the type gets a plain error.
 2. 08d2: a fake player on the test's bus: list, state, each action, volume, seek; it leaves and comes back; two with
-   one name; nothing before the phone asks, then the list before the states; no equal state twice; a changed owner;
-   1000 signals in a burst give few packets and the last state; a player that never answers delays no other one, nor
-   a pop-up.
-3. 08d3: a listed program really runs (it writes a file); failure and missing program are shown; one goes on when
-   the daemon ends.
+   one name; a reconnect without a question brings the list, then the states; no equal state twice by ourselves, but
+   a question is answered each time; a player leaves and returns unchanged, and the phone gets its state; a changed
+   owner; 1000 signals in a burst give few packets and the last state; a player that never answers delays no other
+   one, nor a pop-up.
+3. 08d3: a listed program really runs (it writes a file); failure and missing program are shown; a reconnect without
+   a question brings the list; one goes on when the daemon ends.
 4. 08d4: moves, clicks, wheel and keys arrive in Xvfb; each of the ways above that lets a held button go, by name.
    With a neighbour at an edge, the phone pushes there and nothing crosses; one second later the real mouse does.
-   With `kvm-phone` alone, `deskweave.kvm.enter` and a letter do nothing; with `kvm-receive` alone,
-   `kdeconnect.mousepad.request` does nothing.
+   With `kvm-phone` alone, `deskweave.kvm.enter` and a letter do nothing and no lane socket is open; turning
+   `kvm-receive` off leaves the touchpad working; with `kvm-receive` alone, `kdeconnect.mousepad.request` does
+   nothing.
 5. All: off and on over an open link; locked by the policy; an unpaired device does nothing.
 
 **Attacks:** `action` = `Quit`, `Raise`, `org.x.Y`; a key with `../` or of 1 MB; 20 starts in a burst; `add`-like
@@ -331,7 +343,8 @@ drives. **Log check** with `DESKWEAVE_LOG=trace`: a marker in every text, name, 
 
 **Interop with the real Android app** (`scripts/interop-android.sh`):
 - 08d1: `adb shell dumpsys battery unplug` and `set level 12` show in `devices`; after `ring`, with the screen on
-  and off, and `ping` the phone's notifications or activities show them.
+  and off, and `ping` the phone's notifications or activities show them. Once with the screen off and `appops set
+  <app> USE_FULL_SCREEN_INTENT deny`: a message, the alarm after a tap; else by hand.
 - 08d2: a fake player on a private bus; `adb shell dumpsys media_session` holds its title. Else by hand.
 - 08d3: `adb shell am start` with the `kdeconnect://runcommand/` address starts a program that writes a file.
 - 08d4: if the touchpad page opens by a tap, as "Send ping" does today: a swipe moves the pointer of an Xvfb.
@@ -360,7 +373,8 @@ each of the first three. Changed by one of them: `notify/linux.rs`, `kvm/service
 ## Questions for the owner
 
 1. **Commands from the phone (08d3)?** Handy for lock, suspend and volume. But whoever holds the unlocked phone, and
-   any app on it that learns the address, can start them. Recommendation: yes, off by default, only from the list.
+   any app on it that learns the address, can start them, and so can every paired device, also a computer.
+   Recommendation: yes, off by default, only from the list.
 2. **Touchpad without a keyboard (08d4)?** A paired phone can then do nearly all that a mouse can. Recommendation:
    yes, with its own switch. Letters would need a plan of their own for keyboard layouts.
 3. **No alert when a phone disconnects?** Recommendation: leave it out; it can come later.
@@ -370,7 +384,8 @@ each of the first three. Changed by one of them: `notify/linux.rs`, `kvm/service
 
 - How often a phone really loses its link in a day, and how often browsers send `PropertiesChanged`.
 - The media notification in the emulator, and that 08b's short connection leaves its pop-up on every desktop.
-- That a phone from Android 14 on may lack the full-screen permission at first, and what `ring` does then.
+- That a phone from Android 14 on may lack the full-screen permission at first, what `ring` does then, and the
+  `appops` name for it.
 - That `let_go` is enough at an edge on GNOME and KDE when the motion is our own.
 - That macOS counts a started program as part of Deskweave; and `loginctl lock-session` without a session number,
   from a daemon that the desktop started at login.
