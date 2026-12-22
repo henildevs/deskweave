@@ -442,6 +442,7 @@ assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
     FIXTURE_D2K="${TMP_ROOT}/tiny-d2k.png"
     cp "$FIXTURE" "$FIXTURE_D2K"
     printf "Z" >> "$FIXTURE_D2K"
+    sleep 2  # as wide and high as the image that just came: not sent back before that
     FIXTURE_D2K_HASH="$(sha256sum "$FIXTURE_D2K" | awk "{print \$1}")"
     env -u WAYLAND_DISPLAY DISPLAY=:94 xclip -selection clipboard -t image/png -i "$FIXTURE_D2K" >/dev/null 2>&1
     step15_d2k() {

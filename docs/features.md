@@ -43,6 +43,9 @@ KDE Connect app of your phone, or on another computer.
 If the setting cannot be saved, turning off still works, with a warning that the feature will be
 on again after a restart. Turning on fails.
 
+If a copied image does not arrive, look at `deskweave clipboard` on both computers. It says when
+images are off on one side.
+
 ## For administrators: locking features off
 
 Create this file as root. Deskweave reads it when it starts, so restart it after a change.

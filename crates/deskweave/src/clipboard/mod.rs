@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use log::{debug, warn};
 use ring::digest;
@@ -21,6 +22,8 @@ pub mod wayland;
 pub mod x11;
 
 pub const MAX_TEXT_BYTES: usize = 262_144;
+/// A clipboard manager saves a new image again within this time.
+const SAVED_AGAIN: Duration = Duration::from_secs(2);
 pub const PNG_SIGNATURE: &[u8; 8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
 /// Shared single-thread image config `(enabled, max_image_bytes)` read by platform backends.
@@ -60,6 +63,11 @@ pub fn is_png(bytes: &[u8]) -> bool {
     bytes.starts_with(PNG_SIGNATURE)
 }
 
+/// Width and height, as they are in the file.
+fn image_pixels(png: &[u8]) -> Option<[u8; 8]> {
+    png.get(16..24)?.try_into().ok()
+}
+
 /// Checks whether `filename` ends with `.png` (case-insensitive).
 pub fn is_png_filename(filename: &str) -> bool {
     let bytes = filename.as_bytes();
@@ -96,7 +104,11 @@ pub struct Sync {
     max_image_bytes: usize,
     last: Option<String>,
     last_image: Option<[u8; 32]>,
+    /// Size in pixels of the image that last came from a device, and when.
+    remote_image: Option<([u8; 8], Instant)>,
     last_change_ms: i64,
+    /// Why an image did not arrive, for `deskweave clipboard`.
+    pub note: Option<String>,
 }
 
 impl Default for Sync {
@@ -123,7 +135,9 @@ impl Sync {
             max_image_bytes,
             last: None,
             last_image: None,
+            remote_image: None,
             last_change_ms: 0,
+            note: None,
         }
     }
 
@@ -238,6 +252,13 @@ impl Sync {
             return None;
         }
         self.last_image = Some(hash);
+        // A clipboard manager saved the received image again: same picture, other bytes.
+        let is_saved_again = |(pixels, at): ([u8; 8], Instant)| {
+            Some(pixels) == image_pixels(png) && at.elapsed() < SAVED_AGAIN
+        };
+        if self.remote_image.is_some_and(is_saved_again) {
+            return None;
+        }
         self.last_change_ms = now_ms;
         Some((
             Packet::clipboard_file(&image_filename(now_ms)),
@@ -285,6 +306,7 @@ impl Sync {
             return None;
         }
         self.last_image = Some(hash);
+        self.remote_image = image_pixels(&bytes).map(|pixels| (pixels, Instant::now()));
         Some(bytes)
     }
 
@@ -729,6 +751,7 @@ mod tests {
         // Another image passes, then the first image can be sent again.
         let mut other = png.to_vec();
         other.push(0x42);
+        other[19] ^= 1; // another width
         s.set_max_image_bytes(other.len());
         let got = s.on_remote_image(other.clone()).expect("accept other");
         assert_eq!(got, other);
@@ -736,6 +759,17 @@ mod tests {
         assert!(s.on_local_image(&other, false, 3000).is_none());
         // Original image differs now and is sent again.
         assert!(s.on_local_image(png, false, 4000).is_some());
+
+        // A received image that a clipboard manager saves again is no new image.
+        let mut again = other.clone();
+        *again.last_mut().expect("bytes") = 0x43;
+        assert!(s.on_remote_image(other.clone()).is_some());
+        assert!(s.on_local_image(&again, false, 4000).is_none());
+        s.remote_image = Some((
+            image_pixels(&other).expect("size"),
+            Instant::now().checked_sub(SAVED_AGAIN).expect("time"),
+        ));
+        assert!(s.on_local_image(&other, false, 4000).is_some());
 
         // Over limit refused.
         let mut too_big = png.to_vec();

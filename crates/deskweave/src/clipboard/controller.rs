@@ -5,14 +5,18 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(not(target_os = "macos"))]
+use std::time::Duration;
 
 use deskweave_core::ipc;
-use log::debug;
+use log::{debug, info};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 #[cfg(target_os = "macos")]
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+#[cfg(not(target_os = "macos"))]
+use tokio::time::Instant;
 
 use super::{Backend as ClipboardBackend, Tasks};
 use crate::clipboard;
@@ -20,7 +24,13 @@ use crate::devices::{ClipboardEvent, Registry};
 use crate::identity;
 use crate::link::LinkContext;
 use crate::packet;
-use crate::payload::{self, PayloadLimits, PayloadState};
+use crate::payload::{self, PayloadError, PayloadLimits, PayloadState};
+
+/// A clipboard manager (GPaste) takes a copied image over at once and offers it with other bytes.
+/// Only what is there after this time is sent, so that it is not sent twice.
+// ponytail: fixed time; a manager that needs longer, for a huge image, still causes a second copy.
+#[cfg(not(target_os = "macos"))]
+const IMAGE_SETTLES: Duration = Duration::from_millis(300);
 
 enum ClipboardCmd {
     Text(String),
@@ -137,6 +147,9 @@ impl ClipboardController {
         {
             map.insert("reason".to_owned(), json!(reason));
         }
+        if let Some(note) = &self.sync.borrow().note {
+            obj["note"] = json!(note);
+        }
         obj
     }
 
@@ -206,6 +219,7 @@ impl ClipboardController {
             s.set_send_concealed(new_cfg.send_concealed);
             s.set_images(new_cfg.images);
             s.set_max_image_bytes(max_bytes);
+            s.note = None;
         }
         self.max_image_mb.set(new_cfg.max_image_mb);
         self.image_cfg.set((new_cfg.images, max_bytes));
@@ -270,6 +284,15 @@ impl ClipboardController {
                     (s.should_fetch_image(filename), s.max_image_bytes())
                 };
                 if !should_fetch {
+                    let mut sync = self.sync.borrow_mut();
+                    if sync.sync_enabled() && !sync.images_enabled() {
+                        info!("clipboard: an image from {device_id} is ignored: images are off");
+                        let name = device_name(link_ctx, &device_id);
+                        sync.note = Some(format!(
+                            "{name} sent an image, but images are off here. To turn them on, \
+                             type:  deskweave feature on clipboard-images"
+                        ));
+                    }
                     return;
                 }
                 let client_cfg = Arc::clone(&link_ctx.client_cfg);
@@ -290,6 +313,7 @@ impl ClipboardController {
                     };
                     let byte_len = bytes.len();
                     let to_set = sync.borrow_mut().on_remote_image(bytes);
+                    sync.borrow_mut().note = None;
                     if let Some(png) = to_set {
                         clipboard::log_received_image(byte_len, &device_id);
                         if let Some(tx) = cmd_tx {
@@ -317,6 +341,12 @@ impl ClipboardController {
             }
         }
     }
+}
+
+fn device_name(link_ctx: &LinkContext, id: &str) -> String {
+    let registry = link_ctx.registry.borrow();
+    let device = registry.devices.get(id);
+    device.map_or_else(|| id.to_owned(), |d| d.name.clone())
 }
 
 fn handle_local_change(
@@ -349,6 +379,7 @@ fn handle_local_change(
                 let pkt_clone = pkt.clone();
                 let bytes_clone = Rc::clone(&bytes);
                 let byte_len = bytes.len();
+                let (sync, name) = (Rc::clone(sync), device_name(link_ctx, &peer_id));
                 transfers.spawn(async move {
                     let target = payload::OfferTarget {
                         peer_ip,
@@ -357,7 +388,15 @@ fn handle_local_change(
                     };
                     match payload::offer(server_cfg, &ps, target, pkt_clone, bytes_clone).await {
                         Ok(()) => {
+                            sync.borrow_mut().note = None;
                             clipboard::log_sent_image(byte_len, &[peer_id]);
+                        }
+                        Err(PayloadError::Timeout) => {
+                            info!("clipboard: {peer_id} did not fetch an image");
+                            sync.borrow_mut().note = Some(format!(
+                                "{name} did not fetch the last image. Are images on there too?  \
+                                 deskweave feature on clipboard-images"
+                            ));
                         }
                         Err(e) => {
                             debug!("clipboard: image offer to {peer_id} failed: {e}");
@@ -403,13 +442,30 @@ async fn run_clipboard_backend(
         }
     }
 
+    // An image that waits until the clipboard is quiet, but never longer than until then.
+    #[cfg(not(target_os = "macos"))]
+    let mut held: Option<(clipboard::Change, Instant)> = None;
     #[cfg(not(target_os = "macos"))]
     loop {
+        let due = held.as_ref().map(|h| h.1);
         tokio::select! {
             change = backend.next_change() => {
+                if change.image_png.is_some() {
+                    held = Some((change, due.unwrap_or_else(|| Instant::now() + IMAGE_SETTLES)));
+                    continue;
+                }
+                if change.text.is_some() {
+                    held = None;
+                }
                 handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
             }
+            () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                if let Some((change, _)) = held.take() {
+                    handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
+                }
+            }
             msg = cmd_rx.recv() => {
+                held = None; // what a device sent is newer
                 match msg {
                     Some(ClipboardCmd::Text(text)) => backend.set_text(&text),
                     Some(ClipboardCmd::Image(png)) => backend.set_image(&png),

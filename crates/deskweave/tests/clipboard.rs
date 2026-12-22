@@ -1539,6 +1539,10 @@ fn images_off_ignores_local_and_incoming_image() {
         );
         thread::sleep(Duration::from_millis(20));
     }
+    let note = d.run_cli(&["clipboard"]).stdout;
+    let note = String::from_utf8(note).expect("text");
+    let expected = "\nImgOffPeer sent an image, but images are off here.";
+    assert!(note.contains(expected), "{note}");
     d.stop();
 }
 
@@ -1581,6 +1585,58 @@ fn outgoing_image_sends_payload_and_matches_fixture() {
         !d.stderr_text().contains(fname),
         "daemon must not log image filename"
     );
+    d.stop();
+}
+
+/// GPaste takes over each copied image and offers the same picture with other bytes.
+#[test]
+fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
+    let Some(mode) = require_mode("an_image_that_is_saved_again") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        payload_timeout_ms: Some(1000),
+        ..Default::default()
+    });
+    enable_clipboard_images(&d, &mode);
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peer = RawPeer::connect(addr, "77770000777700007777000077770013", "ImgAgainPeer");
+    peer.pair_with(&d);
+    let is_image = |p: &Packet| p.packet_type == packet::TYPE_CLIPBOARD_FILE;
+    let saved_again = [TINY_PNG, b"again"].concat();
+
+    if mode != "macos" {
+        write_system_clipboard_png(&mode, TINY_PNG);
+        write_system_clipboard_png(&mode, &saved_again);
+        let first = peer.recv_matching(Duration::from_secs(3), is_image);
+        let size = first.expect("one image").payload_size;
+        assert_eq!(size, i64::try_from(saved_again.len()).ok());
+        assert!(
+            peer.recv_matching(Duration::from_millis(700), is_image)
+                .is_none()
+        );
+        // Nobody fetched it.
+        wait_until("a note", || {
+            let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+            let note = status["note"].as_str().unwrap_or("");
+            note.starts_with("ImgAgainPeer did not fetch the last image.")
+        });
+    }
+
+    let srv = peer.offer_payload("1.png", TINY_PNG.to_vec(), pmin);
+    wait_for_clipboard_png(&mode, TINY_PNG, Duration::from_secs(3));
+    srv.join().expect("payload server finished");
+    write_system_clipboard_png(&mode, &saved_again);
+    let back = peer.recv_matching(Duration::from_secs(1), is_image);
+    assert!(back.is_none(), "the image went back");
+    let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+    assert_eq!(status["note"], Value::Null);
     d.stop();
 }
 
