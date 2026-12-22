@@ -8,7 +8,7 @@ use tokio::runtime::Runtime;
 use zbus::zvariant::{DynamicType, OwnedValue, Value};
 use zbus::{Connection, Message, MessageStream};
 
-use super::desktop::{Desktop, connect, runtime};
+use super::desktop::{A_MOMENT, Desktop, ask_bus, connect, runtime};
 use super::{WAIT_TIMEOUT, wait_until};
 
 pub const ITEM: &str = "org.kde.StatusNotifierItem";
@@ -159,7 +159,35 @@ impl Panel {
     }
 }
 
-pub async fn next(messages: &mut MessageStream) -> Message {
+/// How often a panel is told to draw the icon again.
+pub struct NewIcons(Runtime, MessageStream);
+
+impl NewIcons {
+    pub fn start(desktop: &Desktop) -> Self {
+        let runtime = runtime();
+        let messages = runtime.block_on(async {
+            let connection = connect(&desktop.address()).await.expect("the bus");
+            let rule = ask_bus(&connection, "AddMatch", &"member='NewIcon'").await;
+            rule.expect("an answer");
+            MessageStream::from(connection)
+        });
+        Self(runtime, messages)
+    }
+
+    pub fn count(self) -> usize {
+        let Self(runtime, mut messages) = self;
+        runtime.block_on(async {
+            let mut count = 0;
+            while let Ok(message) = tokio::time::timeout(A_MOMENT, next(&mut messages)).await {
+                let header = message.header();
+                count += usize::from(header.member().is_some_and(|m| m == "NewIcon"));
+            }
+            count
+        })
+    }
+}
+
+async fn next(messages: &mut MessageStream) -> Message {
     let next = std::future::poll_fn(|cx| {
         use zbus::export::futures_core::Stream;
         std::pin::Pin::new(&mut *messages).poll_next(cx)

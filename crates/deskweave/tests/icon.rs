@@ -13,14 +13,13 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::desktop::{A_MOMENT, Desktop, During, PLASMA, ask_bus, connect, runtime};
-use common::panel::{ITEM, ITEM_PATH, MENU, MENU_PATH, Panel, WATCHER, next, text};
+use common::desktop::{A_MOMENT, Desktop, During, PLASMA, ask_bus};
+use common::panel::{ITEM, ITEM_PATH, MENU, MENU_PATH, Panel, WATCHER, text};
 use common::peer::*;
 use common::watcher::Watcher;
 use common::{DAEMON_BIN, DaemonGuard, DaemonOptions, wait_until};
 use deskweave::packet::{self, Packet};
 use serde_json::json;
-use zbus::MessageStream;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
 const OFF: &str = "Turn off for now";
@@ -181,13 +180,7 @@ fn a_transfer_can_be_stopped_in_the_menu() {
     let file = daemon.tmp.path().join("a.txt");
     fs::write(&file, "text").expect("write");
     panel.wait_for_item("Connected: Desk");
-    let runtime = runtime();
-    let mut icons = runtime.block_on(async {
-        let watcher = connect(&desktop.address()).await.expect("the bus");
-        let rule = ask_bus(&watcher, "AddMatch", &"member='NewIcon'").await;
-        rule.expect("an answer");
-        MessageStream::from(watcher)
-    });
+    let new_icons = common::panel::NewIcons::start(&desktop);
     // Nobody fetches it.
     call(&daemon, "send", json!({ "id": peer.id, "paths": [file] }));
     panel.wait_for_item("Stop sending to Desk");
@@ -201,15 +194,9 @@ fn a_transfer_can_be_stopped_in_the_menu() {
     });
     let list = call(&daemon, "files", json!({}));
     assert_eq!(list["transfers"][0]["state"], "cancelled");
-    let new_icons = runtime.block_on(async {
-        let mut count = 0;
-        while let Ok(message) = tokio::time::timeout(A_MOMENT, next(&mut icons)).await {
-            count += usize::from(message.header().member().is_some_and(|m| m == "NewIcon"));
-        }
-        count
-    });
     assert_eq!(
-        new_icons, 2,
+        new_icons.count(),
+        2,
         "one for each new state, none for another name"
     );
 }
