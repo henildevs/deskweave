@@ -178,15 +178,10 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
             }
             // Else two devices that both cannot be called would ask each other for ever. KDE
             // Connect answers such a request with one of its own that looks like any announcement.
-            let may_ask = !is_call_back && {
-                let (mut reg, now) = (ctx_clone.registry.borrow_mut(), Instant::now());
-                let few = !reg.call_backs.locked(sender_ip, now);
-                if few {
-                    reg.call_backs.record(sender_ip, now);
-                }
-                few
-            };
-            if may_ask {
+            let now = Instant::now();
+            let often = (ctx_clone.registry.borrow().call_backs).locked(sender_ip, now);
+            if !is_call_back && !often {
+                (ctx_clone.registry.borrow_mut().call_backs).record(sender_ip, now);
                 let pkt = Packet::call_back(
                     &ctx_clone.identity.device_id,
                     &ctx_clone.identity.device_name,
