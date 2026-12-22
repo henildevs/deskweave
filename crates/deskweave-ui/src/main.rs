@@ -332,14 +332,25 @@ impl Desk {
             let new = (id, Instant::now(), t["bytesDone"].as_f64()?);
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
+        self.sending();
+    }
+
+    /// Says how the transfer of this window ended.
+    fn sending(&mut self) {
         let sent = self.sent.as_ref();
-        if let Some(sent) = sent.and_then(|sent| answers::transfer_of(&self.all, &sent.0))
-            && sent["state"] == "failed"
-        {
-            let [why, said] = ["why", "error"].map(|key| answers::text(&sent[key]));
-            self.sent = None;
-            self.explain(&why, &said);
+        let sent = sent.and_then(|sent| answers::transfer_of(&self.all, &sent.0));
+        let sent = sent.cloned().unwrap_or_default();
+        let it = answers::other(&self.all, &answers::text(&sent["device"])).name;
+        match sent["state"].as_str() {
+            Some("done") => self.say(w::sent_to(&it)),
+            Some("cancelled") => self.say(w::stopped_by(&it)),
+            Some("failed") => {
+                let [why, said] = ["why", "error"].map(|key| answers::text(&sent[key]));
+                self.explain(&why, &said);
+            }
+            _ => return,
         }
+        self.sent = None;
     }
 
     /// Another device wants to connect with this one.
@@ -643,6 +654,8 @@ impl Desk {
             }),
             Act::Stop => {
                 if let Some(number) = answers::transfer(&self.all).map(|t| t["id"].clone()) {
+                    // Nobody has to be told that it was stopped.
+                    self.sent.take_if(|sent| sent.0 == number);
                     self.set("files", json!({ "cancel": number }));
                 }
             }
@@ -926,6 +939,8 @@ impl Desk {
                 desk.sent = Some((answer["transfer"].clone(), files.collect()));
             }
             desk.complain(said);
+            // A small file may have arrived already.
+            desk.sending();
         });
     }
 
@@ -1004,8 +1019,10 @@ impl Desk {
             let number = |v: &Value| v.as_f64().unwrap_or(0.0);
             let done = number(&transfer["bytesDone"]);
             let rest = (number(&transfer["bytes"]) - done).max(0.0);
-            let speed = (done - before) / since.elapsed().as_secs_f64().max(0.1);
-            sending.seconds = (rest / speed.max(1.0)).ceil() as u32;
+            let time = since.elapsed().as_secs_f64();
+            if done > before && time >= 1.0 {
+                sending.how = w::left((rest / (done - before) * time).round() as u64);
+            }
             // Of a transfer that this window did not start, only the sums are known.
             if let Some((_, files)) = self.sent.as_ref().filter(|sent| sent.0 == transfer["id"]) {
                 let bytes = |f: &(String, u64)| f.1 as f64;
@@ -1284,6 +1301,40 @@ mod tests {
             desk.all["kvm"] = json!({ "why": "no_permission", "reason": "" });
             desk.follow();
             assert!(desk.open == Open::Device("b".into()));
+        }
+    }
+
+    #[test]
+    fn a_transfer_says_how_it_goes_and_how_it_ended() {
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        let mut desk = desk(Step::Looking, device);
+        let go = |desk: &mut Desk, state: &str, done: u64| {
+            let transfer = json!({ "id": 7, "direction": "out", "device": "b", "kind": "file",
+                "state": state, "name": "a", "files": 1, "filesDone": 0, "bytes": 1 << 30,
+                "bytesDone": done, "why": "peer_refused", "error": "" });
+            let files = json!({ "transfers": [transfer] });
+            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            desk.known().sending.map(|sending| sending.how)
+        };
+        desk.sent = Some((json!(7), vec![("a".into(), 1 << 30)]));
+        assert_eq!(go(&mut desk, "waiting", 0).as_deref(), Some(w::IS_WAITING));
+        assert_eq!(go(&mut desk, "running", 0).as_deref(), Some(w::IS_MOVING));
+        desk.speed.as_mut().expect("seen").1 -= Duration::from_secs(2);
+        assert_eq!(go(&mut desk, "running", 0).as_deref(), Some(w::IS_MOVING));
+        assert_eq!(
+            go(&mut desk, "running", 1 << 29).as_deref(),
+            Some("2 seconds left")
+        );
+        for (state, text) in [
+            ("done", w::sent_to("laptop")),
+            ("cancelled", w::stopped_by("laptop")),
+        ] {
+            desk.sent = Some((json!(7), Vec::new()));
+            go(&mut desk, state, 1 << 30);
+            assert_eq!(desk.bar.take().expect("it says so").text, text);
+            go(&mut desk, state, 1 << 30);
+            assert!(desk.bar.is_none(), "only once");
         }
     }
 

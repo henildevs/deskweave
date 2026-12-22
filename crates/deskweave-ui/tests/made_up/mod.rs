@@ -74,7 +74,7 @@ pub fn sending(part: f32) -> Sending {
         to: "mac".into(),
         files: files.map(|(name, size)| (name.into(), size)).into(),
         part,
-        seconds: ((1.0 - part) * 11.0).ceil().max(1.0) as u32,
+        how: deskweave_ui::words::left(((1.0 - part) * 11.0).ceil() as u64),
     }
 }
 

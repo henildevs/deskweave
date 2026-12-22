@@ -300,7 +300,10 @@ pub fn known(all: &Value, now: u64) -> Known {
                 to: text(&t["device"]),
                 files: vec![(text(&t["name"]), bytes)],
                 part: (done.unwrap_or(0.0) / all.unwrap_or(0.0).max(1.0)) as f32,
-                seconds: 0,
+                how: match t["state"] == "waiting" {
+                    true => w::IS_WAITING.into(),
+                    false => w::IS_MOVING.into(),
+                },
             }
         }),
         ..Known::default()

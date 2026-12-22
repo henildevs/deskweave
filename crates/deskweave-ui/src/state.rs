@@ -66,7 +66,8 @@ pub struct Sending {
     pub files: Vec<(String, u64)>,
     /// How much of all files together is there, from 0 to 1.
     pub part: f32,
-    pub seconds: u32,
+    /// The time that is left, or why there is none.
+    pub how: String,
 }
 
 #[derive(Clone)]
@@ -232,7 +233,7 @@ fn page(known: &Known, open: &Open) -> View {
     view.said = known.moved();
     if let Some(sending) = &known.sending {
         view.sent = sending.part;
-        view.remains = w::left(sending.seconds);
+        view.remains = sending.how.clone();
     }
     if known.paused {
         view.bar = problem("", w::IS_OFF, press(w::ON_AGAIN, Act::Resume));
@@ -938,7 +939,7 @@ mod tests {
                 ("c".into(), 999_000),
             ],
             part: 0.875,
-            seconds: 3,
+            how: w::left(3),
         });
         let right = view(&known, &Open::Device("mac".into())).right;
         let parts: Vec<_> = right.files.iter().map(|f| f.part).collect();
@@ -1014,7 +1015,7 @@ mod tests {
             to: "mac".into(),
             files: vec![("a".into(), 0); 1000],
             part: 0.5,
-            seconds: 5000,
+            how: w::left(5000),
         });
         let right = view(&known, &Open::Device("mac".into())).right;
         assert_eq!(right.files.len(), 1000);

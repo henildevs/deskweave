@@ -274,7 +274,8 @@ fn one() {
         choose(&["a b.txt"]);
         press(Act::Send, "");
         until("it arrived", |d| {
-            d.all["files"]["transfers"][0]["state"] == "done"
+            let bar = |bar: &Problem| bar.text.starts_with("Sent to ");
+            d.bar.as_ref().is_some_and(bar) && d.all["files"]["transfers"][0]["state"] == "done"
         });
         let arrived = home.with_file_name("b").join("Downloads/a b.txt");
         assert_eq!(fs::read_to_string(arrived).expect("it is there"), "hello");

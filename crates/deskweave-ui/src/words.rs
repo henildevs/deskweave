@@ -230,21 +230,24 @@ pub fn not_here(last: &str) -> String {
     };
     format!("Not here.{when} It connects by itself when it is back.")
 }
-pub fn left(seconds: u32) -> String {
+pub const IS_WAITING: &str = "Waiting";
+pub const IS_MOVING: &str = "On the way";
+pub fn left(seconds: u64) -> String {
     let (many, what) = match seconds {
-        0..120 => (seconds, "second"),
+        0..120 => (seconds.max(1), "second"),
         120..7200 => (seconds.div_ceil(60), "minute"),
         _ => (seconds.div_ceil(3600), "hour"),
     };
     format!("{many} {what}{} left", if many == 1 { "" } else { "s" })
 }
-pub fn size(bytes: u64) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} bytes"),
-        1000..1_000_000 => format!("{} KB", bytes / 1000),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
-        _ => format!("{:.1} GB", bytes as f64 / 1e9),
-    }
+pub fn sent_to(it: &str) -> String {
+    format!("Sent to {}.", the(it))
+}
+pub fn stopped_by(it: &str) -> String {
+    format!(
+        "{} stopped it. Not everything has arrived.",
+        start(&the(it))
+    )
 }
 
 /// Name and line of a choice. `None`: this version does not know the word.
