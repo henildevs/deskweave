@@ -458,7 +458,7 @@ async fn run_clipboard_backend(
             loop {
                 let due = held.as_ref().map(|h| h.1);
                 let settled = tokio::time::sleep_until(due.unwrap_or_else(Instant::now));
-                let change = tokio::select! {
+                tokio::select! {
                     change = &mut next_change => {
                         if change.image_png.is_some() {
                             let due = due.unwrap_or_else(|| Instant::now() + IMAGE_SETTLES);
@@ -471,11 +471,12 @@ async fn run_clipboard_backend(
                         handle_local_change(change, &sync, &link_ctx, &payload_state, &transfers);
                         break None;
                     }
-                    () = settled, if due.is_some() => held.take(),
+                    () = settled, if due.is_some() => {
+                        if let Some((image, _)) = held.take() {
+                            handle_local_change(image, &sync, &link_ctx, &payload_state, &transfers);
+                        }
+                    }
                     cmd = cmd_rx.recv() => break Some(cmd),
-                };
-                if let Some((image, _)) = change {
-                    handle_local_change(image, &sync, &link_ctx, &payload_state, &transfers);
                 }
             }
         };

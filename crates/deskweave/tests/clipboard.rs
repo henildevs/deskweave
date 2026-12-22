@@ -1621,11 +1621,35 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
             peer.recv_matching(Duration::from_millis(700), is_image)
                 .is_none()
         );
-        // Nobody fetched it.
-        wait_until("a note", || {
-            let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
-            let note = status["notes"][0].as_str().unwrap_or("");
+        let notes = || {
+            let status = d.ipc_call("clipboard", Map::new()).result;
+            status.expect("status")["notes"].clone()
+        };
+        let not_fetched = || {
+            let notes = notes();
+            let note = notes[0].as_str().unwrap_or("");
             note.starts_with("ImgAgainPeer did not fetch the last image.")
+        };
+        wait_until("a note", not_fetched);
+        assert!(d.run_cli(&["clipboard", "images", "on"]).status.success());
+        assert_eq!(notes(), json!([]), "after a change of the settings");
+
+        write_system_clipboard_png(&mode, &[TINY_PNG, b"second"].concat());
+        assert!(
+            peer.recv_matching(Duration::from_secs(3), is_image)
+                .is_some()
+        );
+        wait_until("a second note", not_fetched);
+        write_system_clipboard_png(&mode, &[TINY_PNG, b"third"].concat());
+        let third = peer.recv_matching(Duration::from_secs(3), is_image);
+        let limits = deskweave::payload::PayloadLimits {
+            port_min: pmin,
+            port_max: pmax,
+            timeout: Duration::from_secs(5),
+        };
+        peer.fetch_payload(&third.expect("the third image"), &limits);
+        wait_until("no note after an image got through", || {
+            notes() == json!([])
         });
     }
 
@@ -1637,6 +1661,45 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
     assert!(back.is_none(), "the image went back");
     let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
     assert_eq!(status["notes"], json!([]));
+    d.stop();
+}
+
+/// The Mac sends an image at once.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_image_waits_a_moment_but_not_for_ever() {
+    let Some(mode) = require_mode("an_image_waits_a_moment") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut d = DaemonGuard::start(DaemonOptions::default());
+    enable_clipboard_images(&d, &mode);
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let peer = RawPeer::connect(addr, "77770000777700007777000077770014", "ImgWaitPeer");
+    peer.pair_with(&d);
+    let next_image = || {
+        peer.recv_matching(Duration::from_secs(1), |p| {
+            p.packet_type == packet::TYPE_CLIPBOARD_FILE
+        })
+    };
+
+    write_system_clipboard_png(&mode, &[TINY_PNG, b"a"].concat());
+    write_system_clipboard(&mode, "a newer text");
+    assert!(next_image().is_none(), "sent although a text was newer");
+
+    write_system_clipboard_png(&mode, &[TINY_PNG, b"b"].concat());
+    thread::sleep(Duration::from_millis(100));
+    peer.send(&Packet::clipboard("a newer text from the device"));
+    assert!(next_image().is_none(), "sent although the device was newer");
+
+    for n in 0..10_u8 {
+        write_system_clipboard_png(&mode, &[TINY_PNG, &[n]].concat());
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(next_image().is_some());
+    assert!(next_image().is_some(), "each new image restarted the wait");
     d.stop();
 }
 
