@@ -60,6 +60,8 @@ struct Desk {
     undo: Option<Undo>,
     /// The map before the last move, for taking it back.
     map: Value,
+    /// What the last one that was forgotten could do, for taking it back.
+    rights: Value,
     /// When the last one was forgotten.
     forgot: Instant,
     /// Forgotten here, but the daemon may not know it yet.
@@ -242,6 +244,7 @@ impl Desk {
             busy: Vec::new(),
             undo: None,
             map: Value::Null,
+            rights: Value::Null,
             forgot: Instant::now(),
             hidden: Vec::new(),
             bar: None,
@@ -640,14 +643,8 @@ impl Desk {
             }
             Act::Place => self.put(&id, PLACES.get(index).copied().unwrap_or(Place::Nowhere)),
             Act::ForgetNow => {
-                self.forget();
-                let Some(device) = self.known().device(&id).cloned() else {
-                    return;
-                };
-                let at = Instant::now();
-                (self.undo, self.forgot) = (Some(Undo::Forgot(Box::new(device))), at);
-                self.hidden.push(id);
-                self.open = Open::Map;
+                self.forget_now(id);
+                let at = self.forgot;
                 later(TAKE_BACK, move |desk| {
                     if desk.forgot == at {
                         desk.forget();
@@ -656,7 +653,12 @@ impl Desk {
             }
             Act::Undo => match self.undo.take() {
                 Some(Undo::Moved(..)) => self.set("kvm", json!({ "places": self.map })),
-                Some(Undo::Forgot(device)) => self.hidden.retain(|id| *id != device.id),
+                Some(Undo::Forgot(device)) => {
+                    self.hidden.retain(|id| *id != device.id);
+                    if self.rights["features"][0].is_string() {
+                        self.set("allow", self.rights.clone());
+                    }
+                }
                 None => {}
             },
             Act::Resume => match of {
@@ -690,6 +692,24 @@ impl Desk {
         let view = view(&self.known(), &self.shown());
         let mut presses = view.left.presses.iter().chain(&view.right.presses);
         presses.any(|press| press.act == act && press.of == of)
+    }
+
+    /// It can be taken back for a time.
+    fn forget_now(&mut self, id: String) {
+        self.forget();
+        let Some(device) = self.known().device(&id).cloned() else {
+            return;
+        };
+        // It can do nothing from now on, whatever becomes of this window.
+        let rights = answers::allowed(entry(&self.all, &id));
+        self.rights = json!({ "id": id, "features": rights });
+        if !rights.is_empty() {
+            self.set("deny", self.rights.clone());
+        }
+        let at = Instant::now();
+        (self.undo, self.forgot) = (Some(Undo::Forgot(Box::new(device))), at);
+        self.hidden.push(id);
+        self.open = Open::Map;
     }
 
     /// Looks again. The one that was found was not the right one, or the address gets another try.
@@ -1184,6 +1204,23 @@ mod tests {
         desk.open = Open::Map;
         desk.follow();
         assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
+    }
+
+    #[test]
+    fn who_is_forgotten_can_do_nothing_from_then_on() {
+        let mut device = asks("");
+        (device["paired"], device["pair_state"]) = (json!(true), json!("paired"));
+        device["features"] = json!({ "clipboard": "on", "clipboard-images": "off",
+            "kvm-send": "paused", "files-send": "locked" });
+        let mut desk = desk(Step::Looking, device);
+        desk.open = Open::Forget("b".into());
+        desk.forget_now("b".into());
+        let rights = json!({ "id": "b", "features": ["clipboard", "kvm-send"] });
+        assert_eq!(desk.tried, [("deny", rights.clone())]);
+        assert!(desk.open == Open::Map && desk.known().devices.is_empty());
+        desk.act(Act::Undo, "");
+        assert_eq!(desk.tried[1..], [("allow", rights)]);
+        assert_eq!(desk.known().devices.len(), 1);
     }
 
     #[test]

@@ -107,12 +107,22 @@ pub fn other(all: &Value, id: &str) -> Other {
     }
 }
 
+fn is_off(state: &Value) -> bool {
+    ["off", "locked", "not-built"].contains(&text(state).as_str())
+}
+
 /// Whether we allow this word to the device.
 pub fn is_on(device: &Value, word: &str) -> bool {
     let ids = WORDS.iter().find(|w| w.0 == word).map_or(&[][..], |w| w.1);
-    let is_off = |state: &Value| ["off", "locked", "not-built"].contains(&text(state).as_str());
     ids.iter()
         .any(|id| device["features"][id].is_string() && !is_off(&device["features"][id]))
+}
+
+/// Everything that we allow to the device, by the IDs of the daemon.
+pub fn allowed(device: &Value) -> Vec<String> {
+    let features = device["features"].as_object().into_iter().flatten();
+    let on = features.filter(|(_, state)| state.is_string() && !is_off(state));
+    on.map(|(id, _)| id.clone()).collect()
 }
 
 /// Whether the other side allows its half. `None`: not known, as it is not connected.
