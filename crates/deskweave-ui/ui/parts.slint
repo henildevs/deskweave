@@ -326,11 +326,16 @@ component Choice inherits Pressable {
 component Field inherits Rectangle {
     in property <string> value;
     in property <Ink> ink;
-    height: 25px;
+    // The address: as wide as its row, and Return looks again also when nothing was typed.
+    in property <bool> wide;
+    in property <int> wanted;
+    changed wanted => { input.focus(); }
+    height: wide ? 28px : 25px;
     border-radius: 7px;
     background: ink.button;
-    border-width: input.has-focus ? 2px : 0px;
-    border-color: ink.main;
+    border-width: input.has-focus ? 2px : wide ? 1px : 0px;
+    border-color: input.has-focus ? ink.main : ink.second;
+    if root.wide && input.text == "": Words { x: 11px; text: Say.example; ink: root.ink.second; vertical-alignment: center; }
     changed value => { input.text = value; }
     // If the name is not taken, the field shows the old one again.
     function done() { if (input.text != value) { Do.act(Act.name, input.text); input.text = value; } }
@@ -346,7 +351,9 @@ component Field inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
             min-width: 60px;
-            accepted => { root.done(); }
+            accepted => {
+                if (root.wide && self.text == root.value) { Do.act(Act.look, ""); } else { root.done(); }
+            }
             changed has-focus => { if (!self.has-focus) { root.done(); } }
         }
     }
@@ -359,6 +366,8 @@ component LineView inherits Rectangle {
     // A row with one line is as high as one with two. A longer text makes it higher.
     min-height: Math.max(all.min-height, first ? 52px : 53px);
     if !first: Rectangle { y: 0; height: 1px; background: root.ink.line; }
+    property <int> wanted;
+    if line.kind == LineKind.address: TouchArea { mouse-cursor: text; clicked => { root.wanted += 1; } }
     all := HorizontalLayout {
         padding: 8px;
         padding-top: root.first ? 8px : 9px;
@@ -378,6 +387,11 @@ component LineView inherits Rectangle {
                 padding-top: 2px;
                 padding-bottom: 2px;
                 Field { value: root.line.value; ink: root.ink; }
+            }
+            if root.line.kind == LineKind.address: VerticalLayout {
+                padding-top: 3px;
+                padding-bottom: 3px;
+                Field { value: root.line.value; ink: root.ink; wide: true; wanted: root.wanted; }
             }
             if root.line.kind == LineKind.place || root.line.kind == LineKind.look: HorizontalLayout {
                 alignment: start;

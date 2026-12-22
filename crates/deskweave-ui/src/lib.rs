@@ -24,6 +24,7 @@ pub fn window() -> Result<App, slint::PlatformError> {
     say.set_edit(words::EDIT.into());
     say.set_close(words::CLOSE.into());
     say.set_undo(words::UNDO.into());
+    say.set_example(words::EXAMPLE.into());
     say.set_copied(words::COPIED.into());
     say.set_received(words::RECEIVED.into());
     say.set_places(list(words::PLACES));

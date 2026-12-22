@@ -8,7 +8,7 @@ export enum Kind { screen, laptop, phone }
 export enum Place { nowhere, middle, left, right, above, below }
 // `working` goes on, `stopping` goes off.
 export enum Switch { off, on, half, working, stopping }
-export enum LineKind { text, switch, button, name, place, look, colour }
+export enum LineKind { text, switch, button, name, address, place, look, colour }
 export enum Theme { system, light, dark }
 // What somebody pressed. `of` says on what: a device, the word of a choice, or what was typed. While connecting
 // see `still_asked` in state.rs.
@@ -52,6 +52,7 @@ export global Say {
     in property <string> edit;
     in property <string> close;
     in property <string> undo;
+    in property <string> example;
     in property <string> copied;
     in property <string> received;
     in property <[string]> places;

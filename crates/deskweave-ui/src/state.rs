@@ -715,7 +715,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         Step::Stopped(it, what, why, address) => {
             let lines = address.iter().map(|typed| Line {
                 value: typed.into(),
-                ..line(w::ADDRESS, w::TYPE_IT, LineKind::Name)
+                ..line(w::ITS_ADDRESS, w::TYPE_IT, LineKind::Address)
             });
             let mut presses = vec![main(w::TRY_AGAIN, Act::Look)];
             if address.is_none() {

@@ -946,6 +946,23 @@ fn a_field_hands_over_its_text_before_the_press() {
         };
         let close = |c: &Case| Rect::of(c.some("IconButton").last().unwrap());
         assert_eq!(typed("edit", close), ["Close ", "Map "]);
+        let c = open("not-found", Theme::Light, size);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let hear = heard.clone();
+        c.app
+            .global::<Do>()
+            .on_act(move |act, of| hear.borrow_mut().push(format!("{act:?} {of}")));
+        let mut row = Rect::of(&c.some("LineView")[0]);
+        assert!(Rect::of(&c.some("Field")[0]).right > row.right - 20.0);
+        // Where its name stands.
+        row.bottom = row.y + 30.0;
+        press_on(&c, &row);
+        for text in [Key::Return.into(), "x".into(), Key::Return.into()] {
+            c.app
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text });
+        }
+        assert_eq!(heard.take(), ["Look ", "Name x"]);
         // "Try again" is meant for the new address: it is called before the press comes.
         let again = |c: &Case| c.buttons().remove(0).1;
         let heard = typed("not-found", again);
