@@ -64,9 +64,14 @@ A finding states: file and line, what is wrong, and a concrete case where it fai
 
 ## 3. Verify findings
 
-A finding that its reviewer reproduced is confirmed. A separate verifier checks the others, by
-reproducing them or tracing the code; nits are left to the architect. Findings it cannot confirm
-are dropped. This keeps fixes to real problems.
+A separate verifier checks the findings, by reproducing them or tracing the code. Findings it cannot
+confirm are dropped; nits are left to the architect. This keeps fixes to real problems.
+
+A finding that its reviewer already reproduced needs no second check, unless:
+- it is a blocker, or about security or lost data;
+- the reviewers disagree, or the author cannot reproduce it;
+- its fix is large or changes the design;
+- the architect or the owner asks for one.
 
 ## 4. Fix
 
