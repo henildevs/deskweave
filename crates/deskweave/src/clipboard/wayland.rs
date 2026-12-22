@@ -103,7 +103,9 @@ impl PendingOffer {
     }
 }
 
-struct InitState {
+/// What we bound from the compositor's registry.
+#[derive(Default)]
+struct Globals {
     seat: Option<wl_seat::WlSeat>,
     ext_manager: Option<ExtDataControlManagerV1>,
     wlr_manager: Option<ZwlrDataControlManagerV1>,
@@ -115,6 +117,7 @@ enum OwnedSelection {
 }
 
 struct RuntimeState {
+    globals: Globals,
     /// Offers introduced by `data_offer` before `selection` or `primary_selection` claims them.
     ext_offers: Vec<(ExtDataControlOfferV1, Vec<String>)>,
     wlr_offers: Vec<(ZwlrDataControlOfferV1, Vec<String>)>,
@@ -133,6 +136,7 @@ struct RuntimeState {
 impl RuntimeState {
     fn new(writes: Tasks) -> Self {
         Self {
+            globals: Globals::default(),
             ext_offers: Vec::new(),
             wlr_offers: Vec::new(),
             pending_selection: None,
@@ -167,8 +171,6 @@ pub struct WaylandBackend {
     conn: Connection,
     queue: EventQueue<RuntimeState>,
     qh: QueueHandle<RuntimeState>,
-    _seat: wl_seat::WlSeat,
-    _init_queue: EventQueue<InitState>,
     protocol: Protocol,
     image_cfg: SharedImageConfig,
     state: RuntimeState,
@@ -178,37 +180,32 @@ impl WaylandBackend {
     pub fn open(image_cfg: SharedImageConfig, writes: Tasks) -> Result<Self, String> {
         let conn =
             Connection::connect_to_env().map_err(|e| format!("Wayland connect failed: {e}"))?;
-        let mut init_queue: EventQueue<InitState> = conn.new_event_queue();
-        let init_qh = init_queue.handle();
-        let display = conn.display();
-        let _registry = display.get_registry(&init_qh, ());
+        // One queue for everything. An event that is never dispatched keeps its queue alive, so a
+        // second queue only for the start would leak each time.
+        let mut queue: EventQueue<RuntimeState> = conn.new_event_queue();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
 
-        let mut init = InitState {
-            seat: None,
-            ext_manager: None,
-            wlr_manager: None,
-        };
-        init_queue
-            .roundtrip(&mut init)
+        let mut state = RuntimeState::new(writes);
+        queue
+            .roundtrip(&mut state)
             .map_err(|e| format!("Wayland registry roundtrip failed: {e}"))?;
-
-        let seat = init
+        let globals = &state.globals;
+        let seat = globals
             .seat
+            .as_ref()
             .ok_or_else(|| "no wl_seat advertised by Wayland compositor".to_owned())?;
 
-        let queue: EventQueue<RuntimeState> = conn.new_event_queue();
-        let qh = queue.handle();
-
         // Choose ext-data-control-v1 first, then zwlr_data_control_manager_v1 (version >= 2).
-        let protocol = if let Some(manager) = init.ext_manager {
-            let device = manager.get_data_device(&seat, &qh, ());
+        let protocol = if let Some(manager) = globals.ext_manager.clone() {
+            let device = manager.get_data_device(seat, &qh, ());
             Protocol::Ext {
                 manager,
                 device,
                 source: None,
             }
-        } else if let Some(manager) = init.wlr_manager {
-            let device = manager.get_data_device(&seat, &qh, ());
+        } else if let Some(manager) = globals.wlr_manager.clone() {
+            let device = manager.get_data_device(seat, &qh, ());
             Protocol::Wlr {
                 manager,
                 device,
@@ -230,11 +227,9 @@ impl WaylandBackend {
             conn,
             queue,
             qh,
-            _seat: seat,
-            _init_queue: init_queue,
             protocol,
             image_cfg,
-            state: RuntimeState::new(writes),
+            state,
         };
         // Consume the initial selection event that data-control sends on bind so enabling
         // sync matches X11 and macOS by reacting only to changes made afterwards.
@@ -546,7 +541,7 @@ fn spawn_pipe_writer(writes: &Tasks, fd: OwnedFd, bytes: Vec<u8>) {
     });
 }
 
-impl Dispatch<wl_registry::WlRegistry, ()> for InitState {
+impl Dispatch<wl_registry::WlRegistry, ()> for RuntimeState {
     fn event(
         state: &mut Self,
         registry: &wl_registry::WlRegistry,
@@ -561,16 +556,17 @@ impl Dispatch<wl_registry::WlRegistry, ()> for InitState {
             version,
         } = event
         {
+            let globals = &mut state.globals;
             match interface.as_str() {
-                "wl_seat" if state.seat.is_none() => {
-                    state.seat = Some(registry.bind::<wl_seat::WlSeat, _, _>(name, 1, qh, ()));
+                "wl_seat" if globals.seat.is_none() => {
+                    globals.seat = Some(registry.bind::<wl_seat::WlSeat, _, _>(name, 1, qh, ()));
                 }
-                "ext_data_control_manager_v1" if state.ext_manager.is_none() => {
-                    state.ext_manager =
+                "ext_data_control_manager_v1" if globals.ext_manager.is_none() => {
+                    globals.ext_manager =
                         Some(registry.bind::<ExtDataControlManagerV1, _, _>(name, 1, qh, ()));
                 }
-                "zwlr_data_control_manager_v1" if state.wlr_manager.is_none() && version >= 2 => {
-                    state.wlr_manager =
+                "zwlr_data_control_manager_v1" if globals.wlr_manager.is_none() && version >= 2 => {
+                    globals.wlr_manager =
                         Some(registry.bind::<ZwlrDataControlManagerV1, _, _>(name, 2, qh, ()));
                 }
                 _ => {}
@@ -579,9 +575,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for InitState {
     }
 }
 
-delegate_noop!(InitState: ignore wl_seat::WlSeat);
-delegate_noop!(InitState: ignore ExtDataControlManagerV1);
-delegate_noop!(InitState: ignore ZwlrDataControlManagerV1);
+delegate_noop!(RuntimeState: ignore wl_seat::WlSeat);
+delegate_noop!(RuntimeState: ignore ExtDataControlManagerV1);
+delegate_noop!(RuntimeState: ignore ZwlrDataControlManagerV1);
 
 // --- ext-data-control-v1 handlers ---
 
