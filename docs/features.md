@@ -60,19 +60,19 @@ your clipboard, mouse or keyboard, and gives its memory back. One exception: if 
 
 ```
 clipboard     MacBook (without clipboard-images), Kitchen laptop
-files         off
+files         (off)
 control       MacBook
-be-controlled off
-mdns          on
+be-controlled (off)
+mdns          (on)
 Fits none of your devices: notifications
 ```
 
 | It says | Meaning |
 |---|---|
-| names | these devices may use it |
-| `off` | no paired device may use it (`mdns`: you turned it off) |
-| `locked off` | your administrator turned it off. If only a part is locked, the line ends with, for example, `; files-send is locked off` |
-| `not built in` | this program was built without it |
+| names | these devices may use it. If two have the same name, the start of the ID is behind it |
+| `(off)` | no paired device may use it (`mdns`: you turned it off) |
+| `(locked off)` | your administrator turned it off. If only a part is locked, the line ends with, for example, `; files-send is locked off` |
+| `(not built in)` | this program was built without it |
 
 ## Coming from an older version
 

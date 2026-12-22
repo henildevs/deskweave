@@ -1016,7 +1016,8 @@ fn cmd_features(sock_path: &Path, json_out: bool) -> ExitCode {
     }
 }
 
-/// Who may use what: a line for each word that is of use here.
+/// Who may use what: a line for each word that is of use here. What is not a name of a device is in
+/// brackets, as no name can have them.
 fn who_may(result: &Value, devices: &[Value]) -> String {
     let entry = |id: &str| {
         let mut all = result["features"].as_array().into_iter().flatten();
@@ -1030,12 +1031,21 @@ fn who_may(result: &Value, devices: &[Value]) -> String {
         Some((id, states.find(|s| !matches!(*s, "on" | "off" | "needs"))?))
     };
     let paired: Vec<&Value> = devices.iter().filter(|d| d["paired"] == true).collect();
+    let name = |dev: &Value| {
+        let name = text(dev, "name");
+        let is_same = |d: &&&Value| text(d, "name").eq_ignore_ascii_case(name);
+        if paired.iter().filter(is_same).count() > 1 {
+            format!("{name} ({})", short_id(devices, text(dev, "id")))
+        } else {
+            name.to_owned()
+        }
+    };
     let mut lines = Vec::new();
     let mut fits_none = Vec::new();
     for w in WORDS {
         let blocked: Vec<_> = w.features.iter().filter_map(|id| blocked(id)).collect();
         if blocked.len() == w.features.len() {
-            lines.push(format!("{:<13} {}", w.word, blocked[0].1));
+            lines.push(format!("{:<13} ({})", w.word, blocked[0].1));
             continue;
         }
         let is_offered = |d: &&Value| {
@@ -1048,11 +1058,11 @@ fn who_may(result: &Value, devices: &[Value]) -> String {
         }
         let who = paired.iter().filter_map(|d| {
             let (_, note) = allowed(d).find(|(word, _)| word.word == w.word)?;
-            Some(format!("{}{note}", text(d, "name")))
+            Some(name(d) + &note)
         });
         let who: Vec<String> = who.collect();
         let who = if who.is_empty() {
-            "off".to_owned()
+            "(off)".to_owned()
         } else {
             who.join(", ")
         };
@@ -1062,7 +1072,7 @@ fn who_may(result: &Value, devices: &[Value]) -> String {
         }
         lines.push(line);
     }
-    lines.push(format!("{:<13} {}", "mdns", feature_state(entry("mdns"))));
+    lines.push(format!("{:<13} ({})", "mdns", feature_state(entry("mdns"))));
     if !fits_none.is_empty() {
         let why = if paired.is_empty() {
             "No device is paired yet for"
@@ -1436,10 +1446,10 @@ mod tests {
         assert_eq!(
             who_may(&list(&[]), &devices),
             "clipboard     Kitchen laptop (without clipboard-images), MacBook\n\
-             files         off\n\
+             files         (off)\n\
              control       MacBook\n\
-             be-controlled off\n\
-             mdns          on\n\
+             be-controlled (off)\n\
+             mdns          (on)\n\
              Fits none of your devices: notifications"
         );
         // An administrator looks here whether a lock works.
@@ -1449,17 +1459,30 @@ mod tests {
         );
         assert_eq!(
             locked,
-            "clipboard     locked off\n\
-             files         off; files-send is locked off\n\
-             control       off\n\
-             be-controlled off\n\
-             notifications locked off\n\
-             mdns          on"
+            "clipboard     (locked off)\n\
+             files         (off); files-send is locked off\n\
+             control       (off)\n\
+             be-controlled (off)\n\
+             notifications (locked off)\n\
+             mdns          (on)"
         );
         let nobody = who_may(&list(&[]), &devices[2..]);
         assert!(
-            nobody.starts_with("mdns          on\nNo device is paired yet for: clipboard, files")
+            nobody.starts_with("mdns          (on)\nNo device is paired yet for: clipboard, files")
         );
+
+        // A name cannot look like a state, and devices with one name can be told apart.
+        let mut same = ["locked off", "Twin", "twin"].map(|name| device(name, &words, &both[..2]));
+        for (dev, id) in same
+            .iter_mut()
+            .zip(["aaaa1111-1", "bbbb2222-2", "cccc3333-3"])
+        {
+            dev["id"] = json!(id);
+        }
+        let says = who_may(&list(&["files-receive", "files-send"]), &same);
+        let lines = "clipboard     locked off, Twin (bbbb2222), twin (cccc3333)\n\
+                     files         (locked off)\n";
+        assert!(says.starts_with(lines), "{says}");
     }
 
     #[test]

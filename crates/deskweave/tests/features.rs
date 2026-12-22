@@ -99,7 +99,7 @@ fn a_feature_brings_what_it_needs() {
     // So it is saved if the old switches were like this.
     let d = with_a_device(json!(["clipboard-images"]));
     let (_, list) = cli(&d, "features");
-    assert!(list.starts_with("clipboard     off\n"), "{list}");
+    assert!(list.starts_with("clipboard     (off)\n"), "{list}");
     let (_, list) = cli(&d, "devices");
     assert!(list.ends_with("\n  may: nothing yet"), "{list}");
 
@@ -211,7 +211,7 @@ fn a_policy_locks_features_off() {
         assert_eq!(cli(&d, line), (false, expected), "{line}");
     }
     let (_, list) = cli(&d, "features");
-    assert!(list.starts_with("clipboard     locked off\n"), "{list}");
+    assert!(list.starts_with("clipboard     (locked off)\n"), "{list}");
     let (_, list) = cli(&d, &format!("allow {ID}"));
     assert!(
         list.ends_with("Nothing can be allowed here: deskweave features"),
