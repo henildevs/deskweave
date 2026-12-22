@@ -127,14 +127,14 @@ impl Files {
         guard: mpsc::Sender<()>,
     ) {
         let _release = ReleaseMemory;
-        let paths = paths; // an argument would outlive the guard
+        let batch = paths; // an argument would outlive the guard
         let _turn = turn.lock().await;
         for t in &mut self.state.borrow_mut().transfers {
             if t.id == id {
                 t.progress = Progress::Running;
             }
         }
-        let result = self.send_files(id, &device, paths, &guard).await;
+        let result = self.send_files(id, &device, batch, &guard).await;
         let mut state = self.state.borrow_mut();
         match result {
             Ok(()) => {
