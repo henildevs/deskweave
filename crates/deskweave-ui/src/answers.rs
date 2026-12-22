@@ -187,9 +187,6 @@ fn problem(all: &Value, device: &Value) -> Option<Problem> {
         if kvm["locked"] == true {
             return Some(say(w::LOCKED, w::LOCKED_WHY));
         }
-        if kvm["lastEnd"]["why"] == "lost" && kvm["lastEnd"]["device"] == *id {
-            return Some(say(w::LOST, w::LOST_WHY));
-        }
     }
     if is_on(device, "be-controlled") && (is_text(&kvm["why"]) || is_text(&kvm["reason"])) {
         return Some(ask("be-controlled", &kvm["why"], &kvm["reason"]));
@@ -200,7 +197,12 @@ fn problem(all: &Value, device: &Value) -> Option<Problem> {
     if is_on(device, "files") && is_text(&all["files"]["why"]) {
         return Some(explain(&text(&all["files"]["why"]), ""));
     }
-    None
+    // Nothing has to be done about this one, so it comes last and can be put away.
+    let lost = kvm["lastEnd"]["why"] == "lost" && kvm["lastEnd"]["device"] == *id;
+    (lost && is_on(device, "control")).then(|| Problem {
+        press: press(w::OK, Act::None, "lost"),
+        ..say(w::LOST, w::LOST_WHY)
+    })
 }
 
 /// A word of the daemon in the words of the window. One that it does not know: what the daemon said.
@@ -508,6 +510,9 @@ mod tests {
         let mut all = all();
         all["kvm"]["lastEnd"] = json!({ "why": "lost", "device": "mac", "at": NOW });
         assert_eq!(wrong(&all).0, w::LOST);
+        all["kvm"]["captureWhy"] = json!("not_possible");
+        assert_ne!(wrong(&all).0, w::LOST, "this is more important");
+        all["kvm"]["captureWhy"] = Value::Null;
         all["kvm"]["lastEnd"]["why"] = json!("a new word");
         assert_eq!(wrong(&all).0, "");
     }

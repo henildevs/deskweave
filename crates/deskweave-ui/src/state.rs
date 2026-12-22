@@ -380,7 +380,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let here = known.is_here(device);
     let place = known.place(device);
     let sending = known.sending.as_ref().filter(|s| s.to == device.id && here);
-    let asks = |p: &Problem| !p.press.text.is_empty();
+    let asks = |p: &Problem| p.press.act != Act::None;
     let needs_you = here && (device.emergency || device.problem.as_ref().is_some_and(asks));
     let line = match sending {
         Some(_) => String::new(),

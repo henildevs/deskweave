@@ -62,6 +62,8 @@ struct Desk {
     map: Value,
     /// What the last one that was forgotten could do, for taking it back.
     rights: Value,
+    /// The lost connection that was put away.
+    lost: Value,
     /// When the last one was forgotten.
     forgot: Instant,
     /// Forgotten here, but the daemon may not know it yet.
@@ -259,6 +261,7 @@ impl Desk {
             undo: None,
             map: Value::Null,
             rights: Value::Null,
+            lost: Value::Null,
             forgot: Instant::now(),
             hidden: Vec::new(),
             bar: None,
@@ -637,6 +640,7 @@ impl Desk {
         }
         self.bar = None;
         match act {
+            Act::None if of == "lost" => self.lost = self.all["kvm"]["lastEnd"].clone(),
             Act::None => {}
             Act::Close => quit(),
             Act::Map | Act::Cancel | Act::Done => self.open = Open::Map,
@@ -1019,6 +1023,9 @@ impl Desk {
         }
         if self.away.is_some() {
             all["kvm"]["state"] = Value::Null;
+        }
+        if all["kvm"]["lastEnd"] == self.lost {
+            all["kvm"]["lastEnd"] = Value::Null;
         }
         let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
         let mut known = answers::known(&all, now);
@@ -1427,6 +1434,23 @@ mod tests {
             bar.text.ends_with(w::FILES_FIRST) && bar.press == answers::press("", Act::None, "")
         );
         assert_eq!(desk.known().name, "desk", "others still see this one");
+    }
+
+    #[test]
+    fn a_lost_connection_can_be_put_away_until_the_next_one() {
+        let mut device = asks("");
+        (device["paired"], device["features"]) = (json!(true), json!({ "kvm-send": "on" }));
+        device["offers"] = json!(["control"]);
+        let mut desk = desk(Step::Looking, device);
+        desk.open = Open::Device("b".into());
+        let end = |at: u64| json!({ "lastEnd": { "why": "lost", "device": "b", "at": at } });
+        desk.all["kvm"] = end(1);
+        let problem = |desk: &Desk| desk.known().devices[0].problem.clone();
+        let press = problem(&desk).expect("it was lost").press;
+        desk.act(press.act, &press.of);
+        assert!(problem(&desk).is_none());
+        desk.all["kvm"] = end(2);
+        assert!(problem(&desk).is_some());
     }
 
     #[test]
