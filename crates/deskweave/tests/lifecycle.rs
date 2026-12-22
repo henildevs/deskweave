@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -372,8 +372,12 @@ fn oversized_line_gets_too_large_and_closes() {
     assert_eq!(resp.error.expect("err body").code, ErrorCode::TooLarge);
 
     line.clear();
-    let eof = reader.read_line(&mut line).expect("read eof");
-    assert_eq!(eof, 0, "connection should be closed after too_large");
+    // Linux says "reset" if the daemon had not read everything when it hung up.
+    let closed = match reader.read_line(&mut line) {
+        Ok(n) => n == 0,
+        Err(e) => e.kind() == ErrorKind::ConnectionReset,
+    };
+    assert!(closed, "connection should be closed after too_large");
 }
 
 #[test]

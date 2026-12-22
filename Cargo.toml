@@ -9,16 +9,19 @@ license = "GPL-3.0-only"
 rust-version = "1.100"
 repository = "https://github.com/henildevs/deskweave"
 
+# Our own code: small instead of fast saves 900 KB, and no transfer got slower. It has to be set
+# here: with a line for our package below, Cargo leaves the symbols in the program.
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
-# The libraries for the desktop's portals and for Wayland input: small instead of fast saves
-# 300 KB. They carry at most some hundred small messages in a second.
+# The libraries: fast, because they encrypt and copy. Those for the desktop's portals and for Wayland
+# input are small, which saves 300 KB. They carry at most some hundred small messages in a second.
 [profile.release.package]
+"*".opt-level = 3
 ashpd.opt-level = "s"
 input-capture.opt-level = "s"
 input-emulation.opt-level = "s"
@@ -33,3 +36,6 @@ inherits = "release"
 lto = false
 codegen-units = 16
 opt-level = 1
+
+[profile.interop.package]
+"*".opt-level = 1
