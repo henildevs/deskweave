@@ -18,7 +18,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which jobs have something new to check? See scripts/ci_plan.py. The last step of each job notes
+  # that it passed with these files.
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      todo: ${{ steps.plan.outputs.todo }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 scripts/ci_plan.py --self-test
+      - id: plan
+        run: python3 scripts/ci_plan.py | sed 's/^/todo=/' | tee -a "$GITHUB_OUTPUT"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   lint:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['lint']
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,9 +55,15 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['lint'] }}
 
   # Every combination of the Cargo features must compile without a warning.
   features:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['features']
     strategy:
       matrix:
         os: [ubuntu-24.04, macos-26-intel]
@@ -60,9 +87,15 @@ jobs:
       - run: >-
           cargo hack --keep-going clippy -p deskweave --locked --feature-powerset --exclude-features default,full
           --all-targets -- -D warnings
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['features'] }}-${{ matrix.os }}
 
   # The smallest program one can build: its tests, its size and its memory.
   minimal:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['minimal']
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -81,6 +114,10 @@ jobs:
       - run: cargo test -p deskweave --locked --no-default-features --features kvm --test kvm
       - run: cargo build -p deskweave --release --locked --no-default-features
       - run: scripts/budget.sh target/release minimal
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['minimal'] }}
 
   deny:
     runs-on: ubuntu-24.04
@@ -92,6 +129,8 @@ jobs:
 
   # The release binaries: size, memory, idle CPU, and one test that uses them as they are.
   linux:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['linux']
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -142,8 +181,14 @@ jobs:
             target/release/deskweave
           retention-days: 30
           if-no-files-found: error
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['linux'] }}
 
   linux-tests:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['linux-tests']
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -185,8 +230,14 @@ jobs:
           DESKWEAVE_TEST_MULTICAST: "1"
           DESKWEAVE_TEST_NETCHANGE: "1"
       - run: scripts/desktop-tests.sh
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['linux-tests'] }}
 
   macos-intel:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['macos-intel']
     runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
@@ -212,8 +263,14 @@ jobs:
             target/release/deskweave
           retention-days: 30
           if-no-files-found: error
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['macos-intel'] }}
 
   macos-tests:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['macos-tests']
     runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
@@ -235,6 +292,10 @@ jobs:
       - run: cargo test --test clipboard --locked -- --nocapture --test-threads=1
         env:
           DESKWEAVE_TEST_CLIPBOARD: "macos"
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['macos-tests'] }}
 
   # Not one of our platforms yet, and its machines are often busy: it runs after a merge and does
   # not hold up a pull request.
@@ -263,6 +324,8 @@ jobs:
           DESKWEAVE_TEST_CLIPBOARD: "macos"
 
   interop:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['interop']
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -305,8 +368,14 @@ jobs:
         run: |
           sudo systemctl start avahi-daemon || sudo avahi-daemon -D || true
           scripts/interop-kdeconnect.sh target/interop
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['interop'] }}
 
   android:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['android']
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -345,14 +414,22 @@ jobs:
           path: /tmp/dw-android-artifacts
           retention-days: 7
           if-no-files-found: warn
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['android'] }}
 
   # The only check that `main` requires. A new job goes into this list.
   all-checks:
-    needs: [lint, features, minimal, deny, linux, linux-tests, macos-intel, macos-tests, interop, android]
+    needs: [plan, deny, lint, features, minimal, linux, linux-tests, macos-intel, macos-tests, interop, android]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: for r in $RESULTS; do test "$r" = success; done
+      # `plan` and `deny` always run. Another job may be skipped: `plan` decided that.
+      - run: |
+          test "$ALWAYS" = "success success"
+          for r in $RESULTS; do test "$r" = success || test "$r" = skipped; done
         env:
+          ALWAYS: ${{ needs.plan.result }} ${{ needs.deny.result }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
