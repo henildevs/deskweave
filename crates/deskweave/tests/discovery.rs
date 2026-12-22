@@ -119,14 +119,19 @@ impl Pair {
 
     /// Announces the device. The daemon calls the returned listener.
     fn announce(&self) -> TcpListener {
-        self.announce_from(&UdpSocket::bind("127.0.0.1:0").expect("bind"))
+        self.announce_from(&UdpSocket::bind("127.0.0.1:0").expect("bind"), false)
     }
 
-    fn announce_from(&self, udp: &UdpSocket) -> TcpListener {
+    fn announce_from(&self, udp: &UdpSocket, call_back: bool) -> TcpListener {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().expect("address").port();
-        let announcement = packet::encode(&Packet::udp_announcement(&self.id, "Peer", port));
+        let kind = if call_back {
+            Packet::call_back
+        } else {
+            Packet::udp_announcement
+        };
+        let announcement = packet::encode(&kind(&self.id, "Peer", port));
         udp.send_to(&announcement, ("127.0.0.1", self.udp_port))
             .expect("announce");
         listener
@@ -244,18 +249,22 @@ fn a_call_without_an_answer_is_tried_once_more() {
 
 /// Else two devices that both cannot be called would ask each other for ever.
 #[test]
-fn a_device_is_asked_to_call_us_only_once_in_a_while() {
-    let pair = Pair::new('0');
-    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
-    udp.set_read_timeout(Some(Duration::from_secs(1)))
-        .expect("read timeout");
-    let listener = pair.announce_from(&udp);
-    drop(Pair::answer(&listener));
-    assert!(udp.recv(&mut [0; 8192]).is_ok(), "asked");
-    drop(Pair::answer(&listener));
-    thread::sleep(Duration::from_millis(600)); // one call to a device in 500 ms
-    drop(Pair::answer(&pair.announce_from(&udp)));
-    assert!(udp.recv(&mut [0; 8192]).is_err(), "asked again");
+fn a_request_to_call_back_is_not_answered_with_another_one() {
+    for (request, asks) in [(false, true), (true, false)] {
+        let pair = Pair::new('0');
+        let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        udp.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        let listener = pair.announce_from(&udp, request);
+        drop(Pair::answer(&listener));
+        let mut buf = [0; 8192];
+        let answer = udp.recv(&mut buf).map(|n| packet::decode(&buf[..n]));
+        assert_eq!(answer.is_ok(), asks, "{request}");
+        if let Ok(answer) = answer {
+            assert_eq!(answer.expect("a packet").body["callBack"], true);
+        }
+        drop(Pair::answer(&listener)); // tried once more in any case
+    }
 }
 
 /// Two real daemons. The firewall of the one with the higher ID ends every call to it.

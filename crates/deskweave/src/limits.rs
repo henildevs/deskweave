@@ -8,13 +8,11 @@ use std::time::{Duration, Instant};
 
 pub const RATE_LIMIT_WINDOW: Duration = Duration::from_millis(500);
 pub const MAX_TRACKED_KEYS: usize = 1024;
-/// How often a device at an address is asked to call us, if we cannot call it.
-pub const ASK_BACK_WINDOW: Duration = Duration::from_secs(60);
 
 pub const PAIR_FAIL_LIMIT: usize = 5;
 pub const PAIR_FAIL_WINDOW: Duration = Duration::from_secs(600);
 
-/// Limits repeated events per key to at most one per window, 500 ms if not said otherwise.
+/// Limits repeated events per key to at most one per 500 ms.
 /// Tracks at most 1024 keys; when full, new keys are treated as limited.
 pub struct RateLimiter<K> {
     seen: HashMap<K, Instant>,
@@ -31,14 +29,10 @@ impl<K: Eq + Hash> Default for RateLimiter<K> {
 
 impl<K: Eq + Hash> RateLimiter<K> {
     pub fn new() -> Self {
-        Self::with_window(RATE_LIMIT_WINDOW)
-    }
-
-    pub fn with_window(window: Duration) -> Self {
         Self {
             seen: HashMap::new(),
             last_cleanup: None,
-            window,
+            window: RATE_LIMIT_WINDOW,
             max_keys: MAX_TRACKED_KEYS,
         }
     }

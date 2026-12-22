@@ -46,6 +46,7 @@ Device names strip `"',;:.!?()[]<>`, truncate to 32 Unicode scalar values, and t
 | `deviceName` | string | Sanitized name |
 | `protocolVersion` | integer | `8` (missing counts as `0`) |
 | `tcpPort` | integer | Listening TCP port (`1716–1764` outside test mode) |
+| `callBack` | boolean | Ours, not KDE Connect's. `true` in the announcement to a device that we could not call. If the call that follows fails too, no such request goes back, or both would ask for ever |
 
 #### Plain-text connection identity
 

@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
-use crate::limits::{ASK_BACK_WINDOW, PairFailures, RateLimiter};
+use crate::limits::{PairFailures, RateLimiter};
 #[cfg(feature = "notifications")]
 use crate::notify::Notifications;
 use crate::packet::{self, Packet};
@@ -126,8 +126,6 @@ pub struct Registry {
     pub device_id_limiter: RateLimiter<String>,
     /// Our own calls that have not failed.
     pub our_calls: RateLimiter<String>,
-    /// Devices that we asked to call us, because our call failed.
-    pub asked_back: RateLimiter<(IpAddr, String)>,
     /// Only calls from the device, and of these not the refused half of two crossed calls. The one
     /// above also counts our calls to it.
     pub incoming_id_limiter: RateLimiter<String>,
@@ -174,7 +172,6 @@ impl Registry {
             tcp_ip_limiter: RateLimiter::new(),
             device_id_limiter: RateLimiter::new(),
             our_calls: RateLimiter::new(),
-            asked_back: RateLimiter::with_window(ASK_BACK_WINDOW),
             incoming_id_limiter: RateLimiter::new(),
             pair_failures: PairFailures::new(),
             next_link_id: 1,

@@ -167,12 +167,12 @@ fn pair_reject_leaves_both_unpaired_without_trust_files() {
 fn pair_timeout_resets_both_sides() {
     let a = DaemonGuard::start(DaemonOptions {
         device_name: Some("Alpha".to_owned()),
-        pair_timeout_ms: Some(300),
+        pair_timeout_ms: Some(2000), // long enough to be seen on a slow Mac
         ..DaemonOptions::default()
     });
     let b = DaemonGuard::start(DaemonOptions {
         device_name: Some("Beta".to_owned()),
-        pair_timeout_ms: Some(300),
+        pair_timeout_ms: Some(2000),
         ..DaemonOptions::default()
     });
     connect_and_wait(&a, &b);
