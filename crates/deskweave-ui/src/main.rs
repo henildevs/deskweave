@@ -1021,8 +1021,8 @@ impl Desk {
     fn call(&mut self, typed: &str) {
         let typed = typed.trim().to_owned();
         if typed.is_empty() {
-            // The address was taken out: it looks around again.
-            if matches!(&self.open, Open::Pair(Step::Stopped(.., Some(old))) if !old.is_empty()) {
+            // Without an address it looks around again.
+            if matches!(self.open, Open::Pair(Step::Stopped(.., Some(_)))) {
                 self.open = Open::Pair(Step::Looking);
             }
             return;
@@ -1705,6 +1705,10 @@ mod tests {
             let call = ("connect", json!({ "address": format!("{field}:1716") }));
             assert!(desk.tried == if field.is_empty() { vec![] } else { vec![call] });
         }
+        // Typed and deleted again: the first press looks around already.
+        desk.open = typed(Other::default(), "");
+        desk.act(Act::Name, "");
+        assert!(desk.open == Open::Pair(Step::Looking));
         desk.pending = 0;
 
         // Whoever connects or has another time does not take it away either.
