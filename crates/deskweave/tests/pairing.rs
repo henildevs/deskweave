@@ -774,29 +774,21 @@ fn another_certificate_ends_the_pairing_that_waits() {
     wait_until("the link is gone", || {
         d.find_device(&peer.id).expect("listed")["connected"] == false
     });
-    let other = || {
-        let other = until_some("a link", || {
-            let (id, cert) = (&peer.id, make_cert_with_cn(&peer.id));
-            RawLinkPeer::try_connect(&d, id, "Phone", common::capabilities(), cert)
-        });
-        d.wait_for_link(&peer.id);
-        other
-    };
-    let first = other();
+    let other = until_some("a link", || {
+        let (id, cert) = (&peer.id, make_cert_with_cn(&peer.id));
+        RawLinkPeer::try_connect(&d, id, "Phone", common::capabilities(), cert)
+    });
+    d.wait_for_link(&peer.id);
     not_paired(&d, &peer.id);
     let args = json!({ "id": peer.id, "code": code });
     assert_eq!(call(&d, "accept", args), Err(ErrorCode::BadState));
 
     // Our no is for the real device. A stranger with its ID cannot take it away.
-    let is_gone = || wait_until("it is gone", || state(&d, &peer.id) == "gone");
-    drop(first);
-    is_gone();
-    let second = other();
     call(&d, "pair", json!({ "id": peer.id })).expect("asked");
-    wait_until("our request", || !heard(&second).is_empty());
-    assert_eq!(heard(&second), [true]);
-    drop(second);
-    is_gone();
+    wait_until("our request", || !heard(&other).is_empty());
+    assert_eq!(heard(&other), [true]);
+    drop(other);
+    wait_until("it is gone", || state(&d, &peer.id) == "gone");
     peer.connect_again(&d);
     wait_until("our no", || heard(&peer) == [false]);
 }

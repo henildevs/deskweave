@@ -666,7 +666,7 @@ impl Registry {
                     if let Some(link) = link {
                         let _ = link.tx.send(LinkMsg::Send(pkt));
                     } else {
-                        // Only our no after their yes can come without a link.
+                        // Only a no can come without a link.
                         self.devices.remove(device_id);
                     }
                 }
@@ -675,7 +675,7 @@ impl Registry {
                         self.may_believe.push((d.id.clone(), d.cert_der.clone()));
                     }
                 }
-                PairEffect::StartTimer | PairEffect::StopTimer => {
+                PairEffect::StartTimer => {
                     if let Some(entry) = self.devices.get_mut(device_id) {
                         entry.clocks_differ = false;
                         entry.request_ends = None;

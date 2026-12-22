@@ -1365,7 +1365,7 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             }
         }
         "unpair" => {
-            let (dev_id, connected) = match handle_device_cmd(req, &app, false) {
+            let (dev_id, _) = match handle_device_cmd(req, &app, false) {
                 Ok(v) => v,
                 Err(r) => return (r, false),
             };
@@ -1377,13 +1377,10 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
                 );
             };
             let name = entry.name.clone();
-            match entry.pairing.cmd_unpair(connected, &name, &dev_id) {
+            match entry.pairing.cmd_unpair(&name, &dev_id) {
                 Ok(effects) => {
                     let state = entry.pairing.state().as_str();
                     reg.apply_effects(&dev_id, effects);
-                    if !connected {
-                        reg.devices.remove(&dev_id);
-                    }
                     (ipc::ok(req.id, json!({ "pair_state": state })), false)
                 }
                 Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
