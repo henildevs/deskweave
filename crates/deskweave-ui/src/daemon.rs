@@ -156,9 +156,10 @@ pub fn press(
 pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
     thread::spawn(move || {
         let (mut wanted, mut child, mut why) = (true, None, Away::Stopped);
+        let mut told = None;
         loop {
             match watch(&tell) {
-                Ok(()) => (wanted, why) = (false, Away::Stopped),
+                Ok(()) => (wanted, why, told) = (false, Away::Stopped, None),
                 Err(no) if no.why == "window_open" => return tell(News::Elsewhere),
                 Err(no) if no.why == "unknown_cmd" => why = Away::Old,
                 Err(no) if no.why == "silent" => why = Away::Silent,
@@ -166,6 +167,7 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
                 Err(_) if wanted => {
                     wanted = false;
                     tell(News::Away(Away::Starting));
+                    told = None;
                     match begin(&mut child) {
                         Ok(()) => continue,
                         Err(away) => why = away,
@@ -174,7 +176,10 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
                 Err(_) if matches!(why, Away::Old | Away::Silent) => why = Away::Stopped,
                 Err(_) => {}
             }
-            tell(News::Away(why.clone()));
+            if told.as_ref() != Some(&why) {
+                tell(News::Away(why.clone()));
+                told = Some(why.clone());
+            }
             // The only clock of the window: while Deskweave is away, it looks once a second.
             match start.recv_timeout(Duration::from_secs(1)) {
                 Ok(()) => wanted = true,
@@ -204,11 +209,14 @@ fn watch(tell: &impl Fn(News)) -> Result<(), No> {
             tell(News::Front);
         }
         let topics = said["changed"].as_array().into_iter().flatten();
-        let mut commands: Vec<_> = topics.flat_map(commands).copied().collect();
-        commands.sort_unstable();
-        commands.dedup();
-        if !commands.is_empty()
-            && let Ok(answers) = fetch(&commands)
+        let mut wanted = Vec::new();
+        for command in topics.flat_map(commands) {
+            if !wanted.contains(command) {
+                wanted.push(*command);
+            }
+        }
+        if !wanted.is_empty()
+            && let Ok(answers) = fetch(&wanted)
         {
             tell(News::Answers(answers));
         }

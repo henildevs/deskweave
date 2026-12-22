@@ -54,8 +54,6 @@ struct Desk {
     all: Value,
     away: Option<Away>,
     open: Open,
-    /// Counts what was opened, so that a clock that rings too late does nothing.
-    turn: u32,
     /// Presses without an answer. Until they have one, what the daemon says of connecting is old.
     pending: u32,
     /// What was asked before this is older than what a press brought.
@@ -80,12 +78,11 @@ struct Desk {
     /// Forgotten here, but the daemon may not know it yet.
     hidden: Vec<String>,
     bar: Option<Problem>,
-    look: Option<Theme>,
     /// We asked the other computer, not it us.
     asked: bool,
     /// The code that the user said yes to.
     yes: String,
-    /// Since when this page, or this code, is shown.
+    /// Since when this page, or this code, is shown. A clock that rings for an earlier one does nothing.
     turned: Instant,
     /// When a request to connect ends.
     ends: Option<Instant>,
@@ -199,6 +196,11 @@ fn with(change: impl FnOnce(&mut Desk)) {
         let desk = desk.as_mut()?;
         let was = desk.open.clone();
         change(desk);
+        // Without a daemon nothing can go on; the map says what is wrong.
+        let can_connect = matches!(desk.away, None | Some(Away::Starting));
+        if !can_connect && matches!(desk.open, Open::Pair(_)) {
+            desk.open = Open::Map;
+        }
         if desk.open != was {
             desk.entered(&was);
         }
@@ -326,7 +328,6 @@ impl Desk {
             all: json!({}),
             away: Some(Away::Starting),
             open: Open::Map,
-            turn: 0,
             pending: 0,
             since: Instant::now(),
             jobs: Vec::new(),
@@ -341,7 +342,6 @@ impl Desk {
             forgot: Instant::now(),
             hidden: Vec::new(),
             bar: None,
-            look: None,
             asked: false,
             yes: String::new(),
             turned: Instant::now(),
@@ -378,10 +378,6 @@ impl Desk {
                     let transfer = number.and_then(|n| answers::transfer_of(&self.all, n));
                     let rest = sent.rest(transfer.unwrap_or(&Value::Null));
                     self.sent.extend(rest);
-                }
-                // Without a daemon nothing can go on; the map says what is wrong.
-                if away != Away::Starting && matches!(self.open, Open::Pair(_)) {
-                    self.open = Open::Map;
                 }
                 self.away = Some(away);
                 self.hide();
@@ -675,9 +671,8 @@ impl Desk {
     fn entered(&mut self, was: &Open) {
         use Step::*;
         self.hide();
-        self.turn += 1;
         self.turned = Instant::now();
-        let turn = self.turn;
+        let turn = self.turned;
         if let Some((it, code)) = question(was, &self.yes)
             && !matches!(
                 self.open,
@@ -711,7 +706,7 @@ impl Desk {
             Open::Pair(Looking) => {
                 self.press(vec![("refresh", json!({}))], |_, _| {});
                 later(Duration::from_secs(20), move |desk| {
-                    if desk.turn == turn {
+                    if desk.turned == turn {
                         let (it, what, why) = (Other::default(), w::NOTHING, w::NOTHING_WHY);
                         let nothing = Stopped(it, what.into(), why.into(), Some(String::new()));
                         desk.open = Open::Pair(nothing);
@@ -956,10 +951,8 @@ impl Desk {
             },
             Act::Pause => self.set("pause", json!({ "on": true })),
             Act::Theme => {
-                self.look = THEMES.get(index).copied();
-                // An older daemon does not keep it; then it counts until the window closes.
                 let look = answers::LOOKS.get(index);
-                self.press(vec![("settings", json!({ "look": look }))], |_, _| {});
+                self.set("settings", json!({ "look": look }));
             }
             Act::AtLogin => {
                 let on = self.known().at_login != Some(true);
@@ -1349,7 +1342,6 @@ impl Desk {
                 line.press.of = "hide".into();
             }
         }
-        known.theme = self.look.unwrap_or(known.theme);
         known.undo.clone_from(&self.undo);
         let version = &self.all["status"]["version"];
         let is_pairing = matches!(self.open, Open::Pair(_));
@@ -1399,9 +1391,9 @@ impl Desk {
 }
 
 /// Draws the time that is left once a second, while that is what the window shows.
-fn tick(turn: u32) {
+fn tick(turn: Instant) {
     later(Duration::from_secs(1), move |desk| {
-        if desk.turn == turn {
+        if desk.turned == turn {
             tick(turn);
         }
     });
@@ -1870,6 +1862,19 @@ mod tests {
         assert!(!tells_time(&known, &Open::Map));
     }
 
+    #[test]
+    fn without_a_daemon_nothing_can_be_connected() {
+        for (away, stays) in [(Away::Starting, true), (Away::Stopped, false)] {
+            let mut desk = beside();
+            desk.away = Some(away);
+            DESK.set(Some(desk));
+            with(|desk| desk.act(Act::Add, ""));
+            let is_open = |desk: &Desk| matches!(desk.open, Open::Pair(_));
+            let is_open = DESK.with_borrow(|desk| desk.as_ref().is_some_and(is_open));
+            assert_eq!(is_open, stays);
+        }
+    }
+
     /// We asked and said yes. The other side dropped that and asks us now.
     #[test]
     fn a_yes_does_not_count_for_the_request_of_the_other_side() {
@@ -2146,7 +2151,7 @@ mod tests {
         desk.undo = Some(Undo::Forgot(gone.devices[0].clone().into()));
         assert_eq!(press(&desk), Act::Undo);
         desk.undo = None;
-        desk.all["status"]["paused"] = json!(true);
+        desk.all["devices"]["paused"] = json!(true);
         assert_eq!(press(&desk), Act::Resume);
     }
 

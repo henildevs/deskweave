@@ -51,7 +51,7 @@ async fn portal(
     what: impl zbus::export::serde::Serialize + zbus::zvariant::Type,
     mut options: std::collections::HashMap<&str, zbus::zvariant::Value<'_>>,
 ) -> zbus::Result<Answer> {
-    use zbus::{Connection, Proxy, export::ordered_stream::OrderedStreamExt};
+    use zbus::{Connection, MatchRule, MessageStream, export::ordered_stream::OrderedStreamExt};
 
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
     let bus = Connection::session().await?;
@@ -63,15 +63,20 @@ async fn portal(
         "/org/freedesktop/portal/desktop/request/{}/deskweave",
         me.trim_start_matches(':')
     );
-    let request = Proxy::new(&bus, PORTAL, request, "org.freedesktop.portal.Request").await?;
-    let mut answers = request.receive_signal("Response").await?;
+    let answer = MatchRule::builder()
+        .sender(PORTAL)?
+        .path(request)?
+        .member("Response")?
+        .build();
+    let mut answers = MessageStream::for_match_rule(answer, &bus, None).await?;
     let path = "/org/freedesktop/portal/desktop";
     let interface = format!("org.freedesktop.portal.{interface}");
-    let portal = Proxy::new(&bus, PORTAL, path, interface).await?;
     options.insert("handle_token", "deskweave".into());
-    let _: zbus::zvariant::OwnedObjectPath = portal.call(method, &("", what, options)).await?;
+    let body = ("", what, options);
+    bus.call_method(Some(PORTAL), path, Some(interface), method, &body)
+        .await?;
     match answers.next().await {
-        Some(answer) => answer.body().deserialize(),
+        Some(answer) => answer?.body().deserialize(),
         None => Ok((1, Default::default())),
     }
 }

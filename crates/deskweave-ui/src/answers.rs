@@ -57,9 +57,14 @@ pub fn entry<'a>(all: &'a Value, id: &str) -> &'a Value {
 }
 
 fn paired(all: &Value) -> Vec<&Value> {
-    let mut paired: Vec<_> = entries(all).filter(|d| d["paired"] == true).collect();
-    paired.sort_by_key(|d| d["pairedAt"].as_u64());
-    paired
+    // `sort` would bring 10 KB into the program.
+    let mut sorted: Vec<&Value> = Vec::new();
+    for device in entries(all).filter(|d| d["paired"] == true) {
+        let later = |d: &&Value| d["pairedAt"].as_u64() > device["pairedAt"].as_u64();
+        let at = sorted.iter().position(later).unwrap_or(sorted.len());
+        sorted.insert(at, device);
+    }
+    sorted
 }
 
 fn first_of(values: [&Value; 2]) -> String {
@@ -316,9 +321,7 @@ pub fn known(all: &Value, now: u64) -> Known {
         at.as_u64()
             .map_or(String::new(), |at| w::ago(now.saturating_sub(at)))
     };
-    let is_paused = [status, settings, &all["devices"]]
-        .iter()
-        .any(|answer| answer["paused"] == true);
+    let is_paused = all["devices"]["paused"] == true;
     let paired = paired(all);
     let devices = paired.iter().zip(tones(&paired)).map(|(device, tone)| {
         let id = text(&device["id"]);
