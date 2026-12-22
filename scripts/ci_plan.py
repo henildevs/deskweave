@@ -94,7 +94,8 @@ def self_test():
         "crates/deskweave/tests/fixtures/tiny.png": ALL,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
         "crates/deskweave/src/README.md": ALL, "docs/x.rs": ALL, "something/new": ALL,
-        "Cargo.lock": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
+        "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
+        "rust-toolchain.toml": ALL, "Cargo.lock": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
     }
 
     def tree(path=None, line="100644 blob 2"):
@@ -130,6 +131,8 @@ def self_test():
         uses = re.findall(r"^    if: fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\]$", jobs[job], re.M)
         saves = re.findall(r"^          key: \$\{\{ fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\] \}\}", jobs[job], re.M)
         assert uses == saves == [job], job
+        last = [line for line in jobs[job].splitlines() if line.strip() and not line.startswith("  #")][-1]
+        assert last.startswith("          key: ${{ fromJSON("), f"{job}: a step after the one that notes the pass"
         assert ("matrix:" in jobs[job]) == (len(ends) > 1), job
     systems = re.search(r"os: \[(.*)\]", jobs["features"])[1].split(", ")
     assert ["-" + system for system in systems] == JOBS["features"]
