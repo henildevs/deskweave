@@ -5,6 +5,9 @@ just before work starts. Large milestones may be split into several numbered pla
 says what each milestone covers and where its TwinDesk reference is; the detailed plan is the
 contract.
 
+**The order now:** 05c and 05d, then 06, then the rest in the order of this page, and 08c and 08d at the very end:
+Deskweave is first of all for computers, and it was getting too phone-centric.
+
 TwinDesk paths are at commit `1004343` (see `../twindesk-reference.md`). "Tests" are files in
 TwinDesk's `shared/test/` unless a path is given.
 
@@ -75,17 +78,20 @@ emergency return, cursor lock, releasing keys on disconnect.
   `layout-api.js`, `layout-whole.test.js`, `movebench.js`
 
 ### 05 Feature switches
-Parts: 05a, 05b
+Parts: 05a, 05b, 05c, 05d
 
 Every feature can be left out of the build, switched off by the user, or locked off by an
 administrator's policy file (`05-feature-switches.md`). Comes right after 04a, before 04b.
-X11 input capture, which was 05, is now part of 04b.
-- Behaviour: `shared/modules.js`, `shared/modload.js`, `shared/ui-modules.js` (module registry)
-- Tests: `lazy-features.js`, `modules.js`
+X11 input capture, which was 05, is now part of 04b. 05c gives each paired device its own choice of
+features, and 05d shows only what fits the user's devices (`05c-choice-per-device.md`).
+- Behaviour: `shared/modules.js`, `shared/modload.js`, `shared/ui-modules.js` (module registry),
+  `shared/consent.js`, `shared/sidebar-model.js`
+- Tests: `lazy-features.js`, `modules.js`, `consent.test.js`, `sidebar-model.js` (the kinds of devices)
 
 ### 06 Tray, settings window, autostart
 The `deskweave-ui` binary (Slint), the tray menu, starting at login, the feature switches
-(everything off by default), the first-run flow.
+(everything off by default), the first-run flow. The design is chosen: one block for each device. What
+it needs to know is listed in `05c-choice-per-device.md` ("For the window").
 - Behaviour: `linux/ui-*.js`, `linux/autostart.js`, `linux/settings.js`, `linux/store.js`,
   `docs/guide/getting-started.md`
 - Tests: `traymenu.js`, `linux-autostart.js`, `modules.js`, `lazy-features.js`, `welcome.js`,
@@ -105,21 +111,13 @@ across the edge between computers, progress and cancel.
   `filedrop-done-view.js`, `received.js`, `received-names.js`, `asked-send.js`,
   `zipstream.js`, `outbox.js`
 
-### 08 Notifications and small phone features
-Parts: 08a, 08b, 08c, 08d
+### 08 Notifications of the phone
+Parts: 08a, 08b
 
-Split into 08a (list, dismiss, buttons and reply in the CLI), 08b (pop-ups and icons), 08c (this
-computer's notifications to other devices; `08-notifications.md`) and the small phone features
-(`08d-phone-features.md`): 08d1 (battery, ring, ping), 08d2 (the phone controls the players of a
-Linux computer), 08d3 (the phone starts commands from a list) and 08d4 (phone as touchpad and
-presenter). Proposed to leave out, with reasons in the plan: disconnect alerts, the phone's players
-from here, system volume, a keyboard on the phone, locking, keep awake and Wake-on-LAN.
-- Behaviour: `linux/notifs.js`, `linux/phone.js`, `linux/wake.js`, `linux/system.js`,
-  `shared/battery-alerts.js`, `shared/pcnow.js`, `shared/mpris.js`, `shared/deck.js`,
-  `shared/phone-remote.js`
-- Tests: `notif-from-apps.js`, `notif-guard.js`, `notif-look.js`, `battery-alerts.js`,
-  `disconnect-alerts.js`, `mediatray.js`, `phone-remote-pad.js`, `phonetype.js`,
-  `trackpad-cue.js`, `locksync.js`, `keepawake.js`, `task-alerts.js`, `pcnow.js`, `deck.js`
+Split into 08a (list, dismiss, buttons and reply in the CLI) and 08b (pop-ups and icons). Plan:
+`08-notifications.md`. 08c and 08d are at the end of this page.
+- Behaviour: `linux/notifs.js`, `linux/phone.js`
+- Tests: `notif-from-apps.js`, `notif-guard.js`, `notif-look.js`
 
 ### 09 Messages, calls and contacts
 SMS and MMS conversations and replies, call alerts, contacts. Answering and ending calls
@@ -179,6 +177,25 @@ headless outputs, a spare XRandR output on X11, `CGVirtualDisplay` on macOS.
 `.deb` and a tarball for Linux, an `.app` for Intel macOS, firewall rules, signing.
 - Behaviour: `packaging/`, `.github/workflows/build-*.yml`
 - Tests: `packaging.js`, `firewall-utf8.js`, `linux-firewalld-zones.js`
+
+## At the end
+
+Both plans are written and stay as they are. The reason for their place is at the top of this page.
+
+### 08c This computer's notifications on other devices
+Linux only. Plan: `08-notifications.md`.
+- Behaviour: `linux/notifs.js`
+- Tests: `notif-from-apps.js`, `notif-guard.js`
+
+### 08d Small phone features
+Plan: `08d-phone-features.md`. 08d1 (battery, ring, ping), 08d2 (the phone controls the players of a
+Linux computer), 08d3 (the phone starts commands from a list) and 08d4 (phone as touchpad and
+presenter). Proposed to leave out, with reasons in the plan: disconnect alerts, the phone's players
+from here, system volume, a keyboard on the phone, locking, keep awake and Wake-on-LAN.
+- Behaviour: `linux/phone.js`, `linux/wake.js`, `linux/system.js`, `shared/battery-alerts.js`,
+  `shared/pcnow.js`, `shared/mpris.js`, `shared/deck.js`, `shared/phone-remote.js`
+- Tests: `battery-alerts.js`, `disconnect-alerts.js`, `mediatray.js`, `phone-remote-pad.js`,
+  `phonetype.js`, `trackpad-cue.js`, `locksync.js`, `keepawake.js`, `task-alerts.js`, `pcnow.js`, `deck.js`
 
 ## Not planned now
 
