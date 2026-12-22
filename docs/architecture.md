@@ -240,6 +240,9 @@ compatible with that.
 
 ## 12. Known limitations
 
+- **macOS injection (plan 04a, for 04c to solve):** Lan Mouse's `input-emulation` calls
+  `get_mouse_location().unwrap()`. If macOS cannot tell the pointer position, that stops the
+  daemon, because release builds abort on panic.
 - **Wayland RemoteDesktop restore token (plan 04a):** Lan Mouse's `input-emulation` (`libei`
   backend) hardcodes its restore-token file to `$XDG_CACHE_HOME/lan-mouse/remote-desktop.token`
   without mode `0600` instead of `data_dir()/kvm-restore-token` (`0600`). Replacing `input-emulation`'s

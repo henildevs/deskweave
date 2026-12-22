@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use input_emulation::{Backend as EmBackend, EmulationHandle, InputEmulation};
+use std::io::ErrorKind;
+
+use input_emulation::{Backend as EmBackend, EmulationError, EmulationHandle, InputEmulation};
 use log::debug;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
@@ -11,6 +13,12 @@ use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 use super::receiver::InjectOp;
 
 const EMULATION_HANDLE: EmulationHandle = 1;
+
+/// The compositor is only slow to read. The event is not lost: libei keeps it and sends it along
+/// with the next one.
+fn is_stall(e: &EmulationError) -> bool {
+    matches!(e, EmulationError::Io(e) if e.kind() == ErrorKind::WouldBlock)
+}
 
 struct ProbeState {
     has_keyboard_cap: bool,
@@ -183,14 +191,26 @@ impl WaylandBackend {
         let Some(event) = super::op_to_event(op) else {
             return Ok(());
         };
-        self.emulation
-            .consume(event, EMULATION_HANDLE)
-            .await
-            .map_err(|e| e.to_string())
+        match self.emulation.consume(event, EMULATION_HANDLE).await {
+            Err(e) if !is_stall(&e) => Err(e.to_string()),
+            _ => Ok(()),
+        }
     }
 
     pub async fn shutdown(mut self) {
         self.emulation.destroy(EMULATION_HANDLE).await;
         self.emulation.terminate().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_compositor_is_not_a_dead_one() {
+        assert!(is_stall(&EmulationError::Io(ErrorKind::WouldBlock.into())));
+        assert!(!is_stall(&EmulationError::Io(ErrorKind::BrokenPipe.into())));
+        assert!(!is_stall(&EmulationError::EndOfStream));
     }
 }

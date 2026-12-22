@@ -321,7 +321,7 @@ Encryption uses `ring::aead::AES_256_GCM`:
 - Nonce: 4 zero bytes followed by the 8-byte little-endian sequence number.
 - Additional authenticated data (AAD): header bytes `0..12`.
 - Reject datagrams with bad magic, version ≠ `1`, unknown type, sequence `0`, failed tag,
-  repeated sequence number, or sequence number older than `max - 64` (64-slot sliding replay
+  repeated sequence number, or sequence number `max - 64` or older (64-slot sliding replay
   window, checked only after authentication succeeds).
 
 #### Bodies (all little-endian)
@@ -356,14 +356,17 @@ The receiver:
   dropped: their TLS copy comes;
 - skips missing events only when TLS delivers a later one. TLS keeps the order, so the missing
   ones were never sent. A lost lane datagram never costs a key release;
-- limits one scroll event to 100 clicks, and ignores totals beyond `1e9` pixels.
+- limits one scroll event to 100 clicks, ignores totals beyond `1e9` pixels, and ignores a
+  `deskweave.kvm.events` packet with more than 256 events.
 
 The sender:
 
 - sends **every** event on TLS too, in order, whether the lane works or not;
 - uses a higher `route` for each `enter` on the same link, starting at `1` or above. The receiver
   ignores an `enter` whose route is not higher than all earlier ones on that link;
-- sends something at least every second while it drives, normally a lane PING.
+- sends something at least every second while it drives, normally a lane PING. If there is no
+  lane, or no PONG comes back, it sends it over TLS, for example the last `deskweave.kvm.move`
+  again.
 
 #### Normative test vectors
 

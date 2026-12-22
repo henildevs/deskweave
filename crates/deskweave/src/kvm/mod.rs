@@ -12,7 +12,7 @@ pub mod x11;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use input_event::{Event, KeyboardEvent, PointerEvent};
@@ -29,6 +29,12 @@ use self::lane::{
     ScrollAxis,
 };
 use self::receiver::{Edge, InjectOp, MoveTotals, Receiver, Via};
+
+/// Most events in one `deskweave.kvm.events` packet. A TLS line has room for many thousands, and
+/// injecting them all would hold up everything else the daemon does.
+const MAX_EVENTS_PER_TLS_PACKET: usize = 256;
+/// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
+const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
 /// Requests to the daemon's main loop, which owns the [`KvmManager`].
 pub enum KvmCtl {
@@ -194,12 +200,19 @@ impl Backend {
     }
 
     pub async fn shutdown(self) {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::Wayland(b) => b.shutdown().await,
-            #[cfg(target_os = "macos")]
-            Self::Macos(b) => b.shutdown().await,
-            _ => {}
+        let closed = async {
+            match self {
+                #[cfg(target_os = "linux")]
+                Self::Wayland(b) => b.shutdown().await,
+                #[cfg(target_os = "macos")]
+                Self::Macos(b) => b.shutdown().await,
+                #[cfg(test)]
+                Self::Recording(r) => r.shutdown().await,
+                _ => {}
+            }
+        };
+        if tokio::time::timeout(SHUTDOWN_WAIT, closed).await.is_err() {
+            warn!("kvm: the input backend did not close in time; dropped it");
         }
     }
 }
@@ -357,11 +370,14 @@ impl KvmManager {
     /// user to answer a permission dialog, and the daemon must go on meanwhile.
     pub fn start_receiving(&mut self) {
         self.receive = true;
-        if self.opening || self.is_active() {
+        if self.is_active() {
+            return;
+        }
+        self.backend = Backend::none("starting; the desktop may be asking for permission");
+        if self.opening {
             return;
         }
         self.opening = true;
-        self.backend = Backend::none("starting; the desktop may be asking for permission");
         let ctl_tx = self.ctl_tx.clone();
         tokio::task::spawn_local(async move {
             let _ = ctl_tx.send(KvmCtl::BackendOpened(Backend::open().await));
@@ -532,6 +548,10 @@ impl KvmManager {
                 let Some(raw_events) = pkt.body.get("events").and_then(Value::as_array) else {
                     return;
                 };
+                if raw_events.len() > MAX_EVENTS_PER_TLS_PACKET {
+                    warn!("kvm: ignoring {} events in one packet", raw_events.len());
+                    return;
+                }
                 let events: Vec<InputEvent> =
                     raw_events.iter().filter_map(parse_json_event).collect();
                 peer.receiver.on_events(route, &events, Via::Tls)
@@ -659,16 +679,15 @@ impl KvmManager {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
-    use std::time::Duration;
-
     use super::*;
+    use std::cell::{Cell, RefCell};
 
     /// Backend that writes down what it is asked to inject, until it is told to fail.
     #[derive(Clone, Default)]
     pub struct Recorder {
         ops: Rc<RefCell<Vec<InjectOp>>>,
         broken: Rc<Cell<bool>>,
+        hangs: Rc<Cell<bool>>,
     }
 
     impl Recorder {
@@ -678,6 +697,12 @@ mod tests {
             }
             self.ops.borrow_mut().push(op);
             Ok(())
+        }
+
+        pub async fn shutdown(self) {
+            if self.hangs.get() {
+                std::future::pending().await
+            }
         }
 
         fn take(&self) -> Vec<InjectOp> {
@@ -873,6 +898,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_oversized_packet_is_refused() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        let clicks = |n: u32| -> Vec<Value> {
+            let click = |seq| {
+                json!({"seq": seq, "moveSeq": 0, "fence": [0, 0],
+                    "scroll": {"axis": "vertical", "v120": 120}})
+            };
+            (2..2 + n).map(click).collect()
+        };
+        let events = |n| json!({"route": 1, "events": clicks(n)});
+        rig.packet(packet::TYPE_KVM_EVENTS, events(257)).await;
+        assert_eq!(rig.rec.take(), []);
+        rig.packet(packet::TYPE_KVM_EVENTS, events(256)).await;
+        assert_eq!(rig.rec.take().len(), 256);
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_never_closes_does_not_hold_up_off() {
+        let mut rig = Rig::new().await;
+        rig.rec.hangs.set(true);
+        let off = tokio::time::timeout(Duration::from_secs(5), rig.mgr.stop_receiving());
+        off.await.expect("off returns");
+        assert_eq!(rig.mgr.status_json()["receive"], false);
+    }
+
+    #[tokio::test]
     async fn a_dead_backend_is_closed_and_reported() {
         let mut rig = Rig::new().await;
         rig.hold_key(1).await;
@@ -902,7 +954,6 @@ mod tests {
         let mut mgr = KvmManager::new(ctl_tx);
         mgr.receive = true;
         mgr.opening = true;
-        mgr.backend = Backend::none("starting");
 
         let (reply, mut on) = oneshot::channel();
         let enable = true;
@@ -910,13 +961,23 @@ mod tests {
         assert!(on.try_recv().is_err(), "held until the backend is open");
         let (reply, mut status) = oneshot::channel();
         mgr.handle_ctl(KvmCtl::Status(reply)).await;
-        assert_eq!(status.try_recv().expect("status")["reason"], "starting");
+        let status = status.try_recv().expect("status");
+        assert!(
+            status["reason"].to_string().contains("starting"),
+            "{status}"
+        );
 
         let (reply, mut off) = oneshot::channel();
         let enable = false;
         mgr.handle_ctl(KvmCtl::SetReceive { enable, reply }).await;
         assert_eq!(off.try_recv().expect("off")["receive"], false);
         assert_eq!(on.try_recv().expect("on, overtaken")["receive"], false);
+
+        // On and off again: the same dialog is still open, and the status says so.
+        mgr.start_receiving();
+        let reason = mgr.status_json()["reason"].to_string();
+        assert!(reason.contains("starting"), "{reason}");
+        mgr.stop_receiving().await;
 
         // The dialog is answered after all: nothing may start.
         let late = Backend::Recording(Recorder::default());
