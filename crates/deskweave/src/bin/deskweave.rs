@@ -234,9 +234,13 @@ fn ambiguous(error: &str, devices: &[&Value]) -> ExitCode {
 }
 
 fn all_devices(sock_path: &Path) -> Result<Vec<Value>, ExitCode> {
+    devices_and_pause(sock_path).map(|(devices, _)| devices)
+}
+
+fn devices_and_pause(sock_path: &Path) -> Result<(Vec<Value>, bool), ExitCode> {
     let mut result = call_daemon(sock_path, "devices", Map::new())?;
     match result["devices"].take() {
-        Value::Array(devices) => Ok(devices),
+        Value::Array(devices) => Ok((devices, result["paused"] == true)),
         _ => {
             eprintln!("error: bad response from deskweaved");
             Err(ExitCode::from(1))
@@ -421,8 +425,8 @@ fn cmd_stop(sock_path: &Path) -> ExitCode {
 }
 
 fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
-    let devices = match all_devices(sock_path) {
-        Ok(devices) => devices,
+    let (devices, is_paused) = match devices_and_pause(sock_path) {
+        Ok(answer) => answer,
         Err(code) => return code,
     };
 
@@ -430,6 +434,9 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
         return print_json(&Value::Array(devices));
     }
 
+    if is_paused {
+        println!("{PAUSED}");
+    }
     if devices.is_empty() {
         println!("no devices");
         return ExitCode::SUCCESS;
@@ -462,11 +469,6 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
-}
-
-fn is_paused(entry: &Value) -> bool {
-    let states = entry["features"].as_object();
-    states.is_some_and(|states| states.values().any(|state| state == "paused"))
 }
 
 /// The words that a device may use, also if they are off for now. IDs stand in the note only where the parts of a word differ.
@@ -503,7 +505,6 @@ fn may_line(dev: &Value) -> String {
     match may_use(dev) {
         _ if !dev["features"].is_object() => String::new(),
         may if may.is_empty() => "  may: nothing yet\n".to_owned(),
-        may if is_paused(dev) => format!("  may: {may} (off for now)\n"),
         may => format!("  may: {may}\n"),
     }
 }

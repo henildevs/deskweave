@@ -575,7 +575,8 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
     assert!(out.contains("everything is off for now"), "{out}");
     let out = daemon.run_cli(&["devices"]);
     let out = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(out.contains("may: clipboard, files (off for now)"), "{out}");
+    let expected = ["everything is off for now", "may: clipboard, files\n"];
+    assert!(expected.iter().all(|part| out.contains(part)), "{out}");
 
     let out = daemon.run_cli(&["pause", "off"]);
     assert!(out.status.success(), "{out:?}");
