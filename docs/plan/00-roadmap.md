@@ -75,7 +75,7 @@ emergency return, cursor lock, releasing keys on disconnect.
 Every feature can be left out of the build, switched off by the user, or locked off by an
 administrator's policy file (`05-feature-switches.md`). Comes right after 04a, before 04b.
 X11 input capture, which was 05, is now part of 04b.
-- Behaviour: `linux/settings.js`, `linux/store.js` (module registry)
+- Behaviour: `shared/modules.js`, `shared/modload.js`, `shared/ui-modules.js` (module registry)
 - Tests: `lazy-features.js`, `modules.js`
 
 ### 06 Tray, settings window, autostart

@@ -1,5 +1,7 @@
 # 05: Feature switches
 
+Revision 3, after two rounds of gate 0.
+
 ## Goal
 
 Every feature can be turned off in three places:
@@ -8,147 +10,221 @@ Every feature can be turned off in three places:
 |---|---|---|
 | **Build** (Cargo feature) | whoever builds or packages | binary size, code memory, dependencies |
 | **Runtime switch** (`config.json`, CLI, later the settings window) | the user | CPU, allocated memory, sockets, tasks |
-| **Policy** (a system file only an admin can write) | an administrator | locks a feature off; the user cannot turn it on |
+| **Policy** (a system file only an administrator can write) | an administrator | locks a feature off; the user cannot turn it on |
 
-The official builds include every feature. Each one stays off until the user turns it on, as
-now. A user who never turns on mouse sharing pays nothing for it at runtime. A packager who
-leaves it out of the build saves its size too.
+The official builds include every feature. A user who never turns on mouse sharing pays nothing
+for it at runtime. A packager who leaves it out of the build saves its size too.
+
+Two PRs, one after the other, because both change `daemon.rs`:
+- **05a:** the build layer.
+- **05b:** the table, the runtime switches, the CLI and the policy.
 
 ## The feature list
 
-One table in code, `crates/deskweave/src/features.rs`. It is the only place a feature is
-declared. Each entry gives:
-- its id;
-- its Cargo feature;
-- its runtime default (always off);
-- the features it needs;
-- its packet types for the capability lists;
-- a short label.
+One table in code, `crates/deskweave/src/features.rs`, always built. It is the only place a
+feature is declared. Each entry has an id, its Cargo feature, its default, what it needs, and the
+packet types it adds to the incoming and to the outgoing capability list.
 
-| Id | Cargo feature | Needs | Added in |
-|---|---|---|---|
-| `mdns` | `mdns` | | 02b |
-| `clipboard` | `clipboard` | | 03 |
-| `clipboard-images` | `clipboard-images` | `clipboard`, payload | 03b |
-| `kvm-receive` | `kvm` | | 04a |
-| `kvm-portal` | `kvm-portal` (build only: zbus and ashpd for GNOME/KDE Wayland) | `kvm` | 04a |
-| `kvm-send` | `kvm` | | 04b |
+| Id | Cargo feature | Default | Needs | Added in |
+|---|---|---|---|---|
+| `mdns` | `mdns` | **on** | | 02b |
+| `clipboard` | `clipboard` | off | | 03 |
+| `clipboard-images` | `clipboard` | off | `clipboard` | 03b |
+| `kvm-receive` | `kvm` | off | | 04a |
 
-Later plans add their own rows: files, notifications, phone tools, messages, screens, sound and
-remote apps.
+- 04b adds the row `kvm-send`, with the Cargo feature `kvm`. Later plans add theirs.
+- `mdns` stays on by default, as it is today: without it, computers do not find each other on
+  networks that filter broadcasts. It is the only exception to "off by default".
+- `kvm-portal` is a Cargo feature only (the GNOME and KDE portal stack: zbus, ashpd). It has no
+  switch and no row in the table.
+- `clipboard-images` has a switch and can be locked, but no Cargo feature of its own: it adds no
+  dependency on Linux and runs through every clipboard backend. Review this in plan 07.
+- The core cannot be switched off: identity, discovery broadcast, links, pairing and the control
+  socket. Payload transfer is built when a feature that uses it is built.
 
-The core cannot be switched off, because it is what every feature runs on:
-- identity;
-- discovery broadcast;
-- links;
-- pairing;
-- the control socket;
-- payload transfer, which is built when any feature that uses it is built.
+## 05a: build layer
 
-## Build layer
+### Cargo features
 
-- Cargo features in `crates/deskweave/Cargo.toml`:
-  - `default = ["full"]`, where `full` lists every feature;
-  - each feature makes its dependencies `optional = true` and pulls them in with `dep:`.
-- The code of a feature lives behind `#[cfg(feature = "...")]` at module level, not scattered
-  through functions. When a feature is not built, its module is replaced by a stub that reports
-  "not built in".
-- `deskweave features` shows a feature that is not built as `not built in`, and turning it on
-  fails with `feature '<id>' is not built into this program`.
-- Every feature combination must compile.
+```toml
+default = ["full"]
+full = ["mdns", "clipboard", "kvm", "kvm-portal"]
+kvm-portal = ["kvm", "input-emulation/libei"]
+```
 
-## Runtime layer
+| Owner | Dependencies |
+|---|---|
+| `mdns` | `simple-dns` |
+| `clipboard` | the Wayland protocol crates, the `objc2` crates, `x11rb/xfixes` |
+| `kvm` | `input-event`, `input-emulation` with `wlroots`, `x11rb/xtest`, `x11rb/randr` |
+| `clipboard` and `kvm` | `x11rb`, `wayland-client` |
+| `kvm-portal` | `input-emulation/libei` (does nothing on macOS) |
+| core | everything else, including `socket2`, `if-addrs`, `libc` and `ring` |
 
-- **Config:** each feature keeps its own section, as now (for example `clipboard.sync`,
-  `kvm.receive`). A missing key means off.
+The dependency lines become `optional = true` in every target table, and lose their `wlroots`,
+`libei`, `xfixes`, `xtest` and `randr` features; the Cargo features above add them back.
+`input-event` pulls in `reis` in every Linux `kvm` build, with or without the portal.
+
+### Moving code, so that a feature is one `mod` line
+
+- `ClipboardController` moves from `daemon.rs` to `clipboard/controller.rs`.
+- The KVM parts of the daemon's main loop move into `kvm/`, as one task with its own loop. The
+  daemon sends it events and commands, and at shutdown asks it to stop and waits for it.
+- **That task runs whenever `kvm` is built and not locked, also while receiving is off.** It
+  holds each link's lane keys, sequence number and replay window, which exist once per link.
+  Turning receiving off ends the sessions and closes the socket and the backend, as 04a does,
+  but keeps this table. Losing it would break open links; rebuilding it would reuse nonces.
+- `mdns` becomes a handle that can be stopped. Stopping it sends the goodbye.
+- `RawLaneKeys` and the TLS key export move behind `kvm`. A link carries no lane keys without it.
+- Config types and the control protocol are always built, so a small build keeps the settings it
+  does not know what to do with.
+- `#[cfg]` is used on `mod` lines, at the few call sites in the core, and for the portal inside
+  `kvm/wayland.rs`. A feature that is not
+  built answers its command with `feature '<id>' is not built into this program`.
+- Without `kvm-portal`, a GNOME or KDE Wayland session reports backend `none` with the reason
+  `this program was built without portal support`. It never falls back to X11.
+
+### Capability lists
+
+They hold the packet types of every feature that is **built and not locked by policy**, and whose
+needs are too, switched on or not. `kdeconnect.ping` is always in both, so neither is ever empty
+(KDE Connect ignores empty lists).
+
+KDE Connect does the same: it lists every installed plugin, enabled or not
+(`core/pluginloader.cpp`, `incomingCapabilities`). A peer learns the lists only when a link
+starts, so this is what makes a switch work at once on open links. Packets for a feature that is
+off are dropped with a `debug` log, as now.
+
+### CI
+
+- Lint job: `cargo hack clippy -p deskweave --locked --feature-powerset --exclude-features
+  default,full --all-targets -- -D warnings`, with a pinned `cargo-hack`. Four features give at
+  most 16 runs of our own crates; the dependencies are cached. The macOS job runs it too, without
+  `kvm-portal`, which changes nothing there.
+- `tests/payload.rs` and `tests/clipboard.rs` are gated on `clipboard`, `tests/kvm.rs` on `kvm`.
+  `lifecycle.rs` and `pairing.rs` also run on the minimal build.
+- Budget: a new row for the size and idle memory of the **minimal build**
+  (`--no-default-features`), built in its own target folder so that it never replaces the
+  official binaries.
+
+## 05b: runtime layer
+
+- **One gate.** `Features` decides whether a feature runs:
+  `built && switched on && not locked && everything it needs runs`. Start-up, the old commands
+  (`clipboard`, `kvm`) and the new ones all go through it. Nothing else reads the switches.
+- **Each switch is stored on its own**, in the section it has now (`clipboard.sync`,
+  `clipboard.images`, `kvm.receive`, `mdns`). Turning `clipboard` off leaves the images switch as
+  the user set it, and they come back with it.
+- **The policy never changes the config.** The daemon keeps the stored config apart from what is
+  in effect. Controllers get and report effective values; saving always starts from the stored
+  ones. Today `ClipboardController::config()` is both, and would save a locked `sync` as off.
 - **CLI:**
-  - `deskweave features` lists every feature with its state (`on`, `off`, `locked off`,
-    `not built in`), who set it (`default`, `user` or `policy`) and its measured idle cost.
+  - `deskweave features` lists every feature as `on`, `off`, `off (needs clipboard)`,
+    `locked off` or `not built in`.
   - `deskweave feature on <id>` and `deskweave feature off <id>`.
-  - The existing per-feature commands keep working.
-- **Control command:** `features` returns that list, and `feature` with `{"id", "on"}` sets one.
-  This is what the settings window (milestone 06) will use.
-- **Turning a feature on** first turns on what it needs, and says so.
+  - Turning a feature on also turns on what it needs, and says so. If something it needs is
+    locked or not built, it fails and changes nothing.
+  - The existing commands keep working, and change only their own switch.
+- **Control commands** (the settings window, plan 06, will use both):
+  - `features` returns `{"features": [{"id", "on", "state", "needs"}]}`. `on` is the user's
+    switch, `state` is `on`, `off`, `needs`, `locked` or `not-built`, and `needs` is a list of ids.
+  - `feature` with `{"id", "on"}` returns the same list, after the change.
+  - Errors: `BadState` for locked or not built, `NotFound` for an unknown id.
 - **Turning a feature off:**
-  - also turns off what needs it, and says so;
-  - stops the feature's tasks, closes its sockets, drops its backends and frees its buffers,
-    before the command answers;
-  - always succeeds, even if saving the config fails (PR #14 review finding S4).
-- **Capability lists:** a feature that is off is not listed in `incomingCapabilities` or
-  `outgoingCapabilities` for new links. On existing links, packets for an off feature are
-  dropped and logged at `debug`.
+  - stops its tasks and waits for them, closes its sockets and drops its backends before the
+    command answers. This includes image transfers and the Wayland clipboard's write tasks
+    (`clipboard/wayland.rs`), which are not tracked today. The exception is a backend that is
+    still opening: the desktop's permission dialog cannot be called back, so its result is thrown
+    away when it comes, as 04a does;
+  - works even if the config cannot be saved. The answer is then a success with
+    `"warning": "..."`, which says that the feature will be on again after a restart. `clipboard`
+    and `kvm` do the same (today they answer with an error);
+  - ends with `malloc_trim(0)` on glibc, so that the freed memory really goes back to the system.
+    This is one `unsafe` call, allowed here, with a `SAFETY` comment.
 
-## Policy layer
+## 05b: policy layer
 
-- **Where the file lives:**
-  - Linux: `/etc/deskweave/policy.json`.
-  - macOS: `/Library/Application Support/Deskweave/policy.json`.
-  - Overridden only by `DESKWEAVE_POLICY_FILE`, which is for tests.
-- **Format:** `{"features": {"<id>": "off" | "allow"}}`. A missing entry means `allow`, and
-  unknown ids are ignored with a `warn`.
-- **Read:** at start-up and on `SIGHUP`, and nowhere else (no file watching).
-- **Locked off:**
-  - the feature cannot be turned on, by the user or by a peer;
-  - `deskweave feature on` fails with `feature '<id>' is turned off by your administrator`;
-  - a running feature that becomes locked is turned off when the policy is reloaded.
-- **Trust:**
-  - The policy file must be owned by root and must not be writable by group or others; otherwise
-    it is ignored with an `error` log.
-  - A policy can only turn features off, never on. So a broken or missing file can never turn
-    something on.
+- **Where:** `/etc/deskweave/policy.json` on Linux,
+  `/Library/Application Support/Deskweave/policy.json` on macOS.
+- **Format:** `{"off": ["<id>", ...]}`. Unknown ids are ignored with a `warn`, so that one policy
+  works for several versions.
+- **Read once, at start-up.** A changed policy applies when the daemon starts next: at the next
+  login, or when the administrator restarts it.
+- **It fails closed.** The folder is checked first, then the file:
+
+  | Found | Result |
+  |---|---|
+  | no folder | everything allowed |
+  | an untrusted folder | **every** feature locked off |
+  | a trusted folder without the file (`lstat` finds no entry at all) | everything allowed |
+  | a trusted, valid file | as written |
+  | anything else: a dangling link, unreadable, untrusted, not JSON, another key | **every** feature locked off |
+
+  When everything is locked, one `error` log says why.
+- **Trusted** means owned by root and not writable by group or others. The file is opened once,
+  and `fstat` on that descriptor must also show a regular file. The folder counts because a user
+  who can write to it could simply move the file away. macOS ACLs are not checked; this is
+  documented.
+- **For tests:** `DESKWEAVE_POLICY_FILE` names another file. It and its folder are then
+  expected to belong to the current user. It exists only in debug builds
+  (`cfg(debug_assertions)`), because any user can set an environment variable.
+- `deskweave feature on` for a locked feature fails with
+  `feature '<id>' is turned off by your administrator`.
+- **What a policy can promise** goes into the documentation: it binds the installed program. A
+  user who may run other programs can run another build of Deskweave, unless the administrator
+  also controls which programs may run.
 
 ## Port from TwinDesk
 
 At commit `1004343`:
 - `shared/test/lazy-features.js` and `shared/test/modules.js`;
-- the module registry in `linux/settings.js` and `linux/store.js`.
+- the module registry: `shared/modules.js`, `shared/modload.js`, `shared/ui-modules.js`.
 
 Each case is `ported` or `n/a` with a reason. TwinDesk has no build layer or policy layer; those
 parts are Deskweave's own.
 
 ## Tests
 
-- **Unit, `features`:**
-  - turning a feature on also turns on what it needs, and turning it off also turns off what
-    needs it;
-  - a policy lock beats the user and beats a peer;
-  - policy parsing, with unknown ids and a bad file;
-  - the ownership and mode checks on the policy file;
-  - capability lists for each combination of switches.
-- **Integration:**
-  - With every feature off, the daemon advertises only core capabilities.
-  - Turning `clipboard` on then off leaves no clipboard task or connection: thread count, open
-    file descriptors and allocated memory return to their earlier values, within 64 KiB.
-  - Locked off by policy: `feature on` fails with the message, and `features` shows
-    `locked off` and `policy`.
-  - `SIGHUP` after the policy changes turns the feature off while it runs.
-- **Build:** CI compiles every feature on its own and with no features
-  (`cargo hack check --each-feature --no-dev-deps`, in the lint job).
+- **05a:**
+  - The minimal build advertises only the core packet types, pairs, and answers `clipboard` and
+    `kvm` with "not built into this program".
+  - It keeps the settings of features it does not have.
+  - An existing config without an `mdns` key still has mDNS on.
+- **05b, unit:**
+  - the gate, as a table: built, switched on, locked, needs;
+  - turning on brings what is needed; a locked need fails and changes nothing;
+  - turning `clipboard` off and on again keeps the images choice;
+  - policy parsing and every row of the "fails closed" table;
+  - trust: wrong owner, writable by group, a link to an untrusted file.
+- **05b, integration:**
+  - Turning `clipboard` on over an open link works without a reconnect.
+  - Turning `kvm-receive` off and on over an open link: the lane still works, and its numbers go
+    on where they stopped.
+  - After one warm-up, ten rounds of turning `clipboard` on and off end with the same threads and
+    file descriptors, and at most 64 KiB more allocated memory (`RssAnon`, Linux).
+  - Locked by policy: `feature on`, `clipboard sync on` and `"sync": true` in the config all
+    leave it off, and `features` says `locked off`.
+  - Turning a feature off with an unwritable config works and says so.
 
-## CI and budgets
+## Documents to change
 
-- The budget report gets one line per feature: idle allocated memory (`RssAnon`) with only that
-  feature on, against all features off. These numbers fill the "cost" column of
-  `deskweave features`, which comes from a table generated in CI and checked into the repo.
-- New budget row: the **minimal build** (`--no-default-features`), so the cost of the core alone
-  is always visible.
-- The memory gate also checks `RssAnon` (PR #14 review finding L1).
+- `docs/architecture.md` section 5: `mdns` is on by default, and payload transfer is not core.
+- `AGENTS.md`: "a Cargo feature" instead of "its own", and the `mdns` exception.
+- `docs/protocol.md`: what the capability lists hold.
+- `docs/plan/04b-kvm-capture-linux.md`: a "Feature switch" section. `input-capture` becomes
+  optional and belongs to `kvm`; its `libei` belongs to `kvm-portal`.
+- User documentation for the policy file.
 
 ## Rule for every later plan
 
-Each plan adds a "Feature switch" section that gives:
-- the feature id, Cargo feature, what it needs and its packet types;
-- what turning it off stops and frees;
-- its budget line.
-
-AGENTS.md is updated to say a feature without a row in `features.rs` will not be merged.
+Each plan has a "Feature switch" section: the id, the Cargo feature, what it needs, its packet
+types, what turning it off stops and frees, and its budget line.
 
 ## Done when
 
-- [ ] `features.rs` lists every existing feature, and nothing else declares one.
-- [ ] Every feature combination builds, and CI proves it.
+- [ ] `features.rs` lists every feature, and nothing else declares one.
+- [ ] Every combination of Cargo features passes clippy, on Linux and macOS.
 - [ ] `deskweave features` and `deskweave feature on|off` work, and turning a feature off frees
-  what it used (the integration test).
-- [ ] The policy file locks features off on Linux and macOS, with the trust checks.
-- [ ] The budget report has the per-feature and minimal-build lines.
-- [ ] `docs/architecture.md` describes the three layers, and AGENTS.md has the new rule.
+      what it used.
+- [ ] The policy locks features off on Linux and macOS, and fails closed.
+- [ ] The budget report has a row for the minimal build.
