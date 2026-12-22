@@ -309,15 +309,11 @@ fn a_kde_connect_that_cannot_be_called_is_asked_only_a_few_times() {
     };
     assert_eq!(asked(7000, usize::MAX), PAIR_FAIL_LIMIT);
 
-    let own = make_cert_with_cn(&pair.id);
-    let capabilities = common::capabilities();
-    drop(RawLinkPeer::connect(
-        &pair.daemon,
-        &pair.id,
-        "Peer",
-        capabilities,
-        own,
-    ));
+    // The daemon takes one call in 500 ms, and may have just tried one itself.
+    drop(common::until_some("a link", || {
+        let own = make_cert_with_cn(&pair.id);
+        RawLinkPeer::try_connect(&pair.daemon, &pair.id, "Peer", common::capabilities(), own)
+    }));
     wait_until("the end of the link", || pair.log_has("disconnected"));
     assert!(asked(3000, 1) > 0, "it could be reached meanwhile");
 }
