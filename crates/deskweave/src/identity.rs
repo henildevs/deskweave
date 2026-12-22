@@ -113,6 +113,7 @@ pub struct Config {
     pub paused: bool,
     pub announce_to: Vec<String>,
     pub mdns: bool,
+    pub icon: bool,
     pub clipboard: ClipboardConfig,
     pub files: FilesConfig,
     pub kvm: KvmConfig,
@@ -127,6 +128,7 @@ impl Default for Config {
             paused: false,
             announce_to: Vec::new(),
             mdns: true,
+            icon: true,
             clipboard: ClipboardConfig::default(),
             files: FilesConfig::default(),
             kvm: KvmConfig::default(),
@@ -135,7 +137,7 @@ impl Default for Config {
     }
 }
 
-fn default_mdns() -> bool {
+fn default_on() -> bool {
     true
 }
 
@@ -175,8 +177,10 @@ struct ConfigFile {
     paused: bool,
     #[serde(rename = "announceTo", default)]
     announce_to: Vec<String>,
-    #[serde(default = "default_mdns")]
+    #[serde(default = "default_on")]
     mdns: bool,
+    #[serde(default = "default_on")]
+    icon: bool,
     #[serde(default)]
     clipboard: ClipboardConfigFile,
     #[serde(default)]
@@ -328,6 +332,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<Config, IdentityError> {
         paused: parsed.paused,
         announce_to: parsed.announce_to,
         mdns: parsed.mdns,
+        icon: parsed.icon,
         clipboard: ClipboardConfig {
             sync: parsed.clipboard.sync,
             send_concealed: parsed.clipboard.send_concealed,
@@ -360,6 +365,7 @@ pub fn save_section(
         "look" => serde_json::json!(config.look),
         "paused" => serde_json::json!(config.paused),
         "mdns" => serde_json::json!(config.mdns),
+        "icon" => serde_json::json!(config.icon),
         "clipboard" => serde_json::json!({
             "sync": config.clipboard.sync,
             "sendConcealed": config.clipboard.send_concealed,

@@ -45,7 +45,7 @@ RULES = [
     (r"scripts/interop-android\.sh$", {"android"}),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
-    (r"crates/deskweave/src/(clipboard|kvm)/(x11|wayland)\.rs$", DAEMON - {"macos-intel", "macos-tests"}),
+    (r"crates/deskweave/src/((clipboard|kvm)/(x11|wayland)|notify/linux|icon|dbus)\.rs$", DAEMON - {"macos-intel", "macos-tests"}),
     (r"crates/deskweave-ui/|vendor/", {"window"}),
     (r"crates/deskweave/", DAEMON),
 ]
@@ -98,6 +98,8 @@ def self_test():
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
         "crates/deskweave/src/kvm/x11.rs": on_linux,
         "crates/deskweave/src/clipboard/wayland.rs": on_linux,
+        "crates/deskweave/src/notify/linux.rs": on_linux, "crates/deskweave/src/notify/mod.rs": daemon,
+        "crates/deskweave/src/icon.rs": on_linux, "crates/deskweave/src/dbus.rs": on_linux,
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": daemon, "crates/deskweave/src/bin/macos.rs": daemon,
         "crates/deskweave-ui/src/lib.rs": {"window"}, "crates/deskweave-ui/ui/app.slint": {"window"},

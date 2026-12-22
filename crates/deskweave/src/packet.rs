@@ -44,8 +44,11 @@ pub struct Capabilities {
     pub outgoing: Vec<&'static str>,
 }
 
+/// The second line ends a quoted name, but names need U+2019. The third shows nothing.
 const FORBIDDEN_NAME_CHARS: &[char] = &[
-    '"', '\'', ',', ';', ':', '.', '!', '?', '(', ')', '[', ']', '<', '>',
+    '"', '\'', ',', ';', ':', '.', '!', '?', '(', ')', '[', ']', '<', '>', //
+    '\u{201C}', '\u{201D}', '\u{201E}', '\u{201F}', //
+    '\u{AD}', '\u{115F}', '\u{1160}', '\u{2800}', '\u{3164}', '\u{FFA0}',
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,6 +369,11 @@ mod tests {
         // A name is printed in terminals.
         assert_eq!(sanitize_name("a\u{1b}\n\u{9b}b"), "ab");
         assert_eq!(sanitize_name("a\u{202e}b\u{2066}c\u{2028}d"), "abcd");
+        assert_eq!(sanitize_name("\u{3164}\u{115f}\u{2800}"), "");
+        assert_eq!(
+            sanitize_name("Ann\u{2019}s\u{201d} \u{201c}\u{201e}\u{201f}PC"),
+            "Ann\u{2019}s PC"
+        );
         // Arabic text needs this mark, for example before the minus of a number.
         assert!(!is_harmful('\u{61c}'));
         assert_eq!(sanitize_name("  hello  "), "hello");

@@ -59,6 +59,8 @@ pub enum KvmCtl {
         config: KvmConfig,
         reply: oneshot::Sender<Value>,
     },
+    /// The user wants the pointer back.
+    GoHome,
     /// The backend that [`KvmManager::start_receiving`] opened in the background.
     BackendOpened(Backend),
     /// The same for the capture.
@@ -416,6 +418,7 @@ impl KvmManager {
                 self.apply_config(config).await;
                 self.waiting.push(reply);
             }
+            KvmCtl::GoHome => self.go_home("the user asked for it", None).await,
             KvmCtl::BackendOpened(backend) => self.on_backend_opened(backend).await,
             KvmCtl::CaptureOpened(capture) => self.on_capture_opened(capture).await,
             KvmCtl::CaptureFailed(reason) => self.capture_failed(reason).await,

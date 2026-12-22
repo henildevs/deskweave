@@ -62,7 +62,7 @@ pub enum During {
     Press(u32, &'static str),
     /// The service leaves the bus and comes back.
     Restart,
-    /// Another program answers first.
+    /// Another program answers first, says that it is the service, and that its pop-up was pressed.
     Forge,
     /// It is not shown after all.
     Refuse,
@@ -111,10 +111,29 @@ impl Desktop {
     /// Nobody keeps a connection.
     pub fn restart_bus(&mut self) {
         self.stop_service();
+        self.stop_bus();
+        self.start_bus();
+    }
+
+    pub fn stop_bus(&mut self) {
         let _ = self.bus.kill();
         let _ = self.bus.wait();
         let _ = fs::remove_file(self.dir.path().join("bus"));
+    }
+
+    pub fn start_bus(&mut self) {
         self.bus = bus(self.dir.path());
+    }
+
+    /// How many programs are on the bus.
+    pub fn connections(&self) -> usize {
+        runtime().block_on(async {
+            let connection = connect(&self.address()).await.expect("the bus");
+            let answer = ask_bus(&connection, "ListNames", &()).await;
+            let names = answer.expect("an answer").body().deserialize();
+            let names: Vec<String> = names.expect("names");
+            names.iter().filter(|name| name.starts_with(':')).count() - 1
+        })
     }
 
     pub fn start(can: &'static [&'static str]) -> Self {
@@ -242,11 +261,11 @@ fn bus(dir: &Path) -> Child {
     bus
 }
 
-async fn connect(address: &str) -> zbus::Result<Connection> {
+pub async fn connect(address: &str) -> zbus::Result<Connection> {
     Builder::address(address)?.build().await
 }
 
-async fn ask_bus<B>(connection: &Connection, method: &str, body: &B) -> zbus::Result<Message>
+pub async fn ask_bus<B>(connection: &Connection, method: &str, body: &B) -> zbus::Result<Message>
 where
     B: serde::Serialize + zbus::zvariant::DynamicType,
 {
@@ -266,7 +285,7 @@ impl Drop for Desktop {
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub fn runtime() -> tokio::runtime::Runtime {
     let mut builder = tokio::runtime::Builder::new_current_thread();
     builder.enable_all().build().expect("runtime")
 }
@@ -400,6 +419,15 @@ async fn handle(
                 Some(During::Forge) => {
                     let other = connect(address).await.expect("the bus");
                     other.reply(&header, &(id + 1)).await.expect("send");
+                    // And to the next question, that it is the service.
+                    let next = header.primary().serial_num().checked_add(1);
+                    let name = other.unique_name().expect("a name").as_str();
+                    let lie = Message::method_return(&header).expect("a reply");
+                    let lie = lie.reply_serial(next).build(&name).expect("a reply");
+                    other.send(&lie).await.expect("send");
+                    let caller = header.sender().map(ToString::to_string);
+                    let press = signal("ActionInvoked", caller, &(id + 1, "look"));
+                    other.send(&press).await.expect("send");
                     ask_bus(&other, "GetId", &()).await.expect("an answer");
                 }
                 Some(During::Refuse) => {

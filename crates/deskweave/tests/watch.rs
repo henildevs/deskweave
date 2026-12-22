@@ -452,7 +452,10 @@ fn the_settings_of_this_computer() {
         ..DaemonOptions::default()
     });
     let set = |daemon: &DaemonGuard, args: Value| call(daemon, "settings", args);
-    let first = json!({ "name": "Desk", "look": "system", "folder": "", "paused": false });
+    let first = json!({
+        "name": "Desk", "look": "system", "folder": "", "paused": false,
+        "startAtLogin": false, "icon": false,
+    });
     assert_eq!(set(&daemon, json!({})), Ok(first.clone()));
     for wrong in [
         json!({ "name": "" }),
@@ -472,6 +475,8 @@ fn the_settings_of_this_computer() {
 
     let mut watcher = Watcher::start(&daemon, json!({})).expect("watch");
     set(&daemon, json!({ "look": "dark" })).expect("saved");
+    watcher.hears_only(&["settings"]);
+    set(&daemon, json!({ "startAtLogin": false })).expect("off");
     watcher.hears_only(&["settings"]);
     let settings = set(&daemon, json!({ "name": "  Küche 2 " })).expect("saved");
     assert_eq!(settings["name"], "Desk", "until the next start");
@@ -493,7 +498,10 @@ fn the_settings_of_this_computer() {
     daemon.stop();
     let tmp = std::mem::replace(&mut daemon.tmp, DaemonGuard::new_temp());
     let daemon = DaemonGuard::start_in(tmp, as_it_was());
-    let expected = json!({ "name": "Küche 2", "look": "dark", "folder": "", "paused": false });
+    let expected = json!({
+        "name": "Küche 2", "look": "dark", "folder": "", "paused": false,
+        "startAtLogin": false, "icon": false,
+    });
     assert_eq!(set(&daemon, json!({})), Ok(expected.clone()));
     break_config(&daemon);
     let error = set(&daemon, json!({ "look": "light" })).expect_err("not saved");

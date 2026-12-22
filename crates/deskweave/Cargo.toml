@@ -9,7 +9,7 @@ publish = false
 
 [features]
 default = ["full"]
-full = ["mdns", "clipboard", "files", "kvm", "kvm-portal", "notifications"]
+full = ["mdns", "clipboard", "files", "kvm", "kvm-portal", "notifications", "icon"]
 mdns = ["dep:simple-dns"]
 clipboard = [
     "dep:x11rb", "x11rb/xfixes",
@@ -26,6 +26,8 @@ kvm = [
 # GNOME and KDE on Wayland. Does nothing on macOS.
 kvm-portal = ["kvm", "input-emulation/libei", "input-capture/libei"]
 notifications = ["dep:zbus"]
+# In the Linux panel. Does nothing on macOS.
+icon = ["dep:zbus"]
 
 [dependencies]
 deskweave-core = { path = "../deskweave-core", version = "0.1.0" }

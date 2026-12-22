@@ -82,7 +82,7 @@ trap cleanup EXIT
 start() {
   local dir="${TMP}/$1"
   mkdir -p "${dir}"
-  env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE -u DBUS_SESSION_BUS_ADDRESS \
+  env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent \
     DESKWEAVE_RUNTIME_DIR="${dir}/run" DESKWEAVE_CONFIG_DIR="${dir}/config" \
     DESKWEAVE_DATA_DIR="${dir}/data" DESKWEAVE_DISCOVERY_TARGETS="" \
     ${2:+DESKWEAVE_UDP_PORT="$((17160 + $2))"} ${2:+DESKWEAVE_MDNS_PORT="$((15353 + $2))"} \

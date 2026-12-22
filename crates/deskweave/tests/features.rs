@@ -11,7 +11,10 @@ use common::{DaemonGuard, DaemonOptions};
 use deskweave_core::ipc::ErrorCode;
 use serde_json::{Map, Value, json};
 
-#[cfg(any(feature = "clipboard", all(feature = "kvm", target_os = "linux")))]
+#[cfg(any(
+    feature = "clipboard",
+    all(any(feature = "kvm", feature = "icon"), target_os = "linux")
+))]
 const ID: &str = "0123456789abcdef0123456789abcdef";
 
 fn state(d: &DaemonGuard, id: &str) -> String {
@@ -89,6 +92,51 @@ fn mdns_turns_off_and_on_while_running() {
     assert_eq!(state(&d, "mdns"), "paused");
     assert!(cli(&d, "pause off").0);
     assert!(running());
+}
+
+/// Coming from an older version, a switch that is on from the start must not be taken for an old one.
+#[test]
+#[cfg(all(feature = "icon", target_os = "linux"))]
+fn the_icon_stays_on_and_is_no_right_of_a_device() {
+    let tmp = DaemonGuard::new_temp();
+    let [config, data, run] = ["config", "data", "run"].map(|d| tmp.path().join(d));
+    common::peer::write_trusted(&data, ID, "desktop", None);
+    fs::create_dir(&config).expect("mkdir");
+    let old = json!({ "mdns": true, "clipboard": { "sync": true } });
+    fs::write(config.join("config.json"), old.to_string()).expect("write config");
+    let start = |tmp| {
+        let opts = DaemonOptions {
+            mdns: true, // keeps the helper from writing its own config
+            mdns_port: Some(common::free_udp_port()),
+            ..DaemonOptions::default()
+        };
+        DaemonGuard::start_with_dirs(tmp, opts, config.clone(), data.clone(), run.clone())
+    };
+    let mut d = start(tmp);
+    let own = std::mem::replace(&mut d.tmp, DaemonGuard::new_temp());
+    d.stop();
+    let d = start(DaemonGuard::new_temp());
+    assert_eq!(state(&d, "icon"), "on");
+    assert_eq!(d.saved_choice(ID), json!(["clipboard"]));
+    assert_eq!(
+        d.find_device(ID).expect("it")["features"]["icon"],
+        json!(null)
+    );
+    let (ok, text) = cli(&d, &format!("allow {ID} icon"));
+    assert_eq!(
+        (ok, text.as_str()),
+        (false, "error: 'icon' is not for one device")
+    );
+
+    assert_eq!(cli(&d, "feature off icon"), (true, "icon off".to_owned()));
+    let saved = fs::read_to_string(config.join("config.json")).expect("read");
+    let saved: Value = serde_json::from_str(&saved).expect("json");
+    assert_eq!(
+        (&saved["icon"], &saved["mdns"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(cli(&d, "feature on icon"), (true, "icon on".to_owned()));
+    drop((d, own));
 }
 
 /// A daemon that knows one paired computer, which is away.
@@ -185,6 +233,7 @@ fn a_policy_locks_features_off() {
     let policy = policy.join("policy.json");
     let off = [
         "mdns",
+        "icon",
         "clipboard",
         "files-receive",
         "files-send",
@@ -244,6 +293,10 @@ fn a_policy_locks_features_off() {
     let status = d.ipc_call("status", Map::new()).result.expect("status");
     assert_eq!(status["clipboard"]["sync"], false);
     assert_eq!(status["mdns"], false);
+    if cfg!(all(feature = "icon", target_os = "linux")) {
+        let expected = format!("error: feature 'icon' {locked}");
+        assert_eq!(cli(&d, "feature on icon"), (false, expected));
+    }
     assert!(
         d.stderr_text()
             .contains("unknown feature: \"from-the-future\"")
@@ -350,4 +403,72 @@ fn a_policy_that_cannot_be_trusted_locks_everything() {
         assert_eq!(entry["why"], json!(why));
     }
     assert!(d.stderr_text().contains("every feature is off: the policy"));
+}
+
+/// Only a file changes: nothing is started or ended.
+#[test]
+fn starting_at_login_is_one_file_that_the_command_reads_back() {
+    let daemon = DaemonGuard::start(DaemonOptions::default());
+    let login = |args: &[&str]| {
+        let out = daemon.run_cli(&[&["login"], args].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).expect("utf8")
+    };
+    let file = if cfg!(target_os = "macos") {
+        "Library/LaunchAgents/io.github.henildevs.deskweave.plist"
+    } else {
+        ".config/autostart/deskweave.desktop"
+    };
+    let file = daemon.tmp.path().join(file);
+    assert_eq!(login(&[]), "start at login: off\n");
+    assert!(!file.exists());
+    assert_eq!(login(&["on"]), "start at login: on\n");
+    let text = fs::read_to_string(&file).expect("read");
+    assert!(text.contains(common::DAEMON_BIN), "{text}");
+    fs::write(&file, text.replace("deskweaved", "another")).expect("write");
+    assert_eq!(login(&[]), "start at login: off\n");
+    assert_eq!(login(&["off"]), "start at login: off\n");
+    assert!(!file.exists());
+
+    // The same for the window, and the icon.
+    let set = |name: &str, value: serde_json::Value| {
+        daemon.ipc_call("settings", Map::from_iter([(name.to_owned(), value)]))
+    };
+    let answer = set("startAtLogin", json!(true)).result.expect("settings");
+    assert_eq!(answer["startAtLogin"], true);
+    assert_eq!(answer["icon"], false, "as the test's daemon has it");
+    assert!(file.exists());
+    let icon = set("icon", json!(true));
+    if cfg!(all(feature = "icon", target_os = "linux")) {
+        assert_eq!(icon.result.expect("settings")["icon"], true);
+        let config = fs::read_to_string(daemon.config_dir.join("config.json"));
+        assert!(config.expect("read").contains("\"icon\": true"));
+    } else {
+        assert!(!icon.ok, "it is not built in");
+    }
+    for name in ["startAtLogin", "icon"] {
+        assert!(!set(name, json!("yes")).ok, "{name}");
+    }
+
+    // A file lies where the folder goes.
+    let folder = file.parent().expect("a folder");
+    fs::remove_dir_all(folder).expect("remove");
+    fs::write(folder, "").expect("write");
+    let refused = set("startAtLogin", json!(true)).error.expect("an error");
+    assert_eq!(refused.why.as_deref(), Some("not_saved"));
+    assert_eq!(login(&[]), "start at login: off\n");
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn the_entry_for_the_login_goes_to_the_users_own_config_folder() {
+    let tmp = DaemonGuard::new_temp();
+    let own = tmp.path().join("own");
+    let daemon = DaemonGuard::start(DaemonOptions {
+        env: vec![("XDG_CONFIG_HOME", own.display().to_string())],
+        ..DaemonOptions::default()
+    });
+    assert!(daemon.run_cli(&["login", "on"]).status.success());
+    assert!(own.join("autostart/deskweave.desktop").exists());
+    assert!(!daemon.tmp.path().join(".config").exists());
 }

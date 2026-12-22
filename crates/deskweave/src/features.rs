@@ -16,6 +16,7 @@ use crate::packet;
 use crate::trust::{TrustStore, TrustedDevice};
 
 pub const MDNS: &str = "mdns";
+pub const ICON: &str = "icon";
 pub const CLIPBOARD: &str = "clipboard";
 pub const CLIPBOARD_IMAGES: &str = "clipboard-images";
 pub const FILES_RECEIVE: &str = "files-receive";
@@ -29,12 +30,14 @@ pub struct Feature {
     /// The key of its settings in `config.json`. What a feature needs is in the same one.
     pub section: &'static str,
     pub(crate) built: bool,
+    /// It belongs to no device: it has a switch for the whole computer, and is on from the start.
+    pub global: bool,
     pub(crate) needs: &'static [&'static str],
     /// The packet types that a device may send, or get, if it may use this. No other one passes.
     pub(crate) incoming: &'static [&'static str],
     pub(crate) outgoing: &'static [&'static str],
     /// Where a module looks whether it runs. The default is the one of [`Config`].
-    switch: fn(&mut Config) -> &mut bool,
+    pub(crate) switch: fn(&mut Config) -> &mut bool,
 }
 
 const CLIPBOARD_TYPES: &[&str] = &[packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_CONNECT];
@@ -59,15 +62,27 @@ pub(crate) static FEATURES: &[Feature] = &[
         id: MDNS,
         section: "mdns",
         built: cfg!(feature = "mdns"),
+        global: true,
         needs: &[],
         incoming: &[],
         outgoing: &[],
         switch: |c| &mut c.mdns,
     },
     Feature {
+        id: ICON,
+        section: "icon",
+        built: cfg!(all(feature = "icon", target_os = "linux")),
+        global: true,
+        needs: &[],
+        incoming: &[],
+        outgoing: &[],
+        switch: |c| &mut c.icon,
+    },
+    Feature {
         id: CLIPBOARD,
         section: "clipboard",
         built: cfg!(feature = "clipboard"),
+        global: false,
         needs: &[],
         incoming: CLIPBOARD_TYPES,
         outgoing: CLIPBOARD_TYPES,
@@ -77,6 +92,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         id: CLIPBOARD_IMAGES,
         section: "clipboard",
         built: cfg!(feature = "clipboard"),
+        global: false,
         needs: &[CLIPBOARD],
         incoming: &[packet::TYPE_CLIPBOARD_FILE],
         outgoing: &[packet::TYPE_CLIPBOARD_FILE],
@@ -86,6 +102,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         id: FILES_RECEIVE,
         section: "files",
         built: cfg!(feature = "files"),
+        global: false,
         needs: &[],
         incoming: &[packet::TYPE_SHARE, packet::TYPE_SHARE_UPDATE],
         outgoing: &[],
@@ -95,6 +112,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         id: FILES_SEND,
         section: "files",
         built: cfg!(feature = "files"),
+        global: false,
         needs: &[],
         incoming: &[],
         outgoing: &[packet::TYPE_SHARE],
@@ -104,6 +122,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         id: KVM_RECEIVE,
         section: "kvm",
         built: cfg!(feature = "kvm"),
+        global: false,
         needs: &[],
         incoming: KVM_DRIVE_TYPES,
         outgoing: KVM_DRIVEN_TYPES,
@@ -114,6 +133,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         section: "kvm",
         // On a Mac it comes with plan 04c.
         built: cfg!(all(feature = "kvm", target_os = "linux")),
+        global: false,
         needs: &[],
         incoming: KVM_DRIVEN_TYPES,
         outgoing: KVM_DRIVE_TYPES,
@@ -123,6 +143,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         id: NOTIFICATIONS_RECEIVE,
         section: "notifications",
         built: cfg!(feature = "notifications"),
+        global: false,
         needs: &[],
         incoming: &[packet::TYPE_NOTIFICATION],
         outgoing: &[
@@ -234,8 +255,8 @@ pub enum Policy {
 /// The features that this program has.
 #[derive(Default)]
 pub struct Features {
-    /// The user's settings, as saved. A policy never changes them. Of the switches only `mdns`
-    /// counts: the others are those of an older version, see [`Self::old_switches`].
+    /// The user's settings, as saved. A policy never changes them. Of the switches only
+    /// the global ones count: the others are those of an older version, see [`Self::old_switches`].
     stored: RefCell<Config>,
     policy: Policy,
 }
@@ -256,6 +277,11 @@ pub fn allowed_there(incoming: &HashSet<String>, outgoing: &HashSet<String>) -> 
             || f.incoming.iter().any(|t| outgoing.contains(*t))
     };
     FEATURES.iter().filter(lists).map(|f| f.id).collect()
+}
+
+/// Those with a switch for the whole computer.
+pub fn global() -> impl Iterator<Item = &'static str> {
+    FEATURES.iter().filter(|f| f.global).map(|f| f.id)
 }
 
 pub fn has(device: &TrustedDevice, id: &str) -> bool {
@@ -314,8 +340,8 @@ impl Features {
     pub fn config(&self, trust: &TrustStore) -> Config {
         let mut config = self.stored();
         for f in FEATURES {
-            let runs = if f.id == MDNS {
-                config.mdns && self.check(f.id).is_ok()
+            let runs = if f.global {
+                *(f.switch)(&mut config) && self.check(f.id).is_ok()
             } else {
                 trust.iter().any(|device| self.allows(device, f.id))
             };
@@ -356,7 +382,8 @@ impl Features {
     /// Whether the feature can be used now. Without the pause: [`Self::usable`].
     pub fn check(&self, id: &str) -> Result<&'static Feature, Refusal> {
         let f = self.usable(id)?;
-        if self.is_paused() {
+        // The icon stays: its menu is the way back.
+        if self.is_paused() && id != ICON {
             let msg = "everything is off for now; to go on, type:  deskweave pause off";
             let why = Some("paused");
             return Err(Refusal(ErrorCode::BadState, msg.to_owned(), why));
@@ -381,11 +408,13 @@ impl Features {
     pub fn choose(&self, word: &str, on: bool) -> Result<Vec<&'static str>, Refusal> {
         let ids = match WORDS.iter().find(|w| w.word == word) {
             Some(word) => word.features.to_vec(),
-            None if word == MDNS => {
-                let msg = "'mdns' is not for one device".to_owned();
-                return Err(Refusal(ErrorCode::BadArgs, msg, None));
-            }
-            None => vec![find(word)?.id],
+            None => match find(word)? {
+                f if f.global => {
+                    let msg = format!("'{word}' is not for one device");
+                    return Err(Refusal(ErrorCode::BadArgs, msg, None));
+                }
+                f => vec![f.id],
+            },
         };
         if !on {
             return Ok(ids);
@@ -412,7 +441,7 @@ impl Features {
     /// settings without them. A policy does not count: its lock may be lifted later.
     pub fn old_switches(&self) -> (Vec<&'static Feature>, Config) {
         let mut config = self.stored();
-        let old = FEATURES.iter().filter(|f| f.id != MDNS);
+        let old = FEATURES.iter().filter(|f| !f.global);
         let on = old.filter(|f| std::mem::take((f.switch)(&mut config)));
         (on.collect(), config)
     }
@@ -459,7 +488,7 @@ impl Features {
     /// The state of each feature for one device.
     pub fn of_device(&self, device: &TrustedDevice) -> Value {
         let mut states = json!({});
-        for f in FEATURES.iter().filter(|f| f.id != MDNS) {
+        for f in FEATURES.iter().filter(|f| !f.global) {
             states[f.id] = json!(self.state(f, std::iter::once(device)));
         }
         states
@@ -478,15 +507,16 @@ impl Features {
 
     /// The answer of the control command `features`: on is what at least one device may use.
     pub fn list(&self, trust: &TrustStore) -> Value {
-        let mdns = self.stored.borrow().mdns;
-        let entry = |f: &Feature| {
-            let on = match f.id {
-                MDNS => mdns,
-                id => trust.iter().any(|device| has(device, id)),
+        let mut config = self.stored();
+        let mut entry = |f: &Feature| {
+            let on = if f.global {
+                *(f.switch)(&mut config)
+            } else {
+                trust.iter().any(|device| has(device, f.id))
             };
             let state = match self.state(f, trust.iter()) {
-                "off" if f.id == MDNS && mdns && self.is_paused() => "paused",
-                "off" if f.id == MDNS && mdns => "on",
+                "off" if f.global && on && self.check(f.id).is_err() => "paused",
+                "off" if f.global && on => "on",
                 state => state,
             };
             let devices = trust.iter().filter(|device| self.allows(device, f.id));
@@ -502,7 +532,7 @@ impl Features {
         };
         let choice = |w: &Word| json!({ "word": w.word, "text": w.text, "features": w.features });
         json!({
-            "features": FEATURES.iter().map(entry).collect::<Vec<_>>(),
+            "features": FEATURES.iter().map(&mut entry).collect::<Vec<_>>(),
             "choices": WORDS.iter().map(choice).collect::<Vec<_>>(),
         })
     }
@@ -539,22 +569,19 @@ mod tests {
         let mut defaults = Config::default();
         for f in FEATURES {
             let default = *(f.switch)(&mut defaults);
-            assert_eq!(default, f.id == MDNS, "default of {}", f.id);
+            assert_eq!(default, f.global, "default of {}", f.id);
             for need in f.needs {
                 assert_eq!(find(need).expect("known").section, f.section);
             }
             let words = WORDS.iter().filter(|w| w.features.contains(&f.id)).count();
-            assert_eq!(words, usize::from(f.id != MDNS), "words for {}", f.id);
+            assert_eq!(words, usize::from(!f.global), "words for {}", f.id);
         }
     }
 
     #[test]
     fn a_pause_lets_no_feature_through() {
-        let ids: Vec<_> = FEATURES
-            .iter()
-            .map(|f| f.id)
-            .filter(|id| *id != MDNS)
-            .collect();
+        let ids = FEATURES.iter().filter(|f| !f.global).map(|f| f.id);
+        let ids: Vec<_> = ids.collect();
         let trust = paired(&[("a", &ids)]);
         let device = trust.get("a").expect("paired");
         for paused in [false, true] {
@@ -568,8 +595,12 @@ mod tests {
                 assert_eq!(f.allows(device, id), !paused, "{id}");
                 assert_eq!(state(&list, id), if paused { "paused" } else { "on" });
             }
+            // The icon stays: its menu ends the pause.
+            let icon = f.usable(ICON).is_ok();
+            assert_eq!(state(&list, ICON), if icon { "on" } else { "not-built" });
             let nothing = Config {
                 mdns: false,
+                icon,
                 ..config
             };
             assert!(!paused || f.config(&trust) == nothing);
@@ -705,10 +736,10 @@ mod tests {
                 f.choose("nope", on).expect_err("unknown").0,
                 ErrorCode::NotFound
             );
-            assert_eq!(
-                f.choose(MDNS, on).expect_err("no choice").0,
-                ErrorCode::BadArgs
-            );
+            for global in [MDNS, ICON] {
+                let refusal = f.choose(global, on).expect_err("no choice");
+                assert_eq!(refusal.0, ErrorCode::BadArgs);
+            }
         }
         assert_eq!(f.choose(CLIPBOARD_IMAGES, true), both, "with what it needs");
         assert_eq!(

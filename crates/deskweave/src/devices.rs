@@ -1113,10 +1113,7 @@ mod tests {
         // Notifications ask the phone again from a task.
         let local = tokio::task::LocalSet::new();
         let _in_it = local.enter();
-        for feature in FEATURES
-            .iter()
-            .filter(|f| f.built && f.id != features::MDNS)
-        {
+        for feature in FEATURES.iter().filter(|f| f.built && !f.global) {
             let id = feature.id;
             assert!(
                 !feature.incoming.is_empty() || !feature.outgoing.is_empty(),

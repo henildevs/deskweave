@@ -878,6 +878,15 @@ impl Files {
         Ok(())
     }
 
+    /// What has not ended: its number, the device, and whether it comes from there.
+    pub fn moving(&self) -> Vec<(u64, String, bool)> {
+        let mut state = self.state.borrow_mut();
+        state.end_overdue(self.batch_gap);
+        let active = state.transfers.iter().filter(|t| t.progress.is_active());
+        let about = |t: &Transfer| (t.id, t.device.clone(), t.direction == In);
+        active.map(about).collect()
+    }
+
     /// The newest received text, if it is still in the list.
     pub fn text(&self) -> Option<String> {
         let state = self.state.borrow();

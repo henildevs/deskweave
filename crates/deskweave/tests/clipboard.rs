@@ -1386,8 +1386,11 @@ fn turning_off_and_on_leaks_nothing() {
     for i in 0..10 {
         round(&format!("round {i}"));
     }
-    let after = settled();
-    assert_eq!((after.0, after.1), (before.0, before.1), "threads, files");
+    // The daemon may still have the connection of the last command. A leak never goes away.
+    let after = common::until_some("no more threads and files than before", || {
+        let now = usage();
+        (now.0 <= before.0 && now.1 <= before.1).then_some(now)
+    });
     assert!(
         after.2 <= before.2 + 64,
         "KiB: {} then {}",

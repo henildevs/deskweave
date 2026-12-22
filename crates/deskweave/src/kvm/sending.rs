@@ -640,16 +640,23 @@ impl KvmManager {
         }
     }
 
+    /// "home", or with the other device "driving" or "driven".
+    pub(super) fn pointer(&self) -> (&'static str, Option<&str>) {
+        match (&self.sending.driving, &self.sending.driven) {
+            (Some(d), _) => ("driving", Some(&d.device)),
+            (None, Some(d)) => ("driven", Some(&d.device)),
+            (None, None) => ("home", None),
+        }
+    }
+
     pub(super) fn sending_status(&self, status: &mut Value) {
         let s = &self.sending;
-        let (state, device, route) = if let Some(d) = &s.driving {
-            ("driving", Some(&d.device), Some(d.drive.route()))
-        } else if let Some(d) = &s.driven {
-            let peer = self.peers.get(&d.device);
-            let route = peer.and_then(|peer| peer.receiver.active_route());
-            ("driven", Some(&d.device), route)
+        let (state, device) = self.pointer();
+        let route = if let Some(d) = &s.driving {
+            Some(d.drive.route())
         } else {
-            ("home", None, None)
+            let peer = s.driven.as_ref().and_then(|d| self.peers.get(&d.device));
+            peer.and_then(|peer| peer.receiver.active_route())
         };
         let lane_up = s.driving.as_ref().is_some_and(|d| d.drive.lane_up());
         status["send"] = json!(s.config.send);
@@ -672,6 +679,8 @@ impl KvmManager {
 mod tests {
     use std::rc::Rc;
     use std::time::Duration;
+
+    use tokio::sync::{mpsc, oneshot};
 
     use super::super::capture::tests::Recorder;
     use super::super::lane::LaneKey;
@@ -779,6 +788,31 @@ mod tests {
             let left = self.sent_types().iter().filter(|t| *t == "leave").count();
             assert_eq!(left, usize::from(leave), "{case}");
         }
+    }
+
+    /// The way of the icon's menu, and what the icon hears of it.
+    #[tokio::test]
+    async fn the_user_can_ask_for_the_pointer() {
+        let Home { rig, capture, .. } = Home::driving().await;
+        let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+        let (_event_tx, event_rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let pointer = service::Pointer::default();
+        let mut changed = rig.mgr.changes.subscribe();
+        let show = Rc::clone(&pointer);
+        let user = async {
+            let (status, _answer) = oneshot::channel();
+            assert!(ctl_tx.send(KvmCtl::Status(status)).is_ok());
+            changed.changed().await.expect("open");
+            assert_eq!(*pointer.borrow(), ("driving", Some(PEER.to_owned())));
+            assert!(ctl_tx.send(KvmCtl::GoHome).is_ok());
+            while *pointer.borrow() != ("home", None) {
+                changed.changed().await.expect("open");
+            }
+            assert_eq!(capture.take(), ["stop Right 0.25"]);
+            drop(stop_tx);
+        };
+        tokio::join!(service::run(rig.mgr, event_rx, ctl_rx, stop_rx, show), user);
     }
 
     #[tokio::test]

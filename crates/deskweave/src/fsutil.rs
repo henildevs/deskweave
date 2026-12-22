@@ -14,16 +14,20 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// [`replace`] in a folder that is only ours, and private too.
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        ensure_private_dir(parent)?;
+    }
+    replace(path, bytes)
+}
+
 /// Atomically writes `bytes` to `path` with mode `0600`.
 /// Writes `<path>.tmp`, calls `sync_all`, renames over `path`, then `sync_all`s the parent folder.
-pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
     })?;
-    if !parent.as_os_str().is_empty() {
-        ensure_private_dir(parent)?;
-    }
-
     let tmp_path = temp_path(path);
     let write_res = (|| -> io::Result<()> {
         let mut file = OpenOptions::new()

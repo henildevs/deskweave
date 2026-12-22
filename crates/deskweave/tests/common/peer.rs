@@ -364,7 +364,8 @@ impl RawLinkPeer {
                 let mut reader = BufReader::new(r);
 
                 let (id, name) = (&id_owned, &name_owned);
-                let enc = Packet::encrypted_identity(id, name, "desktop", &capabilities);
+                let kind = if name == "Pixel" { "phone" } else { "desktop" };
+                let enc = Packet::encrypted_identity(id, name, kind, &capabilities);
                 let _ = w.write_all(&packet::encode(&enc)).await;
                 let _ = w.flush().await;
 

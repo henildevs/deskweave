@@ -296,8 +296,8 @@ tap_text() {
 }
 
 # Step 1: Start deskweaved
-echo "Step 1: Starting deskweaved (mdns off, UDP off, TCP 1716, DESKWEAVE_LOG=deskweave=debug)"
-printf '{"mdns": false}\n' > "${DESKWEAVE_CONFIG_DIR}/config.json"
+echo "Step 1: Starting deskweaved (mdns off, icon off, UDP off, TCP 1716, DESKWEAVE_LOG=deskweave=debug)"
+printf '{"mdns": false, "icon": false}\n' > "${DESKWEAVE_CONFIG_DIR}/config.json"
 chmod 600 "${DESKWEAVE_CONFIG_DIR}/config.json"
 start_deskweaved
 DW_NAME="$(dw_device_name)"

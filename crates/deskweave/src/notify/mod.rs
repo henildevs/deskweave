@@ -824,7 +824,7 @@ fn start(ctx: &LinkContext, limits: PayloadLimits, icons: PathBuf) {
     let all = &mut registry.notifications;
     all.problem = None;
     #[cfg(target_os = "linux")]
-    let pop_ups = match linux::bus_path() {
+    let pop_ups = match crate::dbus::bus_path() {
         Ok(bus) => {
             let (registry, wake) = (Rc::clone(&ctx.registry), Rc::clone(&all.store.wake));
             Some(tokio::task::spawn_local(linux::run(registry, wake, bus)))

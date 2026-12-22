@@ -2,8 +2,10 @@
 
 #![allow(dead_code)] // Shared across multiple integration test binaries; each uses a subset.
 
-#[cfg(all(target_os = "linux", feature = "notifications"))]
+#[cfg(all(target_os = "linux", any(feature = "notifications", feature = "icon")))]
 pub mod desktop;
+#[cfg(all(target_os = "linux", feature = "icon"))]
+pub mod panel;
 pub mod peer;
 pub mod watcher;
 
@@ -38,12 +40,16 @@ pub struct DaemonOptions {
     pub discovery_targets_unset: bool,
     pub mdns: bool,
     pub mdns_port: Option<u16>,
+    /// The icon in the panel. Off, so that its pop-ups are not in the way of other tests.
+    pub icon: bool,
     pub log_filter: Option<String>,
     pub test_mode: bool,
     pub pair_timeout_ms: Option<u64>,
     pub payload_port_min: Option<u16>,
     pub payload_port_max: Option<u16>,
     pub payload_timeout_ms: Option<u64>,
+    /// Another copy of the daemon.
+    pub program: Option<PathBuf>,
     /// More variables for the daemon.
     pub env: Vec<(&'static str, String)>,
     pub device_name: Option<String>,
@@ -67,12 +73,14 @@ impl Default for DaemonOptions {
             // never bind port 5353 or collide with the parallel budget.sh run.
             mdns: false,
             mdns_port: None,
+            icon: false,
             log_filter: None,
             test_mode: true,
             pair_timeout_ms: None,
             payload_port_min: None,
             payload_port_max: None,
             payload_timeout_ms: None,
+            program: None,
             env: Vec::new(),
             device_name: None,
             wayland_display: None,
@@ -125,6 +133,9 @@ impl DaemonGuard {
             if !opts.mdns {
                 body.insert("mdns".to_owned(), serde_json::json!(false));
             }
+            if !opts.icon {
+                body.insert("icon".to_owned(), serde_json::json!(false));
+            }
             fs::write(
                 config_dir.join("config.json"),
                 serde_json::to_vec(&body).expect("serialize config"),
@@ -133,7 +144,7 @@ impl DaemonGuard {
         }
 
         let log_filter = opts.log_filter.as_deref().unwrap_or("debug");
-        let mut cmd = Command::new(DAEMON_BIN);
+        let mut cmd = Command::new(opts.program.unwrap_or_else(|| DAEMON_BIN.into()));
         cmd.env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &config_dir)
             .env("DESKWEAVE_DATA_DIR", &data_dir)

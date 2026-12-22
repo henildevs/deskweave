@@ -27,16 +27,19 @@ use crate::changes;
 use crate::clipboard::controller::ClipboardController;
 use crate::devices::{DeviceEntry, LinkMsg, Registry};
 use crate::discovery;
-use crate::features::{self, Features, Reason, Refusal, WORDS};
+use crate::features::{self, Feature, Features, Reason, Refusal, WORDS};
 #[cfg(feature = "files")]
 use crate::files::Files;
 use crate::fsutil;
+#[cfg(all(feature = "icon", target_os = "linux"))]
+use crate::icon;
 use crate::identity::{self, Config};
 #[cfg(feature = "kvm")]
 use crate::kvm::parse_edge;
 #[cfg(feature = "kvm")]
 use crate::kvm::service::KvmService;
 use crate::link::{self, CALL_AGAIN_AFTER, LinkContext, ReadLine, read_line_limited};
+use crate::login::Login;
 #[cfg(feature = "mdns")]
 use crate::mdns::{self, Mdns};
 use crate::netif::{self, Adapter};
@@ -209,6 +212,7 @@ impl ShutdownSignal {
 struct AppState {
     started: Instant,
     config_dir: PathBuf,
+    login: Login,
     features: Rc<Features>,
     /// Held while something is being changed: one change at a time.
     changing: tokio::sync::Mutex<()>,
@@ -216,6 +220,9 @@ struct AppState {
     watchers: Rc<()>,
     /// Tells the watcher that is a window to come to the front. Gone with that watcher.
     window: RefCell<Weak<Notify>>,
+    /// The program of the window that we have started.
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    window_runs: std::cell::Cell<bool>,
     /// The settings that the modules have now.
     applied: RefCell<Config>,
     tcp_port: u16,
@@ -664,7 +671,19 @@ fn with_warning(mut result: Value, warning: Option<Reason>) -> Value {
     result
 }
 
-/// The `feature` command: takes a feature from all devices, or turns `mdns` on or off.
+/// Turns a feature on or off that belongs to no device.
+async fn switch_global(app: &AppState, f: &Feature, on: bool) -> Result<Option<Reason>, Refusal> {
+    if on {
+        app.features.check(f.id)?;
+    }
+    let switch = |config: &mut Config| {
+        *(f.switch)(config) = on;
+        Ok(())
+    };
+    change_section(app, f.section, on, &switch).await
+}
+
+/// The `feature` command: takes a feature from all devices, or turns a global one on or off.
 async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value, Refusal> {
     let bad_args = |name| Refusal(ErrorCode::BadArgs, missing(name), None);
     let id = req.args.get("id").and_then(Value::as_str);
@@ -673,15 +692,9 @@ async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value
     let on = on.ok_or_else(|| bad_args("on"))?;
 
     let registry = &app.link_ctx.registry;
-    let warning = if id == features::MDNS {
-        if on {
-            app.features.check(id)?;
-        }
-        let switch = |config: &mut Config| {
-            config.mdns = on;
-            Ok(())
-        };
-        change_section(app, id, on, &switch).await?
+    let global = features::find(id).ok().filter(|f| f.global);
+    let warning = if let Some(f) = global {
+        switch_global(app, f, on).await?
     } else {
         let ids = app.features.choose(id, on)?;
         if on {
@@ -831,7 +844,21 @@ async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Value, R
     if req.args.len() > 1 {
         return Err(bad_args("change one setting per request".to_owned()));
     }
-    if let Some((what, value)) = req.args.iter().next() {
+    let mut warning = None;
+    if let Some(on) = req.args.get("icon") {
+        let on = on.as_bool().ok_or_else(|| bad_args(missing("icon")))?;
+        warning = switch_global(app, features::find(features::ICON)?, on).await?;
+    } else if let Some(on) = req.args.get("startAtLogin") {
+        let on = on.as_bool();
+        let on = on.ok_or_else(|| bad_args(missing("startAtLogin")))?;
+        let refused = |e| Refusal(ErrorCode::BadState, e, Some("not_saved"));
+        app.login.set(on).map_err(refused)?;
+        app.link_ctx
+            .registry
+            .borrow()
+            .changes
+            .mark(changes::SETTINGS);
+    } else if let Some((what, value)) = req.args.iter().next() {
         let text = value.as_str().unwrap_or_default().trim();
         let section = match what.as_str() {
             "name" if !text.is_empty() && packet::sanitize_name(text) == text => "deviceName",
@@ -871,12 +898,14 @@ async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Value, R
         "name": name,
         "look": config.look,
         "folder": config.files.folder,
+        "startAtLogin": app.login.is_on(),
+        "icon": config.icon,
         "paused": config.paused,
     });
     if config.name != *name {
         settings["newName"] = json!(config.name);
     }
-    Ok(settings)
+    Ok(with_warning(settings, warning))
 }
 
 /// The `pause` command.
@@ -1227,6 +1256,121 @@ fn start_watching(req: &ipc::Request, app: &AppState) -> Result<(Rc<()>, Rc<Noti
         *app.window.borrow_mut() = Rc::downgrade(&front);
     }
     Ok((Rc::clone(&app.watchers), front))
+}
+
+#[cfg(all(feature = "icon", target_os = "linux"))]
+fn icon_view(app: &AppState) -> Option<icon::View> {
+    if !app.applied.borrow().icon {
+        return None;
+    }
+    let registry = app.link_ctx.registry.borrow();
+    let name = |id: &str| registry.shown_name(id).unwrap_or("?").to_owned();
+    // Always in the same order.
+    let here = registry.trust.iter().map(|device| &*device.device_id);
+    let here = here.filter(|id| registry.has_link(id));
+    let requests = registry.devices.values();
+    let requests = requests.filter(|d| d.pairing.state() == PairState::RequestedByPeer);
+    let requests = requests.map(|device| icon::Request {
+        key: (
+            device.id.clone(),
+            device.pairing.pending_code().unwrap_or_default().to_owned(),
+        ),
+        name: device.name.clone(),
+        is_phone: features::PHONES.contains(&&*device.device_type),
+    });
+    // Without both features nothing is added below.
+    #[cfg_attr(not(any(feature = "kvm", feature = "files")), allow(unused_mut))]
+    let mut view = icon::View {
+        requests: requests.collect(),
+        paused: app.features.is_paused(),
+        connected: here.map(name).collect(),
+        window: window_program().is_some(),
+        ..icon::View::default()
+    };
+    #[cfg(feature = "kvm")]
+    if let Ok(kvm) = &app.kvm {
+        let (state, device) = &*kvm.pointer.borrow();
+        view.pointer = (state, device.as_deref().map(name).unwrap_or_default());
+    }
+    #[cfg(feature = "files")]
+    if let Ok(files) = &app.files {
+        let moving = files.moving().into_iter();
+        let moving = moving.map(|(id, device, comes)| (id, name(&device), comes));
+        view.moving = moving.collect();
+    }
+    Some(view)
+}
+
+#[cfg(all(feature = "icon", target_os = "linux"))]
+fn icon_pressed(app: &Rc<AppState>, shutdown: &ShutdownSignal, press: icon::Press) {
+    match press {
+        icon::Press::GoHome =>
+        {
+            #[cfg(feature = "kvm")]
+            if let Ok(kvm) = &app.kvm {
+                kvm.go_home();
+            }
+        }
+        icon::Press::Stop(_id) => {
+            #[cfg(feature = "files")]
+            if let Ok(files) = &app.files {
+                // It may have ended in this moment.
+                let _ = files.cancel(_id);
+            }
+        }
+        icon::Press::Pause(on) => {
+            let app = Rc::clone(app);
+            tokio::task::spawn_local(async move {
+                match set_paused(&app, on).await {
+                    Ok(None) => {}
+                    Ok(Some(reason)) => warn!("{}", reason.text),
+                    Err(refusal) => warn!("{}", refusal.1),
+                }
+            });
+        }
+        icon::Press::Open => open_window(app),
+        icon::Press::Quit => shutdown.trigger(),
+    }
+}
+
+/// The program of the window. It lies next to this one, also after an update has replaced both.
+#[cfg(all(feature = "icon", target_os = "linux"))]
+fn window_program() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?.with_file_name("deskweave-ui");
+    program.is_file().then_some(program)
+}
+
+#[cfg(all(feature = "icon", target_os = "linux"))]
+fn open_window(app: &Rc<AppState>) {
+    if let Some(window) = app.window.borrow().upgrade() {
+        window.notify_one();
+        return;
+    }
+    // It has not said yet that it is there.
+    if app.window_runs.get() {
+        return;
+    }
+    let Some(program) = window_program() else {
+        return;
+    };
+    let null = std::process::Stdio::null;
+    let mut command = std::process::Command::new(program);
+    command.stdin(null()).stdout(null()).stderr(null());
+    // Before it starts, so that its end cannot be missed.
+    let started = signal(SignalKind::child()).and_then(|ended| Ok((ended, command.spawn()?)));
+    match started {
+        Ok((mut ended, mut window)) => {
+            app.window_runs.set(true);
+            let app = Rc::clone(app);
+            tokio::task::spawn_local(async move {
+                while matches!(window.try_wait(), Ok(None)) {
+                    ended.recv().await;
+                }
+                app.window_runs.set(false);
+            });
+        }
+        Err(e) => warn!("cannot open the window: {e}"),
+    }
 }
 
 async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, bool) {
@@ -1699,6 +1843,9 @@ async fn serve(
     let app = Rc::new(AppState {
         started: Instant::now(),
         config_dir,
+        login: Login::new(cfg.test_mode),
+        #[cfg(all(feature = "icon", target_os = "linux"))]
+        window_runs: std::cell::Cell::new(false),
         features,
         changing: tokio::sync::Mutex::new(()),
         watchers: Rc::default(),
@@ -1769,6 +1916,22 @@ async fn serve(
     tokio::task::spawn_local(follow_changes(Rc::clone(&app)));
 
     let shutdown = ShutdownSignal::default();
+
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    let icon = app.features.check(features::ICON).is_ok().then(|| {
+        let (app, shutdown) = (Rc::clone(&app), shutdown.clone());
+        tokio::task::spawn_local(async move {
+            let changes = app.link_ctx.registry.borrow().changes.clone();
+            let press = |press| icon_pressed(&app, &shutdown, press);
+            let stops = || shutdown.0.borrow().triggered;
+            let wait = std::env::var("DESKWEAVE_ICON_WAIT_MS").ok();
+            let wait = wait
+                .filter(|_| cfg.test_mode)
+                .and_then(|ms| ms.parse().ok());
+            let wait = wait.map(Duration::from_millis);
+            icon::run(&changes, || icon_view(&app), press, stops, wait).await;
+        })
+    });
 
     info!(
         "ready socket={} pid={} device={} tcp={} udp={}",
@@ -1841,6 +2004,13 @@ async fn serve(
         if let Some(mdns) = mdns {
             mdns.stop().await;
         }
+    }
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    if let Some(icon) = icon {
+        shutdown.trigger();
+        let changes = link_ctx.registry.borrow().changes.clone();
+        changes.mark(changes::SETTINGS);
+        let _ = tokio::time::timeout(2 * icon::TIME_TO_LEAVE, icon).await;
     }
     // Last: the disk can be slow, and the keys held on another computer had to come up first.
     app.link_ctx.registry.borrow_mut().save_last_seen();
