@@ -69,8 +69,8 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Deskweave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
 
 #### Capability lists
 
@@ -236,6 +236,49 @@ Sending:
 - Exactly `payloadSize` bytes are sent. If the file became shorter, or the transfer is stopped, the
   connection closes without a `close_notify`, so the receiver deletes its part.
 - An empty file is a packet without `payloadSize` and without a connection.
+
+### Notification packets
+
+Received only, while `notifications-receive` is on, and only from paired devices.
+
+#### `kdeconnect.notification`
+
+A device shows a notification, changed one, or took one away.
+
+| Field | Meaning |
+|---|---|
+| `id` | string of at most 1 024 bytes, or a whole number (KDE Connect on a computer). Without a usable one the packet is ignored. Notifications are told apart by device and `id` |
+| `isCancel` | `true`: it is gone there, so it goes here |
+| `appName`, `title` | one line, at most 100 and 200 characters. `appName` `Deskweave` is our own pop-up sent back, and is ignored |
+| `text` | at most 1 000 characters |
+| `ticker` | used as the text only if `title` and `text` are both empty |
+| `actions` | labels of buttons. The first 3 usable ones count, each at most 256 bytes; 40 characters are shown |
+| `requestReplyId` | string of at most 128 bytes: a reply can be sent |
+| `isClearable` | only `true` allows us to take it away on the phone |
+
+Other fields, and fields with a wrong type, are ignored. Text loses control characters, direction
+marks and other invisible characters, and longer text is cut with `…`. Links and markup stay the
+plain text that they are.
+
+- At most 50 notifications are kept per device, in memory only. The oldest goes first.
+- **Icons** (a payload) are not shown yet. We connect and close at once, because a phone otherwise
+  waits with an open port. This is done only for ports in the payload range.
+
+#### What we send
+
+Only to devices that list the type.
+
+| Packet | Body | When |
+|---|---|---|
+| `kdeconnect.notification.request` | `{"request": true}` | receiving is on and a paired link begins, or a linked device was just paired, or receiving is turned on: the phone answers with everything it shows. Phones are asked again 5 s later |
+| `kdeconnect.notification.request` | `{"request": false}` | receiving is turned off. The app ignores it today |
+| `kdeconnect.notification.request` | `{"cancel": "<id>"}` | the user dismissed a clearable one |
+| `kdeconnect.notification.action` | `{"key": "<id>", "action": "<label>"}` | the user pressed a button. The label is sent exactly as it came, and is the one that the user last saw |
+| `kdeconnect.notification.reply` | `{"requestReplyId": "<id>", "message": "<text>"}` | the user replied, with at most 5 000 characters. Each reply ID works once |
+
+A lost link keeps the list, but nobody can reply until the device lists the notification again. What
+a phone (a device that takes `kdeconnect.notification.reply`) has not listed again 10 s after the
+link began is gone there, and is removed here. Computers never list theirs again, so theirs stay.
 
 ### Limits and timeouts
 
