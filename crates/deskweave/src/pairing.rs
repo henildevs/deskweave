@@ -186,6 +186,9 @@ impl PairingMachine {
                 PairState::Requested | PairState::AcceptedByPeer => {
                     self.state = PairState::NotPaired;
                     self.verification = None;
+                    effects.push(PairEffect::LogInfo(format!(
+                        "\"{peer_name}\" ({peer_id}) said no to pairing"
+                    )));
                 }
                 PairState::RequestedByPeer => {
                     self.state = PairState::NotPaired;

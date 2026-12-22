@@ -133,6 +133,29 @@ fn a_watcher_hears_of_a_request_that_ran_out() {
     });
 }
 
+/// A window waits for this answer, before their yes and after it.
+#[test]
+fn a_watcher_hears_their_no() {
+    let daemon = DaemonGuard::start(DaemonOptions::default());
+    let mut watcher = Watcher::start(&daemon, json!({})).expect("watch");
+    let id = "c".repeat(32);
+    let cert = make_cert_with_cn(&id);
+    let peer = RawLinkPeer::connect(&daemon, &id, "Studio", common::capabilities(), cert);
+    daemon.wait_for_link(&id);
+    let state = || daemon.find_device(&id).expect("the device")["pair_state"].clone();
+    for said_yes in [false, true] {
+        call(&daemon, "pair", json!({ "id": id, "confirm": true })).expect("asked");
+        if said_yes {
+            peer.send(&Packet::pair_accept());
+            wait_until("their yes", || state() == "accepted_by_peer");
+        }
+        watcher.lines();
+        peer.send(&Packet::pair_reject());
+        watcher.hears("devices");
+        assert_eq!(state(), "not_paired");
+    }
+}
+
 #[cfg(feature = "files")]
 #[test]
 fn a_watcher_hears_of_a_batch_whose_next_file_never_came() {

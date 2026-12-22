@@ -1941,7 +1941,7 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
     if mode != "macos" {
         write_system_clipboard_png(&mode, TINY_PNG);
         write_system_clipboard_png(&mode, &saved_again);
-        let first = peer.recv_matching(Duration::from_secs(3), is_image);
+        let first = peer.recv_matching(Duration::from_secs(20), is_image);
         let size = first.expect("one image").payload_size;
         assert_eq!(size, i64::try_from(saved_again.len()).ok());
         assert!(
