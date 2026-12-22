@@ -160,6 +160,11 @@ check() {  # check <label> <measured> <"<=" or "="> <limit> [unit]
   rows+=("| $1 | $2${unit} | $3 $4${unit} | ${status} |")
 }
 
+# How often the threads of a program have begun to run after waiting.
+wakeups() {
+  cat "/proc/$1"/task/*/status | awk '/^voluntary/ {sum += $2} END {print sum}'
+}
+
 report() {
   local table
   table="$(printf '%s\n' "| Check | Measured | Budget | Status |" "|---|---|---|---|" "${rows[@]}")"
@@ -191,16 +196,19 @@ if [[ "$KIND" == "window" ]]; then
   check "Window: memory (PSS)" "$(awk '$1 == "Pss:" {print $2}' "/proc/${pid}/smaps_rollup")" "<=" 20480 KiB
   before="$(read_cpu_ms "$pid")"
   check "Window: CPU time to start" "$before" "<=" 200 ms
+  woken="$(wakeups "$pid")"
   sleep 10
   check "Window: CPU time over 10 s, at rest" "$(($(read_cpu_ms "$pid") - before))" "<=" 20 ms
+  check "Window: wakeups over 10 s, at rest" "$(($(wakeups "$pid") - woken))" "<=" 5 ""
   xdotool mousemove 869 177 click 1  # "Send files": four steps a second, for 11 s
   sleep 0.5
   before="$(read_cpu_ms "$pid")"
+  woken="$(wakeups "$pid")"
   sleep 10
   sending="$(($(read_cpu_ms "$pid") - before))"
   check "Window: CPU time over 10 s, sending files" "$sending" "<=" 200 ms
-  # A press beside the button would look wonderfully light.
-  if (( sending < 20 )); then echo "error: the window did not send" >&2; exit 1; fi
+  # A press beside the button would look wonderfully light. Each step wakes the window at least once.
+  if (( $(wakeups "$pid") - woken < 30 )); then echo "error: the window did not send" >&2; exit 1; fi
   xdotool mousemove 1024 28 click 1  # closing ends the program, with exit code 0
   wait_for "the end of the window" bash -c "! kill -0 $pid"
   wait "$pid"
