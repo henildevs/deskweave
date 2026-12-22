@@ -472,13 +472,20 @@ fn the_map_keeps_its_distances() {
 }
 
 #[test]
-fn every_text_can_be_read() {
+fn every_text_can_be_read_in_light() {
+    every_text_can_be_read(Theme::Light);
+}
+#[test]
+fn every_text_can_be_read_in_dark() {
+    every_text_can_be_read(Theme::Dark);
+}
+fn every_text_can_be_read(theme: Theme) {
     let pictures = std::env::var_os("PICTURES");
     let read = |c: &Case| {
         let shot = c.app.window().take_snapshot().unwrap();
         if let Some(folder) = &pictures {
             let file = std::path::Path::new(folder).join(format!("{}.png", c.what));
-            made_up::picture(&c.app, file.to_str().unwrap()).unwrap();
+            made_up::write(&shot, file.to_str().unwrap()).unwrap();
         }
         let pixel = |x: usize, y: usize| shot.as_slice()[y * shot.width() as usize + x];
         for (text, e) in c.texts() {
@@ -510,17 +517,15 @@ fn every_text_can_be_read() {
             );
         }
     };
-    each(&[Theme::Light, Theme::Dark], read);
+    each(&[theme], read);
     // The side has the colour of the device, and any can be chosen.
     for tone in COLOURS {
         for name in ["device", "edit"] {
             let (mut known, on) = made_up::situation(name).unwrap();
             known.devices[0].tone = tone;
-            for theme in [Theme::Light, Theme::Dark] {
-                let mut c = open_this(name, &known, &on, theme, (1060, 640));
-                c.what += &format!("-{tone:?}");
-                read(&c);
-            }
+            let mut c = open_this(name, &known, &on, theme, (1060, 640));
+            c.what += &format!("-{tone:?}");
+            read(&c);
         }
     }
 }
@@ -782,8 +787,20 @@ fn a_press_answers_only_what_was_asked() {
     }
 }
 
+// Side by side, because each of them takes long.
 #[test]
 fn names_that_hurt() {
+    with_names_that_hurt(&[(1060, 640)]);
+}
+#[test]
+fn names_that_hurt_in_a_small_window() {
+    with_names_that_hurt(&[(760, 620)]);
+}
+#[test]
+fn names_that_hurt_in_the_smallest_window() {
+    with_names_that_hurt(&[(380, 480)]);
+}
+fn with_names_that_hurt(sizes: &[(u32, u32)]) {
     let names = [
         "W".repeat(32),
         "W ".repeat(16),
@@ -825,7 +842,7 @@ fn names_that_hurt() {
             {
                 it.name.clone_from(name);
             }
-            for size in [(1060, 640), (760, 620), (380, 480)] {
+            for &size in sizes {
                 let mut c = open_this(situation, &known, &open, Theme::Light, size);
                 c.what += &format!(" with {name:?}");
                 if let Some(folder) = std::env::var_os("PICTURES")

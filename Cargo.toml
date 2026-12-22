@@ -51,6 +51,19 @@ opt-level = 1
 [profile.interop.package]
 "*".opt-level = 1
 
+# What draws the window in its tests, and writes the pictures: four times faster, for a few seconds more to
+# build. Not all libraries: that takes minutes to build and is no faster.
+[profile.dev.package]
+i-slint-renderer-software.opt-level = 1
+tiny-skia.opt-level = 1
+zeno.opt-level = 1
+png.opt-level = 1
+fdeflate.opt-level = 1
+miniz_oxide.opt-level = 1
+crc32fast.opt-level = 1
+simd-adler32.opt-level = 1
+i-slint-core.opt-level = 1
+
 # Without its word lists, which are 3 MB. Only the window uses it. See vendor/icu_segmenter_data/README.md.
 [patch.crates-io]
 icu_segmenter_data = { path = "vendor/icu_segmenter_data" }

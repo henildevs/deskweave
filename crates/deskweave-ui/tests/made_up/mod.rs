@@ -225,7 +225,13 @@ pub fn without_a_display() {
 
 pub fn picture(app: &deskweave_ui::App, file: &str) -> Result<(), Box<dyn std::error::Error>> {
     use slint::ComponentHandle;
-    let shot = app.window().take_snapshot()?;
+    write(&app.window().take_snapshot()?, file)
+}
+
+pub fn write(
+    shot: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    file: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut png = png::Encoder::new(std::fs::File::create(file)?, shot.width(), shot.height());
     png.set_color(png::ColorType::Rgba);
     png.set_depth(png::BitDepth::Eight);

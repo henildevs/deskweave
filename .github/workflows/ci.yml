@@ -176,11 +176,15 @@ jobs:
           sudo dpkg -i --force-unsafe-io /tmp/apt-cache-window/*.deb
       - run: cargo fmt -p deskweave-ui --check
       - run: cargo clippy -p deskweave-ui --all-targets --locked -- -D warnings
-      - run: mkdir -p target/pictures && cargo test -p deskweave-ui --locked
-        env:
-          PICTURES: ${{ github.workspace }}/target/pictures
+      # The pictures are the same on both systems, to the last byte. So only one writes them.
+      - run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export PICTURES="$PWD/target/pictures"
+            mkdir -p "$PICTURES"
+          fi
+          cargo test -p deskweave-ui --locked
       - name: Upload the pictures of every situation
-        if: success() || failure()
+        if: runner.os == 'Linux' && (success() || failure())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: window-pictures-${{ matrix.os }}
