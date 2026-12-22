@@ -1265,8 +1265,9 @@ fn icon_view(app: &AppState) -> Option<icon::View> {
     }
     let registry = app.link_ctx.registry.borrow();
     let name = |id: &str| registry.shown_name(id).unwrap_or("?").to_owned();
-    let here = registry.devices.values();
-    let here = here.filter(|device| device.paired && device.link.is_some());
+    // Always in the same order.
+    let here = registry.trust.iter().map(|device| &*device.device_id);
+    let here = here.filter(|id| registry.has_link(id));
     let requests = registry.devices.values();
     let requests = requests.filter(|d| d.pairing.state() == PairState::RequestedByPeer);
     let requests = requests.map(|device| icon::Request {
@@ -1277,14 +1278,15 @@ fn icon_view(app: &AppState) -> Option<icon::View> {
         name: device.name.clone(),
         is_phone: features::PHONES.contains(&&*device.device_type),
     });
+    // Without both features nothing is added below.
+    #[cfg_attr(not(any(feature = "kvm", feature = "files")), allow(unused_mut))]
     let mut view = icon::View {
         requests: requests.collect(),
         paused: app.features.is_paused(),
-        connected: here.map(|device| name(&device.id)).collect(),
+        connected: here.map(name).collect(),
         window: window_program().is_some(),
         ..icon::View::default()
     };
-    view.connected.sort_unstable();
     #[cfg(feature = "kvm")]
     if let Ok(kvm) = &app.kvm {
         let (state, device) = &*kvm.pointer.borrow();

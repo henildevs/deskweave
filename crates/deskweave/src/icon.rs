@@ -238,6 +238,7 @@ pub async fn run(
             let off = async {
                 while view().is_some() {
                     let _ = changed.changed().await;
+                    tokio::time::sleep(PAUSE).await;
                 }
             };
             tokio::select! {
@@ -548,13 +549,13 @@ impl Icon {
         };
         let fields = match (of, header.member()?.as_str(), fields) {
             (PROPERTIES, "GetAll", [Value::Str(interface)]) => {
-                let all = Properties(self.properties(interface, path)?);
+                let all = Body::All(self.properties(interface, path)?);
                 return Some(reply.and_then(|r| r.build(&all)));
             }
             (PROPERTIES, "Get", [Value::Str(interface), Value::Str(name)]) => {
                 let mut all = self.properties(interface, path)?.into_iter();
                 let (_, property) = all.find(|p| p.0 == name.as_str())?;
-                return Some(reply.and_then(|r| r.build(&property)));
+                return Some(reply.and_then(|r| r.build(&Body::One(property))));
             }
             (ITEM, "Activate", _) => {
                 self.wishes.extend(self.view.window.then_some(Press::Open));
@@ -673,10 +674,10 @@ impl Icon {
 
 /// All messages have the same type of body: each other type is a kilobyte of code or more.
 fn build(message: zbus::Result<Builder>, fields: Vec<Value<'static>>) -> zbus::Result<Message> {
-    match structure(fields) {
-        Value::Structure(body) => message?.build(&body),
-        _ => message?.build(&()),
-    }
+    message?.build(&match structure(fields) {
+        Value::Structure(body) => Body::Fields(body),
+        _ => Body::Empty,
+    })
 }
 
 fn variant(value: Value) -> Value {
@@ -735,16 +736,33 @@ impl zvariant::Type for Property {
     const SIGNATURE: &'static Signature = &Signature::Variant;
 }
 
-struct Properties(Vec<(&'static str, Property)>);
+enum Body {
+    Empty,
+    Fields(Structure<'static>),
+    One(Property),
+    All(Vec<(&'static str, Property)>),
+}
 
-impl Serialize for Properties {
+impl Serialize for Body {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        to.collect_map(self.0.iter().map(|(name, value)| (name, value)))
+        match self {
+            Self::Empty => to.serialize_unit(),
+            Self::Fields(body) => body.serialize(to),
+            Self::One(property) => property.serialize(to),
+            Self::All(all) => to.collect_map(all.iter().map(|(name, value)| (name, value))),
+        }
     }
 }
 
-impl zvariant::Type for Properties {
-    const SIGNATURE: &'static Signature = <HashMap<&str, Property>>::SIGNATURE;
+impl zvariant::DynamicType for Body {
+    fn signature(&self) -> Signature {
+        match self {
+            Self::Empty => Signature::Unit,
+            Self::Fields(body) => body.signature().clone(),
+            Self::One(_) => Signature::Variant,
+            Self::All(_) => <HashMap<&str, Property>>::SIGNATURE.clone(),
+        }
+    }
 }
 
 impl State {
