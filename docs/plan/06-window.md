@@ -104,6 +104,10 @@ to notice its end. Topics: `devices`, `files`, `clipboard`, `kvm`, `notification
 `IPC_VERSION` becomes 3, and 4 with `confirm`: an older daemon ignores that word and pairs without our yes, so the
 window must not ask one to pair. The commands do not look at the version. An unknown topic or field is ignored by both sides.
 
+A Mac asks for its permission when `be-controlled` is turned on (`AXIsProcessTrustedWithOptions`). For this
+`core-foundation` `=0.10.1` becomes a direct dependency, only on macOS and with the feature `kvm`; it is in the tree
+already through `core-graphics`.
+
 **What was copied last** is a record of its own, `current {kind, device, at}`, set for every change of the clipboard
 before any filter: also for a marked text, a text that is too large, something that is neither text nor image, and an
 empty clipboard. The backends drop these today, so `Change` gets them as kinds of their own. Two rules:
