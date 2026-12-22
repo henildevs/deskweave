@@ -1164,17 +1164,35 @@ fn turning_off_and_on_leaks_nothing() {
         let files = fs::read_dir(format!("/proc/{pid}/fd")).expect("fd");
         (field("Threads:"), files.count(), field("RssAnon:"))
     };
+    // The daemon closes the connection of a command only after the command has ended. So count
+    // when nothing has changed for a moment. What leaks stays, and is still counted.
+    let settled = || {
+        let (mut last, mut since, start) = (usage(), Instant::now(), Instant::now());
+        while since.elapsed() < Duration::from_millis(300) {
+            assert!(
+                start.elapsed() < common::WAIT_TIMEOUT,
+                "never at rest: {last:?}"
+            );
+            thread::sleep(Duration::from_millis(25));
+            let now = usage();
+            if (now.0, now.1) != (last.0, last.1) {
+                since = Instant::now();
+            }
+            last = now;
+        }
+        last
+    };
     let round = |text: &str| {
         d.choose("allow", &peer.id, &["clipboard"]);
         write_system_clipboard(&mode, text);
         d.choose("deny", &peer.id, &["clipboard"]);
     };
     round("warm-up");
-    let before = usage();
+    let before = settled();
     for i in 0..10 {
         round(&format!("round {i}"));
     }
-    let after = usage();
+    let after = settled();
     assert_eq!((after.0, after.1), (before.0, before.1), "threads, files");
     assert!(
         after.2 <= before.2 + 64,

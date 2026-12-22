@@ -20,6 +20,10 @@ concurrency:
 env:
   # A cache download can hang. After this time a job goes on without it; the default is 10 minutes.
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: 2
+  # Give up on a request that hangs after 10 s and ask again. By default one that finds no DNS server
+  # takes 30 s, and a job on a Mac lost 97 s that way.
+  CARGO_HTTP_TIMEOUT: 10
+  CARGO_NET_RETRY: 10
 
 jobs:
   # Which jobs have something new to check? See scripts/ci_plan.py. The last step of each job notes
@@ -51,9 +55,9 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -79,9 +83,9 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -108,9 +112,9 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -143,9 +147,9 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -201,9 +205,9 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -230,7 +234,7 @@ jobs:
             sudo chown -R "$(id -u):$(id -g)" /tmp/apt-cache-linux
           fi
           sudo dpkg -i --force-unsafe-io /tmp/apt-cache-linux/*.deb
-      - run: cargo test --workspace --locked -- --nocapture
+      - run: exec scripts/run-tests.sh
         env:
           DESKWEAVE_TEST_MULTICAST: "1"
           DESKWEAVE_TEST_NETCHANGE: "1"
@@ -250,9 +254,9 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -283,23 +287,27 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --workspace --locked -- --nocapture
+      - run: exec scripts/run-tests.sh
         env:
           DESKWEAVE_TEST_MULTICAST: "1"
           DESKWEAVE_TEST_NETCHANGE: "1"
-      - run: cargo test --test clipboard --locked -- --nocapture --test-threads=1
-        env:
-          DESKWEAVE_TEST_CLIPBOARD: "macos"
-      - run: cargo test --test kvm --locked kvm_macos -- --nocapture --test-threads=1
-        env:
-          DESKWEAVE_TEST_KVM: "macos"
+      # One uses the clipboard of this Mac and the other its pointer, so they run side by side.
+      - name: Test with the real clipboard and pointer
+        run: |
+          trap 'cat "$RUNNER_TEMP/kvm.out"' EXIT
+          DESKWEAVE_TEST_KVM=macos cargo test --test kvm --locked kvm_macos -- --nocapture --test-threads=1 \
+            > "$RUNNER_TEMP/kvm.out" 2>&1 &
+          failed=0
+          DESKWEAVE_TEST_CLIPBOARD=macos cargo test --test clipboard --locked -- --nocapture --test-threads=1 || failed=1
+          wait $! || failed=1
+          exit "$failed"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
@@ -316,14 +324,14 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --workspace --locked -- --nocapture
+      - run: exec scripts/run-tests.sh
         env:
           DESKWEAVE_TEST_MULTICAST: "1"
           DESKWEAVE_TEST_NETCHANGE: "1"
@@ -341,9 +349,9 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -391,9 +399,9 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

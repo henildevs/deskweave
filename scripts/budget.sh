@@ -29,9 +29,10 @@ MAX_CPU_MS=20
 if [[ "$OS" == "Linux" ]]; then
   # Linux links the libraries for the desktop's portals and for Wayland input, macOS does not.
   MAX_DAEMON_BYTES=5767168
-  # Total RSS is mostly code pages shared with the page cache, and swings by several 100 KiB from
-  # run to run: a backstop. What the daemon allocates itself is the strict, repeatable limit.
-  MAX_RSS_KIB=7168
+  # Total RSS is mostly the program file itself, which the system can drop at any time, and swings by
+  # several 100 KiB from run to run (6688 to 7180 for one daemon in five runs): a backstop. What the
+  # daemon allocates itself (RssAnon) is the strict, repeatable limit.
+  MAX_RSS_KIB=7680
   MAX_ANON_KIB=1024
   if [[ -n "$MINIMAL" ]]; then
     MAX_DAEMON_BYTES=3145728
