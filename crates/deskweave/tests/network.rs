@@ -5,12 +5,16 @@
 mod common;
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use common::{DaemonGuard, DaemonOptions, free_udp_port};
 use deskweave::{mdns, netif};
 use serde_json::Value;
 use socket2::{Domain, Protocol, Socket, Type};
+
+/// Held by a test that changes this computer's addresses, and by one that compares them.
+static ADDRESSES: Mutex<()> = Mutex::new(());
 
 #[cfg(target_os = "macos")]
 fn wait_until_timeout<F: FnMut() -> bool>(desc: &str, timeout: Duration, mut cond: F) {
@@ -26,6 +30,7 @@ fn wait_until_timeout<F: FnMut() -> bool>(desc: &str, timeout: Duration, mut con
 
 #[test]
 fn status_json_has_ranked_addresses_mdns_and_announce_targets() {
+    let _addresses = ADDRESSES.lock().unwrap_or_else(PoisonError::into_inner);
     let mdns_port = free_udp_port();
     let d = DaemonGuard::start(DaemonOptions {
         mdns: true,
@@ -115,6 +120,9 @@ fn network_change_linux_announces_on_new_dummy_interface() {
         return;
     }
 
+    // Released last, after the address is gone again.
+    let _addresses = ADDRESSES.lock().unwrap_or_else(PoisonError::into_inner);
+
     struct DummyGuard;
     impl Drop for DummyGuard {
         fn drop(&mut self) {
@@ -173,6 +181,9 @@ fn network_change_macos_sees_loopback_alias_event() {
         println!("skipped: set DESKWEAVE_TEST_NETCHANGE=1");
         return;
     }
+
+    // Released last, after the address is gone again.
+    let _addresses = ADDRESSES.lock().unwrap_or_else(PoisonError::into_inner);
 
     struct AliasGuard;
     impl Drop for AliasGuard {
