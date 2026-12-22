@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Where the computers stand, all in one size, and below them what has no place.
+import { Look, Device, Tone, Kind, Place, Act, Do, Say, Now } from "tokens.slint";
+import { Words, Icon, Ribbon, Pointer, Pressable, Button } from "parts.slint";
+
+// A drawn screen: a frame, and in it the piece of the picture that belongs to its place.
+component Glass inherits Rectangle {
+    in property <Device> device;
+    in property <length> frame: 3px;
+    in property <length> corner: 7px;
+    property <bool> phone: device.kind == Kind.phone;
+    property <float> wide: phone ? 150 : 210;
+    property <float> high: phone ? 300 : 131.25;
+    if !root.device.here: Rectangle { border-radius: root.corner; background: Look.glass-off; }
+    if root.device.here: Ribbon {
+        // One pixel below the frame: on a screen at 125 % there would be a line of light between them.
+        x: root.frame - 1px;
+        y: root.frame - 1px;
+        width: root.width - 2 * self.x;
+        height: root.height - 2 * self.y;
+        shades: Look.shades(root.device.tone);
+        scale: Math.max(self.width / 1px / root.wide, self.height / 1px / root.high);
+        middle-x: root.phone ? 515 : root.device.place == Place.left ? 293 : root.device.place == Place.right ? 717 : 505;
+        middle-y: root.phone ? 310 : root.device.place == Place.above ? 163.6 : root.device.place == Place.below ? 437.6
+            : root.device.place == Place.middle ? 300.6 : 320.6;
+    }
+    // The frame lies on the picture, because Slint cannot cut a picture round.
+    Rectangle {
+        border-radius: root.corner;
+        border-width: root.frame;
+        border-color: root.device.here ? Look.bezel : Look.metal-dark;
+    }
+    if root.device.moving: Rectangle {
+        property <bool> small: root.width < 60px;
+        x: small ? 3px : parent.width * 0.07;
+        y: parent.height * (small ? 1 : 0.91) - self.height - (small ? 4px : 0px);
+        width: parent.width - 2 * self.x;
+        height: small ? 3px : 5px;
+        border-radius: self.height / 2;
+        background: #ffffff66;
+        Rectangle { x: 0; width: parent.width * Now.part; border-radius: parent.border-radius; background: white; }
+    }
+    if root.device.pointer: Pointer {
+        x: parent.width * 0.55 - 1px;
+        y: parent.height * 0.44 - 1px;
+        size: 16px + parent.width * 0.02;
+    }
+}
+
+component Dot inherits Rectangle {
+    in property <Device> device;
+    width: 7px;
+    height: 7px;
+    border-radius: 3.5px;
+    background: device.needs-you ? Look.plain.main : device.here ? Look.here : transparent;
+    border-width: device.needs-you || device.here ? 0px : 2px;
+    border-color: Look.plain.second;
+}
+
+// Presses open a device. Pulled further than a small slip, it follows the pointer until it is let go.
+component Grab inherits Rectangle {
+    in property <Device> device;
+    out property <bool> hover: touch.has-hover;
+    out property <bool> focused: focus.has-focus;
+    property <bool> pulled;
+    // `first`: it was not pulled before.
+    callback pull(first: bool, x: length, y: length);
+    callback let-go(aimed: bool);
+    function open() { if (!Do.wait) { Do.act(device.place == Place.middle ? Act.settings : Act.open, device.id); } }
+    touch := TouchArea {
+        mouse-cursor: root.pulled ? grabbing : pointer;
+        moved => {
+            if (root.device.kind != Kind.phone && root.device.place != Place.middle
+                && (root.pulled || Math.abs(self.mouse-x / 1px - self.pressed-x / 1px) + Math.abs(self.mouse-y / 1px - self.pressed-y / 1px) > 7)) {
+                root.pull(!root.pulled, self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                root.pulled = true;
+            }
+        }
+        clicked => { if (!root.pulled) { root.open(); } }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) { Do.downs += 1; root.pulled = false; }
+            if (root.pulled && event.kind != PointerEventKind.move) { root.let-go(event.kind == PointerEventKind.up); }
+        }
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        focus-gained => { root.ensure-visible(ScrollBehavior.instant); }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) { if (!event.repeat) { root.open(); } return accept; }
+            reject
+        }
+    }
+}
+
+// A computer on the map with its name.
+component Standing inherits Rectangle {
+    in property <Device> device;
+    in property <bool> hover;
+    in property <bool> focused;
+    in property <bool> held;
+    in property <bool> narrow;
+    in property <length> gap;
+    // What is free between it and the margin of the window.
+    in property <length> free;
+    property <length> screen: root.width * 0.625;
+    glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; }
+    if (device.open || hover) && !held: Rectangle {
+        x: -5px;
+        y: -5px;
+        width: root.width + 10px;
+        height: root.screen + 10px;
+        border-radius: 12px;
+        border-width: 2px;
+        border-color: root.device.open ? Look.plain.main : Look.plain.main.with-alpha(45%);
+    }
+    // Another look than the open one has: another colour, and further out.
+    if focused && !held: Rectangle {
+        x: -9px;
+        y: -9px;
+        width: root.width + 18px;
+        height: root.screen + 18px;
+        border-radius: 16px;
+        border-width: 2px;
+        border-color: Look.plain.text;
+    }
+    if device.kind == Kind.laptop: Rectangle {
+        y: root.screen + 1px;
+        height: 4px;
+        border-radius: 3px;
+        background: Look.metal;
+    }
+    property <length> small: narrow ? 12px : 13px;
+    property <bool> beside: device.place == Place.left || device.place == Place.right;
+    name := Words {
+        // The dot before it stays inside the margin.
+        x: Math.max((root.width - self.width) / 2, beside ? 14px - root.free : -root.width);
+        y: root.screen + 11px;
+        width: Math.min(self.preferred-width, root.width + (beside ? Math.min(root.gap - 28px, 2 * root.free - 14px) : root.gap));
+        text: root.device.name;
+        font-size: root.small;
+        font-weight: root.device.here ? 600 : 500;
+        ink: root.device.here ? Look.plain.text : Look.plain.second;
+    }
+    if device.place != Place.middle: Dot { x: name.x - 14px; y: name.y + (name.height - self.height) / 2; device: root.device; }
+    if device.moving || device.line != "": line := Words {
+        x: (root.width - self.width) / 2;
+        y: name.y + 18px;
+        width: Math.min(self.preferred-width, root.width + root.gap);
+        text: root.device.moving ? Now.left : root.device.line;
+        font-size: root.small;
+        font-weight: root.device.needs-you ? 600 : 400;
+        ink: root.device.needs-you ? Look.plain.main : Look.plain.second;
+    }
+}
+
+// What was moved, with the way back.
+component Toast inherits Rectangle {
+    in property <string> said;
+    border-radius: 12px;
+    background: Look.plain.text;
+    HorizontalLayout {
+        padding: 7px;
+        padding-left: 16px;
+        padding-right: 8px;
+        spacing: 14px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Words { text: root.said; ink: Look.plain.surface; wrap: word-wrap; height: Math.min(self.preferred-height, 80px); low: self.preferred-height > self.height + 0.5px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                once: true;
+                tall: 28px;
+                pad: 12px;
+                press: { text: root.said == "" ? "" : Say.undo, act: Act.undo };
+                ink: { text: Look.plain.surface, main: Look.plain.surface, button: Look.plain.surface.with-alpha(20%) };
+            }
+        }
+    }
+}
+
+export component Map inherits Rectangle {
+    in property <[Device]> devices;
+    in property <[Device]> shelf;
+    in property <string> said;
+    in property <length> m;
+    in property <bool> narrow;
+
+    // Every size hangs on this one, so the map fits any window.
+    property <length> room: root.height - below.height;
+    property <length> wide: root.width - 2 * m;
+    property <length> loose: narrow ? 14px : m < 28px ? 22px : 30px;
+    property <float> u: Math.max(0.3, Math.min(wide / (504px + 2 * loose), (room - (narrow ? 152px : 138px)) / 330px, narrow ? 9 : 1.4));
+    property <length> screen: 168px * u;
+    // If the row almost fills the width, it ends exactly on the margins. In a low narrow window the names need room.
+    property <length> full: (wide - 3 * screen) / 2;
+    property <length> gap: full < 48px ? full : narrow ? 40px : loose * u;
+    property <length> tall: screen * 0.625 + 52px;
+    property <length> gap-y: Math.max(0px, (room - 8px - 3 * tall) / 4);
+
+    // While a computer is held, the free places show themselves.
+    property <Device> held;
+    property <length> held-x;
+    property <length> held-y;
+    property <bool> holds: Do.held != "";
+    property <Place> aim: holds ? place-at(held-x + screen / 2, held-y + screen * 0.3) : Place.nowhere;
+
+    pure function x-of(place: Place) -> length {
+        return (root.width - 3 * screen - 2 * gap) / 2 + (place == Place.left ? 0 : place == Place.right ? 2 : 1) * (screen + gap);
+    }
+    pure function y-of(place: Place) -> length {
+        return gap-y + (place == Place.above ? 0 : place == Place.below ? 2 : 1) * (tall + gap-y);
+    }
+    pure function on(place: Place, x: length, y: length) -> bool {
+        return x > x-of(place) && x < x-of(place) + screen && y > y-of(place) && y < y-of(place) + tall;
+    }
+    pure function place-at(x: length, y: length) -> Place {
+        return on(Place.left, x, y) ? Place.left : on(Place.right, x, y) ? Place.right : on(Place.above, x, y) ? Place.above
+            : on(Place.below, x, y) ? Place.below : Place.nowhere;
+    }
+
+    function grab(first: bool, device: Device, x: length, y: length) {
+        if (first) { held = device; Do.held = device.id; }
+        held-x = x;
+        held-y = y;
+    }
+    function drop(aimed: bool) {
+        if (holds && aimed && aim != Place.nowhere && aim != held.place) { Do.placed(held.id, aim); }
+        Do.held = "";
+    }
+
+    if holds: Rectangle {
+        for place[i] in [Place.left, Place.right, Place.above, Place.below]: Rectangle {
+            x: root.x-of(place);
+            y: root.y-of(place);
+            width: root.screen;
+            height: root.screen * 0.625;
+            border-radius: 9px;
+            background: root.aim == place ? Look.plain.note : transparent;
+            border-width: root.aim == place ? 2px : 0px;
+            border-color: Look.plain.main;
+            // Slint has no broken border, so it is drawn as a path.
+            if root.aim != place: Path {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                viewbox-width: self.width / 1px;
+                viewbox-height: self.height / 1px;
+                commands: "M9 1H\{self.width / 1px - 9}a8 8 0 0 1 8 8V\{self.height / 1px - 9}a8 8 0 0 1-8 8H9a8 8 0 0 1-8-8V9a8 8 0 0 1 8-8z";
+                stroke: Look.metal-dark;
+                stroke-width: 1.5px;
+                stroke-dash-array: [5px, 4px];
+            }
+            Words { text: Say.spots[i]; font-size: 13px; ink: root.aim == place ? Look.plain.text : Look.plain.second; }
+        }
+    }
+    // Before the devices, so that the Tab key comes to it first.
+    toast := Toast {
+        visible: root.said != "";
+        said: root.said;
+        width: below.tight ? root.wide : Math.min(self.preferred-width, below.toast);
+        height: self.preferred-height;
+        x: parent.width - self.width - root.m;
+        y: below.y + (below.tight ? below.height - self.height - (root.narrow ? 6px : 8px) : (below.height - self.height) / 2);
+    }
+
+    for device in root.devices: grab := Grab {
+        x: root.x-of(device.place);
+        y: root.y-of(device.place);
+        width: root.screen;
+        height: root.tall;
+        device: device;
+        pull(first, x, y) => { root.grab(first, device, self.x + x, self.y + y); }
+        let-go(aimed) => { root.drop(aimed); }
+        Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; free: root.x-of(Place.left) - root.m; narrow: root.narrow; gap: root.gap; }
+    }
+
+    below := Rectangle {
+        property <bool> tight: root.width < 660px;
+        // The message beside the phones. They keep out of its way.
+        property <length> toast: root.said == "" || tight ? 0px : Math.min(420px, root.wide * 0.6);
+        y: parent.height - self.height;
+        height: shelf.length == 0 && said == "" ? 0px : Math.max(88px, content.min-height, self.toast > 0px ? toast.height + 16px : 0px);
+        visible: self.height > 0px;
+        line := Rectangle { y: 0; height: 1px; background: Look.plain.line; }
+        content := VerticalLayout {
+            alignment: center;
+            padding-top: root.narrow ? 7px : 9px;
+            padding-bottom: (root.narrow ? 6px : 8px) + (root.said != "" && below.tight ? toast.height + 6px : 0px);
+            padding-left: root.m - 10px;
+            padding-right: root.m + (below.toast > 0px ? below.toast + 14px : 0px);
+            // In the lowest window the message takes the place of the phones, or the map would shrink.
+            if root.said == "" || !below.tight || root.height > 480px: Rectangle {
+                // Two rows and a piece of the third, which says that there are more.
+                height: Math.min(lies.min-height, Math.max(61px, root.height * 0.27));
+                pile := Flickable {
+                    mouse-drag-pan-enabled: false;
+                    lies := FlexboxLayout {
+                        width: pile.width;
+                        spacing: 4px;
+                        for device in root.shelf: lying := Grab {
+                            device: device;
+                            border-radius: 10px;
+                            background: device.open ? Look.plain.button : self.hover ? Look.plain.hover : transparent;
+                            border-width: self.focused ? 2px : 0px;
+                            border-color: Look.plain.main;
+                            pull(first, x, y) => {
+                                root.grab(first, device, self.absolute-position.x - root.absolute-position.x + x, self.absolute-position.y - root.absolute-position.y + y);
+                            }
+                            let-go(aimed) => { root.drop(aimed); }
+                            HorizontalLayout {
+                                padding: 8px;
+                                padding-left: 10px;
+                                padding-right: root.narrow ? 10px : 14px;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Glass {
+                                        width: device.kind == Kind.phone ? 21px : 44px;
+                                        height: device.kind == Kind.phone ? 43px : 27px;
+                                        frame: 3px;
+                                        corner: 5px;
+                                        device: device;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Words { text: device.name; max-width: root.narrow ? 104px : 180px; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.here ? 600 : 500; ink: device.here ? Look.plain.text : Look.plain.second; }
+                                    Words { text: device.moving ? Now.left : device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : Look.plain.second; }
+                                }
+                            }
+                        }
+                    }
+                }
+                if pile.content-height > pile.height + 1px: Rectangle {
+                    x: parent.width - 3px;
+                    y: -pile.content-y / pile.content-height * pile.height;
+                    width: 3px;
+                    height: pile.height * pile.height / pile.content-height;
+                    border-radius: 1.5px;
+                    background: Look.plain.line;
+                }
+            }
+        }
+    }
+
+    if holds: Standing {
+        x: root.held-x;
+        y: root.held-y;
+        width: root.screen;
+        height: root.tall;
+        held: true;
+        device: root.held;
+        narrow: root.narrow;
+    }
+}

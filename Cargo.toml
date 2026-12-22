@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/deskweave-core", "crates/deskweave"]
+members = ["crates/deskweave-core", "crates/deskweave", "crates/deskweave-ui"]
+# Without the window: built together, Cargo would give the daemon the features that Slint wants from
+# `zbus`, and it would grow by 142 KiB. So the window is always a command of its own: `-p deskweave-ui`.
+default-members = ["crates/deskweave-core", "crates/deskweave"]
 
 [workspace.package]
 version = "0.1.0"
@@ -31,6 +34,13 @@ zbus.opt-level = "s"
 zbus_names.opt-level = "s"
 zvariant.opt-level = "s"
 
+# The window: all small, which saves 1.6 MB. Sending files still takes about 100 ms of processor time in 10 s.
+[profile.window]
+inherits = "release"
+
+[profile.window.package]
+"*".opt-level = "s"
+
 # For CI jobs that check behaviour, not size or speed: builds in a fraction of the time.
 [profile.interop]
 inherits = "release"
@@ -40,3 +50,20 @@ opt-level = 1
 
 [profile.interop.package]
 "*".opt-level = 1
+
+# What draws the window in its tests, and writes the pictures: four times faster, for a few seconds more to
+# build. Not all libraries: that takes minutes to build and is no faster.
+[profile.dev.package]
+i-slint-renderer-software.opt-level = 1
+tiny-skia.opt-level = 1
+zeno.opt-level = 1
+png.opt-level = 1
+fdeflate.opt-level = 1
+miniz_oxide.opt-level = 1
+crc32fast.opt-level = 1
+simd-adler32.opt-level = 1
+i-slint-core.opt-level = 1
+
+# Without its word lists, which are 3 MB. Only the window uses it. See vendor/icu_segmenter_data/README.md.
+[patch.crates-io]
+icu_segmenter_data = { path = "vendor/icu_segmenter_data" }

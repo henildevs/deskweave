@@ -63,7 +63,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --all-targets --locked -- -D warnings
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
@@ -127,6 +127,76 @@ jobs:
         with:
           path: rust-toolchain.toml
           key: ${{ fromJSON(needs.plan.outputs.todo)['minimal'] }}
+
+  # The window: a build of its own, so that the daemon never gets its libraries.
+  window:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['window']
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cache apt packages
+        id: apt-cache
+        if: runner.os == 'Linux'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: /tmp/apt-cache-window
+          key: ubuntu-24.04-apt-v1-window-xvfb-xdotool-fontconfig-xkbcommon-xcursor-xi-xrandr
+      - name: Install what the window is built and measured with
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          mkdir -p /tmp/apt-cache-window/partial
+          PKGS="xvfb xdotool libfontconfig-dev libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2"
+          if [[ "${{ steps.apt-cache.outputs.cache-hit }}" != "true" ]]; then
+            sudo apt-get update -o Acquire::Retries=3
+            sudo apt-get install -y --download-only --no-install-recommends \
+              -o Acquire::Retries=3 \
+              -o Dpkg::Options::=--force-unsafe-io \
+              -o Dir::Cache::archives=/tmp/apt-cache-window \
+              $PKGS
+            sudo rm -rf /tmp/apt-cache-window/partial /tmp/apt-cache-window/lock
+            sudo chown -R "$(id -u):$(id -g)" /tmp/apt-cache-window
+          fi
+          sudo dpkg -i --force-unsafe-io /tmp/apt-cache-window/*.deb
+      - run: cargo fmt -p deskweave-ui --check
+      - run: cargo clippy -p deskweave-ui --all-targets --locked -- -D warnings
+      # The pictures are the same on both systems, to the last byte. So only one writes them.
+      - run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export PICTURES="$PWD/target/pictures"
+            mkdir -p "$PICTURES"
+          fi
+          cargo test -p deskweave-ui --locked
+      - name: Upload the pictures of every situation
+        if: runner.os == 'Linux' && (success() || failure())
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-pictures-${{ matrix.os }}
+          path: target/pictures
+          retention-days: 14
+          if-no-files-found: warn
+      - run: cargo build -p deskweave-ui --example look --profile window --locked
+      - run: scripts/budget.sh target/window window
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['window'] }}-${{ matrix.os }}
 
   deny:
     runs-on: ubuntu-24.04
@@ -435,10 +505,10 @@ jobs:
           path: rust-toolchain.toml
           key: ${{ fromJSON(needs.plan.outputs.todo)['android'] }}
 
-  # `main` must require this check: `plan`, `features` and `minimal` count only through it. A new job
+  # `main` must require this check: `plan`, `features`, `minimal` and `window` count only through it. A new job
   # goes into this list, and into scripts/ci_plan.py.
   all-checks:
-    needs: [plan, deny, lint, features, minimal, linux, linux-tests, macos-intel, macos-tests, interop, android]
+    needs: [plan, deny, lint, features, minimal, window, linux, linux-tests, macos-intel, macos-tests, interop, android]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

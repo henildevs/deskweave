@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Connecting: two halves and one picture that runs through both. A half that is not found yet is grey.
+import { Look, Ink, Part, Tone } from "tokens.slint";
+import { Words, Ribbon, Pointer } from "parts.slint";
+import { PartView } from "side.slint";
+
+component Art inherits Rectangle {
+    in property <Part> part;
+    in property <bool> right;
+    in property <length> m;
+    in property <bool> narrow;
+    in property <length> code-size;
+    Ribbon {
+        width: 100%;
+        height: 100%;
+        shades: Look.shades(root.part.tone);
+        scale: Math.max(self.width / 265px, self.height / 116px);
+        middle-x: 610 + (root.right ? 1 : -1) * self.width / 2px / self.scale;
+        middle-y: 304;
+    }
+    if part.code != "": Rectangle {
+        background: #0a0c0e80;
+        Words {
+            x: root.m;
+            // The signs stand on their line; what the font keeps free below them does not count.
+            y: parent.height - (root.narrow ? 16px : 20px) - self.font-metrics.ascent - 0.02 * self.font-size;
+            text: root.part.code;
+            ink: white;
+            font-size: root.code-size;
+            font-family: "Deskweave Headings";
+            font-weight: 750;
+            letter-spacing: -0.01 * self.font-size;
+        }
+    }
+    if part.pointer: Pointer {
+        size: root.narrow ? 38px : 54px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+export component Pair inherits Rectangle {
+    in property <Part> left;
+    in property <Part> right;
+    in property <length> m;
+    in property <bool> narrow;
+    property <Ink> ink: Look.ink(right.tone);
+    property <length> code-size: Math.clamp(root.width * 0.095, 38px, 104px);
+    property <bool> alone: narrow && left.only-name;
+    property <length> above: alone ? 0px : left-text.min-height;
+    property <length> art: narrow
+        ? Math.clamp(root.height - above - right-text.min-height, right.lines.length > 0 ? 70px : 96px, 150px)
+        // However long the texts are, the code stays in sight.
+        : Math.max(left.code == "" ? 0px : root.code-size + 30px, root.height - Math.max(left-text.min-height, right-text.min-height, Math.min(356px, root.height - 110px)));
+
+    Rectangle { y: root.narrow ? root.art + root.above : root.art; x: root.narrow ? 0px : parent.width / 2; background: root.ink.surface; height: parent.height - self.y; width: parent.width - self.x; }
+    left-art := Art { x: 0; y: 0; width: parent.width / 2; height: root.art; part: root.left; m: root.m; narrow: root.narrow; code-size: root.code-size; }
+    right-art := Art { x: parent.width / 2; y: 0; width: parent.width - self.x; height: root.art; right: true; part: root.right; m: root.m; narrow: root.narrow; code-size: root.code-size; }
+    left-text := PartView {
+        x: 0;
+        y: root.art;
+        width: root.narrow ? parent.width : parent.width / 2;
+        height: root.narrow ? self.min-height : parent.height - root.art;
+        padding: root.m;
+        padding-top: root.narrow ? 18px : 26px;
+        gap: root.narrow ? 14px : 20px;
+        part: root.alone ? { title: "" } : root.left;
+        ink: Look.plain;
+        narrow: root.narrow;
+        pinned: true;
+    }
+    right-text := PartView {
+        x: root.narrow ? 0px : parent.width / 2;
+        y: root.art + (root.narrow ? root.above : 0px);
+        width: parent.width - self.x;
+        height: parent.height - self.y;
+        padding: root.m;
+        padding-top: root.narrow ? 18px : 26px;
+        gap: root.narrow ? 14px : 20px;
+        part: root.right;
+        ink: root.ink;
+        narrow: root.narrow;
+        title-size: root.narrow ? 17px : 28px;
+        pinned: true;
+    }
+}

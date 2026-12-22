@@ -34,9 +34,10 @@ something") instead of deciding.
 - Do not change interfaces, wire formats, file paths, exit codes or messages the plan specifies.
 - Never weaken, skip or delete a test, a budget in `scripts/budget.sh`, or a CI check to make CI
   pass. If a budget cannot be met, report the measured number under Questions.
-- `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and
-  `cargo test --workspace` must pass locally and in CI. No `#[allow(...)]` without a comment
-  saying why.
+- `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass locally
+  and in CI. No `#[allow(...)]` without a comment saying why.
+- The window is always a command of its own: the same with `-p deskweave-ui`. Never `--workspace`:
+  built together, the daemon would get libraries of the window and grow.
 - Every `.rs` file starts with `// SPDX-License-Identifier: GPL-3.0-only`.
 - No `unwrap()` outside tests. Use `expect("<why this cannot fail>")` only for true invariants.
 - No `unsafe` unless the plan allows it. Every `unsafe` block gets a `// SAFETY:` comment.

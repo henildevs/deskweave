@@ -1,0 +1,3 @@
+- **Why:** the word lists for Chinese, Japanese, Thai, Lao, Khmer and Burmese are 3 MB, a quarter of the window, and only decide where a line breaks and which word a double click takes. Slint has no switch for them.
+- **What:** `icu_segmenter_data` 2.4.0 from crates.io (Unicode licence). In `data/segmenter_dictionary_*.rs.data`, `store` is `b""` and `VALUES` is `& []`; what `icu_segmenter` does not ask for in our build is left out. All else is unchanged.
+- **Renew it** when `cargo` says "Patch `icu_segmenter_data` was not used in the crate graph" or the size limit of the window fails after an update of Slint: do the same with the version that `Cargo.lock` names. A missing part does not compile.

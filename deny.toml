@@ -11,6 +11,9 @@ confidence-threshold = 0.9
 
 [advisories]
 yanked = "deny"
+unsound = "all"
+# `unmaintained` keeps its default, which counts only what we depend on ourselves. Below that are chrono,
+# pin-utils and ttf-parser (from Slint) and parts of zbus, and nothing we can change brings others.
 
 [bans]
 multiple-versions = "warn"

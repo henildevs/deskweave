@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// One device, this computer, or one half while connecting: always the same order.
+import { Now, Part, Ink, Look, Act, Do, Say } from "tokens.slint";
+import { Words, Button, Back, IconButton, Icons, Lines, FileView, ProblemView } from "parts.slint";
+
+export component PartView inherits VerticalLayout {
+    in property <Part> part;
+    in property <Ink> ink;
+    in property <bool> narrow;
+    in property <length> gap: 20px;
+    in property <length> title-size: narrow ? 23px : part.title.character-count > 34 ? 25px : 28px;
+    // While connecting the buttons stand at the bottom, at the same height in both halves.
+    in property <bool> pinned;
+    spacing: gap;
+    alignment: pinned && part.presses.length == 0 ? start : stretch;
+    VerticalLayout {
+        alignment: start;
+        spacing: 7px;
+        title := Words {
+            text: root.part.title;
+            ink: root.ink.text;
+            wrap: word-wrap;
+            font-size: root.title-size;
+            font-family: "Deskweave Headings";
+            font-weight: 750;
+            letter-spacing: -0.03 * self.font-size;
+            line-height-factor: 0.755;
+            // Five lines, and six below: some signs are so wide that a name of 32 would push the buttons out.
+            height: Math.min(self.preferred-height, 5.4 * self.font-size); low: self.preferred-height > self.height + 0.5px;
+        }
+        if root.part.text != "": Words { text: root.part.text; ink: root.ink.second; wrap: word-wrap; height: Math.min(self.preferred-height, 120px); low: self.preferred-height > self.height + 0.5px; }
+    }
+    if part.time > 0: Rectangle {
+        height: 6px;
+        border-radius: 3px;
+        background: root.ink.button;
+        Rectangle { x: 0; width: parent.width * root.part.time; border-radius: 3px; background: root.ink.main; }
+    }
+    if part.files.length > 0: VerticalLayout {
+        spacing: 5px;
+        for file in root.part.files: FileView { file: file; ink: root.ink; }
+        HorizontalLayout {
+            padding-top: 5px;
+            spacing: 16px;
+            Words { horizontal-stretch: 1; text: Now.left; ink: root.ink.second; vertical-alignment: center; }
+            Button { tall: 34px; pad: 14px; once: true; press: root.part.stop; ink: root.ink; }
+        }
+    }
+    if part.problem.title != "": ProblemView { problem: root.part.problem; ink: root.ink; }
+    if part.send.text != "": Button { icon: Icons.send; once: true; press: root.part.send; ink: root.ink; }
+    if part.lines.length > 0: Lines { lines: root.part.lines; ink: root.ink; }
+    if part.presses.length > 0: VerticalLayout {
+        vertical-stretch: root.pinned ? 1 : 0;
+        alignment: root.pinned ? end : start;
+        FlexboxLayout {
+            spacing: 8px;
+            alignment: root.pinned ? start : stretch;
+            for press in root.part.presses: Button { press: press; ink: root.ink; }
+        }
+    }
+}
+
+// The side of the window in the colour of the open device. In a narrow window it is the whole window.
+// Its background is in app.slint, below what is said.
+export component Side inherits Rectangle {
+    in property <Part> part;
+    in property <bool> can-edit;
+    in property <length> m;
+    in property <bool> narrow;
+    // Where its content begins.
+    in property <length> below;
+    property <Ink> ink: Look.ink(part.tone);
+    property <string> title: part.title;
+    changed title => { scroll.content-y = 0; }
+    Back { x: root.m - 10px; y: 12px; width: self.preferred-width; ink: root.ink; act: Act.map; }
+    HorizontalLayout {
+        x: parent.width - self.width - root.m + 9px;
+        y: 12px;
+        width: self.preferred-width;
+        height: 32px;
+        spacing: 4px;
+        if root.can-edit: IconButton { icon: Icons.pen; hint: Say.edit; ink: root.ink; act: Act.edit; }
+        IconButton { icon: Icons.close; hint: Say.close; ink: root.ink; act: Act.close; }
+    }
+    scroll := Flickable {
+        y: root.below;
+        height: parent.height - self.y;
+        mouse-drag-pan-enabled: false;
+        PartView {
+            width: scroll.width;
+            padding: root.m;
+            padding-top: root.narrow ? 2px : 6px;
+            alignment: start;
+            gap: root.narrow ? 14px : 20px;
+            part: root.part;
+            ink: root.ink;
+            narrow: root.narrow;
+        }
+    }
+    if scroll.content-height > scroll.height: Rectangle {
+        x: parent.width - 6px;
+        y: scroll.y - scroll.content-y / scroll.content-height * scroll.height;
+        width: 3px;
+        height: scroll.height * scroll.height / scroll.content-height;
+        border-radius: 1.5px;
+        background: root.ink.line;
+    }
+}

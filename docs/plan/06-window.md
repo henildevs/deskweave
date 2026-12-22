@@ -164,16 +164,21 @@ crates/deskweave-ui/
   src/state.rs       answers of the daemon -> what a view shows (no Slint, plain data)
   src/words.rs       every sentence
   ui/*.slint         parts.slint, map.slint, side.slint, pair.slint, app.slint, tokens.slint
-  ui/font.ttf, ui/font-license.txt
+  src/lib.rs         what main, the example and the tests share
+  examples/look.rs   the window with made-up devices
+  ui/font.ttf, ui/headings.ttf, ui/font-license.txt
 ```
 
 - Dependencies: `deskweave-core`; `serde_json` as in the workspace; `slint = "=1.19.1"` and `slint-build = "=1.19.1"`,
   `default-features = false`, features `std`, `compat-1-2`, `backend-winit-x11`, `backend-winit-wayland`,
-  `renderer-software`, `software-renderer-path`; on Linux `zbus = "=5.19.0"`, `default-features = false`, `async-io`
+  `renderer-software`, `software-renderer-path`; `zeno = "=0.3.3"` (the ribbon; Slint brings the same one along); on
+  Linux `zbus = "=5.19.0"`, `default-features = false`, `async-io`
   (06c, for the file chooser; Slint brings the same one along but does not hand it on); on macOS `objc2`,
   `objc2-foundation` and `objc2-app-kit` in the versions that `crates/deskweave` has, `=0.6.5` and `=0.3.2`, for
   `NSOpenPanel` and `NSWorkspace`. For tests `i-slint-backend-testing` with `renderer-software` and `i-slint-core`,
   both `=1.19.1`. No tokio.
+- `blocking`, which Slint brings along with `zbus`, stays at 1.6.2 in `Cargo.lock`: 1.7.0 wakes the window twice a second
+  for ever. `scripts/budget.sh` counts the wakeups at rest: at most 5 in 10 s.
 - **The daemon must not change because of it.** In one build Cargo would join the features of `zbus`, and `deskweaved`
   would grow by 142 KiB. So `Cargo.toml` gets `default-members` without the window, `--workspace` disappears from
   `ci.yml`, `AGENTS.md` and `docs/review.md`, and `-p deskweave-ui` is always a command of its own.
@@ -233,8 +238,9 @@ Neutral, light and dark: window `#f4f4f2` `#232527`, text `#1e2022` `#f0f0ee`, s
 the main button is filled with it. No text stands on 20 %, also not on a pressed button, and second text on a coloured
 side is not paler than the first. Every text has a contrast of at least 4.5, measured in a test.
 
-**Type.** Mona Sans (OFL), in the program: 13 small, 14 text, 28 name of the open device (weight 750; 25 if longer
-than 34 characters, 23 under 640). Corners: 9 for what can be pressed, 12 for groups and the window.
+**Type.** Mona Sans (OFL), cut to what the window uses and with a name of its own, in the program: 13 small, 14 text,
+28 name of the open device (weight 750; 25 if longer than 34 characters, 23 under 640). Corners: 9 for what can be
+pressed, 12 for groups and the window.
 
 **What can be pressed looks like it.** A button has a surface. No underlined words in place of buttons, no icon
 without a hint on hover.
@@ -344,8 +350,8 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 
 | | Limit | Today, measured with a test window of this design on X11 |
 |---|---|---|
-| Size of `deskweave-ui` | 14 MiB | 10.3 MB |
-| Memory (PSS) with the map open | 28 MiB | 12.7 MB |
+| Size of `deskweave-ui` | 9.5 MiB | 10.3 MB |
+| Memory (PSS) with the map open | 20 MiB | 12.7 MB |
 | Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
 | CPU at rest, 10 s | 20 ms | 0 ms |
 | CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
@@ -358,8 +364,23 @@ size counts, because CI has no way to measure the rest reliably. A limit is set 
 is ready, if that is less than the table. The test window had the ribbon without the rule above, so 06b begins by
 measuring it again.
 
+**Corrected in 06b**, measured with the real drawing (`examples/look.rs`, release, X11): 13.3 MiB, 16.4 MB of memory
+(17.6 MB at 1400 wide), 0 ms at rest. A transfer takes 150 ms in 9 s, at 1400 wide 180 ms, and up to 340 ms if the
+machine builds something at the same time. So 200 ms would fail by chance.
+
+**Smaller after the review:** 8.65 MiB in place of 13.3, measured on Linux. 3.0 MB were word lists for breaking
+lines in Chinese, Japanese, Thai, Lao, Khmer and Burmese (`vendor/icu_segmenter_data/README.md`), 1.6 MB came from
+`opt-level = 3`, and 0.25 MB from the fonts. So the window has a build profile of its own, `window`, and the daemon's is
+unchanged. The price: a Thai, Lao, Khmer or Burmese name can break inside a word. Chinese and Japanese break as before.
+The limits are now 9.5 MiB, for 10 % more with what 06c brings, and 20 MiB of memory.
+
+**A transfer draws less.** Its progress and time left are by themselves (`Now`), because a change in a struct draws
+everything again that reads any part of it. And the ribbon is a picture that is drawn once for each colour, place and
+size, with `zeno`, which the renderer uses too. A transfer takes 50 to 60 ms in 10 s on a busy machine, so its limit is
+200 ms again. The time until it is drawn first is not measured, only the processor time of the start: 30 to 50 ms.
+
 **CI.** One new job, `window`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
-`crates/deskweave-ui`, `crates/deskweave-core`, `Cargo.lock` or the daemon's `daemon.rs` changes, because it also
+`crates/deskweave-ui`, `vendor`, `crates/deskweave-core`, `Cargo.lock` or the daemon's `daemon.rs` changes, because it also
 tests the window with a real daemon. `ci_plan.py` gets this row, and `crates/deskweave-ui/` runs no other job. The
 other jobs never build Slint, so they stay as fast as they are.
 
