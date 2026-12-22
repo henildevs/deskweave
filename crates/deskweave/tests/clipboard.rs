@@ -768,6 +768,8 @@ impl X11ConcealedOwner {
                     Err(_) => break,
                 }
             }
+            // The server has read all answers before the connection ends.
+            let _ = conn.get_input_focus().map(|cookie| cookie.reply());
         });
 
         ready_rx
