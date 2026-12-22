@@ -603,16 +603,19 @@ fn a_flood_fills_only_its_own_fifty_places() {
     #[cfg(target_os = "linux")]
     let before = own_memory_kib(&daemon);
     let long = "\u{1F600}".repeat(10_000);
-    for n in 0..500 {
-        phone.send(json!({
+    let flood = (0..500).map(|n| {
+        json!({
             "id": format!("{n}"), "appName": long, "title": long, "text": long, "ticker": long,
             "actions": [long, long], "requestReplyId": long,
-        }));
-    }
+        })
+    });
+    // Made before the first is sent: the daemon must not be able to keep up.
+    let flood: Vec<_> = flood.collect();
+    flood.into_iter().for_each(|body| phone.send(body));
     let start = Instant::now();
     phone.sync();
-    // The ping waits behind 80 MB. This is the time of a debug build; it must not grow with the list.
-    println!("the ping after the flood took {:?}", start.elapsed());
+    // The ping waits behind 140 MB, in a debug build.
+    assert!(start.elapsed() < Duration::from_secs(5));
     let start = Instant::now();
     phone.sync();
     assert!(start.elapsed() < Duration::from_secs(1));
@@ -703,4 +706,122 @@ fn the_control_command_checks_what_it_gets() {
             assert!(message.contains(says), "{args}: {message}");
         }
     }
+}
+
+#[test]
+fn dismissing_works_while_the_phone_is_away() {
+    let daemon = start(&[]);
+    cli(&daemon, &ON);
+    let phone = Device::phone(&daemon, 1, "Phone");
+    let news = json!({ "id": KEY, "title": "a", "isClearable": true });
+    phone.send(news.clone());
+    phone.sync();
+    let credentials = phone.leave();
+    cli(&daemon, &["notifications", "dismiss", "1"]);
+    assert!(items(&daemon).is_empty());
+    let phone = Device::back(&daemon, credentials, phone_types());
+    assert_eq!(phone.received(), [asks(true)], "nothing is sent later");
+    // The phone still shows it, so it comes back, with a new number.
+    phone.send(news);
+    phone.sync();
+    assert_eq!(items(&daemon)[0]["n"], 2);
+}
+
+#[test]
+fn a_device_that_takes_no_answer_gets_none() {
+    let daemon = start(&[]);
+    cli(&daemon, &ON);
+    let mut types = phone_types();
+    types.incoming.truncate(2); // neither replies nor buttons
+    let peer = RawLinkPeer::connect_and_pair_as(&daemon, &"1".repeat(32), "Phone", types);
+    let device = Device {
+        daemon: &daemon,
+        peer,
+    };
+    device.send(json!({ "id": KEY, "title": "a", "actions": ["Open"], "requestReplyId": "r" }));
+    device.sync();
+    device.received();
+    cli(&daemon, &["notifications"]);
+    let says = "the device does not accept this";
+    assert!(error(&daemon, &["notifications", "action", "1", "1"]).contains(says));
+    for _ in 0..2 {
+        let out = reply(&daemon, "1", b"hi");
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(says));
+    }
+    assert_eq!(device.received(), []);
+}
+
+/// The time to list everything again belongs to one link of one device.
+#[test]
+fn a_phone_that_leaves_again_at_once_loses_nothing() {
+    let daemon = start(&[("DESKWEAVE_NOTIFY_SYNC_MS", "1000")]);
+    cli(&daemon, &ON);
+    let phone = Device::phone(&daemon, 1, "Phone");
+    phone.send(json!({ "id": KEY, "title": "unread" }));
+    phone.sync();
+    let phone = Device::back(&daemon, phone.leave(), phone_types());
+    phone.leave();
+    before_another_call();
+    let two = Device::phone(&daemon, 2, "Two");
+    // Both would have had their two steps.
+    thread::sleep(Duration::from_millis(2500));
+    two.sync();
+    assert_eq!(titles(&daemon), ["unread"]);
+}
+
+#[test]
+fn a_phone_can_answer_the_second_request() {
+    let daemon = start(&[("DESKWEAVE_NOTIFY_SYNC_MS", "1500")]);
+    cli(&daemon, &ON);
+    let phone = Device::phone(&daemon, 1, "Phone");
+    let news = |title: &str| json!({ "id": title, "title": title });
+    phone.send(news("read meanwhile"));
+    phone.send(news("late"));
+    phone.sync();
+    let phone = Device::back(&daemon, phone.leave(), phone_types());
+    wait_until("the second request", || {
+        let packets = phone.peer.packets.lock().expect("lock");
+        let asked = |p: &&Packet| p.packet_type == packet::TYPE_NOTIFICATION_REQUEST;
+        packets.iter().filter(asked).count() == 2
+    });
+    phone.send(news("late"));
+    phone.sync();
+    wait_until("what the phone did not list is gone", || {
+        titles(&daemon) == ["late"]
+    });
+    assert_eq!(items(&daemon)[0]["n"], 2, "it never went away");
+}
+
+/// Offers of icons that nobody answers hold at most as many sockets as a phone has ports.
+#[test]
+#[cfg(target_os = "linux")]
+fn icon_offers_cannot_use_up_the_sockets() {
+    let port = free_ports(1);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let runtime = runtime.expect("runtime");
+    let _inside = runtime.enter();
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket.bind(([127, 0, 0, 1], port).into()).expect("bind");
+    // Nobody accepts, so the third caller waits.
+    let _full = socket.listen(1).expect("listen");
+    let daemon = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(port),
+        payload_port_max: Some(port),
+        ..Default::default()
+    });
+    cli(&daemon, &ON);
+    let phone = Device::phone(&daemon, 1, "Phone");
+    for n in 0..100 {
+        let body = Map::from_iter([("id".to_owned(), json!(n))]);
+        let mut packet = Packet::new(packet::TYPE_NOTIFICATION, body);
+        packet.with_payload_info(1000, port);
+        phone.peer.send(&packet);
+    }
+    phone.sync();
+    let calls = fs::read_to_string("/proc/net/tcp").expect("sockets");
+    let waiting = format!(" 0100007F:{port:04X} 02 ");
+    let waiting = calls.lines().filter(|l| l.contains(&waiting)).count();
+    assert!((20..=26).contains(&waiting), "{waiting} calls");
 }

@@ -141,8 +141,8 @@ Names and fields as in the Android app at the commit above.
 - With `isCancel` only `id` comes along. A key that is too long is not cut, because a cut key could
   not be sent back.
 - `payloadHash` is **never** used as a file name.
-- Other fields (`time`, `groupName`, `conversation`) are ignored. A field of the wrong type counts
-  as missing. The limits for text and buttons are TwinDesk's (`linux/notifs.js`,
+- `time` sets the order. Other fields (`groupName`, `conversation`) are ignored. A field of the wrong
+  type counts as missing. The limits for text and buttons are TwinDesk's (`linux/notifs.js`,
   `shared/notifacts.js`); the byte limits are ours.
 - The phone can leave out all text for an app (its privacy setting). Then we show the app name.
 
@@ -193,7 +193,7 @@ last: our number, the phone's key, the cleaned texts, the raw button labels, the
   then it wakes the pop-up task. There is no event queue, so one device's flood cannot push out
   another device's `isCancel`.
 - **Our numbers are never used twice while the daemon runs.** `reply 3` must not reach another person.
-  So an update with another app name or title gets a new number.
+  So an update with another app name or title, or with another text and no title, gets a new number.
 - The order is that of the phone's `time`: a phone lists its most important notification first.
 - Entries are looked up by device **and** key. Two devices can use the same key.
 - An update with nothing new to show makes no D-Bus call (KDE Connect compares the same way,

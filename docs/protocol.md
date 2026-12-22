@@ -255,6 +255,7 @@ A device shows a notification, changed one, or took one away.
 | `actions` | labels of buttons. The first 3 usable ones count, each at most 256 bytes; 40 characters are shown |
 | `requestReplyId` | string of at most 128 bytes: a reply can be sent |
 | `isClearable` | only `true` allows us to take it away on the phone |
+| `time` | string, milliseconds since 1970: the order of the list, and which one goes when a device has more than 50. Without a usable one, or in the future, it is now |
 
 Other fields, and fields with a wrong type, are ignored. Text loses control characters, direction
 marks and other invisible characters, and longer text is cut with `…`. Links and markup stay the

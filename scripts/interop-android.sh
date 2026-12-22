@@ -572,7 +572,10 @@ fi
 step12_on_phone() { [[ "$(adb shell cmd notification list)" == *interop-tag* ]]; }
 step12_on_phone || { echo "error: the phone does not show its notification" >&2; exit 1; }
 "$CLI_BIN" notifications dismiss "$(step12_number)" >/dev/null
-step12_gone() { ! step12_on_phone; }
+step12_gone() {
+  local list
+  list=$(adb shell cmd notification list) && [[ "$list" != *interop-tag* ]]
+}
 wait_for "the notification is gone on the phone" 10 step12_gone
 if grep -q "interop-title\|interop-body\|interop-tag" "$DW_LOG"; then
   echo "error: a notification leaked into deskweaved logs" >&2

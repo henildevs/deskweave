@@ -155,7 +155,7 @@ if [[ -z "$MINIMAL" ]]; then
   start notifications '{"notifications":{"receive":true}}' 5
   if [[ "$OS" == "Linux" ]]; then  # CI cannot give a Mac the permission to inject input
     start kvm '{"kvm":{"receive":true}}' 3
-    start driving '{"kvm":{"send":true}}' 4
+    start driving '{"kvm":{"send":true}}' 6
   fi
 fi
 for name in $DAEMONS; do

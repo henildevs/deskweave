@@ -110,7 +110,7 @@ impl Store {
         let reply_id = Some(field("requestReplyId"));
         let reply_id = reply_id.filter(|id| !id.is_empty() && id.len() <= MAX_REPLY_ID_BYTES);
 
-        let now = || UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis());
+        let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis());
 
         let mut entry = Entry {
             n: self.last_n + 1,
@@ -123,15 +123,20 @@ impl Store {
             reply_id: reply_id.map(str::to_owned),
             clearable: packet.body_bool("isClearable") == Some(true),
             unconfirmed: false,
-            time: field("time").parse().unwrap_or_else(|_| now()),
+            // Its clock may be wrong, but nothing is from the future.
+            time: field("time").parse().unwrap_or(now).min(now),
             key,
         };
         if let Some(at) = at {
             let old = self.entries.remove(at);
-            // With another title it can be from another person, and gets another number.
-            if (&old.app, &old.title) == (&entry.app, &entry.title) {
+            let same_text = old.text == entry.text;
+            // With another title it can be from another person, and gets another number. Without a
+            // title, the text may name the person.
+            if (&old.app, &old.title) == (&entry.app, &entry.title)
+                && (same_text || !entry.title.is_empty())
+            {
                 (entry.n, entry.shown) = (old.n, old.shown);
-                if old.text == entry.text {
+                if same_text {
                     // Not newer: a phone lists everything again after each connection.
                     entry.time = old.time;
                     self.entries.insert(at, entry);
@@ -569,6 +574,9 @@ mod tests {
     // A chat app can use the same key for its next message, from somebody else.
     #[test]
     fn a_reply_never_reaches_another_person() {
+        let mut store = after(&[json!({ "id": "a", "text": "Alice: hi" })]);
+        store.apply("phone", &packet(json!({ "id": "a", "text": "Bob: hi" })));
+        assert_eq!(numbers(&mut store), [2]);
         for (app, title) in [("Chat", "Bob"), ("Bank", "Alice")] {
             let actions = json!(["Mark as read"]);
             let of = |app: &str, title: &str| json!({ "id": "a", "appName": app, "title": title, "actions": actions });
@@ -598,9 +606,15 @@ mod tests {
         }
         assert_eq!(keys(&store), newest);
         assert_eq!(numbers(&mut store), before);
-        // Without a time it is from now.
+        // Without a time it is from now, and so is one from the future.
         store.apply("phone", &packet(json!({ "id": "x" })));
         assert_eq!(keys(&store)[49], "x");
+        let future = u128::MAX.to_string();
+        for id in 100..150 {
+            store.apply("phone", &packet(json!({ "id": id, "time": future })));
+        }
+        store.apply("phone", &packet(json!({ "id": "y" })));
+        assert_eq!(keys(&store)[49], "y");
     }
 
     #[test]
