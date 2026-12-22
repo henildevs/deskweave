@@ -99,7 +99,8 @@ pub struct ActiveLink {
     pub id: u64,
     pub tx: UnboundedSender<LinkMsg>,
     pub addr: SocketAddr,
-    /// The lists that this link was sent. `None`: they count no more, the device was unpaired.
+    /// The lists that this link was sent. `None`: they count no more, the device was unpaired, or
+    /// its choice changed while the link was starting.
     listed: Option<Capabilities>,
 }
 
@@ -449,12 +450,15 @@ impl Registry {
         entry.incoming_capabilities = meta.incoming_capabilities;
 
         let weak_tx = tx.downgrade();
+        // A change while the link was starting: its lane keys fit the choice of now, its lists do
+        // not. So it must end, also if the next change makes these lists right again.
+        let current = self.features.capabilities(self.trust.get(&meta.id));
         // Dropping the old ActiveLink closes the old sender channel so the old task exits.
         entry.link = Some(ActiveLink {
             id: link_id,
             tx,
             addr: meta.addr,
-            listed: Some(meta.listed),
+            listed: (meta.listed == current).then_some(meta.listed),
         });
 
         info!(

@@ -208,7 +208,7 @@ impl PairedPeer {
     ) -> Self {
         let cert = make_cert_with_cn(peer_id);
         let mut peer = common::until_some("a link", || {
-            Self::try_connect(daemon, peer_id, &cert, version)
+            Self::try_connect(daemon, peer_id, &cert, version, || {})
         });
         peer.pair(daemon);
         if !daemon.allow.is_empty() {
@@ -219,8 +219,13 @@ impl PairedPeer {
     }
 
     fn connect_again(&mut self, daemon: &DaemonGuard) {
+        self.connect_again_while(daemon, || {});
+    }
+
+    /// `starting` runs when the daemon has sent its lists, but has no link yet.
+    fn connect_again_while(&mut self, daemon: &DaemonGuard, starting: impl Fn()) {
         *self = common::until_some("a new link", || {
-            Self::try_connect(daemon, &self.id, &self.cert, self.version)
+            Self::try_connect(daemon, &self.id, &self.cert, self.version, &starting)
         });
         daemon.wait_for_link(&self.id);
     }
@@ -231,6 +236,7 @@ impl PairedPeer {
         peer_id: &str,
         cert: &(CertificateDer<'static>, PrivateKeyDer<'static>),
         version: &'static rustls::SupportedProtocolVersion,
+        starting: impl Fn(),
     ) -> Option<Self> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_io()
@@ -254,7 +260,7 @@ impl PairedPeer {
             .parse()
             .expect("daemon addr");
 
-        let (tls_stream, lane_keys) = rt.block_on(async {
+        let (reader, writer, lane_keys) = rt.block_on(async {
             let mut tcp = TcpStream::connect(daemon_addr).await.expect("connect tcp");
             let conn_id = Packet::connection_identity(peer_id, "TestPeer", None);
             tcp.write_all(&packet::encode(&conn_id))
@@ -263,7 +269,7 @@ impl PairedPeer {
             tcp.flush().await.expect("flush conn id");
 
             let acceptor = TlsAcceptor::from(server_cfg);
-            let mut tls = acceptor.accept(tcp).await.ok()?;
+            let tls = acceptor.accept(tcp).await.ok()?;
 
             let mut exported = [0u8; lane::EXPORTER_LEN];
             tls.get_ref()
@@ -272,20 +278,17 @@ impl PairedPeer {
                 .expect("export lane keys");
             let keys = lane::split_exporter_keys(&exported, TlsRole::Server);
 
+            let (read_half, mut writer) = tokio::io::split(tls);
+            let mut reader = BufReader::new(read_half);
+            let read = reader.read_line(&mut String::new()).await;
+            read.ok().filter(|n| *n > 0)?;
+            starting();
             let enc_id =
                 Packet::encrypted_identity(peer_id, "TestPeer", "desktop", &common::capabilities());
-            tls.write_all(&packet::encode(&enc_id)).await.ok()?;
-            tls.flush().await.ok()?;
-            Some((tls, keys))
+            writer.write_all(&packet::encode(&enc_id)).await.ok()?;
+            writer.flush().await.ok()?;
+            Some((reader, writer, keys))
         })?;
-
-        let (read_half, writer) = tokio::io::split(tls_stream);
-        let mut reader = BufReader::new(read_half);
-        let mut line = String::new();
-        let read = rt.block_on(reader.read_line(&mut line));
-        if !matches!(read, Ok(n) if n > 0) {
-            return None;
-        }
 
         let udp = UdpSocket::bind("127.0.0.1:0").expect("bind peer udp");
         udp.set_read_timeout(Some(Duration::from_secs(2)))
@@ -748,6 +751,34 @@ fn kvm_x11_a_device_that_loses_the_right_loses_the_lane() {
         let status = get_kvm_status(&daemon);
         (&status["lanePort"], &status["backend"]) == (&json!(0), &json!("none"))
     });
+    let _ = daemon.stop();
+}
+
+/// The link has the lists from before `allow`, but the keys of the lane. After `deny` its lists are
+/// right again, and it must end all the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_a_right_that_came_while_the_link_started_can_be_taken_away() {
+    if !require_specific("kvm_x11_right_while_starting", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = start_daemon();
+    let mut other = PairedPeer::connect_and_pair(&daemon, "4223456789abcdef0123456789abcdef");
+    let id = "4123456789abcdef0123456789abcdef";
+    let mut peer = PairedPeer::connect_and_pair(&daemon, id);
+    daemon.choose("deny", id, &["be-controlled"]);
+    // After each change the daemon looks once whether the lists of the link are right.
+    std::thread::sleep(Duration::from_millis(1500));
+    peer.connect_again_while(&daemon, || daemon.choose("allow", id, &["be-controlled"]));
+    let lane_port = peer.enter_and_get_lane_port(1, "left", 0.5);
+    peer.ping(lane_port);
+    daemon.choose("deny", id, &["be-controlled"]);
+    wait_until("the session ends", || {
+        get_kvm_status(&daemon)["sessions"] == json!([])
+    });
+    assert!(peer.gets_no_pong(lane_port), "denied");
+    other.ping(lane_port);
     let _ = daemon.stop();
 }
 
