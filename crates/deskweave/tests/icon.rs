@@ -597,6 +597,20 @@ fn the_pop_up_goes_with_the_icon_and_with_the_daemon() {
     wait_until("it is closed", || desktop.closed() == [first.id, second.id]);
 }
 
+#[test]
+fn a_service_that_starts_again_shows_the_next_one() {
+    let mut desktop = Desktop::start(PLASMA);
+    let daemon = DaemonGuard::start(options(&desktop));
+    let _first = ask(&daemon, "a", "One");
+    desktop.wait_for(1);
+    thread::sleep(A_MOMENT);
+    desktop.stop_service();
+    desktop.start_service(PLASMA, true);
+    let _second = ask(&daemon, "b", "Two");
+    thread::sleep(TURN);
+    assert!(desktop.wait_for(2).title.contains("Two"));
+}
+
 /// Another program answers in place of the notification service, and says that "Look" was pressed.
 #[test]
 fn an_answer_that_is_not_from_the_service_opens_nothing() {

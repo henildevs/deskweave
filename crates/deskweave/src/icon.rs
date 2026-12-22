@@ -31,9 +31,11 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
-const RULES: [&str; 2] = [
+const RULES: [&str; 3] = [
     "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',\
      arg0='org.kde.StatusNotifierWatcher'",
+    "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',\
+     arg0='org.freedesktop.Notifications'",
     "type='signal',sender='org.freedesktop.Notifications',\
      interface='org.freedesktop.Notifications'",
 ];
@@ -482,11 +484,16 @@ impl Icon {
         let sender = header.sender().map(|s| s.as_str());
         let member = header.member().map_or("", |m| m.as_str());
         match (message.message_type(), &fields[..]) {
-            (Type::Signal, [Value::Str(name), _, Value::Str(now)])
+            (Type::Signal, [Value::Str(name), Value::Str(old), Value::Str(now)])
                 if sender == Some(BUS_NAME) && member == "NameOwnerChanged" =>
             {
                 if name == WATCHER && !now.is_empty() {
                     self.register();
+                }
+                // What it has shown went with it.
+                let shown = self.pop_up.as_ref().and_then(|p| p.shown.as_ref());
+                if name == NOTIFICATIONS && shown.is_some_and(|s| s.1 == old.as_str()) {
+                    self.pop_up = None;
                 }
             }
             (Type::Signal, [Value::U32(id), what]) => {
