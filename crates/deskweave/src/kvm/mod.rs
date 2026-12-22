@@ -99,11 +99,13 @@ impl Backend {
         #[cfg(target_os = "linux")]
         {
             let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+            let mut wl_err_msg = None;
             if has_wayland {
                 match wayland::WaylandBackend::open().await {
                     Ok(b) => return Self::Wayland(b),
                     Err(e) => {
                         debug!("kvm: Wayland input emulation unavailable ({e}); trying X11");
+                        wl_err_msg = Some(e);
                     }
                 }
             }
@@ -120,10 +122,13 @@ impl Backend {
                 }
             }
 
-            let reason = if has_wayland {
-                "no Wayland input emulation protocol available and no X11 display".to_owned()
-            } else {
-                "no display".to_owned()
+            let reason = match wl_err_msg {
+                Some(err) => {
+                    format!(
+                        "no Wayland input emulation protocol available ({err}) and no X11 display"
+                    )
+                }
+                None => "no display".to_owned(),
             };
             warn!("kvm: {reason}");
             Self::None { reason }
