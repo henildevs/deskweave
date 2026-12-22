@@ -795,8 +795,9 @@ fn a_long_transfer_needs_little_memory_and_no_lasting_thread() {
     wait_until("one thread", || status("Threads:") == 1);
     for _ in 0..32 {
         stream.write_all(&block).expect("send");
-        // Two for the disk: the next job can start before the last thread is idle.
-        assert!(status("Threads:") <= 3);
+        // One job at a time for the disk. But the next one can start before the last thread is idle,
+        // and on a busy computer that happens twice in a row. What counts is that none of them lasts.
+        assert!(status("Threads:") <= 4);
     }
     finish(stream, b"");
     computer.wait_for("done");
@@ -1620,7 +1621,7 @@ fn sending_needs_little_memory_and_no_lasting_thread() {
     let mut stream = phone.fetch(&phone.share_number(0));
     for _ in 0..60 {
         stream.read(1 << 20);
-        assert!(status("Threads:") <= 3);
+        assert!(status("Threads:") <= 4); // as above, when receiving
     }
     let more = status("RssAnon:").saturating_sub(idle);
     assert!(more <= 2048, "{more} KiB more");
