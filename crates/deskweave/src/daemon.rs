@@ -743,14 +743,17 @@ async fn choice_command(
     // Known only until the link closes.
     let not_there = registry.borrow().not_there(device, &ids);
     let warning = set_allowed(app, &[device.to_owned()], &ids, on).await?;
-    #[cfg(all(feature = "kvm", target_os = "macos"))]
-    if on && ids.contains(&features::KVM_RECEIVE) {
-        crate::kvm::macos::ask_for_permission();
-    }
     let reg = registry.borrow();
     // Unpaired while we waited.
     let entry = reg.devices.get(device);
     let entry = entry.ok_or_else(|| refuse(ErrorCode::NotFound, "device not found"))?;
+    #[cfg(all(feature = "kvm", target_os = "macos"))]
+    if on
+        && ids.contains(&features::KVM_RECEIVE)
+        && !features::PHONES.contains(&entry.device_type.as_str())
+    {
+        crate::kvm::macos::ask_for_permission();
+    }
     let mut result = reg.device_json(entry);
     if on {
         result["notThere"] = json!(not_there);
