@@ -488,7 +488,7 @@ assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
     wait_for "Deskweave receives a text" 10 step16_text
     "$CLI_BIN" files
 
-    echo "Step 17: Deskweave sends files and a link to KDE Connect"
+    echo "Step 17: Deskweave sends three files to KDE Connect"
     "$CLI_BIN" feature on files-send
     head -c 3000000 /dev/urandom > "${TMP_ROOT}/sent one.bin"
     echo "second" > "${TMP_ROOT}/sent-two.txt"
