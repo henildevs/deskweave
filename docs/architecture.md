@@ -147,9 +147,10 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   plan lists. Do no blocking work on the runtime thread. The blocking
   pool is only for exceptions 2 and 3.
 - **No polling** where an event source exists. No timer ticks faster than once per second
-  unless a plan says so. The one planned exception: macOS has no clipboard-change event, so a
+  unless a plan says so. The planned exceptions: macOS has no clipboard-change event, so a
   500 ms pasteboard check runs while clipboard sync is on and a clipboard peer is connected
-  (plan 03), as KDE Connect does.
+  (plan 03), as KDE Connect does. And after a change, a program that uses `watch` hears of the next
+  one 250 ms later at the earliest (plan 06a); without a change or a watcher this timer does not run.
 - **Idle links are quiet.** No application-level pings. TCP keepalive detects dead peers with
   KDE Connect's settings: first probe after 30 s idle, then every 10 s, drop after 3 failed
   probes, plus `TCP_USER_TIMEOUT` 60 s on Linux. This follows TwinDesk's quiet links
@@ -197,6 +198,14 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - One running daemon per user: a new daemon that can connect to an existing socket exits.
 - The exact commands are specified in `docs/plan/01-skeleton-ci.md` and extended by later plans.
   This is also where TwinDesk's Local API (`docs/local-api.md`) ends up.
+- `{"id": 1, "cmd": "watch"}` turns a connection into one that only tells of changes: lines such as
+  `{"changed": ["devices", "files"]}`, never a name, a path or a text. The watcher then asks for
+  what it wants with a connection of its own. At most four programs can watch, one of them as the
+  window (`"window": true`). A module calls `mark` in `changes.rs` where its state changes; whatever
+  ends only by time needs its own one-shot mark.
+- An error, and a problem in a status, can have a `why` beside its text: one word of the list in
+  `docs/plan/06-window.md`, for programs that have words of their own. An unknown word, topic or
+  field is ignored.
 
 ## 7. Files and folders
 

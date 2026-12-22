@@ -307,10 +307,8 @@ fn stolen_cert_daemon_as_tls_server_fails_handshake() {
         .expect("bind");
     let port = listener.local_addr().expect("local addr").port();
 
-    let out = a.run_cli(&["connect", &format!("127.0.0.1:{port}")]);
-    assert!(out.status.success());
-
-    runtime.block_on(async move {
+    let address = format!("127.0.0.1:{port}");
+    let forge = async move {
         let (stream, _) = listener.accept().await.expect("accept from A");
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
@@ -341,6 +339,12 @@ fn stolen_cert_daemon_as_tls_server_fails_handshake() {
                 );
             }
         }
+    };
+    thread::scope(|scope| {
+        let cli = scope.spawn(|| a.run_cli(&["connect", &address]));
+        runtime.block_on(forge);
+        let out = cli.join().expect("the CLI");
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
     });
 
     wait_until("A logs tls handshake failed", || {

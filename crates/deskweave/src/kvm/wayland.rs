@@ -10,6 +10,7 @@ use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 
 use super::receiver::InjectOp;
+use crate::features::Reason;
 
 const EMULATION_HANDLE: EmulationHandle = 1;
 
@@ -145,7 +146,7 @@ pub struct WaylandBackend {
 }
 
 impl WaylandBackend {
-    pub async fn open() -> Result<Self, String> {
+    pub async fn open() -> Result<Self, Reason> {
         // Guard against input-emulation @ e2b0f9b4 blocking forever in
         // WlrootsEmulation::new() when wl_seat has no keyboard capability.
         let wlr_err = match probe_wlroots_ready() {
@@ -161,15 +162,16 @@ impl WaylandBackend {
             },
             // The compositor is wlroots but has no keyboard on wl_seat; do not
             // fall through to the RemoteDesktop portal (libei/zbus).
-            WlrootsProbe::Keyboardless(reason) => return Err(format!("wlroots: {reason}")),
+            WlrootsProbe::Keyboardless(reason) => {
+                return Err(Reason::new("not_possible", format!("wlroots: {reason}")));
+            }
             WlrootsProbe::Unavailable(reason) => reason,
         };
 
         #[cfg(not(feature = "kvm-portal"))]
         {
-            Err(format!(
-                "this program was built without portal support; wlroots: {wlr_err}"
-            ))
+            let text = format!("this program was built without portal support; wlroots: {wlr_err}");
+            Err(Reason::new("not_possible", text))
         }
 
         #[cfg(feature = "kvm-portal")]
@@ -187,7 +189,17 @@ impl WaylandBackend {
                         name: "libei",
                     })
                 }
-                Err(ei_err) => Err(format!("wlroots: {wlr_err}; libei: {ei_err}")),
+                Err(ei_err) => {
+                    let text = format!("wlroots: {wlr_err}; libei: {ei_err}");
+                    // The words of `ashpd`: the crate does not show us this case.
+                    let is_refused = text.contains("Portal request was cancelled");
+                    let why = if is_refused {
+                        "portal_refused"
+                    } else {
+                        "not_possible"
+                    };
+                    Err(Reason::new(why, text))
+                }
             }
         }
     }

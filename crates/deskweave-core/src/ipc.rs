@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const IPC_VERSION: u32 = 2;
+pub const IPC_VERSION: u32 = 3;
 /// Without the line end. Large enough for the paths of some thousand files.
 pub const MAX_LINE: usize = 1024 * 1024;
 
@@ -28,6 +28,10 @@ pub struct Response {
 pub struct ErrorBody {
     pub code: ErrorCode,
     pub message: String,
+    /// A word for the window, which has sentences of its own. Not an enum: an older program must be
+    /// able to read an answer with a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +86,7 @@ pub fn err(id: u64, code: ErrorCode, message: impl Into<String>) -> Response {
         error: Some(ErrorBody {
             code,
             message: message.into(),
+            why: None,
         }),
     }
 }

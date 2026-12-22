@@ -32,6 +32,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::changes::{self, Changes};
 use crate::devices::Registry;
 use crate::features::{self, Refusal};
 use crate::fsutil;
@@ -249,6 +250,7 @@ struct Store {
     updates: bool,
     /// Told when there may be something to do on the desktop.
     wake: Rc<Notify>,
+    changes: Changes,
 }
 
 impl Store {
@@ -368,6 +370,9 @@ impl Store {
         for entry in self.entries.extract_if(.., |e| which(e)) {
             self.to_close.extend(entry.on_desktop.iter().map(|p| p.id));
             last = Some(entry);
+        }
+        if last.is_some() {
+            self.changes.mark(changes::NOTIFICATIONS);
         }
         self.wake.notify_one();
         last
@@ -512,10 +517,14 @@ impl Store {
     }
 
     fn lost_link(&mut self, device: &str) {
+        let mut is_new = false;
         for entry in self.of(device) {
-            entry.reply_id = None;
+            is_new |= entry.reply_id.take().is_some();
             // Nobody fetches it any more.
             entry.icon.take_if(|i| i.file.is_none());
+        }
+        if is_new {
+            self.changes.mark(changes::NOTIFICATIONS);
         }
         self.wake.notify_one();
     }
@@ -615,6 +624,12 @@ pub struct Notifications {
 }
 
 impl Notifications {
+    pub fn new(changes: Changes) -> Self {
+        let mut new = Self::default();
+        new.store.changes = changes;
+        new
+    }
+
     pub fn on_packet(
         &mut self,
         device: &str,
@@ -639,6 +654,7 @@ impl Notifications {
         let applied = (self.store).apply(device, &packet, call.is_some() && fits && shows);
         if let Some(applied) = &applied {
             self.store.draw(applied, Instant::now());
+            self.store.changes.mark(changes::NOTIFICATIONS);
         }
         self.store.wake.notify_one();
 
@@ -852,7 +868,7 @@ impl Registry {
 
     /// Does what the control command asks for: `dismiss`, `action` or `reply`.
     pub fn change_notification(&mut self, what: &str, value: &Value) -> Result<(), Refusal> {
-        let refuse = |code, msg: &str| Err(Refusal(code, msg.to_owned()));
+        let refuse = |code, msg: &str| Err(Refusal(code, msg.to_owned(), None));
         let (n, button, text) = match what {
             "dismiss" => (value, 0, ""),
             "action" => match value["button"].as_u64() {
@@ -899,7 +915,7 @@ impl Registry {
 
     /// Sends it to the device of this notification, which must be there.
     fn answer_notification(&mut self, n: u64, answer: &Answer) -> Result<(), Refusal> {
-        let refuse = |msg: &str| Err(Refusal(ErrorCode::BadState, msg.to_owned()));
+        let refuse = |msg: &str| Err(Refusal(ErrorCode::BadState, msg.to_owned(), None));
         let entries = &self.notifications.store.entries;
         let Some(at) = entries.iter().position(|e| e.n == n) else {
             return refuse("this notification is gone");
@@ -917,7 +933,7 @@ impl Registry {
             Answer::Reply(text) => {
                 if text.trim().is_empty() || text.chars().count() > MAX_REPLY {
                     let msg = "a reply has 1 to 5000 characters";
-                    return Err(Refusal(ErrorCode::BadArgs, msg.to_owned()));
+                    return Err(Refusal(ErrorCode::BadArgs, msg.to_owned(), None));
                 }
                 let Some(id) = &entry.reply_id else {
                     let msg = "this notification takes no reply, or it was answered already";
@@ -934,6 +950,7 @@ impl Registry {
             let store = &mut self.notifications.store;
             // The phone takes each reply ID once. The pop-up loses its field for it.
             store.entries[at].reply_id = None;
+            store.changes.mark(changes::NOTIFICATIONS);
             store.update(at);
             store.wake.notify_one();
         }
@@ -941,7 +958,8 @@ impl Registry {
     }
 
     pub fn next_pop_up_job(&mut self) -> Job {
-        let name = |id: &str| self.devices.get(id).map_or("?", |d| &d.name).to_owned();
+        let trust = &self.trust;
+        let name = |id: &str| trust.get(id).map_or("?", |d| d.shown_name()).to_owned();
         match self.notifications.store.next_job(name, Instant::now()) {
             Job::Wait(_) if self.notifications.running.is_none() => Job::Stop,
             job => job,
@@ -951,11 +969,13 @@ impl Registry {
     pub fn pop_up_is_shown(&mut self, id: u32, pop_up: PopUp) {
         self.notifications.problem = None;
         self.notifications.store.is_shown(id, pop_up);
+        self.changes.mark(changes::NOTIFICATIONS);
     }
 
     /// Those that wait would fail too. They stay in the list.
     pub fn pop_up_failed(&mut self, problem: &'static str, lost_desktop: bool) {
         debug!("notifications: no pop-up: {problem}");
+        self.changes.mark(changes::NOTIFICATIONS);
         let all = &mut self.notifications;
         all.problem = Some(problem);
         let entries = all.store.entries.iter_mut();
@@ -966,6 +986,9 @@ impl Registry {
     }
 
     pub fn on_pop_up_event(&mut self, event: Event) {
+        if matches!(event, Event::NewService | Event::Closed { .. }) {
+            self.changes.mark(changes::NOTIFICATIONS);
+        }
         let store = &mut self.notifications.store;
         let (id, button, text) = match event {
             Event::NewService => return store.forget_desktop(),
