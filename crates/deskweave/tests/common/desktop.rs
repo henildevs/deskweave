@@ -111,10 +111,29 @@ impl Desktop {
     /// Nobody keeps a connection.
     pub fn restart_bus(&mut self) {
         self.stop_service();
+        self.stop_bus();
+        self.start_bus();
+    }
+
+    pub fn stop_bus(&mut self) {
         let _ = self.bus.kill();
         let _ = self.bus.wait();
         let _ = fs::remove_file(self.dir.path().join("bus"));
+    }
+
+    pub fn start_bus(&mut self) {
         self.bus = bus(self.dir.path());
+    }
+
+    /// How many programs are on the bus.
+    pub fn connections(&self) -> usize {
+        runtime().block_on(async {
+            let connection = connect(&self.address()).await.expect("the bus");
+            let answer = ask_bus(&connection, "ListNames", &()).await;
+            let names = answer.expect("an answer").body().deserialize();
+            let names: Vec<String> = names.expect("names");
+            names.iter().filter(|name| name.starts_with(':')).count() - 1
+        })
     }
 
     pub fn start(can: &'static [&'static str]) -> Self {

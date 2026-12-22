@@ -40,6 +40,7 @@ const RULES: [&str; 2] = [
 /// Many changes at once are one new look.
 const PAUSE: Duration = Duration::from_millis(250);
 const MAX_STOPS: usize = 8;
+pub const AGAIN: Duration = Duration::from_secs(30);
 pub const TIME_TO_LEAVE: Duration = Duration::from_millis(500);
 /// What a panel sends is far smaller. A larger one would need a hundred times its size to read.
 const MAX_BODY: u32 = 16 * 1024;
@@ -197,28 +198,49 @@ impl Item {
 
 type Entries = Vec<(&'static str, Value<'static>)>;
 
-/// Shows the icon while it is on, until the daemon stops. `view`: `None` while it is off. Without a
-/// session bus nothing happens until the user turns it off and on again.
+/// Shows the icon while it is on, until the daemon stops. `view`: `None` while it is off. `again`:
+/// so long after a failure it tries again.
 pub async fn run(
     changes: &Changes,
     view: impl Fn() -> Option<View>,
     press: impl Fn(Press),
     stops: impl Fn() -> bool,
+    again: Duration,
 ) {
     let view = || if stops() { None } else { view() };
     let mut changed = changes.subscribe();
+    let mut is_first = true;
     loop {
         while view().is_none() {
+            is_first = true;
             if stops() {
                 return;
             }
             let _ = changed.changed().await;
         }
         if let Err(problem) = show(changes, &view, &press).await {
-            info!("no icon in the panel: {problem}");
-            while view().is_some() {
-                let _ = changed.changed().await;
+            if is_first {
+                info!("no icon in the panel: {problem}");
             }
+            // Once by itself, because the desktop can start after us. Then only when something
+            // changes: a daemon at rest does not wake up.
+            let mut later = changes.subscribe();
+            let wait = async {
+                tokio::time::sleep(again).await;
+                if !is_first {
+                    let _ = later.changed().await;
+                }
+            };
+            let off = async {
+                while view().is_some() {
+                    let _ = changed.changed().await;
+                }
+            };
+            tokio::select! {
+                () = wait => {}
+                () = off => {}
+            }
+            is_first = false;
         }
     }
 }

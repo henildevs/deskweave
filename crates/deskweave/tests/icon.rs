@@ -444,6 +444,34 @@ fn without_a_bus_it_is_silent() {
     assert_eq!(count(), 1);
 }
 
+#[test]
+fn the_icon_comes_back_with_the_bus() {
+    let mut desktop = Desktop::without_service();
+    desktop.stop_bus();
+    let mut options = options(&desktop);
+    options
+        .env
+        .push(("DESKWEAVE_ICON_AGAIN_MS", "1500".to_owned()));
+    let daemon = DaemonGuard::start(options);
+    let count = || daemon.stderr_text().matches("no icon in the panel").count();
+    wait_until("it says so", || count() == 1);
+    // The desktop starts after the daemon. A change is no reason to hurry.
+    desktop.start_bus();
+    let change = |on| call(&daemon, "settings", json!({ "startAtLogin": on }));
+    change(false);
+    thread::sleep(A_MOMENT);
+    assert_eq!(desktop.connections(), 0);
+    drop(Panel::start(&desktop));
+
+    desktop.stop_bus();
+    desktop.start_bus();
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(desktop.connections(), 0, "nothing has changed");
+    change(false);
+    Panel::start(&desktop);
+    assert_eq!(count(), 1);
+}
+
 /// A device that wants to connect. The daemon takes one call in 500 ms.
 fn ask(daemon: &DaemonGuard, id: &str, name: &str) -> RawLinkPeer {
     thread::sleep(Duration::from_millis(600));
