@@ -151,6 +151,10 @@ impl Case {
     fn draw(&self) -> Picture {
         Picture(self.app.window().take_snapshot().unwrap())
     }
+    /// What lies below such a window is not found.
+    fn scrolls(&self) -> bool {
+        self.h < 860.0 && self.view.page == Page::Side
+    }
     fn left_of_side(&self) -> f32 {
         match self.w {
             ..=640.0 => 0.0,
@@ -235,6 +239,28 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("there", &[BACK, ("Later", "Done ")]),
     ("try", &[BACK, ("Skip", "Done ")]),
     ("worked", &[BACK, ("Done", "Done ")]),
+    ("back", &[BACK, ("Done", "Done ")]),
+    ("not-found", &[BACK, ("Try again", "Look ")]),
+    ("typed", &[BACK, ("Try again", "Look ")]),
+    ("no-answer", &[BACK, ("Try again", "Look ")]),
+    ("clocks", &[BACK, ("Try again", "Look ")]),
+    (
+        "refused",
+        &[BACK, ("Try again", "Look "), ("Back", "Cancel ")],
+    ),
+    (
+        "asked-typing",
+        &[BACK, ("Look", "Look "), ("Try again", "Look ")],
+    ),
+    (
+        "another-there",
+        &[BACK, ("Look", "Look "), ("Try again", "Look ")],
+    ),
+    (
+        "another-clock",
+        &[BACK, ("Look", "Look "), ("Try again", "Look ")],
+    ),
+    ("old-version", &[("Start again", "Resume ")]),
     ("differs", &[BACK, ("Try again", "Look ")]),
     (
         "add",
@@ -262,9 +288,31 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("half", &[ALL, ("Send files", "Send ")]),
     ("over-there", &[ALL, ("Send files", "Send ")]),
     ("sending", &[ALL, ("Stop", "Stop ")]),
+    ("coming", &[ALL, ("Stop", "Stop ")]),
+    (
+        "not-sent",
+        &[ALL, ("Send the rest", "Rest "), ("Send files", "Send ")],
+    ),
+    (
+        "received",
+        &[
+            ALL,
+            ("Send files", "Send "),
+            ("Show", "Reveal Invoice March.pdf"),
+            ("Show", "Reveal IMG_2041.jpg"),
+        ],
+    ),
+    (
+        "copied",
+        &[ALL, ("Send files", "Send "), ("Hide", "Copied ")],
+    ),
     (
         "problem",
-        &[ALL, ("Turn on", "Choice control"), ("Send files", "Send ")],
+        &[
+            ALL,
+            ("Turn on", "Choice control on"),
+            ("Send files", "Send "),
+        ],
     ),
     ("nothing-on", &[ALL]),
     ("not-here", &[ALL, ("Forget this device", "Forget kitchen")]),
@@ -274,6 +322,18 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ALL,
             ("Change", "Folder "),
+            ("Turn off", "Pause "),
+            ("Done", "Map "),
+            ("Keys and help", "Keys "),
+        ],
+    ),
+    (
+        "asked",
+        &[
+            ALL,
+            ("Look", "Look "),
+            ("Change", "Folder "),
+            ("Turn off", "Pause "),
             ("Done", "Map "),
             ("Keys and help", "Keys "),
         ],
@@ -308,18 +368,26 @@ fn every_button_says_what_it_does() {
             let c = open(name, Theme::Light, size);
             let mut found = c.buttons();
             found.sort_by(|a, b| a.0.cmp(&b.0));
-            let mut words: Vec<_> = expected.iter().map(|b| b.0).collect();
-            words.sort_unstable();
+            let mut expected: Vec<_> = expected.iter().collect();
+            expected.sort_by_key(|b| b.0);
+            if c.scrolls() {
+                let mut left: Vec<_> = found.iter().map(|f| &*f.0).collect();
+                let mut is_there = |word| {
+                    left.iter()
+                        .position(|w| *w == word)
+                        .map(|at| left.remove(at))
+                };
+                expected.retain(|b| is_there(b.0).is_some());
+            }
             assert_eq!(
-                found.iter().map(|b| &b.0).collect::<Vec<_>>(),
-                words,
+                found.iter().map(|b| &*b.0).collect::<Vec<_>>(),
+                expected.iter().map(|b| b.0).collect::<Vec<_>>(),
                 "{}",
                 c.what
             );
-            for (text, r) in found {
-                let says = expected.iter().find(|b| b.0 == text).unwrap().1;
+            for ((text, r), (_, says)) in found.into_iter().zip(expected) {
                 if r.bottom <= c.h {
-                    assert_eq!(c.press(r.middle()), [says], "{}: {text}", c.what);
+                    assert_eq!(c.press(r.middle()), [*says], "{}: {text}", c.what);
                 } else {
                     assert!(
                         size.1 < 860 && c.app.get_page() == Page::Side,
@@ -334,7 +402,6 @@ fn every_button_says_what_it_does() {
 
 #[test]
 fn every_switch_and_icon_says_what_it_does() {
-    let choices = ["control", "clipboard", "files", "be-controlled"].map(|w| format!("Choice {w}"));
     each(&[HIGH, (600, 860)], |c| {
         let press_all = |kind: &str| -> Vec<String> {
             let mut all: Vec<_> = c.any(kind).iter().map(Rect::of).collect();
@@ -342,23 +409,25 @@ fn every_switch_and_icon_says_what_it_does() {
             all.iter().flat_map(|r| c.press(r.middle())).collect()
         };
         let name = c.what.split("-Light").next().unwrap();
+        let lines = c.view.right.lines.iter();
+        let states: Vec<_> = lines
+            .filter(|l| l.kind == LineKind::Switch)
+            .map(|l| l.state)
+            .collect();
+        let words = match name {
+            "phone" => &["notifications", "clipboard", "files"][..],
+            _ => &["control", "clipboard", "files", "be-controlled"],
+        };
+        let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match name {
-            "phone" => vec![
-                "Choice notifications".into(),
-                choices[1].clone(),
-                choices[2].clone(),
-            ],
-            "settings" => vec!["AtLogin ".into(), "Icon ".into()],
-            _ if c
-                .view
-                .right
-                .lines
-                .iter()
-                .any(|l| l.kind == LineKind::Switch) =>
-            {
-                choices.to_vec()
+            "settings" | "asked" => vec!["AtLogin ".into(), "Icon ".into()],
+            _ if states.is_empty() => vec![],
+            _ => {
+                assert_eq!(states.len(), words.len(), "{}", c.what);
+                let both = words.iter().zip(&states);
+                both.map(|(word, state)| format!("Choice {word} {}", to(state)))
+                    .collect()
             }
-            _ => vec![],
         };
         assert_eq!(press_all("Toggle"), switches, "{}", c.what);
         let edit = c.view.can_edit.then_some("Edit ");
@@ -758,13 +827,16 @@ fn every_part_is_found() {
         let v = &c.view;
         let count = |kind: &str| c.any(kind).len();
         let both = |has: fn(&deskweave_ui::state::Part) -> usize| has(&v.left) + has(&v.right);
-        assert_eq!(count("LineView"), both(|p| p.lines.len()), "{}", c.what);
-        assert_eq!(
-            count("Lines"),
-            both(|p| usize::from(!p.lines.is_empty())),
-            "{}",
-            c.what
-        );
+        let groups =
+            |p: &deskweave_ui::state::Part| [p.lines.len(), p.received.len(), p.copied.len()];
+        let lines = groups(&v.left).into_iter().chain(groups(&v.right));
+        if c.scrolls() {
+            assert!(count("LineView") <= lines.sum(), "{}", c.what);
+        } else {
+            assert_eq!(count("LineView"), lines.clone().sum(), "{}", c.what);
+            let all = lines.filter(|n| *n > 0).count();
+            assert_eq!(count("Lines"), all, "{}", c.what);
+        }
         assert_eq!(count("FileView"), both(|p| p.files.len()), "{}", c.what);
         let problem = both(|p| usize::from(!p.said.problem.title.is_empty()));
         assert_eq!(count("ProblemView"), problem, "{}", c.what);
@@ -776,8 +848,9 @@ fn every_part_is_found() {
         let shelf = map && !(c.h <= 480.0 && !v.said.is_empty());
         let shelf = if shelf { v.shelf.len() } else { 0 };
         assert_eq!(count("Glass"), screens + shelf, "{}", c.what);
-        let bar = usize::from(!v.bar.press.text.is_empty());
+        let bar = usize::from(!v.bar.text.is_empty() || !v.bar.title.is_empty());
         assert_eq!(c.by_id("App::says").len(), bar, "{}", c.what);
+        let is_copied = |text: &str| v.right.copied.iter().any(|l| l.text == text);
         // Everything that is said is drawn, whole.
         let texts: HashSet<String> = c
             .any("Words")
@@ -786,7 +859,8 @@ fn every_part_is_found() {
                 let text = e.accessible_label()?.to_string();
                 let about = e.accessible_description()?;
                 assert!(
-                    text.is_empty() || !about.contains("low"),
+                    // Of a copied text the first lines are enough.
+                    text.is_empty() || !about.contains("low") || is_copied(&text),
                     "{}: “{text}” has no room for its lines",
                     c.what
                 );
@@ -811,6 +885,8 @@ fn every_part_is_found() {
                 .flat_map(|l| [l.name.as_str(), l.text.as_str()]);
             let left = if part.files.is_empty() {
                 ""
+            } else if !s.running.is_empty() {
+                s.running.as_str()
             } else {
                 &v.remains
             };
@@ -846,11 +922,10 @@ fn buttons_stand_on_the_margin_too() {
                 buttons
                     .iter()
                     .find(|b| b.0 == text && b.1.x >= from)
-                    .expect(text)
-                    .1
+                    .map(|b| b.1)
             };
             if !part.said.send.text.is_empty() {
-                let r = of(&part.said.send.text);
+                let r = of(&part.said.send.text).unwrap();
                 assert!(
                     near(r.x, from + m) && near(r.right, to - m),
                     "{}: {r:?}",
@@ -859,12 +934,13 @@ fn buttons_stand_on_the_margin_too() {
             }
             if !part.files.is_empty() {
                 assert!(
-                    near(of(&part.said.stop.text).right, to - m),
+                    near(of(&part.said.stop.text).unwrap().right, to - m),
                     "{}: Stop",
                     c.what
                 );
             }
-            let row: Vec<_> = part.presses.iter().map(|p| of(&p.text)).collect();
+            let row: Vec<_> = part.presses.iter().filter_map(|p| of(&p.text)).collect();
+            assert!(row.len() == part.presses.len() || c.scrolls(), "{}", c.what);
             for (i, r) in row.iter().enumerate() {
                 let first = i == 0 || row[i - 1].y < r.y;
                 let last = i + 1 == row.len() || row[i + 1].y > r.y;
@@ -895,6 +971,8 @@ fn headings_and_buttons_of_both_halves_stand_in_line() {
             if c.view.page != Page::Pair {
                 continue;
             }
+            let above = [BACK.0, &c.view.bar.press.text];
+            let not_at_the_top = |b: &(String, Rect)| !above.contains(&&*b.0);
             let titles = c.by_id("PartView::title");
             assert_eq!(titles.len(), 2, "{}", c.what);
             assert_eq!(
@@ -903,7 +981,7 @@ fn headings_and_buttons_of_both_halves_stand_in_line() {
                 "{}: headings",
                 c.what
             );
-            for (text, r) in c.buttons().into_iter().filter(|b| b.0 != BACK.0) {
+            for (text, r) in c.buttons().into_iter().filter(not_at_the_top) {
                 assert!(
                     near(r.bottom, c.h - c.margin()),
                     "{}: {text} ends at {}",

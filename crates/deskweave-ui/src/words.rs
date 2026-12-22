@@ -30,12 +30,16 @@ pub const PHONE_INSTEAD: &str = "Connect a phone instead";
 pub const THERE_IT_IS: &str = "There it is.";
 pub const FOUND: &str = "Found in your network.";
 pub const CONNECT: &str = "Connect";
+pub const SEE_IT: &str = "Look";
 pub const LOOK_AGAIN: &str = "Look again";
 pub const SAME_CODE: &str = "Do both show this code?";
 pub const YES_SAME: &str = "Yes, the same";
 pub const NO: &str = "No";
 pub const DIFFER: &str = "Good that you looked";
 pub const DIFFER_SMALL: &str = "It is not connected, and nothing was shared.";
+pub const DIFFER_ASKED: &str = "One moment, it is being refused.";
+pub const DIFFER_UNKNOWN: &str = "Deskweave does not say whether it was refused. Look at your devices: \
+     if it is there, forget it.";
 pub const DIFFER_WHY: &str =
     "Another device in this network may use its name. Try again, or do it at home.";
 pub const TRY_AGAIN: &str = "Try again";
@@ -44,13 +48,44 @@ pub const WAITING: &str = "Waiting for you";
 pub const CANCEL: &str = "Cancel";
 pub const WHAT_WORKS: &str = "What should work between\u{a0}them?";
 pub const ALL_OFF: &str = "Everything is off until you say so.";
-pub const ALL_THREE: &str = "Mouse, clipboard and\u{a0}files";
-pub const TURN_ON_ALL: &str = "Turn on all three";
+/// What one press turns on: its names, what that means, and the button.
+pub fn these(words: &[&str]) -> (String, &'static str, &'static str) {
+    let has = |word| words.contains(&word);
+    let (there, here) = (has("control"), has("be-controlled"));
+    let names = [
+        ("Mouse", there || here),
+        ("Clipboard", has("clipboard")),
+        ("Files", has("files")),
+    ];
+    let names: Vec<_> = names.iter().filter(|n| n.1).map(|n| n.0).collect();
+    let mouse = match (there, here) {
+        (true, true) => "Each can use the other's mouse and keyboard.",
+        (true, false) => "Your mouse and keyboard work there too.",
+        (false, true) => "Its mouse and keyboard work here too.",
+        _ => "",
+    };
+    let lower = |i: usize| names[i].to_lowercase();
+    match names.len() {
+        0 => Default::default(),
+        1 => (names[0].into(), mouse, "Turn it on"),
+        2 => (
+            format!("{} and\u{a0}{}", names[0], lower(1)),
+            mouse,
+            "Turn on both",
+        ),
+        _ => {
+            let names = format!("{}, {} and\u{a0}{}", names[0], lower(1), lower(2));
+            (names, mouse, "Turn on all three")
+        }
+    }
+}
 pub const CHOOSE: &str = "Let me choose";
 pub const ASKS_YOU_THERE: &str = "It asks you there.";
 pub const LATER: &str = "Later";
 pub const TRY: &str = "Try it";
 pub const SKIP: &str = "Skip";
+pub const THAT_WORKS: &str = "That works";
+pub const IS_BACK: &str = "You are back on this computer.";
 pub const COME_BACK: &str = "Come back the same way, or press Right Alt twice.";
 pub const ANOTHER_COMPUTER: &str = "Another computer";
 pub const WITH_COMPUTER: &str = "With Linux or macOS.";
@@ -61,8 +96,26 @@ pub const PHONE: &str = "Phone";
 pub const ON_PHONE: &str = "On your phone";
 pub const THREE_STEPS: &str = "Three steps, one minute.";
 
+pub const NOTHING: &str = "Nothing found yet";
+pub const NOTHING_WHY: &str = if cfg!(target_os = "macos") {
+    "Both have to be in the same network, and allowed to use it: System Settings, Privacy, Local Network."
+} else {
+    "Both have to be in the same network."
+};
+pub const ITS_ADDRESS: &str = "Address of the other computer";
+pub const TYPE_IT: &str = "Its settings show it under Help, or Keys and help.";
+pub const EXAMPLE: &str = "192.168.1.20";
+pub const TOO_LONG: &str = "That took too long";
+pub const TOO_LONG_WHY: &str = "Nothing is connected. Say yes on both within the time.";
+pub const NOTHING_CONNECTED: &str = "Nothing is connected.";
+pub const NO_YES_WHY: &str = "Nobody said yes there in time, or somebody said no.";
+
+pub fn no_yes(it: &str) -> String {
+    format!("No yes from {}", the(it))
+}
 pub fn look_at(it: &str) -> String {
-    format!("Look at {}.", stranger(it))
+    // Over there the code goes away with its yes.
+    format!("Compare with {} first. Then say yes on both.", stranger(it))
 }
 pub fn not_yours(it: &str) -> String {
     format!("That was not your {}", stranger(it))
@@ -157,8 +210,12 @@ pub const NOTHING_ON: &str = "Connected. Turn on what you want to use.";
 pub const DRAG_IT: &str = "Connected. Drag it to its place to use your mouse on it.";
 pub const OFF_THERE: &str = "Waits until you turn Deskweave on again.";
 pub const GETS: &str = "Gets your files.";
+pub const GIVES: &str = "Sends you files.";
 pub const SEND: &str = "Send files";
 pub const STOP: &str = "Stop";
+pub const SEND_REST: &str = "Send the rest";
+pub const SHOW: &str = "Show";
+pub const GONE: &str = "This file is not there any more.";
 pub const TURNING_ON: &str = "Turning on";
 pub const TURNING_OFF: &str = "Turning off";
 pub const TURN_ON: &str = "Turn on";
@@ -184,21 +241,65 @@ pub fn not_here(last: &str) -> String {
     };
     format!("Not here.{when} It connects by itself when it is back.")
 }
-pub fn left(seconds: u32) -> String {
+pub const IS_WAITING: &str = "Waiting";
+pub const IS_MOVING: &str = "On the way";
+/// The name of a file. The dots come before its ending: that says what it is.
+pub fn file(name: &str) -> String {
+    let name = shown(name);
+    let count = name.chars().count();
+    if name == NO_NAME {
+        "A file without a name".into()
+    } else if count <= 30 {
+        name
+    } else {
+        let start: String = name.chars().take(17).collect();
+        let end: String = name.chars().skip(count - 12).collect();
+        format!("{}…{end}", start.trim_end())
+    }
+}
+
+/// Of files that come in, only the current name and the numbers are known.
+pub fn one_of(name: &str, at: u64, files: u64) -> String {
+    match files {
+        0 | 1 => file(name),
+        _ => format!("{at} of {files}: {}", file(name)),
+    }
+}
+pub fn not_sent(files: usize) -> String {
+    match files {
+        1 => "This was not sent".into(),
+        _ => format!("{files} were not sent"),
+    }
+}
+pub fn came(files: u64, size: &str, when: &str) -> String {
+    match files {
+        0 | 1 => format!("{size}, {when}"),
+        _ => format!("and {} more, {size}, {when}", files - 1),
+    }
+}
+/// This desktop cannot show a file, but it can be said where it is.
+pub fn lies_in(folder: &str) -> String {
+    format!("It is in {folder}.")
+}
+pub fn left(seconds: u64) -> String {
     let (many, what) = match seconds {
-        0..120 => (seconds, "second"),
+        0..120 => (seconds.max(1), "second"),
         120..7200 => (seconds.div_ceil(60), "minute"),
         _ => (seconds.div_ceil(3600), "hour"),
     };
     format!("{many} {what}{} left", if many == 1 { "" } else { "s" })
 }
-pub fn size(bytes: u64) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} bytes"),
-        1000..1_000_000 => format!("{} KB", bytes / 1000),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
-        _ => format!("{:.1} GB", bytes as f64 / 1e9),
-    }
+pub fn cannot_read(name: &str) -> String {
+    format!("{} cannot be read", file(name))
+}
+pub fn sent_to(it: &str) -> String {
+    format!("Sent to {}.", the(it))
+}
+pub fn stopped_by(it: &str) -> String {
+    format!(
+        "{} stopped it. Not everything has arrived.",
+        start(&the(it))
+    )
 }
 
 /// Name and line of a choice. `None`: this version does not know the word.
@@ -231,10 +332,135 @@ pub const EMERGENCY: &str = "Mouse and keyboard are off";
 pub const EMERGENCY_WHY: &str = "You pressed Ctrl+Alt+Super+Esc.";
 pub const IS_OFF: &str = "Deskweave is off. Nothing is shared.";
 pub const ON_AGAIN: &str = "Turn on again";
+pub const OFF_FOR_NOW: &str = "Turn off for now";
+pub const UNTIL_ON_AGAIN: &str = "Nothing is shared until you turn it on again";
+pub const TURN_OFF: &str = "Turn off";
+
+pub const OK: &str = "OK";
+pub const NOT_RUNNING: &str = "Deskweave does not run. Nothing is shared.";
+pub const START: &str = "Start it";
+pub const SILENT: &str = "Deskweave does not answer";
+pub const NOT_BESIDE: &str = "The program deskweaved does not lie beside this one.";
+pub const NOT_STARTED: &str = "Deskweave could not be started.";
+pub const OTHER_VERSION: &str = "Another version of Deskweave still runs.";
+pub const START_AGAIN: &str = "Start again";
+pub const NEW_NAME: &str = "Others see the new name when Deskweave has started again.";
+pub const FILES_FIRST: &str = "That can be done when the files have arrived.";
+pub const ASK_AGAIN: &str = "Ask again";
+pub const DID_NOT_WORK: &str = "That did not work";
+pub const LOCKED: &str = "The pointer stays here";
+pub const LOCKED_WHY: &str = "Scroll Lock is on. Press it again to go on.";
+pub const LOST: &str = "The connection was lost";
+pub const LOST_WHY: &str = "Your pointer was there. It is back here.";
+pub const DRIVEN: &str = "It uses this computer now";
+pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
+pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";
+
+pub fn forgot_us(it: &str) -> String {
+    format!("{} does not know this computer any more.", start(&the(it)))
+}
+/// What the daemon says in one word (`why`): what, and what can be done.
+pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
+    Some(match word {
+        "no_answer" => (
+            "No answer there",
+            "Is Deskweave open on it, and is the address right?",
+        ),
+        "clock" => (
+            "The clocks differ",
+            "Set the time right on both, then try again.",
+        ),
+        "bad_address" => ("This is not an address", "It looks like this: 192.168.1.14"),
+        "no_network" => (
+            "This computer is in no network",
+            "Both have to be in the same one.",
+        ),
+        "portal_asks" => ("Your desktop asks you", "Say yes in its dialog."),
+        "portal_refused" => (
+            "Your desktop did not allow it",
+            "It asks you once more if you want.",
+        ),
+        "no_permission" => (
+            "macOS has to allow it",
+            "In the System Settings, under Privacy and Security, Accessibility, turn on deskweaved. \
+             If you started Deskweave in the Terminal, turn on the Terminal. Then press Try again.",
+        ),
+        "not_possible" => ("Not possible on this desktop", ""),
+        "policy_locked" => ("Your administrator turned this off", ""),
+        "policy_unreadable" => (
+            "Everything is off",
+            "The rules of your administrator cannot be read.",
+        ),
+        "paused" => ("Deskweave is off", "Nothing is shared."),
+        "disk_full" => ("The disk is full", "Make room, then try again."),
+        "folder_missing" => (
+            "The folder for received files is gone",
+            "Choose another one in the settings.",
+        ),
+        "is_folder" => ("A folder cannot be sent", "Choose the files in it."),
+        "cannot_read" => (
+            "A file cannot be read",
+            "Is it still there, and may you open it?",
+        ),
+        // Of the daemon it is `no_answer` too, but there it is about an address.
+        "not_fetched" => (
+            "The files were not fetched",
+            "A firewall on this computer may block Deskweave.",
+        ),
+        "left_out" => ("Some files were left out", ""),
+        "peer_refused" => ("It was refused there", "Allow it there too."),
+        "broken_off" => (
+            "Files were on their way",
+            "The rest of them may not have arrived.",
+        ),
+        "timeout" => ("It took too long", "Try again."),
+        "image_failed" => ("A copied image did not arrive", "Copy it once more."),
+        "not_saved" => (
+            "This could not be saved",
+            "After a restart it is as before. Is the disk full?",
+        ),
+        "not_connected" => (
+            "It is not connected right now",
+            "It connects by itself when Deskweave runs there.",
+        ),
+        "gone" => ("Deskweave does not run", ""),
+        "silent" => (SILENT, "Try again in a moment."),
+        "window_open" => ("The window is open already", ""),
+        "unknown_cmd" => ("Deskweave cannot do this yet", ""),
+        _ => return None,
+    })
+}
+/// How long ago. Without a day of the calendar: Rust alone does not know the time zone.
+pub fn ago(seconds: u64) -> String {
+    let (many, what) = match seconds {
+        0..60 => return "just now".into(),
+        60..3600 => (seconds / 60, "minute"),
+        3600..86400 => (seconds / 3600, "hour"),
+        _ => (seconds / 86400, "day"),
+    };
+    format!("{many} {what}{} ago", if many == 1 { "" } else { "s" })
+}
+pub fn size(bytes: u64) -> String {
+    match bytes {
+        0..1000 => format!("{bytes} bytes"),
+        1000..1_000_000 => format!("{} KB", bytes / 1000),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
+    }
+}
 
 // This computer
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
+pub const COPIED: &str = "Last copied";
+pub const TEXT: &str = "Text";
+pub const HIDDEN: &str = "Something secret";
+pub const OTHER_KIND: &str = "Something that cannot be shown";
+pub const HIDE: &str = "Hide";
+pub const NOT_COPIED: &str = "Something else was copied since then.";
+pub fn image(width: u64, height: u64) -> String {
+    format!("Image, {width} by {height}")
+}
 pub const RECEIVED: &str = "Received files";
 pub const CHANGE: &str = "Change";
 pub const LOOK: &str = "Look";
@@ -271,13 +497,30 @@ pub fn added(when: &str) -> String {
 pub fn forget(it: &str) -> String {
     format!("Forget {}?", the(it))
 }
+pub fn comes_back(it: &str) -> String {
+    format!("Connected. Waiting for {} to come back.", the(it))
+}
+pub fn wants(it: &str) -> String {
+    format!(
+        "A device that calls itself {} wants to connect.",
+        stranger(it)
+    )
+}
+pub fn is_there(it: &str) -> String {
+    format!("A device that calls itself {} is there.", stranger(it))
+}
+pub fn other_clock(it: &str) -> String {
+    let it = stranger(it);
+    format!("A device that calls itself {it} is there, but its clock differs from this one.")
+}
 pub fn forgotten(it: &str) -> String {
-    let it = the(it);
-    let it = match it.split_at_checked(1) {
+    format!("{} is forgotten", start(&the(it)))
+}
+fn start(it: &str) -> String {
+    match it.split_at_checked(1) {
         Some((first @ ("t" | "a"), rest)) => first.to_uppercase() + rest,
-        _ => it,
-    };
-    format!("{it} is forgotten")
+        _ => it.into(),
+    }
 }
 pub fn swapped(one: &str, other: &str) -> String {
     format!("{} and {} changed places.", apart(one), apart(other))

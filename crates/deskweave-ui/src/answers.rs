@@ -1,0 +1,858 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! What the daemon answers -> what is known. `all` is one object: each command with its last answer.
+//! What is missing or has another kind counts as nothing, so an answer of another version breaks
+//! nothing.
+use deskweave_ui::{state::*, words as w};
+use serde_json::Value;
+use std::path::Path;
+
+/// The words of `offers` in the order of the window, and the features that each stands for.
+const WORDS: [(&str, &[&str]); 5] = [
+    ("control", &["kvm-send"]),
+    ("notifications", &["notifications-receive"]),
+    ("clipboard", &["clipboard", "clipboard-images"]),
+    ("files", &["files-send", "files-receive"]),
+    ("be-controlled", &["kvm-receive"]),
+];
+/// The words of the daemon for the edges.
+pub const EDGES: [(&str, Place); 4] = [
+    ("left", Place::Left),
+    ("right", Place::Right),
+    ("top", Place::Above),
+    ("bottom", Place::Below),
+];
+/// In the order in which devices get them.
+pub const TONES: [(&str, Tone); 6] = [
+    ("coral", Tone::Coral),
+    ("leaf", Tone::Leaf),
+    ("sand", Tone::Sand),
+    ("sky", Tone::Sky),
+    ("plum", Tone::Plum),
+    ("slate", Tone::Slate),
+];
+pub const LOOKS: [&str; 3] = ["system", "light", "dark"];
+
+pub fn text(v: &Value) -> String {
+    v.as_str().unwrap_or_default().into()
+}
+
+fn list(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+
+pub fn entries(all: &Value) -> impl Iterator<Item = &Value> {
+    list(&all["devices"]["devices"])
+}
+
+/// Who is connected from this address. The ports differ when it called us.
+pub fn at(all: &Value, address: &str) -> Option<String> {
+    let ip = |address: &str| address.rsplit_once(':').map(|(ip, _)| ip.to_owned());
+    let is_it = |d: &&Value| d["connected"] == true && ip(&text(&d["address"])) == ip(address);
+    entries(all).find(is_it).map(|d| text(&d["id"]))
+}
+
+/// Null if there is no such device.
+pub fn entry<'a>(all: &'a Value, id: &str) -> &'a Value {
+    entries(all).find(|d| d["id"] == id).unwrap_or(&Value::Null)
+}
+
+fn paired(all: &Value) -> Vec<&Value> {
+    // `sort` would bring 10 KB into the program.
+    let mut sorted: Vec<&Value> = Vec::new();
+    for device in entries(all).filter(|d| d["paired"] == true) {
+        let later = |d: &&Value| d["pairedAt"].as_u64() > device["pairedAt"].as_u64();
+        let at = sorted.iter().position(later).unwrap_or(sorted.len());
+        sorted.insert(at, device);
+    }
+    sorted
+}
+
+fn first_of(values: [&Value; 2]) -> String {
+    let texts = values.map(text);
+    let found = texts.into_iter().find(|t| !t.is_empty());
+    found.unwrap_or_default()
+}
+
+fn name(device: &Value) -> String {
+    first_of([&device["label"], &device["name"]])
+}
+
+pub fn is_phone(device: &Value) -> bool {
+    device["type"] == "phone" || device["type"] == "tablet"
+}
+
+/// The chosen colours, then the first free ones in the order of pairing. The last one of the answer
+/// is the next that is free.
+fn tones(paired: &[&Value]) -> Vec<Tone> {
+    let chosen = |d: &Value| TONES.iter().find(|t| d["colour"] == t.0).map(|t| t.1);
+    let mut taken: Vec<Tone> = paired.iter().filter_map(|d| chosen(d)).collect();
+    let free = |taken: &[Tone]| {
+        let mut five = TONES[..5].iter().map(|t| t.1);
+        five.find(|t| !taken.contains(t)).unwrap_or(Tone::Slate)
+    };
+    let mut tones = Vec::new();
+    for device in paired {
+        tones.push(chosen(device).unwrap_or_else(|| {
+            let tone = free(&taken);
+            taken.push(tone);
+            tone
+        }));
+    }
+    tones.push(free(&taken));
+    tones
+}
+
+/// Somebody to connect with, as it will be called.
+pub fn other(all: &Value, id: &str) -> Other {
+    let paired = paired(all);
+    let at = paired.iter().position(|d| d["id"] == id);
+    Other {
+        id: id.into(),
+        name: name(entry(all, id)),
+        tone: tones(&paired)[at.unwrap_or(paired.len())],
+    }
+}
+
+fn is_off(state: &Value) -> bool {
+    ["off", "locked", "not-built"].contains(&text(state).as_str())
+}
+
+/// Whether we allow this word to the device.
+pub fn is_on(device: &Value, word: &str) -> bool {
+    let ids = WORDS.iter().find(|w| w.0 == word).map_or(&[][..], |w| w.1);
+    ids.iter()
+        .any(|id| device["features"][id].is_string() && !is_off(&device["features"][id]))
+}
+
+/// Everything that we allow to the device, by the IDs of the daemon.
+pub fn allowed(device: &Value) -> Vec<String> {
+    let features = device["features"].as_object().into_iter().flatten();
+    let on = features.filter(|(_, state)| state.is_string() && !is_off(state));
+    on.map(|(id, _)| id.clone()).collect()
+}
+
+/// Whether the other side allows its half. `None`: not known, as it is not connected.
+pub fn they_allow(device: &Value, word: &str) -> Option<bool> {
+    let theirs = device["theyAllow"].as_array()?;
+    let ids = WORDS.iter().find(|w| w.0 == word)?.1;
+    Some(ids.iter().any(|id| theirs.iter().any(|t| t == id)))
+}
+
+fn choices(device: &Value) -> Vec<(&'static str, Switch)> {
+    let offered = WORDS
+        .iter()
+        .filter(|w| list(&device["offers"]).any(|o| o == w.0));
+    let choice = |word| match (is_on(device, word), they_allow(device, word)) {
+        (false, _) => Switch::Off,
+        (true, Some(false)) => Switch::Half,
+        (true, _) => Switch::On,
+    };
+    offered.map(|w| (w.0, choice(w.0))).collect()
+}
+
+pub fn place(all: &Value, id: &str) -> Place {
+    let edge = |e: &&(&str, Place)| all["kvm"]["neighbours"][e.0] == id;
+    EDGES.iter().find(edge).map_or(Place::Nowhere, |e| e.1)
+}
+
+/// The one thing to say about a device, the most important first.
+fn problem(all: &Value, device: &Value) -> Option<Problem> {
+    let (kvm, id) = (&all["kvm"], &device["id"]);
+    let say = |title: &str, text: &str| Problem {
+        title: title.into(),
+        text: text.into(),
+        ..Problem::default()
+    };
+    // Who got a no can ask again, by turning it off and on.
+    let ask = |word: &str, reason: &Value, text_of: &Value| {
+        let mut problem = explain(&text(reason), &text(text_of));
+        let button = match reason.as_str() {
+            Some("portal_refused") => w::ASK_AGAIN,
+            Some("no_permission") => w::TRY_AGAIN,
+            _ => return problem,
+        };
+        problem.press = press(button, Act::Choice, &format!("{word} again"));
+        problem
+    };
+    let is_text = |v: &Value| v.is_string();
+    if list(&device["offers"]).next().is_none() {
+        let mut whys = list(&all["features"]["features"]).map(|f| &f["why"]);
+        return whys
+            .find(|why| text(why).starts_with("policy"))
+            .map(|why| explain(&text(why), ""));
+    }
+    if kvm["state"] == "driven" && kvm["device"] == *id {
+        return Some(say(w::DRIVEN, w::DRIVEN_WHY));
+    }
+    if is_on(device, "control") {
+        // Without a place there is nothing to go to yet, and the daemon says only that.
+        let has_place = place(all, &text(id)) != Place::Nowhere;
+        if is_text(&kvm["captureWhy"]) || has_place && is_text(&kvm["captureReason"]) {
+            return Some(ask("control", &kvm["captureWhy"], &kvm["captureReason"]));
+        }
+        if kvm["locked"] == true {
+            return Some(say(w::LOCKED, w::LOCKED_WHY));
+        }
+    }
+    if is_on(device, "be-controlled") && (is_text(&kvm["why"]) || is_text(&kvm["reason"])) {
+        return Some(ask("be-controlled", &kvm["why"], &kvm["reason"]));
+    }
+    if is_on(device, "clipboard") && is_text(&all["clipboard"]["why"]) {
+        return Some(explain(&text(&all["clipboard"]["why"]), ""));
+    }
+    if is_on(device, "files") && is_text(&all["files"]["why"]) {
+        return Some(explain(&text(&all["files"]["why"]), ""));
+    }
+    // Nothing has to be done about this one, so it comes last and can be put away.
+    let lost = kvm["lastEnd"]["why"] == "lost" && kvm["lastEnd"]["device"] == *id;
+    (lost && is_on(device, "control")).then(|| Problem {
+        press: press(w::OK, Act::None, "lost"),
+        ..say(w::LOST, w::LOST_WHY)
+    })
+}
+
+/// A word of the daemon in the words of the window. One that it does not know: what the daemon said.
+pub fn explain(why: &str, said: &str) -> Problem {
+    let (title, text) = w::why(why).unwrap_or((w::DID_NOT_WORK, said));
+    // Some sentences of the daemon are for a terminal, and some come from the system.
+    let is_plain = !said.contains("deskweave ") && !said.contains("os error");
+    let text = match text {
+        "" if is_plain => said,
+        _ if text == said && !is_plain => "",
+        _ => text,
+    };
+    Problem {
+        title: title.into(),
+        text: text.into(),
+        ..Problem::default()
+    }
+}
+
+pub fn press(text: &str, act: Act, of: &str) -> Press {
+    Press {
+        text: text.into(),
+        act,
+        of: of.into(),
+        main: true,
+    }
+}
+
+/// The files that move now, or next. Ours before those that come in.
+pub fn transfer(all: &Value) -> Option<&Value> {
+    let first = |(way, state): (&str, &str)| {
+        let is_it =
+            |t: &&Value| t["direction"] == way && t["state"] == state && t["kind"] == "file";
+        list(&all["files"]["transfers"]).filter(is_it).last()
+    };
+    let ways = [
+        ("out", "running"),
+        ("in", "running"),
+        ("out", "waiting"),
+        ("in", "waiting"),
+    ];
+    ways.into_iter().find_map(first)
+}
+
+pub fn transfer_of<'a>(all: &'a Value, number: &Value) -> Option<&'a Value> {
+    list(&all["files"]["transfers"]).find(|t| t["id"] == *number)
+}
+
+/// Files come or go, or wait for it.
+pub fn is_moving(all: &Value) -> bool {
+    let moves = |t: &Value| t["state"] == "running" || t["state"] == "waiting";
+    list(&all["files"]["transfers"]).any(moves)
+}
+
+/// The last files that came from a device, the newest first.
+fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line> {
+    let line = |t: &Value| {
+        let path = t["received"][0]["path"].as_str()?;
+        let name = Path::new(path).file_name()?.to_str()?;
+        let size = w::size(t["bytesDone"].as_u64().unwrap_or(0));
+        let files = t["filesDone"].as_u64().unwrap_or(1);
+        // The only time that the daemon tells in milliseconds.
+        let at = (t["at"].as_u64().unwrap_or(0) / 1000).into();
+        Some(Line {
+            name: w::file(name).into(),
+            text: w::came(files, &size, &when(&at)).into(),
+            kind: LineKind::Button,
+            press: Press {
+                main: false,
+                ..press(w::SHOW, Act::Reveal, path)
+            },
+            ..Line::default()
+        })
+    };
+    let from_it = |t: &&Value| t["direction"] == "in" && t["device"] == id;
+    let all = list(&all["files"]["transfers"]).filter(from_it);
+    all.filter_map(line).take(5).collect()
+}
+
+/// What was copied last, if it came from this device. The text itself comes only when asked for.
+fn copied(last: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line> {
+    let size = |key| last[key].as_u64().unwrap_or(0);
+    let name = match last["kind"].as_str() {
+        _ if last["device"] != id => return Vec::new(),
+        Some("text") => w::TEXT.into(),
+        Some("image") => w::image(size("width"), size("height")),
+        Some("hidden") => w::HIDDEN.into(),
+        Some("other") => w::OTHER_KIND.into(),
+        _ => return Vec::new(),
+    };
+    let mut line = Line {
+        name: name.into(),
+        text: when(&last["at"]).into(),
+        ..Line::default()
+    };
+    if last["kind"] == "text" {
+        line.kind = LineKind::Button;
+        line.press = Press {
+            main: false,
+            ..press(w::SHOW, Act::Copied, "show")
+        };
+    }
+    vec![line]
+}
+
+/// `now`: the seconds since 1970.
+pub fn known(all: &Value, now: u64) -> Known {
+    let (status, settings, kvm) = (&all["status"], &all["settings"], &all["kvm"]);
+    let when = |at: &Value| {
+        at.as_u64()
+            .map_or(String::new(), |at| w::ago(now.saturating_sub(at)))
+    };
+    let is_paused = all["devices"]["paused"] == true;
+    let paired = paired(all);
+    let devices = paired.iter().zip(tones(&paired)).map(|(device, tone)| {
+        let id = text(&device["id"]);
+        let ended = &kvm["lastEnd"];
+        Device {
+            name: name(device),
+            tone,
+            kind: match device["type"].as_str() {
+                Some("phone" | "tablet") => Kind::Phone,
+                Some("laptop") => Kind::Laptop,
+                _ => Kind::Screen,
+            },
+            place: place(all, &id),
+            here: device["connected"] == true,
+            choices: choices(device),
+            added: when(&device["pairedAt"]),
+            last: when(&device["lastSeen"]),
+            emergency: ended["why"] == "emergency"
+                && ended["device"] == id
+                && !is_on(device, "control"),
+            problem: problem(all, device),
+            // Without the switch the daemon does not say it either.
+            copied: if is_paused || !is_on(device, "clipboard") {
+                Vec::new()
+            } else {
+                copied(&all["clipboard"]["last"], &id, when)
+            },
+            received: received(all, &id, when),
+            id,
+        }
+    });
+    let port = status["tcp_port"].as_u64().filter(|port| *port != 1716);
+    let address = text(&status["addresses"][0]);
+    Known {
+        controls: list(&all["features"]["features"]).any(|f| {
+            let is_off = ["not-built", "locked"]
+                .map(Value::from)
+                .contains(&f["state"]);
+            // There is no such part for a Mac yet.
+            f["id"] == "kvm-send" && !is_off && !cfg!(target_os = "macos")
+        }),
+        name: first_of([&settings["name"], &status["device_name"]]),
+        new_name: settings["newName"].as_str().map(str::to_owned),
+        address: match port {
+            Some(port) if !address.is_empty() => format!("{address}:{port}"),
+            _ => address,
+        },
+        folder: first_of([&settings["folder"], &all["files"]["folder"]]),
+        theme: LOOKS
+            .iter()
+            .position(|l| settings["look"] == *l)
+            .map_or(Theme::System, |i| THEMES[i]),
+        at_login: settings["startAtLogin"].as_bool(),
+        icon: settings["icon"].as_bool(),
+        paused: is_paused,
+        pointer: match kvm["state"].as_str() {
+            Some("driving") => text(&kvm["device"]),
+            _ => String::new(),
+        },
+        devices: devices.collect(),
+        sending: transfer(all).map(|t| {
+            let (all, done) = (t["bytes"].as_f64(), t["bytesDone"].as_f64());
+            let bytes = t["bytes"].as_u64().unwrap_or(0);
+            let [files, done_files] =
+                ["files", "filesDone"].map(|key| t[key].as_u64().unwrap_or(0));
+            Sending {
+                to: text(&t["device"]),
+                files: vec![(w::one_of(&text(&t["name"]), done_files + 1, files), bytes)],
+                incoming: t["direction"] == "in",
+                part: (done.unwrap_or(0.0) / all.unwrap_or(0.0).max(1.0)) as f32,
+                how: match t["state"] == "waiting" {
+                    true => w::IS_WAITING.into(),
+                    false => w::IS_MOVING.into(),
+                },
+            }
+        }),
+        ..Known::default()
+    }
+}
+
+/// One test for each situation that the answers of the daemon can cause: from its JSON to what the
+/// window shows.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const NOW: u64 = 1_766_100_000;
+
+    /// A laptop on the right with everything on, a phone, and a computer that is away.
+    fn all() -> Value {
+        let on = json!({ "clipboard": "on", "clipboard-images": "on", "files-receive": "on",
+            "files-send": "on", "kvm-receive": "off", "kvm-send": "on", "notifications-receive": "off" });
+        let offers = json!(["clipboard", "files", "control", "be-controlled"]);
+        json!({
+            "status": { "version": "0.1.0", "ipc": 4, "device_name": "desk", "tcp_port": 1716,
+                "addresses": ["192.168.1.14", "10.0.0.2"], "paused": false },
+            "settings": { "name": "desk", "look": "dark", "folder": "", "paused": false },
+            "features": { "features": [{ "id": "kvm-send", "why": null }], "choices": [] },
+            "files": { "receive": true, "folder": "/home/me/Downloads", "why": null, "transfers": [] },
+            "clipboard": { "sync": true, "backend": "x11" },
+            "kvm": { "state": "home", "device": null, "neighbours": { "right": "mac", "top": "gone" },
+                "locked": false, "lastEnd": null },
+            "devices": { "paused": false, "devices": [
+                { "id": "away", "name": "attic", "type": "desktop", "paired": true, "connected": false,
+                  "features": on, "offers": offers, "label": null, "colour": null,
+                  "pairedAt": NOW - 200, "lastSeen": NOW - 7200 },
+                { "id": "mac", "name": "MacBook", "type": "laptop", "paired": true, "connected": true,
+                  "features": on, "offers": offers, "label": null, "colour": null,
+                  "pairedAt": NOW - 90_000, "lastSeen": null,
+                  "theyAllow": ["clipboard", "files-send", "kvm-send"] },
+                { "id": "phone", "name": "Pixel", "type": "phone", "paired": true, "connected": true,
+                  "features": { "notifications-receive": "on" }, "colour": "coral",
+                  "offers": ["clipboard", "files", "notifications"], "label": "My phone",
+                  "pairedAt": NOW - 100, "theyAllow": ["notifications-receive"] },
+                { "id": "new", "name": "stranger", "type": "desktop", "paired": false,
+                  "connected": true, "pair_state": "not_paired" },
+            ] },
+        })
+    }
+
+    /// The laptop.
+    fn mac(all: &mut Value) -> &mut Value {
+        &mut all["devices"]["devices"][1]
+    }
+
+    fn side(all: &Value, id: &str) -> Part {
+        view(&known(all, NOW), &Open::Device(id.into())).right
+    }
+
+    /// What stands in the frame for problems, and its button.
+    fn wrong(all: &Value) -> (String, String) {
+        let problem = side(all, "mac").said.problem;
+        (problem.title.into(), problem.press.text.into())
+    }
+
+    #[test]
+    fn a_computer_is_known_by_its_address() {
+        let device = |on| json!({ "id": "a", "address": "10.0.0.7:41000", "connected": on });
+        let all = |on| json!({ "devices": { "devices": [device(on)] } });
+        assert_eq!(at(&all(true), "10.0.0.7:1716"), Some("a".into()));
+        assert_eq!(at(&all(true), "10.0.0.70:1716"), None);
+        assert_eq!(at(&all(false), "10.0.0.7:1716"), None);
+    }
+
+    #[test]
+    fn everyday() {
+        let known = known(&all(), NOW);
+        assert_eq!(
+            (known.name.as_str(), known.address.as_str()),
+            ("desk", "192.168.1.14")
+        );
+        assert_eq!(known.folder, "/home/me/Downloads");
+        assert!(known.theme == Theme::Dark && !known.paused && known.pointer.is_empty());
+        let ids: Vec<_> = known.devices.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["mac", "away", "phone"],
+            "in the order of pairing, without strangers"
+        );
+
+        let mac = &known.devices[0];
+        assert!(mac.here && mac.kind == Kind::Laptop && mac.place == Place::Right);
+        assert_eq!(mac.added, "1 day ago");
+        let expected = [
+            ("control", Switch::On),
+            ("clipboard", Switch::On),
+            ("files", Switch::On),
+            ("be-controlled", Switch::Off),
+        ];
+        assert_eq!(mac.choices, expected);
+        assert_eq!(side(&all(), "mac").said.text, w::go_past("right"));
+        assert_eq!(wrong(&all()).0, "");
+    }
+
+    #[test]
+    fn a_phone_and_a_label() {
+        let known = known(&all(), NOW);
+        let phone = known.device("phone").expect("it is there");
+        assert_eq!(phone.name, "My phone");
+        assert!(phone.kind == Kind::Phone && phone.place == Place::Nowhere);
+        assert_eq!(phone.choices[0], ("notifications", Switch::On));
+    }
+
+    #[test]
+    fn colours_are_chosen_or_the_first_free_ones() {
+        let known = known(&all(), NOW);
+        let tones: Vec<_> = known.devices.iter().map(|d| d.tone).collect();
+        assert_eq!(tones, [Tone::Leaf, Tone::Sand, Tone::Coral]);
+        assert_eq!(other(&all(), "new").tone, Tone::Sky);
+        assert_eq!(other(&all(), "mac").tone, Tone::Leaf);
+    }
+
+    #[test]
+    fn not_here() {
+        let side = side(&all(), "away");
+        assert_eq!(side.said.text, w::not_here("2 hours ago"));
+        assert!(side.lines.is_empty());
+    }
+
+    #[test]
+    fn nobody_here() {
+        let mut all = all();
+        for device in all["devices"]["devices"].as_array_mut().expect("a list") {
+            device["connected"] = json!(false);
+        }
+        assert!(known(&all, NOW).devices.iter().all(|d| !d.here));
+    }
+
+    #[test]
+    fn nothing_on() {
+        let mut all = all();
+        mac(&mut all)["features"] = json!({ "clipboard": "off", "kvm-send": "off" });
+        assert_eq!(side(&all, "mac").said.text, w::NOTHING_ON);
+    }
+
+    #[test]
+    fn allowed_on_one_side_only() {
+        let mut all = all();
+        mac(&mut all)["theyAllow"] = json!(["files-send"]);
+        let mac = known(&all, NOW).devices.swap_remove(0);
+        assert_eq!(mac.choices[0], ("control", Switch::Half));
+        assert_eq!(mac.choices[1], ("clipboard", Switch::Half));
+        assert_eq!(mac.choices[2], ("files", Switch::On));
+        assert_eq!(mac.choices[3], ("be-controlled", Switch::Off));
+    }
+
+    #[test]
+    fn no_place_yet() {
+        let mut all = all();
+        all["kvm"]["neighbours"] = json!({});
+        assert_eq!(side(&all, "mac").said.text, w::DRAG_IT);
+        assert_eq!(view(&known(&all, NOW), &Open::Map).shelf.len(), 3);
+    }
+
+    #[test]
+    fn the_pointer_is_over_there() {
+        let mut all = all();
+        (all["kvm"]["state"], all["kvm"]["device"]) = (json!("driving"), json!("mac"));
+        assert_eq!(known(&all, NOW).pointer, "mac");
+        assert_eq!(side(&all, "mac").said.text, w::you_control("left"));
+    }
+
+    #[test]
+    fn driven_by_the_other_one() {
+        let mut all = all();
+        (all["kvm"]["state"], all["kvm"]["device"]) = (json!("driven"), json!("mac"));
+        assert_eq!(known(&all, NOW).pointer, "");
+        assert_eq!(wrong(&all).0, w::DRIVEN);
+        assert!(known(&all, NOW).devices[1].problem.is_none());
+    }
+
+    #[test]
+    fn kept_by_scroll_lock() {
+        let mut all = all();
+        all["kvm"]["locked"] = json!(true);
+        assert_eq!(wrong(&all).0, w::LOCKED);
+    }
+
+    #[test]
+    fn after_the_emergency_keys() {
+        let mut all = all();
+        all["kvm"]["lastEnd"] = json!({ "why": "emergency", "device": "mac", "at": NOW });
+        assert_eq!(wrong(&all).0, "", "it was turned on again since");
+        mac(&mut all)["features"]["kvm-send"] = json!("off");
+        assert_eq!(wrong(&all), (w::EMERGENCY.into(), w::TURN_ON.into()));
+    }
+
+    #[test]
+    fn lost_while_the_pointer_was_there() {
+        let mut all = all();
+        all["kvm"]["lastEnd"] = json!({ "why": "lost", "device": "mac", "at": NOW });
+        assert_eq!(wrong(&all).0, w::LOST);
+        all["kvm"]["captureWhy"] = json!("not_possible");
+        assert_ne!(wrong(&all).0, w::LOST, "this is more important");
+        all["kvm"]["captureWhy"] = Value::Null;
+        all["kvm"]["lastEnd"]["why"] = json!("a new word");
+        assert_eq!(wrong(&all).0, "");
+    }
+
+    #[test]
+    fn paused() {
+        let mut all = all();
+        all["devices"]["paused"] = json!(true);
+        for state in mac(&mut all)["features"]
+            .as_object_mut()
+            .expect("states")
+            .values_mut()
+        {
+            *state = json!("paused");
+        }
+        let known = known(&all, NOW);
+        assert!(known.paused);
+        assert_eq!(
+            known.devices[0].choices[0].1,
+            Switch::On,
+            "the choices stay"
+        );
+        assert_eq!(view(&known, &Open::Map).bar.text, w::IS_OFF);
+    }
+
+    #[test]
+    fn two_with_one_name() {
+        let mut all = all();
+        all["devices"]["devices"][0]["name"] = json!("MacBook");
+        let known = known(&all, NOW);
+        assert_eq!(known.devices[0].name, known.devices[1].name);
+        assert_ne!(known.devices[0].tone, known.devices[1].tone);
+        assert!(known.devices[0].here && !known.devices[1].here);
+    }
+
+    #[test]
+    fn what_the_desktop_says() {
+        for (why, button) in [
+            ("portal_asks", ""),
+            ("portal_refused", w::ASK_AGAIN),
+            ("no_permission", w::TRY_AGAIN),
+            ("not_possible", ""),
+        ] {
+            let title = w::why(why).expect("a known word").0;
+            let mut capture = all();
+            capture["kvm"]["captureWhy"] = json!(why);
+            capture["kvm"]["captureReason"] = json!("a sentence for the terminal");
+            assert_eq!(wrong(&capture), (title.into(), button.into()));
+            let mut emulate = all();
+            emulate["kvm"]["why"] = json!(why);
+            assert_eq!(wrong(&emulate).0, "", "it may not control this computer");
+            mac(&mut emulate)["features"]["kvm-receive"] = json!("on");
+            assert_eq!(wrong(&emulate), (title.into(), button.into()));
+        }
+    }
+
+    #[test]
+    fn what_was_copied_last() {
+        let mut all = all();
+        let mut line = |last: Value| {
+            all["clipboard"]["last"] = last;
+            let mut lines = known(&all, NOW).device("mac")?.copied.clone();
+            assert!(lines.len() < 2);
+            lines.pop()
+        };
+        let text = line(json!({ "kind": "text", "device": "mac", "at": NOW - 120 }));
+        let text = text.expect("a line");
+        assert_eq!((&*text.name, &*text.text), (w::TEXT, "2 minutes ago"));
+        assert_eq!(text.press.act, Act::Copied);
+        let image = json!({ "kind": "image", "device": "mac", "width": 1280, "height": 720 });
+        let image = line(image).expect("a line");
+        assert_eq!(
+            (&*image.name, image.press.act),
+            ("Image, 1280 by 720", Act::None)
+        );
+        let secret = line(json!({ "kind": "hidden", "device": "mac" })).expect("a line");
+        assert_eq!(secret.press.act, Act::None);
+        assert!(line(json!({ "kind": "text", "device": "phone" })).is_none());
+        assert!(line(json!({ "kind": "text", "device": null })).is_none());
+        assert!(line(json!({ "kind": "none", "device": null })).is_none());
+    }
+
+    #[test]
+    fn the_ending_of_a_file_stays() {
+        assert_eq!(w::file("Invoice March 2026.pdf"), "Invoice March 2026.pdf");
+        let hidden = format!("photo.jpg{}.exe", " ".repeat(60));
+        assert_eq!(w::file(&hidden), "photo.jpg…        .exe");
+        assert!(w::file(&("W".repeat(200) + ".exe")).ends_with("W.exe"));
+        assert_eq!(w::file("photo\u{202e}gpj.exe"), "photogpj.exe");
+        assert_eq!(w::file(" "), "A file without a name");
+    }
+
+    #[test]
+    fn what_came_in() {
+        let mut all = all();
+        let file = |path: &str| json!({ "path": path, "bytes": 1 });
+        all["files"]["transfers"] = json!([
+            { "id": 4, "direction": "in", "device": "mac", "kind": "file", "state": "running",
+              "name": "c.jpg", "files": 3, "filesDone": 1, "bytes": 4000, "bytesDone": 1000,
+              "received": [], "at": NOW },
+            { "id": 3, "direction": "in", "device": "mac", "kind": "file", "state": "done",
+              "files": 2, "filesDone": 2, "bytesDone": 5000, "at": (NOW - 120) * 1000,
+              "received": [file("/d/a b.txt"), file("/d/b.txt")] },
+            { "id": 2, "direction": "in", "device": "phone", "kind": "link", "url": "https://x" },
+            { "id": 1, "direction": "out", "device": "mac", "kind": "file", "state": "done" },
+        ]);
+        let known = known(&all, NOW);
+        let mac = known.device("mac").expect("it is there");
+        assert_eq!(mac.received.len(), 1);
+        let line = &mac.received[0];
+        assert_eq!((&*line.name, &*line.press.of), ("a b.txt", "/d/a b.txt"));
+        assert_eq!(line.text, w::came(2, "5 KB", "2 minutes ago"));
+        assert!(known.device("phone").expect("there").received.is_empty());
+        let coming = known.sending.expect("something moves");
+        assert!(coming.incoming && coming.files[0].0 == "2 of 3: c.jpg");
+    }
+
+    #[test]
+    fn no_place_is_not_a_problem() {
+        let mut all = all();
+        all["kvm"]["captureReason"] = json!("no neighbour is placed");
+        all["kvm"]["neighbours"] = json!({});
+        assert_eq!(wrong(&all).0, "");
+        all["kvm"]["captureWhy"] = json!("no_permission");
+        assert_ne!(wrong(&all).0, "");
+    }
+
+    #[test]
+    fn what_the_administrator_says() {
+        for why in ["policy_locked", "policy_unreadable"] {
+            let mut all = all();
+            all["features"]["features"][0]["why"] = json!(why);
+            assert_eq!(wrong(&all).0, "", "one locked feature is just not offered");
+            mac(&mut all)["offers"] = json!([]);
+            assert_eq!(wrong(&all).0, w::why(why).expect("a known word").0);
+        }
+    }
+
+    #[test]
+    fn clipboard_and_files_in_trouble() {
+        let mut all = all();
+        all["files"]["why"] = json!("folder_missing");
+        assert_eq!(wrong(&all).0, w::why("folder_missing").expect("known").0);
+        all["clipboard"]["why"] = json!("image_failed");
+        assert_eq!(wrong(&all).0, w::why("image_failed").expect("known").0);
+    }
+
+    #[test]
+    fn files_on_their_way() {
+        let mut all = all();
+        all["files"]["transfers"] = json!([
+            { "id": 4, "direction": "in", "state": "running", "kind": "file", "device": "phone" },
+            { "id": 3, "direction": "out", "state": "running", "kind": "file", "device": "mac",
+              "name": "a.zip", "bytes": 48_000_000, "bytesDone": 12_000_000 },
+        ]);
+        let side = side(&all, "mac");
+        assert_eq!(
+            (&*side.files[0].name, &*side.files[0].size),
+            ("a.zip", "48.0 MB")
+        );
+        assert_eq!(side.files[0].part, 0.25);
+    }
+
+    #[test]
+    fn a_switch_that_this_deskweave_does_not_have() {
+        let mut all = all();
+        assert_eq!(known(&all, NOW).at_login, None);
+        all["settings"]["startAtLogin"] = json!(false);
+        assert_eq!(known(&all, NOW).at_login, Some(false));
+    }
+
+    #[test]
+    fn who_can_control_others() {
+        let mut all = all();
+        assert_eq!(known(&all, NOW).controls, !cfg!(target_os = "macos"));
+        for state in ["not-built", "locked"] {
+            all["features"]["features"][0]["state"] = json!(state);
+            assert!(!known(&all, NOW).controls);
+        }
+    }
+
+    #[test]
+    fn a_new_name_and_another_port() {
+        let mut all = all();
+        all["settings"]["newName"] = json!("Studio");
+        all["status"]["tcp_port"] = json!(1717);
+        let known = known(&all, NOW);
+        assert_eq!(
+            (known.name.as_str(), known.address.as_str()),
+            ("desk", "192.168.1.14:1717")
+        );
+        assert_eq!(known.new_name.as_deref(), Some("Studio"));
+    }
+
+    /// Every word of the plan has words here, and an unknown one shows what the daemon said.
+    #[test]
+    fn every_why() {
+        for why in
+            "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
+            not_possible policy_locked policy_unreadable paused disk_full folder_missing is_folder \
+            cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent gone"
+                .split_whitespace()
+        {
+            assert!(w::why(why).is_some(), "{why}");
+        }
+        let problem = explain("something_new", "a sentence");
+        assert_eq!(
+            (&*problem.title, &*problem.text),
+            (w::DID_NOT_WORK, "a sentence")
+        );
+        assert_eq!(explain("not_possible", "a sentence").text, "a sentence");
+        for said in [
+            "it works after:  deskweave pause off",
+            "Broken pipe (os error 32)",
+        ] {
+            assert_eq!(explain("something_new", said).text, "");
+            assert_eq!(explain("not_possible", said).text, "");
+        }
+    }
+
+    /// Whatever stands anywhere in the answers: nothing breaks.
+    #[test]
+    fn nothing_unknown_breaks_it() {
+        fn paths(value: &Value, at: String, all: &mut Vec<String>) {
+            match value {
+                Value::Object(map) => map
+                    .iter()
+                    .for_each(|(k, v)| paths(v, format!("{at}/{k}"), all)),
+                Value::Array(list) => (0..)
+                    .zip(list)
+                    .for_each(|(i, v)| paths(v, format!("{at}/{i}"), all)),
+                _ => {}
+            }
+            all.push(at);
+        }
+        let mut places = Vec::new();
+        paths(&all(), String::new(), &mut places);
+        assert!(places.len() > 80);
+        for place in places {
+            for strange in [
+                json!(null),
+                json!(7),
+                json!("new"),
+                json!([1]),
+                json!({ "a": [] }),
+            ] {
+                let mut all = all();
+                *all.pointer_mut(&place).expect("it is there") = strange;
+                let known = known(&all, NOW);
+                for open in [Open::Map, Open::Device("mac".into()), Open::Settings] {
+                    view(&known, &open);
+                }
+                other(&all, "new");
+            }
+        }
+        assert!(known(&Value::Null, NOW).devices.is_empty());
+    }
+}

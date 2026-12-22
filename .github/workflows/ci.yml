@@ -128,7 +128,8 @@ jobs:
           path: rust-toolchain.toml
           key: ${{ fromJSON(needs.plan.outputs.todo)['minimal'] }}
 
-  # The window: a build of its own, so that the daemon never gets its libraries.
+  # The window: a build of its own, so that the daemon never gets its libraries. Then the whole folder
+  # that somebody needs to try it. As a `tar`, because an artifact forgets which files are programs.
   window:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['window']
@@ -156,13 +157,13 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: /tmp/apt-cache-window
-          key: ubuntu-24.04-apt-v1-window-xvfb-xdotool-fontconfig-xkbcommon-xcursor-xi-xrandr
+          key: ubuntu-24.04-apt-v1-window-xvfb-xdotool-fontconfig-xkbcommon-xcursor-xi-xrandr-dbus
       - name: Install what the window is built and measured with
         if: runner.os == 'Linux'
         run: |
           sudo rm -f /var/lib/man-db/auto-update
           mkdir -p /tmp/apt-cache-window/partial
-          PKGS="xvfb xdotool libfontconfig-dev libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2"
+          PKGS="xvfb xdotool libfontconfig-dev libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 dbus-daemon"
           if [[ "${{ steps.apt-cache.outputs.cache-hit }}" != "true" ]]; then
             sudo apt-get update -o Acquire::Retries=3
             sudo apt-get install -y --download-only --no-install-recommends \
@@ -176,6 +177,7 @@ jobs:
           sudo dpkg -i --force-unsafe-io /tmp/apt-cache-window/*.deb
       - run: cargo fmt -p deskweave-ui --check
       - run: cargo clippy -p deskweave-ui --all-targets --locked -- -D warnings
+      - run: cargo build --release --locked
       # The pictures are the same on both systems, to the last byte. So only one writes them.
       - run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -183,6 +185,9 @@ jobs:
             mkdir -p "$PICTURES"
           fi
           cargo test -p deskweave-ui --locked
+        env:
+          # On Linux two windows with a daemon each connect, and use everything.
+          DESKWEAVED: ${{ github.workspace }}/target/release/deskweaved
       - name: Upload the pictures of every situation
         if: runner.os == 'Linux' && (success() || failure())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -191,8 +196,16 @@ jobs:
           path: target/pictures
           retention-days: 14
           if-no-files-found: warn
-      - run: cargo build -p deskweave-ui --example look --profile window --locked
+      - run: cargo build -p deskweave-ui --bins --example look --profile window --locked
+      - run: cp target/release/deskweave target/release/deskweaved target/window/
       - run: scripts/budget.sh target/window window
+      - run: tar -czf deskweave.tar.gz -C target/window deskweave deskweaved deskweave-ui
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deskweave-with-window-${{ matrix.os }}
+          path: deskweave.tar.gz
+          retention-days: 30
+          if-no-files-found: error
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml

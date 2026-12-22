@@ -1,8 +1,2339 @@
 // SPDX-License-Identifier: GPL-3.0-only
-fn main() {
-    eprintln!(
-        "The window cannot talk to Deskweave yet. To see it with made-up devices:\n\
-         cargo run -p deskweave-ui --example look"
-    );
-    std::process::exit(1);
+//! Start, one window, and what each press does. The daemon has the state; here is only what it does
+//! not have: what is open, what is working, and what can be taken back.
+mod answers;
+mod chooser;
+mod daemon;
+#[cfg(all(test, target_os = "linux"))]
+mod real;
+
+use answers::{EDGES, TONES, entries, entry};
+use daemon::{Answers, Away, News, No, Steps};
+use deskweave_ui::{App, Do, Look, show, state::*, window, words as w};
+use serde_json::{Value, json};
+use slint::ComponentHandle;
+use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
+use slint::winit_030::{EventResult, WinitWindowAccessor};
+use std::cell::RefCell;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+/// How long the daemon waits for a yes.
+const ANSWER_TIME: f32 = 30.0;
+/// Nobody compares a code faster. A yes before that was meant for what stood there before: another
+/// code, or "Connect" in a double click.
+const READ: Duration = Duration::from_secs(1);
+/// The same for a page that may have turned by itself, just under the finger.
+const SEEN: Duration = Duration::from_millis(500);
+/// How long "Forget" can be taken back.
+const TAKE_BACK: Duration = Duration::from_secs(6);
+/// How long the text of another device is shown.
+const READABLE: Duration = Duration::from_secs(20);
+/// After a change a link starts again, which takes one to two seconds.
+const LINK_AGAIN: Duration = Duration::from_secs(3);
+
+/// A switch that was pressed.
+struct Busy {
+    id: String,
+    word: String,
+    /// It is being turned off.
+    off: bool,
+    /// What the other side allowed before.
+    they: Value,
+    /// None while it works. Then the device counts as connected until here.
+    until: Option<Instant>,
+}
+
+struct Desk {
+    app: slint::Weak<App>,
+    start: Sender<()>,
+    /// The last answer to each command.
+    all: Value,
+    away: Option<Away>,
+    open: Open,
+    /// Presses without an answer. Until they have one, what the daemon says of connecting is old.
+    pending: u32,
+    /// What was asked before this is older than what a press brought.
+    since: Instant,
+    jobs: Vec<JoinHandle<()>>,
+    busy: Vec<Busy>,
+    undo: Option<Undo>,
+    /// The map before the last move, for taking it back.
+    map: Value,
+    /// What the last one that was forgotten could do, for taking it back.
+    rights: Value,
+    /// The text of another device that is shown for a moment, and since when.
+    copied: Option<(String, Instant)>,
+    /// It draws again within a minute, as a time is to be seen.
+    ticks: bool,
+    /// Counts the times when it had to go: an answer that comes after that is not shown.
+    hidden_texts: u64,
+    /// The lost connection that was put away.
+    lost: Value,
+    /// When the last one was forgotten.
+    forgot: Instant,
+    /// Forgotten here, but the daemon may not know it yet.
+    hidden: Vec<String>,
+    bar: Option<Problem>,
+    /// We asked the other computer, not it us.
+    asked: bool,
+    /// The code that the user said yes to.
+    yes: String,
+    /// Since when this page, or this code, is shown. A clock that rings for an earlier one does nothing.
+    turned: Instant,
+    /// When a request to connect ends.
+    ends: Option<Instant>,
+    /// Found, but not the one that was looked for.
+    skip: Vec<String>,
+    /// The transfer that runs, when we first saw it, and how much of it was there then.
+    speed: Option<(u64, Instant, f64)>,
+    /// What this window sends.
+    sent: Vec<Sent>,
+    /// What a press would have sent, where there is no window.
+    #[cfg(test)]
+    tried: Steps,
+    /// What waits for the answers to them, and for the dialog.
+    #[cfg(test)]
+    waits: Vec<Then<Vec<Result<Value, No>>>>,
+    #[cfg(test)]
+    chooses: Vec<Then<Vec<(PathBuf, u64)>>>,
+}
+
+struct Sent {
+    /// Of the transfer. `None`: it ended early, and `files` are those that did not arrive.
+    number: Option<Value>,
+    to: String,
+    files: Vec<(PathBuf, u64)>,
+    /// The user stopped it.
+    stopped: bool,
+}
+
+impl Sent {
+    /// What did not arrive, when the transfer has ended early.
+    fn rest(mut self, transfer: &Value) -> Option<Self> {
+        let there = transfer["filesDone"].as_u64().unwrap_or(0) as usize;
+        self.files.drain(..there.min(self.files.len()));
+        self.number = None;
+        (!self.files.is_empty()).then_some(self)
+    }
+}
+
+thread_local!(static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) });
+
+fn main() -> Result<(), slint::PlatformError> {
+    #[cfg(target_os = "macos")]
+    without_menu()?;
+    let app = open()?;
+    slint::run_event_loop_until_quit()?;
+    app.hide()?;
+    close();
+    Ok(())
+}
+
+/// "Quit" in the menu that macOS programs get from winit ends the program at once, without `close`.
+/// Cmd+Q is a key of the window instead.
+#[cfg(target_os = "macos")]
+fn without_menu() -> Result<(), slint::PlatformError> {
+    use slint::winit_030::winit::platform::macos::EventLoopBuilderExtMacOS;
+    use slint::winit_030::{EventLoopBuilder, winit::event_loop::EventLoop};
+    let mut events: EventLoopBuilder = EventLoop::with_user_event();
+    events.with_default_menu(false);
+    let backend = slint::BackendSelector::new().with_winit_event_loop_builder(events);
+    backend.select()
+}
+
+/// The window stays hidden until it is clear that there is no other one.
+fn open() -> Result<App, slint::PlatformError> {
+    let app = window()?;
+    let (start, wanted) = channel();
+    DESK.set(Some(Desk::new(app.as_weak(), start)));
+    app.global::<Do>()
+        .on_act(|act, of| with(|desk| desk.act(act, &of)));
+    app.global::<Do>()
+        .on_placed(|id, place| with(|desk| desk.put(&id, place)));
+    app.window().on_winit_window_event(|_, event| {
+        // Whoever looks at another window does not look at the text.
+        match event {
+            WindowEvent::Focused(false) => in_window(Desk::hide),
+            // Draws again: "2 minutes ago" may be an hour ago by now.
+            WindowEvent::Focused(true) => in_window(|_| {}),
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+    app.window().on_close_requested(|| {
+        quit();
+        slint::CloseRequestResponse::HideWindow
+    });
+    daemon::listen(wanted, |news| in_window(|desk| desk.hear(news)));
+    Ok(app)
+}
+
+fn quit() {
+    slint::quit_event_loop().expect("the loop runs");
+}
+
+/// Closing leaves the question, and what was forgotten can no longer be taken back.
+fn close() {
+    let Some(mut desk) = DESK.take() else { return };
+    // Before the last commands, which may take a while: nobody looks for the daemon any more.
+    desk.start = channel().0;
+    daemon::leave();
+    let was = std::mem::replace(&mut desk.open, Open::Map);
+    desk.entered(&was);
+    desk.forget();
+    for job in desk.jobs {
+        let _ = job.join();
+    }
+}
+
+/// Changes something and draws. What is drawn may press something itself, so the desk is free then.
+fn with(change: impl FnOnce(&mut Desk)) {
+    let drawn = DESK.with_borrow_mut(|desk| {
+        let desk = desk.as_mut()?;
+        let was = desk.open.clone();
+        change(desk);
+        // Without a daemon nothing can go on; the map says what is wrong.
+        let can_connect = matches!(desk.away, None | Some(Away::Starting));
+        if !can_connect && matches!(desk.open, Open::Pair(_)) {
+            desk.open = Open::Map;
+        }
+        if desk.open != was {
+            desk.entered(&was);
+        }
+        let known = desk.known();
+        let view = view(&known, &desk.shown());
+        let app = desk.app.upgrade()?;
+        if !desk.ticks && !app.window().is_minimized() && tells_time(&known, &desk.open) {
+            desk.ticks = true;
+            let again: fn(&mut Desk) = |desk| desk.ticks = false;
+            later(Duration::from_secs(60), again);
+        }
+        Some((app, known.theme, view))
+    });
+    if let Some((app, theme, view)) = drawn {
+        app.global::<Look>().set_theme(theme);
+        show(&app, view);
+    }
+}
+
+/// Whether something like "2 minutes ago" is to be seen.
+fn tells_time(known: &Known, open: &Open) -> bool {
+    let Open::Device(id) = open else { return false };
+    known
+        .device(id)
+        .is_some_and(|d| !d.here || !d.copied.is_empty() || !d.received.is_empty())
+}
+
+/// The same from another thread. When the window is closed, nobody needs it any more.
+fn in_window(change: impl FnOnce(&mut Desk) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || with(change));
+}
+
+fn later(time: Duration, change: impl FnOnce(&mut Desk) + 'static) {
+    slint::Timer::single_shot(time, move || with(change));
+}
+
+/// Asks for files, or for one folder. Their sizes are read here and not in the window: the disk may
+/// sleep.
+fn ask_for(folder: bool, then: impl FnOnce(&mut Desk, Vec<(PathBuf, u64)>) + Send + 'static) {
+    chooser::choose(folder, move |chosen| {
+        let sized = |path: PathBuf| {
+            let bytes = path.metadata().map_or(0, |file| file.len());
+            (path, bytes)
+        };
+        let chosen = chosen.map(|paths| paths.into_iter().map(sized).collect());
+        in_window(move |desk| match chosen {
+            Ok(chosen) => then(desk, chosen),
+            Err(_) => desk.say(w::NO_CHOOSER.into()),
+        });
+    });
+}
+
+fn bar(text: String, button: &str, of: &str) -> Problem {
+    Problem {
+        text: text.into(),
+        press: answers::press(button, Act::Resume, of),
+        ..Problem::default()
+    }
+}
+
+/// Files as they are shown: name and size.
+fn named(files: &[(PathBuf, u64)]) -> Vec<(String, u64)> {
+    let file = |(path, bytes): &(PathBuf, u64)| (w::file(&file_name(path)), *bytes);
+    files.iter().map(file).collect()
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Somebody was asked whether both show the same code, and which.
+fn question<'a>(open: &'a Open, yes: &str) -> Option<(&'a Other, String)> {
+    match open {
+        Open::Pair(Step::Code(it, one, two)) => Some((it, format!("{one}{two}"))),
+        Open::Pair(Step::Waiting(it, _)) => Some((it, yes.into())),
+        _ => None,
+    }
+}
+
+/// The device that is open, also while connecting.
+fn opened(open: &Open) -> String {
+    use Step::*;
+    match open {
+        Open::Device(id) | Open::Edit(id) | Open::Forget(id) => id.clone(),
+        Open::Pair(
+            Found(it)
+            | Code(it, ..)
+            | Differs(it, _)
+            | Stopped(it, ..)
+            | Waiting(it, _)
+            | What(it)
+            | There(it)
+            | Try(it)
+            | Worked(it),
+        ) => it.id.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The map with a device at a place. Who stood there gets its old place. Everything else stays as
+/// the daemon said it, also what this window does not know.
+fn moved(all: &Value, id: &str, place: Place) -> Value {
+    let map = all["kvm"]["neighbours"].as_object();
+    let mut map = map.cloned().unwrap_or_default();
+    let edge = |place| EDGES.iter().find(|e| e.1 == place).map(|e| e.0);
+    let there = edge(place).and_then(|edge| map.remove(edge));
+    if let Some(old) = edge(answers::place(all, id)) {
+        map.remove(old);
+        if let Some(there) = there {
+            map.insert(old.into(), there);
+        }
+    }
+    if let Some(edge) = edge(place) {
+        map.insert(edge.into(), json!(id));
+    }
+    json!({ "places": map })
+}
+
+impl Desk {
+    fn new(app: slint::Weak<App>, start: Sender<()>) -> Self {
+        Self {
+            app,
+            start,
+            all: json!({}),
+            away: Some(Away::Starting),
+            open: Open::Map,
+            pending: 0,
+            since: Instant::now(),
+            jobs: Vec::new(),
+            busy: Vec::new(),
+            undo: None,
+            map: Value::Null,
+            rights: Value::Null,
+            copied: None,
+            ticks: false,
+            hidden_texts: 0,
+            lost: Value::Null,
+            forgot: Instant::now(),
+            hidden: Vec::new(),
+            bar: None,
+            asked: false,
+            yes: String::new(),
+            turned: Instant::now(),
+            ends: None,
+            skip: Vec::new(),
+            speed: None,
+            sent: Vec::new(),
+            #[cfg(test)]
+            tried: Vec::new(),
+            #[cfg(test)]
+            waits: Vec::new(),
+            #[cfg(test)]
+            chooses: Vec::new(),
+        }
+    }
+
+    fn hear(&mut self, news: News) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        match news {
+            News::Elsewhere => return quit(),
+            News::Front => {
+                app.window().set_minimized(false);
+                app.window().with_winit_window(|window| {
+                    window.focus_window();
+                    // Wayland lets no program do that itself.
+                    window.request_user_attention(Some(UserAttentionType::Informational));
+                });
+            }
+            News::Away(away) => {
+                for sent in std::mem::take(&mut self.sent) {
+                    let number = sent.number.as_ref();
+                    let transfer = number.and_then(|n| answers::transfer_of(&self.all, n));
+                    let rest = sent.rest(transfer.unwrap_or(&Value::Null));
+                    self.sent.extend(rest);
+                }
+                self.away = Some(away);
+                self.hide();
+            }
+            News::Answers(answers) => {
+                self.away = None;
+                let is_first = self.all["devices"].is_null();
+                self.take(answers);
+                // Who has nothing connected yet starts with that.
+                if is_first && !entries(&self.all).any(|d| d["paired"] == true) {
+                    self.open = Open::Pair(Step::Looking);
+                }
+                self.follow();
+            }
+        }
+        if !app.window().is_visible() {
+            app.show()
+                .expect("the display is there: the loop runs on it");
+        }
+    }
+
+    fn take(&mut self, Answers(asked, answers): Answers) {
+        let side = |open: &Open| !matches!(open, Open::Pair(_));
+        let id = opened(&self.open);
+        let was = answers::other(&self.all, &id).name;
+        let paired = entries(&self.all).filter(|d| d["paired"] == true);
+        let paired: Vec<_> = paired
+            .map(|d| answers::other(&self.all, &answers::text(&d["id"])))
+            .map(|it| (it.id, it.name))
+            .collect();
+        for (command, answer) in answers {
+            let is_old = asked < self.since && ["devices", "kvm"].contains(&command)
+                // While a press is on its way the map is as the user wants it.
+                || self.pending > 0 && command == "kvm";
+            if answer.is_object() && !is_old {
+                if command == "clipboard" && answer["last"] != self.all[command]["last"] {
+                    self.hide();
+                }
+                self.all[command] = answer;
+            }
+        }
+        if !id.is_empty() && side(&self.open) && entry(&self.all, &id)["paired"] != true {
+            self.open = Open::Map;
+            self.say(w::forgot_us(&was));
+        } else if self.open == Open::Map {
+            // Nobody has its page open, but it does not go without a word.
+            let is_gone = |(id, _): &&(String, String)| {
+                entry(&self.all, id)["paired"] != true && !self.hidden.contains(id)
+            };
+            if let Some((_, name)) = paired.iter().find(is_gone) {
+                self.say(w::forgot_us(name));
+            }
+        }
+        let running = answers::transfer(&self.all).filter(|t| t["state"] == "running");
+        self.speed = running.and_then(|t| {
+            let id = t["id"].as_u64()?;
+            let new = (id, Instant::now(), t["bytesDone"].as_f64()?);
+            Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
+        });
+        self.sending();
+        if self.known().devices.iter().all(|d| d.copied.is_empty()) {
+            self.hide();
+        }
+    }
+
+    fn hide(&mut self) {
+        self.copied = None;
+        self.hidden_texts += 1;
+    }
+
+    /// Says how the transfers of this window ended.
+    fn sending(&mut self) {
+        for sent in std::mem::take(&mut self.sent) {
+            let number = sent.number.as_ref();
+            let transfer = number.and_then(|number| answers::transfer_of(&self.all, number));
+            let transfer = transfer.cloned().unwrap_or_default();
+            let it = answers::other(&self.all, &sent.to).name;
+            match transfer["state"].as_str() {
+                // Not over something that went wrong.
+                Some("done") if self.bar.is_none() => self.say(w::sent_to(&it)),
+                Some("done") => {}
+                Some("cancelled") if sent.stopped => {}
+                Some("cancelled") => self.say(w::stopped_by(&it)),
+                Some("failed") => {
+                    let [why, said] = ["why", "error"].map(|key| answers::text(&transfer[key]));
+                    self.explain_files(&why, &said, &sent.files);
+                }
+                _ => {
+                    self.sent.push(sent);
+                    continue;
+                }
+            }
+            if transfer["state"] != "done" {
+                self.sent.extend(sent.rest(&transfer));
+            }
+        }
+    }
+
+    fn can_be_connected(&self) -> Option<Other> {
+        self.found(|d| {
+            let is_free = d["why"] != "clock" && d["pair_state"] != "requested_by_peer";
+            d["connected"] == true && is_free && !answers::is_phone(d)
+        })
+    }
+
+    fn has_another_time(&self) -> Option<Other> {
+        self.found(|d| d["why"] == "clock")
+    }
+
+    /// Who comes along does not take a page away where somebody may be typing.
+    fn on_top(&self) -> Option<Problem> {
+        let of = match &self.open {
+            Open::Pair(Step::Stopped(it, .., Some(_))) => Some(&it.id),
+            Open::Pair(_) => return None,
+            _ => None,
+        };
+        let (text, what) = if let Some(device) = self.asking() {
+            (w::wants(&answers::text(&device["name"])), "asks")
+        } else if let Some(it) = of.and_then(|_| self.can_be_connected()) {
+            (w::is_there(&it.name), "there")
+        } else {
+            let it = of.and_then(|_| self.has_another_time())?;
+            // The page itself says it.
+            if of == Some(&it.id) {
+                return None;
+            }
+            (w::other_clock(&it.name), "there")
+        };
+        Some(Problem {
+            press: answers::press(w::SEE_IT, Act::Look, what),
+            ..bar(text, "", "")
+        })
+    }
+
+    /// Another device wants to connect with this one.
+    fn asking(&self) -> Option<Value> {
+        let asks =
+            |d: &&Value| d["pair_state"] == "requested_by_peer" && d["verification"].is_string();
+        entries(&self.all).find(asks).cloned()
+    }
+
+    /// Connecting goes on by itself when something was answered here or there.
+    fn follow(&mut self) {
+        use Step::*;
+        if self.pending > 0 || self.away.is_some() {
+            return;
+        }
+        let all = &self.all;
+        let is_waiting = |d: &&Value| d["verification"].is_string();
+        // Elsewhere somebody may be typing. There a line on top says it.
+        let is_free = match &self.open {
+            Open::Map => true,
+            Open::Pair(step) => {
+                !matches!(step, Code(..) | Waiting(..) | What(_) | There(_) | Try(_))
+                    && !matches!(step, Stopped(.., Some(_)))
+            }
+            _ => false,
+        };
+        if is_free && let Some(device) = self.asking() {
+            self.asked = false;
+            return self.code(device);
+        }
+        let Open::Pair(step) = self.open.clone() else {
+            return;
+        };
+        let id = opened(&self.open);
+        let device = entry(all, &id).clone();
+        let is_paired = device["paired"] == true;
+        let is_code = matches!(step, Code(..));
+        let was_asked = is_code || matches!(step, Waiting(..));
+        match step {
+            // Not by a yes of this window: it still asks.
+            Code(..) if is_paired => {}
+            Waiting(it, _) if is_paired => self.agreed(it),
+            Code(..) | Waiting(..) if is_waiting(&&device) => {
+                let asked = device["pair_state"] != "requested_by_peer";
+                let shown = match step {
+                    Code(_, one, two) => one + &two,
+                    _ => self.yes.clone(),
+                };
+                if device["verification"] != shown || asked != self.asked {
+                    // Another request, or now it asks us. A yes to the old one does not count.
+                    self.asked = asked;
+                    return self.code(device);
+                }
+                self.until(&device);
+                if device["pair_state"] == "accepted_by_peer"
+                    && let Open::Pair(Waiting(it, _)) = &self.open
+                {
+                    self.accept(it.clone());
+                }
+            }
+            Code(it, ..) | Waiting(it, _) | What(it) | There(it) | Try(it) if !is_paired => {
+                let soon = Instant::now() + Duration::from_secs(2);
+                let is_late = self.ends.is_some_and(|ends| ends <= soon);
+                let (what, why) = if was_asked && device["connected"] != true {
+                    (w::LOST.into(), w::NOTHING_CONNECTED)
+                } else if is_code && is_late {
+                    // The yes was missing here.
+                    (w::TOO_LONG.into(), w::TOO_LONG_WHY)
+                } else {
+                    (w::no_yes(&it.name), w::NO_YES_WHY)
+                };
+                self.open = Open::Pair(Stopped(it, what, why.into(), None));
+            }
+            Found(_) if device["connected"] != true => self.open = Open::Pair(Looking),
+            Looking => {
+                if let Some(it) = self.can_be_connected() {
+                    self.open = Open::Pair(Found(it));
+                } else if let Some(it) = self.has_another_time() {
+                    self.stopped(it, "clock", "", Some(String::new()));
+                }
+            }
+            There(it) => {
+                let theirs = |word| answers::they_allow(&device, word) == Some(true);
+                if self.trouble(&id) {
+                    self.open = Open::Device(id);
+                } else if theirs("control") && answers::is_on(&device, "control") {
+                    self.open = Open::Pair(Try(it));
+                } else if ["control", "be-controlled", "clipboard", "files"]
+                    .into_iter()
+                    .any(theirs)
+                {
+                    self.open = Open::Device(id);
+                }
+            }
+            // The device says what is wrong, and what to do.
+            Try(_) if self.trouble(&id) => self.open = Open::Device(id),
+            Try(it) if all["kvm"]["device"] == id => {
+                self.open = match all["kvm"]["state"].as_str() {
+                    Some("driving") => Open::Pair(Worked(it)),
+                    _ => Open::Device(id),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Something is wrong with a device, for example a permission of macOS is missing.
+    fn trouble(&self, id: &str) -> bool {
+        let known = self.known();
+        known.device(id).is_some_and(|d| d.problem.is_some())
+    }
+
+    /// The first device that is not connected with us and that nobody said no to.
+    fn found(&self, is_it: impl Fn(&Value) -> bool) -> Option<Other> {
+        let is_new = |d: &&Value| !self.skip.iter().any(|id| d["id"] == *id);
+        let mut new = entries(&self.all).filter(is_new);
+        let device = new.find(|d| d["paired"] == false && is_it(d))?;
+        Some(answers::other(&self.all, &answers::text(&device["id"])))
+    }
+
+    fn code(&mut self, device: Value) {
+        self.until(&device);
+        let code = answers::text(&device["verification"]);
+        let (one, two) = code.split_at_checked(4).unwrap_or((&code, ""));
+        let it = answers::other(&self.all, &answers::text(&device["id"]));
+        self.open = Open::Pair(Step::Code(it, one.into(), two.into()));
+    }
+
+    fn until(&mut self, device: &Value) {
+        let left = device["expiresIn"].as_u64().map(Duration::from_secs);
+        self.ends = left.map(|left| Instant::now() + left);
+    }
+
+    fn stopped(&mut self, it: Other, why: &str, said: &str, address: Option<String>) {
+        let problem = answers::explain(why, said);
+        let (title, text) = (problem.title.into(), problem.text.into());
+        self.open = Open::Pair(Step::Stopped(it, title, text, address));
+    }
+
+    /// Both said yes.
+    fn agreed(&mut self, it: Other) {
+        let device = entry(&self.all, &it.id);
+        let nothing = together(&self.known(), &it.id).is_empty();
+        let is_phone = answers::is_phone(device);
+        // So that it keeps its colour when another one is forgotten.
+        if let Some((colour, _)) = TONES.iter().find(|t| t.1 == it.tone)
+            && device["colour"].is_null()
+        {
+            self.set("device", json!({ "id": it.id, "colour": colour }));
+        }
+        self.open = if nothing || is_phone {
+            Open::Device(it.id)
+        } else {
+            Open::Pair(Step::What(it))
+        };
+    }
+
+    /// Something else was opened. Leaving the question means that the codes differ.
+    fn entered(&mut self, was: &Open) {
+        use Step::*;
+        self.hide();
+        self.turned = Instant::now();
+        let turn = self.turned;
+        if let Some((it, code)) = question(was, &self.yes)
+            && !matches!(
+                self.open,
+                Open::Device(_) | Open::Pair(Code(..) | Waiting(..) | What(_) | Stopped(..))
+            )
+        {
+            // Our yes may be on its way; then it is paired.
+            let it = it.clone();
+            let id = json!({ "id": it.id });
+            let no = vec![
+                ("reject", json!({ "id": it.id, "code": code })),
+                ("unpair", id),
+            ];
+            let before = self.since;
+            self.press(no, move |desk, _| {
+                if desk.open != Open::Pair(Differs(it.clone(), false)) {
+                    return;
+                }
+                if desk.since > before && entry(&desk.all, &it.id)["paired"] != true {
+                    desk.open = Open::Pair(Differs(it, true));
+                } else {
+                    desk.say(w::DIFFER_UNKNOWN.into());
+                    desk.open = Open::Map;
+                }
+            });
+        }
+        if matches!(self.undo, Some(Undo::Moved(..))) {
+            self.undo = None;
+        }
+        match &self.open {
+            Open::Pair(Looking) => {
+                self.press(vec![("refresh", json!({}))], |_, _| {});
+                later(Duration::from_secs(20), move |desk| {
+                    if desk.turned == turn {
+                        let (it, what, why) = (Other::default(), w::NOTHING, w::NOTHING_WHY);
+                        let nothing = Stopped(it, what.into(), why.into(), Some(String::new()));
+                        desk.open = Open::Pair(nothing);
+                    }
+                });
+            }
+            Open::Pair(PhoneSteps) => self.press(vec![("refresh", json!({}))], |_, _| {}),
+            Open::Pair(Waiting(..)) => tick(turn),
+            _ => {}
+        }
+    }
+
+    /// Sends commands. `then` runs in the window when all are answered.
+    fn press(
+        &mut self,
+        steps: Steps,
+        then: impl FnOnce(&mut Desk, Vec<Result<Value, No>>) + Send + 'static,
+    ) {
+        self.jobs.retain(|job| !job.is_finished());
+        self.pending += 1;
+        #[cfg(test)]
+        if self.app.upgrade().is_none() {
+            self.tried.extend(steps);
+            return self.waits.push(Box::new(then));
+        }
+        self.jobs.push(daemon::press(steps, |said, now| {
+            in_window(|desk| desk.answered(said, now, then));
+        }));
+    }
+
+    fn answered(
+        &mut self,
+        said: Vec<Result<Value, No>>,
+        now: Option<Answers>,
+        then: impl FnOnce(&mut Desk, Vec<Result<Value, No>>),
+    ) {
+        self.pending -= 1;
+        if let Some(answers) = now {
+            self.since = answers.0;
+            self.take(answers);
+        }
+        then(self, said);
+        self.follow();
+    }
+
+    fn choose(
+        &mut self,
+        folder: bool,
+        then: impl FnOnce(&mut Desk, Vec<(PathBuf, u64)>) + Send + 'static,
+    ) {
+        #[cfg(test)]
+        if self.app.upgrade().is_none() {
+            return self.chooses.push(Box::new(then));
+        }
+        ask_for(folder, then);
+    }
+
+    /// One command, and what went wrong.
+    fn set(&mut self, command: &'static str, args: Value) {
+        self.press(vec![(command, args)], Desk::complain);
+    }
+
+    fn complain(&mut self, said: Vec<Result<Value, No>>) {
+        let wrong = said.iter().find_map(|said| match said {
+            Err(no) => Some((no.why.clone(), no.text.clone())),
+            Ok(answer) => {
+                let warning = answer["warning"].as_str()?;
+                Some((answers::text(&answer["warningWhy"]), warning.into()))
+            }
+        });
+        if let Some((why, text)) = wrong {
+            self.explain(&why, &text);
+        }
+    }
+
+    fn explain(&mut self, why: &str, said: &str) {
+        let problem = answers::explain(why, said);
+        let text = format!("{}. {}", problem.title, problem.text);
+        self.say(text.trim_end().into());
+    }
+
+    /// The same for files that were sent.
+    fn explain_files(&mut self, why: &str, said: &str, files: &[(PathBuf, u64)]) {
+        let mut names = files.iter().map(|file| file_name(&file.0));
+        match (why, names.find(|name| said.contains(name))) {
+            ("cannot_read", Some(name)) => {
+                let text = w::why(why).map_or("", |why| why.1);
+                self.say(format!("{}. {text}", w::cannot_read(&name)));
+            }
+            ("no_answer", _) => self.explain("not_fetched", said),
+            _ => self.explain(why, said),
+        }
+    }
+
+    fn say(&mut self, text: String) {
+        self.bar = Some(Problem {
+            press: answers::press(w::OK, Act::None, ""),
+            ..bar(text, "", "")
+        });
+    }
+
+    fn act(&mut self, act: Act, of: &str) {
+        use Step::*;
+        let id = opened(&self.open);
+        let index = of.parse::<usize>().unwrap_or(0);
+        let wait = match act {
+            Act::Same => READ,
+            Act::Connect | Act::All => SEEN,
+            _ => Duration::ZERO,
+        };
+        // Another device may have taken the place of the one that was shown.
+        if self.turned.elapsed() < wait || !still_asked(&self.open, act, of) {
+            return;
+        }
+        self.bar = None;
+        match act {
+            Act::None if of == "lost" => self.lost = self.all["kvm"]["lastEnd"].clone(),
+            Act::None => {}
+            Act::Close => quit(),
+            Act::Map | Act::Cancel | Act::Done => self.open = Open::Map,
+            Act::Open => self.open = Open::Device(of.into()),
+            Act::Settings => self.open = Open::Settings,
+            Act::Keys => self.open = Open::Keys,
+            Act::Edit => self.open = Open::Edit(id),
+            Act::Forget => self.open = Open::Forget(id),
+            Act::Add => self.open = Open::Pair(Add),
+            Act::Phone => self.open = Open::Pair(PhoneSteps),
+            Act::Choose => self.open = Open::Device(id),
+            Act::Look => self.look(id, of),
+            Act::Connect => self.connect(id),
+            Act::Same => self.same(),
+            Act::Differ => {
+                self.open = Open::Pair(Differs(answers::other(&self.all, &id), false));
+            }
+            Act::All => self.all_three(id),
+            Act::Choice => self.switch(id, of),
+            Act::Send => self.choose(false, |desk, files| desk.send(id, files, false)),
+            Act::Folder => self.choose(true, |desk, folder| {
+                if let Some((path, _)) = folder.first() {
+                    match path.to_str() {
+                        Some(path) => desk.set("files", json!({ "folder": path })),
+                        None => desk.explain("cannot_read", ""),
+                    }
+                }
+            }),
+            Act::Rest => {
+                let is_it = |sent: &Sent| sent.number.is_none() && sent.to == id;
+                // Taken away, so that a second press does not send it twice.
+                if let Some(at) = self.sent.iter().position(is_it) {
+                    let rest = self.sent.remove(at);
+                    self.send(rest.to, rest.files, true);
+                }
+            }
+            Act::Reveal => {
+                let path = PathBuf::from(of);
+                let folder = path.parent().unwrap_or(&path).to_string_lossy();
+                let lies = w::lies_in(&folder);
+                chooser::reveal(path, |is_there| {
+                    let text = if is_there { lies } else { w::GONE.into() };
+                    in_window(|desk| desk.say(text));
+                });
+            }
+            Act::Copied if of == "hide" => self.hide(),
+            Act::Copied => {
+                let steps = vec![("clipboard", json!({ "show": true }))];
+                let hidden = self.hidden_texts;
+                self.press(steps, move |desk, said| {
+                    // Here somebody else may have copied something, or the page has changed.
+                    if desk.hidden_texts != hidden {
+                        return;
+                    }
+                    let answer = match said.into_iter().next() {
+                        Some(Ok(answer)) => answer,
+                        Some(Err(no)) => return desk.explain(&no.why, &no.text),
+                        None => return,
+                    };
+                    match answer["text"].as_str() {
+                        Some(text) if answer["last"]["device"] == *id => {
+                            let now = Instant::now();
+                            desk.copied = Some((text.into(), now));
+                            later(READABLE, move |desk| {
+                                desk.copied.take_if(|copied| copied.1 == now);
+                            });
+                        }
+                        _ => desk.say(w::NOT_COPIED.into()),
+                    }
+                });
+            }
+            Act::Stop => {
+                if let Some(number) = answers::transfer(&self.all).map(|t| t["id"].clone()) {
+                    for sent in self
+                        .sent
+                        .iter_mut()
+                        .filter(|s| s.number.as_ref() == Some(&number))
+                    {
+                        sent.stopped = true;
+                    }
+                    self.set("files", json!({ "cancel": number }));
+                }
+            }
+            Act::Name => match self.open {
+                Open::Settings => {
+                    let steps = vec![("settings", json!({ "name": of }))];
+                    self.press(steps, |desk, said| desk.complain(said));
+                }
+                Open::Pair(_) => self.call(of),
+                _ => self.set("device", json!({ "id": id, "label": of })),
+            },
+            Act::Colour => {
+                let chosen = TONES.iter().find(|t| COLOURS.get(index) == Some(&t.1));
+                if let Some((colour, _)) = chosen {
+                    self.set("device", json!({ "id": id, "colour": colour }));
+                }
+            }
+            Act::Place => self.put(&id, PLACES.get(index).copied().unwrap_or(Place::Nowhere)),
+            Act::ForgetNow => {
+                self.forget_now(id);
+                let at = self.forgot;
+                later(TAKE_BACK, move |desk| {
+                    if desk.forgot == at {
+                        desk.forget();
+                    }
+                });
+            }
+            Act::Undo => match self.undo.take() {
+                Some(Undo::Moved(..)) => self.set("kvm", json!({ "places": self.map })),
+                Some(Undo::Forgot(device)) => {
+                    self.hidden.retain(|id| *id != device.id);
+                    if self.rights["features"][0].is_string() {
+                        self.set("allow", self.rights.clone());
+                    }
+                }
+                None => {}
+            },
+            Act::Resume => match of {
+                "start" => drop(self.start.send(())),
+                "restart" => {
+                    self.press(vec![("shutdown", json!({}))], |_, _| {});
+                    let _ = self.start.send(());
+                }
+                _ => self.set("pause", json!({ "on": false })),
+            },
+            Act::Pause => self.set("pause", json!({ "on": true })),
+            Act::Theme => {
+                let look = answers::LOOKS.get(index);
+                self.set("settings", json!({ "look": look }));
+            }
+            Act::AtLogin => {
+                let on = self.known().at_login != Some(true);
+                self.set("settings", json!({ "startAtLogin": on }));
+            }
+            Act::Icon => {
+                let on = self.known().icon != Some(true);
+                self.set("settings", json!({ "icon": on }));
+            }
+        }
+    }
+
+    /// It can be taken back for a time.
+    fn forget_now(&mut self, id: String) {
+        self.forget();
+        let Some(device) = self.known().device(&id).cloned() else {
+            return;
+        };
+        // It can do nothing from now on, whatever becomes of this window.
+        let rights = answers::allowed(entry(&self.all, &id));
+        self.rights = json!({ "id": id, "features": rights });
+        if !rights.is_empty() {
+            self.set("deny", self.rights.clone());
+        }
+        let at = Instant::now();
+        (self.undo, self.forgot) = (Some(Undo::Forgot(Box::new(device))), at);
+        self.hidden.push(id);
+        self.open = Open::Map;
+    }
+
+    /// Looks again. The one that was found was not the right one, or the address gets another try.
+    fn look(&mut self, found: String, of: &str) {
+        if of == "asks" {
+            // It may have been taken back just now.
+            if let Some(device) = self.asking() {
+                self.asked = false;
+                self.code(device);
+            }
+            return;
+        }
+        if of.is_empty()
+            && let Open::Pair(Step::Stopped(.., Some(typed))) = &self.open
+            && !typed.is_empty()
+        {
+            return self.call(&typed.clone());
+        }
+        // After a no, or without an answer, it is the same one again.
+        if let Open::Pair(Step::Stopped(it, .., None) | Step::Waiting(it, _)) = &self.open
+            && let device = entry(&self.all, &it.id)
+            && device["connected"] == true
+            && device["paired"] == false
+        {
+            self.open = Open::Pair(Step::Found(it.clone()));
+            return;
+        }
+        if matches!(self.open, Open::Pair(Step::Found(_) | Step::Differs(..))) {
+            self.skip.push(found);
+        }
+        if self.found(|d| !answers::is_phone(d)).is_none() {
+            self.skip.clear();
+        }
+        self.open = Open::Pair(Step::Looking);
+    }
+
+    /// Calls an address.
+    fn call(&mut self, typed: &str) {
+        let typed = typed.trim().to_owned();
+        if typed.is_empty() {
+            // Without an address it looks around again.
+            if matches!(self.open, Open::Pair(Step::Stopped(.., Some(_)))) {
+                self.open = Open::Pair(Step::Looking);
+            }
+            return;
+        }
+        let address = match typed.parse::<Ipv4Addr>() {
+            Ok(ip) => format!("{ip}:1716"),
+            Err(_) => typed.clone(),
+        };
+        self.open = Open::Pair(Step::Looking);
+        self.press(
+            vec![("connect", json!({ "address": address }))],
+            move |desk, said| {
+                if desk.open != Open::Pair(Step::Looking) {
+                    return;
+                }
+                let id = match said.into_iter().next() {
+                    Some(Ok(answer)) => Ok(answers::text(&answer["id"])),
+                    // It is refused as well when that computer is there already.
+                    Some(Err(no)) => answers::at(&desk.all, &address).ok_or(no),
+                    None => return,
+                };
+                desk.open = match id {
+                    Ok(id) if entry(&desk.all, &id)["paired"] == true => Open::Device(id),
+                    Ok(id) => Open::Pair(Step::Found(answers::other(&desk.all, &id))),
+                    Err(no) => {
+                        return desk.stopped(Other::default(), &no.why, &no.text, Some(typed));
+                    }
+                };
+            },
+        );
+    }
+
+    /// Asks the other computer. `confirm`: its yes is not enough, ours comes with `accept`.
+    fn connect(&mut self, id: String) {
+        if self.pending > 0 {
+            return;
+        }
+        let device = entry(&self.all, &id).clone();
+        if ["requested", "accepted_by_peer"]
+            .map(Value::from)
+            .contains(&device["pair_state"])
+        {
+            // A window before this one asked.
+            self.asked = true;
+            return self.code(device);
+        }
+        let args = json!({ "id": id, "confirm": true });
+        self.press(vec![("pair", args)], move |desk, said| {
+            let device = entry(&desk.all, &id).clone();
+            match said.into_iter().next() {
+                Some(Ok(answer)) => {
+                    desk.asked = answer["pair_state"] != "requested_by_peer";
+                    desk.code(json!({ "id": id, "verification": answer["verification"] }));
+                }
+                Some(Err(no)) if device["pair_state"] != "requested_by_peer" => {
+                    desk.stopped(answers::other(&desk.all, &id), &no.why, &no.text, None);
+                }
+                _ => {}
+            }
+        });
+    }
+
+    /// Yes, the codes are the same.
+    fn same(&mut self) {
+        let Open::Pair(Step::Code(it, one, two)) = self.open.clone() else {
+            return;
+        };
+        let device = entry(&self.all, &it.id);
+        if device["paired"] == true {
+            return self.agreed(it);
+        }
+        let can = device["pair_state"] != "requested";
+        self.yes = one + &two;
+        self.open = Open::Pair(Step::Waiting(it.clone(), 1.0));
+        if can {
+            self.accept(it);
+        }
+    }
+
+    /// Tells the daemon our yes. If we asked, it takes that only after the yes of the other side.
+    fn accept(&mut self, it: Other) {
+        let args = json!({ "id": it.id, "code": self.yes });
+        self.press(vec![("accept", args)], |desk, said| {
+            if let Some(Err(no)) = said.into_iter().next() {
+                desk.stopped(it, &no.why, &no.text, None);
+            }
+        });
+    }
+
+    /// Everything that the page names. The one who asked gets the other computer on the right, the
+    /// other one on the left, so that both agree.
+    fn all_three(&mut self, id: String) {
+        let known = self.known();
+        let words = together(&known, &id);
+        let mut steps = vec![("allow", json!({ "id": id, "features": words }))];
+        let first = if self.asked {
+            Place::Right
+        } else {
+            Place::Left
+        };
+        let is_free = |place: &Place| known.devices.iter().all(|d| d.place != *place);
+        let place = [first].into_iter().chain(PLACES).find(is_free);
+        let has_none = known.device(&id).is_some_and(|d| d.place == Place::Nowhere);
+        if has_none
+            && words.contains(&"control")
+            && let Some(place) = place
+        {
+            steps.push(("kvm", moved(&self.all, &id, place)));
+        }
+        self.open = Open::Pair(Step::There(answers::other(&self.all, &id)));
+        self.press(steps, move |desk, said| {
+            desk.complain(said);
+            if desk.bar.is_some() {
+                desk.open = Open::Device(id);
+            }
+        });
+    }
+
+    /// `of`: a word, and `on`, `off` or `again`.
+    fn switch(&mut self, id: String, of: &str) {
+        let Some((word, wanted)) = of.split_once(' ') else {
+            return;
+        };
+        let is_it = |b: &Busy| b.id == id && b.word == word && b.until.is_none();
+        if self.busy.iter().any(is_it) {
+            return;
+        }
+        let device = entry(&self.all, &id);
+        let args = json!({ "id": id, "features": [word] });
+        let steps = match (wanted, answers::is_on(device, word)) {
+            ("again", true) => vec![("deny", args.clone()), ("allow", args)],
+            ("off", true) => vec![("deny", args)],
+            ("on", false) => vec![("allow", args)],
+            _ => return,
+        };
+        // After another switch the link may be away just now; then it is as it was before that.
+        let before = self.busy.iter().find(|b| b.id == id && b.they.is_array());
+        let they = match &device["theyAllow"] {
+            Value::Null => before.map_or(Value::Null, |b| b.they.clone()),
+            they => they.clone(),
+        };
+        let word = word.to_owned();
+        let of = (id.clone(), word.clone());
+        self.busy.push(Busy {
+            off: wanted == "off",
+            id,
+            word,
+            they,
+            until: None,
+        });
+        self.press(steps, move |desk, said| {
+            desk.complain(said);
+            let is_it = |b: &&mut Busy| b.until.is_none() && (&b.id, &b.word) == (&of.0, &of.1);
+            for busy in desk.busy.iter_mut().filter(is_it) {
+                busy.until = Some(Instant::now() + LINK_AGAIN);
+            }
+            later(LINK_AGAIN, |desk| {
+                let now = Instant::now();
+                desk.busy.retain(|b| b.until.is_none_or(|end| end > now));
+            });
+        });
+    }
+
+    /// `again`: the rest of an earlier transfer. It stays if it cannot be sent this time either.
+    fn send(&mut self, id: String, files: Vec<(PathBuf, u64)>, again: bool) {
+        if files.is_empty() {
+            return;
+        }
+        // JSON has only text, so a name that is none cannot be sent.
+        let paths: Option<Vec<_>> = files.iter().map(|f| f.0.to_str()).collect();
+        let Some(paths) = paths else {
+            return self.explain("cannot_read", "");
+        };
+        let steps = vec![("send", json!({ "id": id, "paths": paths }))];
+        // Something new for it: the old rest is no longer offered.
+        self.sent
+            .retain(|sent| sent.number.is_some() || sent.to != id);
+        self.press(steps, move |desk, said| {
+            match said.into_iter().next() {
+                Some(Ok(answer)) => desk.sent.push(Sent {
+                    number: Some(answer["transfer"].clone()),
+                    to: id,
+                    files,
+                    stopped: false,
+                }),
+                Some(Err(no)) => {
+                    desk.explain_files(&no.why, &no.text, &files);
+                    if again {
+                        desk.sent.push(Sent {
+                            number: None,
+                            to: id,
+                            files,
+                            stopped: false,
+                        });
+                    }
+                }
+                None => {}
+            }
+            // A small file may have arrived already.
+            desk.sending();
+        });
+    }
+
+    /// Two computers change places if somebody stands there already.
+    fn put(&mut self, id: &str, place: Place) {
+        let was = self.known().devices;
+        let Some(device) = was.iter().find(|d| d.id == id) else {
+            return;
+        };
+        if device.place == place {
+            return;
+        }
+        let there = |d: &&Device| d.place == place && place != Place::Nowhere;
+        let there = was.iter().find(there);
+        let what = match there {
+            Some(there) => w::swapped(&device.name, &there.name),
+            None => {
+                let at = PLACES.iter().position(|p| *p == place).unwrap_or(4);
+                w::stands_now(&device.name, w::PLACES[at])
+            }
+        };
+        let map = self.all["kvm"]["neighbours"].clone();
+        let wanted = moved(&self.all, id, place);
+        // The next move starts from here, also before the daemon has answered.
+        self.all["kvm"]["neighbours"] = wanted["places"].clone();
+        let steps = vec![("kvm", wanted)];
+        self.press(steps, |desk, said| {
+            let worked = said.iter().all(Result::is_ok);
+            desk.complain(said);
+            if worked {
+                desk.forget();
+                (desk.undo, desk.map) = (Some(Undo::Moved(what, was)), map);
+            }
+        });
+    }
+
+    /// What was forgotten can no longer be taken back.
+    fn forget(&mut self) {
+        let Some(Undo::Forgot(device)) = self.undo.take_if(|u| matches!(u, Undo::Forgot(_))) else {
+            return;
+        };
+        self.sent.retain(|sent| sent.to != device.id);
+        let steps = vec![("unpair", json!({ "id": device.id }))];
+        self.press(steps, move |desk, said| {
+            desk.hidden.retain(|id| *id != device.id);
+            desk.complain(said);
+        });
+    }
+
+    /// What the daemon said, and over it what only this window knows.
+    fn known(&self) -> Known {
+        let mut all = self.all.clone();
+        let devices = all["devices"]["devices"].as_array_mut();
+        for device in devices.into_iter().flatten().filter(|d| d.is_object()) {
+            let busy = self.busy.iter().find(|b| device["id"] == b.id);
+            if self.away.is_some() {
+                device["connected"] = json!(false);
+            } else if let Some(busy) = busy.filter(|b| b.they.is_array())
+                && device["connected"] == false
+            {
+                device["connected"] = json!(true);
+                device["theyAllow"] = busy.they.clone();
+            }
+        }
+        if self.away.is_some() {
+            all["kvm"]["state"] = Value::Null;
+        }
+        if all["kvm"]["lastEnd"] == self.lost {
+            all["kvm"]["lastEnd"] = Value::Null;
+        }
+        let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
+        let mut known = answers::known(&all, now);
+        known.devices.retain(|d| !self.hidden.contains(&d.id));
+        for busy in self.busy.iter().filter(|b| b.until.is_none()) {
+            let device = known.devices.iter_mut().find(|d| d.id == busy.id);
+            let choices = device.into_iter().flat_map(|d| &mut d.choices);
+            for choice in choices.filter(|c| c.0 == busy.word) {
+                choice.1 = if busy.off {
+                    Switch::Stopping
+                } else {
+                    Switch::Working
+                };
+            }
+        }
+        if let (Some(sending), Some((_, since, before))) = (&mut known.sending, self.speed) {
+            let transfer = answers::transfer(&self.all).unwrap_or(&Value::Null);
+            let number = |v: &Value| v.as_f64().unwrap_or(0.0);
+            let done = number(&transfer["bytesDone"]);
+            let rest = (number(&transfer["bytes"]) - done).max(0.0);
+            let time = since.elapsed().as_secs_f64();
+            if done > before && time >= 1.0 {
+                sending.how = w::left((rest / (done - before) * time).round() as u64);
+            }
+            // Of a transfer that this window did not start, only the sums are known.
+            let mut sent = self.sent.iter();
+            if let Some(Sent { files, .. }) =
+                sent.find(|sent| sent.number.as_ref() == Some(&transfer["id"]))
+            {
+                sending.files = named(files);
+            }
+        }
+        if self.away.is_some() {
+            known.devices.iter_mut().for_each(|d| d.copied.clear());
+        }
+        let rest = self.sent.iter().filter(|sent| sent.number.is_none());
+        let rest = rest.map(|sent| Sending {
+            to: sent.to.clone(),
+            files: named(&sent.files),
+            part: 0.0,
+            incoming: false,
+            how: String::new(),
+        });
+        known.rest = rest.collect();
+        if let Some((text, _)) = &self.copied {
+            for line in known.devices.iter_mut().flat_map(|d| &mut d.copied) {
+                (line.text, line.press.text) = (text.into(), w::HIDE.into());
+                line.press.of = "hide".into();
+            }
+        }
+        known.undo.clone_from(&self.undo);
+        let version = &self.all["status"]["version"];
+        let is_pairing = matches!(self.open, Open::Pair(_));
+        known.bar = match &self.away {
+            Some(Away::Starting) => None,
+            Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
+            Some(Away::NotStarted(why)) => {
+                let text = format!("{} {why}", w::NOT_STARTED);
+                Some(bar(text.trim_end().into(), w::TRY_AGAIN, "start"))
+            }
+            Some(Away::Silent) => Some(bar(format!("{}.", w::SILENT), w::TRY_AGAIN, "start")),
+            Some(Away::Old) => Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart")),
+            None if self.bar.is_some() => self.bar.clone(),
+            None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
+                Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
+            }
+            // These have a line of their own.
+            None if known.paused || matches!(known.undo, Some(Undo::Forgot(_))) => None,
+            None => self.on_top().or_else(|| {
+                known.new_name.as_ref().filter(|_| !is_pairing)?;
+                Some(bar(w::NEW_NAME.into(), w::START_AGAIN, "restart"))
+            }),
+        };
+        // It would break them off.
+        if let Some(bar) = known.bar.as_mut().filter(|bar| bar.press.of == "restart")
+            && answers::is_moving(&self.all)
+        {
+            bar.text = format!("{} {}", bar.text, w::FILES_FIRST).into();
+            bar.press = answers::press("", Act::None, "");
+        }
+        known
+    }
+
+    /// What is open. Only while it waits for a yes the time runs.
+    fn shown(&self) -> Open {
+        match &self.open {
+            Open::Pair(Step::Waiting(it, _)) => {
+                let left = |ends: Instant| ends.saturating_duration_since(Instant::now());
+                let left = self
+                    .ends
+                    .map_or(ANSWER_TIME, |ends| left(ends).as_secs_f32());
+                Open::Pair(Step::Waiting(it.clone(), (left / ANSWER_TIME).min(1.0)))
+            }
+            open => open.clone(),
+        }
+    }
+}
+
+/// Draws the time that is left once a second, while that is what the window shows.
+fn tick(turn: Instant) {
+    later(Duration::from_secs(1), move |desk| {
+        if desk.turned == turn {
+            tick(turn);
+        }
+    });
+}
+
+/// What needs no daemon and no display. Nothing here may press: that would call the real one.
+#[cfg(test)]
+type Then<T> = Box<dyn FnOnce(&mut Desk, T) + Send>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn desk(open: Step, device: Value) -> Desk {
+        let mut desk = Desk::new(slint::Weak::default(), channel().0);
+        desk.away = None;
+        desk.open = Open::Pair(open);
+        desk.all["devices"] = json!({ "devices": [device] });
+        desk
+    }
+    fn asks(code: &str) -> Value {
+        json!({ "id": "b", "name": "laptop", "type": "laptop", "paired": false, "connected": true,
+            "pair_state": "requested_by_peer", "verification": code, "expiresIn": 15 })
+    }
+
+    fn other_one() -> Other {
+        Other {
+            id: "b".into(),
+            ..Other::default()
+        }
+    }
+
+    /// The page of a paired device that may do everything.
+    fn beside() -> Desk {
+        let mut device = asks("");
+        (device["paired"], device["pair_state"]) = (json!(true), json!("paired"));
+        device["features"] = json!({ "clipboard": "on", "files-send": "on" });
+        let mut desk = desk(Step::Looking, device);
+        desk.open = Open::Device("b".into());
+        desk
+    }
+
+    /// The daemon answers the oldest press.
+    fn answer(desk: &mut Desk, said: Result<Value, No>) {
+        let then = desk.waits.remove(0);
+        desk.answered(vec![said], None, then);
+    }
+
+    /// With the clock of the tests, and where `later` looks for it.
+    fn on_the_clock(desk: Desk) {
+        i_slint_backend_testing::init_no_event_loop();
+        DESK.set(Some(desk));
+    }
+    fn after(seconds: u64) {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(seconds));
+    }
+
+    #[test]
+    fn every_press_sends_its_command() {
+        let device = Open::Device("b".into());
+        let edit = Open::Edit("b".into());
+        let found = Open::Pair(Step::Found(other_one()));
+        let on = |on: bool| json!({ "on": on });
+        for (page, act, of, command, args) in [
+            (
+                &found,
+                Act::Connect,
+                "b",
+                "pair",
+                json!({ "id": "b", "confirm": true }),
+            ),
+            (&Open::Map, Act::Pause, "", "pause", on(true)),
+            (&Open::Map, Act::Resume, "", "pause", on(false)),
+            (&Open::Map, Act::Resume, "restart", "shutdown", json!({})),
+            (&device, Act::Stop, "", "files", json!({ "cancel": 7 })),
+            (
+                &edit,
+                Act::Name,
+                "Studio",
+                "device",
+                json!({ "id": "b", "label": "Studio" }),
+            ),
+            (
+                &edit,
+                Act::Colour,
+                "2",
+                "device",
+                json!({ "id": "b", "colour": "sky" }),
+            ),
+            (
+                &Open::Settings,
+                Act::Name,
+                "Desk",
+                "settings",
+                json!({ "name": "Desk" }),
+            ),
+            (
+                &Open::Settings,
+                Act::Theme,
+                "2",
+                "settings",
+                json!({ "look": "dark" }),
+            ),
+            (
+                &Open::Settings,
+                Act::AtLogin,
+                "",
+                "settings",
+                json!({ "startAtLogin": true }),
+            ),
+            (
+                &Open::Settings,
+                Act::Icon,
+                "",
+                "settings",
+                json!({ "icon": false }),
+            ),
+            (
+                &Open::Settings,
+                Act::Folder,
+                "",
+                "files",
+                json!({ "folder": "/a b" }),
+            ),
+        ] {
+            let (start, wanted) = channel();
+            let mut desk = beside();
+            (desk.start, desk.open) = (start, page.clone());
+            desk.turned -= READ;
+            desk.all["settings"] = json!({ "startAtLogin": false, "icon": true });
+            desk.all["files"] = json!({ "transfers": [
+                { "id": 7, "direction": "out", "state": "running", "kind": "file" }
+            ] });
+            desk.act(act, of);
+            for then in std::mem::take(&mut desk.chooses) {
+                then(&mut desk, vec![("/a b".into(), 0)]);
+            }
+            assert_eq!(desk.tried, [(command, args)], "{act:?}");
+            assert_eq!(wanted.try_recv().is_ok(), of == "restart");
+        }
+    }
+
+    #[test]
+    fn a_refused_switch_says_so() {
+        let mut desk = beside();
+        desk.act(Act::Choice, "clipboard off");
+        let no = No {
+            why: "locked".into(),
+            text: String::new(),
+        };
+        answer(&mut desk, Err(no));
+        let says = answers::explain("locked", "").title;
+        assert!(desk.bar.is_some_and(|bar| bar.text.starts_with(&*says)));
+    }
+
+    #[test]
+    fn files_go_to_whom_they_were_chosen_for() {
+        let mut desk = beside();
+        desk.act(Act::Send, "");
+        desk.open = Open::Device("c".into());
+        desk.chooses.remove(0)(&mut desk, vec![("/a".into(), 1)]);
+        let to_b = json!({ "id": "b", "paths": ["/a"] });
+        assert_eq!(desk.tried, [("send", to_b)]);
+    }
+
+    #[test]
+    fn a_text_is_shown_only_where_it_was_asked_for_and_not_for_long() {
+        let text = |of: &str| Ok(json!({ "text": "a", "last": { "device": of } }));
+        let mut late = beside();
+        late.act(Act::Copied, "");
+        late.hide();
+        answer(&mut late, text("b"));
+        assert!(late.copied.is_none() && late.bar.is_none());
+
+        let mut another = beside();
+        another.act(Act::Copied, "");
+        answer(&mut another, text("c"));
+        assert!(another.copied.is_none());
+        assert!(another.bar.is_some_and(|bar| bar.text == w::NOT_COPIED));
+
+        on_the_clock(beside());
+        with(|desk| {
+            desk.act(Act::Copied, "");
+            answer(desk, text("b"));
+        });
+        let is_shown =
+            || DESK.with_borrow(|desk| desk.as_ref().is_some_and(|d| d.copied.is_some()));
+        after(19);
+        assert!(is_shown());
+        after(2);
+        assert!(!is_shown());
+    }
+
+    #[test]
+    fn an_old_undo_does_not_end_a_new_one() {
+        on_the_clock(beside());
+        let forget = || {
+            with(|desk| {
+                desk.open = Open::Forget("b".into());
+                desk.act(Act::ForgetNow, "");
+            });
+        };
+        let is_gone = || {
+            let gone = |desk: &Desk| desk.tried.iter().any(|step| step.0 == "unpair");
+            DESK.with_borrow(|desk| desk.as_ref().is_some_and(gone))
+        };
+        forget();
+        after(3);
+        with(|desk| desk.act(Act::Undo, ""));
+        forget();
+        after(4);
+        assert!(!is_gone());
+        after(3);
+        assert!(is_gone());
+    }
+
+    #[test]
+    fn an_answer_from_before_the_press_does_not_count() {
+        let mut desk = beside();
+        let before = Instant::now();
+        desk.since = before + Duration::from_millis(1);
+        for (asked, left) in [(before, 1), (desk.since, 0)] {
+            let none = vec![("devices", json!({ "devices": [] }))];
+            desk.take(Answers(asked, none));
+            assert_eq!(entries(&desk.all).count(), left);
+        }
+    }
+
+    #[test]
+    fn who_asks_is_shown_with_the_code() {
+        let mut desk = desk(Step::Looking, asks("9B4F21C7"));
+        desk.follow();
+        let Open::Pair(Step::Code(it, one, two)) = &desk.open else {
+            panic!("no code");
+        };
+        assert_eq!((&*it.name, &**one, &**two), ("laptop", "9B4F", "21C7"));
+        // Another request came in its place: this one was not seen yet.
+        desk.all["devices"]["devices"][0] = asks("00000000");
+        desk.follow();
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, _)) if one == "0000"));
+        assert!(!desk.asked);
+        desk.all["devices"]["devices"][0]["verification"] = json!(null);
+        desk.follow();
+        assert!(matches!(&desk.open, Open::Pair(Step::Stopped(.., None))));
+    }
+
+    #[test]
+    fn a_request_never_hides_another_question() {
+        let mut desk = desk(Step::What(Other::default()), asks("9B4F21C7"));
+        let mine = json!({ "id": "", "paired": true, "connected": true });
+        let devices = desk.all["devices"]["devices"].as_array_mut();
+        devices.expect("a list").push(mine);
+        desk.follow();
+        assert!(matches!(desk.open, Open::Pair(Step::What(_))));
+    }
+
+    #[test]
+    fn the_clocks_differ() {
+        let device = json!({ "id": "b", "name": "laptop", "type": "laptop", "paired": false,
+            "connected": true, "pair_state": "not_paired", "why": "clock" });
+        let mut desk = desk(Step::Looking, device);
+        desk.follow();
+        let title = w::why("clock").expect("a known word").0;
+        assert!(matches!(&desk.open, Open::Pair(Step::Stopped(_, what, ..)) if what == title));
+        // One with a wrong clock is not in the way of another.
+        let good = json!({ "id": "c", "name": "studio", "type": "laptop", "paired": false,
+            "connected": true, "pair_state": "not_paired" });
+        let devices = desk.all["devices"]["devices"].as_array_mut();
+        devices.expect("a list").push(good);
+        for _ in 0..2 {
+            desk.open = Open::Pair(Step::Looking);
+            desk.follow();
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == "c"));
+        }
+    }
+
+    #[test]
+    fn a_request_does_not_take_the_address_away() {
+        let typed = Step::Stopped(Other::default(), "".into(), "".into(), Some("".into()));
+        let mut desk = desk(typed.clone(), asks("9B4F21C7"));
+        desk.follow();
+        assert!(desk.open == Open::Pair(typed));
+        let press = |desk: &mut Desk| {
+            let press = view(&desk.known(), &desk.shown()).bar.press;
+            assert_eq!(press.text, w::SEE_IT);
+            desk.act(press.act, &press.of);
+            desk.follow();
+        };
+        press(&mut desk);
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
+
+        // "Try again" under an address calls that one, whoever asks.
+        let typed = |it: Other, typed: &str| {
+            Open::Pair(Step::Stopped(it, "".into(), "".into(), Some(typed.into())))
+        };
+        desk.open = typed(Other::default(), "10.0.0.9");
+        desk.act(Act::Look, "");
+        assert_eq!(desk.tried[0].0, "connect");
+        desk.pending = 0;
+
+        // A click takes the text out of the field first, and then it is pressed.
+        for (field, open) in [("10.0.0.7", ""), ("10.0.0.7", "10.0.0.9"), ("", "10.0.0.9")] {
+            desk.open = typed(Other::default(), open);
+            desk.tried.clear();
+            desk.act(Act::Name, field);
+            desk.act(Act::Look, "");
+            assert!(desk.open == Open::Pair(Step::Looking));
+            let call = ("connect", json!({ "address": format!("{field}:1716") }));
+            assert!(desk.tried == if field.is_empty() { vec![] } else { vec![call] });
+        }
+        // Typed and deleted again: the first press looks around already.
+        desk.open = typed(Other::default(), "");
+        desk.act(Act::Name, "");
+        assert!(desk.open == Open::Pair(Step::Looking));
+        desk.pending = 0;
+
+        // Whoever connects or has another time does not take it away either.
+        let b = |desk: &mut Desk, state: &str, why: Value| {
+            let b = &mut desk.all["devices"]["devices"][0];
+            (b["pair_state"], b["why"]) = (json!(state), why);
+        };
+        b(&mut desk, "not_paired", Value::Null);
+        for text in ["", "10.0.0.9"] {
+            desk.open = typed(Other::default(), text);
+            desk.follow();
+            assert!(desk.open == typed(Other::default(), text));
+            press(&mut desk);
+            assert!(matches!(&desk.open, Open::Pair(Step::Found(_))));
+        }
+        b(&mut desk, "not_paired", json!("clock"));
+        desk.open = typed(Other::default(), "");
+        desk.follow();
+        assert!(desk.open == typed(Other::default(), ""));
+        press(&mut desk);
+        assert!(matches!(&desk.open, Open::Pair(Step::Stopped(it, .., Some(_))) if it.id == "b"));
+        assert!(desk.known().bar.is_none(), "the page says it already");
+    }
+
+    #[test]
+    fn nothing_connects_while_another_version_runs() {
+        let mut desk = desk(Step::Looking, asks("9B4F21C7"));
+        (desk.away, desk.open) = (Some(Away::Old), Open::Map);
+        desk.follow();
+        assert!(desk.open == Open::Map);
+        assert_eq!(desk.known().bar.expect("a line").press.of, "restart");
+        assert!(desk.tried.is_empty());
+    }
+
+    fn yes(desk: &Desk) -> String {
+        let presses = view(&desk.known(), &desk.shown()).right.presses;
+        let yes = presses.into_iter().find(|press| press.act == Act::Same);
+        yes.expect("the question is open").of.to_string()
+    }
+
+    #[test]
+    fn a_yes_before_the_code_was_read_does_not_count() {
+        let mut desk = desk(Step::Looking, asks("9B4F21C7"));
+        desk.follow();
+        desk.act(Act::Same, &yes(&desk));
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
+    }
+
+    /// "Turn on all three" comes where "Cancel" was, when the other side says yes.
+    #[test]
+    fn a_page_that_turned_by_itself_takes_no_press_yet() {
+        let mut device = asks("9B4F21C7");
+        (device["paired"], device["offers"]) = (json!(true), json!(["clipboard"]));
+        let waiting = Step::Waiting(other_one(), 1.0);
+        let mut desk = desk(waiting.clone(), device);
+        desk.turned -= READ;
+        desk.follow();
+        desk.entered(&Open::Pair(waiting));
+        desk.tried.clear();
+        desk.act(Act::All, "b");
+        assert!(matches!(&desk.open, Open::Pair(Step::What(_))) && desk.tried.is_empty());
+        desk.turned -= SEEN;
+        desk.act(Act::All, "b");
+        assert_eq!(desk.tried[0].1["features"], json!(["clipboard"]));
+    }
+
+    #[test]
+    fn a_yes_waits_for_the_other_side_and_goes_out_once_with_its_code() {
+        let mut device = asks("9B4F21C7");
+        device["pair_state"] = json!("requested");
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let mut desk = desk(code, device);
+        (desk.asked, desk.turned) = (true, Instant::now() - READ);
+        desk.act(Act::Same, "b 9B4F 21C7");
+        desk.follow();
+        assert!(matches!(&desk.open, Open::Pair(Step::Waiting(..))) && desk.tried.is_empty());
+        // The link may start again meanwhile.
+        let there = &mut desk.all["devices"]["devices"][0];
+        (there["pair_state"], there["connected"]) = (json!("accepted_by_peer"), json!(false));
+        desk.follow();
+        desk.follow();
+        let yes = ("accept", json!({ "id": "b", "code": "9B4F21C7" }));
+        assert_eq!(desk.tried, [yes]);
+    }
+
+    #[test]
+    fn a_yes_of_the_other_side_alone_changes_nothing_here() {
+        let mut device = asks("9B4F21C7");
+        device["pair_state"] = json!("accepted_by_peer");
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let mut desk = desk(code.clone(), device);
+        desk.asked = true;
+        desk.follow();
+        assert!(desk.open == Open::Pair(code.clone()) && desk.tried.is_empty());
+        // "They differ" is sure of itself only when the daemon has said so.
+        let was = desk.open.clone();
+        desk.act(Act::Differ, "");
+        desk.entered(&was);
+        assert!(matches!(&desk.open, Open::Pair(Step::Differs(_, false))));
+        let no = ("reject", json!({ "id": "b", "code": "9B4F21C7" }));
+        assert_eq!(desk.tried, [no, ("unpair", json!({ "id": "b" }))]);
+    }
+
+    #[test]
+    fn it_says_whose_yes_was_missing() {
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let waiting = Step::Waiting(other_one(), 0.0);
+        let mut there = asks("");
+        there["pair_state"] = json!("not_paired");
+        there["verification"] = Value::Null;
+        let mut away = there.clone();
+        away["connected"] = json!(false);
+        let no_yes = w::no_yes("laptop");
+        for (step, device, left, what) in [
+            (&code, &there, 0, w::TOO_LONG),
+            (&code, &there, 50, &no_yes),
+            (&waiting, &there, 0, &no_yes),
+            (&code, &away, 0, w::LOST),
+            (&waiting, &away, 50, w::LOST),
+        ] {
+            let mut desk = desk(step.clone(), device.clone());
+            if let Open::Pair(Step::Code(it, ..) | Step::Waiting(it, _)) = &mut desk.open {
+                it.name = "laptop".into();
+            }
+            desk.ends = Some(Instant::now() + Duration::from_secs(left));
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Stopped(_, is, ..)) if is == what));
+        }
+    }
+
+    #[test]
+    fn a_request_of_an_earlier_window_goes_on() {
+        for state in ["requested", "accepted_by_peer"] {
+            let mut device = asks("9B4F21C7");
+            device["pair_state"] = json!(state);
+            let mut desk = desk(Step::Found(other_one()), device);
+            desk.turned -= SEEN;
+            desk.act(Act::Connect, "b");
+            assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, _)) if one == "9B4F"));
+            assert!(desk.asked && desk.tried.is_empty());
+        }
+    }
+
+    /// At rest nothing may wake up, so this is the only page that draws by itself.
+    #[test]
+    fn only_a_page_with_a_time_goes_on() {
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        let desk = desk(Step::Looking, device);
+        let mut known = desk.known();
+        let page = Open::Device("b".into());
+        assert!(!tells_time(&known, &page));
+        known.devices[0].received.push(Default::default());
+        assert!(tells_time(&known, &page));
+        assert!(!tells_time(&known, &Open::Map));
+    }
+
+    #[test]
+    fn without_a_daemon_nothing_can_be_connected() {
+        for (away, stays) in [(Away::Starting, true), (Away::Stopped, false)] {
+            let mut desk = beside();
+            desk.away = Some(away);
+            DESK.set(Some(desk));
+            with(|desk| desk.act(Act::Add, ""));
+            let is_open = |desk: &Desk| matches!(desk.open, Open::Pair(_));
+            let is_open = DESK.with_borrow(|desk| desk.as_ref().is_some_and(is_open));
+            assert_eq!(is_open, stays);
+        }
+    }
+
+    /// We asked and said yes. The other side dropped that and asks us now.
+    #[test]
+    fn a_yes_does_not_count_for_the_request_of_the_other_side() {
+        for code in ["9B4F21C7", "00000000"] {
+            let mut desk = desk(Step::Waiting(other_one(), 1.0), asks(code));
+            (desk.asked, desk.yes) = (true, "9B4F21C7".into());
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Code(..))) && !desk.asked);
+            assert!(desk.tried.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_request_does_not_replace_a_page_where_somebody_types() {
+        let mut desk = desk(Step::Looking, asks("9B4F21C7"));
+        let pages = [
+            Open::Settings,
+            Open::Edit("a".into()),
+            Open::Device("a".into()),
+        ];
+        for page in pages {
+            desk.open = page.clone();
+            desk.follow();
+            assert!(desk.open == page);
+            let bar = desk.known().bar.expect("a line on top");
+            assert_eq!(bar.text, w::wants("laptop"));
+            desk.act(bar.press.act, &bar.press.of);
+            assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
+        }
+        desk.open = Open::Map;
+        desk.follow();
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
+    }
+
+    #[test]
+    fn a_device_does_not_go_without_a_word() {
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        for (hidden, says) in [(vec![], true), (vec!["b".to_owned()], false)] {
+            let mut desk = desk(Step::Looking, device.clone());
+            (desk.open, desk.hidden) = (Open::Map, hidden);
+            let none = vec![("devices", json!({ "devices": [] }))];
+            desk.take(Answers(Instant::now(), none));
+            assert_eq!(desk.bar.is_some(), says);
+        }
+    }
+
+    #[test]
+    fn who_is_forgotten_can_do_nothing_from_then_on() {
+        let mut device = asks("");
+        (device["paired"], device["pair_state"]) = (json!(true), json!("paired"));
+        device["features"] = json!({ "clipboard": "on", "clipboard-images": "off",
+            "kvm-send": "paused", "files-send": "locked" });
+        let mut desk = desk(Step::Looking, device);
+        desk.open = Open::Forget("b".into());
+        desk.forget_now("b".into());
+        let rights = json!({ "id": "b", "features": ["clipboard", "kvm-send"] });
+        assert_eq!(desk.tried, [("deny", rights.clone())]);
+        assert!(desk.open == Open::Map && desk.known().devices.is_empty());
+        desk.act(Act::Undo, "");
+        assert_eq!(desk.tried[1..], [("allow", rights)]);
+        assert_eq!(desk.known().devices.len(), 1);
+    }
+
+    #[test]
+    fn a_switch_does_what_it_showed() {
+        let mut device = asks("");
+        device["features"] = json!({ "clipboard": "on" });
+        for (of, sent) in [
+            ("clipboard on", &[][..]),
+            ("clipboard off", &["deny"]),
+            ("clipboard again", &["deny", "allow"]),
+            ("control on", &["allow"]),
+            ("control off", &[]),
+            ("control again", &[]),
+        ] {
+            let mut desk = desk(Step::Looking, device.clone());
+            desk.open = Open::Device("b".into());
+            desk.act(Act::Choice, of);
+            let commands: Vec<_> = desk.tried.iter().map(|step| step.0).collect();
+            assert_eq!(commands, sent, "{of}");
+            assert_eq!(desk.busy.is_empty(), sent.is_empty());
+        }
+    }
+
+    #[test]
+    fn nobody_is_told_to_try_it_without_the_permission() {
+        let mut device = asks("");
+        (device["paired"], device["offers"]) = (json!(true), json!(["be-controlled"]));
+        device["features"] = json!({ "kvm-receive": "on" });
+        for step in [Step::There(other_one()), Step::Try(other_one())] {
+            let mut desk = desk(step.clone(), device.clone());
+            desk.follow();
+            assert!(desk.open == Open::Pair(step));
+            desk.all["kvm"] = json!({ "why": "no_permission", "reason": "" });
+            desk.follow();
+            assert!(desk.open == Open::Device("b".into()));
+        }
+    }
+
+    #[test]
+    fn a_transfer_says_how_it_goes_and_how_it_ended() {
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        let mut desk = desk(Step::Looking, device);
+        let go = |desk: &mut Desk, state: &str, done: u64| {
+            let transfer = json!({ "id": 7, "direction": "out", "device": "b", "kind": "file",
+                "state": state, "name": "a", "files": 1, "filesDone": 0, "bytes": 1 << 30,
+                "bytesDone": done, "why": "peer_refused", "error": "" });
+            let files = json!({ "transfers": [transfer] });
+            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            desk.known().sending.map(|sending| sending.how)
+        };
+        let sent = |number: u64, stopped| Sent {
+            number: Some(json!(number)),
+            to: "b".into(),
+            files: vec![("/x/a".into(), 1 << 30)],
+            stopped,
+        };
+        desk.sent = vec![sent(7, false)];
+        assert_eq!(go(&mut desk, "waiting", 0).as_deref(), Some(w::IS_WAITING));
+        assert!(desk.speed.is_none(), "it stood in the queue");
+        assert_eq!(go(&mut desk, "running", 0).as_deref(), Some(w::IS_MOVING));
+        desk.speed.as_mut().expect("seen").1 -= Duration::from_secs(2);
+        assert_eq!(go(&mut desk, "running", 0).as_deref(), Some(w::IS_MOVING));
+        assert_eq!(
+            go(&mut desk, "running", 1 << 29).as_deref(),
+            Some("2 seconds left")
+        );
+        for (state, text) in [
+            ("done", w::sent_to("laptop")),
+            ("cancelled", w::stopped_by("laptop")),
+        ] {
+            desk.sent = vec![sent(7, false)];
+            go(&mut desk, state, 1 << 30);
+            assert_eq!(desk.bar.take().expect("it says so").text, text);
+            go(&mut desk, state, 1 << 30);
+            assert!(desk.bar.is_none(), "only once");
+        }
+        desk.sent = vec![sent(7, true)];
+        go(&mut desk, "cancelled", 0);
+        assert!(desk.bar.is_none(), "whoever stops it knows that");
+        // The end of one does not hide what went wrong with another.
+        desk.sent = vec![sent(6, false), sent(7, false)];
+        let failed = json!({ "id": 6, "state": "failed", "why": "peer_refused" });
+        let done = json!({ "id": 7, "state": "done" });
+        let files = json!({ "transfers": [done, failed] });
+        desk.take(Answers(Instant::now(), vec![("files", files)]));
+        let bar = desk.bar.expect("it says so").text;
+        assert!(bar.starts_with("It was refused there"));
+        assert_eq!(desk.sent.len(), 1, "it can be sent again");
+    }
+
+    #[test]
+    fn what_went_wrong_with_files() {
+        let files = [("a.txt".into(), 1), ("b c.txt".into(), 2)];
+        for (why, said, text) in [
+            (
+                "cannot_read",
+                "'/x/b c.txt': No such file",
+                "b c.txt cannot be read. Is it ",
+            ),
+            ("cannot_read", "something", "A file cannot be read. Is it "),
+            (
+                "no_answer",
+                "",
+                "The files were not fetched. A firewall on this computer ",
+            ),
+            (
+                "peer_refused",
+                "",
+                "It was refused there. Allow it there too.",
+            ),
+            (
+                "left_out",
+                "3 left out",
+                "Some files were left out. 3 left out",
+            ),
+            ("policy_locked", "", "Your administrator turned this off."),
+        ] {
+            let mut desk = desk(Step::Looking, asks(""));
+            desk.explain_files(why, said, &files);
+            let bar = desk.bar.expect("it says so").text;
+            assert!(bar.starts_with(text), "{bar}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_hidden_again() {
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        device["features"] = json!({ "clipboard": "on" });
+        let mut desk = desk(Step::Looking, device.clone());
+        desk.open = Open::Device("b".into());
+        let last = |at: u64| json!({ "last": { "kind": "text", "device": "b", "at": at } });
+        desk.all["clipboard"] = last(1);
+        let line = |desk: &Desk| view(&desk.known(), &desk.shown()).right.copied.remove(0);
+        for by in ["the button", "another page", "another text"] {
+            desk.copied = Some(("secret".into(), Instant::now()));
+            assert_eq!(line(&desk).text, "secret");
+            match by {
+                "the button" => desk.act(Act::Copied, &line(&desk).press.of),
+                "another page" => desk.entered(&Open::Map),
+                _ => desk.take(Answers(Instant::now(), vec![("clipboard", last(2))])),
+            }
+            assert_ne!(line(&desk).text, "secret");
+        }
+        desk.act(Act::Copied, &line(&desk).press.of);
+        assert_eq!(desk.tried, [("clipboard", json!({ "show": true }))]);
+
+        // Paused from elsewhere, turned off for this device, or no daemon: gone, and no "Show".
+        let nothing = |desk: &Desk| {
+            let shown = view(&desk.known(), &desk.shown()).right.copied;
+            shown.is_empty() && desk.copied.is_none()
+        };
+        let mut off = device.clone();
+        off["features"] = json!({});
+        for answer in [
+            json!({ "devices": [device], "paused": true }),
+            json!({ "devices": [off] }),
+        ] {
+            let was = desk.copied.replace(("secret".into(), Instant::now()));
+            assert!(was.is_none());
+            let before = desk.hidden_texts;
+            desk.take(Answers(Instant::now(), vec![("devices", answer)]));
+            assert!(nothing(&desk) && desk.hidden_texts > before);
+            desk.take(Answers(
+                Instant::now(),
+                vec![("devices", json!({ "devices": [device] }))],
+            ));
+        }
+        desk.away = Some(Away::Stopped);
+        assert!(nothing(&desk));
+    }
+
+    #[test]
+    fn a_second_switch_while_the_link_starts_again() {
+        let mut device = asks("");
+        (device["paired"], device["offers"]) = (json!(true), json!(["clipboard", "files"]));
+        device["features"] = json!({ "clipboard": "on", "files-send": "on" });
+        device["theyAllow"] = json!(["clipboard"]);
+        let mut desk = desk(Step::Looking, device);
+        desk.open = Open::Device("b".into());
+        desk.act(Act::Choice, "files off");
+        let choices = &desk.known().devices[0].choices;
+        assert!(choices.contains(&("files", Switch::Stopping)));
+        let there = &mut desk.all["devices"]["devices"][0];
+        (there["connected"], there["theyAllow"]) = (json!(false), Value::Null);
+        desk.act(Act::Choice, "clipboard off");
+        desk.busy.remove(0);
+        assert!(desk.known().devices[0].here, "nothing flickers");
+    }
+
+    #[test]
+    fn a_new_name_waits_for_the_files() {
+        let mut desk = desk(Step::Looking, json!({}));
+        desk.open = Open::Settings;
+        desk.all["settings"] = json!({ "name": "desk", "newName": "Studio" });
+        let bar = desk.known().bar.expect("a line");
+        assert_eq!((&*bar.text, &*bar.press.of), (w::NEW_NAME, "restart"));
+        desk.all["files"] = json!({ "transfers": [{ "direction": "in", "state": "running" }] });
+        let bar = desk.known().bar.expect("a line");
+        assert!(
+            bar.text.ends_with(w::FILES_FIRST) && bar.press == answers::press("", Act::None, "")
+        );
+        assert_eq!(desk.known().name, "desk", "others still see this one");
+        // Everything else is more important.
+        desk.all["devices"]["devices"] = json!([asks("9B4F21C7")]);
+        let press = |desk: &Desk| view(&desk.known(), &desk.shown()).bar.press.act;
+        assert_eq!(press(&desk), Act::Look, "somebody asks");
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        let gone = answers::known(&json!({ "devices": { "devices": [device] } }), 0);
+        desk.undo = Some(Undo::Forgot(gone.devices[0].clone().into()));
+        assert_eq!(press(&desk), Act::Undo);
+        desk.undo = None;
+        desk.all["devices"]["paused"] = json!(true);
+        assert_eq!(press(&desk), Act::Resume);
+    }
+
+    #[test]
+    fn a_lost_connection_can_be_put_away_until_the_next_one() {
+        let mut device = asks("");
+        (device["paired"], device["features"]) = (json!(true), json!({ "kvm-send": "on" }));
+        device["offers"] = json!(["control"]);
+        let mut desk = desk(Step::Looking, device);
+        desk.open = Open::Device("b".into());
+        let end = |at: u64| json!({ "lastEnd": { "why": "lost", "device": "b", "at": at } });
+        desk.all["kvm"] = end(1);
+        let problem = |desk: &Desk| desk.known().devices[0].problem.clone();
+        let press = problem(&desk).expect("it was lost").press;
+        desk.act(press.act, &press.of);
+        assert!(problem(&desk).is_none());
+        desk.all["kvm"] = end(2);
+        assert!(problem(&desk).is_some());
+    }
+
+    #[test]
+    fn a_second_move_starts_from_the_first_one() {
+        let computer = |id: &str| json!({ "id": id, "name": id, "type": "laptop", "paired": true, "connected": true });
+        let mut desk = desk(Step::Looking, computer("b"));
+        let devices = desk.all["devices"]["devices"].as_array_mut();
+        devices.expect("a list").push(computer("c"));
+        desk.open = Open::Map;
+        desk.put("b", Place::Left);
+        // What the daemon still said before it heard of that.
+        let old = vec![("kvm", json!({ "neighbours": {} }))];
+        desk.take(Answers(Instant::now(), old));
+        desk.put("c", Place::Right);
+        let places = json!({ "places": { "left": "b", "right": "c" } });
+        assert_eq!(desk.tried[1], ("kvm", places));
+    }
+
+    #[test]
+    fn the_rest_can_be_sent_once() {
+        let mut device = asks("");
+        (device["paired"], device["offers"]) = (json!(true), json!(["files"]));
+        device["features"] = json!({ "files-send": "on" });
+        for ending in ["cancelled", "failed", "the daemon is gone"] {
+            let mut desk = desk(Step::Looking, device.clone());
+            desk.open = Open::Device("b".into());
+            desk.sent = vec![Sent {
+                number: Some(json!(7)),
+                to: "b".into(),
+                files: ["/x/a", "/x/b", "/x/c"].map(|path| (path.into(), 5)).into(),
+                stopped: false,
+            }];
+            let files = json!({ "transfers": [{ "id": 7, "state": ending, "filesDone": 1 }] });
+            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            if desk.sent[0].number.is_some() {
+                let transfer = desk.all["files"]["transfers"][0].clone();
+                desk.sent = vec![desk.sent.remove(0).rest(&transfer).expect("two are left")];
+            }
+            let part = view(&desk.known(), &desk.shown()).right;
+            assert_eq!(part.files.len(), 2);
+            assert_eq!(part.said.running, w::not_sent(2));
+            for _ in 0..2 {
+                desk.act(part.said.stop.act, &part.said.stop.of);
+            }
+            let rest = json!({ "id": "b", "paths": ["/x/b", "/x/c"] });
+            assert_eq!(desk.tried, [("send", rest)]);
+        }
+    }
+
+    #[test]
+    fn a_yes_counts_only_for_the_one_that_was_shown() {
+        let mut desk = desk(Step::Looking, asks("9B4F21C7"));
+        desk.follow();
+        let first = yes(&desk);
+        let other = &mut desk.all["devices"]["devices"][0];
+        (other["id"], other["verification"]) = (json!("c"), json!("00000000"));
+        desk.follow();
+        desk.follow();
+        desk.turned -= READ;
+        desk.act(Act::Same, &first);
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(it, ..)) if it.id == "c"));
+    }
+
+    #[test]
+    fn after_no_answer_the_same_computer_is_offered_again() {
+        let device = |id: &str| {
+            json!({ "id": id, "name": id, "type": "laptop", "paired": false, "connected": true,
+                "pair_state": "not_paired" })
+        };
+        let no = Step::Stopped(other_one(), "".into(), "".into(), None);
+        let sure = Step::Differs(other_one(), true);
+        let waiting = Step::Waiting(other_one(), 1.0);
+        for (step, next) in [(no, "b"), (waiting, "b"), (sure, "a")] {
+            let mut desk = desk(step, device("a"));
+            let devices = desk.all["devices"]["devices"].as_array_mut();
+            devices.expect("a list").push(device("b"));
+            desk.look("b".into(), "");
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == next));
+        }
+    }
+
+    #[test]
+    fn looking_again_goes_through_all_computers() {
+        let device = |id: &str, kind: &str| {
+            json!({ "id": id, "name": id, "type": kind, "paired": false, "connected": true,
+                "pair_state": "not_paired" })
+        };
+        let mut desk = desk(Step::Looking, device("phone", "phone"));
+        desk.follow();
+        assert!(desk.open == Open::Pair(Step::Looking));
+        for id in ["a", "b"] {
+            let devices = desk.all["devices"]["devices"].as_array_mut();
+            devices.expect("a list").push(device(id, "laptop"));
+        }
+        for id in ["a", "b", "a", "b"] {
+            desk.look(opened(&desk.open), "");
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == id));
+        }
+    }
+
+    /// The link starts again after a change; until then nothing flickers.
+    #[test]
+    fn a_switch_keeps_the_device_here() {
+        let device = json!({ "id": "b", "name": "laptop", "type": "laptop", "paired": true,
+            "connected": false, "offers": ["files"], "features": { "files-send": "on" } });
+        let mut desk = desk(Step::Add, device);
+        let busy = |until| Busy {
+            off: false,
+            id: "b".into(),
+            word: "files".into(),
+            they: json!(["files-send"]),
+            until,
+        };
+        assert!(!desk.known().devices[0].here);
+        desk.busy = vec![busy(None)];
+        assert!(desk.known().devices[0].here);
+        assert_eq!(desk.known().devices[0].choices[0].1, Switch::Working);
+        desk.busy = vec![busy(Some(Instant::now()))];
+        assert!(desk.known().devices[0].here);
+        assert_eq!(desk.known().devices[0].choices[0].1, Switch::On);
+        desk.away = Some(Away::Stopped);
+        assert!(!desk.known().devices[0].here);
+    }
+
+    #[test]
+    fn a_move_changes_only_who_moves() {
+        let all =
+            json!({ "kvm": { "neighbours": { "left": "a", "top": "b", "bottom": "unpaired" } } });
+        for (id, place, map) in [
+            (
+                "a",
+                Place::Right,
+                json!({ "right": "a", "top": "b", "bottom": "unpaired" }),
+            ),
+            (
+                "a",
+                Place::Above,
+                json!({ "top": "a", "left": "b", "bottom": "unpaired" }),
+            ),
+            (
+                "a",
+                Place::Left,
+                json!({ "left": "a", "top": "b", "bottom": "unpaired" }),
+            ),
+            (
+                "a",
+                Place::Nowhere,
+                json!({ "top": "b", "bottom": "unpaired" }),
+            ),
+            (
+                "c",
+                Place::Left,
+                json!({ "left": "c", "top": "b", "bottom": "unpaired" }),
+            ),
+        ] {
+            assert_eq!(moved(&all, id, place), json!({ "places": map }));
+        }
+        let first = moved(&json!({}), "a", Place::Right);
+        assert_eq!(first, json!({ "places": { "right": "a" } }));
+    }
 }

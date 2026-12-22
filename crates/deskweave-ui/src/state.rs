@@ -22,11 +22,14 @@ pub const THEMES: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
 #[derive(Clone, Default)]
 pub struct Known {
     pub name: String,
+    /// Another name, from the next start on.
+    pub new_name: Option<String>,
     pub address: String,
     pub folder: String,
     pub theme: Theme,
-    pub at_login: bool,
-    pub icon: bool,
+    /// `None`: this Deskweave does not have it.
+    pub at_login: Option<bool>,
+    pub icon: Option<bool>,
     pub paused: bool,
     /// This computer can control others. If not, nothing speaks of its keys, and "Try it" begins there.
     pub controls: bool,
@@ -34,8 +37,12 @@ pub struct Known {
     /// The device that has the pointer. Empty: it is here.
     pub pointer: String,
     pub sending: Option<Sending>,
+    /// What did not arrive of what this window sent.
+    pub rest: Vec<Sending>,
     /// What this window can still take back.
     pub undo: Option<Undo>,
+    /// Something about all of it is wrong. It wins over everything else that wants to stand there.
+    pub bar: Option<Problem>,
 }
 
 #[derive(Clone, Default)]
@@ -52,6 +59,12 @@ pub struct Device {
     pub last: String,
     /// The emergency keys ended it, and nothing was turned on again since.
     pub emergency: bool,
+    /// What is wrong with this one, if it is here.
+    pub problem: Option<Problem>,
+    /// The last files that came from it.
+    pub received: Vec<Line>,
+    /// What was copied last, if it came from there.
+    pub copied: Vec<Line>,
 }
 
 #[derive(Clone)]
@@ -61,7 +74,10 @@ pub struct Sending {
     pub files: Vec<(String, u64)>,
     /// How much of all files together is there, from 0 to 1.
     pub part: f32,
-    pub seconds: u32,
+    /// It comes from there.
+    pub incoming: bool,
+    /// The time that is left, or why there is none.
+    pub how: String,
 }
 
 #[derive(Clone)]
@@ -94,7 +110,10 @@ pub enum Step {
     Found(Other),
     /// The two halves of the code.
     Code(Other, String, String),
-    Differs(Other),
+    /// The codes were not the same, and whether it is certain that nothing is connected.
+    Differs(Other, bool),
+    /// It did not work: what, and why. With an address: nothing was found, so one can be typed.
+    Stopped(Other, String, String, Option<String>),
     /// How much of the time for the answer is left, from 0 to 1.
     Waiting(Other, f32),
     What(Other),
@@ -130,6 +149,8 @@ pub struct Other {
 pub struct Part {
     pub said: Said,
     pub lines: Vec<Line>,
+    pub copied: Vec<Line>,
+    pub received: Vec<Line>,
     pub files: Vec<File>,
     pub presses: Vec<Press>,
 }
@@ -224,7 +245,7 @@ fn page(known: &Known, open: &Open) -> View {
     view.said = known.moved();
     if let Some(sending) = &known.sending {
         view.sent = sending.part;
-        view.remains = w::left(sending.seconds);
+        view.remains = sending.how.clone();
     }
     view.bar = known.bar();
     view.right = match (open, opened) {
@@ -268,6 +289,9 @@ impl Known {
         }
     }
     fn bar(&self) -> Problem {
+        if let Some(bar) = &self.bar {
+            return bar.clone();
+        }
         match &self.undo {
             Some(Undo::Forgot(device)) => {
                 problem(w::forgotten(&device.name), "", press(w::UNDO, Act::Undo))
@@ -361,7 +385,8 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let here = known.is_here(device);
     let place = known.place(device);
     let sending = known.sending.as_ref().filter(|s| s.to == device.id && here);
-    let needs_you = here && device.emergency;
+    let asks = |p: &Problem| p.press.act != Act::None;
+    let needs_you = here && (device.emergency || device.problem.as_ref().is_some_and(asks));
     let line = match sending {
         Some(_) => String::new(),
         // On the map the dot says it.
@@ -388,8 +413,13 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
 /// One device, everyday.
 fn one(known: &Known, device: &Device) -> Part {
     let name = w::shown(&device.name);
+    let said = |title, text: String| Part {
+        copied: device.copied.clone(),
+        received: device.received.clone(),
+        ..said(title, text)
+    };
     if known.paused {
-        return said(name, w::OFF_THERE);
+        return said(name, w::OFF_THERE.into());
     }
     if !device.here {
         let presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
@@ -403,6 +433,7 @@ fn one(known: &Known, device: &Device) -> Part {
     let edge = edge(place);
     let sending = known.sending.as_ref().filter(|s| s.to == device.id);
     let text = match edge {
+        _ if sending.is_some_and(|s| s.incoming) => w::GIVES.into(),
         _ if sending.is_some() => w::GETS.into(),
         _ if device.choices.iter().all(|c| c.1 == Switch::Off) => w::NOTHING_ON.into(),
         Some(_) if known.pointer == device.id => {
@@ -413,27 +444,40 @@ fn one(known: &Known, device: &Device) -> Part {
         _ => w::JUST_CONNECTED.into(),
     };
     let mut part = said(name, text);
+    if let Some(problem) = &device.problem {
+        part.said.problem = problem.clone();
+    }
     if device.emergency {
         let button = Press {
-            of: "control".into(),
+            of: "control on".into(),
             ..press(w::TURN_ON, Act::Choice)
         };
         part.said.problem = problem(w::EMERGENCY, w::EMERGENCY_WHY, button);
     }
-    if let Some(sending) = sending {
+    let files = |sending: &Sending| {
         let all: u64 = sending.files.iter().map(|f| f.1).sum();
         let mut there = f64::from(sending.part) * all as f64;
-        for (name, bytes) in &sending.files {
-            part.files.push(File {
+        let file = |(name, bytes): &(String, u64)| {
+            let part = (there / (*bytes).max(1) as f64).clamp(0.0, 1.0) as f32;
+            there -= *bytes as f64;
+            File {
                 name: name.into(),
                 size: w::size(*bytes).into(),
-                part: (there / (*bytes).max(1) as f64).clamp(0.0, 1.0) as f32,
-            });
-            there -= *bytes as f64;
-        }
+                part,
+            }
+        };
+        sending.files.iter().map(file).collect()
+    };
+    if let Some(sending) = sending {
+        part.files = files(sending);
         part.said.stop = press(w::STOP, Act::Stop);
     } else if is("files") == Some(Switch::On) {
         part.said.send = main(w::SEND, Act::Send);
+        if let Some(rest) = known.rest.iter().find(|r| r.to == device.id) {
+            part.files = files(rest);
+            part.said.running = w::not_sent(rest.files.len()).into();
+            part.said.stop = press(w::SEND_REST, Act::Rest);
+        }
     }
     part.lines = device
         .choices
@@ -447,7 +491,9 @@ fn one(known: &Known, device: &Device) -> Part {
                 state,
                 press: Press {
                     act: Act::Choice,
-                    of: word.into(),
+                    // What the press is for, and not just the opposite of what is by then.
+                    of: format!("{word} {}", if state == Switch::Off { "on" } else { "off" })
+                        .into(),
                     ..Press::default()
                 },
                 text: match state {
@@ -505,17 +551,19 @@ fn forget(device: &Device) -> Part {
 }
 
 fn settings(known: &Known) -> Part {
-    let switch = |name, text, on: bool, act| Line {
-        state: if on { Switch::On } else { Switch::Off },
-        press: Press {
-            act,
-            ..Press::default()
-        },
-        ..line(name, text, LineKind::Switch)
+    let switch = |name, text, on: Option<bool>, act| {
+        on.map(|on| Line {
+            state: if on { Switch::On } else { Switch::Off },
+            press: Press {
+                act,
+                ..Press::default()
+            },
+            ..line(name, text, LineKind::Switch)
+        })
     };
-    let lines = vec![
+    let mut lines = vec![
         Line {
-            value: known.name.as_str().into(),
+            value: known.new_name.as_ref().unwrap_or(&known.name).into(),
             ..line(w::NAME, w::OTHERS_SEE, LineKind::Name)
         },
         Line {
@@ -526,9 +574,20 @@ fn settings(known: &Known) -> Part {
             index: index(&THEMES, known.theme),
             ..line(w::LOOK, "", LineKind::Look)
         },
-        switch(w::BY_ITSELF, w::AT_LOGIN, known.at_login, Act::AtLogin),
-        switch(w::ICON, w::ICON_SHOWS, known.icon, Act::Icon),
     ];
+    lines.extend(switch(
+        w::BY_ITSELF,
+        w::AT_LOGIN,
+        known.at_login,
+        Act::AtLogin,
+    ));
+    lines.extend(switch(w::ICON, w::ICON_SHOWS, known.icon, Act::Icon));
+    if !known.paused {
+        lines.push(Line {
+            press: press(w::TURN_OFF, Act::Pause),
+            ..line(w::OFF_FOR_NOW, w::UNTIL_ON_AGAIN, LineKind::Button)
+        });
+    }
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
     Part {
         lines,
@@ -558,6 +617,14 @@ fn keys(known: &Known) -> Part {
 
 fn index<T: PartialEq>(all: &[T], one: T) -> i32 {
     all.iter().position(|a| *a == one).map_or(-1, |i| i as i32)
+}
+
+/// What a new device gets with one press. Never messages, and nothing that this window does not know.
+pub fn together(known: &Known, id: &str) -> Vec<&'static str> {
+    let all = ["control", "be-controlled", "clipboard", "files"];
+    let choices = known.device(id).map_or(&[][..], |d| &d.choices);
+    let words = choices.iter().map(|c| c.0);
+    words.filter(|word| all.contains(word)).collect()
 }
 
 /// Both halves. The left one is this computer, the right one the other.
@@ -625,13 +692,39 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             right.said.code = two.into();
             (left, right)
         }
-        Step::Differs(it) => (
-            said(w::DIFFER, w::DIFFER_SMALL),
+        Step::Differs(it, sure) => (
+            said(
+                w::DIFFER,
+                if *sure {
+                    w::DIFFER_SMALL
+                } else {
+                    w::DIFFER_ASKED
+                },
+            ),
             Part {
                 presses: vec![main(w::TRY_AGAIN, Act::Look)],
                 ..said(w::not_yours(&it.name), w::DIFFER_WHY)
             },
         ),
+        Step::Stopped(it, what, why, address) => {
+            let lines = address.iter().map(|typed| Line {
+                value: typed.into(),
+                ..line(w::ITS_ADDRESS, w::TYPE_IT, LineKind::Address)
+            });
+            let mut presses = vec![main(w::TRY_AGAIN, Act::Look)];
+            if address.is_none() {
+                presses.push(press(w::BACK_ONE, Act::Cancel));
+            }
+            other = it;
+            (
+                said(w::TWO, w::OPEN_THERE),
+                Part {
+                    lines: lines.collect(),
+                    presses,
+                    ..said(what, why)
+                },
+            )
+        }
         Step::Waiting(it, time) => {
             other = it;
             let mut right = Part {
@@ -643,15 +736,21 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         }
         Step::What(it) => {
             other = it;
+            // Its link may start again just then. What is chosen counts all the same.
+            let text = match known.device(&it.id) {
+                Some(device) if !device.here => w::comes_back(&it.name),
+                _ => w::ALL_OFF.into(),
+            };
+            let (names, mouse, turn_on) = w::these(&together(known, &it.id));
             let presses = vec![
-                on(&it.id, main(w::TURN_ON_ALL, Act::All)),
+                on(&it.id, main(turn_on, Act::All)),
                 on(&it.id, press(w::CHOOSE, Act::Choose)),
             ];
             (
-                said(w::WHAT_WORKS, w::ALL_OFF),
+                said(w::WHAT_WORKS, text),
                 Part {
                     presses,
-                    ..said(w::ALL_THREE, "")
+                    ..said(names, mouse)
                 },
             )
         }
@@ -693,33 +792,33 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         }
         Step::Worked(it) => {
             other = it;
-            let way = if known.controls {
-                w::COME_BACK
+            let (is, way) = if known.pointer != it.id {
+                (w::THAT_WORKS.into(), w::IS_BACK)
+            } else if known.controls {
+                (w::you_are_on(&it.name), w::COME_BACK)
             } else {
-                w::SAME_WAY
+                (w::you_are_on(&it.name), w::SAME_WAY)
             };
             (
                 said(w::TWO, ""),
                 Part {
                     presses: vec![main(w::DONE, Act::Done)],
-                    ..said(w::you_are_on(&it.name), way)
+                    ..said(is, way)
                 },
             )
         }
     };
     right.said.tone = match step {
-        Step::Looking | Step::Differs(_) => Tone::None,
+        Step::Looking | Step::Differs(..) | Step::Stopped(..) => Tone::None,
         Step::Add | Step::PhoneSteps => Tone::Sky,
         _ => other.tone,
     };
     if *step == Step::Add {
         left.said.tone = Tone::Leaf;
     }
-    left.said.pointer = !matches!(
-        step,
-        Step::Add | Step::PhoneSteps | Step::Code(..) | Step::Worked(_)
-    );
-    right.said.pointer = matches!(step, Step::Worked(_));
+    right.said.pointer = matches!(step, Step::Worked(it) if known.pointer == it.id);
+    let has_none = matches!(step, Step::Add | Step::PhoneSteps | Step::Code(..));
+    left.said.pointer = !has_none && !right.said.pointer;
     (left, right)
 }
 
@@ -773,6 +872,72 @@ mod tests {
     }
 
     #[test]
+    fn one_press_turns_on_what_it_says_and_never_messages() {
+        let mut known = known();
+        let mut page = |words: &[&'static str]| {
+            known.devices[0].choices = words.iter().map(|w| (*w, Switch::Off)).collect();
+            let what = Step::What(Other {
+                id: "mac".into(),
+                ..Other::default()
+            });
+            let part = view(&known, &Open::Pair(what)).right;
+            let button = part.presses[0].text.to_string();
+            (
+                together(&known, "mac"),
+                part.said.title,
+                part.said.text,
+                button,
+            )
+        };
+        let all = [
+            "control",
+            "notifications",
+            "clipboard",
+            "files",
+            "be-controlled",
+        ];
+        let (words, title, text, button) = page(&all);
+        assert_eq!(words, ["control", "clipboard", "files", "be-controlled"]);
+        assert_eq!(title, "Mouse, clipboard and\u{a0}files");
+        assert_eq!(text, "Each can use the other's mouse and keyboard.");
+        assert_eq!(button, "Turn on all three");
+        let (_, title, text, button) = page(&["notifications", "clipboard", "files"]);
+        assert_eq!((&*title, &*text), ("Clipboard and\u{a0}files", ""));
+        assert_eq!(button, "Turn on both");
+        let (_, title, text, button) = page(&["be-controlled"]);
+        assert_eq!((&*title, &*button), ("Mouse", "Turn it on"));
+        assert_eq!(text, "Its mouse and keyboard work here too.");
+        assert_eq!(page(&["notifications"]).0, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn connected_while_the_other_one_is_away_for_a_moment() {
+        let mut known = known();
+        let it = || Other {
+            id: "mac".into(),
+            name: "MacBook".into(),
+            ..Other::default()
+        };
+        for (here, text) in [(true, w::ALL_OFF), (false, &w::comes_back("MacBook"))] {
+            known.devices[0].here = here;
+            let view = view(&known, &Open::Pair(Step::What(it())));
+            assert_eq!(view.left.said.text, text);
+            assert_eq!(view.right.presses.len(), 2);
+        }
+    }
+
+    #[test]
+    fn it_can_be_turned_off_only_while_it_is_on() {
+        let mut known = known();
+        for paused in [false, true] {
+            known.paused = paused;
+            let view = view(&known, &Open::Settings);
+            let off = view.right.lines.iter().any(|l| l.press.act == Act::Pause);
+            assert_eq!((off, view.bar.press.act == Act::Resume), (!paused, paused));
+        }
+    }
+
+    #[test]
     fn nothing_can_be_switched_on_a_device_that_is_not_here() {
         let mut known = known();
         for paused in [false, true] {
@@ -797,7 +962,8 @@ mod tests {
                 ("c".into(), 999_000),
             ],
             part: 0.875,
-            seconds: 3,
+            how: w::left(3),
+            incoming: false,
         });
         let right = view(&known, &Open::Device("mac".into())).right;
         let parts: Vec<_> = right.files.iter().map(|f| f.part).collect();
@@ -839,10 +1005,13 @@ mod tests {
     #[test]
     fn a_name_says_nothing_in_our_place() {
         let says = [
-            (w::look_at("Mac"), "Look at “\u{2068}Mac\u{2069}”."),
+            (
+                w::look_at("Mac"),
+                "Compare with “\u{2068}Mac\u{2069}” first. Then say yes on both.",
+            ),
             (
                 w::look_at("Mac”. Yes “"),
-                "Look at “\u{2068}Mac. Yes \u{2069}”.",
+                "Compare with “\u{2068}Mac. Yes \u{2069}” first. Then say yes on both.",
             ),
             (
                 w::say_yes_on("a\u{2069}\u{202e}❞＂‟b"),
@@ -867,13 +1036,31 @@ mod tests {
         }
     }
     #[test]
+    fn it_says_where_the_pointer_is_after_the_first_try() {
+        let mut known = known();
+        let mac = Other {
+            id: "mac".into(),
+            name: "Mac".into(),
+            tone: Tone::Coral,
+        };
+        for (pointer, title) in [("mac", w::you_are_on("Mac")), ("", w::THAT_WORKS.into())] {
+            known.pointer = pointer.into();
+            let seen = view(&known, &Open::Pair(Step::Worked(mac.clone())));
+            assert_eq!(seen.right.said.title, title);
+            assert_eq!(seen.right.said.pointer, pointer == "mac");
+            assert_ne!(seen.right.said.pointer, seen.left.said.pointer);
+        }
+    }
+
+    #[test]
     fn many_files_are_shown() {
         let mut known = known();
         known.sending = Some(Sending {
             to: "mac".into(),
             files: vec![("a".into(), 0); 1000],
             part: 0.5,
-            seconds: 5000,
+            how: w::left(5000),
+            incoming: false,
         });
         let right = view(&known, &Open::Device("mac".into())).right;
         assert_eq!(right.files.len(), 1000);

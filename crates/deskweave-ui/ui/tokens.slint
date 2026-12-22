@@ -8,7 +8,7 @@ export enum Kind { screen, laptop, phone }
 export enum Place { nowhere, middle, left, right, above, below }
 // `working` goes on, `stopping` goes off.
 export enum Switch { off, on, half, working, stopping }
-export enum LineKind { text, switch, button, name, place, look, colour }
+export enum LineKind { text, switch, button, name, address, place, look, colour }
 export enum Theme { system, light, dark }
 // What somebody pressed. `of` says on what: a device, the word of a choice, or what was typed. While connecting
 // see `still_asked` in state.rs.
@@ -16,7 +16,7 @@ export enum Act {
     none, close, map, open, settings, keys, edit, add,
     look, phone, connect, same, differ, cancel, all, choose, done,
     choice, send, stop, name, colour, place, forget, forget-now, undo,
-    resume, folder, theme, at-login, icon,
+    resume, pause, folder, theme, at-login, icon, rest, reveal, copied,
 }
 
 export struct Press { text: string, act: Act, of: string, main: bool }
@@ -30,8 +30,9 @@ export struct Problem { title: string, text: string, press: Press }
 export struct Part {
     // `only-name`: this half has nothing to say, it is there for the picture.
     title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,
-    send: Press, stop: Press, problem: Problem,
-    lines: [Line], files: [File], presses: [Press],
+    // `running`: nothing moves any more, and this is what it came to.
+    send: Press, stop: Press, running: string, problem: Problem,
+    lines: [Line], copied: [Line], received: [Line], files: [File], presses: [Press],
 }
 
 export struct Shades { darkest: color, dark: color, light: color, lightest: color }
@@ -51,6 +52,9 @@ export global Say {
     in property <string> edit;
     in property <string> close;
     in property <string> undo;
+    in property <string> example;
+    in property <string> copied;
+    in property <string> received;
     in property <[string]> places;
     in property <[string]> looks;
     in property <[string]> spots;
@@ -73,6 +77,17 @@ export global Do {
     // The computer that is pulled over the map. It is let go when the devices change meanwhile.
     in-out property <string> held;
     callback act(act: Act, of: string);
+    // An address that was typed, and that nobody has called yet. "Try again" and Return call it.
+    in-out property <string> address;
+    in-out property <bool> typed;
+    public function go(what: Act, of: string) {
+        if (what == Act.look && of == "" && typed) {
+            typed = false;
+            act(Act.name, address);
+        } else {
+            act(what, of);
+        }
+    }
     callback placed(device: string, place: Place);
     // A key that the window has no use for.
     callback key(text: string);

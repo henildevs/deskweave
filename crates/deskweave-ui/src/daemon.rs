@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Talking to `deskweaved`: one connection that listens, and a short one for each press.
+use deskweave_core::paths;
+use deskweave_ui::words as w;
+use serde_json::{Value, json};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::{net::UnixStream, process::CommandExt};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// What the listening thread has to tell.
+pub enum News {
+    Answers(Answers),
+    Away(Away),
+    /// The window was started once more: this one comes to the front.
+    Front,
+    /// Another window is open, and it has come to the front.
+    Elsewhere,
+}
+
+/// Commands with their answers, and when they were asked.
+pub struct Answers(pub Instant, pub Vec<(&'static str, Value)>);
+
+/// Why there is nothing to show.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Away {
+    Starting,
+    Stopped,
+    NotStarted(String),
+    /// It runs, but it does not answer.
+    Silent,
+    /// It runs, but it is of a version that cannot tell a window what changes.
+    Old,
+}
+
+/// A refusal: a word for the window, and the sentence of the daemon.
+#[derive(Debug)]
+pub struct No {
+    pub why: String,
+    pub text: String,
+}
+
+pub type Steps = Vec<(&'static str, Value)>;
+
+/// The connection that listens.
+static WATCH: Mutex<Option<UnixStream>> = Mutex::new(None);
+
+struct Line(BufReader<UnixStream>);
+
+impl Line {
+    fn open() -> io::Result<Self> {
+        let path = paths::socket_path().map_err(io::Error::other)?;
+        Ok(Self(BufReader::new(UnixStream::connect(path)?)))
+    }
+
+    fn read(&mut self) -> io::Result<Value> {
+        let mut line = String::new();
+        if self.0.read_line(&mut line)? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(serde_json::from_str(&line)?)
+    }
+
+    fn ask(&mut self, cmd: &str, args: &Value) -> Result<Value, No> {
+        let request = json!({ "id": 1, "cmd": cmd, "args": args });
+        let sent = self
+            .0
+            .get_mut()
+            .write_all(format!("{request}\n").as_bytes());
+        let mut answer = sent.and_then(|()| self.read())?;
+        if answer["ok"] == true {
+            return Ok(answer["result"].take());
+        }
+        let error = &answer["error"];
+        let text = |v: &Value| v.as_str().map(str::to_owned);
+        Err(No {
+            why: text(&error["why"])
+                .or(text(&error["code"]))
+                .unwrap_or_default(),
+            text: text(&error["message"]).unwrap_or_default(),
+        })
+    }
+}
+
+impl From<io::Error> for No {
+    fn from(e: io::Error) -> Self {
+        let why = match e.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => "silent",
+            _ => "gone",
+        };
+        No {
+            why: why.into(),
+            text: e.to_string(),
+        }
+    }
+}
+
+/// `allow` waits for features that end, `connect` up to 5 s for the other computer.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+fn short() -> io::Result<Line> {
+    let line = Line::open()?;
+    line.0.get_ref().set_read_timeout(Some(PATIENCE))?;
+    line.0.get_ref().set_write_timeout(Some(PATIENCE))?;
+    Ok(line)
+}
+
+/// From 4 on, nothing is paired without `accept`. An older daemon takes `pair` for a yes to the
+/// request of the other side, whatever code that has: it gets no command from here.
+fn new_enough(mut line: Line) -> Result<Line, No> {
+    if line.ask("status", &json!({}))?["ipc"].as_u64() < Some(4) {
+        let (why, text) = ("unknown_cmd".into(), String::new());
+        return Err(No { why, text });
+    }
+    Ok(line)
+}
+
+/// What a daemon does not know or refuses is left out.
+fn fetch(commands: &[&'static str]) -> io::Result<Answers> {
+    let mut line = short()?;
+    let asked = Instant::now();
+    let answer = |cmd: &&'static str| Some((*cmd, line.ask(cmd, &json!({})).ok()?));
+    Ok(Answers(asked, commands.iter().filter_map(answer).collect()))
+}
+
+fn send(line: Line, cmd: &str, args: &Value) -> Result<Value, No> {
+    // An old one must still be able to end.
+    let mut line = if cmd == "shutdown" {
+        line
+    } else {
+        new_enough(line)?
+    };
+    line.ask(cmd, args)
+}
+
+/// Sends the commands one after the other, also if one is refused. `then` hears what each of them
+/// said, and how things are after them.
+pub fn press(
+    steps: Steps,
+    then: impl FnOnce(Vec<Result<Value, No>>, Option<Answers>) + Send + 'static,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let said = steps.iter().map(|(cmd, args)| send(short()?, cmd, args));
+        let said = said.collect();
+        then(said, fetch(&["devices", "kvm"]).ok());
+    })
+}
+
+/// Tells how things are, for as long as the window is open. Opening the window starts the daemon if
+/// none runs; later only `start` does.
+pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
+    thread::spawn(move || {
+        let (mut wanted, mut child, mut why) = (true, None, Away::Stopped);
+        let mut told = None;
+        loop {
+            match watch(&tell) {
+                Ok(()) => (wanted, why, told) = (false, Away::Stopped, None),
+                Err(no) if no.why == "window_open" => return tell(News::Elsewhere),
+                Err(no) if no.why == "unknown_cmd" => why = Away::Old,
+                Err(no) if no.why == "silent" => why = Away::Silent,
+                Err(no) if no.why != "gone" => why = Away::NotStarted(no.text),
+                Err(_) if wanted => {
+                    wanted = false;
+                    tell(News::Away(Away::Starting));
+                    told = None;
+                    match begin(&mut child) {
+                        Ok(()) => continue,
+                        Err(away) => why = away,
+                    }
+                }
+                Err(_) if matches!(why, Away::Old | Away::Silent) => why = Away::Stopped,
+                Err(_) => {}
+            }
+            if told.as_ref() != Some(&why) {
+                tell(News::Away(why.clone()));
+                told = Some(why.clone());
+            }
+            // The only clock of the window: while Deskweave is away, it looks once a second.
+            match start.recv_timeout(Duration::from_secs(1)) {
+                Ok(()) => wanted = true,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            if let Some(child) = &mut child {
+                let _: io::Result<_> = child.try_wait();
+            }
+        }
+    });
+}
+
+/// Listens until the daemon ends. An error: there is none, or it refuses.
+fn watch(tell: &impl Fn(News)) -> Result<(), No> {
+    let line = Line::open()?;
+    // One that hangs would keep the window from being shown at all.
+    line.0
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut line = new_enough(line)?;
+    line.ask("watch", &json!({ "window": true }))?;
+    line.0.get_ref().set_read_timeout(None)?;
+    *WATCH.lock().expect("nobody panics here") = Some(line.0.get_ref().try_clone()?);
+    while let Ok(said) = line.read() {
+        if said["front"] == true {
+            tell(News::Front);
+        }
+        let topics = said["changed"].as_array().into_iter().flatten();
+        let mut wanted = Vec::new();
+        for command in topics.flat_map(commands) {
+            if !wanted.contains(command) {
+                wanted.push(*command);
+            }
+        }
+        if !wanted.is_empty()
+            && let Ok(answers) = fetch(&wanted)
+        {
+            tell(News::Answers(answers));
+        }
+    }
+    Ok(())
+}
+
+/// What to ask when a topic has changed.
+fn commands(topic: &Value) -> &'static [&'static str] {
+    match topic.as_str() {
+        Some("devices") => &["devices"],
+        Some("files") => &["files"],
+        Some("clipboard") => &["clipboard"],
+        Some("kvm") => &["kvm"],
+        Some("settings") => &["devices", "features", "settings", "status"],
+        _ => &[],
+    }
+}
+
+/// Starts the daemon that lies beside this program, and waits until it answers.
+fn begin(child: &mut Option<Child>) -> Result<(), Away> {
+    let me = std::env::current_exe().and_then(|me| me.canonicalize());
+    let me = me.map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
+    let program = me.with_file_name("deskweaved");
+    let mut command = Command::new(&program);
+    command.current_dir("/").stdin(Stdio::null());
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    // SAFETY: `setsid` may be called between fork and exec, and touches no memory of ours.
+    unsafe {
+        command.pre_exec(|| match libc::setsid() {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    let started = command.spawn().map_err(|e| {
+        let is_there = e.kind() != io::ErrorKind::NotFound;
+        Away::NotStarted(if is_there { "" } else { w::NOT_BESIDE }.into())
+    })?;
+    let child = child.insert(started);
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        // First how it is, then whether it answers: another one may have been faster.
+        let ended = child.try_wait();
+        if Line::open().is_ok() {
+            return Ok(());
+        }
+        if !matches!(ended, Ok(None)) {
+            return Err(Away::NotStarted(last_words(&program).unwrap_or_default()));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Err(Away::Silent)
+}
+
+/// Why it ends at once. It gets nobody who listens when it starts for real: it lives longer than
+/// this window, and must be able to write its log. So it is started once more, only to hear it.
+fn last_words(program: &Path) -> Option<String> {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    let mut child = command.stderr(Stdio::piped()).spawn().ok()?;
+    let end = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() > end {
+            child.kill().ok()?;
+            child.wait().ok()?;
+            return None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut said = String::new();
+    child.stderr?.read_to_string(&mut said).ok()?;
+    let last = said.lines().last()?;
+    // `[ERROR deskweave::daemon] a sentence`
+    Some(last.split_once("] ").map_or(last, |line| line.1).into())
+}
+
+/// Ends the listening, so that a window which starts now is not sent away for this one.
+pub fn leave() {
+    if let Some(line) = WATCH.lock().expect("nobody panics here").take() {
+        let _ = line.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn an_older_daemon_gets_no_command() {
+        for (ipc, cmd, heard) in [
+            (json!(3), "pair", &["status"][..]),
+            (Value::Null, "pair", &["status"]),
+            (json!(4), "pair", &["status", "pair"]),
+            (json!(3), "shutdown", &["shutdown"]),
+        ] {
+            let (ours, theirs) = UnixStream::pair().expect("a pair");
+            let answer = json!({ "id": 1, "ok": true, "result": { "ipc": ipc } });
+            (&theirs)
+                .write_all(format!("{answer}\n{answer}\n").as_bytes())
+                .expect("sent");
+            let said = send(Line(BufReader::new(ours)), cmd, &json!({}));
+            assert_eq!(said.is_ok(), heard.last() == Some(&cmd));
+            let asked = BufReader::new(theirs).lines().map_while(Result::ok);
+            let asked: Vec<Value> = asked
+                .map(|line| serde_json::from_str(&line).expect("JSON"))
+                .collect();
+            assert!(asked.iter().map(|asked| &asked["cmd"]).eq(heard));
+        }
+    }
+
+    #[test]
+    fn a_program_that_ends_at_once_says_why() {
+        let program =
+            std::env::temp_dir().join(format!("deskweave-ui-ends-{}", std::process::id()));
+        let says = "#!/bin/sh\necho '[INFO  a] first' >&2\necho '[ERROR a::b] no [x] folder' >&2\nexit 1\n";
+        std::fs::write(&program, says).expect("written");
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).expect("set");
+        let said = last_words(&program);
+        std::fs::remove_file(&program).expect("removed");
+        assert_eq!(said.as_deref(), Some("no [x] folder"));
+    }
+}

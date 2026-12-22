@@ -8,8 +8,21 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit-x11", "backend-winit-wayland", "renderer-software", "software-renderer-path"] }
+deskweave-core = { path = "../deskweave-core", version = "0.1.0" }
+libc = "=0.2.192"
+serde_json = "=1.0.157"
+# `unstable-winit-030`: only with it the window can come to the front.
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit-x11", "backend-winit-wayland", "renderer-software", "software-renderer-path", "unstable-winit-030"] }
 zeno = "=0.3.3" # what the software renderer draws curves with
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "=0.6.2"
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow", "NSWorkspace", "block2"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"

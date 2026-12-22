@@ -156,7 +156,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
     let index = of.parse::<usize>().unwrap_or(0);
     let mut switched = false;
     match act {
-        Act::None => {}
+        Act::None | Act::Rest | Act::Reveal | Act::Copied => {}
         Act::Close => slint::quit_event_loop().expect("the loop runs"),
         Act::Map | Act::Cancel | Act::Done => {
             w.known.pointer.clear();
@@ -174,7 +174,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
             w.open = Open::Pair(Step::Code(made_up::other(), "9B4F".into(), "21C7".into()))
         }
         Act::Same => w.open = Open::Pair(Step::Waiting(made_up::other(), 1.0)),
-        Act::Differ => w.open = Open::Pair(Step::Differs(made_up::other())),
+        Act::Differ => w.open = Open::Pair(Step::Differs(made_up::other(), true)),
         Act::All | Act::Choose => {
             // The one that was just connected, in case it was forgotten before.
             let new = made_up::known().devices.swap_remove(0);
@@ -195,7 +195,8 @@ fn act_on(world: &Shared, act: Act, on: &str) {
         Act::Choice => {
             w.device(&id, |d| {
                 d.emergency = false;
-                for choice in d.choices.iter_mut().filter(|c| c.0 == of) {
+                let word = of.split(' ').next().unwrap_or_default();
+                for choice in d.choices.iter_mut().filter(|c| c.0 == word) {
                     switched = true;
                     choice.1 = if choice.1 == Switch::On {
                         Switch::Stopping
@@ -237,6 +238,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
             None => {}
         },
         Act::Resume => w.known.paused = false,
+        Act::Pause => w.known.paused = true,
         // The system's own dialog comes with 06c.
         Act::Folder => {
             w.known.folder = if w.known.folder == "Downloads" {
@@ -247,8 +249,8 @@ fn act_on(world: &Shared, act: Act, on: &str) {
             .into()
         }
         Act::Theme => w.known.theme = THEMES[index],
-        Act::AtLogin => w.known.at_login = !w.known.at_login,
-        Act::Icon => w.known.icon = !w.known.icon,
+        Act::AtLogin => w.known.at_login = w.known.at_login.map(|on| !on),
+        Act::Icon => w.known.icon = w.known.icon.map(|on| !on),
     }
     let moved_on = w.open != was;
     if moved_on || act == Act::Undo || act == Act::ForgetNow {

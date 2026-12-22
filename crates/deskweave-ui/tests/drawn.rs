@@ -267,8 +267,14 @@ fn no_row_is_stretched() {
     each(&[Theme::Light], |c| {
         for row in c.any("LineView") {
             rows.set(rows.get() + 1);
+            // A text of another device needs as many lines as it needs.
+            let most = if c.what.contains("copied") {
+                200.0
+            } else {
+                100.0
+            };
             assert!(
-                (52.0..100.0).contains(&row.size().height),
+                (52.0..most).contains(&row.size().height),
                 "{}: a row of {}",
                 c.what,
                 row.size().height
@@ -648,12 +654,25 @@ fn the_keyboard_reaches_everything() {
         "Edit ",
         "Close ",
         "Send ",
-        "Choice control",
-        "Choice clipboard",
-        "Choice files",
-        "Choice be-controlled",
+        "Choice control off",
+        "Choice clipboard off",
+        "Choice files off",
+        "Choice be-controlled on",
     ];
     assert_eq!(heard.take()[..expected.len()], expected);
+    heard.take();
+    let send = |event| c.app.window().dispatch_event(event);
+    send(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    send(WindowEvent::KeyPressed { text: "q".into() });
+    send(WindowEvent::KeyReleased { text: "q".into() });
+    send(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    send(WindowEvent::KeyPressed { text: "q".into() });
+    send(WindowEvent::KeyReleased { text: "q".into() });
+    assert_eq!(heard.take(), ["Close "]);
     press(Key::Escape);
     assert_eq!(heard.take(), ["Map "]);
 }
@@ -679,6 +698,10 @@ fn a_press_answers_only_what_was_asked() {
             ("forget", "map-5", "Forget", "ForgetNow mac"),
             ("settings", "keys", "Keys and help", "Keys "),
         ] {
+            if from == "settings" && size.1 < 640 {
+                // There this button has to be scrolled to.
+                continue;
+            }
             let c = open(from, Theme::Light, size);
             let what = format!("{} to {to}", c.what);
             let turn = |app: &App, name| {
@@ -826,7 +849,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
     ];
     for name in &names {
         for situation in made_up::NAMES {
-            let (mut known, mut open) = made_up::situation(situation).unwrap();
+            let (mut known, mut open) = made_up::situation_with(situation, name).unwrap();
             // All have the same name, so this is also the test for equal ones.
             known.name.clone_from(name);
             known
@@ -841,7 +864,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
             if let Open::Pair(
                 Step::Found(it)
                 | Step::Code(it, ..)
-                | Step::Differs(it)
+                | Step::Differs(it, _)
                 | Step::Waiting(it, _)
                 | Step::What(it)
                 | Step::There(it)
@@ -850,6 +873,9 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
             ) = &mut open
             {
                 it.name.clone_from(name);
+            }
+            for file in known.devices.iter_mut().flat_map(|d| &mut d.received) {
+                file.name = words::shown(name).into();
             }
             for &size in sizes {
                 let mut c = open_this(situation, &known, &open, Theme::Light, size);
@@ -920,6 +946,56 @@ fn a_field_hands_over_its_text_before_the_press() {
         };
         let close = |c: &Case| Rect::of(c.some("IconButton").last().unwrap());
         assert_eq!(typed("edit", close), ["Close ", "Map "]);
+        let c = open("not-found", Theme::Light, size);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let hear = heard.clone();
+        c.app
+            .global::<Do>()
+            .on_act(move |act, of| hear.borrow_mut().push(format!("{act:?} {of}")));
+        let mut row = Rect::of(&c.some("LineView")[0]);
+        assert!(Rect::of(&c.some("Field")[0]).right > row.right - 20.0);
+        // Where its name stands.
+        row.bottom = row.y + 30.0;
+        press_on(&c, &row);
+        for text in [Key::Return.into(), "x".into(), Key::Return.into()] {
+            c.app
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text });
+        }
+        assert_eq!(heard.take(), ["Look ", "Name x"]);
+        // Another window gets the keyboard: half a name is not taken, and half an address not called.
+        let half = |page| {
+            let c = open(page, Theme::Light, size);
+            press_on(&c, &Rect::of(&c.some("Field")[0]));
+            c.key("x");
+            c.key("y");
+            c
+        };
+        let elsewhere = |c: &Case| {
+            let heard = c.heard();
+            for active in [false, true] {
+                let event = WindowEvent::WindowActiveChanged(active);
+                c.app.window().dispatch_event(event);
+                mock_elapsed_time(Duration::from_millis(50));
+            }
+            assert_eq!(heard.take(), [""; 0], "{}", c.what);
+            heard
+        };
+        for key in [Key::Tab, Key::Backtab, Key::Escape, Key::Return] {
+            let c = half("edit");
+            let heard = elsewhere(&c);
+            c.key(key);
+            assert!(heard.borrow()[0].contains("xy"), "{}: {key:?}", c.what);
+        }
+        let c = half("not-found");
+        let heard = elsewhere(&c);
+        let again = c.buttons().into_iter().find(|b| b.0 == "Try again");
+        press_on(&c, &again.unwrap().1);
+        assert_eq!(heard.take(), ["Name xy"]);
+        let c = half("not-found");
+        let heard = c.heard();
+        c.key(Key::Escape);
+        assert_eq!(heard.take(), ["Cancel "]);
         let colour = |c: &Case| {
             let round = |e: &ElementHandle| e.size().width == 28.0 && e.size().height == 28.0;
             Rect::of(c.some("Pressable").iter().find(|e| round(e)).unwrap())
@@ -1115,7 +1191,7 @@ fn a_switch_belongs_to_the_device_it_was_pressed_for() {
     send(WindowEvent::PointerReleased { position, button });
     assert_eq!(heard.take(), [""; 0]);
     c.click(x, y);
-    assert_eq!(heard.take(), ["Choice control"]);
+    assert_eq!(heard.take(), ["Choice control off"]);
 
     // A window that has just been opened turns its first page.
     let (known, open) = made_up::situation("code").unwrap();

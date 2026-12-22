@@ -5,7 +5,8 @@
 set -euo pipefail
 
 # minimal: a build without any feature: only the idle daemon, and tighter limits.
-# window: only the window, with made-up devices (crates/deskweave-ui/examples/look.rs), from the profile
+# window: only the window with the daemon beside it, and for the sending the one with made-up devices
+# (crates/deskweave-ui/examples/look.rs), from the profile
 # `window`. Its limit for the size also finds the 3 MB of word lists, if an update brings them back
 # (vendor/icu_segmenter_data/README.md).
 KIND="${2:-}"
@@ -16,9 +17,10 @@ fi
 
 DAEMON_BIN="${1%/}/deskweaved"
 CLI_BIN="${1%/}/deskweave"
-WINDOW_BIN="${1%/}/examples/look"
+WINDOW_BIN="${1%/}/deskweave-ui"
+LOOK_BIN="${1%/}/examples/look"
 BINS=("$DAEMON_BIN" "$CLI_BIN")
-if [[ "$KIND" == "window" ]]; then BINS=("$WINDOW_BIN"); fi
+if [[ "$KIND" == "window" ]]; then BINS=("$DAEMON_BIN" "$WINDOW_BIN" "$LOOK_BIN"); fi
 for bin in "${BINS[@]}"; do
   [[ -x "$bin" ]] || { echo "error: missing executable ${bin}" >&2; exit 1; }
 done
@@ -186,12 +188,26 @@ fi
 if [[ "$KIND" == "window" ]]; then
   check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" 9961472 bytes
   if [[ "$OS" == "Darwin" ]]; then report; fi  # CI cannot open and press a window on a Mac reliably
-  mkdir "${TMP}/window"
-  env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS "$WINDOW_BIN" device light 1060x640 > "${TMP}/window/log" 2>&1 &
-  echo $! > "${TMP}/window/pid"
-  DAEMONS="window"
-  pid="$(pid_of window)"
-  wait_for "the window" xdotool search --onlyvisible --pid "$pid"
+  # opens <name> <program> [argument...]
+  opens() {
+    local name="$1"
+    shift
+    mkdir "${TMP}/${name}"
+    env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS DESKWEAVE_RUNTIME_DIR="${TMP}/idle/run" \
+      "$@" > "${TMP}/${name}/log" 2>&1 &
+    echo $! > "${TMP}/${name}/pid"
+    DAEMONS="${DAEMONS} ${name}"
+    pid="$(pid_of "$name")"
+    wait_for "the window" xdotool search --onlyvisible --pid "$pid"
+  }
+  closes() {  # by its button, and with exit code 0
+    xdotool mousemove 1024 28 click 1
+    wait_for "the end of the window" bash -c "! kill -0 $pid"
+    wait "$pid"
+  }
+  start idle
+  wait_for "daemon 'idle'" ready idle
+  opens window "$WINDOW_BIN"
   sleep 3
   check "Window: memory (PSS)" "$(awk '$1 == "Pss:" {print $2}' "/proc/${pid}/smaps_rollup")" "<=" 20480 KiB
   before="$(read_cpu_ms "$pid")"
@@ -200,6 +216,9 @@ if [[ "$KIND" == "window" ]]; then
   sleep 10
   check "Window: CPU time over 10 s, at rest" "$(($(read_cpu_ms "$pid") - before))" "<=" 20 ms
   check "Window: wakeups over 10 s, at rest" "$(($(wakeups "$pid") - woken))" "<=" 5 ""
+  closes
+  opens look "$LOOK_BIN" device light 1060x640
+  sleep 1
   xdotool mousemove 869 177 click 1  # "Send files": four steps a second, for 11 s
   sleep 0.5
   before="$(read_cpu_ms "$pid")"
@@ -209,10 +228,7 @@ if [[ "$KIND" == "window" ]]; then
   check "Window: CPU time over 10 s, sending files" "$sending" "<=" 200 ms
   # A press beside the button would look wonderfully light. Each step wakes the window at least once.
   if (( $(wakeups "$pid") - woken < 30 )); then echo "error: the window did not send" >&2; exit 1; fi
-  xdotool mousemove 1024 28 click 1  # closing ends the program, with exit code 0
-  wait_for "the end of the window" bash -c "! kill -0 $pid"
-  wait "$pid"
-  DAEMONS=""
+  closes
   report
 fi
 
