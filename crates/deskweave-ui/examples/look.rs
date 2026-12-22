@@ -247,8 +247,8 @@ fn act_on(world: &Shared, act: Act, on: &str) {
             .into()
         }
         Act::Theme => w.known.theme = THEMES[index],
-        Act::AtLogin => w.known.at_login = !w.known.at_login,
-        Act::Icon => w.known.icon = !w.known.icon,
+        Act::AtLogin => w.known.at_login = w.known.at_login.map(|on| !on),
+        Act::Icon => w.known.icon = w.known.icon.map(|on| !on),
     }
     let moved_on = w.open != was;
     if moved_on || act == Act::Undo || act == Act::ForgetNow {

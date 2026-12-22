@@ -268,8 +268,8 @@ pub fn known(all: &Value, now: u64) -> Known {
             .iter()
             .position(|l| settings["look"] == *l)
             .map_or(Theme::System, |i| THEMES[i]),
-        at_login: settings["startAtLogin"] == true,
-        icon: settings["icon"] == true,
+        at_login: settings["startAtLogin"].as_bool(),
+        icon: settings["icon"].as_bool(),
         paused: [status, settings, &all["devices"]]
             .iter()
             .any(|answer| answer["paused"] == true),
@@ -575,6 +575,14 @@ mod tests {
             ("a.zip", "48.0 MB")
         );
         assert_eq!(side.files[0].part, 0.25);
+    }
+
+    #[test]
+    fn a_switch_that_this_deskweave_does_not_have() {
+        let mut all = all();
+        assert_eq!(known(&all, NOW).at_login, None);
+        all["settings"]["startAtLogin"] = json!(false);
+        assert_eq!(known(&all, NOW).at_login, Some(false));
     }
 
     #[test]

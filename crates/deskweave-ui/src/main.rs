@@ -608,11 +608,11 @@ impl Desk {
                 self.press(vec![("settings", json!({ "look": look }))], |_, _| {});
             }
             Act::AtLogin => {
-                let on = !self.known().at_login;
+                let on = self.known().at_login != Some(true);
                 self.set("settings", json!({ "startAtLogin": on }));
             }
             Act::Icon => {
-                let on = !self.known().icon;
+                let on = self.known().icon != Some(true);
                 self.set("settings", json!({ "icon": on }));
             }
         }

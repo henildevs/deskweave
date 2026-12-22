@@ -25,8 +25,9 @@ pub struct Known {
     pub address: String,
     pub folder: String,
     pub theme: Theme,
-    pub at_login: bool,
-    pub icon: bool,
+    /// `None`: this Deskweave does not have it.
+    pub at_login: Option<bool>,
+    pub icon: Option<bool>,
     pub paused: bool,
     /// This computer can control others. If not, nothing speaks of its keys, and "Try it" begins there.
     pub controls: bool,
@@ -523,15 +524,17 @@ fn forget(device: &Device) -> Part {
 }
 
 fn settings(known: &Known) -> Part {
-    let switch = |name, text, on: bool, act| Line {
-        state: if on { Switch::On } else { Switch::Off },
-        press: Press {
-            act,
-            ..Press::default()
-        },
-        ..line(name, text, LineKind::Switch)
+    let switch = |name, text, on: Option<bool>, act| {
+        on.map(|on| Line {
+            state: if on { Switch::On } else { Switch::Off },
+            press: Press {
+                act,
+                ..Press::default()
+            },
+            ..line(name, text, LineKind::Switch)
+        })
     };
-    let lines = vec![
+    let mut lines = vec![
         Line {
             value: known.name.as_str().into(),
             ..line(w::NAME, w::OTHERS_SEE, LineKind::Name)
@@ -544,9 +547,14 @@ fn settings(known: &Known) -> Part {
             index: index(&THEMES, known.theme),
             ..line(w::LOOK, "", LineKind::Look)
         },
-        switch(w::BY_ITSELF, w::AT_LOGIN, known.at_login, Act::AtLogin),
-        switch(w::ICON, w::ICON_SHOWS, known.icon, Act::Icon),
     ];
+    lines.extend(switch(
+        w::BY_ITSELF,
+        w::AT_LOGIN,
+        known.at_login,
+        Act::AtLogin,
+    ));
+    lines.extend(switch(w::ICON, w::ICON_SHOWS, known.icon, Act::Icon));
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
     Part {
         lines,

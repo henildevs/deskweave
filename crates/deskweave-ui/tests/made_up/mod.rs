@@ -25,8 +25,8 @@ pub fn known() -> Known {
         address: "192.168.1.14".into(),
         folder: "Downloads".into(),
         controls: true,
-        at_login: true,
-        icon: true,
+        at_login: Some(true),
+        icon: Some(true),
         devices: vec![
             device("mac", "MacBook", Tone::Coral, Kind::Laptop, Place::Right),
             device("imac", "Studio iMac", Tone::Leaf, Kind::Screen, Place::Left),
