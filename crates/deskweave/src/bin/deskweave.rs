@@ -443,10 +443,7 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
                 let start = id.get(..8).unwrap_or(id);
                 println!("  to pair, type:  deskweave pair {start}");
             }
-            "paired" => match may_use(dev) {
-                may if may.is_empty() => println!("  may: nothing yet"),
-                may => println!("  may: {may}"),
-            },
+            "paired" => print!("{}", may_line(dev)),
             _ => {}
         }
     }
@@ -480,6 +477,15 @@ fn means(devices: &[Value], word: &str, id: &str) -> bool {
 fn short_id<'a>(devices: &[Value], id: &'a str) -> &'a str {
     let start = id.get(..8).unwrap_or(id);
     if means(devices, start, id) { start } else { id }
+}
+
+/// Empty if we do not know: the daemon is an older one, or the pairing could not be saved.
+fn may_line(dev: &Value) -> String {
+    match may_use(dev) {
+        _ if !dev["features"].is_object() => String::new(),
+        may if may.is_empty() => "  may: nothing yet\n".to_owned(),
+        may => format!("  may: {may}\n"),
+    }
 }
 
 /// How a printed command names a device. The name comes from the other side and people paste these
@@ -1008,17 +1014,24 @@ fn cmd_features(sock_path: &Path, json_out: bool) -> ExitCode {
         return print_json(&result);
     }
     match all_devices(sock_path) {
-        Ok(devices) => {
-            println!("{}", who_may(&result, &devices));
-            ExitCode::SUCCESS
-        }
+        Ok(devices) => match who_may(&result, &devices) {
+            Some(lines) => {
+                println!("{lines}");
+                ExitCode::SUCCESS
+            }
+            None => {
+                eprintln!("error: deskweaved is an older version; restart deskweaved");
+                ExitCode::from(1)
+            }
+        },
         Err(code) => code,
     }
 }
 
 /// Who may use what: a line for each word that is of use here. What is not a name of a device is in
-/// brackets, as no name can have them.
-fn who_may(result: &Value, devices: &[Value]) -> String {
+/// brackets, as no name can have them. `None` if the daemon is an older one.
+fn who_may(result: &Value, devices: &[Value]) -> Option<String> {
+    result.get("choices")?;
     let entry = |id: &str| {
         let mut all = result["features"].as_array().into_iter().flatten();
         all.find(|e| e["id"] == id).unwrap_or(&Value::Null)
@@ -1030,7 +1043,8 @@ fn who_may(result: &Value, devices: &[Value]) -> String {
         let mut states = ids.map(|id| feature_state(entry(id)));
         Some((id, states.find(|s| !matches!(*s, "on" | "off" | "needs"))?))
     };
-    let paired: Vec<&Value> = devices.iter().filter(|d| d["paired"] == true).collect();
+    // Without a pairing that could not be saved.
+    let paired: Vec<&Value> = devices.iter().filter(|d| d["offers"].is_array()).collect();
     let name = |dev: &Value| {
         let name = text(dev, "name");
         let is_same = |d: &&&Value| text(d, "name").eq_ignore_ascii_case(name);
@@ -1081,7 +1095,7 @@ fn who_may(result: &Value, devices: &[Value]) -> String {
         };
         lines.push(format!("{why}: {}", fits_none.join(", ")));
     }
-    lines.join("\n")
+    Some(lines.join("\n"))
 }
 
 fn cmd_feature(sock_path: &Path, id: &str, on: bool) -> ExitCode {
@@ -1359,6 +1373,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_older_daemon_is_not_taken_for_a_choice() {
+        let mut dev = json!({ "name": "MacBook", "paired": true });
+        assert_eq!(may_line(&dev), "");
+        assert_eq!(who_may(&json!({ "features": [] }), &[dev.clone()]), None);
+        dev["features"] = json!({});
+        assert_eq!(may_line(&dev), "  may: nothing yet\n");
+    }
+
     /// People paste these lines, and a name comes from the other device.
     #[test]
     fn only_a_harmless_name_of_one_device_is_in_a_command() {
@@ -1434,7 +1457,7 @@ mod tests {
                 .collect();
             all[1]["needs"] = json!(["clipboard"]);
             all.push(json!({ "id": "mdns", "state": "on" }));
-            json!({ "features": all })
+            json!({ "features": all, "choices": [] })
         };
         let words = ["clipboard", "files", "control", "be-controlled"];
         let both = ["clipboard", "clipboard-images", "kvm-send"];
@@ -1444,7 +1467,7 @@ mod tests {
             json!({ "name": "Stranger", "paired": false }),
         ];
         assert_eq!(
-            who_may(&list(&[]), &devices),
+            who_may(&list(&[]), &devices).expect("lines"),
             "clipboard     Kitchen laptop (without clipboard-images), MacBook\n\
              files         (off)\n\
              control       MacBook\n\
@@ -1456,7 +1479,8 @@ mod tests {
         let locked = who_may(
             &list(&["clipboard", "files-send", "notifications-receive"]),
             &devices[..1],
-        );
+        )
+        .expect("lines");
         assert_eq!(
             locked,
             "clipboard     (locked off)\n\
@@ -1466,7 +1490,7 @@ mod tests {
              notifications (locked off)\n\
              mdns          (on)"
         );
-        let nobody = who_may(&list(&[]), &devices[2..]);
+        let nobody = who_may(&list(&[]), &devices[2..]).expect("lines");
         assert!(
             nobody.starts_with("mdns          (on)\nNo device is paired yet for: clipboard, files")
         );
@@ -1479,7 +1503,7 @@ mod tests {
         {
             dev["id"] = json!(id);
         }
-        let says = who_may(&list(&["files-receive", "files-send"]), &same);
+        let says = who_may(&list(&["files-receive", "files-send"]), &same).expect("lines");
         let lines = "clipboard     locked off, Twin (bbbb2222), twin (cccc3333)\n\
                      files         (locked off)\n";
         assert!(says.starts_with(lines), "{says}");
