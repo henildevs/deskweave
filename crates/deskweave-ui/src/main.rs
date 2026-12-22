@@ -326,7 +326,9 @@ impl Desk {
         let id = opened(&self.open);
         let was = answers::other(&self.all, &id).name;
         for (command, answer) in answers {
-            let is_old = asked < self.since && ["devices", "kvm"].contains(&command);
+            let is_old = asked < self.since && ["devices", "kvm"].contains(&command)
+                // While a press is on its way the map is as the user wants it.
+                || self.pending > 0 && command == "kvm";
             if answer.is_object() && !is_old {
                 self.all[command] = answer;
             }
@@ -988,8 +990,11 @@ impl Desk {
                 w::stands_now(&device.name, w::PLACES[at])
             }
         };
-        let steps = vec![("kvm", moved(&self.all, id, place))];
         let map = self.all["kvm"]["neighbours"].clone();
+        let wanted = moved(&self.all, id, place);
+        // The next move starts from here, also before the daemon has answered.
+        self.all["kvm"]["neighbours"] = wanted["places"].clone();
+        let steps = vec![("kvm", wanted)];
         self.press(steps, |desk, said| {
             let worked = said.iter().all(Result::is_ok);
             desk.complain(said);
@@ -1460,6 +1465,22 @@ mod tests {
         assert!(problem(&desk).is_none());
         desk.all["kvm"] = end(2);
         assert!(problem(&desk).is_some());
+    }
+
+    #[test]
+    fn a_second_move_starts_from_the_first_one() {
+        let computer = |id: &str| json!({ "id": id, "name": id, "type": "laptop", "paired": true, "connected": true });
+        let mut desk = desk(Step::Looking, computer("b"));
+        let devices = desk.all["devices"]["devices"].as_array_mut();
+        devices.expect("a list").push(computer("c"));
+        desk.open = Open::Map;
+        desk.put("b", Place::Left);
+        // What the daemon still said before it heard of that.
+        let old = vec![("kvm", json!({ "neighbours": {} }))];
+        desk.take(Answers(Instant::now(), old));
+        desk.put("c", Place::Right);
+        let places = json!({ "places": { "left": "b", "right": "c" } });
+        assert_eq!(desk.tried[1], ("kvm", places));
     }
 
     #[test]
