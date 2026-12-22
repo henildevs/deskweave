@@ -65,7 +65,6 @@ pub struct Device {
     pub problem: Option<Problem>,
     /// The last files that came from it.
     pub received: Vec<Line>,
-    /// The last ones, the newest first.
     pub message: Option<Message>,
     /// What was copied last, if it came from there.
     pub copied: Vec<Line>,
@@ -98,7 +97,9 @@ pub struct Message {
     pub device: String,
     pub n: u64,
     /// Another one if anything of it changes.
+    /// None if the message is gone.
     pub version: String,
+    pub app: String,
     pub title: String,
     pub text: String,
     pub buttons: Vec<String>,
@@ -176,6 +177,8 @@ pub struct Part {
     pub copied: Vec<Line>,
     pub received: Vec<Line>,
     pub files: Vec<File>,
+    /// The buttons that a message brought along.
+    pub theirs: Vec<Press>,
     pub presses: Vec<Press>,
 }
 
@@ -212,7 +215,10 @@ pub fn view(known: &Known, open: &Open) -> View {
     // Without the problem another button moves up to where its own one was.
     let problem = &view.right.said.problem.title;
     view.turn = format!("{:?} {at} {problem}", view.page);
-    for press in view.left.presses.iter().chain(&view.right.presses) {
+    for press in (view.left.presses.iter())
+        .chain(&view.right.theirs)
+        .chain(&view.right.presses)
+    {
         view.turn += &format!(" {:?} {}", press.act, press.of);
     }
     view
@@ -281,7 +287,7 @@ fn page(known: &Known, open: &Open) -> View {
         (Open::Keys, _) => keys(known),
         (Open::Edit(_), Some(device)) => edit(known, device),
         (Open::Forget(_), Some(device)) => forget(device),
-        (Open::Message(message), Some(_)) => answer(message),
+        (Open::Message(message), Some(device)) => answer(message, device),
         (_, Some(device)) => {
             view.can_edit = known.is_here(device);
             one(known, device)
@@ -440,28 +446,31 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
 }
 
 /// A press names the version too, so that it is never meant for another message.
-fn answer(message: &Message) -> Part {
+fn answer(message: &Message, device: &Device) -> Part {
     let on = |what: &str, press| on(&format!("{} {what}", message.version), press);
-    let mut lines = Vec::new();
-    let mut presses = Vec::new();
+    let mut part = said(message.title.as_str(), message.text.as_str());
+    part.said.from = w::from(&message.app, &device.name).into();
+    let mut answer = line(w::YOUR_ANSWER, "", LineKind::Answer);
+    answer.value = message.typed.as_str().into();
     if message.can_reply {
-        lines.push(Line {
-            value: message.typed.as_str().into(),
-            press: on("reply", press(w::SEND_IT, Act::Answer)),
-            ..line(w::YOUR_ANSWER, "", LineKind::Answer)
-        });
-        presses.push(on("reply", main(w::SEND_IT, Act::Answer)));
+        answer.press = on("reply", main(w::SEND_IT, Act::Answer));
+        part.presses.push(answer.press.clone());
     }
-    for (i, button) in (1..).zip(&message.buttons) {
-        presses.push(on(&format!("{i}"), press(button, Act::Answer)));
+    // What was typed stays in sight, also if nobody takes it any more.
+    if message.can_reply || !message.typed.is_empty() {
+        part.lines.push(answer);
     }
-    presses.push(on("dismiss", press(w::REMOVE, Act::Answer)));
-    presses.push(self::on(&message.device, press(w::BACK_ONE, Act::Open)));
-    Part {
-        lines,
-        presses,
-        ..said(message.title.as_str(), message.text.as_str())
+    let theirs = (1..).zip(&message.buttons).filter(|(_, b)| !b.is_empty());
+    let theirs =
+        theirs.map(|(i, button)| on(&i.to_string(), press(&w::stranger(button), Act::Answer)));
+    part.theirs = theirs.collect();
+    if !message.version.is_empty() {
+        part.presses
+            .push(on("dismiss", press(w::REMOVE, Act::Answer)));
     }
+    let back = press(w::BACK_ONE, Act::Open);
+    part.presses.push(self::on(&device.id, back));
+    part
 }
 
 /// One device, everyday.

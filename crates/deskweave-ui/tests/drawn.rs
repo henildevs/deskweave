@@ -3,7 +3,7 @@
 //! `PICTURES=<folder>` also writes the pictures.
 mod made_up;
 
-use deskweave_ui::state::{COLOURS, Known, Open, Step, Theme, Undo, view};
+use deskweave_ui::state::{COLOURS, Known, Open, Other, Step, Theme, Undo, view};
 use deskweave_ui::{Act, App, Do, Look, Page, Place, Switch, show, window, words};
 use i_slint_backend_testing::{ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
@@ -236,6 +236,11 @@ impl Case {
         on.on_act(move |act, of| a.borrow_mut().push(format!("{act:?} {of}")));
         on.on_placed(move |id, place| b.borrow_mut().push(format!("{id} {place:?}")));
         heard
+    }
+    /// What stands in the only field.
+    fn field(&self) -> String {
+        let value = self.some("TextInput")[0].accessible_value();
+        value.expect("a field has a value").into()
     }
     /// The buttons with their words, each once.
     fn buttons(&self) -> Vec<(String, Rect)> {
@@ -882,6 +887,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 Open::Message(message) => Some(message),
                 _ => None,
             }) {
+                message.app = words::clean(name);
                 message.title = words::shown(name);
                 message.text = words::clean(name);
                 message.buttons = vec![words::clean(name); 3];
@@ -898,9 +904,12 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                     made_up::picture(&c.app, file.to_str().unwrap()).unwrap();
                 }
                 c.nothing_leaves();
-                // Only where a name stands alone in one line, on the map, it may end in dots.
+                // Only where a name stands alone in one line, on the map or a button, it may end in dots.
                 let page = c.app.get_page();
-                c.texts_are_whole(|text| page != Page::Pair && *text == words::shown(name));
+                c.texts_are_whole(|text| {
+                    page != Page::Pair
+                        && [words::shown(name), words::stranger(name)].contains(&text.to_owned())
+                });
                 if *situation == "code" {
                     for (half, id) in [("9B4F", "Pair::left-art"), ("21C7", "Pair::right-art")] {
                         let art = Rect::of(&c.by_id(id)[0]);
@@ -1017,16 +1026,44 @@ fn a_field_hands_over_its_text_before_the_press() {
         c.key(Key::Escape);
         assert_eq!(heard.take(), ["Cancel "]);
         // Each sign of an answer is kept, and only Return and its button send it.
-        let c = open("message", Theme::Light, size);
-        press_on(&c, &Rect::of(&c.some("Field")[0]));
+        let (known, mut on) = made_up::situation("message").unwrap();
+        let c = open_this("message", &known, &on, Theme::Light, size);
         let heard = c.heard();
-        c.key("x");
-        assert!(heard.borrow()[0].starts_with("Name "));
-        assert!(heard.take()[0].contains('x'));
-        c.key(Key::Tab);
-        c.key(Key::Backtab);
-        press_on(&c, &Rect::of(&c.some("LineView")[0]));
-        let heard = elsewhere(&c);
+        let row = Rect::of(&c.some("LineView")[0]);
+        // Where its name stands.
+        c.click(row.x + 20.0, row.y + 12.0);
+        c.key(Key::End);
+        let mut text = c.field();
+        for sign in ["x", "y", "z"] {
+            c.key(sign);
+            text.push_str(sign);
+            assert_eq!(heard.take(), [format!("Name {text}")]);
+            let Open::Message(message) = &mut on else {
+                unreachable!("it is a message");
+            };
+            message.typed.clone_from(&text);
+            show(&c.app, view(&known, &on));
+        }
+        let mute = c.buttons().into_iter().find(|b| b.0.contains("Mute"));
+        let back_in = || press_on(&c, &Rect::of(&c.some("Field")[0]));
+        for (step, says) in [
+            (&(|| c.key(Key::Tab)) as &dyn Fn(), None),
+            (&|| c.key(Key::Backtab), None),
+            (
+                &|| press_on(&c, &mute.as_ref().unwrap().1),
+                Some("Answer 9f3c2a7b1d5e6f80 2"),
+            ),
+            (&|| drop(elsewhere(&c)), None),
+        ] {
+            back_in();
+            let heard = c.heard();
+            step();
+            // `elsewhere` looks at this itself.
+            assert_eq!(heard.take(), says.as_slice(), "{}", c.what);
+            assert_eq!(c.field(), text, "{}", c.what);
+        }
+        back_in();
+        let heard = c.heard();
         c.key(Key::Return);
         assert_eq!(heard.take(), ["Answer 9f3c2a7b1d5e6f80 reply"]);
         let colour = |c: &Case| {
@@ -1269,6 +1306,16 @@ fn a_double_click_does_not_reach_what_moves_up() {
 }
 
 #[test]
+fn a_long_refusal_leaves_room_for_the_buttons() {
+    let (known, _) = made_up::situation("refused").unwrap();
+    let why = "It says no, and why. ".repeat(25);
+    let open = Open::Pair(Step::Stopped(Other::default(), "No".into(), why, None));
+    let c = open_this("refused", &known, &open, Theme::Light, (380, 480));
+    c.nothing_leaves();
+    assert!(c.buttons().iter().any(|b| b.0 == "Try again"));
+}
+
+#[test]
 fn the_longest_notification_has_room() {
     let title = "W".repeat(200);
     let text = "Wide words\n\n".repeat(83);
@@ -1285,7 +1332,24 @@ fn the_longest_notification_has_room() {
         for size in SIZES {
             let c = open_this(situation, &known, &open, Theme::Light, size);
             c.nothing_leaves();
-            assert!(c.app.window().size().width == size.0, "{}", c.what);
+            for (words, e) in c.texts() {
+                let is_low = e.accessible_description().unwrap().contains("low");
+                // The page has all of the text. In a row its first lines are enough.
+                let may_be = words == title || situation == "messages" && words != text;
+                assert!(!is_low || may_be, "{}: “{words}” is cut", c.what);
+                assert!(situation != "messages" || e.size().height < 60.0);
+            }
+            if situation == "message" {
+                let back = |c: &Case| c.buttons().into_iter().find(|b| b.0 == "Back");
+                assert!(back(&c).is_none(), "{}: it is far below", c.what);
+                c.app.window().dispatch_event(WindowEvent::PointerScrolled {
+                    position: LogicalPosition::new(c.w - 100.0, c.h / 2.0),
+                    delta_x: 0.0,
+                    delta_y: -5000.0,
+                });
+                let back = back(&c).expect("the side scrolls").1;
+                assert!(back.bottom <= c.h, "{}", c.what);
+            }
         }
     }
 }

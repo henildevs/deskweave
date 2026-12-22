@@ -190,9 +190,9 @@ fn apart(name: &str) -> String {
     format!("\u{2068}{}\u{2069}", shown(name))
 }
 
-/// The name of a device that nobody has checked yet. The quotes show where it ends, so that it cannot
+/// The name of a device that nobody has checked yet, or a button of a message. The quotes show where it ends, so that it cannot
 /// say something in our place.
-fn stranger(name: &str) -> String {
+pub fn stranger(name: &str) -> String {
     let name: String = name
         .chars()
         .filter(|c| !matches!(c, '“'..='‟' | '❝' | '❞' | '＂'))
@@ -462,6 +462,15 @@ pub fn size(bytes: u64) -> String {
 // This computer
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
+/// Who a message is from, in our words: its title and text can pretend to be anybody.
+pub fn from(app: &str, device: &str) -> String {
+    let app = if app.is_empty() {
+        A_MESSAGE.into()
+    } else {
+        apart(&file(app))
+    };
+    format!("{app} on {}", apart(device))
+}
 pub const MESSAGES: &str = "Last notification";
 pub const A_MESSAGE: &str = "A notification";
 pub const OPEN: &str = "Open";
@@ -470,6 +479,8 @@ pub const SEND_IT: &str = "Send";
 pub const REMOVE: &str = "Remove";
 pub const ANSWERED: &str = "Your answer is on its way.";
 pub const CHANGED: &str = "Too late: this has changed meanwhile. Nothing was done.";
+pub const NOT_NOW: &str = "The other device does not take this right now. Nothing was done.";
+pub const IS_GONE: &str = "This message is gone";
 pub const COPIED: &str = "Last copied";
 pub const TEXT: &str = "Text";
 pub const HIDDEN: &str = "Something secret";

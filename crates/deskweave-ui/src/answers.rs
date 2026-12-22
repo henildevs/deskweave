@@ -288,12 +288,12 @@ fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line>
     all.filter_map(line).take(5).collect()
 }
 
-/// The last notifications of a device, the newest first.
 /// The newest message that is meant, as text that is safe to show.
 pub fn message(all: &Value, is_meant: impl Fn(&Value) -> bool) -> Option<Message> {
     let m = list(&all["notifications"]["items"]).find(|m| is_meant(m))?;
     let clean = |value| w::clean(&text(value));
-    let title = [clean(&m["title"]), clean(&m["app"])]
+    let app = clean(&m["app"]);
+    let title = [clean(&m["title"]), app.clone()]
         .into_iter()
         .find(|t| !t.is_empty());
     let lines: Vec<_> = text(&m["text"]).lines().map(w::clean).collect();
@@ -301,6 +301,7 @@ pub fn message(all: &Value, is_meant: impl Fn(&Value) -> bool) -> Option<Message
         device: text(&m["device"]),
         n: m["n"].as_u64().unwrap_or(0),
         version: text(&m["version"]),
+        app,
         title: title.unwrap_or(w::A_MESSAGE.into()),
         text: lines.join("\n"),
         buttons: list(&m["buttons"]).map(clean).collect(),
@@ -364,12 +365,8 @@ pub fn known(all: &Value, now: u64) -> Known {
                 && ended["device"] == id
                 && !is_on(device, "control"),
             problem: problem(all, device),
-            // Without the switches the daemon does not say these either.
-            message: if is_paused || !is_on(device, "notifications") {
-                None
-            } else {
-                message(all, |m| m["device"] == id)
-            },
+            message: message(all, |m| m["device"] == id),
+            // Without the switch the daemon does not say it either.
             copied: if is_paused || !is_on(device, "clipboard") {
                 Vec::new()
             } else {

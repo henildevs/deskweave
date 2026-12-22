@@ -121,8 +121,7 @@ fn new_enough(mut line: Line) -> Result<Line, No> {
 }
 
 /// What a daemon does not know or refuses is left out.
-fn fetch(commands: &[&'static str]) -> io::Result<Answers> {
-    let mut line = short()?;
+fn fetch(mut line: Line, commands: &[&'static str]) -> Answers {
     let asked = Instant::now();
     // `peek`: that this window looks does not count as "the user has seen them" for the CLI.
     let args = |cmd| match cmd {
@@ -130,7 +129,7 @@ fn fetch(commands: &[&'static str]) -> io::Result<Answers> {
         _ => json!({}),
     };
     let answer = |cmd: &&'static str| Some((*cmd, line.ask(cmd, &args(*cmd)).ok()?));
-    Ok(Answers(asked, commands.iter().filter_map(answer).collect()))
+    Answers(asked, commands.iter().filter_map(answer).collect())
 }
 
 fn send(line: Line, cmd: &str, args: &Value) -> Result<Value, No> {
@@ -152,7 +151,8 @@ pub fn press(
     thread::spawn(move || {
         let said = steps.iter().map(|(cmd, args)| send(short()?, cmd, args));
         let said = said.collect();
-        then(said, fetch(&["devices", "kvm"]).ok());
+        let now = short().map(|line| fetch(line, &["devices", "kvm", "notifications"]));
+        then(said, now.ok());
     })
 }
 
@@ -221,9 +221,9 @@ fn watch(tell: &impl Fn(News)) -> Result<(), No> {
             }
         }
         if !wanted.is_empty()
-            && let Ok(answers) = fetch(&wanted)
+            && let Ok(line) = short()
         {
-            tell(News::Answers(answers));
+            tell(News::Answers(fetch(line, &wanted)));
         }
     }
     Ok(())
@@ -332,6 +332,21 @@ mod tests {
                 .collect();
             assert!(asked.iter().map(|asked| &asked["cmd"]).eq(heard));
         }
+    }
+
+    #[test]
+    fn a_look_at_the_messages_leaves_them_new_for_the_terminal() {
+        let (ours, theirs) = UnixStream::pair().expect("a pair");
+        (&theirs)
+            .write_all(b"{\"ok\":true,\"result\":{\"items\":[]}}\n")
+            .expect("sent");
+        let wanted = commands(&json!("notifications"));
+        let Answers(_, answers) = fetch(Line(BufReader::new(ours)), wanted);
+        assert_eq!(answers, [("notifications", json!({ "items": [] }))]);
+        let mut asked = String::new();
+        BufReader::new(theirs).read_line(&mut asked).expect("asked");
+        let asked: Value = serde_json::from_str(&asked).expect("JSON");
+        assert_eq!(asked["args"], json!({ "peek": true }));
     }
 
     #[test]

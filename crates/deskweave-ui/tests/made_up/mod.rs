@@ -69,6 +69,7 @@ fn message(from: &str) -> Message {
         device: "phone".into(),
         n: 1,
         version: "9f3c2a7b1d5e6f80".into(),
+        app: "Messages".into(),
         title: from.into(),
         text: "Do we still meet tomorrow at eight? I would like to bring somebody along.".into(),
         buttons: vec!["Mark as read".into(), "Mute".into()],

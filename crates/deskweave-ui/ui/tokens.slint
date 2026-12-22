@@ -29,10 +29,10 @@ export struct File { name: string, size: string, part: float }
 export struct Problem { title: string, text: string, press: Press }
 export struct Part {
     // `only-name`: this half has nothing to say, it is there for the picture.
-    title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,
+    from: string, title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,
     // `running`: nothing moves any more, and this is what it came to.
     send: Press, stop: Press, running: string, problem: Problem,
-    lines: [Line], messages: [Line], copied: [Line], received: [Line], files: [File], presses: [Press],
+    lines: [Line], messages: [Line], copied: [Line], received: [Line], files: [File], theirs: [Press], presses: [Press],
 }
 
 export struct Shades { darkest: color, dark: color, light: color, lightest: color }

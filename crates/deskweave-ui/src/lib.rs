@@ -147,6 +147,7 @@ fn part(old: Part, new: state::Part) -> Part {
         copied: filled(old.copied, new.copied),
         received: filled(old.received, new.received),
         files: filled(old.files, new.files),
+        theirs: filled(old.theirs, new.theirs),
         presses: filled(old.presses, new.presses),
         ..new.said
     }

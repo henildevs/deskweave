@@ -375,16 +375,7 @@ impl Desk {
                     window.request_user_attention(Some(UserAttentionType::Informational));
                 });
             }
-            News::Away(away) => {
-                for sent in std::mem::take(&mut self.sent) {
-                    let number = sent.number.as_ref();
-                    let transfer = number.and_then(|n| answers::transfer_of(&self.all, n));
-                    let rest = sent.rest(transfer.unwrap_or(&Value::Null));
-                    self.sent.extend(rest);
-                }
-                self.away = Some(away);
-                self.hide();
-            }
+            News::Away(away) => self.lose(away),
             News::Answers(answers) => {
                 self.away = None;
                 let is_first = self.all["devices"].is_null();
@@ -400,6 +391,19 @@ impl Desk {
             app.show()
                 .expect("the display is there: the loop runs on it");
         }
+    }
+
+    /// Without Deskweave this window knows nothing of the others any more.
+    fn lose(&mut self, away: Away) {
+        for sent in std::mem::take(&mut self.sent) {
+            let number = sent.number.as_ref();
+            let transfer = number.and_then(|n| answers::transfer_of(&self.all, n));
+            let rest = sent.rest(transfer.unwrap_or(&Value::Null));
+            self.sent.extend(rest);
+        }
+        self.away = Some(away);
+        self.hide();
+        self.all["notifications"] = Value::Null;
     }
 
     fn take(&mut self, Answers(asked, answers): Answers) {
@@ -441,12 +445,22 @@ impl Desk {
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
         self.sending();
+        // Without the switch the daemon forgets the messages, and so does this window.
+        let mut messages = self.all["notifications"]["items"].take();
+        let is_on = |device: &str| {
+            self.all["devices"]["paused"] != true
+                && answers::is_on(entry(&self.all, device), "notifications")
+        };
+        if let Some(messages) = messages.as_array_mut() {
+            messages.retain(|m| is_on(&answers::text(&m["device"])));
+        }
         if let Open::Message(Message { device, .. }) = &self.open
-            && !answers::is_on(entry(&self.all, device), "notifications")
+            && !is_on(device)
         {
             self.open = Open::Device(device.clone());
             self.say(w::CHANGED.into());
         }
+        self.all["notifications"]["items"] = messages;
         if self.known().devices.iter().all(|d| d.copied.is_empty()) {
             self.hide();
         }
@@ -1008,36 +1022,59 @@ impl Desk {
                 "action"
             }
         };
-        let is_reply = command == "reply";
+        let sent = (command == "reply").then(|| typed.to_owned());
         self.press(
             vec![("notifications", json!({ command: args }))],
             move |desk, said| {
-                let open = match &mut desk.open {
-                    Open::Message(message) if message.n == n => message,
+                let mut message = match &desk.open {
+                    Open::Message(message) if message.n == n => message.clone(),
                     _ => return desk.complain(said),
                 };
-                open.busy = false;
-                let no = match said.first() {
-                    Some(Err(no)) => no.why.clone(),
-                    _ => {
-                        desk.open = Open::Device(open.device.clone());
-                        if is_reply {
-                            desk.say(w::ANSWERED.into());
-                        }
-                        return;
-                    }
-                };
-                if no != "bad_state" && no != "not_found" {
+                message.busy = false;
+                let why = said.iter().find_map(|said| said.as_ref().err());
+                let why = why.map(|no| no.why.as_str());
+                if why.is_none() && sent.is_some() {
+                    desk.say(w::ANSWERED.into());
+                }
+                let typed = message.typed.trim();
+                if why.is_none() && (typed.is_empty() || sent.as_deref() == Some(typed)) {
+                    desk.open = Open::Device(message.device);
+                    return;
+                }
+                if !matches!(why, None | Some("bad_state" | "not_found")) {
+                    desk.open = Open::Message(message);
                     return desk.complain(said);
                 }
-                // What was typed stays. If the message is still there, the next press is for the new one.
-                let typed = std::mem::take(&mut open.typed);
-                let now = answers::message(&desk.all, |m| m["n"] == n);
-                if let Open::Message(message) = &mut desk.open {
-                    *message = now.unwrap_or(message.clone());
-                    message.typed = typed;
+                // After a restart of the daemon the number can be another chat.
+                let now = answers::message(&desk.all, |m| m["n"] == n).filter(|now| {
+                    (&now.device, &now.app, &now.title)
+                        == (&message.device, &message.app, &message.title)
+                });
+                let is_here = entry(&desk.all, &message.device)["connected"] == true;
+                match now {
+                    None => {
+                        message = Message {
+                            device: message.device,
+                            n,
+                            app: message.app,
+                            title: w::IS_GONE.into(),
+                            typed: message.typed,
+                            ..Message::default()
+                        };
+                    }
+                    _ if why.is_none() => {}
+                    _ if !is_here => desk.explain("not_connected", ""),
+                    Some(now) if now.version != message.version => {
+                        message = Message {
+                            can_reply: now.can_reply || !message.typed.is_empty(),
+                            typed: message.typed,
+                            ..now
+                        };
+                        desk.say(w::CHANGED.into());
+                    }
+                    Some(_) => desk.say(w::NOT_NOW.into()),
                 }
-                desk.say(w::CHANGED.into());
+                desk.open = Open::Message(message);
             },
         );
     }
@@ -2191,23 +2228,39 @@ mod tests {
         assert!(nothing(&desk));
     }
 
-    /// The page of a message, opened as the user opens it.
-    fn with_a_message(text: &str) -> Desk {
+    /// The page of a message, opened as the user opens it, with something typed.
+    fn with_a_message(typed: &str) -> Desk {
         let mut desk = beside();
-        let on = json!({ "notifications-receive": "on" });
-        desk.all["devices"]["devices"][0]["features"] = on;
-        desk.all["notifications"] = one("v2", text);
-        let known = desk.known();
-        let press = &view(&known, &desk.shown()).right.messages[0].press;
-        desk.act(press.act, &press.of);
+        let mut b = desk.all["devices"]["devices"][0].take();
+        b["features"] = json!({ "notifications-receive": "on" });
+        let mut c = b.clone();
+        (c["id"], c["name"]) = (json!("c"), json!("phone"));
+        desk.all["devices"]["devices"] = json!([c, b]);
+        news(&mut desk, vec![of_c(), item("v2", "At eight?")]);
+        open_the_message(&mut desk);
+        desk.act(Act::Name, typed);
         desk
     }
-    fn one(version: &str, text: &str) -> Value {
-        let one = |n: u64, version: &str, text: &str| {
-            json!({ "n": n, "version": version, "device": "b", "app": "Chat", "title": "Anna",
-                "text": text, "buttons": ["Mark as read"], "canReply": true })
-        };
-        json!({ "items": [one(2, version, text), one(1, "v1", "Older")] })
+    fn open_the_message(desk: &mut Desk) {
+        let press = &seen(desk).messages[0].press;
+        desk.act(press.act, &press.of);
+    }
+    fn item(version: &str, text: &str) -> Value {
+        json!({ "n": 2, "version": version, "device": "b", "app": "Chat", "title": "Anna",
+            "text": text, "buttons": ["Mark as read"], "canReply": true })
+    }
+    fn of_c() -> Value {
+        json!({ "n": 3, "version": "c1", "device": "c", "app": "Chat", "title": "Bob" })
+    }
+    fn news(desk: &mut Desk, items: Vec<Value>) {
+        let items = vec![("notifications", json!({ "items": items }))];
+        desk.take(Answers(Instant::now(), items));
+    }
+    fn seen(desk: &Desk) -> deskweave_ui::state::Part {
+        view(&desk.known(), &desk.shown()).right
+    }
+    fn says(desk: &Desk) -> &str {
+        desk.bar.as_ref().map_or("", |bar| &bar.text)
     }
     fn no(why: &str) -> Result<Value, No> {
         Err(No {
@@ -2218,80 +2271,190 @@ mod tests {
 
     #[test]
     fn an_answer_goes_to_the_message_that_was_read() {
-        let mut desk = with_a_message("At eight?");
+        let mut desk = with_a_message("");
         desk.act(Act::Answer, "v2 reply");
         desk.act(Act::Name, " ");
         desk.act(Act::Answer, "v2 reply");
         assert_eq!(desk.tried, [], "nothing was typed");
         // It changes while somebody types.
         desk.act(Act::Name, "yes");
-        desk.all["notifications"] = one("v3", "At nine?");
-        let right = view(&desk.known(), &desk.shown()).right;
-        assert_eq!(right.said.text, "At eight?");
-        assert_eq!(right.lines[0].value, "yes");
-        assert_eq!(right.lines[0].press.of, right.presses[0].of);
-        for press in &right.presses[..3] {
+        news(&mut desk, vec![of_c(), item("v3", "At nine?")]);
+        let page = seen(&desk);
+        assert_eq!(page.said.text, "At eight?");
+        assert_eq!(page.lines[0].value, "yes");
+        assert_eq!(page.lines[0].press.of, page.presses[0].of);
+        for press in page.theirs.iter().chain(&page.presses[..2]) {
             desk.act(press.act, &press.of);
             // The second one of a double press.
             desk.act(press.act, &press.of);
-            answer(&mut desk, no("offline"));
+            answer(&mut desk, no("silent"));
+            assert!(says(&desk).starts_with(answers::explain("silent", "").title.as_str()));
         }
         desk.act(Act::Answer, "v3 reply");
         let command = |args| ("notifications", args);
         let expected = [
-            command(json!({ "reply": { "n": 2, "version": "v2", "text": "yes" } })),
             command(json!({ "action": { "n": 2, "version": "v2", "button": 1 } })),
+            command(json!({ "reply": { "n": 2, "version": "v2", "text": "yes" } })),
             command(json!({ "dismiss": { "n": 2, "version": "v2" } })),
         ];
         assert_eq!(desk.tried, expected);
         // Too late: the new one is there, with what was typed.
-        let newest = json!({ "n": 3, "version": "v1", "device": "b", "title": "Bob" });
-        let items = desk.all["notifications"]["items"].as_array_mut().unwrap();
-        items.insert(0, newest);
         desk.act(Act::Answer, "v2 reply");
         answer(&mut desk, no("bad_state"));
-        let right = view(&desk.known(), &desk.shown()).right;
-        assert_eq!(right.said.text, "At nine?");
-        assert_eq!(right.lines[0].value, "yes");
-        // It is gone: nothing is lost either.
-        desk.act(Act::Answer, "v3 reply");
-        desk.all["notifications"] = json!({ "items": [] });
-        answer(&mut desk, no("not_found"));
-        let right = view(&desk.known(), &desk.shown()).right;
-        assert_eq!(right.lines[0].value, "yes");
+        let page = seen(&desk);
+        assert_eq!((&*page.said.text, says(&desk)), ("At nine?", w::CHANGED));
+        assert_eq!(page.lines[0].value, "yes");
         desk.act(Act::Answer, "v3 reply");
         answer(&mut desk, Ok(json!({})));
         assert!(desk.open == Open::Device("b".into()));
+        assert_eq!(says(&desk), w::ANSWERED);
     }
 
     #[test]
-    fn no_message_without_the_switch() {
-        for state in ["off", "locked", "not-built"] {
-            let mut desk = with_a_message("At eight?");
-            desk.act(Act::Name, "ye");
-            assert!(desk.known().devices[0].message.is_some());
-            let mut devices = desk.all["devices"].clone();
-            devices["devices"][0]["features"]["notifications-receive"] = json!(state);
-            desk.take(Answers(Instant::now(), vec![("devices", devices)]));
-            assert!(desk.known().devices[0].message.is_none());
-            assert!(desk.open == Open::Device("b".into()), "{state}");
-            assert!(
-                desk.bar.is_some(),
-                "what was typed does not go without a word"
+    fn an_answer_waits_until_the_phone_is_back() {
+        let mut desk = with_a_message("yes");
+        let mut late = item("v2", "At eight?");
+        late["canReply"] = json!(false);
+        news(&mut desk, vec![late]);
+        for (is_here, word) in [
+            (false, answers::explain("not_connected", "").title),
+            (true, w::NOT_NOW.into()),
+        ] {
+            desk.all["devices"]["devices"][1]["connected"] = json!(is_here);
+            desk.act(Act::Answer, "v2 reply");
+            answer(&mut desk, no("bad_state"));
+            assert!(says(&desk).starts_with(word.as_str()), "{}", says(&desk));
+            let page = seen(&desk);
+            assert_eq!(
+                (&*page.said.text, &*page.lines[0].value),
+                ("At eight?", "yes")
             );
+            assert_eq!(page.presses[0].of, "v2 reply");
+        }
+        assert_eq!(desk.tried.len(), 2, "each press is tried");
+    }
+
+    #[test]
+    fn an_answer_never_stands_under_another_chat() {
+        let another = |key: &str, value: &str| {
+            let mut another = item("v9", "Another text");
+            another[key] = json!(value);
+            vec![another]
+        };
+        for items in [
+            another("title", "Bob"),
+            another("app", "Mail"),
+            another("device", "c"),
+            another("n", "none"),
+            vec![],
+        ] {
+            for why in ["bad_state", "not_found"] {
+                let mut desk = with_a_message("yes");
+                news(&mut desk, items.clone());
+                desk.act(Act::Answer, "v2 reply");
+                answer(&mut desk, no(why));
+                let page = seen(&desk);
+                assert_eq!((&*page.said.title, &*page.said.text), (w::IS_GONE, ""));
+                assert_eq!(page.lines[0].value, "yes");
+                assert!(page.lines[0].press.act != Act::Answer && page.theirs.is_empty());
+                assert_eq!(page.presses.len(), 1, "only the way back");
+            }
         }
     }
 
     #[test]
+    fn what_is_typed_outlives_a_press() {
+        let left = |typed: &str, press: &str, later: &str, items: Vec<Value>| {
+            let mut desk = with_a_message(typed);
+            desk.act(Act::Answer, press);
+            desk.act(Act::Name, later);
+            news(&mut desk, items);
+            answer(&mut desk, Ok(json!({})));
+            let line = seen(&desk).lines.first().map(|line| line.value.to_string());
+            let title = seen(&desk).said.title.to_string();
+            (title, line, says(&desk).to_owned())
+        };
+        let there = || vec![item("v2", "At eight?")];
+        let page = |title: &str, line: &str, says: &str| {
+            (title.to_owned(), Some(line.to_owned()), says.to_owned())
+        };
+        assert_eq!(left("ye", "v2 1", "ye", there()), page("Anna", "ye", ""));
+        assert_eq!(
+            left("ye", "v2 dismiss", "ye", vec![]),
+            page(w::IS_GONE, "ye", "")
+        );
+        let more = left("yes", "v2 reply", "yes, at", there());
+        assert_eq!(more, page("Anna", "yes, at", w::ANSWERED));
+        assert_eq!(
+            left("", "v2 dismiss", "", vec![]),
+            ("laptop".into(), None, String::new())
+        );
+    }
+
+    #[test]
+    fn a_late_answer_changes_no_other_message() {
+        let mut desk = with_a_message("yes");
+        desk.act(Act::Answer, "v2 reply");
+        desk.act(Act::Open, "c");
+        open_the_message(&mut desk);
+        assert_eq!(seen(&desk).said.title, "Bob");
+        answer(&mut desk, Ok(json!({})));
+        assert_eq!(seen(&desk).said.title, "Bob");
+    }
+
+    #[test]
+    fn no_message_without_the_switch() {
+        let off = |desk: &mut Desk, change: fn(&mut Value)| {
+            let mut devices = desk.all["devices"].clone();
+            change(&mut devices);
+            desk.take(Answers(Instant::now(), vec![("devices", devices)]));
+        };
+        for change in [
+            (|all| all["devices"][1]["features"]["notifications-receive"] = json!("off"))
+                as fn(&mut Value),
+            |all| all["devices"][1]["features"]["notifications-receive"] = json!("locked"),
+            |all| all["devices"][1]["features"]["notifications-receive"] = json!("not-built"),
+            |all| all["paused"] = json!(true),
+        ] {
+            let mut desk = with_a_message("ye");
+            off(&mut desk, change);
+            assert!(!desk.all["notifications"].to_string().contains("Anna"));
+            assert!(desk.open == Open::Device("b".into()));
+            assert_eq!(says(&desk), w::CHANGED);
+        }
+        let mut desk = with_a_message("ye");
+        off(&mut desk, |_| {});
+        assert!(matches!(desk.open, Open::Message(_)));
+        desk.lose(Away::Stopped);
+        assert!(!desk.all.to_string().contains("Anna"));
+        assert_eq!(seen(&desk).lines[0].value, "ye");
+    }
+
+    #[test]
     fn a_message_is_safe_to_show() {
-        let desk = with_a_message("one\n\u{202e}two\u{2028}\u{7}\n\nthree");
-        let right = view(&desk.known(), &desk.shown()).right;
-        assert_eq!(right.said.text, "one\ntwo  \n\nthree");
-        let mut all = desk.all.clone();
-        let item = &mut all["notifications"]["items"][0];
-        (item["title"], item["text"]) = (json!("\u{3164}"), json!(""));
-        let known = answers::known(&all, 0);
-        let message = known.devices[0].message.as_ref().unwrap();
+        let mut desk = with_a_message("");
+        let mut bad = item("v2", "one\n\u{202e}two\u{2028}\u{7}\n\nthree");
+        bad["title"] = json!("\u{202e}Anna");
+        bad["app"] = json!("\u{202e}Chat");
+        bad["buttons"] = json!(["\u{202e}Back", "\u{202e}", "“Send”"]);
+        bad["canReply"] = json!(false);
+        news(&mut desk, vec![bad]);
+        desk.act(Act::Open, "b");
+        open_the_message(&mut desk);
+        let page = seen(&desk);
+        assert_eq!(page.said.title, "Anna");
+        assert_eq!(page.said.text, "one\ntwo  \n\nthree");
+        assert_eq!(page.said.from, w::from("Chat", "laptop"));
+        let theirs: Vec<_> = page.theirs.iter().map(|b| (&*b.text, &*b.of)).collect();
+        let (back, send) = (w::stranger("Back"), w::stranger("Send"));
+        assert_eq!(theirs, [(&*back, "v2 1"), (&*send, "v2 3")]);
+        assert!(
+            page.lines.is_empty() && page.presses.len() == 2,
+            "it takes no answer"
+        );
+        let empty = json!({ "n": 2, "device": "b", "app": "\u{202e}Chat", "title": "\u{3164}" });
+        let all = json!({ "notifications": { "items": [empty] } });
+        let message = answers::message(&all, |_| true).unwrap();
         assert_eq!((&*message.title, &*message.text), ("Chat", ""));
     }
 

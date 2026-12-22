@@ -184,8 +184,9 @@ both:
 - `deskweave notifications reply <number>` sends the text that you type as a reply.
 
 The window shows the last one on the page of the phone, if you allow it. "Open" shows all of it, with
-its buttons and a field for your answer. Only Return and "Send" send the answer. If the notification
-has changed or gone meanwhile, nothing is sent, the window says so, and what you typed stays.
+its buttons (in quotes) and a field for your answer. The line at the top says which app on which phone
+it came from. Only Return and "Send" send the answer. If the phone is not connected, or if the
+notification has changed or gone meanwhile, nothing is sent, the window says so, and what you typed stays.
 
 Good to know:
 
