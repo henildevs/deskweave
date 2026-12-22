@@ -55,9 +55,9 @@ def tests_at(commit):
 
 def result(conclusion, jobs):
     """A run that a newer push replaced says nothing about the code, unless a job had failed by then."""
-    if conclusion == "cancelled" and "failure" not in jobs:
-        return "replaced"
-    return "passed" if conclusion == "success" else "failed"
+    if conclusion == "success":
+        return "passed"
+    return "replaced" if "cancelled" in jobs and "failure" not in jobs else "failed"
 
 
 def ci_on_main(commit):
@@ -76,7 +76,8 @@ def ci_on_main(commit):
     path = f"repos/{REPO}/actions/runs/{runs[-1]['id']}/attempts/1"
     first = json.loads(run("gh", "api", path))["conclusion"]
     jobs = json.loads(run("gh", "api", path + "/jobs"))["jobs"]
-    return result(first, [job["conclusion"] for job in jobs]), rows
+    # `all-checks` fails also when the run was only replaced.
+    return result(first, [job["conclusion"] for job in jobs if job["name"] != "all-checks"]), rows
 
 
 def checks(results):
@@ -274,8 +275,9 @@ def self_test():
     assert [e[2] for e in roadmap(text, {"01", "04a"})] == ["done", "started", "open"]
     assert roadmap(text, {"01", "04a", "04b"})[1] == ("04", "Mouse (KVM)", "done")
     assert "http://" not in clean("05: http://a.b") and "www." not in clean("05: ww<w.a.b")
-    assert [result(c, ["success"]) for c in ("success", "cancelled", "timed_out")] == ["passed", "replaced", "failed"]
-    assert result("cancelled", ["failure", "cancelled"]) == "failed"
+    assert result("success", ["success", "skipped"]) == "passed"
+    assert result("cancelled", ["success", "cancelled"]) == result("failure", ["cancelled"]) == "replaced"
+    assert result("cancelled", ["failure", "cancelled"]) == result("startup_failure", []) == "failed"
     assert checks(["SUCCESS", "SKIPPED"]) == "passing" and checks(["SUCCESS", "CANCELLED"]) == "failing"
     assert checks(["SUCCESS", ""]) == "running" and checks([]) == "none yet"
     assert "<" not in clean("01: <img src=x> [a](http://b) | c") and "|" not in clean("a | b")
