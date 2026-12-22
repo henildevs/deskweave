@@ -153,6 +153,9 @@ fn network_change_linux_announces_on_new_dummy_interface() {
             paired_at: 0,
             last_address: Some(address.into()),
             allow: Some(Vec::new()),
+            label: None,
+            colour: None,
+            last_seen: None,
         };
         trust.save(phone).expect("save");
     }

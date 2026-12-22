@@ -1068,6 +1068,7 @@ fn kvm_wayland_wlroots_starts_cleanly_and_stays_single_threaded() {
             reason.contains("no keyboard capability"),
             "expected keyboardless-seat reason, got: {status}"
         );
+        assert_eq!(status["why"], "not_possible");
         assert_eq!(status["lanePort"], 0);
         let cli_status = daemon.run_cli(&["status", "--json"]);
         assert!(
@@ -1160,6 +1161,7 @@ fn without_portal_support_a_wayland_session_says_so() {
     assert_eq!(status["backend"], "none", "{status}");
     let reason = status["reason"].as_str().unwrap_or("");
     assert!(reason.contains("built without portal support"), "{status}");
+    assert_eq!(status["why"], "not_possible");
 }
 
 // The spike of plan 04b: capture relies on XFixes barriers with XI 2.3 events, and the way back on

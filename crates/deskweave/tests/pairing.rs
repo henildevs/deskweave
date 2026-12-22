@@ -463,7 +463,7 @@ fn status_json_reports_ipc_v2_device_id_and_tcp_port() {
     assert!(out.status.success());
     let val: Value =
         serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).expect("valid json");
-    assert_eq!(val["ipc"], 2);
+    assert_eq!(val["ipc"], 3);
     assert_eq!(val["device_id"], a.device_id);
     assert_eq!(val["tcp_port"], a.tcp_port);
     assert_eq!(val["udp_port"], a.udp_port);

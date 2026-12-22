@@ -481,6 +481,9 @@ pub fn capabilities() -> Capabilities {
         paired_at: 0,
         last_address: None,
         allow: Some(ids.map(|id| (*id).to_owned()).collect()),
+        label: None,
+        colour: None,
+        last_seen: None,
     };
     features::Features::default().capabilities(Some(&device))
 }

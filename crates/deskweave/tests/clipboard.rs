@@ -1744,6 +1744,8 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
             note.starts_with("ImgAgainPeer did not fetch the last image.")
         };
         wait_until("a note", not_fetched);
+        let status = d.ipc_call("clipboard", Map::new()).result;
+        assert_eq!(status.expect("status")["why"], "image_failed");
         d.choose("deny", &peer.id, &["clipboard-images"]);
         assert_eq!(notes(), json!([]), "of a device that may not have images");
         d.choose("allow", &peer.id, &["clipboard"]);

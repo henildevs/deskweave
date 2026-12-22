@@ -181,7 +181,7 @@ fn status_and_status_json() {
     let json_line = String::from_utf8(out.stdout).expect("utf8 json");
     let val: Value = serde_json::from_str(json_line.trim()).expect("valid json");
     assert_eq!(val["version"], "0.1.0");
-    assert_eq!(val["ipc"], 2);
+    assert_eq!(val["ipc"], 3);
     assert_eq!(val["pid"], pid);
     assert!(val["uptime_ms"].is_u64());
 }
@@ -347,7 +347,7 @@ fn multiple_requests_and_errors_on_one_connection() {
     assert_eq!(r3.id, 2);
     assert!(r3.ok);
     // PLAN-QUESTION: See status_and_status_json above regarding IPC_VERSION = 2.
-    assert_eq!(r3.result.expect("result")["ipc"], 2);
+    assert_eq!(r3.result.expect("result")["ipc"], 3);
 }
 
 #[test]

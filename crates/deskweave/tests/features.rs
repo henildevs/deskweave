@@ -212,6 +212,8 @@ fn a_policy_locks_features_off() {
     }
     let (_, list) = cli(&d, "features");
     assert!(list.starts_with("clipboard     (locked off)\n"), "{list}");
+    let refusal = d.ipc_call("files", Map::new()).error.expect("an error");
+    assert_eq!(refusal.why.as_deref(), Some("policy_locked"));
     let (_, list) = cli(&d, &format!("allow {ID}"));
     assert!(
         list.ends_with("Nothing can be allowed here: deskweave features"),
@@ -307,7 +309,10 @@ fn a_policy_that_cannot_be_trusted_locks_everything() {
     let d = DaemonGuard::start_in(tmp, opts);
     let list = d.ipc_call("features", Map::new()).result.expect("features");
     for entry in list["features"].as_array().expect("list") {
-        assert!(["locked", "not-built"].contains(&entry["state"].as_str().expect("state")));
+        let state = entry["state"].as_str().expect("state");
+        assert!(["locked", "not-built"].contains(&state));
+        let why = (state == "locked").then_some("policy_unreadable");
+        assert_eq!(entry["why"], json!(why));
     }
     assert!(d.stderr_text().contains("every feature is off: the policy"));
 }
