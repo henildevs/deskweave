@@ -488,6 +488,7 @@ async fn change_rights(
     #[cfg(feature = "clipboard")]
     let mut lost_images = false;
     let mut closed = Vec::new();
+    let mut broken_off = false;
     let mut notes = {
         let mut reg = app.link_ctx.registry.borrow_mut();
         let had = |reg: &Registry, device: &String| {
@@ -496,7 +497,7 @@ async fn change_rights(
         };
         let before: Vec<_> = devices.iter().map(|device| had(&reg, device)).collect();
         // From here on the gate is closed, or open.
-        let mut notes = change(&mut reg)?;
+        let notes = change(&mut reg)?;
         for (device, before) in devices.iter().zip(before) {
             #[cfg(feature = "files")]
             let is_busy = app.files.as_ref().is_ok_and(|files| files.is_busy(device));
@@ -510,16 +511,17 @@ async fn change_rights(
             reg.take_away(device, &lost);
             // Before anything waits: until its link ends, a mouse on the lane still works.
             let address = reg.close_outdated_link(device);
-            if address.is_some() && is_busy {
-                let msg = "files were on their way; the rest may not arrive: deskweave files";
-                notes.push(Reason::new("broken_off", msg));
-            }
+            broken_off |= address.is_some() && is_busy;
             closed.push((device.clone(), address));
         }
         reg.changes.mark(changes::DEVICES);
         notes
     };
     let closed_at = Instant::now();
+    if broken_off {
+        let msg = "files were on their way; they may not arrive";
+        notes.push(Reason::new("broken_off", msg));
+    }
 
     let sections = ids.iter().filter_map(|id| features::find(id).ok());
     let sections: Vec<_> = sections.map(|f| f.section).collect();
