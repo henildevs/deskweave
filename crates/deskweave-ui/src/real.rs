@@ -186,7 +186,9 @@ fn one() {
         until("nothing is paired", |d| {
             d.pending == 0 && !entries(&d.all).any(|e| e["paired"] == true)
         });
-        assert!(look(|d| matches!(step(&d.open), Step::Differs(..))));
+        until("it is certain", |d| {
+            matches!(step(&d.open), Step::Differs(_, true))
+        });
 
         // Escape is a no as well.
         wait_for("gone 1");

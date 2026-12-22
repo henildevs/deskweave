@@ -30,6 +30,7 @@ pub const PHONE_INSTEAD: &str = "Connect a phone instead";
 pub const THERE_IT_IS: &str = "There it is.";
 pub const FOUND: &str = "Found in your network.";
 pub const CONNECT: &str = "Connect";
+pub const SEE_IT: &str = "Look";
 pub const LOOK_AGAIN: &str = "Look again";
 pub const SAME_CODE: &str = "Do both show this code?";
 pub const YES_SAME: &str = "Yes, the same";
@@ -417,6 +418,9 @@ pub fn forget(it: &str) -> String {
 }
 pub fn comes_back(it: &str) -> String {
     format!("Connected. Waiting for {} to come back.", the(it))
+}
+pub fn wants(it: &str) -> String {
+    format!("A device that calls itself {it} wants to connect.")
 }
 pub fn forgotten(it: &str) -> String {
     format!("{} is forgotten", start(&the(it)))

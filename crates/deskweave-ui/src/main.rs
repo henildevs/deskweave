@@ -325,6 +325,13 @@ impl Desk {
         }
     }
 
+    /// Another device wants to connect with this one.
+    fn asking(&self) -> Option<Value> {
+        let asks =
+            |d: &&Value| d["pair_state"] == "requested_by_peer" && d["verification"].is_string();
+        entries(&self.all).find(asks).cloned()
+    }
+
     /// Connecting goes on by itself when something was answered here or there.
     fn follow(&mut self) {
         use Step::*;
@@ -333,14 +340,15 @@ impl Desk {
         }
         let all = &self.all;
         let is_waiting = |d: &&Value| d["verification"].is_string();
-        let asks = |d: &&Value| d["pair_state"] == "requested_by_peer" && is_waiting(d);
-        let asking = entries(all).find(asks).cloned();
-        if let Some(device) = asking
-            && !matches!(
-                &self.open,
-                Open::Pair(Code(..) | Waiting(..) | What(_) | There(_) | Try(_))
-            )
-        {
+        // Only from here: elsewhere somebody may be typing. There a line on top says it.
+        let is_free = match &self.open {
+            Open::Map => true,
+            Open::Pair(step) => {
+                !matches!(step, Code(..) | Waiting(..) | What(_) | There(_) | Try(_))
+            }
+            _ => false,
+        };
+        if is_free && let Some(device) = self.asking() {
             self.asked = false;
             return self.code(device);
         }
@@ -686,6 +694,12 @@ impl Desk {
 
     /// Looks again. The one that was found was not the right one, or the address gets another try.
     fn look(&mut self, found: String) {
+        if let Some(device) = self.asking()
+            && !matches!(self.open, Open::Pair(_))
+        {
+            self.asked = false;
+            return self.code(device);
+        }
         if let Open::Pair(Step::Stopped(.., Some(typed))) = &self.open
             && !typed.is_empty()
         {
@@ -972,7 +986,13 @@ impl Desk {
             None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
                 Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
             }
-            None => None,
+            None => self
+                .asking()
+                .filter(|_| !matches!(self.open, Open::Pair(_)))
+                .map(|device| Problem {
+                    press: answers::press(w::SEE_IT, Act::Look, ""),
+                    ..bar(w::wants(&answers::text(&device["name"])), "", "")
+                }),
         };
         known
     }
@@ -1142,6 +1162,28 @@ mod tests {
             assert!(matches!(&desk.open, Open::Pair(Step::Code(..))) && !desk.asked);
             assert!(desk.tried.is_empty());
         }
+    }
+
+    #[test]
+    fn a_request_does_not_replace_a_page_where_somebody_types() {
+        let mut desk = desk(Step::Looking, asks("9B4F21C7"));
+        let pages = [
+            Open::Settings,
+            Open::Edit("a".into()),
+            Open::Device("a".into()),
+        ];
+        for page in pages {
+            desk.open = page.clone();
+            desk.follow();
+            assert!(desk.open == page);
+            let bar = desk.known().bar.expect("a line on top");
+            assert_eq!(bar.text, w::wants("laptop"));
+            desk.act(bar.press.act, &bar.press.of);
+            assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
+        }
+        desk.open = Open::Map;
+        desk.follow();
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(..))));
     }
 
     #[test]
