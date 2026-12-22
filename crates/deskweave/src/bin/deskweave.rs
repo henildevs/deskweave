@@ -246,8 +246,8 @@ fn meant<'a>(devices: &'a [Value], cmd: &str, word: &str) -> Vec<&'a Value> {
 
 /// The ID of the one that is meant. What fits none goes to the daemon as it is, which says what is
 /// wrong.
-fn device_id(sock_path: &Path, cmd: &str, word: &str) -> Result<String, ExitCode> {
-    match meant(&all_devices(sock_path)?, cmd, word)[..] {
+fn device_id(devices: &[Value], cmd: &str, word: &str) -> Result<String, ExitCode> {
+    match meant(devices, cmd, word)[..] {
         [] => Ok(word.to_owned()),
         [dev] => Ok(text(dev, "id").to_owned()),
         ref several => Err(ambiguous(SAME_NAME, several)),
@@ -493,9 +493,7 @@ fn may_line(dev: &Value) -> String {
 fn handle<'a>(devices: &[Value], dev: &'a Value) -> &'a str {
     let (name, id) = (text(dev, "name"), text(dev, "id"));
     let is_plain = name.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+        && !name.contains(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'));
     if is_plain && means(devices, name, id) {
         name
     } else {
@@ -535,10 +533,11 @@ fn cmd_choice(
     device: &str,
     words: &[&str],
 ) -> Result<ExitCode, ExitCode> {
-    let id = device_id(sock_path, cmd, device)?;
+    let devices = all_devices(sock_path)?;
+    let id = device_id(&devices, cmd, device)?;
     if cmd == "allow"
         && words.is_empty()
-        && let Some(choices) = choices(&all_devices(sock_path)?, &id)
+        && let Some(choices) = choices(&devices, &id)
     {
         println!("{choices}");
         return Ok(ExitCode::SUCCESS);
@@ -549,8 +548,14 @@ fn cmd_choice(
     let name = text(&entry, "name");
     if cmd == "deny" {
         println!("{name} may no longer:");
-        for line in denied(&entry, words) {
-            println!("  {line}");
+        for word in words {
+            match WORDS
+                .iter()
+                .find(|w| w.word == *word || w.features == [*word])
+            {
+                Some(w) => println!("  {:<13} {}", w.word, w.text),
+                None => println!("  {word}"),
+            }
         }
         match may_use(&entry) {
             may if may.is_empty() => println!("It may do nothing now."),
@@ -566,9 +571,8 @@ fn cmd_choice(
                 "    Copied text goes to it by itself. From it, tap \"Send clipboard\" in the app."
             );
         }
-        if let Some(words) = entry["notThere"].as_array()
-            && words.contains(&json!(w.word))
-        {
+        let mut not_there = entry["notThere"].as_array().into_iter().flatten();
+        if not_there.any(|word| word == w.word) {
             println!(
                 "    {name} does not allow this yet. {}",
                 what_to_do_there(&entry, w.word)
@@ -578,7 +582,7 @@ fn cmd_choice(
             let kvm = call_daemon(sock_path, "kvm", Map::new()).unwrap_or_default();
             let mut places = kvm["neighbours"].as_object().into_iter().flatten();
             if !places.any(|(_, placed)| *placed == entry["id"]) {
-                let device = handle(&all_devices(sock_path)?, &entry).to_owned();
+                let device = handle(&devices, &entry);
                 println!("    Say where it is (left, right, top or bottom), for example:");
                 let edge = free_edge(&kvm["neighbours"]);
                 println!("    deskweave kvm place {device} {edge}");
@@ -604,22 +608,6 @@ fn what_to_do_there(dev: &Value, word: &str) -> String {
         same => same,
     };
     format!("If it has Deskweave, allow it there too, with the word {there}.")
-}
-
-/// What was taken away: a word if nothing of it is left, else the ID.
-fn denied(entry: &Value, words: &[&str]) -> Vec<String> {
-    let mut lines = Vec::new();
-    for w in WORDS {
-        let ids = w.features.iter().filter(|id| words.contains(id));
-        let ids: Vec<&str> = ids.copied().collect();
-        let is_left = allowed(entry).any(|(left, _)| left.word == w.word);
-        if words.contains(&w.word) || (!ids.is_empty() && !is_left) {
-            lines.push(format!("{:<13} {}", w.word, w.text));
-        } else {
-            lines.extend(ids.into_iter().map(str::to_owned));
-        }
-    }
-    lines
 }
 
 /// For the switches of older versions, which counted for all devices.
@@ -806,7 +794,7 @@ fn cmd_send(sock_path: &Path, args: &[&str]) -> ExitCode {
             }
         }
     }
-    let id = match device_id(sock_path, "send", device) {
+    let id = match all_devices(sock_path).and_then(|all| device_id(&all, "send", device)) {
         Ok(id) => id,
         Err(code) => return code,
     };
@@ -1077,11 +1065,8 @@ fn who_may(result: &Value, devices: &[Value]) -> Option<String> {
             lines.push(format!("{:<13} ({})", w.word, blocked[0].1));
             continue;
         }
-        let is_offered = |d: &&Value| {
-            let offers = d["offers"].as_array();
-            offers.is_some_and(|offers| offers.contains(&json!(w.word)))
-        };
-        if !paired.iter().any(is_offered) {
+        let mut offers = paired.iter().filter_map(|d| d["offers"].as_array());
+        if !offers.any(|words| words.iter().any(|word| word == w.word)) {
             fits_none.push(w.word);
             continue;
         }
@@ -1089,12 +1074,8 @@ fn who_may(result: &Value, devices: &[Value]) -> Option<String> {
             let (_, note) = allowed(d).find(|(word, _)| word.word == w.word)?;
             Some(name(d) + &note)
         });
-        let who: Vec<String> = who.collect();
-        let who = if who.is_empty() {
-            "(off)".to_owned()
-        } else {
-            who.join(", ")
-        };
+        let who = who.collect::<Vec<_>>().join(", ");
+        let who = if who.is_empty() { "(off)" } else { &who };
         let mut line = format!("{:<13} {who}", w.word);
         for (id, why) in blocked {
             line += &format!("; {id} is {why}");
@@ -1278,15 +1259,14 @@ fn main() -> ExitCode {
         },
         ["kvm", "place", device @ .., edge] if !device.is_empty() => {
             let place = |p: PathBuf| {
-                let place =
-                    json!({ "device": device_id(&p, "place", &device.join(" "))?, "edge": edge });
+                let place = json!({ "device": device_id(&all_devices(&p)?, "place", &device.join(" "))?, "edge": edge });
                 Ok(cmd_kvm(&p, Some(("place", place))))
             };
             sock_path().and_then(place).unwrap_or_else(|code| code)
         }
         ["kvm", "unplace", device @ ..] if !device.is_empty() => {
             let unplace = |p: PathBuf| {
-                let id = device_id(&p, "unplace", &device.join(" "))?;
+                let id = device_id(&all_devices(&p)?, "unplace", &device.join(" "))?;
                 Ok(cmd_kvm(&p, Some(("unplace", json!(id)))))
             };
             sock_path().and_then(unplace).unwrap_or_else(|code| code)
@@ -1373,19 +1353,6 @@ mod tests {
             .split_once("With a phone:")
             .expect("the phone is last");
         assert!(!all.contains("notifications") && phone.contains("notifications reply"));
-    }
-
-    #[test]
-    fn what_was_taken_away() {
-        let entry = json!({ "features": { "clipboard": "on", "clipboard-images": "off" } });
-        let files = "files         send it files and links, and receive them";
-        let control = "control       use this mouse and keyboard on it";
-        assert_eq!(denied(&entry, &["clipboard-images"]), ["clipboard-images"]);
-        assert_eq!(denied(&entry, &["files", "files-send", "files"]), [files]);
-        assert_eq!(
-            denied(&entry, &["kvm-send", "files-send"]),
-            [files, control]
-        );
     }
 
     #[test]

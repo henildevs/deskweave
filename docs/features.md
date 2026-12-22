@@ -25,12 +25,13 @@ deskweave feature off files                     # no device may use it any more
   paired device.
 - After pairing, Deskweave offers only what fits the kind of device: phone or computer. Everything
   is offered for any other kind. This is only a proposal: you can allow every word to every device.
-- `allow` tells you if the other device does not allow it yet, as far as it can see that, and the
-  word to type there. For `control` that is `be-controlled`, and the other way round.
+- `allow` tells you if the other device does not allow it yet, as far as it can see that. If the
+  other one is a computer with Deskweave, it also tells you the word to type there: for `control`
+  that is `be-controlled`, and the other way round.
 - With a phone, copied text goes to it by itself. To send text from it, tap "Send clipboard" in the
   KDE Connect app.
 - Lines to copy have the name of the device only if it is a simple one and no other device has it.
-  Else they have the start of its ID.
+  Else they have its ID, or the start of it.
 - Unpairing forgets the choice. A device that is paired again starts with nothing.
 - `deskweave allow <device> be-controlled` is a big step: that device can then type here. Allow it
   only for a computer of your own.
