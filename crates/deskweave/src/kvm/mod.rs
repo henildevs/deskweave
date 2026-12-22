@@ -4,6 +4,7 @@ pub mod lane;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod receiver;
+pub mod service;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(target_os = "linux")]
@@ -36,7 +37,7 @@ const MAX_EVENTS_PER_TLS_PACKET: usize = 256;
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
-/// Requests to the daemon's main loop, which owns the [`KvmManager`].
+/// Requests to the task that owns the [`KvmManager`].
 pub enum KvmCtl {
     Status(oneshot::Sender<Value>),
     SetReceive {
@@ -115,10 +116,10 @@ impl Backend {
         #[cfg(target_os = "macos")]
         {
             match macos::MacosBackend::open().await {
-                Ok(b) => return Self::Macos(b),
+                Ok(b) => Self::Macos(b),
                 Err(reason) => {
                     warn!("kvm: backend unavailable: {reason}");
-                    return Self::None { reason };
+                    Self::None { reason }
                 }
             }
         }
@@ -202,6 +203,8 @@ impl Backend {
     pub async fn shutdown(self) {
         let closed = async {
             match self {
+                #[cfg(target_os = "linux")]
+                Self::X11(b) => b.shutdown(),
                 #[cfg(target_os = "linux")]
                 Self::Wayland(b) => b.shutdown().await,
                 #[cfg(target_os = "macos")]

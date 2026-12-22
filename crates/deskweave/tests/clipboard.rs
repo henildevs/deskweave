@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#![cfg(feature = "clipboard")]
+
 mod common;
 
 use std::fs;
@@ -871,6 +873,9 @@ fn clipboard_command_and_cli_persist_config() {
     );
     let q = d2.ipc_call("clipboard", Map::new()).result.expect("query");
     assert_eq!(q["sync"], true);
+    if clipboard_mode().is_some() {
+        assert_ne!(q["backend"], "none", "a saved setting starts the clipboard");
+    }
     assert_eq!(q["sendConcealed"], true);
     assert_eq!(q["images"], true);
     assert_eq!(q["maxImageMB"], 10);
@@ -895,6 +900,15 @@ fn clipboard_command_and_cli_persist_config() {
     assert_eq!(raw2["clipboard"]["images"], false);
     assert_eq!(raw2["clipboard"]["maxImageMB"], 10);
     assert_eq!(raw2["extraField"]["k"], "v");
+
+    // What cannot be saved is not turned on.
+    fs::remove_file(&cfg_path).expect("remove config");
+    fs::create_dir(&cfg_path).expect("a directory in its place");
+    let mut images = Map::new();
+    images.insert("images".to_owned(), json!(true));
+    assert!(!d2.ipc_call("clipboard", images).ok);
+    let q = d2.ipc_call("clipboard", Map::new()).result.expect("query");
+    assert_eq!(q["images"], false);
     d2.stop();
 }
 

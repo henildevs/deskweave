@@ -11,6 +11,7 @@ use ring::digest;
 use crate::identity::DEFAULT_MAX_IMAGE_MB;
 use crate::packet::{self, Packet};
 
+pub mod controller;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "linux")]
@@ -342,10 +343,10 @@ impl Backend {
         #[cfg(target_os = "macos")]
         {
             match macos::MacosBackend::open(image_cfg) {
-                Ok(b) => return Self::Macos(b),
+                Ok(b) => Self::Macos(b),
                 Err(reason) => {
                     warn!("clipboard: backend unavailable: {reason}");
-                    return Self::None { reason };
+                    Self::None { reason }
                 }
             }
         }

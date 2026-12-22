@@ -542,6 +542,16 @@ mod tests {
         );
     }
 
+    // An install from before the switch existed must still find other computers.
+    #[test]
+    fn mdns_is_on_without_a_setting() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        fs::write(tmp.path().join("config.json"), r#"{"deviceName":"Desk"}"#).expect("write");
+        let (_, loaded) =
+            load_or_create_with_config(&tmp.path().join("data"), tmp.path()).expect("load");
+        assert!(loaded.mdns);
+    }
+
     #[test]
     fn clipboard_config_preserves_unknown_fields_and_mode_0600() {
         let tmp = tempfile::Builder::new()
@@ -558,6 +568,7 @@ mod tests {
         .expect("write cfg");
 
         let (_, loaded) = load_or_create_with_config(&data, &cfg).expect("load");
+        assert!(!loaded.mdns);
         assert!(!loaded.clipboard.sync);
         assert!(!loaded.clipboard.send_concealed);
         assert!(!loaded.clipboard.images);

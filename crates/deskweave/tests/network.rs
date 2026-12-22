@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#![cfg(feature = "mdns")]
+
 mod common;
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};

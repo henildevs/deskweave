@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fs::{self, Permissions};
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -18,24 +17,25 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UdpSocket, UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
-#[cfg(target_os = "macos")]
-use tokio::sync::watch;
-use tokio::sync::{mpsc, oneshot};
-use tokio::task::{JoinHandle, LocalSet};
+use tokio::task::LocalSet;
 
-use crate::clipboard::{self, Backend as ClipboardBackend};
-use crate::devices::{ClipboardEvent, KvmEvent, LinkMsg, Registry};
+#[cfg(feature = "clipboard")]
+use crate::clipboard::controller::ClipboardController;
+use crate::devices::{LinkMsg, Registry};
 use crate::discovery;
 use crate::fsutil;
 use crate::identity;
-use crate::kvm::{self, KvmCtl, KvmManager};
+#[cfg(feature = "kvm")]
+use crate::kvm::service::KvmService;
 use crate::link::{self, LinkContext, ReadLine, read_line_limited};
-use crate::mdns::{self, MdnsService};
+#[cfg(feature = "mdns")]
+use crate::mdns::{self, Mdns};
 use crate::netif::{self, Adapter};
 use crate::netwatch;
 use crate::packet::{self, Packet};
 use crate::pairing::PairState;
-use crate::payload::{self, PayloadLimits, PayloadState};
+#[cfg(feature = "clipboard")]
+use crate::payload::PayloadLimits;
 use crate::tls;
 use crate::trust::TrustStore;
 
@@ -47,10 +47,12 @@ const DEFAULT_PAIR_TIMEOUT_MS: u64 = 30_000;
 struct DaemonConfig {
     tcp_port: Option<u16>,
     udp_port: u16,
+    #[cfg(feature = "mdns")]
     mdns_port: u16,
     discovery_targets_override: Option<Vec<SocketAddr>>,
     test_mode: bool,
     pair_timeout: Duration,
+    #[cfg(feature = "clipboard")]
     payload_limits: PayloadLimits,
 }
 
@@ -70,6 +72,7 @@ fn parse_env_config() -> Result<DaemonConfig, String> {
         _ => packet::UDP_PORT,
     };
 
+    #[cfg(feature = "mdns")]
     let mdns_port = match std::env::var("DESKWEAVE_MDNS_PORT") {
         Ok(val) if !val.is_empty() => val
             .parse::<u16>()
@@ -108,15 +111,18 @@ fn parse_env_config() -> Result<DaemonConfig, String> {
         DEFAULT_PAIR_TIMEOUT_MS
     };
 
+    #[cfg(feature = "clipboard")]
     let payload_limits = PayloadLimits::from_env(test_mode)?;
 
     Ok(DaemonConfig {
         tcp_port,
         udp_port,
+        #[cfg(feature = "mdns")]
         mdns_port,
         discovery_targets_override,
         test_mode,
         pair_timeout: Duration::from_millis(pair_timeout_ms),
+        #[cfg(feature = "clipboard")]
         payload_limits,
     })
 }
@@ -185,395 +191,24 @@ impl ShutdownSignal {
     }
 }
 
-enum ClipboardCmd {
-    Text(String),
-    Image(Vec<u8>),
-}
-
-struct ClipboardController {
-    sync: Rc<RefCell<clipboard::Sync>>,
-    max_image_mb: Cell<u32>,
-    image_cfg: clipboard::SharedImageConfig,
-    payload_state: Rc<PayloadState>,
-    backend_name: RefCell<&'static str>,
-    backend_reason: RefCell<Option<String>>,
-    cmd_tx: RefCell<Option<mpsc::UnboundedSender<ClipboardCmd>>>,
-    #[cfg(target_os = "macos")]
-    peer_active_tx: RefCell<Option<watch::Sender<bool>>>,
-    reader_task: RefCell<Option<JoinHandle<()>>>,
-}
-
-impl ClipboardController {
-    fn new(cfg: identity::ClipboardConfig, payload_state: Rc<PayloadState>) -> Self {
-        let max_bytes = clipboard::max_image_bytes_from_mb(cfg.max_image_mb);
-        Self {
-            sync: Rc::new(RefCell::new(clipboard::Sync::new_with_images(
-                cfg.sync,
-                cfg.send_concealed,
-                cfg.images,
-                max_bytes,
-            ))),
-            max_image_mb: Cell::new(cfg.max_image_mb),
-            image_cfg: Rc::new(Cell::new((cfg.images, max_bytes))),
-            payload_state,
-            backend_name: RefCell::new("none"),
-            backend_reason: RefCell::new(if cfg.sync {
-                None
-            } else {
-                Some("sync off".to_owned())
-            }),
-            cmd_tx: RefCell::new(None),
-            #[cfg(target_os = "macos")]
-            peer_active_tx: RefCell::new(None),
-            reader_task: RefCell::new(None),
-        }
-    }
-
-    fn config(&self) -> identity::ClipboardConfig {
-        let s = self.sync.borrow();
-        identity::ClipboardConfig {
-            sync: s.sync_enabled(),
-            send_concealed: s.send_concealed(),
-            images: s.images_enabled(),
-            max_image_mb: self.max_image_mb.get(),
-        }
-    }
-
-    fn sync_enabled(&self) -> bool {
-        self.sync.borrow().sync_enabled()
-    }
-
-    fn images_enabled(&self) -> bool {
-        self.sync.borrow().images_enabled()
-    }
-
-    fn backend_name(&self) -> &'static str {
-        *self.backend_name.borrow()
-    }
-
-    fn status_json(&self) -> Value {
-        let cfg = self.config();
-        let backend = *self.backend_name.borrow();
-        let mut obj = json!({
-            "sync": cfg.sync,
-            "sendConcealed": cfg.send_concealed,
-            "images": cfg.images,
-            "maxImageMB": cfg.max_image_mb,
-            "backend": backend,
-        });
-        if backend == "none"
-            && let Some(ref reason) = *self.backend_reason.borrow()
-            && let Some(map) = obj.as_object_mut()
-        {
-            map.insert("reason".to_owned(), json!(reason));
-        }
-        obj
-    }
-
-    fn start_backend(&self, link_ctx: &Rc<LinkContext>) {
-        if self.reader_task.borrow().is_some() {
-            return;
-        }
-        let backend = ClipboardBackend::open(Rc::clone(&self.image_cfg));
-        let name = backend.name();
-        let reason = backend.reason().map(str::to_owned);
-        *self.backend_name.borrow_mut() = name;
-        *self.backend_reason.borrow_mut() = reason;
-        if name == "none" {
-            return;
-        }
-
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<ClipboardCmd>();
-        *self.cmd_tx.borrow_mut() = Some(cmd_tx);
-
-        #[cfg(target_os = "macos")]
-        let peer_active_rx = {
-            let active = link_ctx.registry.borrow().has_connected_clipboard_peer();
-            let (tx, rx) = watch::channel(active);
-            *self.peer_active_tx.borrow_mut() = Some(tx);
-            rx
-        };
-
-        let sync = Rc::clone(&self.sync);
-        let ctx = Rc::clone(link_ctx);
-        let payload_state = Rc::clone(&self.payload_state);
-        let handle = tokio::task::spawn_local(run_clipboard_backend(
-            backend,
-            sync,
-            ctx,
-            payload_state,
-            cmd_rx,
-            #[cfg(target_os = "macos")]
-            peer_active_rx,
-        ));
-        *self.reader_task.borrow_mut() = Some(handle);
-    }
-
-    fn stop_backend(&self) {
-        self.cmd_tx.borrow_mut().take();
-        #[cfg(target_os = "macos")]
-        self.peer_active_tx.borrow_mut().take();
-        if let Some(handle) = self.reader_task.borrow_mut().take() {
-            handle.abort();
-        }
-        *self.backend_name.borrow_mut() = "none";
-        *self.backend_reason.borrow_mut() = Some("sync off".to_owned());
-    }
-
-    fn apply_settings(&self, new_cfg: identity::ClipboardConfig, link_ctx: &Rc<LinkContext>) {
-        let was_enabled = self.sync.borrow().sync_enabled();
-        let max_bytes = clipboard::max_image_bytes_from_mb(new_cfg.max_image_mb);
-        {
-            let mut s = self.sync.borrow_mut();
-            s.set_sync(new_cfg.sync);
-            s.set_send_concealed(new_cfg.send_concealed);
-            s.set_images(new_cfg.images);
-            s.set_max_image_bytes(max_bytes);
-        }
-        self.max_image_mb.set(new_cfg.max_image_mb);
-        self.image_cfg.set((new_cfg.images, max_bytes));
-        if new_cfg.sync && (!was_enabled || self.reader_task.borrow().is_none()) {
-            self.start_backend(link_ctx);
-        } else if !new_cfg.sync && (was_enabled || self.reader_task.borrow().is_some()) {
-            self.stop_backend();
-        }
-    }
-
-    fn send_to_backend(&self, text: String) {
-        if let Some(ref tx) = *self.cmd_tx.borrow() {
-            let _ = tx.send(ClipboardCmd::Text(text));
-        }
-    }
-
-    fn update_peer_active(&self, registry: &Rc<RefCell<Registry>>) {
-        #[cfg(target_os = "macos")]
-        if let Some(ref tx) = *self.peer_active_tx.borrow() {
-            let active = registry.borrow().has_connected_clipboard_peer();
-            tx.send_if_modified(|cur| {
-                if *cur == active {
-                    false
-                } else {
-                    *cur = active;
-                    true
-                }
-            });
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = registry;
-    }
-
-    fn handle_event(&self, ev: ClipboardEvent, link_ctx: &Rc<LinkContext>) {
-        match ev {
-            ClipboardEvent::Incoming { content } => {
-                let to_set = self.sync.borrow_mut().on_remote(&content);
-                if let Some(text) = to_set {
-                    self.send_to_backend(text);
-                }
-            }
-            ClipboardEvent::IncomingConnect { content, timestamp } => {
-                let to_set = self
-                    .sync
-                    .borrow_mut()
-                    .on_remote_connect(&content, timestamp);
-                if let Some(text) = to_set {
-                    self.send_to_backend(text);
-                }
-            }
-            ClipboardEvent::IncomingFile {
-                device_id,
-                peer_ip,
-                cert_der,
-                packet,
-            } => {
-                let (should_fetch, max_bytes) = {
-                    let s = self.sync.borrow();
-                    let filename = packet.body_str("filename").unwrap_or("");
-                    (s.should_fetch_image(filename), s.max_image_bytes())
-                };
-                if !should_fetch {
-                    return;
-                }
-                let client_cfg = Arc::clone(&link_ctx.client_cfg);
-                let limits = self.payload_state.limits;
-                let sync = Rc::clone(&self.sync);
-                let cmd_tx = self.cmd_tx.borrow().clone();
-                tokio::task::spawn_local(async move {
-                    let bytes = match payload::fetch(
-                        client_cfg, peer_ip, &cert_der, &packet, max_bytes, &limits,
-                    )
-                    .await
-                    {
-                        Ok(b) => b,
-                        Err(e) => {
-                            debug!("clipboard: image fetch from {device_id} failed: {e}");
-                            return;
-                        }
-                    };
-                    let byte_len = bytes.len();
-                    let to_set = sync.borrow_mut().on_remote_image(bytes);
-                    if let Some(png) = to_set {
-                        clipboard::log_received_image(byte_len, &device_id);
-                        if let Some(tx) = cmd_tx {
-                            let _ = tx.send(ClipboardCmd::Image(png));
-                        }
-                    }
-                });
-            }
-            ClipboardEvent::PeerReady(dev_id) => {
-                let pkt = self.sync.borrow().on_link();
-                if let Some(pkt) = pkt {
-                    let content_len = pkt.body_str("content").map_or(0, str::len);
-                    if link_ctx
-                        .registry
-                        .borrow()
-                        .send_to_peer_if_capable(&dev_id, &pkt)
-                    {
-                        clipboard::log_sent(content_len, &[dev_id]);
-                    }
-                }
-                self.update_peer_active(&link_ctx.registry);
-            }
-            ClipboardEvent::PeersChanged => {
-                self.update_peer_active(&link_ctx.registry);
-            }
-        }
-    }
-}
-
-fn handle_local_change(
-    change: clipboard::Change,
-    sync: &Rc<RefCell<clipboard::Sync>>,
-    link_ctx: &Rc<LinkContext>,
-    payload_state: &Rc<PayloadState>,
-) {
-    if let Some(text) = change.text {
-        let pkt = sync
-            .borrow_mut()
-            .on_local_change(&text, change.concealed, packet::now_millis());
-        if let Some(pkt) = pkt {
-            let sent = link_ctx.registry.borrow().send_to_capable_peers(&pkt);
-            clipboard::log_sent(text.len(), &sent);
-        }
-    } else if let Some(png) = change.image_png {
-        let offered =
-            sync.borrow_mut()
-                .on_local_image(&png, change.concealed, packet::now_millis());
-        if let Some((pkt, bytes)) = offered {
-            let peers = link_ctx
-                .registry
-                .borrow()
-                .capable_peers(packet::TYPE_CLIPBOARD_FILE);
-            for (peer_id, peer_ip, cert_der, tx) in peers {
-                let server_cfg = Arc::clone(&link_ctx.server_cfg);
-                let ps = Rc::clone(payload_state);
-                let pkt_clone = pkt.clone();
-                let bytes_clone = Rc::clone(&bytes);
-                let byte_len = bytes.len();
-                tokio::task::spawn_local(async move {
-                    let target = payload::OfferTarget {
-                        peer_ip,
-                        cert_der,
-                        tx,
-                    };
-                    match payload::offer(server_cfg, &ps, target, pkt_clone, bytes_clone).await {
-                        Ok(()) => {
-                            clipboard::log_sent_image(byte_len, &[peer_id]);
-                        }
-                        Err(e) => {
-                            debug!("clipboard: image offer to {peer_id} failed: {e}");
-                        }
-                    }
-                });
-            }
-        }
-    }
-}
-
-async fn run_clipboard_backend(
-    mut backend: ClipboardBackend,
-    sync: Rc<RefCell<clipboard::Sync>>,
-    link_ctx: Rc<LinkContext>,
-    payload_state: Rc<PayloadState>,
-    mut cmd_rx: mpsc::UnboundedReceiver<ClipboardCmd>,
-    #[cfg(target_os = "macos")] mut peer_active_rx: watch::Receiver<bool>,
-) {
-    #[cfg(target_os = "macos")]
-    loop {
-        let active = *peer_active_rx.borrow();
-        if !active {
-            backend.reset_poll_interval();
-        }
-        tokio::select! {
-            change = backend.next_change(), if active => {
-                handle_local_change(change, &sync, &link_ctx, &payload_state);
-            }
-            msg = cmd_rx.recv() => {
-                match msg {
-                    Some(ClipboardCmd::Text(text)) => backend.set_text(&text),
-                    Some(ClipboardCmd::Image(png)) => backend.set_image(&png),
-                    None => break,
-                }
-            }
-            res = peer_active_rx.changed() => {
-                if res.is_err() {
-                    break;
-                }
-            }
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    loop {
-        tokio::select! {
-            change = backend.next_change() => {
-                handle_local_change(change, &sync, &link_ctx, &payload_state);
-            }
-            msg = cmd_rx.recv() => {
-                match msg {
-                    Some(ClipboardCmd::Text(text)) => backend.set_text(&text),
-                    Some(ClipboardCmd::Image(png)) => backend.set_image(&png),
-                    None => break,
-                }
-            }
-        }
-    }
-}
-
 struct AppState {
     started: Instant,
+    // Only features save settings, and a build may have none.
+    #[cfg_attr(not(any(feature = "clipboard", feature = "kvm")), allow(dead_code))]
     config_dir: PathBuf,
     tcp_port: u16,
     udp_port: u16,
     adapters: Rc<RefCell<Vec<Adapter>>>,
     extra_targets: Vec<SocketAddrV4>,
     discovery_targets_override: Option<Vec<SocketAddr>>,
-    mdns_enabled: bool,
+    #[cfg(feature = "mdns")]
+    mdns: Option<Mdns>,
     udp_socket: Rc<UdpSocket>,
     link_ctx: Rc<LinkContext>,
-    clipboard: ClipboardController,
-    kvm_ctl_tx: mpsc::UnboundedSender<KvmCtl>,
-}
-
-/// How long `kvm receive on` waits for the backend before it answers "starting". Shorter than the
-/// CLI's own timeout.
-const KVM_START_WAIT: Duration = Duration::from_secs(2);
-
-async fn kvm_status(app: &AppState) -> Option<Value> {
-    let (tx, rx) = oneshot::channel();
-    app.kvm_ctl_tx.send(KvmCtl::Status(tx)).ok()?;
-    rx.await.ok()
-}
-
-/// Turns receiving on or off and returns the status. `None`: the daemon is stopping.
-async fn kvm_set_receive(app: &AppState, enable: bool) -> Option<Value> {
-    let (reply, rx) = oneshot::channel();
-    app.kvm_ctl_tx
-        .send(KvmCtl::SetReceive { enable, reply })
-        .ok()?;
-    match tokio::time::timeout(KVM_START_WAIT, rx).await {
-        Ok(status) => status.ok(),
-        Err(_) => kvm_status(app).await,
-    }
+    #[cfg(feature = "clipboard")]
+    clipboard: Rc<ClipboardController>,
+    #[cfg(feature = "kvm")]
+    kvm: KvmService,
 }
 
 fn current_targets(app: &AppState) -> Vec<SocketAddr> {
@@ -673,6 +308,15 @@ fn handle_device_cmd(
     Ok((dev_id, connected))
 }
 
+/// The id of the feature that answers this command, if this program was built without it.
+fn missing_feature(cmd: &str) -> Option<&'static str> {
+    match cmd {
+        "clipboard" if !cfg!(feature = "clipboard") => Some("clipboard"),
+        "kvm" if !cfg!(feature = "kvm") => Some("kvm-receive"),
+        _ => None,
+    }
+}
+
 async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, bool) {
     match req.cmd.as_str() {
         "status" => {
@@ -693,12 +337,18 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
                 tcp_port: app.tcp_port,
                 udp_port: app.udp_port,
                 addresses,
-                mdns: app.mdns_enabled,
+                #[cfg(feature = "mdns")]
+                mdns: app.mdns.is_some(),
+                #[cfg(not(feature = "mdns"))]
+                mdns: false,
                 announce_targets,
+                #[cfg(feature = "clipboard")]
+                clipboard: app.clipboard.summary(),
+                #[cfg(not(feature = "clipboard"))]
                 clipboard: ipc::ClipboardStatus {
-                    sync: app.clipboard.sync_enabled(),
-                    images: app.clipboard.images_enabled(),
-                    backend: app.clipboard.backend_name().to_owned(),
+                    sync: false,
+                    images: false,
+                    backend: "none".to_owned(),
                 },
             };
             let result = serde_json::to_value(status).expect("Status serialization cannot fail");
@@ -885,91 +535,20 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             }
             (ipc::ok(req.id, json!({ "sent": true })), false)
         }
+        #[cfg(feature = "clipboard")]
         "clipboard" => {
-            let mut next_cfg = app.clipboard.config();
-            let mut changed = false;
-
-            if let Some(val) = req.args.get("sync") {
-                let Some(b) = val.as_bool() else {
-                    return (
-                        ipc::err(req.id, ErrorCode::BadArgs, "'sync' must be a boolean"),
-                        false,
-                    );
-                };
-                next_cfg.sync = b;
-                changed = true;
-            }
-            if let Some(val) = req.args.get("sendConcealed") {
-                let Some(b) = val.as_bool() else {
-                    return (
-                        ipc::err(
-                            req.id,
-                            ErrorCode::BadArgs,
-                            "'sendConcealed' must be a boolean",
-                        ),
-                        false,
-                    );
-                };
-                next_cfg.send_concealed = b;
-                changed = true;
-            }
-            if let Some(val) = req.args.get("images") {
-                let Some(b) = val.as_bool() else {
-                    return (
-                        ipc::err(req.id, ErrorCode::BadArgs, "'images' must be a boolean"),
-                        false,
-                    );
-                };
-                next_cfg.images = b;
-                changed = true;
-            }
-
-            if changed {
-                if let Err(e) = identity::update_clipboard_config(&app.config_dir, next_cfg) {
-                    return (ipc::err(req.id, ErrorCode::BadState, e.0), false);
-                }
-                app.clipboard.apply_settings(next_cfg, &app.link_ctx);
-            }
-
-            (ipc::ok(req.id, app.clipboard.status_json()), false)
+            let resp = app
+                .clipboard
+                .handle_command(req, &app.config_dir, &app.link_ctx);
+            (resp, false)
         }
-        "kvm" => {
-            let status = if let Some(val) = req.args.get("receive") {
-                let Some(enable) = val.as_bool() else {
-                    return (
-                        ipc::err(req.id, ErrorCode::BadArgs, "'receive' must be a boolean"),
-                        false,
-                    );
-                };
-                // Off takes effect even if the setting cannot be saved.
-                let stopped = if enable {
-                    None
-                } else {
-                    kvm_set_receive(&app, false).await
-                };
-                if let Err(e) = identity::update_kvm_config(
-                    &app.config_dir,
-                    identity::KvmConfig { receive: enable },
-                ) {
-                    return (ipc::err(req.id, ErrorCode::BadState, e.0), false);
-                }
-                if enable {
-                    kvm_set_receive(&app, true).await
-                } else {
-                    stopped
-                }
-            } else {
-                kvm_status(&app).await
-            };
-            match status {
-                Some(status) => (ipc::ok(req.id, status), false),
-                None => (
-                    ipc::err(req.id, ErrorCode::BadState, "daemon is stopping"),
-                    false,
-                ),
-            }
-        }
+        #[cfg(feature = "kvm")]
+        "kvm" => (app.kvm.handle_command(req, &app.config_dir).await, false),
         other => {
+            if let Some(id) = missing_feature(other) {
+                let msg = format!("feature '{id}' is not built into this program");
+                return (ipc::err(req.id, ErrorCode::BadState, msg), false);
+            }
             let truncated: String = other.chars().take(UNKNOWN_CMD_LIMIT).collect();
             (
                 ipc::err(
@@ -1128,13 +707,7 @@ async fn serve(
     };
 
     let device_id = identity.device_id.clone();
-    let (clip_event_tx, mut clip_event_rx) = mpsc::unbounded_channel::<ClipboardEvent>();
-    let (kvm_event_tx, mut kvm_event_rx) = mpsc::unbounded_channel::<KvmEvent>();
-    let (kvm_ctl_tx, mut kvm_ctl_rx) = mpsc::unbounded_channel::<KvmCtl>();
-    let mut reg = Registry::new(trust, &identity);
-    reg.set_clipboard_tx(clip_event_tx);
-    reg.set_kvm_tx(kvm_event_tx);
-    let registry = Rc::new(RefCell::new(reg));
+    let registry = Rc::new(RefCell::new(Registry::new(trust, &identity)));
     let link_ctx = Rc::new(LinkContext {
         identity: Rc::new(identity),
         server_cfg,
@@ -1144,24 +717,20 @@ async fn serve(
         test_mode: cfg.test_mode,
     });
 
-    let payload_state = Rc::new(PayloadState::new(cfg.payload_limits));
-    let clipboard_ctrl = ClipboardController::new(user_cfg.clipboard, payload_state);
-    if user_cfg.clipboard.sync {
-        clipboard_ctrl.start_backend(&link_ctx);
-    }
-
-    let mut kvm_mgr = KvmManager::new(kvm_ctl_tx.clone());
-    if user_cfg.kvm.receive {
-        kvm_mgr.start_receiving();
-    }
+    // Before anything that can make a link: a link announces itself to them once.
+    #[cfg(feature = "clipboard")]
+    let clipboard = ClipboardController::start(user_cfg.clipboard, cfg.payload_limits, &link_ctx);
+    #[cfg(feature = "kvm")]
+    let kvm = KvmService::start(&link_ctx.registry, user_cfg.kvm.receive);
 
     let initial_adapters = netif::adapters();
     let initial_key_set = netwatch::adapter_key_set(&initial_adapters);
-    let adapters = Rc::new(RefCell::new(initial_adapters.clone()));
+    let adapters = Rc::new(RefCell::new(initial_adapters));
     let extra_targets = discovery::parse_announce_to(&user_cfg.announce_to);
 
-    let mdns_svc = if user_cfg.mdns {
-        MdnsService::bind(cfg.mdns_port, &link_ctx, tcp_port, &initial_adapters)
+    #[cfg(feature = "mdns")]
+    let mdns = if user_cfg.mdns {
+        Mdns::start(cfg.mdns_port, &link_ctx, tcp_port, &adapters).await
     } else {
         None
     };
@@ -1174,11 +743,14 @@ async fn serve(
         adapters: Rc::clone(&adapters),
         extra_targets,
         discovery_targets_override: cfg.discovery_targets_override,
-        mdns_enabled: mdns_svc.is_some(),
+        #[cfg(feature = "mdns")]
+        mdns,
         udp_socket: Rc::clone(&udp_socket),
         link_ctx: Rc::clone(&link_ctx),
-        clipboard: clipboard_ctrl,
-        kvm_ctl_tx,
+        #[cfg(feature = "clipboard")]
+        clipboard,
+        #[cfg(feature = "kvm")]
+        kvm,
     });
 
     let start_targets = current_targets(&app);
@@ -1194,23 +766,12 @@ async fn serve(
         ));
     }
 
-    if let Some(ref svc) = mdns_svc {
-        tokio::task::spawn_local(
-            Rc::clone(svc).listen_loop(Rc::clone(&link_ctx), Rc::clone(&adapters)),
-        );
-        svc.startup_announce_and_browse(initial_adapters, cfg.test_mode)
-            .await;
-    }
-
     {
         let app_watch = Rc::clone(&app);
-        let mdns_watch = mdns_svc.clone();
-        let test_mode = cfg.test_mode;
         tokio::task::spawn_local(netwatch::watch(initial_key_set, move |new_adapters| {
             let app_inner = Rc::clone(&app_watch);
-            let mdns_inner = mdns_watch.clone();
             async move {
-                *app_inner.adapters.borrow_mut() = new_adapters.clone();
+                *app_inner.adapters.borrow_mut() = new_adapters;
                 let targets = current_targets(&app_inner);
                 if !targets.is_empty() {
                     let _ = discovery::announce(
@@ -1221,9 +782,9 @@ async fn serve(
                     )
                     .await;
                 }
-                if let Some(ref svc) = mdns_inner {
-                    svc.startup_announce_and_browse(new_adapters, test_mode)
-                        .await;
+                #[cfg(feature = "mdns")]
+                if let Some(ref mdns) = app_inner.mdns {
+                    mdns.announce().await;
                 }
             }
         }));
@@ -1240,11 +801,7 @@ async fn serve(
         cfg.udp_port,
     );
 
-    let mut lane_buf = vec![0u8; kvm::lane::MAX_DATAGRAM_LEN + 1];
-
     loop {
-        let lane_sock = kvm_mgr.lane_socket.clone();
-        let kvm_deadline = kvm_mgr.next_timer_deadline();
         tokio::select! {
             accepted = listener.accept() => {
                 match accepted {
@@ -1270,53 +827,19 @@ async fn serve(
                     }
                 }
             }
-            Some(ev) = clip_event_rx.recv() => {
-                app.clipboard.handle_event(ev, &link_ctx);
-            }
-            Some(ev) = kvm_event_rx.recv() => {
-                match ev {
-                    KvmEvent::PeerReady { device_id, link_id, peer_ip, lane_keys } => {
-                        kvm_mgr.on_peer_ready(device_id, link_id, peer_ip, lane_keys).await;
-                    }
-                    KvmEvent::Unpaired { device_id } => {
-                        kvm_mgr.on_unpaired(&device_id).await;
-                    }
-                    KvmEvent::LinkLost { device_id } => {
-                        kvm_mgr.on_link_lost(&device_id).await;
-                    }
-                    KvmEvent::IncomingPacket { device_id, packet } => {
-                        let reply_tx = link_ctx
-                            .registry
-                            .borrow()
-                            .devices
-                            .get(&device_id)
-                            .and_then(|d| d.link.as_ref())
-                            .map(|l| l.tx.clone());
-                        kvm_mgr.handle_packet(&device_id, packet, reply_tx).await;
-                    }
-                }
-            }
-            Some(ctl) = kvm_ctl_rx.recv() => {
-                kvm_mgr.handle_ctl(ctl).await;
-            }
-            Some((n, from)) = recv_lane(&lane_sock, &mut lane_buf) => {
-                kvm_mgr.handle_datagram(&lane_buf[..n], from).await;
-            }
-            () = wait_deadline(kvm_deadline) => {
-                kvm_mgr.on_tick().await;
-            }
             () = shutdown.wait() => break,
             _ = sigterm.recv() => break,
             _ = sigint.recv() => break,
         }
     }
 
-    kvm_mgr.stop_receiving().await;
-    app.clipboard.stop_backend();
-
-    if let Some(ref svc) = mdns_svc {
-        let snapshot = adapters.borrow().clone();
-        svc.send_goodbye(&snapshot).await;
+    #[cfg(feature = "kvm")]
+    app.kvm.stop().await;
+    #[cfg(feature = "clipboard")]
+    app.clipboard.stop();
+    #[cfg(feature = "mdns")]
+    if let Some(ref mdns) = app.mdns {
+        mdns.stop().await;
     }
 
     drop(listener);
@@ -1327,20 +850,6 @@ async fn serve(
     }
     info!("stopped");
     0
-}
-
-async fn recv_lane(sock: &Option<Rc<UdpSocket>>, buf: &mut [u8]) -> Option<(usize, SocketAddr)> {
-    match sock {
-        Some(s) => s.recv_from(buf).await.ok(),
-        None => std::future::pending().await,
-    }
-}
-
-async fn wait_deadline(deadline: Option<Instant>) {
-    match deadline {
-        Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
-        None => std::future::pending().await,
-    }
 }
 
 trait CertClone {

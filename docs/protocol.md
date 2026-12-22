@@ -126,8 +126,8 @@ Accepted only from paired devices. Ignored while clipboard sync is off (the defa
 Clipboard text, image bytes, and file names are **never** logged; `debug` logs record only
 byte counts and device IDs.
 
-`kdeconnect.clipboard`, `kdeconnect.clipboard.connect`, and `kdeconnect.clipboard.file` are
-always advertised in `incomingCapabilities` and `outgoingCapabilities` of our encrypted
+A program built with clipboard support always advertises `kdeconnect.clipboard`,
+`kdeconnect.clipboard.connect`, and `kdeconnect.clipboard.file` in `incomingCapabilities` and `outgoingCapabilities` of our encrypted
 identity, regardless of whether sync or images are currently enabled.
 
 #### `kdeconnect.clipboard`
@@ -264,8 +264,9 @@ Receiving is off by default (`"kvm": {"receive": false}` in `config.json`). Whil
 lane socket is bound, no backend is opened, and incoming `deskweave.kvm.*` packets are dropped
 with a `debug` log. Unpaired devices are always ignored.
 
-`deskweave.kvm.enter`, `deskweave.kvm.leave`, `deskweave.kvm.events`, and `deskweave.kvm.move`
-are always advertised in both `incomingCapabilities` and `outgoingCapabilities`.
+A program built with mouse and keyboard support always advertises `deskweave.kvm.enter`,
+`deskweave.kvm.leave`, `deskweave.kvm.events`, and `deskweave.kvm.move` in both
+`incomingCapabilities` and `outgoingCapabilities`.
 
 ### Session packets (TLS)
 

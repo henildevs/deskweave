@@ -140,19 +140,20 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   KDE Connect's settings: first probe after 30 s idle, then every 10 s, drop after 3 failed
   probes, plus `TCP_USER_TIMEOUT` 60 s on Linux. This follows TwinDesk's quiet links
   (`shared/quiet.js`).
-- **Lazy features.** Every feature is off on a new install. A feature that is off starts no
+- **Lazy features.** Every feature except mDNS is off on a new install (without mDNS, computers
+  do not find each other on networks that filter broadcasts). A feature that is off starts no
   task, opens no socket and loads nothing heavy. This follows TwinDesk's
   `shared/test/lazy-features.js` rule.
 - **Feature switches, in three layers (plan 05).** Every feature is listed once in
   `features.rs`. It can be:
   - left out of the build with its Cargo feature (saves size and code memory; official builds
     include all);
-  - switched on or off by the user at runtime (saves CPU and allocated memory; off by default);
+  - switched on or off by the user at runtime (saves CPU and allocated memory);
   - locked off by an administrator in a root-owned policy file. A policy can only turn
     features off.
 
-  The core cannot be switched off: identity, discovery broadcast, links, pairing, the control
-  socket and payload transfer.
+  The core cannot be switched off: identity, discovery broadcast, links, pairing and the
+  control socket. Payload transfer is built when a feature that uses it is built.
 - **Command-line parsing** by hand over `std::env::args`. No `clap`.
 - **Logging:** `log` plus `env_logger` (no default features), filter from the environment
   variable `DESKWEAVE_LOG`, default `info`, to stderr.
@@ -215,6 +216,7 @@ idle, and on Linux the thread count and the memory the daemon allocated itself (
 last one is the strict limit. Total RSS also counts code pages, which the system shares and can
 drop, and varies from run to run; its limit is a backstop. Memory, CPU time and threads are
 measured three times: idle, with clipboard sync on, and (Linux) with receiving input on.
+The smallest build (`--no-default-features`) has its own, tighter limits.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
 settings window under 30 MB; nothing at all for the media process while no session runs.

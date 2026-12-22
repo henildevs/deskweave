@@ -19,6 +19,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 use crate::devices::{LinkMeta, LinkMsg, Registry};
 use crate::identity::Identity;
+#[cfg(feature = "kvm")]
 use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
 use crate::packet::{self, Packet};
 use crate::tls;
@@ -315,6 +316,7 @@ pub(crate) fn extract_peer_cert_client(
 
 /// Keys for the input lane, or `None` if this link has to do without one. TLS 1.2 is refused: there
 /// the exporter does not reliably bind to the session. Two Deskweaves always agree on TLS 1.3.
+#[cfg(feature = "kvm")]
 fn export_lane_keys(tls_stream: &TlsStream<TcpStream>, addr: SocketAddr) -> Option<RawLaneKeys> {
     let (role, conn): (_, &rustls::CommonState) = match tls_stream {
         TlsStream::Server(s) => (TlsRole::Server, s.get_ref().1),
@@ -349,7 +351,10 @@ async fn run_after_tls(
     expected_id: Option<&str>,
     expected_proto: Option<u16>,
 ) {
+    #[cfg(feature = "kvm")]
     let lane_keys = export_lane_keys(&tls_stream, addr);
+    #[cfg(not(feature = "kvm"))]
+    let lane_keys = None;
     let (read_half, mut write_half) = tokio::io::split(tls_stream);
     let mut reader = BufReader::new(read_half);
 
@@ -528,11 +533,12 @@ async fn wait_timer(timer: &mut Option<Pin<Box<Sleep>>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{identity, tls};
     use tokio::io::AsyncWriteExt;
 
+    #[cfg(feature = "kvm")]
     #[tokio::test(flavor = "current_thread")]
     async fn both_ends_of_a_link_derive_matching_lane_keys() {
+        use crate::identity;
         let credentials = || {
             let (_, key_pem, cert_pem, _) = identity::generate_self_signed().expect("identity");
             let cert = identity::parse_cert_pem(&cert_pem).expect("cert");

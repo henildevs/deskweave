@@ -9,12 +9,17 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::identity::Identity;
+#[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
 use crate::limits::{PairFailures, RateLimiter};
 use crate::packet::{self, Packet};
 use crate::pairing::{PairEffect, PairState, PairingMachine};
 use crate::tls;
 use crate::trust::{TrustStore, TrustedDevice, der_to_cert_pem};
+
+/// A build without `kvm` has no lane keys: a value of this type cannot exist.
+#[cfg(not(feature = "kvm"))]
+type RawLaneKeys = std::convert::Infallible;
 
 pub const MAX_UNPAIRED_LINKS: usize = 42;
 
@@ -533,6 +538,10 @@ impl Registry {
                     pkt.packet_type
                 );
             }
+            // Also the packets of a feature that this program was built without.
+            other if !packet::CAPABILITIES.contains(&other) => {
+                debug!("ignoring unsupported packet {other} from paired device {device_id}");
+            }
             packet::TYPE_PING => {
                 if let Some(entry) = self.devices.get_mut(device_id) {
                     entry.pings_received += 1;
@@ -600,9 +609,7 @@ impl Registry {
                     });
                 }
             }
-            other => {
-                debug!("ignoring unsupported packet {other} from paired device {device_id}");
-            }
+            _ => {}
         }
     }
 

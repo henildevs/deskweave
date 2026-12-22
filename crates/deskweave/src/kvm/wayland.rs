@@ -3,7 +3,6 @@
 use std::io::ErrorKind;
 
 use input_emulation::{Backend as EmBackend, EmulationError, EmulationHandle, InputEmulation};
-use log::debug;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_registry;
@@ -166,20 +165,30 @@ impl WaylandBackend {
             WlrootsProbe::Unavailable(reason) => reason,
         };
 
-        debug!("kvm: wlroots backend unavailable ({wlr_err}); trying libei");
-        // ponytail: restore-token path ($XDG_CACHE_HOME/lan-mouse/remote-desktop.token)
-        // and file mode come from input-emulation; our own portal client would fix it.
-        // On this portal fallback only, zbus may spawn short-lived tokio blocking-pool
-        // threads while connecting to D-Bus (see docs/architecture.md section 5).
-        match InputEmulation::new(Some(EmBackend::Libei)).await {
-            Ok(mut emulation) => {
-                emulation.create(EMULATION_HANDLE).await;
-                Ok(Self {
-                    emulation,
-                    name: "libei",
-                })
+        #[cfg(not(feature = "kvm-portal"))]
+        {
+            Err(format!(
+                "this program was built without portal support; wlroots: {wlr_err}"
+            ))
+        }
+
+        #[cfg(feature = "kvm-portal")]
+        {
+            log::debug!("kvm: wlroots backend unavailable ({wlr_err}); trying libei");
+            // ponytail: restore-token path ($XDG_CACHE_HOME/lan-mouse/remote-desktop.token)
+            // and file mode come from input-emulation; our own portal client would fix it.
+            // On this portal fallback only, zbus may spawn short-lived tokio blocking-pool
+            // threads while connecting to D-Bus (see docs/architecture.md section 5).
+            match InputEmulation::new(Some(EmBackend::Libei)).await {
+                Ok(mut emulation) => {
+                    emulation.create(EMULATION_HANDLE).await;
+                    Ok(Self {
+                        emulation,
+                        name: "libei",
+                    })
+                }
+                Err(ei_err) => Err(format!("wlroots: {wlr_err}; libei: {ei_err}")),
             }
-            Err(ei_err) => Err(format!("wlroots: {wlr_err}; libei: {ei_err}")),
         }
     }
 

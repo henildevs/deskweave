@@ -4,8 +4,9 @@
 # Runs with the bash 3.2 of macOS.
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-  echo "Usage: $0 <target-dir>" >&2
+MINIMAL="${2:-}"  # a build without any feature: only the idle daemon, and tighter limits
+if [[ $# -lt 1 || $# -gt 2 || "${MINIMAL:-minimal}" != "minimal" ]]; then
+  echo "Usage: $0 <target-dir> [minimal]" >&2
   exit 2
 fi
 
@@ -28,6 +29,11 @@ if [[ "$OS" == "Linux" ]]; then
   # run to run: a backstop. What the daemon allocates itself is the strict, repeatable limit.
   MAX_RSS_KIB=7168
   MAX_ANON_KIB=1024
+  if [[ -n "$MINIMAL" ]]; then
+    MAX_DAEMON_BYTES=3145728
+    MAX_RSS_KIB=5120
+    MAX_ANON_KIB=512
+  fi
 elif [[ "$OS" == "Darwin" ]]; then
   MAX_DAEMON_BYTES=4194304
   MAX_RSS_KIB=8192
@@ -129,7 +135,7 @@ check() {  # check <label> <measured> <"<=" or "="> <limit> [unit]
   rows+=("| $1 | $2${unit} | $3 $4${unit} | ${status} |")
 }
 
-if [[ "$OS" == "Linux" ]]; then
+if [[ "$OS" == "Linux" && -z "$MINIMAL" ]]; then
   command -v Xvfb >/dev/null || { echo "error: Xvfb is needed to measure" >&2; exit 1; }
   export DISPLAY=":97"
   Xvfb "$DISPLAY" -screen 0 640x480x24 -nolisten tcp >/dev/null 2>&1 &
@@ -138,21 +144,26 @@ if [[ "$OS" == "Linux" ]]; then
 fi
 
 start idle '{}'
-start clipboard '{"clipboard":{"sync":true}}' 2
-if [[ "$OS" == "Linux" ]]; then  # CI cannot give a Mac the permission to inject input
-  start kvm '{"kvm":{"receive":true}}' 3
+if [[ -z "$MINIMAL" ]]; then
+  start clipboard '{"clipboard":{"sync":true}}' 2
+  if [[ "$OS" == "Linux" ]]; then  # CI cannot give a Mac the permission to inject input
+    start kvm '{"kvm":{"receive":true}}' 3
+  fi
 fi
 for name in $DAEMONS; do
   wait_for "daemon '${name}'" grep -q "ready socket=" "${TMP}/${name}/log"
 done
+name=""
 cli idle status >/dev/null
 # A daemon that does not do its work would look wonderfully light.
-wait_for "clipboard sync" says clipboard "sync on" clipboard
-if [[ "$OS" == "Linux" ]]; then
-  wait_for "the X11 clipboard" says clipboard "backend x11" clipboard
-  wait_for "the X11 input backend" says kvm "backend x11" kvm
-else
-  wait_for "the macOS clipboard" says clipboard "backend macos" clipboard
+if [[ -z "$MINIMAL" ]]; then
+  wait_for "clipboard sync" says clipboard "sync on" clipboard
+  if [[ "$OS" == "Linux" ]]; then
+    wait_for "the X11 clipboard" says clipboard "backend x11" clipboard
+    wait_for "the X11 input backend" says kvm "backend x11" kvm
+  else
+    wait_for "the macOS clipboard" says clipboard "backend macos" clipboard
+  fi
 fi
 
 sleep 10
@@ -189,6 +200,6 @@ DAEMONS=""
 table="$(printf '%s\n' "| Check | Measured | Budget | Status |" "|---|---|---|---|" "${rows[@]}")"
 printf '%s\n' "$table"
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-  printf '## Budget: %s %s\n\n%s\n\n' "$OS" "$ARCH" "$table" >> "$GITHUB_STEP_SUMMARY"
+  printf '## Budget: %s %s %s\n\n%s\n\n' "$OS" "$ARCH" "$MINIMAL" "$table" >> "$GITHUB_STEP_SUMMARY"
 fi
 exit "$failed"
