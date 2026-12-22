@@ -8,7 +8,11 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit-x11", "backend-winit-wayland", "renderer-software", "software-renderer-path"] }
+deskweave-core = { path = "../deskweave-core" }
+libc = "=0.2.192"
+serde_json = "=1.0.157"
+# `unstable-winit-030`: only with it the window can come to the front.
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit-x11", "backend-winit-wayland", "renderer-software", "software-renderer-path", "unstable-winit-030"] }
 zeno = "=0.3.3" # what the software renderer draws curves with
 
 [build-dependencies]

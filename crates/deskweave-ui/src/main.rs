@@ -1,8 +1,831 @@
 // SPDX-License-Identifier: GPL-3.0-only
-fn main() {
-    eprintln!(
-        "The window cannot talk to Deskweave yet. To see it with made-up devices:\n\
-         cargo run -p deskweave-ui --example look"
-    );
-    std::process::exit(1);
+//! Start, one window, and what each press does. The daemon has the state; here is only what it does
+//! not have: what is open, what is working, and what can be taken back.
+mod answers;
+mod daemon;
+#[cfg(all(test, target_os = "linux"))]
+mod real;
+
+use answers::{EDGES, TONES, entries, entry};
+use daemon::{Answers, Away, News, No, Steps};
+use deskweave_ui::{App, Do, Look, show, state::*, window, words as w};
+use serde_json::{Value, json};
+use slint::ComponentHandle;
+use slint::winit_030::{WinitWindowAccessor, winit::window::UserAttentionType};
+use std::cell::RefCell;
+use std::net::Ipv4Addr;
+use std::sync::mpsc::{Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+/// How long the daemon waits for a yes.
+const ANSWER_TIME: f32 = 30.0;
+/// How long "Forget" can be taken back.
+const TAKE_BACK: Duration = Duration::from_secs(6);
+/// After a change a link starts again, which takes one to two seconds.
+const LINK_AGAIN: Duration = Duration::from_secs(3);
+
+/// A switch that was pressed.
+struct Busy {
+    id: String,
+    word: String,
+    /// What the other side allowed before.
+    they: Value,
+    /// None while it works. Then the device counts as connected until here.
+    until: Option<Instant>,
+}
+
+struct Desk {
+    app: slint::Weak<App>,
+    start: Sender<()>,
+    /// The last answer to each command.
+    all: Value,
+    away: Option<Away>,
+    open: Open,
+    /// Counts what was opened, so that a clock that rings too late does nothing.
+    turn: u32,
+    /// Presses without an answer. Until they have one, what the daemon says of connecting is old.
+    pending: u32,
+    /// What was asked before this is older than what a press brought.
+    since: Instant,
+    jobs: Vec<JoinHandle<()>>,
+    busy: Vec<Busy>,
+    undo: Option<Undo>,
+    forgot: Instant,
+    /// Forgotten here, but the daemon may not know it yet.
+    hidden: Vec<String>,
+    bar: Option<Problem>,
+    look: Option<Theme>,
+    /// We asked the other computer, not it us.
+    asked: bool,
+    /// When a request to connect ends.
+    ends: Option<Instant>,
+    /// Found, but not the one that was looked for.
+    skip: Vec<String>,
+    /// The transfer that runs, when we first saw it, and how much of it was there then.
+    speed: Option<(u64, Instant, f64)>,
+}
+
+thread_local!(static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) });
+
+fn main() -> Result<(), slint::PlatformError> {
+    let app = open()?;
+    slint::run_event_loop_until_quit()?;
+    app.hide()?;
+    close();
+    Ok(())
+}
+
+/// The window stays hidden until it is clear that there is no other one.
+fn open() -> Result<App, slint::PlatformError> {
+    let app = window()?;
+    let (start, wanted) = channel();
+    DESK.set(Some(Desk {
+        app: app.as_weak(),
+        start,
+        all: json!({}),
+        away: Some(Away::Starting),
+        open: Open::Map,
+        turn: 0,
+        pending: 0,
+        since: Instant::now(),
+        jobs: Vec::new(),
+        busy: Vec::new(),
+        undo: None,
+        forgot: Instant::now(),
+        hidden: Vec::new(),
+        bar: None,
+        look: None,
+        asked: false,
+        ends: None,
+        skip: Vec::new(),
+        speed: None,
+    }));
+    app.global::<Do>()
+        .on_act(|act, of| with(|desk| desk.act(act, &of)));
+    app.global::<Do>()
+        .on_placed(|id, place| with(|desk| desk.put(&id, place)));
+    app.window().on_close_requested(|| {
+        quit();
+        slint::CloseRequestResponse::HideWindow
+    });
+    daemon::listen(wanted, |news| in_window(|desk| desk.hear(news)));
+    Ok(app)
+}
+
+fn quit() {
+    slint::quit_event_loop().expect("the loop runs");
+}
+
+/// Closing leaves the question, and what was forgotten can no longer be taken back.
+fn close() {
+    let Some(mut desk) = DESK.take() else { return };
+    let was = std::mem::replace(&mut desk.open, Open::Map);
+    desk.entered(&was);
+    desk.forget();
+    for job in desk.jobs {
+        let _ = job.join();
+    }
+}
+
+/// Changes something and draws. What is drawn may press something itself, so the desk is free then.
+fn with(change: impl FnOnce(&mut Desk)) {
+    let drawn = DESK.with_borrow_mut(|desk| {
+        let desk = desk.as_mut()?;
+        let was = desk.open.clone();
+        change(desk);
+        if desk.open != was {
+            desk.turn += 1;
+            desk.entered(&was);
+        }
+        let known = desk.known();
+        let view = view(&known, &desk.shown());
+        Some((desk.app.upgrade()?, known.theme, view))
+    });
+    if let Some((app, theme, view)) = drawn {
+        app.global::<Look>().set_theme(theme);
+        show(&app, view);
+    }
+}
+
+/// The same from another thread. When the window is closed, nobody needs it any more.
+fn in_window(change: impl FnOnce(&mut Desk) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || with(change));
+}
+
+fn later(time: Duration, change: impl FnOnce(&mut Desk) + 'static) {
+    slint::Timer::single_shot(time, move || with(change));
+}
+
+fn bar(text: String, button: &str, of: &str) -> Problem {
+    Problem {
+        text: text.into(),
+        press: answers::press(button, Act::Resume, of),
+        ..Problem::default()
+    }
+}
+
+/// Somebody was asked whether both show the same code.
+fn question(open: &Open) -> Option<&Other> {
+    match open {
+        Open::Pair(Step::Code(it, ..) | Step::Waiting(it, _)) => Some(it),
+        _ => None,
+    }
+}
+
+/// The device that is open, also while connecting.
+fn opened(open: &Open) -> String {
+    use Step::*;
+    match open {
+        Open::Device(id) | Open::Edit(id) | Open::Forget(id) => id.clone(),
+        Open::Pair(
+            Found(it)
+            | Code(it, ..)
+            | Differs(it)
+            | Stopped(it, ..)
+            | Waiting(it, _)
+            | What(it)
+            | There(it)
+            | Try(it)
+            | Worked(it),
+        ) => it.id.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The whole map in the words of the daemon.
+fn places<'a>(devices: impl Iterator<Item = (&'a str, Place)>) -> Value {
+    let mut map = json!({});
+    for (id, place) in devices {
+        if let Some(edge) = EDGES.iter().find(|e| e.1 == place) {
+            map[edge.0] = json!(id);
+        }
+    }
+    json!({ "places": map })
+}
+
+impl Desk {
+    fn hear(&mut self, news: News) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        match news {
+            News::Elsewhere => return quit(),
+            News::Front => {
+                app.window().set_minimized(false);
+                app.window().with_winit_window(|window| {
+                    window.focus_window();
+                    // Wayland lets no program do that itself.
+                    window.request_user_attention(Some(UserAttentionType::Informational));
+                });
+            }
+            News::Away(away) => {
+                // Without a daemon nothing can go on; the map says what is wrong.
+                if away != Away::Starting && matches!(self.open, Open::Pair(_)) {
+                    self.open = Open::Map;
+                }
+                self.away = Some(away);
+            }
+            News::Answers(answers) => {
+                self.away = None;
+                self.take(answers);
+                self.follow();
+            }
+        }
+        if !app.window().is_visible() {
+            app.show()
+                .expect("the display is there: the loop runs on it");
+        }
+    }
+
+    fn take(&mut self, Answers(asked, answers): Answers) {
+        let side = |open: &Open| !matches!(open, Open::Pair(_));
+        let id = opened(&self.open);
+        let was = answers::other(&self.all, &id).name;
+        for (command, answer) in answers {
+            let is_old = asked < self.since && ["devices", "kvm"].contains(&command);
+            if answer.is_object() && !is_old {
+                self.all[command] = answer;
+            }
+        }
+        if !id.is_empty() && side(&self.open) && entry(&self.all, &id)["paired"] != true {
+            self.open = Open::Map;
+            self.say(w::forgot_us(&was));
+        }
+        self.speed = answers::transfer(&self.all).and_then(|t| {
+            let id = t["id"].as_u64()?;
+            let new = (id, Instant::now(), t["bytesDone"].as_f64()?);
+            Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
+        });
+    }
+
+    /// Connecting goes on by itself when something was answered here or there.
+    fn follow(&mut self) {
+        use Step::*;
+        if self.pending > 0 {
+            return;
+        }
+        let all = &self.all;
+        let is_waiting = |d: &&Value| d["verification"].is_string();
+        let asks = |d: &&Value| d["pair_state"] == "requested_by_peer" && is_waiting(d);
+        let is_new = |d: &&Value| {
+            let skip = self.skip.iter().any(|id| d["id"] == *id);
+            d["paired"] == false && !skip
+        };
+        let asking = entries(all).find(asks).cloned();
+        if let Some(device) = asking
+            && !matches!(
+                &self.open,
+                Open::Pair(Code(..) | Waiting(..) | What(_) | There(_) | Try(_))
+            )
+        {
+            self.asked = false;
+            return self.code(device);
+        }
+        let Open::Pair(step) = self.open.clone() else {
+            return;
+        };
+        let id = opened(&self.open);
+        let device = entry(all, &id).clone();
+        let is_paired = device["paired"] == true;
+        match step {
+            Code(..) if is_paired && self.asked => {}
+            Code(it, ..) | Waiting(it, _) if is_paired => self.agreed(it),
+            Code(_, one, two) if is_waiting(&&device) => {
+                self.until(&device);
+                if device["verification"] != one + &two {
+                    self.code(device);
+                }
+            }
+            Waiting(..) if is_waiting(&&device) => self.until(&device),
+            Code(it, ..) | Waiting(it, _) | What(it) | There(it) | Try(it) if !is_paired => {
+                let what = w::no_yes(&it.name);
+                self.open = Open::Pair(Stopped(it, what, w::NO_YES_WHY.into(), None));
+            }
+            Found(_) if device["connected"] != true => self.open = Open::Pair(Looking),
+            Looking | Found(_) | Stopped(.., Some(_)) => {
+                let clock = |d: &&Value| d["why"] == "clock" && is_new(d);
+                let there =
+                    |d: &&Value| d["connected"] == true && is_new(d) && !answers::is_phone(d);
+                let found = |device: &Value| answers::other(all, &answers::text(&device["id"]));
+                let clock = entries(all).find(clock).map(found);
+                let there = entries(all).find(there).map(found);
+                if let Some(it) = clock {
+                    self.skip.push(it.id.clone());
+                    self.stopped(it, "clock", "", None);
+                } else if !matches!(step, Found(_))
+                    && let Some(it) = there
+                {
+                    self.open = Open::Pair(Found(it));
+                }
+            }
+            There(it) => {
+                let theirs = |word| answers::they_allow(&device, word) == Some(true);
+                let ready = all["kvm"]["captureReason"].is_null();
+                if ready && theirs("control") && answers::is_on(&device, "control") {
+                    self.open = Open::Pair(Try(it));
+                } else if ["control", "be-controlled", "clipboard", "files"]
+                    .into_iter()
+                    .any(theirs)
+                {
+                    self.open = Open::Device(id);
+                }
+            }
+            Try(it) if all["kvm"]["device"] == id => {
+                self.open = match all["kvm"]["state"].as_str() {
+                    Some("driving") => Open::Pair(Worked(it)),
+                    _ => Open::Device(id),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn code(&mut self, device: Value) {
+        self.until(&device);
+        let code = answers::text(&device["verification"]);
+        let (one, two) = code.split_at_checked(4).unwrap_or((&code, ""));
+        let it = answers::other(&self.all, &answers::text(&device["id"]));
+        self.open = Open::Pair(Step::Code(it, one.into(), two.into()));
+    }
+
+    fn until(&mut self, device: &Value) {
+        let left = device["expiresIn"].as_u64().map(Duration::from_secs);
+        self.ends = left.map(|left| Instant::now() + left);
+    }
+
+    fn stopped(&mut self, it: Other, why: &str, said: &str, address: Option<String>) {
+        let problem = answers::explain(why, said);
+        let (title, text) = (problem.title.into(), problem.text.into());
+        self.open = Open::Pair(Step::Stopped(it, title, text, address));
+    }
+
+    /// Both said yes.
+    fn agreed(&mut self, it: Other) {
+        let device = entry(&self.all, &it.id);
+        let nothing = device["offers"].as_array().is_none_or(Vec::is_empty);
+        let is_phone = answers::is_phone(device);
+        // So that it keeps its colour when another one is forgotten.
+        if let Some((colour, _)) = TONES.iter().find(|t| t.1 == it.tone)
+            && device["colour"].is_null()
+        {
+            self.set("device", json!({ "id": it.id, "colour": colour }));
+        }
+        self.open = if nothing || is_phone {
+            Open::Device(it.id)
+        } else {
+            Open::Pair(Step::What(it))
+        };
+    }
+
+    /// Something else was opened. Leaving the question means that the codes differ.
+    fn entered(&mut self, was: &Open) {
+        use Step::*;
+        let turn = self.turn;
+        if let Some(it) = question(was)
+            && !matches!(
+                self.open,
+                Open::Device(_) | Open::Pair(Code(..) | Waiting(..) | What(_) | Stopped(..))
+            )
+        {
+            // The other side may have said yes already; then it is paired.
+            let id = json!({ "id": it.id });
+            self.press(vec![("reject", id.clone()), ("unpair", id)], |_, _| {});
+        }
+        if matches!(self.undo, Some(Undo::Moved(..))) {
+            self.undo = None;
+        }
+        match &self.open {
+            Open::Pair(Looking) => {
+                self.press(vec![("refresh", json!({}))], |_, _| {});
+                later(Duration::from_secs(20), move |desk| {
+                    if desk.turn == turn {
+                        let (it, what, why) = (Other::default(), w::NOTHING, w::NOTHING_WHY);
+                        let nothing = Stopped(it, what.into(), why.into(), Some(String::new()));
+                        desk.open = Open::Pair(nothing);
+                    }
+                });
+            }
+            Open::Pair(PhoneSteps) => self.press(vec![("refresh", json!({}))], |_, _| {}),
+            Open::Pair(Waiting(..)) => tick(turn),
+            _ => {}
+        }
+    }
+
+    /// Sends commands. `then` runs in the window when all are answered.
+    fn press(
+        &mut self,
+        steps: Steps,
+        then: impl FnOnce(&mut Desk, Vec<Result<Value, No>>) + Send + 'static,
+    ) {
+        self.jobs.retain(|job| !job.is_finished());
+        self.pending += 1;
+        self.jobs.push(daemon::press(steps, |said, now| {
+            in_window(|desk| {
+                desk.pending -= 1;
+                if let Some(answers) = now {
+                    desk.since = answers.0;
+                    desk.take(answers);
+                }
+                then(desk, said);
+                desk.follow();
+            });
+        }));
+    }
+
+    /// One command, and what went wrong.
+    fn set(&mut self, command: &'static str, args: Value) {
+        self.press(vec![(command, args)], Desk::complain);
+    }
+
+    fn complain(&mut self, said: Vec<Result<Value, No>>) {
+        let wrong = said.iter().find_map(|said| match said {
+            Err(no) => Some((no.why.clone(), no.text.clone())),
+            Ok(answer) => {
+                let warning = answer["warning"].as_str()?;
+                Some((answers::text(&answer["warningWhy"]), warning.into()))
+            }
+        });
+        if let Some((why, text)) = wrong {
+            let problem = answers::explain(&why, &text);
+            self.say(format!("{}. {}", problem.title, problem.text));
+        }
+    }
+
+    fn say(&mut self, text: String) {
+        self.bar = Some(Problem {
+            press: answers::press(w::OK, Act::None, ""),
+            ..bar(text, "", "")
+        });
+    }
+
+    fn act(&mut self, act: Act, of: &str) {
+        use Step::*;
+        let id = opened(&self.open);
+        let index = of.parse::<usize>().unwrap_or(0);
+        self.bar = None;
+        match act {
+            Act::None => {}
+            Act::Close => quit(),
+            Act::Map | Act::Cancel | Act::Done => self.open = Open::Map,
+            Act::Open => self.open = Open::Device(of.into()),
+            Act::Settings => self.open = Open::Settings,
+            Act::Keys => self.open = Open::Keys,
+            Act::Edit => self.open = Open::Edit(id),
+            Act::Forget => self.open = Open::Forget(id),
+            Act::Add => self.open = Open::Pair(Add),
+            Act::Phone => self.open = Open::Pair(PhoneSteps),
+            Act::Choose => self.open = Open::Device(id),
+            Act::Look => self.look(id),
+            Act::Connect => self.connect(id),
+            Act::Same => self.same(),
+            Act::Differ => {
+                self.open = Open::Pair(Differs(answers::other(&self.all, &id)));
+            }
+            Act::All => self.all_three(id),
+            Act::Choice => self.switch(id, of),
+            Act::Send | Act::Folder => self.say(w::NO_CHOOSER.into()),
+            Act::Stop => {
+                if let Some(number) = answers::transfer(&self.all).map(|t| t["id"].clone()) {
+                    self.set("files", json!({ "cancel": number }));
+                }
+            }
+            Act::Name => match self.open {
+                Open::Settings => self.set("settings", json!({ "name": of })),
+                Open::Pair(_) => self.call(of),
+                _ => self.set("device", json!({ "id": id, "label": of })),
+            },
+            Act::Colour => {
+                let chosen = TONES.iter().find(|t| COLOURS.get(index) == Some(&t.1));
+                if let Some((colour, _)) = chosen {
+                    self.set("device", json!({ "id": id, "colour": colour }));
+                }
+            }
+            Act::Place => self.put(&id, PLACES.get(index).copied().unwrap_or(Place::Nowhere)),
+            Act::ForgetNow => {
+                self.forget();
+                let Some(device) = self.known().device(&id).cloned() else {
+                    return;
+                };
+                let at = Instant::now();
+                (self.undo, self.forgot) = (Some(Undo::Forgot(Box::new(device))), at);
+                self.hidden.push(id);
+                self.open = Open::Map;
+                later(TAKE_BACK, move |desk| {
+                    if desk.forgot == at {
+                        desk.forget();
+                    }
+                });
+            }
+            Act::Undo => match self.undo.take() {
+                Some(Undo::Moved(_, was)) => {
+                    let places = places(was.iter().map(|d| (d.id.as_str(), d.place)));
+                    self.set("kvm", places);
+                }
+                Some(Undo::Forgot(device)) => self.hidden.retain(|id| *id != device.id),
+                None => {}
+            },
+            Act::Resume => match of {
+                "start" => drop(self.start.send(())),
+                "restart" => {
+                    self.press(vec![("shutdown", json!({}))], |_, _| {});
+                    let _ = self.start.send(());
+                }
+                _ => self.set("pause", json!({ "on": false })),
+            },
+            Act::Theme => {
+                self.look = THEMES.get(index).copied();
+                // An older daemon does not keep it; then it counts until the window closes.
+                let look = answers::LOOKS.get(index);
+                self.press(vec![("settings", json!({ "look": look }))], |_, _| {});
+            }
+            Act::AtLogin => {
+                let on = !self.known().at_login;
+                self.set("settings", json!({ "startAtLogin": on }));
+            }
+            Act::Icon => {
+                let on = !self.known().icon;
+                self.set("settings", json!({ "icon": on }));
+            }
+        }
+    }
+
+    /// Looks again. The one that was found was not the right one, or the address gets another try.
+    fn look(&mut self, found: String) {
+        if let Open::Pair(Step::Stopped(.., Some(typed))) = &self.open
+            && !typed.is_empty()
+        {
+            return self.call(&typed.clone());
+        }
+        self.skip.push(found);
+        let left = |d: &Value| d["paired"] == false && !self.skip.iter().any(|id| d["id"] == *id);
+        if !entries(&self.all).any(left) {
+            self.skip.clear();
+        }
+        self.open = Open::Pair(Step::Looking);
+    }
+
+    /// Calls an address.
+    fn call(&mut self, typed: &str) {
+        let typed = typed.trim().to_owned();
+        if typed.is_empty() {
+            return;
+        }
+        let address = match typed.parse::<Ipv4Addr>() {
+            Ok(ip) => format!("{ip}:1716"),
+            Err(_) => typed.clone(),
+        };
+        self.open = Open::Pair(Step::Looking);
+        self.press(
+            vec![("connect", json!({ "address": address }))],
+            |desk, said| match said.into_iter().next() {
+                _ if desk.open != Open::Pair(Step::Looking) => {}
+                Some(Ok(answer)) => {
+                    let id = answers::text(&answer["id"]);
+                    desk.open = if entry(&desk.all, &id)["paired"] == true {
+                        Open::Device(id)
+                    } else {
+                        Open::Pair(Step::Found(answers::other(&desk.all, &id)))
+                    };
+                }
+                Some(Err(no)) => desk.stopped(Other::default(), &no.why, &no.text, Some(typed)),
+                None => {}
+            },
+        );
+    }
+
+    /// Asks the other computer. `code: null`: if it asks us in this moment, that is not a yes to it.
+    fn connect(&mut self, id: String) {
+        if self.pending > 0 {
+            return;
+        }
+        let args = json!({ "id": id, "code": null });
+        self.press(vec![("pair", args)], move |desk, said| {
+            let device = entry(&desk.all, &id).clone();
+            match said.into_iter().next() {
+                Some(Ok(answer)) => {
+                    desk.asked = true;
+                    desk.code(json!({ "id": id, "verification": answer["verification"] }));
+                }
+                Some(Err(no)) if device["pair_state"] != "requested_by_peer" => {
+                    desk.stopped(answers::other(&desk.all, &id), &no.why, &no.text, None);
+                }
+                _ => {}
+            }
+        });
+    }
+
+    /// Yes, the codes are the same.
+    fn same(&mut self) {
+        let Open::Pair(Step::Code(it, one, two)) = self.open.clone() else {
+            return;
+        };
+        if self.asked && entry(&self.all, &it.id)["paired"] == true {
+            return self.agreed(it);
+        }
+        self.open = Open::Pair(Step::Waiting(it.clone(), 1.0));
+        if !self.asked {
+            let args = json!({ "id": it.id, "code": one + &two });
+            self.press(vec![("accept", args)], |desk, said| {
+                if let Some(Err(no)) = said.into_iter().next() {
+                    desk.stopped(it, &no.why, &no.text, None);
+                }
+            });
+        }
+    }
+
+    /// Everything that is offered. The one who asked gets the other computer on the right, the
+    /// other one on the left, so that both agree.
+    fn all_three(&mut self, id: String) {
+        let offers = entry(&self.all, &id)["offers"].clone();
+        let mut steps = vec![("allow", json!({ "id": id, "features": offers }))];
+        let first = if self.asked {
+            Place::Right
+        } else {
+            Place::Left
+        };
+        let known = self.known();
+        let is_free = |place: &Place| known.devices.iter().all(|d| d.place != *place);
+        let place = [first].into_iter().chain(PLACES).find(is_free);
+        let has_none = known.device(&id).is_some_and(|d| d.place == Place::Nowhere);
+        if has_none
+            && offers
+                .as_array()
+                .is_some_and(|o| o.contains(&json!("control")))
+            && let Some(place) = place
+        {
+            let others = known.devices.iter().map(|d| (d.id.as_str(), d.place));
+            steps.push(("kvm", places(others.chain([(id.as_str(), place)]))));
+        }
+        self.open = Open::Pair(Step::There(answers::other(&self.all, &id)));
+        self.press(steps, move |desk, said| {
+            desk.complain(said);
+            if desk.bar.is_some() {
+                desk.open = Open::Device(id);
+            }
+        });
+    }
+
+    fn switch(&mut self, id: String, word: &str) {
+        let (word, again) = match word.strip_prefix("again ") {
+            Some(word) => (word, true),
+            None => (word, false),
+        };
+        let is_it = |b: &Busy| b.id == id && b.word == word && b.until.is_none();
+        if self.busy.iter().any(is_it) {
+            return;
+        }
+        let device = entry(&self.all, &id);
+        let args = json!({ "id": id, "features": [word] });
+        let steps = match answers::is_on(device, word) {
+            true if again => vec![("deny", args.clone()), ("allow", args)],
+            true => vec![("deny", args)],
+            false => vec![("allow", args)],
+        };
+        let they = device["theyAllow"].clone();
+        let word = word.to_owned();
+        let of = (id.clone(), word.clone());
+        self.busy.push(Busy {
+            id,
+            word,
+            they,
+            until: None,
+        });
+        self.press(steps, move |desk, said| {
+            desk.complain(said);
+            let is_it = |b: &&mut Busy| b.until.is_none() && (&b.id, &b.word) == (&of.0, &of.1);
+            for busy in desk.busy.iter_mut().filter(is_it) {
+                busy.until = Some(Instant::now() + LINK_AGAIN);
+            }
+            later(LINK_AGAIN, |desk| {
+                let now = Instant::now();
+                desk.busy.retain(|b| b.until.is_none_or(|end| end > now));
+            });
+        });
+    }
+
+    /// Two computers change places if somebody stands there already.
+    fn put(&mut self, id: &str, place: Place) {
+        let was = self.known().devices;
+        let Some(device) = was.iter().find(|d| d.id == id) else {
+            return;
+        };
+        if device.place == place {
+            return;
+        }
+        let there = |d: &&Device| d.place == place && place != Place::Nowhere;
+        let there = was.iter().find(there);
+        let what = match there {
+            Some(there) => w::swapped(&device.name, &there.name),
+            None => {
+                let at = PLACES.iter().position(|p| *p == place).unwrap_or(4);
+                w::stands_now(&device.name, w::PLACES[at])
+            }
+        };
+        let moved = was.iter().map(|d| match d.id.as_str() {
+            it if it == id => (it, place),
+            it if there.is_some_and(|there| there.id == it) => (it, device.place),
+            it => (it, d.place),
+        });
+        let steps = vec![("kvm", places(moved))];
+        self.press(steps, |desk, said| {
+            let worked = said.iter().all(Result::is_ok);
+            desk.complain(said);
+            if worked {
+                desk.forget();
+                desk.undo = Some(Undo::Moved(what, was));
+            }
+        });
+    }
+
+    /// What was forgotten can no longer be taken back.
+    fn forget(&mut self) {
+        let Some(Undo::Forgot(device)) = self.undo.take_if(|u| matches!(u, Undo::Forgot(_))) else {
+            return;
+        };
+        let steps = vec![("unpair", json!({ "id": device.id }))];
+        self.press(steps, move |desk, said| {
+            desk.hidden.retain(|id| *id != device.id);
+            desk.complain(said);
+        });
+    }
+
+    /// What the daemon said, and over it what only this window knows.
+    fn known(&self) -> Known {
+        let mut all = self.all.clone();
+        let devices = all["devices"]["devices"].as_array_mut();
+        for device in devices.into_iter().flatten().filter(|d| d.is_object()) {
+            let busy = self.busy.iter().find(|b| device["id"] == b.id);
+            if self.away.is_some() {
+                device["connected"] = json!(false);
+            } else if let Some(busy) = busy.filter(|b| b.they.is_array())
+                && device["connected"] == false
+            {
+                device["connected"] = json!(true);
+                device["theyAllow"] = busy.they.clone();
+            }
+        }
+        if self.away.is_some() {
+            all["kvm"]["state"] = Value::Null;
+        }
+        let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
+        let mut known = answers::known(&all, now);
+        known.devices.retain(|d| !self.hidden.contains(&d.id));
+        for busy in self.busy.iter().filter(|b| b.until.is_none()) {
+            let device = known.devices.iter_mut().find(|d| d.id == busy.id);
+            let choices = device.into_iter().flat_map(|d| &mut d.choices);
+            for choice in choices.filter(|c| c.0 == busy.word) {
+                choice.1 = Switch::Working;
+            }
+        }
+        if let (Some(sending), Some((_, since, before))) = (&mut known.sending, self.speed) {
+            let transfer = answers::transfer(&self.all).unwrap_or(&Value::Null);
+            let number = |v: &Value| v.as_f64().unwrap_or(0.0);
+            let done = number(&transfer["bytesDone"]);
+            let rest = (number(&transfer["bytes"]) - done).max(0.0);
+            let speed = (done - before) / since.elapsed().as_secs_f64().max(0.1);
+            sending.seconds = (rest / speed.max(1.0)).ceil() as u32;
+        }
+        known.theme = self.look.unwrap_or(known.theme);
+        known.undo.clone_from(&self.undo);
+        let version = &self.all["status"]["version"];
+        known.bar = match &self.away {
+            Some(Away::Starting) => None,
+            Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
+            Some(Away::NotStarted(why)) => {
+                let text = format!("{} {why}", w::NOT_STARTED);
+                Some(bar(text, w::TRY_AGAIN, "start"))
+            }
+            Some(Away::Old) => Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart")),
+            None if self.bar.is_some() => self.bar.clone(),
+            None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
+                Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
+            }
+            None => None,
+        };
+        known
+    }
+
+    /// What is open. Only while it waits for a yes the time runs.
+    fn shown(&self) -> Open {
+        match &self.open {
+            Open::Pair(Step::Waiting(it, _)) => {
+                let left = |ends: Instant| ends.saturating_duration_since(Instant::now());
+                let left = self
+                    .ends
+                    .map_or(ANSWER_TIME, |ends| left(ends).as_secs_f32());
+                Open::Pair(Step::Waiting(it.clone(), (left / ANSWER_TIME).min(1.0)))
+            }
+            open => open.clone(),
+        }
+    }
+}
+
+/// Draws the time that is left once a second, while that is what the window shows.
+fn tick(turn: u32) {
+    later(Duration::from_secs(1), move |desk| {
+        if desk.turn == turn {
+            tick(turn);
+        }
+    });
 }
