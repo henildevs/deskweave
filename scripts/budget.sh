@@ -215,6 +215,7 @@ if [[ "$KIND" == "window" ]]; then
   woken="$(wakeups "$pid")"
   sleep 10
   check "Window: CPU time over 10 s, at rest" "$(($(read_cpu_ms "$pid") - before))" "<=" 20 ms
+  check "Window: wakeups over 10 s, at rest" "$(($(wakeups "$pid") - woken))" "<=" 5 ""
   closes
   opens look "$LOOK_BIN" device light 1060x640
   sleep 1
@@ -225,8 +226,8 @@ if [[ "$KIND" == "window" ]]; then
   sleep 10
   sending="$(($(read_cpu_ms "$pid") - before))"
   check "Window: CPU time over 10 s, sending files" "$sending" "<=" 200 ms
-  # A press beside the button would look wonderfully light.
-  if (( sending < 20 )); then echo "error: the window did not send" >&2; exit 1; fi
+  # A press beside the button would look wonderfully light. Each step wakes the window at least once.
+  if (( $(wakeups "$pid") - woken < 30 )); then echo "error: the window did not send" >&2; exit 1; fi
   closes
   report
 fi

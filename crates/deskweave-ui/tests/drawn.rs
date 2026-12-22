@@ -877,7 +877,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
             for file in known.devices.iter_mut().flat_map(|d| &mut d.received) {
                 file.name = words::shown(name).into();
             }
-            for size in [(1060, 640), (760, 620), (380, 480)] {
+            for &size in sizes {
                 let mut c = open_this(situation, &known, &open, Theme::Light, size);
                 c.what += &format!(" with {name:?}");
                 if let Some(folder) = std::env::var_os("PICTURES")

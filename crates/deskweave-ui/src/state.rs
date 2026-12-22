@@ -200,7 +200,6 @@ fn page(known: &Known, open: &Open) -> View {
             bar: known.bar(),
             left,
             right,
-            bar: known.bar.clone().unwrap_or_default(),
             ..View::default()
         };
     }
@@ -248,15 +247,7 @@ fn page(known: &Known, open: &Open) -> View {
         view.sent = sending.part;
         view.remains = sending.how.clone();
     }
-    if known.paused {
-        view.bar = problem("", w::IS_OFF, press(w::ON_AGAIN, Act::Resume));
-    }
-    if let Some(Undo::Forgot(device)) = &known.undo {
-        view.bar = problem(w::forgotten(&device.name), "", press(w::UNDO, Act::Undo));
-    }
-    if let Some(bar) = &known.bar {
-        view.bar = bar.clone();
-    }
+    view.bar = known.bar();
     view.right = match (open, opened) {
         (Open::Settings, _) => settings(known),
         (Open::Keys, _) => keys(known),
@@ -298,6 +289,9 @@ impl Known {
         }
     }
     fn bar(&self) -> Problem {
+        if let Some(bar) = &self.bar {
+            return bar.clone();
+        }
         match &self.undo {
             Some(Undo::Forgot(device)) => {
                 problem(w::forgotten(&device.name), "", press(w::UNDO, Act::Undo))
