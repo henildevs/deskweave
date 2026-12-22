@@ -108,7 +108,8 @@ pub struct Registry {
     pub udp_ip_limiter: RateLimiter<IpAddr>,
     pub tcp_ip_limiter: RateLimiter<IpAddr>,
     pub device_id_limiter: RateLimiter<String>,
-    /// Only calls from the device. The one above also counts ours to it.
+    /// Only calls from the device, and of these not the refused half of two crossed calls. The one
+    /// above also counts our calls to it.
     pub incoming_id_limiter: RateLimiter<String>,
     pub pair_failures: PairFailures,
     next_link_id: u64,

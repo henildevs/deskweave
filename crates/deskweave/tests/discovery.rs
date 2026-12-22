@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::thread;
 use std::time::Duration;
@@ -82,32 +82,120 @@ fn refresh_returns_number_of_targets() {
     );
 }
 
-/// Two computers that find each other call each other at the same time.
-#[test]
-fn of_two_crossed_calls_the_one_from_the_lower_id_stays() {
-    for (id, stays) in [("0".repeat(32), true), ("z".repeat(32), false)] {
+/// A daemon, and a device that it hears about.
+struct Pair {
+    daemon: DaemonGuard,
+    udp_port: u16,
+    id: String,
+}
+
+impl Pair {
+    /// IDs of `0` are lower than the daemon's, and IDs of `z` are higher.
+    fn new(id: char) -> Self {
         let udp_port = free_udp_port();
-        let a = DaemonGuard::start(DaemonOptions {
+        let daemon = DaemonGuard::start(DaemonOptions {
             udp_port: udp_port.to_string(),
             ..DaemonOptions::default()
         });
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("address").port();
-        let announcement = packet::encode(&Packet::udp_announcement(&id, "Peer", port));
-        let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
-        udp.send_to(&announcement, ("127.0.0.1", udp_port))
-            .expect("announce");
-        let _its_call = listener.accept().expect("the daemon calls");
-
-        let call = || {
-            let mut call = TcpStream::connect(("127.0.0.1", a.tcp_port)).expect("connect");
-            let limit = Some(Duration::from_secs(5));
-            call.set_read_timeout(limit).expect("read timeout");
-            let identity = packet::encode(&Packet::connection_identity(&id, "Peer", None));
-            call.write_all(&identity).expect("send identity");
-            // The daemon starts TLS, or it hangs up.
-            matches!(call.read(&mut [0; 1]), Ok(1))
-        };
-        assert_eq!(call(), stays, "call from {id}");
+        let id = id.to_string().repeat(32);
+        Self {
+            daemon,
+            udp_port,
+            id,
+        }
     }
+
+    /// Announces the device. The daemon calls the returned listener.
+    fn announce(&self) -> TcpListener {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("address").port();
+        let announcement = packet::encode(&Packet::udp_announcement(&self.id, "Peer", port));
+        let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        udp.send_to(&announcement, ("127.0.0.1", self.udp_port))
+            .expect("announce");
+        listener
+    }
+
+    fn daemon_calls(&self) -> TcpStream {
+        let listener = self.announce();
+        let mut call = None;
+        wait_until("the daemon calls", || {
+            call = listener.accept().ok();
+            call.is_some()
+        });
+        call.expect("a call").0
+    }
+
+    fn connect(&self) -> TcpStream {
+        let call = TcpStream::connect(("127.0.0.1", self.daemon.tcp_port)).expect("connect");
+        call.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        call
+    }
+
+    /// Whether the daemon starts TLS on this call. Otherwise it hangs up.
+    fn is_accepted(&self, call: &mut TcpStream, targeted: bool) -> bool {
+        let target = targeted.then_some((self.daemon.device_id.as_str(), 8));
+        let identity = Packet::connection_identity(&self.id, "Peer", target);
+        call.write_all(&packet::encode(&identity))
+            .expect("send identity");
+        match call.read(&mut [0; 1]) {
+            Ok(n) => n == 1,
+            Err(e) if e.kind() == ErrorKind::ConnectionReset => false,
+            Err(e) => panic!("no answer to the call: {e}"),
+        }
+    }
+
+    fn log_has(&self, text: &str) -> bool {
+        self.daemon.stderr_text().contains(text)
+    }
+}
+
+const FAILED: &str = "tls handshake failed";
+const CALLED_US: &str = "the device has called us";
+
+#[test]
+fn of_two_crossed_calls_the_one_from_the_lower_id_stays() {
+    let lower = Pair::new('0');
+    let its_call = lower.daemon_calls();
+    let mut call = lower.connect(); // open until the end: losing it is a warning too
+    assert!(lower.is_accepted(&mut call, true));
+    drop(its_call); // refused by the device: no reason for a warning
+    wait_until("the end of the daemon's call", || lower.log_has(CALLED_US));
+    assert!(!lower.log_has(FAILED));
+
+    let higher = Pair::new('z');
+    let its_call = higher.daemon_calls();
+    assert!(!higher.is_accepted(&mut higher.connect(), true));
+    drop(its_call); // now both have failed
+    wait_until("a warning", || higher.log_has(FAILED));
+}
+
+/// `deskweave connect` does not know which device it calls, so its side cannot refuse the other call.
+#[test]
+fn a_crossed_call_by_address_gives_way() {
+    let pair = Pair::new('0');
+    let _its_call = pair.daemon_calls();
+    assert!(!pair.is_accepted(&mut pair.connect(), false));
+}
+
+#[test]
+fn a_repeated_call_is_refused_also_from_a_lower_id() {
+    let pair = Pair::new('0');
+    let mut first = pair.connect();
+    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
+    let mut second = pair.connect();
+    assert!(pair.is_accepted(&mut first, true));
+    assert!(!pair.is_accepted(&mut second, true));
+}
+
+#[test]
+fn a_device_that_is_calling_is_not_called_back() {
+    let pair = Pair::new('0');
+    let mut call = pair.connect();
+    assert!(pair.is_accepted(&mut call, true));
+    let listener = pair.announce();
+    thread::sleep(Duration::from_millis(300));
+    assert!(listener.accept().is_err());
 }

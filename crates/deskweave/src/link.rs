@@ -120,6 +120,12 @@ pub async fn connect_outgoing(
         }
     };
 
+    if let Some((id, _)) = &target
+        && ctx.registry.borrow().has_link(id)
+    {
+        debug!("the device at {addr} has called us meanwhile");
+        return true;
+    }
     configure_tcp(&stream);
     let mut stream = stream;
 
@@ -262,11 +268,13 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
 
     let refused = {
         let (mut reg, now) = (ctx.registry.borrow_mut(), Instant::now());
-        let repeated = reg.incoming_id_limiter.limited(device_id.clone(), now);
         // Two computers that find each other call each other at the same time. Exactly one call may
-        // survive: the one from the lower ID.
+        // survive: the one from the lower ID. A call by address, without a target, always gives way,
+        // because its caller does not know that it is calling this device.
         let calling = reg.device_id_limiter.limited(device_id.clone(), now);
-        repeated || (calling && ctx.identity.device_id < device_id)
+        let targeted = pkt.body.contains_key("targetDeviceId");
+        let gives_way = calling && (ctx.identity.device_id < device_id || !targeted);
+        gives_way || reg.incoming_id_limiter.limited(device_id.clone(), now)
     };
     if refused {
         debug!("rate-limiting incoming connection from device {device_id}");
