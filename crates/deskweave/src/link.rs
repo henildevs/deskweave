@@ -19,6 +19,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 use crate::devices::{LinkMeta, LinkMsg, Registry};
 use crate::identity::Identity;
+use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
 use crate::packet::{self, Packet};
 use crate::tls;
 
@@ -312,6 +313,31 @@ pub(crate) fn extract_peer_cert_client(
         .map(|c| c.as_ref().to_vec())
 }
 
+fn export_lane_keys(tls_stream: &TlsStream<TcpStream>, addr: SocketAddr) -> Option<RawLaneKeys> {
+    let mut exported = [0u8; lane::EXPORTER_LEN];
+    let (role, res) = match tls_stream {
+        TlsStream::Server(s) => (
+            TlsRole::Server,
+            s.get_ref()
+                .1
+                .export_keying_material(&mut exported, lane::EXPORTER_LABEL, None),
+        ),
+        TlsStream::Client(s) => (
+            TlsRole::Client,
+            s.get_ref()
+                .1
+                .export_keying_material(&mut exported, lane::EXPORTER_LABEL, None),
+        ),
+    };
+    match res {
+        Ok(_) => Some(lane::split_exporter_keys(&exported, role)),
+        Err(e) => {
+            warn!("kvm: failed to export TLS lane keys for {addr}: {e}");
+            None
+        }
+    }
+}
+
 async fn run_after_tls(
     ctx: Rc<LinkContext>,
     tls_stream: TlsStream<TcpStream>,
@@ -320,6 +346,7 @@ async fn run_after_tls(
     expected_id: Option<&str>,
     expected_proto: Option<u16>,
 ) {
+    let lane_keys = export_lane_keys(&tls_stream, addr);
     let (read_half, mut write_half) = tokio::io::split(tls_stream);
     let mut reader = BufReader::new(read_half);
 
@@ -424,6 +451,7 @@ async fn run_after_tls(
         cert_der: peer_cert_der,
         addr,
         incoming_capabilities,
+        lane_keys,
     };
 
     let Some((link_id, _paired)) = ctx.registry.borrow_mut().add_link(meta, tx) else {

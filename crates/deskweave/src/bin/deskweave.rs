@@ -25,9 +25,10 @@ Commands:
   unpair <id>         Unpair a paired device
   ping <id>           Send a ping to a paired device
   clipboard [on|off|images on|off]  Show or toggle clipboard sync or images
+  kvm [receive on|off]              Show or toggle mouse and keyboard receiving
 Options: --version, --help";
 
-const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -88,7 +89,11 @@ fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<
             return Err(ExitCode::from(1));
         }
         Err(SendError::Io(e)) => {
-            eprintln!("error: {e}");
+            if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut {
+                eprintln!("error: deskweaved did not answer within 5 s");
+            } else {
+                eprintln!("error: {e}");
+            }
             return Err(ExitCode::from(1));
         }
     };
@@ -283,6 +288,41 @@ fn cmd_clipboard(sock_path: &Path, set_sync: Option<bool>, set_images: Option<bo
     }
 }
 
+fn cmd_kvm(sock_path: &Path, set_receive: Option<bool>) -> ExitCode {
+    let mut args = Map::new();
+    if let Some(enabled) = set_receive {
+        args.insert("receive".to_owned(), json!(enabled));
+    }
+    let result = match call_daemon(sock_path, "kvm", args) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+
+    let receive = result.get("receive").and_then(Value::as_bool);
+    let backend = result.get("backend").and_then(Value::as_str);
+    let lane_port = result.get("lanePort").and_then(Value::as_u64);
+    let sessions = result.get("sessions").and_then(Value::as_array);
+    match (receive, backend, lane_port, sessions) {
+        (Some(recv_on), Some(backend_name), Some(port), Some(sess)) => {
+            let recv_str = if recv_on { "on" } else { "off" };
+            let reason = result
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default();
+            println!(
+                "receive {recv_str}, backend {backend_name}{reason}, lane port {port}, sessions {}",
+                sess.len()
+            );
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("error: bad response from deskweaved");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn missing_arg() -> ExitCode {
     eprintln!("deskweave: missing argument\n{USAGE}");
     ExitCode::from(2)
@@ -437,6 +477,18 @@ fn main() -> ExitCode {
         },
         ["clipboard", "images", "off"] => match sock_path() {
             Ok(p) => cmd_clipboard(&p, None, Some(false)),
+            Err(code) => code,
+        },
+        ["kvm"] => match sock_path() {
+            Ok(p) => cmd_kvm(&p, None),
+            Err(code) => code,
+        },
+        ["kvm", "receive", "on"] => match sock_path() {
+            Ok(p) => cmd_kvm(&p, Some(true)),
+            Err(code) => code,
+        },
+        ["kvm", "receive", "off"] => match sock_path() {
+            Ok(p) => cmd_kvm(&p, Some(false)),
             Err(code) => code,
         },
         [unknown, ..] => {

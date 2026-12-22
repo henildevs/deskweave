@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::identity::Identity;
+use crate::kvm::lane::RawLaneKeys;
 use crate::limits::{PairFailures, RateLimiter};
 use crate::packet::{self, Packet};
 use crate::pairing::{PairEffect, PairState, PairingMachine};
@@ -41,10 +42,26 @@ pub enum ClipboardEvent {
     PeersChanged,
 }
 
+pub enum KvmEvent {
+    PeerReady {
+        device_id: String,
+        peer_ip: IpAddr,
+        lane_keys: RawLaneKeys,
+    },
+    LinkLost {
+        device_id: String,
+    },
+    IncomingPacket {
+        device_id: String,
+        packet: Packet,
+    },
+}
+
 pub struct ActiveLink {
     pub id: u64,
     pub tx: UnboundedSender<LinkMsg>,
     pub addr: SocketAddr,
+    pub lane_keys: Option<RawLaneKeys>,
 }
 
 pub struct DeviceEntry {
@@ -70,6 +87,7 @@ pub struct LinkMeta {
     pub cert_der: Vec<u8>,
     pub addr: SocketAddr,
     pub incoming_capabilities: HashSet<String>,
+    pub lane_keys: Option<RawLaneKeys>,
 }
 
 pub struct Registry {
@@ -82,6 +100,7 @@ pub struct Registry {
     next_link_id: u64,
     our_spki: Vec<u8>,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
+    kvm_tx: Option<UnboundedSender<KvmEvent>>,
 }
 
 impl Registry {
@@ -117,11 +136,16 @@ impl Registry {
             next_link_id: 1,
             our_spki: identity.spki_der.clone(),
             clipboard_tx: None,
+            kvm_tx: None,
         }
     }
 
     pub fn set_clipboard_tx(&mut self, tx: UnboundedSender<ClipboardEvent>) {
         self.clipboard_tx = Some(tx);
+    }
+
+    pub fn set_kvm_tx(&mut self, tx: UnboundedSender<KvmEvent>) {
+        self.kvm_tx = Some(tx);
     }
 
     pub fn has_link(&self, device_id: &str) -> bool {
@@ -296,6 +320,7 @@ impl Registry {
             id: link_id,
             tx,
             addr: meta.addr,
+            lane_keys: meta.lane_keys,
         });
 
         info!(
@@ -307,8 +332,19 @@ impl Registry {
             is_paired
         );
 
-        if is_paired && let Some(ref tx) = self.clipboard_tx {
-            let _ = tx.send(ClipboardEvent::PeerReady(meta.id));
+        if is_paired {
+            if let Some(ref tx) = self.clipboard_tx {
+                let _ = tx.send(ClipboardEvent::PeerReady(meta.id.clone()));
+            }
+            if let Some(lane_keys) = meta.lane_keys
+                && let Some(ref tx) = self.kvm_tx
+            {
+                let _ = tx.send(KvmEvent::PeerReady {
+                    device_id: meta.id,
+                    peer_ip: meta.addr.ip().to_canonical(),
+                    lane_keys,
+                });
+            }
         }
 
         Some((link_id, is_paired))
@@ -333,6 +369,11 @@ impl Registry {
         }
         if let Some(ref tx) = self.clipboard_tx {
             let _ = tx.send(ClipboardEvent::PeersChanged);
+        }
+        if let Some(ref tx) = self.kvm_tx {
+            let _ = tx.send(KvmEvent::LinkLost {
+                device_id: device_id.to_owned(),
+            });
         }
     }
 
@@ -361,6 +402,7 @@ impl Registry {
                     }
                 }
                 PairEffect::SaveTrust => {
+                    let mut kvm_ready = None;
                     if let Some(entry) = self.devices.get_mut(device_id) {
                         entry.paired = true;
                         let dev = TrustedDevice {
@@ -375,9 +417,23 @@ impl Registry {
                         if let Err(e) = self.trust.save(dev) {
                             warn!("failed to save trust file for {device_id}: {e}");
                         }
+                        if let Some(ref link) = entry.link
+                            && let Some(lane_keys) = link.lane_keys
+                        {
+                            kvm_ready = Some((link.addr.ip().to_canonical(), lane_keys));
+                        }
                     }
                     if let Some(ref tx) = self.clipboard_tx {
                         let _ = tx.send(ClipboardEvent::PeerReady(device_id.to_owned()));
+                    }
+                    if let Some((peer_ip, lane_keys)) = kvm_ready
+                        && let Some(ref tx) = self.kvm_tx
+                    {
+                        let _ = tx.send(KvmEvent::PeerReady {
+                            device_id: device_id.to_owned(),
+                            peer_ip,
+                            lane_keys,
+                        });
                     }
                 }
                 PairEffect::RemoveTrust => {
@@ -389,6 +445,11 @@ impl Registry {
                     }
                     if let Some(ref tx) = self.clipboard_tx {
                         let _ = tx.send(ClipboardEvent::PeersChanged);
+                    }
+                    if let Some(ref tx) = self.kvm_tx {
+                        let _ = tx.send(KvmEvent::LinkLost {
+                            device_id: device_id.to_owned(),
+                        });
                     }
                 }
                 PairEffect::RecordFailure => {
@@ -517,6 +578,17 @@ impl Registry {
                         device_id: device_id.to_owned(),
                         peer_ip,
                         cert_der: peer_cert_der,
+                        packet: pkt,
+                    });
+                }
+            }
+            packet::TYPE_KVM_ENTER
+            | packet::TYPE_KVM_LEAVE
+            | packet::TYPE_KVM_EVENTS
+            | packet::TYPE_KVM_MOVE => {
+                if let Some(ref tx) = self.kvm_tx {
+                    let _ = tx.send(KvmEvent::IncomingPacket {
+                        device_id: device_id.to_owned(),
                         packet: pkt,
                     });
                 }
