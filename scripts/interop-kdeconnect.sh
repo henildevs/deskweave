@@ -507,12 +507,12 @@ assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
       exit 1
     fi
 
-    echo "Step 17: KDE Connect sends a notification of its desktop to Deskweave"
+    echo "Step 18: KDE Connect sends a notification of its desktop to Deskweave"
     "$CLI_BIN" feature on notifications-receive
     gdbus call --session --dest org.kde.kdeconnect \
       --object-path "/modules/kdeconnect/devices/${DW_ID}" \
       --method org.kde.kdeconnect.device.setPluginEnabled kdeconnect_sendnotifications true
-    step17_ok() {
+    step18_ok() {
       # kdeconnectd listens to the bus: the call counts, also when no desktop answers it.
       gdbus call --session --dest org.freedesktop.Notifications \
         --object-path /org/freedesktop/Notifications \
@@ -521,7 +521,7 @@ assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
       sleep 0.3
       "$CLI_BIN" notifications | grep -qF "interop-app: interop title"
     }
-    wait_for "Deskweave lists the notification" 15 step17_ok
+    wait_for "Deskweave lists the notification" 15 step18_ok
     "$CLI_BIN" notifications
     if grep -q "interop.title\|interop.body\|interop-app" "$DW_LOG"; then
       echo "error: a notification leaked into deskweaved logs" >&2
