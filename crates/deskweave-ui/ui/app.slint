@@ -101,7 +101,7 @@ export component App inherits Window {
             y: 56px;
             width: (root.narrow ? root.width : root.width - root.side-width) - 2 * root.m;
             height: self.min-height;
-            visible: root.told.press.text != "";
+            visible: root.told.text != "" || root.told.title != "";
             problem: root.told;
         }
 

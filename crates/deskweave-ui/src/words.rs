@@ -203,8 +203,12 @@ pub const NOTHING_ON: &str = "Connected. Turn on what you want to use.";
 pub const DRAG_IT: &str = "Connected. Drag it to its place to use your mouse on it.";
 pub const OFF_THERE: &str = "Waits until you turn Deskweave on again.";
 pub const GETS: &str = "Gets your files.";
+pub const GIVES: &str = "Sends you files.";
 pub const SEND: &str = "Send files";
 pub const STOP: &str = "Stop";
+pub const SEND_REST: &str = "Send the rest";
+pub const SHOW: &str = "Show";
+pub const GONE: &str = "This file is not there any more.";
 pub const TURNING_ON: &str = "Turning on";
 pub const TURNING_OFF: &str = "Turning off";
 pub const TURN_ON: &str = "Turn on";
@@ -232,6 +236,29 @@ pub fn not_here(last: &str) -> String {
 }
 pub const IS_WAITING: &str = "Waiting";
 pub const IS_MOVING: &str = "On the way";
+/// Of files that come in, only the current name and the numbers are known.
+pub fn one_of(name: &str, at: u64, files: u64) -> String {
+    match files {
+        0 | 1 => name.into(),
+        _ => format!("{at} of {files}: {name}"),
+    }
+}
+pub fn not_sent(files: usize) -> String {
+    match files {
+        1 => "This was not sent".into(),
+        _ => format!("{files} were not sent"),
+    }
+}
+pub fn came(files: u64, size: &str, when: &str) -> String {
+    match files {
+        0 | 1 => format!("{size}, {when}"),
+        _ => format!("and {} more, {size}, {when}", files - 1),
+    }
+}
+/// This desktop cannot show a file, but it can be said where it is.
+pub fn lies_in(folder: &str) -> String {
+    format!("It is in {folder}.")
+}
 pub fn left(seconds: u64) -> String {
     let (many, what) = match seconds {
         0..120 => (seconds.max(1), "second"),

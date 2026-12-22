@@ -16,7 +16,7 @@ export enum Act {
     none, close, map, open, settings, keys, edit, add,
     look, phone, connect, same, differ, cancel, all, choose, done,
     choice, send, stop, name, colour, place, forget, forget-now, undo,
-    resume, pause, folder, theme, at-login, icon,
+    resume, pause, folder, theme, at-login, icon, rest, reveal,
 }
 
 export struct Press { text: string, act: Act, of: string, main: bool }
@@ -30,8 +30,9 @@ export struct Problem { title: string, text: string, press: Press }
 export struct Part {
     // `only-name`: this half has nothing to say, it is there for the picture.
     title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,
-    send: Press, stop: Press, problem: Problem,
-    lines: [Line], files: [File], presses: [Press],
+    // `running`: nothing moves any more, and this is what it came to.
+    send: Press, stop: Press, running: string, problem: Problem,
+    lines: [Line], received: [Line], files: [File], presses: [Press],
 }
 
 export struct Shades { darkest: color, dark: color, light: color, lightest: color }
@@ -51,6 +52,7 @@ export global Say {
     in property <string> edit;
     in property <string> close;
     in property <string> undo;
+    in property <string> received;
     in property <[string]> places;
     in property <[string]> looks;
     in property <[string]> spots;

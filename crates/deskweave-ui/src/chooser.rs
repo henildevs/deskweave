@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The dialog of the system for files or for one folder. Nobody waits for it: `then` hears what was
-//! chosen, which is nothing if somebody closed the dialog.
+//! What the desktop does for us. The dialog for files or for one folder: nobody waits for it, `then`
+//! hears what was chosen, which is nothing if somebody closed it. And showing a file in its folder.
 use std::path::PathBuf;
 
 /// An error: this desktop has no such dialog.
@@ -11,12 +11,46 @@ pub fn choose(folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
     std::thread::spawn(move || then(zbus::block_on(ask(folder)).map_err(|e| e.to_string())));
 }
 
-/// `org.freedesktop.portal.FileChooser`: every desktop answers it with a dialog of its own.
+/// Every desktop answers it with a dialog of its own.
 #[cfg(target_os = "linux")]
 async fn ask(folder: bool) -> zbus::Result<Vec<PathBuf>> {
     use deskweave_ui::words as w;
     use std::collections::HashMap;
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+    let title = if folder { w::RECEIVED } else { w::SEND };
+    let options = HashMap::from([("directory", folder.into()), ("multiple", (!folder).into())]);
+    let (_, mut chosen) = portal("FileChooser", "OpenFile", title, options).await?;
+    let uris = chosen.remove("uris").map(Vec::<String>::try_from);
+    let uris = uris.transpose()?.unwrap_or_default();
+    Ok(uris.iter().filter_map(|uri| path(uri)).collect())
+}
+
+/// Shows a file in its folder. `then` hears if that did not work, and whether the file is there.
+#[cfg(target_os = "linux")]
+pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
+    let show = async |path: &PathBuf| {
+        let file = zbus::zvariant::Fd::from(std::os::fd::OwnedFd::from(std::fs::File::open(path)?));
+        let answer = portal("OpenURI", "OpenDirectory", file, Default::default()).await?;
+        // 1: the user closed something.
+        match answer.0 {
+            0 | 1 => Ok(()),
+            _ => Err(zbus::Error::Failure(String::new())),
+        }
+    };
+    std::thread::spawn(move || {
+        if zbus::block_on(show(&path)).is_err() {
+            then(path.is_file());
+        }
+    });
+}
+
+/// Asks `org.freedesktop.portal.*` and waits for what the user does.
+#[cfg(target_os = "linux")]
+async fn portal(
+    interface: &str,
+    method: &str,
+    what: impl zbus::export::serde::Serialize + zbus::zvariant::Type,
+    mut options: std::collections::HashMap<&str, zbus::zvariant::Value<'_>>,
+) -> zbus::Result<Answer> {
     use zbus::{Connection, Proxy, export::ordered_stream::OrderedStreamExt};
 
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
@@ -31,24 +65,23 @@ async fn ask(folder: bool) -> zbus::Result<Vec<PathBuf>> {
     );
     let request = Proxy::new(&bus, PORTAL, request, "org.freedesktop.portal.Request").await?;
     let mut answers = request.receive_signal("Response").await?;
-    let portal = "/org/freedesktop/portal/desktop";
-    let portal = Proxy::new(&bus, PORTAL, portal, "org.freedesktop.portal.FileChooser").await?;
-    let title = if folder { w::RECEIVED } else { w::SEND };
-    let options = HashMap::from([
-        ("handle_token", Value::from("deskweave")),
-        ("directory", Value::from(folder)),
-        ("multiple", Value::from(!folder)),
-    ]);
-    let _: OwnedObjectPath = portal.call("OpenFile", &("", title, options)).await?;
-    let Some(answer) = answers.next().await else {
-        return Ok(Vec::new());
-    };
-    let body = answer.body();
-    let (_, mut chosen): (u32, HashMap<String, OwnedValue>) = body.deserialize()?;
-    let uris = chosen.remove("uris").map(Vec::<String>::try_from);
-    let uris = uris.transpose()?.unwrap_or_default();
-    Ok(uris.iter().filter_map(|uri| path(uri)).collect())
+    let path = "/org/freedesktop/portal/desktop";
+    let interface = format!("org.freedesktop.portal.{interface}");
+    let portal = Proxy::new(&bus, PORTAL, path, interface).await?;
+    options.insert("handle_token", "deskweave".into());
+    let _: zbus::zvariant::OwnedObjectPath = portal.call(method, &("", what, options)).await?;
+    match answers.next().await {
+        Some(answer) => answer.body().deserialize(),
+        None => Ok((1, Default::default())),
+    }
 }
+
+/// 0 if it went well, and what was chosen.
+#[cfg(target_os = "linux")]
+type Answer = (
+    u32,
+    std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+);
 
 /// `file:///a%20b`. A portal gives only those.
 #[cfg(target_os = "linux")]
@@ -84,6 +117,17 @@ pub fn choose(folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
         // The sizes are read next, and the disk may sleep: not here, where the window lives.
         std::thread::spawn(move || then(Ok(chosen)));
     }));
+}
+
+#[cfg(target_os = "macos")]
+pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    if !path.is_file() {
+        return then(false);
+    }
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let space = objc2_app_kit::NSWorkspace::sharedWorkspace();
+    space.activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*url]));
 }
 
 #[cfg(all(test, target_os = "linux"))]

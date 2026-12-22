@@ -4,6 +4,7 @@
 //! nothing.
 use deskweave_ui::{state::*, words as w};
 use serde_json::Value;
+use std::path::Path;
 
 /// The words of `offers` in the order of the window, and the features that each stands for.
 const WORDS: [(&str, &[&str]); 5] = [
@@ -231,14 +232,20 @@ pub fn press(text: &str, act: Act, of: &str) -> Press {
     }
 }
 
-/// The files that this computer sends now, or next.
+/// The files that move now, or next. Ours before those that come in.
 pub fn transfer(all: &Value) -> Option<&Value> {
-    let first = |state: &str| {
+    let first = |(way, state): (&str, &str)| {
         let is_it =
-            |t: &&Value| t["direction"] == "out" && t["state"] == state && t["kind"] == "file";
+            |t: &&Value| t["direction"] == way && t["state"] == state && t["kind"] == "file";
         list(&all["files"]["transfers"]).filter(is_it).last()
     };
-    first("running").or_else(|| first("waiting"))
+    let ways = [
+        ("out", "running"),
+        ("in", "running"),
+        ("out", "waiting"),
+        ("in", "waiting"),
+    ];
+    ways.into_iter().find_map(first)
 }
 
 pub fn transfer_of<'a>(all: &'a Value, number: &Value) -> Option<&'a Value> {
@@ -249,6 +256,29 @@ pub fn transfer_of<'a>(all: &'a Value, number: &Value) -> Option<&'a Value> {
 pub fn is_moving(all: &Value) -> bool {
     let moves = |t: &Value| t["state"] == "running" || t["state"] == "waiting";
     list(&all["files"]["transfers"]).any(moves)
+}
+
+/// The last files that came from a device, the newest first.
+fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line> {
+    let line = |t: &Value| {
+        let path = t["received"][0]["path"].as_str()?;
+        let name = Path::new(path).file_name()?.to_str()?;
+        let size = w::size(t["bytesDone"].as_u64().unwrap_or(0));
+        let files = t["filesDone"].as_u64().unwrap_or(1);
+        Some(Line {
+            name: name.into(),
+            text: w::came(files, &size, &when(&t["at"])).into(),
+            kind: LineKind::Button,
+            press: Press {
+                main: false,
+                ..press(w::SHOW, Act::Reveal, path)
+            },
+            ..Line::default()
+        })
+    };
+    let from_it = |t: &&Value| t["direction"] == "in" && t["device"] == id;
+    let all = list(&all["files"]["transfers"]).filter(from_it);
+    all.filter_map(line).take(5).collect()
 }
 
 /// `now`: the seconds since 1970.
@@ -280,6 +310,7 @@ pub fn known(all: &Value, now: u64) -> Known {
                 && !is_on(device, "control"),
             turning_off: false,
             problem: problem(all, device),
+            received: received(all, &id, when),
             id,
         }
     });
@@ -310,9 +341,12 @@ pub fn known(all: &Value, now: u64) -> Known {
         sending: transfer(all).map(|t| {
             let (all, done) = (t["bytes"].as_f64(), t["bytesDone"].as_f64());
             let bytes = t["bytes"].as_u64().map_or(String::new(), w::size);
+            let [files, done_files] =
+                ["files", "filesDone"].map(|key| t[key].as_u64().unwrap_or(0));
             Sending {
                 to: text(&t["device"]),
-                files: vec![(text(&t["name"]), bytes)],
+                files: vec![(w::one_of(&text(&t["name"]), done_files + 1, files), bytes)],
+                incoming: t["direction"] == "in",
                 part: (done.unwrap_or(0.0) / all.unwrap_or(0.0).max(1.0)) as f32,
                 how: match t["state"] == "waiting" {
                     true => w::IS_WAITING.into(),
@@ -574,6 +608,31 @@ mod tests {
             mac(&mut emulate)["features"]["kvm-receive"] = json!("on");
             assert_eq!(wrong(&emulate), (title.into(), button.into()));
         }
+    }
+
+    #[test]
+    fn what_came_in() {
+        let mut all = all();
+        let file = |path: &str| json!({ "path": path, "bytes": 1 });
+        all["files"]["transfers"] = json!([
+            { "id": 4, "direction": "in", "device": "mac", "kind": "file", "state": "running",
+              "name": "c.jpg", "files": 3, "filesDone": 1, "bytes": 4000, "bytesDone": 1000,
+              "received": [], "at": NOW },
+            { "id": 3, "direction": "in", "device": "mac", "kind": "file", "state": "done",
+              "files": 2, "filesDone": 2, "bytesDone": 5000, "at": NOW - 120,
+              "received": [file("/d/a b.txt"), file("/d/b.txt")] },
+            { "id": 2, "direction": "in", "device": "phone", "kind": "link", "url": "https://x" },
+            { "id": 1, "direction": "out", "device": "mac", "kind": "file", "state": "done" },
+        ]);
+        let known = known(&all, NOW);
+        let mac = known.device("mac").expect("it is there");
+        assert_eq!(mac.received.len(), 1);
+        let line = &mac.received[0];
+        assert_eq!((&*line.name, &*line.press.of), ("a b.txt", "/d/a b.txt"));
+        assert_eq!(line.text, w::came(2, "5 KB", "2 minutes ago"));
+        assert!(known.device("phone").expect("there").received.is_empty());
+        let coming = known.sending.expect("something moves");
+        assert!(coming.incoming && coming.files[0].0 == "2 of 3: c.jpg");
     }
 
     #[test]

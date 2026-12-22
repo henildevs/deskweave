@@ -37,6 +37,8 @@ pub struct Known {
     /// The device that has the pointer. Empty: it is here.
     pub pointer: String,
     pub sending: Option<Sending>,
+    /// What did not arrive of what this window sent.
+    pub rest: Vec<Sending>,
     /// What this window can still take back.
     pub undo: Option<Undo>,
     /// Something about all of it is wrong. It wins over everything else that wants to stand there.
@@ -61,6 +63,8 @@ pub struct Device {
     pub turning_off: bool,
     /// What is wrong with this one, if it is here.
     pub problem: Option<Problem>,
+    /// The last files that came from it.
+    pub received: Vec<Line>,
 }
 
 #[derive(Clone)]
@@ -70,6 +74,8 @@ pub struct Sending {
     pub files: Vec<(String, u64)>,
     /// How much of all files together is there, from 0 to 1.
     pub part: f32,
+    /// It comes from there.
+    pub incoming: bool,
     /// The time that is left, or why there is none.
     pub how: String,
 }
@@ -143,6 +149,7 @@ pub struct Other {
 pub struct Part {
     pub said: Said,
     pub lines: Vec<Line>,
+    pub received: Vec<Line>,
     pub files: Vec<File>,
     pub presses: Vec<Press>,
 }
@@ -410,8 +417,12 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
 /// One device, everyday.
 fn one(known: &Known, device: &Device) -> Part {
     let name = w::shown(&device.name);
+    let said = |title, text: String| Part {
+        received: device.received.clone(),
+        ..said(title, text)
+    };
     if known.paused {
-        return said(name, w::OFF_THERE);
+        return said(name, w::OFF_THERE.into());
     }
     if !device.here {
         let presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
@@ -425,6 +436,7 @@ fn one(known: &Known, device: &Device) -> Part {
     let edge = edge(place);
     let sending = known.sending.as_ref().filter(|s| s.to == device.id);
     let text = match edge {
+        _ if sending.is_some_and(|s| s.incoming) => w::GIVES.into(),
         _ if sending.is_some() => w::GETS.into(),
         _ if device.choices.iter().all(|c| c.1 == Switch::Off) => w::NOTHING_ON.into(),
         Some(_) if known.pointer == device.id => {
@@ -445,20 +457,30 @@ fn one(known: &Known, device: &Device) -> Part {
         };
         part.said.problem = problem(w::EMERGENCY, w::EMERGENCY_WHY, button);
     }
-    if let Some(sending) = sending {
+    let files = |sending: &Sending| {
         let all: u64 = sending.files.iter().map(|f| f.1).sum();
         let mut there = f64::from(sending.part) * all as f64;
-        for (name, bytes) in &sending.files {
-            part.files.push(File {
+        let file = |(name, bytes): &(String, u64)| {
+            let part = (there / (*bytes).max(1) as f64).clamp(0.0, 1.0) as f32;
+            there -= *bytes as f64;
+            File {
                 name: name.into(),
                 size: w::size(*bytes).into(),
-                part: (there / (*bytes).max(1) as f64).clamp(0.0, 1.0) as f32,
-            });
-            there -= *bytes as f64;
-        }
+                part,
+            }
+        };
+        sending.files.iter().map(file).collect()
+    };
+    if let Some(sending) = sending {
+        part.files = files(sending);
         part.said.stop = press(w::STOP, Act::Stop);
     } else if is("files") == Some(Switch::On) {
         part.said.send = main(w::SEND, Act::Send);
+        if let Some(rest) = known.rest.iter().find(|r| r.to == device.id) {
+            part.files = files(rest);
+            part.said.running = w::not_sent(rest.files.len()).into();
+            part.said.stop = press(w::SEND_REST, Act::Rest);
+        }
     }
     part.lines = device
         .choices
@@ -945,6 +967,7 @@ mod tests {
             ],
             part: 0.875,
             how: w::left(3),
+            incoming: false,
         });
         let right = view(&known, &Open::Device("mac".into())).right;
         let parts: Vec<_> = right.files.iter().map(|f| f.part).collect();

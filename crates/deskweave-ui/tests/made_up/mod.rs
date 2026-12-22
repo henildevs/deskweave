@@ -74,6 +74,7 @@ pub fn sending(part: f32) -> Sending {
         to: "mac".into(),
         files: files.map(|(name, size)| (name.into(), size)).into(),
         part,
+        incoming: false,
         how: deskweave_ui::words::left(((1.0 - part) * 11.0).ceil() as u64),
     }
 }
@@ -105,6 +106,9 @@ pub const NAMES: &[&str] = &[
     "half",
     "over-there",
     "sending",
+    "coming",
+    "not-sent",
+    "received",
     "problem",
     "nothing-on",
     "paused",
@@ -180,6 +184,44 @@ pub fn situation(name: &str) -> Option<(Known, Open)> {
         }
         "sending" => {
             known.sending = Some(sending(0.12));
+            mac()
+        }
+        "coming" => {
+            let files = vec![("3 of 12: IMG_2041.jpg".into(), "48 MB".into())];
+            known.sending = Some(Sending {
+                files,
+                incoming: true,
+                ..sending(0.4)
+            });
+            mac()
+        }
+        "not-sent" => {
+            known.rest = vec![sending(0.0)];
+            mac()
+        }
+        "received" => {
+            let line = |name: &str, text: String| Line {
+                name: name.into(),
+                text: text.into(),
+                kind: LineKind::Button,
+                press: Press {
+                    text: deskweave_ui::words::SHOW.into(),
+                    act: Act::Reveal,
+                    of: name.into(),
+                    ..Press::default()
+                },
+                ..Line::default()
+            };
+            known.devices[0].received = vec![
+                line(
+                    "Invoice March.pdf",
+                    deskweave_ui::words::came(1, "1.2 MB", "just now"),
+                ),
+                line(
+                    "IMG_2041.jpg",
+                    deskweave_ui::words::came(12, "48.0 MB", "2 hours ago"),
+                ),
+            ];
             mac()
         }
         "problem" => {

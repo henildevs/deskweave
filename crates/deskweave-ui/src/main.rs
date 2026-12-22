@@ -92,12 +92,22 @@ struct Desk {
 }
 
 struct Sent {
-    /// Of the transfer.
-    number: Value,
+    /// Of the transfer. `None`: it ended early, and `files` are those that did not arrive.
+    number: Option<Value>,
     to: String,
     files: Vec<(PathBuf, u64)>,
     /// The user stopped it.
     stopped: bool,
+}
+
+impl Sent {
+    /// What did not arrive, when the transfer has ended early.
+    fn rest(mut self, transfer: &Value) -> Option<Self> {
+        let there = transfer["filesDone"].as_u64().unwrap_or(0) as usize;
+        self.files.drain(..there.min(self.files.len()));
+        self.number = None;
+        (!self.files.is_empty()).then_some(self)
+    }
 }
 
 thread_local!(static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) });
@@ -318,6 +328,12 @@ impl Desk {
                 });
             }
             News::Away(away) => {
+                for sent in std::mem::take(&mut self.sent) {
+                    let number = sent.number.as_ref();
+                    let transfer = number.and_then(|n| answers::transfer_of(&self.all, n));
+                    let rest = sent.rest(transfer.unwrap_or(&Value::Null));
+                    self.sent.extend(rest);
+                }
                 // Without a daemon nothing can go on; the map says what is wrong.
                 if away != Away::Starting && matches!(self.open, Open::Pair(_)) {
                     self.open = Open::Map;
@@ -368,7 +384,8 @@ impl Desk {
     /// Says how the transfers of this window ended.
     fn sending(&mut self) {
         for sent in std::mem::take(&mut self.sent) {
-            let transfer = answers::transfer_of(&self.all, &sent.number);
+            let number = sent.number.as_ref();
+            let transfer = number.and_then(|number| answers::transfer_of(&self.all, number));
             let transfer = transfer.cloned().unwrap_or_default();
             let it = answers::other(&self.all, &sent.to).name;
             match transfer["state"].as_str() {
@@ -381,7 +398,13 @@ impl Desk {
                     let [why, said] = ["why", "error"].map(|key| answers::text(&transfer[key]));
                     self.explain_files(&why, &said, &sent.files);
                 }
-                _ => self.sent.push(sent),
+                _ => {
+                    self.sent.push(sent);
+                    continue;
+                }
+            }
+            if transfer["state"] != "done" {
+                self.sent.extend(sent.rest(&transfer));
             }
         }
     }
@@ -690,7 +713,7 @@ impl Desk {
             }
             Act::All => self.all_three(id),
             Act::Choice => self.switch(id, of),
-            Act::Send => choose(false, |desk, files| desk.send(id, files)),
+            Act::Send => choose(false, |desk, files| desk.send(id, files, false)),
             Act::Folder => choose(true, |desk, folder| {
                 if let Some((path, _)) = folder.first() {
                     match path.to_str() {
@@ -699,9 +722,30 @@ impl Desk {
                     }
                 }
             }),
+            Act::Rest => {
+                let is_it = |sent: &Sent| sent.number.is_none() && sent.to == id;
+                // Taken away, so that a second press does not send it twice.
+                if let Some(at) = self.sent.iter().position(is_it) {
+                    let rest = self.sent.remove(at);
+                    self.send(rest.to, rest.files, true);
+                }
+            }
+            Act::Reveal => {
+                let path = PathBuf::from(of);
+                let folder = path.parent().unwrap_or(&path).to_string_lossy();
+                let lies = w::lies_in(&folder);
+                chooser::reveal(path, |is_there| {
+                    let text = if is_there { lies } else { w::GONE.into() };
+                    in_window(|desk| desk.say(text));
+                });
+            }
             Act::Stop => {
                 if let Some(number) = answers::transfer(&self.all).map(|t| t["id"].clone()) {
-                    for sent in self.sent.iter_mut().filter(|sent| sent.number == number) {
+                    for sent in self
+                        .sent
+                        .iter_mut()
+                        .filter(|s| s.number.as_ref() == Some(&number))
+                    {
                         sent.stopped = true;
                     }
                     self.set("files", json!({ "cancel": number }));
@@ -971,7 +1015,8 @@ impl Desk {
         });
     }
 
-    fn send(&mut self, id: String, files: Vec<(PathBuf, u64)>) {
+    /// `again`: the rest of an earlier transfer. It stays if it cannot be sent this time either.
+    fn send(&mut self, id: String, files: Vec<(PathBuf, u64)>, again: bool) {
         if files.is_empty() {
             return;
         }
@@ -981,15 +1026,25 @@ impl Desk {
             return self.explain("cannot_read", "");
         };
         let steps = vec![("send", json!({ "id": id, "paths": paths }))];
-        self.press(steps, |desk, said| {
+        self.press(steps, move |desk, said| {
             match said.into_iter().next() {
                 Some(Ok(answer)) => desk.sent.push(Sent {
-                    number: answer["transfer"].clone(),
+                    number: Some(answer["transfer"].clone()),
                     to: id,
                     files,
                     stopped: false,
                 }),
-                Some(Err(no)) => desk.explain_files(&no.why, &no.text, &files),
+                Some(Err(no)) => {
+                    desk.explain_files(&no.why, &no.text, &files);
+                    if again {
+                        desk.sent.push(Sent {
+                            number: None,
+                            to: id,
+                            files,
+                            stopped: false,
+                        });
+                    }
+                }
                 None => {}
             }
             // A small file may have arrived already.
@@ -1086,7 +1141,9 @@ impl Desk {
             }
             // Of a transfer that this window did not start, only the sums are known.
             let mut sent = self.sent.iter();
-            if let Some(Sent { files, .. }) = sent.find(|sent| sent.number == transfer["id"]) {
+            if let Some(Sent { files, .. }) =
+                sent.find(|sent| sent.number.as_ref() == Some(&transfer["id"]))
+            {
                 let bytes = |f: &(PathBuf, u64)| f.1 as f64;
                 let there = transfer["filesDone"].as_u64().unwrap_or(0) as usize;
                 let sum: f64 = files.iter().take(there).map(bytes).sum();
@@ -1096,6 +1153,15 @@ impl Desk {
                 sending.files = named(files);
             }
         }
+        let rest = self.sent.iter().filter(|sent| sent.number.is_none());
+        let rest = rest.map(|sent| Sending {
+            to: sent.to.clone(),
+            files: named(&sent.files),
+            part: 0.0,
+            incoming: false,
+            how: String::new(),
+        });
+        known.rest = rest.collect();
         known.theme = self.look.unwrap_or(known.theme);
         known.undo.clone_from(&self.undo);
         let version = &self.all["status"]["version"];
@@ -1389,7 +1455,7 @@ mod tests {
             desk.known().sending.map(|sending| sending.how)
         };
         let sent = |number: u64, stopped| Sent {
-            number: json!(number),
+            number: Some(json!(number)),
             to: "b".into(),
             files: vec![("/x/a".into(), 1 << 30)],
             stopped,
@@ -1423,7 +1489,8 @@ mod tests {
         let files = json!({ "transfers": [done, failed] });
         desk.take(Answers(Instant::now(), vec![("files", files)]));
         let bar = desk.bar.expect("it says so").text;
-        assert!(bar.starts_with("It was refused there") && desk.sent.is_empty());
+        assert!(bar.starts_with("It was refused there"));
+        assert_eq!(desk.sent.len(), 1, "it can be sent again");
     }
 
     #[test]
@@ -1523,6 +1590,37 @@ mod tests {
         desk.put("c", Place::Right);
         let places = json!({ "places": { "left": "b", "right": "c" } });
         assert_eq!(desk.tried[1], ("kvm", places));
+    }
+
+    #[test]
+    fn the_rest_can_be_sent_once() {
+        let mut device = asks("");
+        (device["paired"], device["offers"]) = (json!(true), json!(["files"]));
+        device["features"] = json!({ "files-send": "on" });
+        for ending in ["cancelled", "failed", "the daemon is gone"] {
+            let mut desk = desk(Step::Looking, device.clone());
+            desk.open = Open::Device("b".into());
+            desk.sent = vec![Sent {
+                number: Some(json!(7)),
+                to: "b".into(),
+                files: ["/x/a", "/x/b", "/x/c"].map(|path| (path.into(), 5)).into(),
+                stopped: false,
+            }];
+            let files = json!({ "transfers": [{ "id": 7, "state": ending, "filesDone": 1 }] });
+            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            if desk.sent[0].number.is_some() {
+                let transfer = desk.all["files"]["transfers"][0].clone();
+                desk.sent = vec![desk.sent.remove(0).rest(&transfer).expect("two are left")];
+            }
+            let part = view(&desk.known(), &desk.shown()).right;
+            assert_eq!(part.files.len(), 2);
+            assert_eq!(part.said.running, w::not_sent(2));
+            for _ in 0..2 {
+                desk.act(part.said.stop.act, &part.said.stop.of);
+            }
+            let rest = json!({ "id": "b", "paths": ["/x/b", "/x/c"] });
+            assert_eq!(desk.tried, [("send", rest)]);
+        }
     }
 
     #[test]
