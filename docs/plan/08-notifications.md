@@ -1,6 +1,7 @@
 # 08: Notifications
 
-Revision 3: gate 0 passed after two rounds. All findings are applied.
+Revision 4, with 08b: no pop-ups on macOS for now, by the owner's decision, and what 08b found out.
+Revision 3 passed gate 0 after two rounds.
 
 ## Goal
 
@@ -14,7 +15,7 @@ Three PRs, one after the other. All need plan 05b on `main`:
 | PR | Content | Platforms |
 |---|---|---|
 | **08a** | packets, list, text cleaning, CLI: read, dismiss, buttons, reply | Linux, Intel macOS |
-| **08b** | pop-ups and icons | Linux; macOS text only |
+| **08b** | pop-ups and icons | Linux only |
 | **08c** | read this computer's notifications and send them | Linux only |
 
 08a is useful alone. 08c adds a second D-Bus job with its own privacy questions.
@@ -58,7 +59,7 @@ two places named below.
 | Topic | Decision |
 |---|---|
 | Linux pop-ups | `org.freedesktop.Notifications` over D-Bus, with the `zbus` we already lock |
-| macOS pop-ups | the system's `osascript`, text only; the rest works from the CLI |
+| macOS pop-ups | none for now; the list, buttons and replies work from the CLI |
 | `notify-rust` | not used (architecture section 8 changes; reasons below) |
 | Threads | none added |
 | Peer text | cleaned and cut once, when the packet arrives |
@@ -82,8 +83,12 @@ Rules, so that the D-Bus stack stays thin:
   uses the blocking pool (`src/address/transport/mod.rs`); this way does not. Only a Unix socket
   path or an abstract name is accepted; for any other address the backend is `none`.
 - Never call `peer_creds`: it uses the blocking pool too (`src/connection/socket/unix.rs`).
-- Use `call_method` and `MessageStream` with `max_queued(8)`, no `#[proxy]`. `Stream` comes from
-  `zbus::export::futures_core`.
+- One `MessageStream` for everything with `max_queued(8)`, no `#[proxy]` and no `call_method`: we
+  send a call and read the stream until its answer comes. So signals and answers are handled in the
+  order in which they arrived, and a full queue cannot stop the answer that we wait for. `Stream`
+  comes from `zbus::export::futures_core`.
+- A signal counts only if its sender is the program that answered our last question: any program on
+  the bus can send us one directly, past our match rules.
 - The connection opens at the first pop-up, not when the feature is turned on. It stays open until
   the feature is turned off. Without pop-ups the feature costs no D-Bus at all.
 - **Measure first.** The first commit of 08b is only the backend plus its budget rows. If it adds
@@ -99,23 +104,22 @@ Rules, so that the D-Bus stack stays thin:
   (`objc/notify.h`). We do not impersonate another app.
 - `CFUserNotificationDisplayNotice`: works without a bundle, but opens an alert box for every
   message.
-- **`/usr/bin/osascript`: chosen for now.** No dependency, no thread.
+- `/usr/bin/osascript`: no dependency, no thread, but see below.
 
-What `osascript` cannot do, and the user documentation must say:
+**Decided by the owner: no pop-ups on macOS for now.** The Mac has the list in the terminal. The
+backend is `none`, and `status` says so in plain words. No icon is fetched there. Pop-ups come with
+the `.app` (plan 18).
+
+Why not `osascript`:
 - The pop-up belongs to **Script Editor**: its name and icon, and its permission. Until the user
   allows notifications for Script Editor, macOS may show nothing, and `osascript` still reports
-  success (users report this on macOS 15). We cannot detect it, so `status` says that pop-ups may be
-  hidden until Script Editor is allowed. The guide gives the steps.
+  success (users report this on macOS 15). We cannot detect it.
 - No icon, no buttons, no reply. We are not told when the user dismisses it, and we cannot remove
   or replace it. All of this works from `deskweave notifications` instead.
 
 An `.app` (plan 18) does not solve this by itself. Reports on Apple's forum say that a launch
 agent gets "notifications not allowed" even from inside a bundle, and that the bundle must be
 signed. Plan 18 must try this before it chooses how the daemon starts.
-
-How it runs: `osascript -l JavaScript -`, with the script on **stdin**, never as an argument. The
-script is fixed; the three texts are put in as string literals made by `serde_json`. One process at
-a time, killed after 5 s. This uses tokio's `process` feature, which starts no thread on Unix.
 
 ## Packets
 
@@ -238,7 +242,11 @@ the first body line is always `<app> · <device name>` (as TwinDesk's `_show`).
   (`dbusnotificationslistener.cpp`). For older ones we drop what comes from the app `Deskweave`.
 - **A silent update** uses `replaces_id`. **One that should alert** closes the old pop-up and calls
   `Notify` with 0: Plasma keeps a replaced pop-up hidden once it has timed out
-  (`abstractnotificationsmodel.cpp`), so later messages of a chat would never pop up.
+  (`abstractnotificationsmodel.cpp`), so later messages of a chat would never pop up. Only another
+  title or text alerts; other buttons, a new reply ID or another icon change an open pop-up.
+- A pop-up knows which of our numbers it shows. While it still shows the message of one person and
+  the entry is already from another, a press or a reply there does nothing. If the limit below
+  keeps it from being drawn again, it is closed.
 - Buttons: keys `a0`, `a1`, `a2`. The entry remembers which raw labels were **shown**. A press
   after the phone changed the buttons sends what the user saw, not what is there now.
 - Reply: only when the server lists `inline-reply` (Plasma does, GNOME does not). Then the action
@@ -249,8 +257,9 @@ the first body line is always `<app> · <device name>` (as TwinDesk's `_show`).
 
 One task sends pop-ups, one after the other, always the newest state of an entry. It never waits for
 one icon while others could be shown. A call that takes
-over 5 s is given up, and `status` says `not answering`. The pop-up is retried only with the next
-notification.
+over 5 s is given up, and `status` says that the service is not answering. That pop-up and those
+that waited are not tried again; the next notification is. `CloseNotification` is sent without
+waiting for an answer.
 
 Signals are matched with sender `org.freedesktop.Notifications`, the path and the interface:
 
@@ -279,8 +288,10 @@ settings window will. Neither KDE Connect's pop-up nor TwinDesk's Linux one does
   up, and the pop-up shows without it.
 - **An icon we do not want, or gave up on, is released: connect to its port and close.** That ends the
   phone's wait. This holds in 08a and on macOS too, where no icon is fetched.
-- The phone sends a picture only when its hash changes for that key. So: a payload, fetch it; no
-  payload and the hash we hold, keep the icon; otherwise, no icon.
+- The phone sends a picture only when its hash changes for that key. So: the hash we hold, keep the
+  icon; a payload, fetch it; otherwise, no icon. After a reconnect it can send the same one again.
+  Then its port is only released.
+- Releasing counts as one of the 4 calls too.
 - Checks before a file is written: the PNG signature, and an `IHDR` with width and height from 1 to
   1024 (TwinDesk `imgsize.js` `PIXELS.ICON` allows the same number of pixels). We do not decode it.
 - The file: `<runtime folder>/icons/<icon number>.png`, mode `0600`, folder `0700`. The name never
@@ -289,7 +300,7 @@ settings window will. Neither KDE Connect's pop-up nor TwinDesk's Linux one does
 - Deleted with its entry. The folder is emptied when receiving starts and stops. At most 4 MiB in
   all; over that, no icon.
 - A cancel that arrives during a fetch wins: nothing is shown.
-- macOS: icons are not fetched. `osascript` cannot show them.
+- macOS: icons are not fetched, because nothing would show them.
 
 ### Floods
 
@@ -370,7 +381,7 @@ Control command `notifications`, with no argument or exactly one of: `{"receive"
 - `dismiss` always removes the entry here. It also sends `cancel` if `isClearable` is true and the
   device is connected; entries from a computer never have it. Dismissed while the
   phone is away, it comes back when the phone lists it again.
-- `items` holds the newest first, at most 50 for each device. `backend` is `dbus`, `osascript` or `none`.
+- `items` holds the newest first, at most 50 for each device. `backend` is `dbus` or `none`, and `none` has a `reason`.
 - Errors: `NotFound` for an unknown number; `BadState` when the device is not connected (except for
   `dismiss`), or the
   notification has no such button or no reply; `BadArgs` for an empty reply.
@@ -387,11 +398,11 @@ Control command `notifications`, with no argument or exactly one of: `{"receive"
 | macOS | yes | shown as `not built in` |
 
 - Turning `notifications-receive` off: closes our pop-ups (Linux), ends the fetches and the pop-up
-  task, closes D-Bus, and empties the list and the icon folder.
+  task, closes D-Bus, and empties the list and the icon folder. The end of the program does the same.
 - Turning `notifications-send` off: closes the monitor connection.
 - Budget lines: see Budgets.
 - 08a: `notifications = []`, part of `full`; the backend is always `none`. 08b makes it
-  `["dep:zbus", "tokio/process"]`.
+  `["dep:zbus"]`.
 - `payload.rs` is now built with `clipboard` **or** `notifications`.
 - On macOS, 08c's packet types are not advertised.
 - The build without `kvm-portal` gets zbus only if `notifications` is built. The minimal build does
@@ -403,7 +414,6 @@ Control command `notifications`, with no argument or exactly one of: `{"receive"
 | Crate | Version | Features | Target |
 |---|---|---|---|
 | `zbus` | `=5.19.0`, optional | `default-features = false`, `tokio` | Linux |
-| `tokio` | existing | add `process`, only with `notifications` | all |
 
 No new crate in `Cargo.lock`, and nothing new on macOS. `zbus` is added to `tests/deps.rs`. When
 `input-emulation` moves to another zbus version, ours moves with it; a test checks that
@@ -412,15 +422,15 @@ No new crate in `Cargo.lock`, and nothing new on macOS. `zbus` is added to `test
 ## Files
 
 Create in `crates/deskweave/`: `src/notify/mod.rs` (store, limits, controller), `clean.rs`,
-`linux.rs` and `macos.rs` (08b), `monitor.rs` (08c), and `tests/notifications.rs`.
+`linux.rs` (08b), `monitor.rs` (08c), and `tests/notifications.rs`.
 
 Change: `src/features.rs`, `devices.rs`, `packet.rs`, `identity.rs` (config), `daemon.rs`, `lib.rs`,
 `bin/deskweave.rs`, `Cargo.toml`, `tests/deps.rs`, `scripts/budget.sh`,
 `scripts/interop-kdeconnect.sh`, `scripts/interop-android.sh`, `.github/workflows/ci.yml`.
 
-Documents: `docs/protocol.md` (the packets above); `docs/architecture.md` section 8 (`zbus` and
-`osascript` instead of `notify-rust`); `docs/plan/00-roadmap.md` (08a, 08b, 08c, and 08d for the small
-phone features); a user page with the macOS step, the phone's plugin and the privacy notes.
+Documents: `docs/protocol.md` (the packets above); `docs/architecture.md` section 8 (`zbus`
+instead of `notify-rust`); `docs/plan/00-roadmap.md` (08a, 08b, 08c, and 08d for the small
+phone features); a user page with the phone's plugin and the privacy notes.
 
 ## TwinDesk tests to port
 
@@ -460,8 +470,7 @@ Others in `shared/test/`:
 
 **No test may reach the real desktop.** `tests/notifications.rs` starts its own `dbus-daemon` with
 a temporary address and a small fake notification server on it. The helper that starts a daemon
-always sets `DBUS_SESSION_BUS_ADDRESS`, and fails the test if it is missing. On macOS, test mode
-runs a script given by `DESKWEAVE_OSASCRIPT` that writes its stdin to a file.
+always sets `DBUS_SESSION_BUS_ADDRESS`, to an address where nothing is unless the test has a bus.
 
 **Unit:**
 1. Every packet field: missing, wrong type, at the limit, over the limit.
@@ -472,7 +481,7 @@ runs a script given by `DESKWEAVE_OSASCRIPT` that writes its stdin to a file.
    update of one on screen, lost link and resync, unpair.
 5. The rate limit and (08c) the guard, with a clock passed in.
 6. The PNG header: 0, 1, 1024 and 1025 pixels, a short file, a wrong signature.
-7. The macOS script: texts with quotes, backslashes, `${`, line breaks and U+2028 arrive unchanged.
+7. (Was the macOS script.)
 8. 08c: markup to plain text; the IDs; the ticker.
 
 **Integration** (raw paired peer; 08b adds the fake server). 08a: 4 and 5 through the CLI, 6, 9, 10,
@@ -527,8 +536,8 @@ memory given back; the log check again.
 
 "Shows us one" and the Android check belong to 08a, `dbus-daemon` to 08b, "ours reaches" to 08c.
 
-**By hand, for the owner:** a chat reply and a "Mark as read" on GNOME and on Plasma; the Script
-Editor permission on an Intel Mac; the phone's plugin for 08c.
+**By hand, for the owner:** a chat reply and a "Mark as read" on GNOME and on Plasma; the phone's
+plugin for 08c.
 
 ## Budgets
 
@@ -537,11 +546,11 @@ Editor permission on an Intel Mac; the phone's plugin for 08c.
 - New Linux rows (the first with 08a, the second with 08b):
   - receiving on, no pop-up yet: the limits of the idle daemon, and one thread;
   - receiving on, one pop-up on screen of the fake server: at most 512 KiB more `RssAnon` than
-    idle, one thread, idle CPU as now;
+    idle, one thread, idle CPU as now. Until 08c nobody in `budget.sh` can send a notification, so
+    the test `a_pop_up_costs_little` holds these limits;
   - 08c: sending on, one device connected, nothing happening: the same limit.
 - For information in the PR: the size of a build with `notifications` and without `kvm-portal`
-  (about 1 MiB more is expected, as `budget.sh` notes for the portal stack), and on macOS the CPU
-  time of one `osascript` call.
+  (about 1 MiB more is expected, as `budget.sh` notes for the portal stack).
 - The minimal build does not grow.
 
 ## Done when
@@ -557,7 +566,7 @@ Editor permission on an Intel Mac; the phone's plugin for 08c.
 - [ ] The PR body has the test mapping.
 
 **08b**
-- [ ] They pop up on Linux with icon and buttons, and as text on Intel macOS.
+- [ ] They pop up on Linux with icon and buttons. A Mac says why it has none.
 - [ ] Closing pop-ups changes nothing on the phone.
 - [ ] A second message of the same chat pops up again, on GNOME and on Plasma (by hand).
 
@@ -567,14 +576,15 @@ Editor permission on an Intel Mac; the phone's plugin for 08c.
 - [ ] A device that did not ask gets nothing. The monitor runs only while a connected device accepts.
 - [ ] The user page says what is sent, and how to allow it on the phone.
 
-## Question for the owner
+## Answered by the owner
 
-**macOS until the `.app` exists:** pop-ups that say "Script Editor", or no pop-ups and only the list?
-The plan takes the pop-ups.
+**macOS until the `.app` exists:** no pop-ups, only the list.
 
 ## Known limits
 
 - GNOME and most small desktops have no reply field in notifications. There, replying needs the CLI
   until the settings window (06) can offer it.
-- Read in source only, not tried: `osascript` started by a login agent; the behaviour on macOS 26;
-  `UNUserNotificationCenter` from a signed bundle; zbus's memory and thread use inside our daemon.
+- A reply typed into a pop-up while the phone has no link is lost; the log says that nothing was sent.
+- A service that shows a pop-up later than 5 s after we asked: we do not know its number, so its
+  buttons do nothing and we cannot close it.
+- Read in source only, not tried: `UNUserNotificationCenter` from a signed bundle.

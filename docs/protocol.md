@@ -263,8 +263,12 @@ marks and other invisible characters, and longer text is cut with `…`. Links a
 plain text that they are.
 
 - At most 50 notifications are kept per device, in memory only. The oldest goes first.
-- **Icons** (a payload) are not shown yet. We connect and close at once, because a phone otherwise
+- **Icons** (a payload: PNG, at most 256 KiB, 1 to 1024 pixels wide and high) are fetched at once,
+  also for a silent notification, with at most 4 connections for each device. `payloadHash` (at most
+  64 bytes) says whether we have it already. An icon that is not here after 3 s is given up.
+- An icon that we do not want, on a Mac all of them: we connect and close, because a phone otherwise
   waits with an open port. This is done only for ports in the payload range.
+- `silent` `true`: nothing pops up. It only changes a pop-up that is on screen.
 
 #### What we send
 

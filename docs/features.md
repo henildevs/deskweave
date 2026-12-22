@@ -68,7 +68,11 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
 ## The notifications of your phone
 
 `deskweave notifications receive on` turns it on. In the KDE Connect app on the phone, allow
-"Notification sync". Nothing pops up yet; the commands show what the phone shows:
+"Notification sync".
+
+On Linux each new one pops up on the desktop, with its icon and its buttons. If the desktop has a
+field for replies (KDE Plasma has one, GNOME does not), you can reply there. Closing a pop-up changes
+nothing on the phone. On a Mac nothing pops up yet; use the commands there. They work on both:
 
 - `deskweave notifications` lists them, the newest first, each with a number.
 - `deskweave notifications dismiss <number>` takes one away, on the phone too if the phone allows it.
@@ -78,7 +82,11 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
 Good to know:
 
 - What the notifications say is kept in memory only, at most 50 for each device, and is never
-  written to a file or a log. Turning it off, or unpairing the phone, forgets them at once.
+  written to a file or a log. Turning it off, or unpairing the phone, forgets them at once. Their
+  icons are files in Deskweave's runtime folder, and go with them.
+- What the lock screen shows is a setting of your desktop.
+- `deskweave notifications` says after `pop-ups:` if they do not work, and why.
+- Many at once: each device can show 5 pop-ups and then one each second. The others are in the list.
 - While it is off here, **the phone still sends every notification to this computer**, which throws
   it away. If you do not want that, turn off "Notification sync" in the app.
 
