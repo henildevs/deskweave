@@ -116,10 +116,10 @@ impl Backend {
         #[cfg(target_os = "macos")]
         {
             match macos::MacosBackend::open().await {
-                Ok(b) => return Self::Macos(b),
+                Ok(b) => Self::Macos(b),
                 Err(reason) => {
                     warn!("kvm: backend unavailable: {reason}");
-                    return Self::None { reason };
+                    Self::None { reason }
                 }
             }
         }
