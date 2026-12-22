@@ -17,8 +17,7 @@ use tokio::sync::{Mutex, mpsc};
 use tokio_rustls::server::TlsStream;
 
 use super::disk::{self, Source};
-use super::{BUFFER_BYTES, Files, Out, Progress, Task, What, is_link, new_batch};
-use crate::daemon::release_memory;
+use super::{BUFFER_BYTES, Files, Out, Progress, ReleaseMemory, Task, What, is_link, new_batch};
 use crate::devices::LinkMsg;
 use crate::features::Refusal;
 use crate::packet::{self, Packet};
@@ -127,6 +126,7 @@ impl Files {
         turn: Rc<Mutex<()>>,
         guard: mpsc::Sender<()>,
     ) {
+        let _release = ReleaseMemory;
         let _turn = turn.lock().await;
         for t in &mut self.state.borrow_mut().transfers {
             if t.id == id {
@@ -147,7 +147,6 @@ impl Files {
                 state.end(id, Progress::Failed, Some(error));
             }
         }
-        release_memory();
     }
 
     async fn send_files(
@@ -212,11 +211,9 @@ impl Files {
         let accept = payload::accept_peer(server_cfg, &self.limits, target, packet, file.size);
         let mut stream = accept.await.map_err(|e| match e {
             PayloadError::Timeout => {
-                let name = self.name_of(device);
-                format!(
-                    "{name} did not fetch the file. A firewall on this computer may block \
-                     deskweaved. Or receiving files is off there."
-                )
+                "the device did not fetch the file. A firewall on this computer \
+                                      may block deskweaved. Or receiving files is off there."
+                    .to_owned()
             }
             e => e.to_string(),
         })?;

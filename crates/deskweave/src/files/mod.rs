@@ -56,6 +56,15 @@ const BATCH_GAP: Duration = Duration::from_secs(10);
 const OFF_WAIT: Duration = Duration::from_secs(2);
 const EXIT_WAIT: Duration = Duration::from_secs(1);
 
+/// Gives freed memory back when a batch ends, also when it is broken off. Has to be declared first.
+struct ReleaseMemory;
+
+impl Drop for ReleaseMemory {
+    fn drop(&mut self) {
+        release_memory();
+    }
+}
+
 /// A task that ends when this is dropped.
 struct Task<T>(JoinHandle<T>);
 
@@ -554,11 +563,6 @@ impl Files {
                 self.update_menus(true);
             }
             FilesEvent::PairedOrRenamed => self.update_menus(true),
-            FilesEvent::LinkLost { device_id } => {
-                let mut state = self.state.borrow_mut();
-                let why = Some("the connection to the device was lost");
-                state.end_device(&device_id, Out, Progress::Failed, why);
-            }
         }
     }
 
@@ -688,6 +692,7 @@ impl Files {
 
     /// Receives the files of one device until none waits.
     async fn work(self: Rc<Self>, device: String, guard: mpsc::Sender<()>) {
+        let _release = ReleaseMemory;
         while let Some(entry) = self.next_file(&device) {
             let id = entry.transfer;
             let result = self.receive(&device, entry, &guard).await;
@@ -697,7 +702,6 @@ impl Files {
             }
             self.state.borrow_mut().file_ended(id, result);
         }
-        release_memory();
     }
 
     fn next_file(&self, device: &str) -> Option<Entry> {
@@ -741,14 +745,13 @@ impl Files {
 
         let mut connection = entry.connection.ok_or("no usable port")?;
         let connected = tokio::time::timeout(HANDSHAKE_TIMEOUT, &mut connection.0).await;
-        let connected = connected.unwrap_or(Ok(Err(PayloadError::Timeout)));
+        let connected = connected.unwrap_or(Ok(Err(PayloadError::NoAnswer)));
         let mut stream = match connected.map_err(|e| e.to_string())? {
             Ok(stream) => stream,
-            Err(PayloadError::Timeout | PayloadError::Io(_)) => {
-                let name = self.name_of(device);
-                return Err(format!(
-                    "could not fetch the file. A firewall on {name} may block deskweaved."
-                ));
+            Err(PayloadError::NoAnswer) => {
+                let msg = "could not connect to fetch the file. A firewall on the sending computer \
+                           may block deskweaved.";
+                return Err(msg.to_owned());
             }
             Err(e) => return Err(e.to_string()),
         };
@@ -819,12 +822,6 @@ impl Files {
                 return Ok((partial, bytes, closed));
             }
         }
-    }
-
-    fn name_of(&self, device: &str) -> String {
-        let registry = self.ctx.registry.borrow();
-        let entry = registry.devices.get(device);
-        entry.map_or("the device", |entry| &entry.name).to_owned()
     }
 
     /// Stops a transfer that has not ended. If it comes from a device, all else that the device

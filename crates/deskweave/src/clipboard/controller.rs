@@ -313,7 +313,7 @@ impl ClipboardController {
                         Ok(b) => b,
                         Err(e) => {
                             debug!("clipboard: image fetch from {device_id} failed: {e}");
-                            if matches!(e, PayloadError::Timeout | PayloadError::Io(_)) {
+                            if matches!(e, PayloadError::NoAnswer) {
                                 let note = format!(
                                     "{name} sent an image, but this computer could not get it. A \
                                      firewall on {name} may block deskweaved."

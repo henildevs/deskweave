@@ -130,7 +130,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      threads while connecting to D-Bus; X11 and wlroots stay at one thread. (Those threads exit
      after 1 s idle; the budget's thread check stays as it is.)
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
-     blocking pool: at most one job at a time per transfer. Besides transfers that is the clean-up
+     blocking pool: at most one job at a time per transfer, two when sending. Besides transfers that is the clean-up
      when it is turned on, the check of a chosen folder or of files to send, the entries for the
      Linux file managers, and `deskweave files`. A slow disk must
      not freeze the pointer (plan 07).

@@ -56,9 +56,6 @@ pub enum FilesEvent {
     Unpaired {
         device_id: String,
     },
-    LinkLost {
-        device_id: String,
-    },
     PairedOrRenamed,
 }
 
@@ -426,11 +423,6 @@ impl Registry {
         }
         if let Some(ref tx) = self.clipboard_tx {
             let _ = tx.send(ClipboardEvent::PeersChanged);
-        }
-        if let Some(ref tx) = self.files_tx {
-            let _ = tx.send(FilesEvent::LinkLost {
-                device_id: device_id.to_owned(),
-            });
         }
         if let Some(ref tx) = self.kvm_tx {
             let _ = tx.send(KvmEvent::LinkLost {

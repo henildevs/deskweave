@@ -61,7 +61,8 @@ enum SendError {
 }
 
 fn answer_timeout(cmd: &str) -> Duration {
-    if cmd == "send" {
+    // Both may have to wait for a sleeping disk.
+    if matches!(cmd, "send" | "files") {
         SEND_TIMEOUT
     } else {
         IO_TIMEOUT
@@ -617,7 +618,10 @@ fn watch_sending(sock_path: &Path, id: u64) -> ExitCode {
         };
         let transfers = result["transfers"].as_array().into_iter().flatten();
         let Some(t) = transfers.into_iter().find(|t| t["id"] == id) else {
-            eprintln!("error: the transfer is gone; sending may have been turned off");
+            eprintln!(
+                "error: the transfer is not listed any more, so its result is unknown. Sending was \
+                 turned off, or many others ended since."
+            );
             return ExitCode::from(1);
         };
         let state = text(t, "state");

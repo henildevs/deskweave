@@ -845,7 +845,8 @@ fn only_silence_ends_a_transfer() {
     phone.announce("says nothing at all", 10);
     let _stream = phone.accept_tcp();
     let failed = computer.wait_for("failed");
-    let error = "could not fetch the file. A firewall on Phone may block deskweaved.";
+    let error = "could not connect to fetch the file. A firewall on the sending computer may block \
+                 deskweaved.";
     assert_eq!(failed["error"], error);
 
     // Nobody listens there.
@@ -1343,16 +1344,19 @@ fn a_transfer_can_be_stopped_from_both_sides() {
 
     thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
     let phone = computer.device(1);
-    let transfer = computer.send(&phone.peer.id, &[&long]);
+    let id = phone.peer.id.clone();
+    let transfer = computer.send(&id, &[&long, &small]);
     let mut stream = phone.fetch(&phone.share_number(0));
     stream.read(1000);
     drop(phone);
-    assert!(stream.is_broken_off());
+    wait_until("the lost link", || {
+        let device = computer.daemon.find_device(&id);
+        device.is_some_and(|d| d["connected"] == false)
+    });
+    let (content, ended) = stream.rest();
+    assert!(ended && content.len() as u64 == LONG - 1000, "it goes on");
     let error = computer.wait_for_failure(transfer);
-    assert!(
-        error.contains("connection to the device was lost"),
-        "{error}"
-    );
+    assert_eq!(error, "'small': device is not connected");
 }
 
 #[test]
@@ -1438,19 +1442,16 @@ fn file_managers_get_an_entry_for_each_paired_device() {
     have(&["Send to Old (Deskweave)", "mine"]);
     let key = (old.cert_der.clone(), old.key_der.clone_key());
     drop(old);
-    thread::sleep(Duration::from_millis(1100)); // the time of pairing counts in seconds
+    thread::sleep(Duration::from_millis(600));
     let same = "00".to_owned() + &"2".repeat(30);
     let _same = RawLinkPeer::connect_and_pair(&computer.daemon, &same, "Old");
     have(&[
-        "Send to Old (Deskweave)",
         "Send to Old 0022 (Deskweave)",
+        "Send to Old 1111 (Deskweave)",
         "mine",
     ]);
-    let script = fs::read_to_string(scripts.join("Send to Old (Deskweave)"));
-    assert!(
-        script.expect("read").contains(&id),
-        "the older one keeps it"
-    );
+    let script = fs::read_to_string(scripts.join("Send to Old 1111 (Deskweave)"));
+    assert!(script.expect("read").contains(&id));
     computer.cli(&["unpair", &same]);
     thread::sleep(Duration::from_millis(600));
     let _renamed = RawLinkPeer::connect(&computer.daemon, &id, "New", common::capabilities(), key);
@@ -1482,7 +1483,7 @@ fn only_silence_ends_sending() {
     let id = computer.send(&phone.peer.id, &[&long]);
     let error = computer.wait_for_failure(id);
     let expected =
-        "Phone did not fetch the file. A firewall on this computer may block deskweaved.";
+        "the device did not fetch the file. A firewall on this computer may block deskweaved.";
     assert!(error.contains(expected), "{error}");
     let shown = computer.cli(&["files"]);
     assert!(shown.contains(expected), "{shown}");
@@ -1599,4 +1600,13 @@ fn sending_needs_little_memory_and_no_lasting_thread() {
     wait_until("the end", || computer.transfer(id)["filesDone"] == 300);
     let more = status("RssAnon:").saturating_sub(idle);
     assert!(more <= 2048, "{more} KiB more");
+
+    let paths = vec!["/a path that is long enough to fill the memory a little, please"; 10_000];
+    let args = json!({ "id": "0".repeat(32), "paths": paths });
+    let args = args.as_object().expect("an object").clone();
+    let before = status("RssAnon:");
+    assert!(!computer.daemon.ipc_call("send", args).ok);
+    wait_until("the memory of the request", || {
+        status("RssAnon:") < before + 512
+    });
 }

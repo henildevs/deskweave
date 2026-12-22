@@ -127,12 +127,20 @@ pub enum PayloadError {
     NoPortAvailable,
     LinkClosed,
     InvalidSize,
-    TooLarge { size: u64, limit: u64 },
+    TooLarge {
+        size: u64,
+        limit: u64,
+    },
     InvalidPort(Option<u16>),
+    /// Nobody took the connection, or it stayed silent.
+    NoAnswer,
     Timeout,
     MissingCert,
     CertMismatch,
-    Truncated { expected: u64, got: u64 },
+    Truncated {
+        expected: u64,
+        got: u64,
+    },
     Io(std::io::Error),
 }
 
@@ -156,6 +164,7 @@ impl fmt::Display for PayloadError {
             }
             Self::InvalidPort(Some(p)) => write!(f, "payload port {p} outside allowed range"),
             Self::InvalidPort(None) => f.write_str("missing or invalid payloadTransferInfo.port"),
+            Self::NoAnswer => f.write_str("the sender does not answer"),
             Self::Timeout => f.write_str("payload transfer timed out"),
             Self::MissingCert => f.write_str("peer did not present a certificate"),
             Self::CertMismatch => {
@@ -357,11 +366,11 @@ pub(crate) async fn dial(
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
             debug!("payload: TCP connect to port {port} failed: {e}");
-            return Err(PayloadError::Io(e));
+            return Err(PayloadError::NoAnswer);
         }
         Err(_elapsed) => {
             debug!("payload: TCP connect to port {port} timed out");
-            return Err(PayloadError::Timeout);
+            return Err(PayloadError::NoAnswer);
         }
     };
 
@@ -379,7 +388,7 @@ pub(crate) async fn dial(
             }
             Err(_elapsed) => {
                 debug!("payload: TLS client handshake timed out on port {port}");
-                return Err(PayloadError::Timeout);
+                return Err(PayloadError::NoAnswer);
             }
         };
 

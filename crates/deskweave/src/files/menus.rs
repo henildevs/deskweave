@@ -127,8 +127,9 @@ fn sync(
         wanted.extend(labels.iter().map(|(id, label)| {
             // Without `EscapeSpaces`, old versions of Nemo split a name at its spaces.
             let text = format!(
-                "{MARK}\n[Nemo Action]\nName={label}\n{}\nIcon-Name=document-send\n\
+                "{MARK}\n[Nemo Action]\nName={}\n{}\nIcon-Name=document-send\n\
                  Selection=notnone\nExtensions=nodirs;\nEscapeSpaces=true\n",
+                label.replace('_', "__"), // a single one marks a key
                 exec(id)
             );
             (
@@ -190,7 +191,14 @@ fn write_new(path: &Path, text: &str, mode: u32) -> io::Result<()> {
     }
     let mut options = OpenOptions::new();
     match options.write(true).create_new(true).mode(mode).open(path) {
-        Ok(mut file) => file.write_all(text.as_bytes()),
+        Ok(mut file) => {
+            let written = file.write_all(text.as_bytes());
+            if written.is_err() {
+                // Without our mark it would stay for ever.
+                let _ = fs::remove_file(path);
+            }
+            written
+        }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e),
     }
@@ -198,13 +206,15 @@ fn write_new(path: &Path, text: &str, mode: u32) -> io::Result<()> {
 
 /// The ID and the menu entry of each device. No two entries are the same.
 fn labels(devices: &[(String, String)]) -> Vec<(&str, String)> {
+    let valid = devices.iter().filter(|(id, _)| is_valid_device_id(id));
+    // In an entry for Nemo, `%F` would be the selected files.
+    let clean = |name: &str| clean_name(&name.replace('/', "_")).replace('%', "");
+    let names: Vec<_> = valid.map(|(id, name)| (id, clean(name))).collect();
     let mut labels: Vec<(&str, String)> = Vec::new();
-    for (id, name) in devices {
-        if !is_valid_device_id(id) {
-            continue;
-        }
-        // In an entry for Nemo, `%F` would be the selected files.
-        let name = clean_name(&name.replace('/', "_")).replace('%', "");
+    for (id, name) in &names {
+        // All of them show the ID, so that no device can take over the entry of another by its name.
+        let same = |(_, other): &&(_, String)| other.to_lowercase() == name.to_lowercase();
+        let is_shared = names.iter().filter(same).count() > 1;
         let mut choices = ["", &id[..4], id]
             .map(|id| {
                 format!(
@@ -212,7 +222,8 @@ fn labels(devices: &[(String, String)]) -> Vec<(&str, String)> {
                     if id.is_empty() { "" } else { " " }
                 )
             })
-            .into_iter();
+            .into_iter()
+            .skip(usize::from(is_shared));
         let is_new = |label: &String| !labels.iter().any(|(_, other)| other == label);
         if let Some(label) = choices.find(is_new) {
             labels.push((id, label));
@@ -294,14 +305,19 @@ mod tests {
         sync(&entries, &entries, |_| true, program, &devices).expect("sync");
         let files = all_files(&entries);
         let label = "Send to x' $(touch pwned) F_Exec=touch pwned__.._y (Deskweave)";
-        let nemo = format!("nemo/actions/deskweave-send-{ID}.nemo_action");
+        let action = format!("nemo/actions/deskweave-send-{ID}.nemo_action");
         let expected = [
             format!("caja/scripts/{label}"),
             "kio/servicemenus/deskweave-send.desktop".to_owned(),
             format!("nautilus/scripts/{label}"),
-            nemo,
+            action,
         ];
         assert_eq!(files, expected.map(|name| entries.join(name)));
+        let nemo = fs::read_to_string(&files[3]).expect("read");
+        assert!(
+            nemo.contains("Name=Send to x' $(touch pwned) F__Exec="),
+            "{nemo}"
+        );
 
         let work = tmp.path().join("work");
         fs::create_dir(&work).expect("mkdir");
@@ -336,11 +352,14 @@ mod tests {
             let installed = |name: &str| name == "nautilus";
             sync(&data, &config, installed, program, &devices(list)).expect("sync");
         };
-        sync("/bin/old", &[(ID, "Phone"), (OTHER, "Phone")]);
+        sync("/bin/old", &[(ID, "Phone"), (OTHER, "phone")]);
         let phone = "Send to Phone (Deskweave)";
         let mine = "Send to Tablet (Deskweave)";
-        let second = "Send to Phone fedc (Deskweave)";
-        assert_eq!(names(), [phone, second, mine, "mine"]);
+        let (first, second) = (
+            "Send to Phone 0123 (Deskweave)",
+            "Send to phone fedc (Deskweave)",
+        );
+        assert_eq!(names(), [first, mine, second, "mine"]);
 
         sync("/bin/new", &[(ID, "Phone"), (OTHER, "Tablet")]);
         assert_eq!(names(), [phone, mine, "mine"]);

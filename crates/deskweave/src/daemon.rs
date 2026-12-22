@@ -931,6 +931,11 @@ async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: Shut
             shutdown.trigger();
             break;
         }
+        // A list of thousands of files.
+        if line.len() > 64 * 1024 {
+            drop((line, req));
+            release_memory();
+        }
     }
 }
 
