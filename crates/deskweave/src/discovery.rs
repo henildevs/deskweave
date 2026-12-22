@@ -162,6 +162,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
             }
         }
 
+        let is_call_back = pkt.body.contains_key("callBack");
         let connect_addr = SocketAddr::new(sender_ip, peer_tcp_port);
         let reverse_port = if ctx.test_mode {
             sender.port()
@@ -173,14 +174,12 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
         let ctx_clone = Rc::clone(&ctx);
 
         tokio::task::spawn_local(async move {
-            let tcp_ok = link::connect_outgoing(
-                Rc::clone(&ctx_clone),
-                connect_addr,
-                Some((device_id, proto)),
-            )
-            .await;
-            if !tcp_ok {
-                let pkt = Packet::udp_announcement(
+            if link::call(&ctx_clone, connect_addr, &device_id, proto).await {
+                return;
+            }
+            // Else two devices that both cannot be called would ask each other for ever.
+            if !is_call_back {
+                let pkt = Packet::call_back(
                     &ctx_clone.identity.device_id,
                     &ctx_clone.identity.device_name,
                     tcp_port,
@@ -190,6 +189,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
                     debug!("failed to send reverse-connection announcement to {reverse_addr}: {e}");
                 }
             }
+            link::call_again(&ctx_clone, connect_addr, &device_id, proto).await;
         });
     }
 }

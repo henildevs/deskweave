@@ -123,6 +123,13 @@ impl Packet {
         Self::new(TYPE_IDENTITY, body)
     }
 
+    /// The announcement for a device that we could not call: please call us.
+    pub fn call_back(device_id: &str, device_name: &str, tcp_port: u16) -> Self {
+        let mut pkt = Self::udp_announcement(device_id, device_name, tcp_port);
+        pkt.body.insert("callBack".to_owned(), json!(true));
+        pkt
+    }
+
     pub fn connection_identity(
         device_id: &str,
         device_name: &str,
