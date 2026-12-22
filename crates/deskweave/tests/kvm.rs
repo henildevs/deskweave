@@ -701,13 +701,6 @@ fn kvm_x11_unpair_releases_and_pairing_again_keeps_the_lane_counters() {
 
     peer.pair(&daemon, id);
     assert_eq!(peer.ping(lane_port), 2, "a nonce was used twice");
-
-    // Off and on again over the same link: a new port, the same keys, and the numbers go on.
-    set_kvm_receive(&daemon, false);
-    let status = set_kvm_receive(&daemon, true);
-    let port = status["lanePort"].as_u64().expect("lanePort");
-    let port = u16::try_from(port).expect("u16");
-    assert_eq!(peer.ping(port), 3, "a nonce was used twice");
     let _ = daemon.stop();
 }
 

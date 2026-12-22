@@ -7,7 +7,7 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use common::{DaemonGuard, DaemonOptions, free_udp_port};
+use common::{DaemonGuard, DaemonOptions};
 use deskweave_core::ipc::ErrorCode;
 use serde_json::{Map, Value, json};
 
@@ -32,6 +32,7 @@ fn cli(d: &DaemonGuard, line: &str) -> (bool, String) {
 #[test]
 fn bad_requests_change_nothing() {
     let d = DaemonGuard::start(DaemonOptions::default());
+    let before = state(&d, "mdns");
     for (bad, code) in [
         (json!({ "on": true }), ErrorCode::BadArgs),
         (json!({ "id": "mdns" }), ErrorCode::BadArgs),
@@ -41,6 +42,7 @@ fn bad_requests_change_nothing() {
         let err = d.ipc_call("feature", args(bad)).error.expect("error");
         assert_eq!(err.code, code);
     }
+    assert_eq!(state(&d, "mdns"), before);
     let (ok, text) = cli(&d, "feature on nope");
     assert_eq!(
         (ok, text.as_str()),
@@ -53,7 +55,7 @@ fn bad_requests_change_nothing() {
 fn mdns_turns_off_and_on_while_running() {
     let d = DaemonGuard::start(DaemonOptions {
         mdns: true,
-        mdns_port: Some(free_udp_port()),
+        mdns_port: Some(common::free_udp_port()),
         ..DaemonOptions::default()
     });
     let running = || d.ipc_call("status", Map::new()).result.expect("status")["mdns"] == true;
