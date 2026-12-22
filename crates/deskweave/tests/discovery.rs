@@ -5,10 +5,12 @@ mod common;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use common::peer::{RawLinkPeer, make_cert_with_cn};
 use common::{DaemonGuard, DaemonOptions, free_udp_port, wait_until};
 use deskweave::packet::{self, Packet};
+use serde_json::json;
 
 #[test]
 fn udp_announcement_discovers_and_connects() {
@@ -105,6 +107,16 @@ impl Pair {
         }
     }
 
+    /// Waits until the daemon calls the listener of [`Pair::announce`].
+    fn answer(listener: &TcpListener) -> TcpStream {
+        let mut call = None;
+        wait_until("the daemon calls", || {
+            call = listener.accept().ok();
+            call.is_some()
+        });
+        call.expect("a call").0
+    }
+
     /// Announces the device. The daemon calls the returned listener.
     fn announce(&self) -> TcpListener {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -118,13 +130,7 @@ impl Pair {
     }
 
     fn daemon_calls(&self) -> TcpStream {
-        let listener = self.announce();
-        let mut call = None;
-        wait_until("the daemon calls", || {
-            call = listener.accept().ok();
-            call.is_some()
-        });
-        call.expect("a call").0
+        Self::answer(&self.announce())
     }
 
     fn connect(&self) -> TcpStream {
@@ -137,8 +143,11 @@ impl Pair {
     /// Whether the daemon starts TLS on this call. Otherwise it hangs up.
     fn is_accepted(&self, call: &mut TcpStream, targeted: bool) -> bool {
         let target = targeted.then_some((self.daemon.device_id.as_str(), 8));
-        let identity = Packet::connection_identity(&self.id, "Peer", target);
-        call.write_all(&packet::encode(&identity))
+        self.takes(call, &Packet::connection_identity(&self.id, "Peer", target))
+    }
+
+    fn takes(&self, call: &mut TcpStream, identity: &Packet) -> bool {
+        call.write_all(&packet::encode(identity))
             .expect("send identity");
         match call.read(&mut [0; 1]) {
             Ok(n) => n == 1,
@@ -170,6 +179,56 @@ fn of_two_crossed_calls_the_one_from_the_lower_id_stays() {
     assert!(!higher.is_accepted(&mut higher.connect(), true));
     drop(its_call); // now both have failed
     wait_until("a warning", || higher.log_has(FAILED));
+}
+
+/// The firewall of the device ends our calls. Then its own call is the only one that can work.
+#[test]
+fn after_a_failed_call_the_device_may_call_at_once() {
+    let pair = Pair::new('z');
+    drop(pair.daemon_calls());
+    wait_until("the failed call", || pair.log_has(FAILED));
+    assert!(pair.is_accepted(&mut pair.connect(), true));
+}
+
+/// Without this, two devices stay apart until one of them is started again.
+#[test]
+fn a_failed_call_is_tried_once_more() {
+    let pair = Pair::new('z');
+    let listener = pair.announce();
+    let start = Instant::now();
+    drop(Pair::answer(&listener));
+    drop(Pair::answer(&listener));
+    assert!(start.elapsed() >= Duration::from_millis(500));
+    thread::sleep(Duration::from_millis(900));
+    assert!(listener.accept().is_err(), "a third call");
+
+    // Not if the device has called in between.
+    let pair = Pair::new('z');
+    let listener = pair.announce();
+    drop(Pair::answer(&listener));
+    wait_until("the failed call", || pair.log_has(FAILED));
+    let credentials = make_cert_with_cn(&pair.id);
+    let capabilities = common::capabilities();
+    let _link = RawLinkPeer::connect(&pair.daemon, &pair.id, "Peer", capabilities, credentials);
+    thread::sleep(Duration::from_millis(900));
+    assert!(listener.accept().is_err());
+}
+
+/// KDE Connect on Android sends this version as text.
+#[test]
+fn the_target_version_may_be_text() {
+    for (version, accepted) in [(json!("8"), true), (json!("9"), false), (json!(9), false)] {
+        let pair = Pair::new('0');
+        let mut identity = Packet::connection_identity(&pair.id, "Peer", None);
+        let body = &mut identity.body;
+        body.insert("targetDeviceId".to_owned(), json!(pair.daemon.device_id));
+        body.insert("targetProtocolVersion".to_owned(), version.clone());
+        assert_eq!(
+            pair.takes(&mut pair.connect(), &identity),
+            accepted,
+            "{version}"
+        );
+    }
 }
 
 /// `deskweave connect` does not know which device it calls, so its side cannot refuse the other call.

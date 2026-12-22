@@ -173,13 +173,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
         let ctx_clone = Rc::clone(&ctx);
 
         tokio::task::spawn_local(async move {
-            let tcp_ok = link::connect_outgoing(
-                Rc::clone(&ctx_clone),
-                connect_addr,
-                Some((device_id, proto)),
-            )
-            .await;
-            if !tcp_ok {
+            if !link::call(&ctx_clone, connect_addr, &device_id, proto).await {
                 let pkt = Packet::udp_announcement(
                     &ctx_clone.identity.device_id,
                     &ctx_clone.identity.device_name,
@@ -189,6 +183,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
                 if let Err(e) = sock_clone.send_to(&payload, reverse_addr).await {
                     debug!("failed to send reverse-connection announcement to {reverse_addr}: {e}");
                 }
+                link::call_again(&ctx_clone, connect_addr, &device_id, proto).await;
             }
         });
     }

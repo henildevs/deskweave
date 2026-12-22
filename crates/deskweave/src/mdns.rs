@@ -544,8 +544,9 @@ impl MdnsService {
                 let dev_id = svc.device_id;
                 let proto = svc.protocol;
                 tokio::task::spawn_local(async move {
-                    let _ = link::connect_outgoing(ctx_clone, connect_addr, Some((dev_id, proto)))
-                        .await;
+                    if !link::call(&ctx_clone, connect_addr, &dev_id, proto).await {
+                        link::call_again(&ctx_clone, connect_addr, &dev_id, proto).await;
+                    }
                 });
             }
         }

@@ -27,6 +27,8 @@ use crate::tls;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const IDENTITY_TIMEOUT: Duration = Duration::from_secs(1);
+/// Longer than [`crate::limits::RATE_LIMIT_WINDOW`], here and on the device.
+const CALL_AGAIN_AFTER: Duration = Duration::from_millis(600);
 
 pub enum ReadLine {
     Eof,
@@ -101,8 +103,33 @@ pub fn configure_tcp(stream: &TcpStream) {
     }
 }
 
+/// Calls a device that announced itself. If this returns `false`, use [`call_again`].
+pub async fn call(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, version: u16) -> bool {
+    let target = Some((id.to_owned(), version));
+    let answered = connect_outgoing(Rc::clone(ctx), addr, target).await;
+    if !answered {
+        // The device may be calling us. Two crossed calls are over, so there is none to give way to.
+        (ctx.registry.borrow_mut().device_id_limiter).forget(id);
+    }
+    answered
+}
+
+/// A firewall can end our call, while the device's own call was refused because of ours. So after a
+/// failed call there is one more, unless the device has called by then.
+pub async fn call_again(ctx: &Rc<LinkContext>, addr: SocketAddr, id: &str, version: u16) {
+    tokio::time::sleep(CALL_AGAIN_AFTER).await;
+    let may_call = {
+        let mut reg = ctx.registry.borrow_mut();
+        let is_calling = reg.device_id_limiter.limited(id.to_owned(), Instant::now());
+        !is_calling && !reg.has_link(id)
+    };
+    if may_call {
+        call(ctx, addr, id, version).await;
+    }
+}
+
 /// Connects out to `addr` (we become the TLS server).
-/// Returns `false` if TCP connect itself failed (so discovery may attempt reverse connection).
+/// Returns `false` if that failed before the device has shown who it is.
 pub async fn connect_outgoing(
     ctx: Rc<LinkContext>,
     addr: SocketAddr,
@@ -138,11 +165,11 @@ pub async fn connect_outgoing(
     let encoded = packet::encode(&conn_pkt);
     if let Err(e) = stream.write_all(&encoded).await {
         debug!("failed to send connection identity to {addr}: {e}");
-        return true;
+        return false;
     }
     if let Err(e) = stream.flush().await {
         debug!("failed to flush connection identity to {addr}: {e}");
-        return true;
+        return false;
     }
 
     let acceptor = TlsAcceptor::from(Arc::clone(&ctx.server_cfg));
@@ -158,11 +185,11 @@ pub async fn connect_outgoing(
             } else {
                 warn!("tls handshake failed with {addr}: {e}");
             }
-            return true;
+            return crossed;
         }
         Err(_elapsed) => {
             warn!("tls handshake failed with {addr}: timed out");
-            return true;
+            return false;
         }
     };
 
@@ -248,8 +275,10 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
         debug!("incoming connection from {addr} targeted wrong deviceId");
         return;
     }
-    if pkt.body.contains_key("targetProtocolVersion")
-        && pkt.body_u16("targetProtocolVersion") != Some(packet::PROTOCOL_VERSION)
+    // KDE Connect on Android sends it as text.
+    if let Some(version) = pkt.body.get("targetProtocolVersion")
+        && version.as_u64().or_else(|| version.as_str()?.parse().ok())
+            != Some(packet::PROTOCOL_VERSION.into())
     {
         debug!("incoming connection from {addr} targeted unsupported protocolVersion");
         return;

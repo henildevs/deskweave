@@ -57,7 +57,7 @@ Sent by the side that opened the TCP connection, before TLS.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `protocolVersion` | integer | `8` (missing counts as `0`) |
 | `targetDeviceId` | string | Optional; included only when target is known |
-| `targetProtocolVersion` | integer | Optional; included only when target is known |
+| `targetProtocolVersion` | integer | Optional; included only when target is known. KDE Connect on Android sends it as text (`"8"`), which is accepted too |
 
 #### Encrypted identity
 
@@ -295,7 +295,7 @@ link began is gone there, and is removed here. Computers never list theirs again
 | Max simultaneous open payload offers | `4` |
 | Pairing request timeout | `30 s` |
 | Max pairing clock skew | `1 800 s` (30 minutes) |
-| Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys. If two devices call each other in that time, the call from the lower device ID stays |
+| Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys. If two devices call each other in that time, the call from the lower device ID stays. After a call that failed, the device may call at once, and it is called once more after `600 ms` if it has not |
 | Pairing failure lockout | `5` failures per IP in `10 min`, max `1 024` tracked IPs |
 | Max simultaneous unpaired links | `42` |
 
