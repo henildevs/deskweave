@@ -19,9 +19,20 @@ from pathlib import Path
 from statistics import median
 
 REPO = "henildevs/deskweave"
-MAX_DAEMON_MB = 6291456 / 1e6  # MAX_DAEMON_BYTES in scripts/budget.sh
+KIB_PER_MB = 1e6 / 1024
 STEP = re.compile(r"^(\d\d[a-z]?):")
-SIZE = re.compile(r"`deskweaved` file size \| (\d+) bytes")
+# Rows of scripts/budget.sh in the log of the CI job "linux": the measured value and its limit.
+# The wording changed once, so both forms are here.
+BUDGET = {
+    "size": re.compile(r"`deskweaved` file size \| (\d+) bytes \| <= (\d+)"),
+    "rss": re.compile(r"RSS(?: after 10 s idle|\), idle) \| (\d+) KiB \| <= (\d+)"),
+    "cpu": re.compile(r"CPU time over 30 s,? idle \| (\d+) ms \| <= (\d+)"),
+}
+
+
+def budget(log):
+    found = {name: rows.search(log) for name, rows in BUDGET.items()}
+    return {name: [int(m[1]), int(m[2])] for name, m in found.items() if m}
 
 
 def run(*cmd, check=True):
@@ -43,22 +54,22 @@ def tests_at(commit):
 
 
 def ci_on_main(commit):
-    """(result of the last finished CI run of this commit on main, daemon size on Linux)"""
+    """(did the first CI run of this commit on main pass, budget rows of its last run)"""
     path = f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&head_sha={commit}"
     runs = json.loads(run("gh", "api", path))["workflow_runs"]
     runs = [r for r in runs if r["status"] == "completed"]
     if not runs:
-        return None, None
+        return None, {}
     jobs = json.loads(run("gh", "api", f"repos/{REPO}/actions/runs/{runs[0]['id']}/jobs"))["jobs"]
-    size = None
+    rows = {}
     for job in jobs:
         if job["name"] == "linux":
             log = run("gh", "run", "view", "-R", REPO, "--job", str(job["id"]), "--log", check=False)
-            size = next((int(m[1]) for m in SIZE.finditer(log)), None)
+            rows = budget(log)
     # The first attempt counts: a failure that a second try hides is still a failure.
     first = runs[-1]
     failed = first["conclusion"] != "success" or first["run_attempt"] > 1
-    return "failed" if failed else "passed", size
+    return "failed" if failed else "passed", rows
 
 
 def merged_steps(saved):
@@ -71,9 +82,9 @@ def merged_steps(saved):
             continue
         step = saved.get(str(pr["number"]), {})
         commit = pr["mergeCommit"]["oid"]
-        if step.get("main") is None or step.get("size") is None:
-            step["main"], size = ci_on_main(commit)
-            step["size"] = size or step.get("size")
+        if not step.get("main") or not step.get("budget"):
+            step["main"], rows = ci_on_main(commit)
+            step["budget"] = rows or step.get("budget", {})
         step.update(number=pr["number"], id=match[1], title=clean(pr["title"]),
                     opened=pr["createdAt"], merged=pr["mergedAt"], tests=tests_at(commit))
         steps.append(step)
@@ -95,7 +106,7 @@ def roadmap(text, done):
 
 
 def chart(panels, start, end, dark):
-    """Small charts above each other on one time axis; each is (title, unit, points, limit)."""
+    """Small charts above each other on one time axis; each is (title, unit, points, limits)."""
     ink, soft, grid, axis, line, back = (
         ("#efefef", "#9c9c9c", "#303030", "#474747", "#338ced", "#191919") if dark else
         ("#191919", "#666666", "#e7e7e7", "#c2c2c2", "#257de0", "#ffffff"))
@@ -112,10 +123,10 @@ def chart(panels, start, end, dark):
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {total}" role="img" '
            f'font-family="Helvetica, Arial, sans-serif"><title>Deskweave progress</title>'
            f'<rect width="{width}" height="{total}" fill="{back}"/>']
-    for i, (title, unit, points, limit) in enumerate(panels):
+    for i, (title, unit, points, limits) in enumerate(panels):
         top = 34 + i * (height + gap)
         base = top + height
-        high = max([v for _, v in points] + [limit or 0]) * 1.08 or 1
+        high = max([v for _, v in points + limits] + [0]) * 1.08 or 1
 
         def y(v):
             return base - v / high * height
@@ -125,16 +136,17 @@ def chart(panels, start, end, dark):
             out.append(f'<line x1="{left}" x2="{width - right}" y1="{y(value):.1f}" y2="{y(value):.1f}" '
                        f'stroke="{grid if value else axis}"/>')
             out.append(text(left - 8, y(value) + 4, f"{value:.3g}", soft, 11, 'text-anchor="end"'))
-        if limit:
-            out.append(f'<line x1="{left}" x2="{width - right}" y1="{y(limit):.1f}" y2="{y(limit):.1f}" '
-                       f'stroke="{soft}" stroke-dasharray="4 4"/>')
-            out.append(text(width - right, y(limit) - 6, "limit", soft, 11, 'text-anchor="end"'))
-        if points:
-            path = f"M{x(points[0][0]):.1f} {y(points[0][1]):.1f}"
-            for t, v in points[1:]:
+        def steps_line(series, style):
+            path = f"M{x(series[0][0]):.1f} {y(series[0][1]):.1f}"
+            for t, v in series[1:]:
                 path += f"H{x(t):.1f}V{y(v):.1f}"
-            path += f"H{x(end):.1f}"
-            out.append(f'<path d="{path}" fill="none" stroke="{line}" stroke-width="2" stroke-linejoin="round"/>')
+            out.append(f'<path d="{path}H{x(end):.1f}" fill="none" {style}/>')
+
+        if limits:
+            steps_line(limits, f'stroke="{soft}" stroke-dasharray="4 4"')
+            out.append(text(width - right, y(limits[-1][1]) - 6, "limit", soft, 11, 'text-anchor="end"'))
+        if points:
+            steps_line(points, f'stroke="{line}" stroke-width="2" stroke-linejoin="round"')
             for t, v in points:
                 out.append(f'<circle cx="{x(t):.1f}" cy="{y(v):.1f}" r="4" fill="{line}" '
                            f'stroke="{back}" stroke-width="2"/>')
@@ -176,43 +188,64 @@ def page(steps, entries, working, now):
     good = sum(s["main"] == "passed" for s in checked)
     days = max((now - start).total_seconds() / 86400, 1)
     count = {state: sum(e[2] == state for e in entries) for state in ("done", "started", "open")}
-    sizes = [s for s in steps if s["size"]]
-    size_now = f"{sizes[-1]['size'] / 1e6:.1f} MB" if sizes else "not measured"
+
+    def series(name, unit, which=0):
+        return [(when(s["merged"]), s["budget"][name][which] / unit) for s in steps if name in s["budget"]]
+
+    def cell(step, name, unit, form):
+        return form.format(step["budget"][name][0] / unit) if name in step["budget"] else "not measured"
+
+    def tile(name, unit, form):
+        measured = [s for s in steps if name in s["budget"]]
+        if not measured:
+            return "**not measured**"
+        return f"**{cell(measured[-1], name, unit, form)}** of " + form.format(measured[-1]["budget"][name][1] / unit)
+
     lines = [
         "<!-- Written by scripts/progress.py. Changes made here are lost. -->",
         "",
         f"Updated by itself on {now:%Y-%m-%d %H:%M} UTC, after every CI run.",
         "",
-        "| Speed | | Quality | |", "|---|---|---|---|",
-        f"| Steps merged | **{len(steps)}** | Main branch healthy after a merge | **{good} of {len(checked)}** |",
-        f"| Steps per day, on average | **{len(steps) / days:.1f}** | Automated tests | **{steps[-1]['tests']}** |",
-        f"| Usual time from pull request to merge | **{hours(median(took))}** "
-        f"| Size of the program, of {MAX_DAEMON_MB:.1f} MB allowed | **{size_now}** |",
-        f"| Roadmap | **{count['done']} of {len(entries)}** done, {count['started']} started | | |",
+        "| Speed | |", "|---|---|",
+        f"| Steps merged | **{len(steps)}** |",
+        f"| Steps per day, on average | **{len(steps) / days:.1f}** |",
+        f"| Usual time from pull request to merge | **{hours(median(took))}** |",
+        f"| Roadmap | **{count['done']} of {len(entries)}** done, {count['started']} started |",
+        "",
+        "| Quality | |", "|---|---|",
+        f"| Main branch passed at the first try after a merge | **{good} of {len(checked)}** |",
+        f"| Automated tests | **{steps[-1]['tests']}** |",
+        "",
+        "| Lightness, on Linux | Now, and the limit |", "|---|---|",
+        f"| Memory while idle | {tile('rss', KIB_PER_MB, '{:.1f} MB')} |",
+        f"| Processor time used in 30 s of idling | {tile('cpu', 1, '{:.0f} ms')} |",
+        f"| Size of the program | {tile('size', 1e6, '{:.1f} MB')} |",
         "",
         '<picture><source media="(prefers-color-scheme: dark)" srcset="images/progress-dark.svg">'
-        '<img alt="Steps merged, automated tests and program size over time. The table below has the '
+        '<img alt="Steps merged, automated tests, memory and program size over time. The table below has the '
         'numbers." src="images/progress-light.svg"></picture>',
         "",
-        "Quality holds if tests grow with the steps and the size stays under its limit.",
+        "Quality holds if tests grow with the steps, and memory and size stay under their limits. CI rejects "
+        "a change that goes over a limit. The dashed line shows each limit as it was at that step.",
         "",
         "## Being worked on", "",
         *(["| Pull request | Step | State | Checks |", "|---|---|---|---|", *working] if working else ["Nothing is open."]),
         "",
         "## Every step", "",
-        "| Step | Merged (UTC) | Time to merge | Tests | Size, Linux | Main after the merge |",
-        "|---|---|---|---|---|---|",
+        "| Step | Merged (UTC) | Time to merge | Tests | Memory | Processor, 30 s idle | Size | Main after the merge |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for s, seconds in reversed(list(zip(steps, took))):
-        size = f"{s['size'] / 1e6:.1f} MB" if s["size"] else "not measured"
         lines.append(f"| [{s['title']}](https://github.com/{REPO}/pull/{s['number']}) | {when(s['merged']):%d %b %H:%M} "
-                     f"| {hours(seconds)} | {s['tests']} | {size} | {s['main'] or 'not checked yet'} |")
+                     f"| {hours(seconds)} | {s['tests']} | {cell(s, 'rss', KIB_PER_MB, '{:.1f} MB')} "
+                     f"| {cell(s, 'cpu', 1, '{:.0f} ms')} | {cell(s, 'size', 1e6, '{:.1f} MB')} | {s['main'] or 'not checked yet'} |")
     lines += ["", "## Roadmap", "", "| | Entry | State |", "|---|---|---|"]
     lines += [f"| {i} | {title} | {state} |" for i, title, state in entries]
     panels = [
-        ("Steps merged", "", [(start, 0)] + [(when(s["merged"]), n) for n, s in enumerate(steps, 1)], None),
-        ("Automated tests", "", [(when(s["merged"]), s["tests"]) for s in steps], None),
-        ("Size of the program on Linux, MB", "MB", [(when(s["merged"]), s["size"] / 1e6) for s in sizes], MAX_DAEMON_MB),
+        ("Steps merged", "", [(start, 0)] + [(when(s["merged"]), n) for n, s in enumerate(steps, 1)], []),
+        ("Automated tests", "", [(when(s["merged"]), s["tests"]) for s in steps], []),
+        ("Memory while idle on Linux, MB", "MB", series("rss", KIB_PER_MB), series("rss", KIB_PER_MB, 1)),
+        ("Size of the program on Linux, MB", "MB", series("size", 1e6), series("size", 1e6, 1)),
     ]
     return "\n".join(lines) + "\n", {m: chart(panels, start, now, m == "dark") for m in ("light", "dark")}
 
@@ -223,10 +256,13 @@ def self_test():
     assert roadmap(text, {"01", "04a", "04b"})[1] == ("04", "Mouse (KVM)", "done")
     assert "<" not in clean("01: <img src=x> [a](http://b) | c") and "|" not in clean("a | b")
     step = dict(number=1, id="01", title="01: First", opened="2026-01-01T00:00:00Z",
-                merged="2026-01-01T06:00:00Z", tests=5, size=None, main=None)
+                merged="2026-01-01T06:00:00Z", tests=5, budget={}, main=None)
     text, charts = page([step], roadmap(text, {"01"}), [], when("2026-01-02T00:00:00Z"))
     assert "6.0 h" in text and "not measured" in text and "0 of 0" in text
     assert charts["dark"] != charts["light"] and charts["light"].endswith("</svg>\n")
+    old = "| `deskweaved` RSS after 10 s idle | 5912 KiB | <= 7168 KiB | ok |"
+    new = "| Total memory (RSS), idle | 5892 KiB | <= 7168 KiB | ok |\n| CPU time over 30 s, idle | 0 ms | <= 20 ms |"
+    assert budget(old) == {"rss": [5912, 7168]} and budget(new) == {"rss": [5892, 7168], "cpu": [0, 20]}
     print("ok")
 
 
