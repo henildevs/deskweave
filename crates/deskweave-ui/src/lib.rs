@@ -9,6 +9,8 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 /// A window with the words that never change.
 pub fn window() -> Result<App, slint::PlatformError> {
     let app = App::new()?;
+    // By this name a desktop finds the icon of the window.
+    slint::set_xdg_app_id("deskweave")?;
     let say = app.global::<Say>();
     say.set_program(words::PROGRAM.into());
     say.set_desk(words::DESK.into());
