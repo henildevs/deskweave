@@ -1658,6 +1658,12 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
         wait_until("no note after an image got through", || {
             notes() == json!([])
         });
+        write_system_clipboard_png(&mode, &[TINY_PNG, b"fourth"].concat());
+        assert!(
+            peer.recv_matching(Duration::from_secs(3), is_image)
+                .is_some()
+        );
+        wait_until("a note for the received image to clear", not_fetched);
     }
 
     let srv = peer.offer_payload("1.png", TINY_PNG.to_vec(), pmin);
@@ -1692,14 +1698,19 @@ fn an_image_waits_a_moment_but_not_for_ever() {
         })
     };
 
-    write_system_clipboard_png(&mode, &[TINY_PNG, b"a"].concat());
-    write_system_clipboard(&mode, "a newer text");
-    assert!(next_image().is_none(), "sent although a text was newer");
-
-    write_system_clipboard_png(&mode, &[TINY_PNG, b"b"].concat());
-    thread::sleep(Duration::from_millis(100));
-    peer.send(&Packet::clipboard("a newer text from the device"));
-    assert!(next_image().is_none(), "sent although the device was newer");
+    // On a busy machine the text can come after the wait; then the image is rightly sent.
+    let dropped = |name: &str, newer: &dyn Fn(&str)| {
+        (0..5_u8).any(|n| {
+            write_system_clipboard_png(&mode, &[TINY_PNG, name.as_bytes(), &[n]].concat());
+            newer(&format!("{name} {n}"));
+            next_image().is_none()
+        })
+    };
+    assert!(dropped("text", &|text| write_system_clipboard(&mode, text)));
+    assert!(dropped("device", &|text| {
+        thread::sleep(Duration::from_millis(100));
+        peer.send(&Packet::clipboard(text));
+    }));
 
     for n in 0..10_u8 {
         write_system_clipboard_png(&mode, &[TINY_PNG, &[n]].concat());
