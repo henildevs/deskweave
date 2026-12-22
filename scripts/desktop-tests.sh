@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Runs the clipboard and input tests on private displays: X11 (Xvfb) and Wayland (headless sway).
+# The groups run side by side; each one's output is printed when all are done.
+set -euo pipefail
+
+OUT="$(mktemp -d /tmp/dw-desktop.XXXXXX)"
+chmod 700 "$OUT"
+SWAY_PID=""
+cleanup() {
+  if [[ -n "$SWAY_PID" ]]; then
+    kill "$SWAY_PID" 2>/dev/null || true
+    wait "$SWAY_PID" 2>/dev/null || true
+  fi
+  rm -rf "$OUT"
+}
+trap cleanup EXIT
+
+# Never touch the desktop of whoever runs this.
+unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS XDG_SESSION_TYPE
+
+run_test() {  # run_test <test file>
+  cargo test -p deskweave --test "$1" --locked -- --nocapture --test-threads=1
+}
+export -f run_test
+cargo test -p deskweave --test clipboard --test kvm --locked --no-run
+
+printf 'xwayland disable\noutput * resolution 640x480\n' > "${OUT}/sway.conf"
+XDG_RUNTIME_DIR="$OUT" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
+  sway -c "${OUT}/sway.conf" > "${OUT}/sway.log" 2>&1 &
+SWAY_PID=$!
+WL_SOCK=""
+SWAY_SOCK=""
+for _ in $(seq 1 100); do
+  WL_SOCK="$(find "$OUT" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' | head -n 1)"
+  SWAY_SOCK="$(find "$OUT" -maxdepth 1 -type s -name 'sway-ipc.*' | head -n 1)"
+  [[ -n "$WL_SOCK" && -n "$SWAY_SOCK" ]] && break
+  sleep 0.1
+done
+if [[ -z "$WL_SOCK" || -z "$SWAY_SOCK" ]]; then
+  echo "error: headless sway did not start" >&2
+  cat "${OUT}/sway.log" >&2
+  exit 1
+fi
+
+pids=()
+names=()
+group() {  # group <name> <command...>
+  names+=("$1")
+  "${@:2}" > "${OUT}/$1.out" 2>&1 &
+  pids+=($!)
+}
+group clipboard-x11 env DESKWEAVE_TEST_CLIPBOARD=x11 \
+  xvfb-run -n 91 bash -c 'run_test clipboard'
+group kvm-x11 env DESKWEAVE_TEST_KVM=x11 \
+  xvfb-run -n 92 -s "-screen 0 640x480x24" bash -c 'run_test kvm'
+group wayland env XDG_RUNTIME_DIR="$OUT" WAYLAND_DISPLAY="$WL_SOCK" SWAYSOCK="$SWAY_SOCK" \
+  DESKWEAVE_TEST_CLIPBOARD=wayland DESKWEAVE_TEST_KVM=wayland \
+  bash -c 'run_test clipboard && run_test kvm'
+
+failed=0
+for i in "${!pids[@]}"; do
+  rc=0
+  wait "${pids[$i]}" || rc=$?
+  echo "=== ${names[$i]}: exit code ${rc} ==="
+  cat "${OUT}/${names[$i]}.out"
+  if (( rc != 0 )); then failed=1; fi
+done
+exit "$failed"
