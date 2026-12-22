@@ -45,7 +45,7 @@ def when(text):
 
 def clean(text):
     """Titles are written by whoever opens the pull request: no markup, no links."""
-    return re.sub(r"[^\w .,:()+/-]", "", text)[:90]
+    return re.sub(r"[^\w .,:()+/-]|://|www\.", "", text)[:90]
 
 
 def tests_at(commit):
@@ -53,8 +53,13 @@ def tests_at(commit):
     return len(out.splitlines())
 
 
+def result(conclusion):
+    """A run that a newer push replaced says nothing about the code."""
+    return {"success": "passed", "cancelled": "replaced"}.get(conclusion, "failed")
+
+
 def ci_on_main(commit):
-    """(did the first CI run of this commit on main pass, budget rows of its last run)"""
+    """(result of the first try of the first CI run of this commit on main, budget rows)"""
     path = f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&head_sha={commit}"
     runs = json.loads(run("gh", "api", path))["workflow_runs"]
     runs = [r for r in runs if r["status"] == "completed"]
@@ -64,26 +69,35 @@ def ci_on_main(commit):
     rows = {}
     for job in jobs:
         if job["name"] == "linux":
-            log = run("gh", "run", "view", "-R", REPO, "--job", str(job["id"]), "--log", check=False)
-            rows = budget(log)
-    # The first attempt counts: a failure that a second try hides is still a failure.
-    first = runs[-1]
-    failed = first["conclusion"] != "success" or first["run_attempt"] > 1
-    return "failed" if failed else "passed", rows
+            rows = budget(run("gh", "run", "view", "-R", REPO, "--job", str(job["id"]), "--log", check=False))
+    # A failure that a second try hides is still a failure.
+    first = json.loads(run("gh", "api", f"repos/{REPO}/actions/runs/{runs[-1]['id']}/attempts/1"))
+    return result(first["conclusion"]), rows
+
+
+def checks(results):
+    """The state of a pull request's checks; a check that is still running has no result."""
+    if not results:
+        return "none yet"
+    if not all(results):
+        return "failing" if "FAILURE" in results else "running"
+    return "passing" if set(results) <= {"SUCCESS", "SKIPPED", "NEUTRAL"} else "failing"
 
 
 def merged_steps(saved):
-    fields = "number,title,createdAt,mergedAt,mergeCommit"
+    fields = "number,title,createdAt,mergedAt,mergeCommit,isCrossRepository"
     prs = json.loads(run("gh", "pr", "list", "-R", REPO, "--state", "merged", "--base", "main",
                          "-L", "500", "--json", fields))
     steps = []
     for pr in sorted(prs, key=lambda p: p["mergedAt"]):
-        if not (match := STEP.match(pr["title"])):
+        if pr["isCrossRepository"] or not (match := STEP.match(pr["title"])):
             continue
         step = saved.get(str(pr["number"]), {})
         commit = pr["mergeCommit"]["oid"]
-        if not step.get("main") or not step.get("budget"):
-            step["main"], rows = ci_on_main(commit)
+        if step.get("main") not in ("passed", "failed", "replaced") or not step.get("budget"):
+            main, rows = ci_on_main(commit)
+            # GitHub forgets old runs; what was saved stays.
+            step["main"] = step.get("main") or main
             step["budget"] = rows or step.get("budget", {})
         step.update(number=pr["number"], id=match[1], title=clean(pr["title"]),
                     opened=pr["createdAt"], merged=pr["mergedAt"], tests=tests_at(commit))
@@ -169,24 +183,23 @@ def hours(seconds):
 def open_work():
     fields = "number,title,isDraft,isCrossRepository,statusCheckRollup"
     rows = []
-    for pr in json.loads(run("gh", "pr", "list", "-R", REPO, "--state", "open", "--json", fields)):
+    for pr in json.loads(run("gh", "pr", "list", "-R", REPO, "--state", "open", "-L", "500",
+                             "--json", fields)):
         if pr["isCrossRepository"]:
             continue
         results = [c.get("conclusion") for c in pr["statusCheckRollup"]]
-        checks = ("failing" if "FAILURE" in results else
-                  "passing" if results and all(results) else "running")
         state = "in work" if pr["isDraft"] else "in review"
         rows.append(f"| [#{pr['number']}](https://github.com/{REPO}/pull/{pr['number']}) "
-                    f"| {clean(pr['title'])} | {state} | {checks} |")
+                    f"| {clean(pr['title'])} | {state} | {checks(results)} |")
     return rows
 
 
 def page(steps, entries, working, now):
     start = when(steps[0]["opened"])
     took = [(when(s["merged"]) - when(s["opened"])).total_seconds() for s in steps]
-    checked = [s for s in steps if s["main"]]
+    checked = [s for s in steps if s["main"] in ("passed", "failed")]
     good = sum(s["main"] == "passed" for s in checked)
-    days = max((now - start).total_seconds() / 86400, 1)
+    week = sum((now - when(s["merged"])).days < 7 for s in steps)
     count = {state: sum(e[2] == state for e in entries) for state in ("done", "started", "open")}
 
     def series(name, unit, which=0):
@@ -208,12 +221,12 @@ def page(steps, entries, working, now):
         "",
         "| Speed | |", "|---|---|",
         f"| Steps merged | **{len(steps)}** |",
-        f"| Steps per day, on average | **{len(steps) / days:.1f}** |",
+        f"| Of these, in the last 7 days | **{week}** |",
         f"| Usual time from pull request to merge | **{hours(median(took))}** |",
         f"| Roadmap | **{count['done']} of {len(entries)}** done, {count['started']} started |",
         "",
         "| Quality | |", "|---|---|",
-        f"| Main branch passed at the first try after a merge | **{good} of {len(checked)}** |",
+        f"| Main branch passed at the first try after a step was merged | **{good} of {len(checked)}** |",
         f"| Automated tests | **{steps[-1]['tests']}** |",
         "",
         "| Lightness, on Linux | Now, and the limit |", "|---|---|",
@@ -238,7 +251,7 @@ def page(steps, entries, working, now):
     for s, seconds in reversed(list(zip(steps, took))):
         lines.append(f"| [{s['title']}](https://github.com/{REPO}/pull/{s['number']}) | {when(s['merged']):%d %b %H:%M} "
                      f"| {hours(seconds)} | {s['tests']} | {cell(s, 'rss', KIB_PER_MB, '{:.1f} MB')} "
-                     f"| {cell(s, 'cpu', 1, '{:.0f} ms')} | {cell(s, 'size', 1e6, '{:.1f} MB')} | {s['main'] or 'not checked yet'} |")
+                     f"| {cell(s, 'cpu', 1, '{:.0f} ms')} | {cell(s, 'size', 1e6, '{:.1f} MB')} | {s['main'] or 'no CI run'} |")
     lines += ["", "## Roadmap", "", "| | Entry | State |", "|---|---|---|"]
     lines += [f"| {i} | {title} | {state} |" for i, title, state in entries]
     panels = [
@@ -254,6 +267,10 @@ def self_test():
     text = "### 01 First\nx\n### 04 Mouse (KVM)\nParts: 04a, 04b\n### 05 Later\n"
     assert [e[2] for e in roadmap(text, {"01", "04a"})] == ["done", "started", "open"]
     assert roadmap(text, {"01", "04a", "04b"})[1] == ("04", "Mouse (KVM)", "done")
+    assert "http://" not in clean("05: http://a.b") and "www." not in clean("05: www.a.b")
+    assert [result(c) for c in ("success", "cancelled", "timed_out")] == ["passed", "replaced", "failed"]
+    assert checks(["SUCCESS", "SKIPPED"]) == "passing" and checks(["SUCCESS", "CANCELLED"]) == "failing"
+    assert checks(["SUCCESS", ""]) == "running" and checks([]) == "none yet"
     assert "<" not in clean("01: <img src=x> [a](http://b) | c") and "|" not in clean("a | b")
     step = dict(number=1, id="01", title="01: First", opened="2026-01-01T00:00:00Z",
                 merged="2026-01-01T06:00:00Z", tests=5, budget={}, main=None)
