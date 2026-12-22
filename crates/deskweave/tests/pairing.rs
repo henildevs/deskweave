@@ -472,6 +472,9 @@ fn nothing_is_sent_if_two_devices_have_the_name() {
     let (a, b, c) = (start("Alpha"), start("Living Room"), start("Living Room"));
     connect_and_wait(&a, &b);
     connect_and_wait(&c, &a);
+    // The advice after `pair` works while the request is still open.
+    assert!(cli(&a, &["pair", &b.device_id[..8]]).0);
+    assert!(cli(&a, &["unpair", &b.device_id[..8]]).0);
     let (ok, answer) = cli(&a, &["pair", "living", "room"]);
     assert!(!ok);
     for other in [&b, &c] {

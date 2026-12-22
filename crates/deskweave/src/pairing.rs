@@ -302,6 +302,10 @@ impl PairingMachine {
         peer_name: &str,
         peer_id: &str,
     ) -> Result<Vec<PairEffect>, BadStateError> {
+        // Takes back our own request: the other device could still say yes.
+        if self.state == PairState::Requested {
+            return self.cmd_reject();
+        }
         if self.state != PairState::Paired {
             return Err(BadStateError("not paired"));
         }
@@ -642,11 +646,12 @@ mod tests {
             Err(BadStateError("not paired"))
         );
 
+        // Our own request is taken back, and a late yes is only a new question.
         let _ = m.cmd_pair(NOW, &a, &b, NAME, ID).expect("pair");
-        assert_eq!(
-            m.cmd_unpair(true, NAME, ID),
-            Err(BadStateError("not paired"))
-        );
+        let fx = m.cmd_unpair(true, NAME, ID).expect("take back");
+        assert!(fx.iter().any(|e| matches!(e, PairEffect::Send(_))));
+        let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
+        assert_eq!(m.state(), PairState::RequestedByPeer);
 
         let mut m = PairingMachine::new(false);
         let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);

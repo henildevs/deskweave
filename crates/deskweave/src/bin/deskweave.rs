@@ -155,6 +155,16 @@ fn find<'a>(devices: &'a [Value], cmd: &str, word: &str) -> Vec<&'a Value> {
     devices.iter().filter(is_meant).collect()
 }
 
+/// Whoever does not type the whole ID acts on what we saw: with the code, the daemon refuses if
+/// another request came since then.
+fn device_args(dev: &Value, word: &str) -> Map<String, Value> {
+    if dev.is_null() || text(dev, "id") == word {
+        return Map::from_iter([("id".to_owned(), json!(word))]);
+    }
+    let field = |name: &str, from: &str| (name.to_owned(), dev[from].clone());
+    Map::from_iter([field("id", "id"), field("code", "verification")])
+}
+
 /// `pair`, `accept`, `reject`, `unpair` and `ping`.
 fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
     let by_code = matches!(cmd, "accept" | "reject");
@@ -163,7 +173,6 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
         Err(code) => return code,
     };
     let devices = result["devices"].as_array().map_or(&[][..], Vec::as_slice);
-    let mut args = Map::from_iter([("id".to_owned(), json!(word))]);
     let dev = match find(devices, cmd, word)[..] {
         [] if by_code && word.len() < MIN_ID_LEN => {
             eprintln!("error: no request has this code. A request ends after 30 seconds.");
@@ -171,13 +180,15 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
         }
         [] => &Value::Null, // the daemon says what is wrong
         [dev] => dev,
-        _ if by_code => {
-            eprintln!("error: two requests have this code, so one device is an impostor.");
-            eprintln!("Accept neither, and ask again.");
-            return ExitCode::from(1);
-        }
         ref several => {
-            eprintln!("error: several devices match; use the whole ID:");
+            eprintln!(
+                "error: {}",
+                if by_code {
+                    "several requests have this code: reject them all and ask again"
+                } else {
+                    "several devices match; use the whole ID:"
+                }
+            );
             for dev in several {
                 eprintln!("  {}  {}", text(dev, "id"), text(dev, "name"));
             }
@@ -192,11 +203,9 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
             eprintln!("{HOW_TO_ACCEPT}");
             return ExitCode::from(1);
         }
-        args.insert("id".to_owned(), dev["id"].clone());
-        args.insert("code".to_owned(), dev["verification"].clone());
     }
 
-    let result = match call_daemon(sock_path, cmd, args) {
+    let result = match call_daemon(sock_path, cmd, device_args(dev, word)) {
         Ok(result) => result,
         Err(code) => return code,
     };
@@ -210,7 +219,7 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
             println!(
                 "If it shows no code or another one, a stranger may have answered. Type here:"
             );
-            println!("  deskweave unpair {}", id.get(..8).unwrap_or(id));
+            println!("  deskweave unpair {id}");
         }
         "pair" | "accept" => println!("paired"),
         "reject" => println!("rejected"),
@@ -741,6 +750,18 @@ mod tests {
     fn terminal_codes_are_not_printed() {
         let text = for_terminal("a\u{1b}[2J\r\u{9b}b\n\tc\u{e9}");
         assert_eq!(text, "a?[2J??b\n\tc\u{e9}");
+    }
+
+    #[test]
+    fn the_daemon_is_told_which_request_was_seen() {
+        let dev = json!({ "id": "aaaa1111", "verification": null });
+        let args = |dev: &Value, word: &str| Value::Object(device_args(dev, word));
+        assert_eq!(
+            args(&dev, "aaaa"),
+            json!({ "id": "aaaa1111", "code": null })
+        );
+        assert_eq!(args(&dev, "aaaa1111"), json!({ "id": "aaaa1111" }));
+        assert_eq!(args(&Value::Null, "word"), json!({ "id": "word" }));
     }
 
     #[test]
