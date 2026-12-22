@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::io::Write;
 use std::process::ExitCode;
+
+use deskweave::packet::is_harmful;
 
 const USAGE: &str = "\
 Usage: deskweaved [--version] [--help]
@@ -24,7 +27,18 @@ fn logger(level: &str) -> env_logger::Builder {
         // It writes the keys it injects to its warnings and traces: what the user types.
         .filter_module("input_emulation", log::LevelFilter::Error)
         // The same for the keys it captures, in its debug messages.
-        .filter_module("input_capture", log::LevelFilter::Info);
+        .filter_module("input_capture", log::LevelFilter::Info)
+        // Other devices write some of the text. It must not make lines, or control the terminal.
+        .format(|out, record| {
+            write!(out, "[{:<5} {}] ", record.level(), record.target())?;
+            for c in record.args().to_string().chars() {
+                match is_harmful(c) {
+                    true => write!(out, "{}", c.escape_default())?,
+                    false => write!(out, "{c}")?,
+                }
+            }
+            writeln!(out)
+        });
     builder
 }
 

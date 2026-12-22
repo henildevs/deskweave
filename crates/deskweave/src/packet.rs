@@ -318,7 +318,7 @@ pub fn is_valid_device_id(s: &str) -> bool {
 
 /// Characters that control a terminal, turn text around or hide in it. Scripts and emoji need the
 /// joiners and marks U+200C to U+200F.
-pub(crate) fn is_harmful(c: char) -> bool {
+pub fn is_harmful(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{200B}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')

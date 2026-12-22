@@ -174,6 +174,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **Command-line parsing** by hand over `std::env::args`. No `clap`.
 - **Logging:** `log` plus `env_logger` (no default features), filter from the environment
   variable `DESKWEAVE_LOG`, default `info`, to stderr.
+  Control characters in a message are written as `\n` or `\u{1b}`: some text is from other devices.
 - **Serialisation:** `serde` and `serde_json` only. Config files are JSON.
 - **Errors:** plain enums with `std::fmt::Display` and `std::error::Error`. No `anyhow` or
   `thiserror`.
