@@ -1904,14 +1904,15 @@ async fn serve(
     let shutdown = ShutdownSignal::default();
 
     #[cfg(all(feature = "icon", target_os = "linux"))]
-    if app.features.check(features::ICON).is_ok() {
+    let icon = app.features.check(features::ICON).is_ok().then(|| {
         let (app, shutdown) = (Rc::clone(&app), shutdown.clone());
         tokio::task::spawn_local(async move {
             let changes = app.link_ctx.registry.borrow().changes.clone();
             let press = |press| icon_pressed(&app, &shutdown, press);
-            icon::run(&changes, || icon_view(&app), press).await;
-        });
-    }
+            let stops = || shutdown.0.borrow().triggered;
+            icon::run(&changes, || icon_view(&app), press, stops).await;
+        })
+    });
 
     info!(
         "ready socket={} pid={} device={} tcp={} udp={}",
@@ -1984,6 +1985,13 @@ async fn serve(
         if let Some(mdns) = mdns {
             mdns.stop().await;
         }
+    }
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    if let Some(icon) = icon {
+        shutdown.trigger();
+        let changes = link_ctx.registry.borrow().changes.clone();
+        changes.mark(changes::SETTINGS);
+        let _ = tokio::time::timeout(2 * icon::TIME_TO_LEAVE, icon).await;
     }
     // Last: the disk can be slow, and the keys held on another computer had to come up first.
     app.link_ctx.registry.borrow_mut().save_last_seen();

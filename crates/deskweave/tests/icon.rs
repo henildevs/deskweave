@@ -518,6 +518,23 @@ fn a_pop_up_that_comes_too_late_is_closed() {
     wait_until("it is closed", || desktop.closed() == [shown.id]);
 }
 
+/// Its "Look" would do nothing.
+#[test]
+fn the_pop_up_goes_with_the_icon_and_with_the_daemon() {
+    let desktop = Desktop::start(PLASMA);
+    let mut daemon = DaemonGuard::start(options(&desktop));
+    let _peer = ask(&daemon, "a", "Desk");
+    let first = desktop.wait_for(1);
+    call(&daemon, "settings", json!({ "icon": false }));
+    wait_until("it is closed", || desktop.closed() == [first.id]);
+    // This time the daemon stops before it knows the number.
+    desktop.during(During::Wait(Duration::from_millis(200)));
+    call(&daemon, "settings", json!({ "icon": true }));
+    let second = desktop.wait_for(2);
+    assert!(daemon.stop().success());
+    wait_until("it is closed", || desktop.closed() == [first.id, second.id]);
+}
+
 /// Another program answers in place of the notification service, and says that "Look" was pressed.
 #[test]
 fn an_answer_that_is_not_from_the_service_opens_nothing() {

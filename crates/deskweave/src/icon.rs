@@ -40,6 +40,7 @@ const RULES: [&str; 2] = [
 /// Many changes at once are one new look.
 const PAUSE: Duration = Duration::from_millis(250);
 const MAX_STOPS: usize = 8;
+pub const TIME_TO_LEAVE: Duration = Duration::from_millis(500);
 /// What a panel sends is far smaller. A larger one would need a hundred times its size to read.
 const MAX_BODY: u32 = 16 * 1024;
 /// So that nobody in the network can fill the screen.
@@ -196,12 +197,21 @@ impl Item {
 
 type Entries = Vec<(&'static str, Value<'static>)>;
 
-/// Shows the icon while it is on. `view`: `None` while it is off. Without a session bus nothing
-/// happens until the user turns it off and on again.
-pub async fn run(changes: &Changes, view: impl Fn() -> Option<View>, press: impl Fn(Press)) {
+/// Shows the icon while it is on, until the daemon stops. `view`: `None` while it is off. Without a
+/// session bus nothing happens until the user turns it off and on again.
+pub async fn run(
+    changes: &Changes,
+    view: impl Fn() -> Option<View>,
+    press: impl Fn(Press),
+    stops: impl Fn() -> bool,
+) {
+    let view = || if stops() { None } else { view() };
     let mut changed = changes.subscribe();
     loop {
         while view().is_none() {
+            if stops() {
+                return;
+            }
             let _ = changed.changed().await;
         }
         if let Err(problem) = show(changes, &view, &press).await {
@@ -251,7 +261,7 @@ async fn show(
         tokio::select! {
             message = dbus::next(&mut stream) => icon.read(&message?),
             () = look => {
-                let Some(view) = view() else { return Ok(()) };
+                let Some(view) = view() else { break };
                 icon.update(view);
                 next_look = Instant::now() + PAUSE;
             }
@@ -259,6 +269,21 @@ async fn show(
                 if turn.is_some() => icon.show_pop_up(),
         }
     }
+    // A pop-up would stay with a button that does nothing.
+    icon.close_pop_up();
+    let leave = async {
+        loop {
+            for message in std::mem::take(&mut icon.out) {
+                dbus::send(&stream, &message).await?;
+            }
+            if icon.pop_up.is_none() {
+                return Ok(());
+            }
+            icon.read(&dbus::next(&mut stream).await?);
+        }
+    };
+    let left = tokio::time::timeout(TIME_TO_LEAVE, leave).await;
+    left.unwrap_or(Ok(()))
 }
 
 #[derive(Default)]
