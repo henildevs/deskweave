@@ -208,7 +208,7 @@ adb shell pm grant org.kde.kdeconnect_tp android.permission.READ_LOGS
 | Max simultaneous open payload offers | `4` |
 | Pairing request timeout | `30 s` |
 | Max pairing clock skew | `1 800 s` (30 minutes) |
-| Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys |
+| Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys. If two devices call each other in that time, the call from the lower device ID stays |
 | Pairing failure lockout | `5` failures per IP in `10 min`, max `1 024` tracked IPs |
 | Max simultaneous unpaired links | `42` |
 

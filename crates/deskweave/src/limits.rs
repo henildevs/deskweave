@@ -50,9 +50,7 @@ impl<K: Eq + Hash> RateLimiter<K> {
             self.last_cleanup = Some(now);
         }
 
-        if let Some(prev) = self.seen.get(&key)
-            && now.saturating_duration_since(*prev) < self.window
-        {
+        if self.recent(&key, now) {
             return true;
         }
 
@@ -62,6 +60,12 @@ impl<K: Eq + Hash> RateLimiter<K> {
 
         self.seen.insert(key, now);
         false
+    }
+
+    /// Whether `key` was let through less than one window ago. Counts as no event itself.
+    pub fn recent(&self, key: &K, now: Instant) -> bool {
+        let last = self.seen.get(key);
+        last.is_some_and(|last| now.saturating_duration_since(*last) < self.window)
     }
 }
 

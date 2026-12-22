@@ -108,6 +108,8 @@ pub struct Registry {
     pub udp_ip_limiter: RateLimiter<IpAddr>,
     pub tcp_ip_limiter: RateLimiter<IpAddr>,
     pub device_id_limiter: RateLimiter<String>,
+    /// Only calls from the device. The one above also counts ours to it.
+    pub incoming_id_limiter: RateLimiter<String>,
     pub pair_failures: PairFailures,
     next_link_id: u64,
     our_spki: Vec<u8>,
@@ -146,6 +148,7 @@ impl Registry {
             udp_ip_limiter: RateLimiter::new(),
             tcp_ip_limiter: RateLimiter::new(),
             device_id_limiter: RateLimiter::new(),
+            incoming_id_limiter: RateLimiter::new(),
             pair_failures: PairFailures::new(),
             next_link_id: 1,
             our_spki: identity.spki_der.clone(),

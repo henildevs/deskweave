@@ -2,7 +2,8 @@
 
 mod common;
 
-use std::net::UdpSocket;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::thread;
 use std::time::Duration;
 
@@ -79,4 +80,34 @@ fn refresh_returns_number_of_targets() {
         String::from_utf8_lossy(&out.stdout).trim(),
         "announced to 2 address(es)"
     );
+}
+
+/// Two computers that find each other call each other at the same time.
+#[test]
+fn of_two_crossed_calls_the_one_from_the_lower_id_stays() {
+    for (id, stays) in [("0".repeat(32), true), ("z".repeat(32), false)] {
+        let udp_port = free_udp_port();
+        let a = DaemonGuard::start(DaemonOptions {
+            udp_port: udp_port.to_string(),
+            ..DaemonOptions::default()
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let announcement = packet::encode(&Packet::udp_announcement(&id, "Peer", port));
+        let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        udp.send_to(&announcement, ("127.0.0.1", udp_port))
+            .expect("announce");
+        let _its_call = listener.accept().expect("the daemon calls");
+
+        let call = || {
+            let mut call = TcpStream::connect(("127.0.0.1", a.tcp_port)).expect("connect");
+            let limit = Some(Duration::from_secs(5));
+            call.set_read_timeout(limit).expect("read timeout");
+            let identity = packet::encode(&Packet::connection_identity(&id, "Peer", None));
+            call.write_all(&identity).expect("send identity");
+            // The daemon starts TLS, or it hangs up.
+            matches!(call.read(&mut [0; 1]), Ok(1))
+        };
+        assert_eq!(call(), stays, "call from {id}");
+    }
 }
