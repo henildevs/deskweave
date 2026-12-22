@@ -165,8 +165,9 @@ pub struct Registry {
     /// Our requests to be called back that no link has followed: the same limit is good for them.
     pub call_backs: PairFailures,
     next_link_id: u64,
-    /// Who could not hear our no, as there was no link: they believe that we are paired.
-    unheard: Vec<String>,
+    /// Who could not hear our no, as there was no link: they believe that we are paired. The ID and
+    /// the certificate, as anybody can come with the ID of another one.
+    unheard: Vec<(String, Vec<u8>)>,
     our_spki: Vec<u8>,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
     /// Only while receiving or sending files is on.
@@ -493,18 +494,21 @@ impl Registry {
         if !is_paired && entry.cert_der != meta.cert_der {
             warn!("certificate changed for {}, it is not paired", meta.id);
             entry.pairing = PairingMachine::new(false);
+            let old = std::mem::take(&mut entry.cert_der);
+            self.unheard.push((meta.id.clone(), old));
         }
         entry.name = meta.name.clone();
         entry.device_type = meta.device_type.clone();
         entry.protocol_version = meta.protocol_version;
         entry.paired = is_paired;
-        entry.cert_der = meta.cert_der;
+        let device = (meta.id.clone(), meta.cert_der);
+        entry.cert_der.clone_from(&device.1);
         entry.peer_addr = Some(meta.addr);
         entry.last_connected = Some(Instant::now());
         entry.incoming_capabilities = meta.incoming_capabilities;
         entry.outgoing_capabilities = meta.outgoing_capabilities;
 
-        let unheard = self.unheard.iter().position(|id| *id == meta.id);
+        let unheard = self.unheard.iter().position(|d| *d == device);
         if let Some(at) = unheard {
             self.unheard.swap_remove(at);
             let _ = tx.send(LinkMsg::Send(Packet::pair_reject()));
@@ -657,8 +661,8 @@ impl Registry {
                         let _ = link.tx.send(LinkMsg::Send(pkt));
                     } else {
                         // Only our no after their yes can come without a link.
-                        self.unheard.push(device_id.to_owned());
-                        self.devices.remove(device_id);
+                        let gone = self.devices.remove(device_id);
+                        self.unheard.extend(gone.map(|d| (d.id, d.cert_der)));
                     }
                 }
                 PairEffect::StartTimer | PairEffect::StopTimer => {
@@ -697,7 +701,8 @@ impl Registry {
                         if let Some(ref mut link) = entry.link {
                             link.listed = None;
                         } else {
-                            self.unheard.push(entry.id.clone());
+                            self.unheard
+                                .push((entry.id.clone(), entry.cert_der.clone()));
                         }
                     }
                     if let Err(e) = self.trust.remove(device_id) {
