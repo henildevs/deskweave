@@ -4,7 +4,7 @@
 mod made_up;
 
 use deskweave_ui::state::{COLOURS, Known, Open, Step, Theme, Undo, view};
-use deskweave_ui::{Act, App, Do, Look, Page, Place, show, window, words};
+use deskweave_ui::{Act, App, Do, Look, Page, Place, Switch, show, window, words};
 use i_slint_backend_testing::{ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
@@ -1020,14 +1020,15 @@ fn undo_is_the_first_for_the_keyboard() {
             assert!(heard.take().contains(&"Undo ".into()), "{}", c.what);
         }
         // Without the map in sight it is told on top.
-        let (known, _) = made_up::situation("moved").unwrap();
-        let it = Open::Pair(Step::Try(made_up::other()));
-        for open in [it, Open::Edit("mac".into())] {
+        let it = || Open::Pair(Step::Try(made_up::other()));
+        for (name, open, what) in [
+            ("moved", it(), "changed places"),
+            ("moved", Open::Edit("mac".into()), "changed places"),
+            ("forgotten", it(), "is forgotten"),
+        ] {
+            let (known, _) = made_up::situation(name).unwrap();
             let c = open_this("try", &known, &open, Theme::Light, size);
-            let said = c
-                .texts()
-                .into_iter()
-                .filter(|t| t.0.contains("changed places"));
+            let said = c.texts().into_iter().filter(|t| t.0.contains(what));
             assert_eq!(said.count(), 1, "{}", c.what);
             c.nothing_leaves();
             c.texts_are_whole(|_| false);
@@ -1108,4 +1109,41 @@ fn a_switch_belongs_to_the_device_it_was_pressed_for() {
     mock_elapsed_time(Duration::from_millis(600));
     click();
     assert_eq!(heard.take().len(), 1);
+}
+
+#[test]
+fn a_double_click_does_not_reach_what_moves_up() {
+    for size in SIZES {
+        let (mut known, on) = made_up::situation("problem").unwrap();
+        let c = open_this("problem", &known, &on, Theme::Light, size);
+        let heard = c.heard();
+        let r = c
+            .buttons()
+            .into_iter()
+            .find(|b| b.0 == "Turn on")
+            .unwrap()
+            .1;
+        let click = || c.click((r.x + r.right) / 2.0, (r.y + r.bottom) / 2.0);
+        click();
+        known.devices[0].emergency = false;
+        known.devices[0].choices[0].1 = Switch::On;
+        show(&c.app, view(&known, &on));
+        click();
+        assert_eq!(heard.take().len(), 1, "{}", c.what);
+    }
+}
+
+#[test]
+fn a_long_message_stays_in_the_shelf() {
+    let (mut known, on) = made_up::situation("moved").unwrap();
+    let name = "W".repeat(32);
+    known.undo = Some(Undo::Moved(words::swapped(&name, &name), vec![]));
+    let c = open_this("moved", &known, &on, Theme::Light, (1060, 640));
+    let line = Rect::of(&c.by_id("Map::line")[0]).y;
+    let toast = Rect::of(&c.by_id("Map::toast")[0]);
+    let (above, below) = (toast.y - line, c.h - toast.bottom);
+    assert!(
+        above >= 7.0 && below >= 7.0,
+        "{above} above it, {below} below"
+    );
 }

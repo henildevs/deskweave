@@ -137,11 +137,14 @@ fn stranger(name: &str) -> String {
     format!("“{}”", apart(&name))
 }
 
-/// A name that is a thing gets its article: "the MacBook", but "Asha’s laptop".
+/// A name that is a thing gets its article: "the MacBook", but "Asha’s laptop" and "The old one".
 pub fn the(name: &str) -> String {
+    let has_one = name
+        .get(..4)
+        .is_some_and(|n| n.eq_ignore_ascii_case("the "));
     if shown(name) == NO_NAME {
         "a device without a name".into()
-    } else if name.contains("’s ") || name.contains("'s ") {
+    } else if has_one || name.contains("’s ") || name.contains("'s ") {
         apart(name)
     } else {
         format!("the {}", apart(name))

@@ -283,7 +283,7 @@ export component Map inherits Rectangle {
         // The message beside the phones. They keep out of its way.
         property <length> toast: root.said == "" || tight ? 0px : Math.min(420px, root.wide * 0.6);
         y: parent.height - self.height;
-        height: shelf.length == 0 && said == "" ? 0px : Math.max(88px, content.min-height);
+        height: shelf.length == 0 && said == "" ? 0px : Math.max(88px, content.min-height, self.toast > 0px ? toast.height + 16px : 0px);
         visible: self.height > 0px;
         line := Rectangle { y: 0; height: 1px; background: Look.plain.line; }
         content := VerticalLayout {

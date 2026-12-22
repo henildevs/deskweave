@@ -161,7 +161,9 @@ pub fn view(known: &Known, open: &Open) -> View {
         }
         _ => format!("{:?}", discriminant(open)),
     };
-    view.turn = format!("{:?} {at}", view.page);
+    // Without the problem another button moves up to where its own one was.
+    let problem = &view.right.said.problem.title;
+    view.turn = format!("{:?} {at} {problem}", view.page);
     for press in view.left.presses.iter().chain(&view.right.presses) {
         view.turn += &format!(" {:?} {}", press.act, press.of);
     }
@@ -174,6 +176,7 @@ fn page(known: &Known, open: &Open) -> View {
         return View {
             page: Page::Pair,
             said: known.moved(),
+            bar: known.bar(),
             left,
             right,
             ..View::default()
@@ -223,12 +226,7 @@ fn page(known: &Known, open: &Open) -> View {
         view.sent = sending.part;
         view.remains = w::left(sending.seconds);
     }
-    if known.paused {
-        view.bar = problem("", w::IS_OFF, press(w::ON_AGAIN, Act::Resume));
-    }
-    if let Some(Undo::Forgot(device)) = &known.undo {
-        view.bar = problem(w::forgotten(&device.name), "", press(w::UNDO, Act::Undo));
-    }
+    view.bar = known.bar();
     view.right = match (open, opened) {
         (Open::Settings, _) => settings(known),
         (Open::Keys, _) => keys(known),
@@ -267,6 +265,15 @@ impl Known {
         match &self.undo {
             Some(Undo::Moved(what, _)) => what.clone(),
             _ => String::new(),
+        }
+    }
+    fn bar(&self) -> Problem {
+        match &self.undo {
+            Some(Undo::Forgot(device)) => {
+                problem(w::forgotten(&device.name), "", press(w::UNDO, Act::Undo))
+            }
+            _ if self.paused => problem("", w::IS_OFF, press(w::ON_AGAIN, Act::Resume)),
+            _ => Problem::default(),
         }
     }
     fn is_here(&self, device: &Device) -> bool {
@@ -842,6 +849,7 @@ mod tests {
                 "Now say yes on “\u{2068}ab\u{2069}”",
             ),
             (w::forget("Mac"), "Forget the \u{2068}Mac\u{2069}?"),
+            (w::forget("The Mac"), "Forget \u{2068}The Mac\u{2069}?"),
             (
                 w::forget("Asha’s Mac"),
                 "Forget \u{2068}Asha’s Mac\u{2069}?",
