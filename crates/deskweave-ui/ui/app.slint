@@ -82,6 +82,8 @@ export component App inherits Window {
         focus-on-tab-navigation: false;
         key-pressed(event) => {
             if (event.text == Key.Escape && root.page != Page.map) { Do.act(root.page == Page.side ? Act.map : Act.cancel, ""); return accept; }
+            // Cmd+Q on a Mac.
+            if (event.modifiers.control && event.text == "q") { Do.act(Act.close, ""); return accept; }
             Do.key(event.text);
             reject
         }

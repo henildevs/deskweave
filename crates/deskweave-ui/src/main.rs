@@ -90,11 +90,25 @@ struct Desk {
 thread_local!(static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) });
 
 fn main() -> Result<(), slint::PlatformError> {
+    #[cfg(target_os = "macos")]
+    without_menu()?;
     let app = open()?;
     slint::run_event_loop_until_quit()?;
     app.hide()?;
     close();
     Ok(())
+}
+
+/// "Quit" in the menu that macOS programs get from winit ends the program at once, without `close`.
+/// Cmd+Q is a key of the window instead.
+#[cfg(target_os = "macos")]
+fn without_menu() -> Result<(), slint::PlatformError> {
+    use slint::winit_030::winit::platform::macos::EventLoopBuilderExtMacOS;
+    use slint::winit_030::{EventLoopBuilder, winit::event_loop::EventLoop};
+    let mut events: EventLoopBuilder = EventLoop::with_user_event();
+    events.with_default_menu(false);
+    let backend = slint::BackendSelector::new().with_winit_event_loop_builder(events);
+    backend.select()
 }
 
 /// The window stays hidden until it is clear that there is no other one.

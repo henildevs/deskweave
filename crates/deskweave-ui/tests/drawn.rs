@@ -654,6 +654,19 @@ fn the_keyboard_reaches_everything() {
         "Choice be-controlled on",
     ];
     assert_eq!(heard.take()[..expected.len()], expected);
+    heard.take();
+    let send = |event| c.app.window().dispatch_event(event);
+    send(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    send(WindowEvent::KeyPressed { text: "q".into() });
+    send(WindowEvent::KeyReleased { text: "q".into() });
+    send(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    send(WindowEvent::KeyPressed { text: "q".into() });
+    send(WindowEvent::KeyReleased { text: "q".into() });
+    assert_eq!(heard.take(), ["Close "]);
     press(Key::Escape);
     assert_eq!(heard.take(), ["Map "]);
 }
