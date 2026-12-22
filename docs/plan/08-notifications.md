@@ -106,9 +106,9 @@ Rules, so that the D-Bus stack stays thin:
   message.
 - `/usr/bin/osascript`: no dependency, no thread, but see below.
 
-**No pop-ups on macOS for now.** This is the default we chose; the owner can still change it. The Mac has the list in the terminal. The
-backend is `none`, and `status` says so in plain words. No icon is fetched there. Pop-ups come with
-the `.app` (plan 18).
+**No pop-ups on macOS for now.** This is the default we chose; the owner can still change it. The
+Mac has the list in the terminal. The backend is `none`, and `status` says so in plain words. No
+icon is fetched there. Pop-ups come with the `.app` (plan 18).
 
 Why not `osascript`:
 - The pop-up belongs to **Script Editor**: its name and icon, and its permission. Until the user
@@ -229,7 +229,8 @@ Because ESC is gone, printing the list in a terminal is safe.
 - Title: never escaped. Plasma shows it as plain text and GNOME escapes it itself.
 
 **Nobody can pretend to be a local app.** Our pop-ups always carry the app name `Deskweave`, and
-the first body line is always `<app> · <device name>` (as TwinDesk's `_show`).
+the first body line is always `<device name> · <app>`. TwinDesk's `_show` has them the other way
+round, but then a long name of an app could push the device out of sight.
 
 ### Showing on Linux (`notify/linux.rs`)
 
@@ -244,22 +245,30 @@ the first body line is always `<app> · <device name>` (as TwinDesk's `_show`).
   `Notify` with 0: Plasma keeps a replaced pop-up hidden once it has timed out
   (`abstractnotificationsmodel.cpp`), so later messages of a chat would never pop up. Only another
   title or text alerts; other buttons, a new reply ID or another icon change an open pop-up.
+- **GNOME Shell shows its banner at each `Notify`, also with `replaces_id`.** So it gets no silent
+  updates: its pop-up keeps the old text, and the next one that alerts shows the newest. We know it
+  by the name `gnome-shell` in `GetServerInformation`. For every desktop: nothing is sent if the
+  user would see no change.
 - A pop-up knows which of our numbers it shows. While it still shows the message of one person and
-  the entry is already from another, a press or a reply there does nothing. If the limit below
-  keeps it from being drawn again, it is closed.
+  the entry is already from another, a press or a reply there does nothing. If it cannot be drawn
+  again at once, it is closed.
 - Buttons: keys `a0`, `a1`, `a2`. The entry remembers which raw labels were **shown**. A press
   after the phone changed the buttons sends what the user saw, not what is there now.
 - Reply: only when the server lists `inline-reply` (Plasma does, GNOME does not). Then the action
   `inline-reply` with the label `Reply`, and the signal `NotificationReplied(id, text)`. Without
   it there is no reply button; the CLI replies. After a reply the pop-up is drawn again without it,
   because the reply ID is used up.
-- `GetCapabilities` is asked once for each connection, and again when the server changes.
+- What the server can do is asked once for each connection, and again when the server changes. We
+  ask the bus for its unique name (`GetNameOwner`) and send everything there, so a number of one
+  server never reaches another. If the server changes during a `Notify`, we look again whose number
+  the answer is. An answer counts only from that name or from the bus itself.
 
 One task sends pop-ups, one after the other, always the newest state of an entry. It never waits for
-one icon while others could be shown. A call that takes
-over 5 s is given up, and `status` says that the service is not answering. That pop-up and those
-that waited are not tried again; the next notification is. `CloseNotification` is sent without
-waiting for an answer.
+one icon while others could be shown. A call that takes over 3 s is given up, and `status` says that
+the service is not answering. That pop-up and those that waited are not tried again; the next
+notification is. If the answer still comes, that pop-up is closed. If the service refuses one, only
+that one is lost. `CloseNotification` is sent without waiting for an answer. Turning off waits up to
+4 s for all this, less than the 5 s of the command.
 
 Signals are matched with sender `org.freedesktop.Notifications`, the path and the interface:
 
@@ -297,17 +306,20 @@ settings window will. Neither KDE Connect's pop-up nor TwinDesk's Linux one does
 - The file: `<runtime folder>/icons/<icon number>.png`, mode `0600`, folder `0700`. The name never
   comes from the peer; KDE Connect uses `payloadHash` for it, we do not. Icons
   have their own counter: a new icon gets a new number, because desktops cache by path.
-- Deleted with its entry. The folder is emptied when receiving starts and stops. At most 4 MiB in
-  all; over that, no icon.
+- Deleted with its entry. The folder is emptied when receiving starts and stops, and when Deskweave
+  starts, also with receiving off. At most 4 MiB for each device; over that, no icon.
+- While there is no notification service, no icon is fetched. So the first pop-up after it comes
+  back has none.
 - A cancel that arrives during a fetch wins: nothing is shown.
 - macOS: icons are not fetched, because nothing would show them.
 
 ### Floods
 
 For each device: 5 pop-ups at once, then 1 for each second. More go to the list without a pop-up.
-It is computed from the clock when a notification arrives; there is no timer. Every
-`Notify` call counts, also a silent update; closing never does. Over the limit only the list changes,
-and an open pop-up keeps its old text until the next allowed update.
+It is computed from the clock. Every `Notify` call counts, also a silent update; closing never does.
+An update of an open pop-up is sent only when all 5 are free again, so updates never take the place
+of news. Until then it waits, and only the newest one is sent. That is the only timer, and it exists
+only while an update waits.
 
 ## 08c: sending (Linux)
 
@@ -546,7 +558,7 @@ plugin for 08c.
   zbus is linked already, and under 60 KiB on macOS.
 - New Linux rows (the first with 08a, the second with 08b):
   - receiving on, no pop-up yet: the limits of the idle daemon, and one thread;
-  - receiving on, one pop-up on screen of the fake server: at most 512 KiB more `RssAnon` than
+  - receiving on, one pop-up on screen of the fake server: at most 128 KiB more `RssAnon` than
     idle, one thread, idle CPU as now. Until 08c nobody in `budget.sh` can send a notification, so
     the test `a_pop_up_costs_little` holds these limits;
   - 08c: sending on, one device connected, nothing happening: the same limit.
@@ -586,7 +598,8 @@ the name of Script Editor.
 
 - GNOME and most small desktops have no reply field in notifications. There, replying needs the CLI
   until the settings window (06) can offer it.
+- Icons can be missing for what the phone showed before receiving was turned on.
 - A reply typed into a pop-up while the phone has no link is lost; the log says so.
-- A service that shows a pop-up later than 5 s after we asked: we do not know its number, so its
-  buttons do nothing and we cannot close it.
+- A desktop that hangs for longer than 4 s while receiving is turned off keeps its pop-ups. The same
+  after a crash of Deskweave.
 - Read in source only, not tried: `UNUserNotificationCenter` from a signed bundle.

@@ -84,10 +84,14 @@ Good to know:
 
 - What the notifications say is kept in memory only, at most 50 for each device, and is never
   written to a file or a log. Turning it off, or unpairing the phone, forgets them at once. Their
-  icons are files in Deskweave's runtime folder, and go with them.
+  icons are files in Deskweave's runtime folder, and go with them. Icons can be missing for what
+  the phone showed before you turned this on.
 - What the lock screen shows is a setting of your desktop.
 - `deskweave notifications` says after `pop-ups:` if they do not work, and why.
 - Many at once: each device can show 5 pop-ups and then one each second. The others are in the list.
+- When only a detail changes, like the progress of a download, the pop-up on screen changes too.
+  GNOME would show it as a new one each time, so there it keeps the old text until there is real
+  news. The list always has the newest.
 - While it is off here, **the phone still sends every notification to this computer**, which throws
   it away. If you do not want that, turn off "Notification sync" in the app.
 

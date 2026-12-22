@@ -268,7 +268,7 @@ plain text that they are.
   64 bytes) says whether we have it already. An icon that is not here after 3 s is given up.
 - An icon that we do not want, on a Mac all of them: we connect and close, because a phone otherwise
   waits with an open port. This is done only for ports in the payload range.
-- `silent` `true`: nothing pops up. It only changes a pop-up that is on screen.
+- `silent` `true`: nothing pops up. It only changes a pop-up that is on screen, and not on GNOME.
 
 #### What we send
 
