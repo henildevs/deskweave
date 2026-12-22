@@ -330,13 +330,12 @@ less than the table.
 - Before the `.app` (18) a Mac has no icon and no pop-ups, and Deskweave is started from its folder.
 - The window shows at most five computers on the map, as one computer stands at each edge. More in a row comes with 15.
 
-## Questions for the owner
+## Decided by the owner
 
-1. **Does "Turn off for now" stay off after a restart of the computer?** Recommendation: yes. What somebody has turned
-   off should not come back by itself; the icon and the window say that it is off.
-2. **Is a Mac without an icon in its menu bar all right until the `.app` exists?** Recommendation: yes; the other way
-   would be a second program that always runs.
-3. **May the window start Deskweave by itself if it does not run?** Recommendation: yes, it is what everybody expects.
+1. "Turn off for now" stays off after a restart of the computer, until somebody turns it on again. Opening the window
+   does not turn it on; the window and the icon say that it is off.
+2. A Mac has no icon in its menu bar until the `.app` exists (18).
+3. If Deskweave does not run, opening the window starts it, without asking.
 
 ## Read, not tried
 
