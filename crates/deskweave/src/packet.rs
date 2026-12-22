@@ -73,7 +73,11 @@ pub enum PacketError {
 impl fmt::Display for PacketError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PacketError::InvalidJson(e) => write!(f, "invalid packet JSON: {e}"),
+            // Only the place: the message of `e` can quote a value, and this is logged.
+            PacketError::InvalidJson(e) => {
+                let (line, column) = (e.line(), e.column());
+                write!(f, "invalid packet JSON at {line}:{column}")
+            }
             PacketError::BodyNotObject => f.write_str("packet body must be a JSON object"),
         }
     }
@@ -301,12 +305,13 @@ pub fn is_valid_device_id(s: &str) -> bool {
         .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Removes forbidden punctuation characters, keeps the first 32 Unicode scalar
-/// values, and trims leading/trailing whitespace.
+/// Removes forbidden punctuation, control and text direction characters, keeps the first 32 Unicode
+/// scalar values, and trims leading/trailing whitespace.
 pub fn sanitize_name(s: &str) -> String {
     let truncated: String = s
         .chars()
         .filter(|c| !c.is_control() && !FORBIDDEN_NAME_CHARS.contains(c))
+        .filter(|c| !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
         .take(32)
         .collect();
     truncated.trim().to_owned()
@@ -341,6 +346,7 @@ mod tests {
         assert_eq!(sanitize_name("..."), "");
         // A name is printed in terminals.
         assert_eq!(sanitize_name("a\u{1b}\n\u{9b}b"), "ab");
+        assert_eq!(sanitize_name("a\u{202e}b\u{2066}c"), "abc");
         assert_eq!(sanitize_name("  hello  "), "hello");
 
         // 31 ASCII chars + 1 multi-byte char + trailing chars -> keeps exactly 32 chars.
