@@ -358,7 +358,8 @@ component Field inherits Rectangle {
             accepted => { if (root.wide) { Do.go(Act.look, ""); } else { root.done(); } }
             // These keys lead away. An address is called only when somebody asks for it.
             key-pressed(event) => {
-                if (!root.wide && (event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Escape)) { root.done(); }
+                if (!root.wide && (event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Escape
+                    || (event.modifiers.control && event.text == "q"))) { root.done(); }
                 reject
             }
         }
