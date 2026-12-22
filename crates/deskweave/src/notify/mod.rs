@@ -673,6 +673,20 @@ impl Notifications {
         tasks.all.spawn_local(Box::pin(icon) as Task);
     }
 
+    /// Without a desktop, so that a test can see what arrives.
+    #[cfg(test)]
+    pub(crate) fn turn_on(&mut self, client_cfg: Arc<ClientConfig>) {
+        self.running = Some(Running {
+            registry: Weak::new(),
+            limits: PayloadLimits::default(),
+            sync_step: SYNC_STEP,
+            tasks: HashMap::new(),
+            pop_ups: None,
+            client_cfg,
+            icons: PathBuf::new(),
+        });
+    }
+
     pub fn is_on(&self) -> bool {
         self.running.is_some()
     }

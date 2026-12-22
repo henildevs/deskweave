@@ -805,8 +805,207 @@ impl Registry {
 mod tests {
     use std::fs;
 
+    use tokio::sync::mpsc::{UnboundedReceiver, error::TryRecvError, unbounded_channel};
+
     use super::*;
+    use crate::features::FEATURES;
     use crate::identity;
+    use crate::trust::tests::device;
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A linked device that lists every type, and all that hears of its packets.
+    struct Probe {
+        registry: Registry,
+        link: UnboundedReceiver<LinkMsg>,
+        clipboard: UnboundedReceiver<ClipboardEvent>,
+        files: UnboundedReceiver<FilesEvent>,
+        kvm: UnboundedReceiver<KvmEvent>,
+        tmp: tempfile::TempDir,
+    }
+
+    impl Probe {
+        fn new(allow: &[&str]) -> Self {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+            let ours = ours.expect("identity");
+            let mut trust = TrustStore::load(tmp.path()).expect("load");
+            trust.keep(device(ID, allow)).expect("save");
+            let mut registry = Registry::new(trust, &ours, Rc::default());
+            let (clipboard_tx, clipboard) = unbounded_channel();
+            registry.set_clipboard_tx(clipboard_tx);
+            let (files_tx, files) = unbounded_channel();
+            registry.set_files_tx(Some(files_tx));
+            let (kvm_tx, kvm) = unbounded_channel();
+            registry.set_kvm_tx(kvm_tx);
+            #[cfg(feature = "notifications")]
+            {
+                let config = tls::build_client_config(ours.cert_der, ours.key_der);
+                let config = config.expect("config");
+                registry.notifications.turn_on(config);
+            }
+            let (tx, link) = unbounded_channel();
+            let types = FEATURES.iter().flat_map(|f| f.outgoing);
+            let meta = LinkMeta {
+                id: ID.to_owned(),
+                name: "Laptop".to_owned(),
+                device_type: "laptop".to_owned(),
+                protocol_version: 8,
+                cert_der: Vec::new(),
+                addr: "127.0.0.1:1716".parse().expect("address"),
+                incoming_capabilities: types.map(|t| (*t).to_owned()).collect(),
+                listed: registry.capabilities_for(&[]),
+                lane_keys: None,
+            };
+            registry.add_link(meta, tx).expect("accepted");
+            Self {
+                registry,
+                link,
+                clipboard,
+                files,
+                kvm,
+                tmp,
+            }
+        }
+
+        /// How much the modules heard since the last call.
+        fn heard(&mut self) -> usize {
+            fn count<T>(events: &mut UnboundedReceiver<T>) -> usize {
+                let all = std::iter::from_fn(|| match events.try_recv() {
+                    Ok(_) => Some(()),
+                    Err(TryRecvError::Empty) => None,
+                    Err(e) => panic!("{e}"),
+                });
+                all.count()
+            }
+            let all = count(&mut self.clipboard) + count(&mut self.files) + count(&mut self.kvm);
+            #[cfg(feature = "notifications")]
+            let all = {
+                let items = self.registry.notifications.status()["items"].clone();
+                self.registry.notifications.forget(ID);
+                all + items.as_array().expect("items").len()
+            };
+            all
+        }
+
+        fn hears(&mut self, packet_type: &str) -> bool {
+            self.heard();
+            // Enough for each module to take it.
+            let body = json!({ "content": "x", "id": "1", "title": "t" });
+            let body = body.as_object().expect("an object").clone();
+            let link_id = self.registry.devices[ID].link.as_ref().expect("a link").id;
+            let packet = Packet::new(packet_type, body);
+            self.registry.handle_packet(ID, link_id, packet);
+            self.heard() > 0
+        }
+    }
+
+    /// Every type of every feature, both ways: with all other features it does not pass, and with
+    /// only its own one it does. A new feature is in here by itself.
+    #[tokio::test(flavor = "current_thread")]
+    async fn nothing_passes_that_is_not_allowed() {
+        // Notifications ask the phone again from a task.
+        let local = tokio::task::LocalSet::new();
+        let _in_it = local.enter();
+        for feature in FEATURES
+            .iter()
+            .filter(|f| f.built && f.id != features::MDNS)
+        {
+            let id = feature.id;
+            assert!(
+                !feature.incoming.is_empty() || !feature.outgoing.is_empty(),
+                "{id} has no packet types, so the gate cannot hold anything back"
+            );
+            let others = FEATURES.iter().map(|f| f.id).filter(|other| *other != id);
+            let others: Vec<&str> = others.collect();
+            let only: Vec<&str> = feature.needs.iter().copied().chain([id]).collect();
+            for (allow, passes) in [(&[][..], false), (&others, false), (&only, true)] {
+                let mut probe = Probe::new(allow);
+                for packet_type in feature.incoming {
+                    let hears = probe.hears(packet_type);
+                    assert_eq!(hears, passes, "{packet_type} in, with {allow:?}");
+                }
+                for packet_type in feature.outgoing {
+                    let may = probe.registry.may_send(ID, packet_type);
+                    assert_eq!(may, passes, "{packet_type} out, with {allow:?}");
+                    // Nobody hears "sent" for what the link would drop.
+                    while probe.link.try_recv().is_ok() {}
+                    let packet = Packet::new(*packet_type, serde_json::Map::new());
+                    let sent = probe.registry.send_to_peer_if_capable(ID, &packet);
+                    assert_eq!((sent, probe.link.try_recv().is_ok()), (passes, passes));
+                    let peers = probe.registry.capable_peers(packet_type).len();
+                    assert_eq!(peers, usize::from(passes));
+                }
+            }
+        }
+        let all: Vec<&str> = FEATURES.iter().map(|f| f.id).collect();
+        let mut probe = Probe::new(&all);
+        for unknown in ["kdeconnect.runcommand.request", "deskweave.kvm.new"] {
+            assert!(!probe.hears(unknown) && !probe.registry.may_send(ID, unknown));
+        }
+    }
+
+    #[cfg(feature = "kvm")]
+    #[test]
+    fn only_a_device_that_may_use_the_lane_gets_one() {
+        for (allow, has_lane) in [
+            (&["clipboard", "files-receive"][..], false),
+            (&["kvm-receive"], true),
+            (&["kvm-send"], cfg!(target_os = "linux")),
+        ] {
+            let mut probe = Probe::new(allow);
+            let ready = probe.kvm.try_recv();
+            let is_ready = matches!(ready, Ok(KvmEvent::PeerReady { .. }));
+            assert_eq!(is_ready, has_lane, "{allow:?}");
+        }
+    }
+
+    /// The type passes the gate with `files`, and another device may have the clipboard on.
+    #[test]
+    fn a_shared_text_needs_the_right_to_the_clipboard() {
+        for (allow, passes) in [
+            (&["files-receive"][..], false),
+            (&["files-receive", "clipboard"], cfg!(feature = "clipboard")),
+        ] {
+            let mut probe = Probe::new(allow);
+            let other = device(&"f".repeat(32), &["clipboard"]);
+            probe.registry.trust.keep(other).expect("save");
+            probe.heard();
+            probe.registry.put_on_clipboard(ID, "text");
+            assert_eq!(probe.heard() > 0, passes, "{allow:?}");
+        }
+    }
+
+    /// Its choice is for one certificate. Another one with the same ID learns nothing of it.
+    #[test]
+    fn the_lists_are_for_one_certificate() {
+        let probe = Probe::new(&["clipboard", "files-receive"]);
+        let stranger = probe.registry.features.capabilities(None);
+        assert_eq!(stranger.incoming, [packet::TYPE_PING]);
+        assert_eq!(stranger.outgoing, [packet::TYPE_PING]);
+        let mut trust = TrustStore::load(probe.tmp.path()).expect("load");
+        let [ours, forged] = [(); 2].map(|()| {
+            let (id, _, cert_pem, _) = identity::generate_self_signed().expect("certificate");
+            let cert = identity::parse_cert_pem(&cert_pem).expect("parse").to_vec();
+            (id, cert)
+        });
+        let mut known = device(&ours.0, &["clipboard", "files-receive"]);
+        known.cert_der = ours.1.clone();
+        trust.keep(known).expect("save");
+        // As if the ID in the forged one were the same.
+        let mut wrong = device(&forged.0, &["clipboard", "files-receive"]);
+        wrong.cert_der = ours.1.clone();
+        trust.keep(wrong).expect("save");
+        let mut registry = probe.registry;
+        registry.trust = trust;
+        let lists = registry.capabilities_for(&ours.1);
+        assert_eq!(
+            lists != stranger,
+            cfg!(any(feature = "clipboard", feature = "files"))
+        );
+        assert!(registry.capabilities_for(&forged.1) == stranger);
+        assert!(registry.capabilities_for(b"no certificate") == stranger);
+    }
 
     #[test]
     fn a_connection_saves_the_address_only_if_it_has_changed() {

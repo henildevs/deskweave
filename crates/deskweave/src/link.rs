@@ -649,22 +649,28 @@ async fn wait_timer(timer: &mut Option<Pin<Box<Sleep>>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity;
     use tokio::io::AsyncWriteExt;
 
-    #[cfg(feature = "kvm")]
-    #[tokio::test(flavor = "current_thread")]
-    async fn both_ends_of_a_link_derive_matching_lane_keys() {
-        use crate::identity;
-        let credentials = || {
-            let (_, key_pem, cert_pem, _) = identity::generate_self_signed().expect("identity");
-            let cert = identity::parse_cert_pem(&cert_pem).expect("cert");
-            (cert, identity::parse_key_pem(&key_pem).expect("key"))
-        };
-        let (cert, key) = credentials();
-        let acceptor = TlsAcceptor::from(tls::build_server_config(cert, key).expect("server"));
-        let (cert, key) = credentials();
-        let connector = TlsConnector::from(tls::build_client_config(cert, key).expect("client"));
+    type Credentials = (
+        rustls::pki_types::CertificateDer<'static>,
+        rustls::pki_types::PrivateKeyDer<'static>,
+    );
 
+    fn credentials() -> (String, Credentials) {
+        let (id, key_pem, cert_pem, _) = identity::generate_self_signed().expect("identity");
+        let cert = identity::parse_cert_pem(&cert_pem).expect("cert");
+        (id, (cert, identity::parse_key_pem(&key_pem).expect("key")))
+    }
+
+    /// The two ends of a connection.
+    async fn connected(
+        (cert, key): Credentials,
+        client: Credentials,
+    ) -> (TlsStream<TcpStream>, TlsStream<TcpStream>, SocketAddr) {
+        let acceptor = TlsAcceptor::from(tls::build_server_config(cert, key).expect("server"));
+        let config = tls::build_client_config(client.0, client.1);
+        let connector = TlsConnector::from(config.expect("client"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -676,19 +682,109 @@ mod tests {
         let connect = async {
             let tcp = TcpStream::connect(addr).await.expect("connect");
             let name = tls::peer_server_name(addr.ip());
-            TlsStream::from(
-                connector
-                    .connect(name, tcp)
-                    .await
-                    .expect("client handshake"),
-            )
+            let tls = connector.connect(name, tcp).await;
+            TlsStream::from(tls.expect("client handshake"))
         };
         let (server, client) = tokio::join!(accept, connect);
+        (server, client, addr)
+    }
 
+    #[cfg(feature = "kvm")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn both_ends_of_a_link_derive_matching_lane_keys() {
+        let (server, client, addr) = connected(credentials().1, credentials().1).await;
         let server = export_lane_keys(&server, addr).expect("server keys");
         let client = export_lane_keys(&client, addr).expect("client keys");
         assert!(server.tx == client.rx && server.rx == client.tx, "crossed");
         assert!(server.tx != server.rx, "one key per direction");
+    }
+
+    /// Whatever a module puts on the link: what this device may not get is not written.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_link_writes_only_what_is_allowed() {
+        use crate::features::FEATURES;
+        use crate::trust::{TrustStore, tests::device};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+        let ours = ours.expect("identity");
+        let our_credentials = || (ours.cert_der.clone(), ours.key_der.clone_key());
+        let (id, theirs) = credentials();
+        let their_cert = theirs.0.to_vec();
+        let mut record = device(&id, &["files-send"]);
+        record.cert_der = their_cert.clone();
+        let mut trust = TrustStore::load(tmp.path()).expect("load");
+        trust.keep(record).expect("save");
+
+        let (server, client, addr) = connected(our_credentials(), theirs).await;
+        let (cert, key) = our_credentials();
+        let server_cfg = tls::build_server_config(cert, key).expect("server");
+        let (cert, key) = our_credentials();
+        let client_cfg = tls::build_client_config(cert, key).expect("client");
+        let registry = Registry::new(trust, &ours, Rc::default());
+        let ctx = Rc::new(LinkContext {
+            registry: Rc::new(RefCell::new(registry)),
+            identity: Rc::new(ours),
+            server_cfg,
+            client_cfg,
+            pair_timeout: Duration::from_secs(1),
+            test_mode: true,
+        });
+        let local = tokio::task::LocalSet::new();
+        local.spawn_local(run_after_tls(
+            Rc::clone(&ctx),
+            server,
+            addr,
+            their_cert,
+            None,
+        ));
+        let peer = async {
+            let (read, mut write) = tokio::io::split(client);
+            let mut lines = BufReader::new(read).lines();
+            let mut next = async || {
+                let line = lines.next_line().await.expect("read").expect("a line");
+                packet::decode(line.as_bytes()).expect("a packet")
+            };
+            let identity = next().await;
+            let [incoming, outgoing] = ["incomingCapabilities", "outgoingCapabilities"]
+                .map(|list| identity.body_string_list(list));
+            assert_eq!(incoming, [packet::TYPE_PING]);
+            let files = usize::from(cfg!(feature = "files"));
+            assert_eq!(outgoing, [packet::TYPE_PING, packet::TYPE_SHARE][..=files]);
+
+            let lists = crate::packet::Capabilities {
+                incoming: Vec::new(),
+                outgoing: Vec::new(),
+            };
+            let hello = Packet::encrypted_identity(&id, "Peer", "phone", &lists);
+            let hello = packet::encode(&hello);
+            write.write_all(&hello).await.expect("write");
+            write.flush().await.expect("flush");
+            while !ctx.registry.borrow().has_link(&id) {
+                tokio::task::yield_now().await;
+            }
+            let link = ctx.registry.borrow().devices[&id]
+                .link
+                .as_ref()
+                .map(|l| l.tx.clone());
+            let link = link.expect("a link");
+            for shares in [files, 0] {
+                let types = FEATURES.iter().flat_map(|f| f.outgoing);
+                for packet_type in types.chain(&["something.new", packet::TYPE_PING]) {
+                    let packet = Packet::new(*packet_type, serde_json::Map::new());
+                    assert!(link.send(LinkMsg::Send(packet)).is_ok());
+                }
+                for _ in 0..shares {
+                    assert_eq!(next().await.packet_type, packet::TYPE_SHARE);
+                }
+                assert_eq!(next().await.packet_type, packet::TYPE_PING);
+                let trust = &mut ctx.registry.borrow_mut().trust;
+                trust
+                    .set_allowed(&id, &["files-send"], false)
+                    .expect("save");
+            }
+        };
+        local.run_until(peer).await;
     }
 
     // Review fix (PR #4): a read cancelled halfway through a line must not lose its bytes.

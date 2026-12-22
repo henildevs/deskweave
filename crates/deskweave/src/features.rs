@@ -26,11 +26,11 @@ pub struct Feature {
     pub id: &'static str,
     /// The key of its settings in `config.json`. What a feature needs is in the same one.
     pub section: &'static str,
-    built: bool,
-    needs: &'static [&'static str],
+    pub(crate) built: bool,
+    pub(crate) needs: &'static [&'static str],
     /// The packet types that a device may send, or get, if it may use this. No other one passes.
-    incoming: &'static [&'static str],
-    outgoing: &'static [&'static str],
+    pub(crate) incoming: &'static [&'static str],
+    pub(crate) outgoing: &'static [&'static str],
     /// Where a module looks whether it runs. The default is the one of [`Config`].
     switch: fn(&mut Config) -> &mut bool,
 }
@@ -52,7 +52,7 @@ const KVM_DRIVEN_TYPES: &[&str] = &[
     packet::TYPE_KVM_PONG,
 ];
 
-static FEATURES: &[Feature] = &[
+pub(crate) static FEATURES: &[Feature] = &[
     Feature {
         id: MDNS,
         section: "mdns",
