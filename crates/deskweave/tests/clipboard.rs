@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{DaemonGuard, DaemonOptions, WAIT_TIMEOUT, output, read_mode, spawn, wait_until};
+use common::{DaemonGuard, DaemonOptions, output, read_mode, spawn, wait_until};
 use deskweave::packet::{self, Packet};
 use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -1168,7 +1168,10 @@ fn turning_off_and_on_leaks_nothing() {
     let settled = || {
         let (mut last, mut since, start) = (usage(), Instant::now(), Instant::now());
         while since.elapsed() < Duration::from_millis(300) {
-            assert!(start.elapsed() < WAIT_TIMEOUT, "never at rest: {last:?}");
+            assert!(
+                start.elapsed() < common::WAIT_TIMEOUT,
+                "never at rest: {last:?}"
+            );
             thread::sleep(Duration::from_millis(25));
             let now = usage();
             if (now.0, now.1) != (last.0, last.1) {
