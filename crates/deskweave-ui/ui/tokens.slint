@@ -77,6 +77,17 @@ export global Do {
     // The computer that is pulled over the map. It is let go when the devices change meanwhile.
     in-out property <string> held;
     callback act(act: Act, of: string);
+    // An address that was typed, and that nobody has called yet. "Try again" and Return call it.
+    in-out property <string> address;
+    in-out property <bool> typed;
+    public function go(what: Act, of: string) {
+        if (what == Act.look && of == "" && typed) {
+            typed = false;
+            act(Act.name, address);
+        } else {
+            act(what, of);
+        }
+    }
     callback placed(device: string, place: Place);
     // A key that the window has no use for.
     callback key(text: string);

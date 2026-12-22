@@ -51,7 +51,10 @@ async fn portal(
     what: impl zbus::export::serde::Serialize + zbus::zvariant::Type,
     mut options: std::collections::HashMap<&str, zbus::zvariant::Value<'_>>,
 ) -> zbus::Result<Answer> {
-    use zbus::{Connection, MatchRule, MessageStream, export::ordered_stream::OrderedStreamExt};
+    use zbus::{
+        Connection, MatchRule, MessageStream, export::ordered_stream::OrderedStreamExt,
+        message::Type,
+    };
 
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
     let bus = Connection::session().await?;
@@ -64,8 +67,10 @@ async fn portal(
         me.trim_start_matches(':')
     );
     let answer = MatchRule::builder()
+        .msg_type(Type::Signal)
         .sender(PORTAL)?
         .path(request)?
+        .interface("org.freedesktop.portal.Request")?
         .member("Response")?
         .build();
     let mut answers = MessageStream::for_match_rule(answer, &bus, None).await?;
@@ -73,12 +78,17 @@ async fn portal(
     let interface = format!("org.freedesktop.portal.{interface}");
     options.insert("handle_token", "deskweave".into());
     let body = ("", what, options);
-    bus.call_method(Some(PORTAL), path, Some(interface), method, &body)
+    let said = bus
+        .call_method(Some(PORTAL), path, Some(interface), method, &body)
         .await?;
-    match answers.next().await {
-        Some(answer) => answer?.body().deserialize(),
-        None => Ok((1, Default::default())),
+    while let Some(answer) = answers.next().await {
+        let answer = answer?;
+        // Any program can send us such a signal, and the rule does not stop it: a file of its choice.
+        if answer.header().sender() == said.header().sender() {
+            return answer.body().deserialize();
+        }
     }
+    Ok((1, Default::default()))
 }
 
 /// 0 if it went well, and what was chosen.

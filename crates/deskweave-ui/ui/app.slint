@@ -71,6 +71,7 @@ export component App inherits Window {
     public function turned() {
         Do.wait = true;
         Do.turns += 1;
+        Do.typed = false;
         rest.restart();
         keys.focus();
     }

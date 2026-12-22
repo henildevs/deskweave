@@ -963,10 +963,29 @@ fn a_field_hands_over_its_text_before_the_press() {
                 .dispatch_event(WindowEvent::KeyPressed { text });
         }
         assert_eq!(heard.take(), ["Look ", "Name x"]);
-        // "Try again" is meant for the new address: it is called before the press comes.
-        let again = |c: &Case| c.buttons().remove(0).1;
-        let heard = typed("not-found", again);
-        assert!(heard.is_empty() || heard[0] == "Look ", "{heard:?}");
+        // Half an address is not called, only what "Try again" was pressed for.
+        let half = || {
+            let c = open("not-found", Theme::Light, size);
+            press_on(&c, &Rect::of(&c.some("Field")[0]));
+            c.key("x");
+            c.key("y");
+            c
+        };
+        let c = half();
+        let heard = c.heard();
+        for active in [false, true] {
+            let event = WindowEvent::WindowActiveChanged(active);
+            c.app.window().dispatch_event(event);
+            mock_elapsed_time(Duration::from_millis(50));
+        }
+        assert_eq!(heard.take(), [""; 0]);
+        let again = c.buttons().into_iter().find(|b| b.0 == "Try again");
+        press_on(&c, &again.unwrap().1);
+        assert_eq!(heard.take(), ["Name xy"]);
+        let c = half();
+        let heard = c.heard();
+        c.key(Key::Escape);
+        assert_eq!(heard.take(), ["Cancel "]);
         let colour = |c: &Case| {
             let round = |e: &ElementHandle| e.size().width == 28.0 && e.size().height == 28.0;
             Rect::of(c.some("Pressable").iter().find(|e| round(e)).unwrap())

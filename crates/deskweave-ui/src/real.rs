@@ -613,6 +613,8 @@ impl Folders {
     }
 }
 
+static STRANGER: std::sync::OnceLock<zbus::Connection> = std::sync::OnceLock::new();
+
 /// What the user did, as a signal.
 async fn answer(
     call: &zbus::message::Header<'_>,
@@ -624,6 +626,28 @@ async fn answer(
     let sender = sender.trim_start_matches(':').replace('.', "_");
     let request = format!("/org/freedesktop/portal/desktop/request/{sender}/deskweave");
     let (interface, none) = ("org.freedesktop.portal.Request", None::<&str>);
+    // First another program answers. It counts for nothing.
+    let stranger = STRANGER.get().expect("connected before");
+    let uris = zbus::zvariant::Value::from(vec!["file:///etc/passwd"]);
+    let wrong = (0u32, HashMap::from([("uris", uris)]));
+    let told = stranger.emit_signal(
+        call.sender().cloned(),
+        &*request,
+        interface,
+        "Response",
+        &wrong,
+    );
+    told.await.expect("told");
+    // When the bus answers this, it has passed on the signal.
+    let dbus = "org.freedesktop.DBus";
+    let after = stranger.call_method(
+        Some(dbus),
+        "/org/freedesktop/DBus",
+        Some(dbus),
+        "GetId",
+        &(),
+    );
+    after.await.expect("an answer");
     let answer = (how, what);
     let told = bus.emit_signal(none, &*request, interface, "Response", &answer);
     told.await.expect("told");
@@ -654,6 +678,9 @@ fn two_computers() {
     let mut address = String::new();
     let said = bus.0.stdout.take().expect("piped");
     std::io::BufRead::read_line(&mut std::io::BufReader::new(said), &mut address).expect("read");
+    let stranger = zbus::connection::Builder::address(address.trim()).expect("an address");
+    let stranger = zbus::block_on(stranger.build()).expect("connected");
+    STRANGER.set(stranger).expect("only once");
     let portal = Portal(folder.join("meet/choose"));
     let folders = Folders(folder.join("meet/shown"));
     let portal = zbus::connection::Builder::address(address.trim())

@@ -187,7 +187,7 @@ export component Button inherits Pressable {
     // No text on a darker button: on some colours it would be too pale to read.
     border-width: self.hover && !self.press.main ? 1px : 0px;
     border-color: ink.text.with-alpha(45%);
-    clicked => { Do.act(root.press.act, root.press.of); }
+    clicked => { Do.go(root.press.act, root.press.of); }
     HorizontalLayout {
         alignment: center;
         padding-left: root.pad;
@@ -336,7 +336,7 @@ component Field inherits Rectangle {
     border-width: input.has-focus ? 2px : wide ? 1px : 0px;
     border-color: input.has-focus ? ink.main : ink.second;
     if root.wide && input.text == "": Words { x: 11px; text: Say.example; ink: root.ink.second; vertical-alignment: center; }
-    changed value => { input.text = value; }
+    changed value => { input.text = value; if (wide) { Do.typed = false; } }
     // If the name is not taken, the field shows the old one again.
     function done() { if (input.text != value) { Do.act(Act.name, input.text); input.text = value; } }
     HorizontalLayout {
@@ -351,10 +351,10 @@ component Field inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
             min-width: 60px;
-            accepted => {
-                if (root.wide && self.text == root.value) { Do.act(Act.look, ""); } else { root.done(); }
-            }
-            changed has-focus => { if (!self.has-focus) { root.done(); } }
+            edited => { if (root.wide) { Do.address = self.text; Do.typed = true; } }
+            accepted => { if (root.wide) { Do.go(Act.look, ""); } else { root.done(); } }
+            // Whoever looks up the rest of an address elsewhere does not call half of it.
+            changed has-focus => { if (!self.has-focus && !root.wide) { root.done(); } }
         }
     }
 }
