@@ -15,6 +15,11 @@ CLI_BIN="${1%/}/deskweave"
 for bin in "$DAEMON_BIN" "$CLI_BIN"; do
   [[ -x "$bin" ]] || { echo "error: missing executable ${bin}" >&2; exit 1; }
 done
+# With this variable any user could replace the administrator's policy: debug builds only.
+if grep -aq DESKWEAVE_POLICY_FILE "$DAEMON_BIN"; then
+  echo "error: a released program must not read DESKWEAVE_POLICY_FILE" >&2
+  exit 1
+fi
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
