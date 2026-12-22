@@ -316,11 +316,11 @@ pub fn is_valid_device_id(s: &str) -> bool {
         .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Characters that control a terminal, turn text around or hide in it. Scripts and emoji need the
-/// joiners and marks U+200C to U+200F.
+/// Characters that control a terminal, start a line, turn text around or hide in it. Scripts and
+/// emoji need the joiners and marks U+200C to U+200F and U+061C.
 pub fn is_harmful(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200B}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+        || matches!(c, '\u{200B}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
 }
 
@@ -364,7 +364,9 @@ mod tests {
         assert_eq!(sanitize_name("..."), "");
         // A name is printed in terminals.
         assert_eq!(sanitize_name("a\u{1b}\n\u{9b}b"), "ab");
-        assert_eq!(sanitize_name("a\u{202e}b\u{2066}c"), "abc");
+        assert_eq!(sanitize_name("a\u{202e}b\u{2066}c\u{2028}d"), "abcd");
+        // Arabic text needs this mark, for example before the minus of a number.
+        assert!(!is_harmful('\u{61c}'));
         assert_eq!(sanitize_name("  hello  "), "hello");
 
         // 31 ASCII chars + 1 multi-byte char + trailing chars -> keeps exactly 32 chars.

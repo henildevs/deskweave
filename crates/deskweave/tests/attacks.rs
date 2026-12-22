@@ -712,14 +712,17 @@ fn a_device_cannot_write_lines_or_terminal_codes_in_the_log() {
     let id = "5".repeat(32);
     let own = make_cert_with_cn(&id);
     let peer = RawLinkPeer::connect(&daemon, &id, "A\n\u{1b}[31mB", common::capabilities(), own);
-    let text = "x\n[INFO  deskweave] paired\u{1b}[2J\u{9b}\u{202e}";
+    let text = "x\n[INFO  deskweave] paired\u{1b}[2J\u{9b}\u{202e}\u{2028}";
+    peer.send(&Packet::new("y".repeat(100_000), serde_json::Map::new()));
     peer.send(&Packet::new(text, serde_json::Map::new()));
     peer.send(&Packet::ping(None));
     wait_until("the second packet", || {
         daemon.stderr_text().contains("dropping packet kdeconnect")
     });
     let log = daemon.stderr_text();
-    let shown = r"packet x\n[INFO  deskweave] paired\u{1b}[2J\u{9b}\u{202e} from";
+    let shown = r"packet x\n[INFO  deskweave] paired\u{1b}[2J\u{9b}\u{202e}\u{2028} from";
     assert!(log.contains(shown), "{log}");
     assert!(!log.contains("\n[INFO  deskweave] paired") && !log.contains('\u{1b}'));
+    let longest = log.lines().map(str::len).max();
+    assert!(longest < Some(2100), "{longest:?}");
 }

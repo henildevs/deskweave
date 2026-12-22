@@ -555,7 +555,7 @@ async fn run_after_tls(
         .body_str("deviceName")
         .map(packet::sanitize_name)
         .unwrap_or_default();
-    let device_type = pkt.body_str("deviceType").unwrap_or("unknown").to_owned();
+    let device_type = packet::sanitize_name(pkt.body_str("deviceType").unwrap_or("unknown"));
     let incoming_capabilities = pkt
         .body_string_list("incomingCapabilities")
         .into_iter()

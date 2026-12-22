@@ -510,7 +510,9 @@ fn a_device_that_is_linked_does_not_count_as_a_call() {
             link
         })
         .collect();
-    assert_eq!(pair.daemon.devices_json().len(), links.len());
+    let devices = pair.daemon.devices_json();
+    assert_eq!(devices.len(), links.len());
+    assert!(devices.iter().all(|d| d["type"] == "phone"), "{devices:?}");
 }
 
 /// KDE Connect on Android sends this version as text.
@@ -593,7 +595,8 @@ fn link(
     let config = raw_client_cfg(matching_ck(cert, key));
     let tls = rustls::ClientConnection::new(config, name).expect("tls");
     let mut tls = rustls::StreamOwned::new(tls, call);
-    let identity = Packet::encrypted_identity(id, "Peer", "phone", &common::capabilities());
+    let kind = "phone\u{1b}"; // the daemon cleans it
+    let identity = Packet::encrypted_identity(id, "Peer", kind, &common::capabilities());
     tls.write_all(&packet::encode(&identity)).expect("identity");
     tls
 }

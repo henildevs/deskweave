@@ -34,10 +34,11 @@ fn logger(level: &str) -> env_logger::Builder {
         .filter_module("input_emulation", log::LevelFilter::Error)
         // The same for the keys it captures, in its debug messages.
         .filter_module("input_capture", log::LevelFilter::Info)
-        // Other devices write some of the text. It must not make lines, or control the terminal.
+        // Other devices write some of the text. It must not make lines, control the terminal, or
+        // fill the disk.
         .format(|out, record| {
             write!(out, "[{:<5} {}] ", record.level(), record.target())?;
-            for c in record.args().to_string().chars() {
+            for c in record.args().to_string().chars().take(2000) {
                 match is_harmful(c) {
                     true => write!(out, "{}", c.escape_default())?,
                     false => write!(out, "{c}")?,
@@ -78,28 +79,23 @@ fn main() -> ExitCode {
 mod tests {
     use log::{Level, Log, Metadata};
 
+    fn enabled(filter: &str, target: &str, level: Level) -> bool {
+        let meta = Metadata::builder().target(target).level(level).build();
+        super::logger(filter).build().enabled(&meta)
+    }
+
     #[test]
     fn typed_keys_never_reach_the_log() {
-        let logger = super::logger("trace").build();
-        let enabled = |target, level| {
-            let meta = Metadata::builder().target(target).level(level).build();
-            logger.enabled(&meta)
-        };
-        assert!(enabled("deskweave::kvm", Level::Trace));
-        assert!(!enabled("input_emulation::wlroots", Level::Warn));
-        assert!(enabled("input_emulation", Level::Error));
-        assert!(!enabled("input_capture::libei", Level::Debug));
-        assert!(enabled("input_capture", Level::Info));
+        assert!(enabled("trace", "deskweave::kvm", Level::Trace));
+        assert!(!enabled("trace", "input_emulation::wlroots", Level::Warn));
+        assert!(enabled("trace", "input_emulation", Level::Error));
+        assert!(!enabled("trace", "input_capture::libei", Level::Debug));
+        assert!(enabled("trace", "input_capture", Level::Info));
 
-        let logger = "input_emulation::wlroots=trace, input_capture::libei=trace,warn";
-        let logger = super::logger(logger).build();
-        let enabled = |target, level| {
-            let meta = Metadata::builder().target(target).level(level).build();
-            logger.enabled(&meta)
-        };
-        assert!(!enabled("input_emulation::wlroots", Level::Warn));
-        assert!(!enabled("input_capture::libei", Level::Debug));
-        assert!(enabled("deskweave", Level::Warn));
-        assert!(!enabled("deskweave", Level::Info));
+        let filter = "input_emulation::wlroots=trace, input_capture::libei=trace,warn";
+        assert!(!enabled(filter, "input_emulation::wlroots", Level::Warn));
+        assert!(!enabled(filter, "input_capture::libei", Level::Debug));
+        assert!(enabled(filter, "deskweave", Level::Warn));
+        assert!(!enabled(filter, "deskweave", Level::Info));
     }
 }

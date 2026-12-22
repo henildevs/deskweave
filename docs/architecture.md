@@ -176,6 +176,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **Logging:** `log` plus `env_logger` (no default features), filter from the environment
   variable `DESKWEAVE_LOG`, default `info`, to stderr.
   Control characters in a message are written as `\n` or `\u{1b}`: some text is from other devices.
+  A message is cut after 2000 characters.
   Messages of the input crates that can hold typed keys are always left out. `WAYLAND_DEBUG=1` is a
   switch of the Wayland library itself, and it does show typed keys: never set it for `deskweaved`.
 - **Serialisation:** `serde` and `serde_json` only. Config files are JSON.
