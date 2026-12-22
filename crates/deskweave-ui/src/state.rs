@@ -635,3 +635,89 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
     right.said.pointer = matches!(step, Step::Worked(_));
     (left, right)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn known() -> Known {
+        let device = |id: &str, place, here| Device {
+            id: id.into(),
+            name: id.into(),
+            tone: Tone::Leaf,
+            place,
+            here,
+            choices: vec![("control", Switch::On), ("files", Switch::On)],
+            ..Device::default()
+        };
+        Known {
+            devices: vec![
+                device("mac", Place::Right, true),
+                device("old", Place::Nowhere, false),
+                device("phone", Place::Nowhere, true),
+            ],
+            ..Known::default()
+        }
+    }
+
+    #[test]
+    fn a_device_without_a_place_lies_on_the_shelf() {
+        let view = view(&known(), &Open::Map);
+        assert_eq!(view.devices.len(), 2);
+        let shelf: Vec<_> = view.shelf.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(shelf, ["phone", "old"], "who is here comes first");
+    }
+
+    #[test]
+    fn the_way_back_is_the_other_way() {
+        let mut known = known();
+        for (place, back) in [
+            (Place::Right, "left"),
+            (Place::Left, "right"),
+            (Place::Above, "bottom"),
+            (Place::Below, "top"),
+        ] {
+            known.devices[0].place = place;
+            known.pointer = "mac".into();
+            let view = view(&known, &Open::Map);
+            assert_eq!(view.devices[0].line, w::come_back(back));
+            assert!(!view.devices[0].pointer && view.devices[1].pointer);
+        }
+    }
+
+    #[test]
+    fn nothing_can_be_switched_on_a_device_that_is_not_here() {
+        let mut known = known();
+        for paused in [false, true] {
+            known.paused = paused;
+            let open = Open::Device(if paused { "mac" } else { "old" }.into());
+            let view = view(&known, &open);
+            assert!(view.right.lines.is_empty() && !view.can_edit);
+            assert_eq!(view.right.said.tone, Tone::None);
+            assert_eq!(view.right.said.send, Press::default());
+            assert_eq!(view.bar.press.act == Act::Resume, paused);
+        }
+    }
+
+    #[test]
+    fn files_go_one_after_the_other() {
+        let mut known = known();
+        known.sending = Some(Sending {
+            to: "mac".into(),
+            files: vec![("a".into(), "1 MB".into()), ("b".into(), "1 MB".into())],
+            part: 0.75,
+            seconds: 3,
+        });
+        let right = view(&known, &Open::Device("mac".into())).right;
+        let parts: Vec<_> = right.files.iter().map(|f| f.part).collect();
+        assert_eq!(parts, [1.0, 0.5]);
+        assert_eq!(right.said.stop.act, Act::Stop);
+        assert_eq!(right.said.send, Press::default(), "one transfer at a time");
+    }
+
+    #[test]
+    fn who_was_forgotten_meanwhile_is_not_open() {
+        let view = view(&known(), &Open::Edit("gone".into()));
+        assert!(view.page == Page::Map);
+    }
+}
