@@ -84,7 +84,7 @@ known; the one before it, which anybody can read, has none.
 A peer reads the lists only when a link starts. So what a device may do is fixed for as long as a
 link lives: a change closes the link, and about a second later Deskweave announces itself to that
 device, once, to get a new one. The pause is for the Android app: a new connection within 300 ms
-replaces the old one there without loading the plugins again. If a paired device ends its link, we do
+replaces the old one there without loading the plugins again. If a paired device, or one whose yes waits for ours, ends its link, we do
 the same after two seconds, unless there is a new link by then: a firewall here may have stopped its
 announcement. After pairing on a link that is open,
 the lists stay the same, as a device that was just paired may do nothing yet.
@@ -102,7 +102,27 @@ lane, which exists only for a device that may use `kvm-receive` or `kvm-send`.
 
 Verification code: compare both devices' `SubjectPublicKeyInfo` DER bytes lexicographically,
 compute SHA-256 of `greater || lesser || decimal_ascii(timestamp)`, take the first 8 hex
-characters in uppercase.
+characters in uppercase. These are 32 bits, as KDE Connect has it. So comparing the code stops somebody in the middle only
+if they cannot find a key with the same code: a good computer may need less than a minute for that, and can prepare it.
+
+**Our yes to our own request.** The protocol knows only one yes, that of the side that was asked. If our user has to
+compare the code too (`pair` with `"confirm": true` on the control socket), the yes that comes pairs nothing here yet:
+
+- It waits for our user for 120 s, and nothing is saved. Whatever else the device sends is dropped without an answer, as
+  it believes that we are paired, and a phone sends its state at once. After our yes it may do nothing yet, and
+  allowing something begins a new link, on which it sends its state again.
+- Our yes sends nothing: KDE Connect takes a second `true` as the end of the pairing.
+- Its yes belongs to the device ID and the certificate, not to the link. The link may end and come back, as it does when
+  the user allows something there first. Our yes counts without a link too, and only for this certificate. If another
+  certificate comes for this ID meanwhile, their yes is void.
+- A second yes, a new request from there, or a new link changes neither the code nor the time.
+- Our no, or the end of the time or of the daemon, sends `false`: at once, or when the device links again.
+
+**Who wrongly believes that we are paired** hears `false`. A no of ours can be lost: there is no link, or it is dead and nobody has noticed
+it yet, or their yes was on its way when it ended. So after each pairing or request of ours that we end, the next link of
+that device (ID and certificate) starts with `false`, unless one of the two has asked anew before. If a user takes a yes
+back while there is no link, and ours comes after it, we are paired alone only until the next link. If we were started anew since, it hears `false` after its first packet that only a paired device may send. KDE
+Connect answers the same.
 
 ### Ping packet (`kdeconnect.ping`)
 
@@ -309,10 +329,10 @@ link began is gone there, and is removed here. Computers never list theirs again
 | Payload port range | `1739–1764` |
 | Payload offer/read timeout | `30 s` |
 | Max simultaneous open payload offers | `4` |
-| Pairing request timeout | `30 s` |
+| Pairing request timeout | `30 s`; then `120 s` for our own yes, if we asked. A new link does not start it again |
 | Max pairing clock skew | `1 800 s` (30 minutes) |
 | Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys. If two devices call each other in that time, the call from the lower device ID stays. After a call that failed, the device may call at once, and it is called once more after `1.1 s` (`2.2 s` if the caller has the lower ID; Android refuses a second call within `1 s`) if it has not |
-| Pairing failure lockout | `5` failures per IP in `10 min`, max `1 024` tracked IPs |
+| Pairing failure lockout | `5` failures per IP in `10 min` (refused, run out, taken back, or gone with the link), max `1 024` tracked IPs |
 | Max simultaneous unpaired links | `42` |
 
 ## Discovery

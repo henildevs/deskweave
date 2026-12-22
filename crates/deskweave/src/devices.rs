@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use crate::netif::is_local;
 #[cfg(feature = "notifications")]
 use crate::notify::Notifications;
 use crate::packet::{self, Capabilities, Packet};
-use crate::pairing::{PairEffect, PairingMachine};
+use crate::pairing::{PairEffect, PairState, PairingMachine};
 use crate::tls;
 use crate::trust::{TrustStore, TrustedDevice, der_to_cert_pem};
 
@@ -35,8 +35,6 @@ pub enum LinkMsg {
     Send(Packet),
     /// Ends the link. Dropping the registry's sender may not be enough: a transfer has one too.
     Close,
-    StartPairTimer,
-    StopPairTimer,
 }
 
 pub enum ClipboardEvent {
@@ -104,6 +102,8 @@ pub struct ActiveLink {
     /// The lists that this link was sent. `None`: they count no more, the device was unpaired, or
     /// its choice changed while the link was starting.
     listed: Option<Capabilities>,
+    /// It sent something although we are not paired, and was told so.
+    told: bool,
 }
 
 pub struct DeviceEntry {
@@ -120,8 +120,9 @@ pub struct DeviceEntry {
     pub last_connected: Option<Instant>,
     pub incoming_capabilities: HashSet<String>,
     pub outgoing_capabilities: HashSet<String>,
-    /// When the request for pairing runs out.
-    pub request_ends: Option<Instant>,
+    /// When the pairing that waits for a yes runs out, there or here. A new link changes nothing
+    /// in it, or a device could make its request last for ever.
+    request_ends: Option<Instant>,
     /// Its last request was refused for this.
     clocks_differ: bool,
 }
@@ -147,6 +148,8 @@ pub struct Registry {
     features: Rc<Features>,
     /// Told when a device is unpaired: maybe something needs to run no more.
     pub unpaired: Rc<Notify>,
+    /// Told when the time for a yes begins or ends: `end_requests` must run.
+    pub pair_timer: Rc<Notify>,
     /// Gets each paired device that has ended its link, and where it was.
     ended_tx: Option<UnboundedSender<(String, SocketAddr)>>,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
@@ -162,6 +165,10 @@ pub struct Registry {
     /// Our requests to be called back that no link has followed: the same limit is good for them.
     pub call_backs: PairFailures,
     next_link_id: u64,
+    /// Who may still believe that we are paired, and hears our no at the next link. The ID and the
+    /// certificate, as anybody can come with the ID of another one. Only devices that our user has
+    /// asked or paired, so strangers cannot fill it.
+    may_believe: Vec<(String, Vec<u8>)>,
     our_spki: Vec<u8>,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
     /// Only while receiving or sending files is on.
@@ -215,6 +222,7 @@ impl Registry {
             changes,
             features,
             unpaired: Rc::default(),
+            pair_timer: Rc::default(),
             ended_tx: None,
             udp_ip_limiter: RateLimiter::new(),
             tcp_ip_limiter: RateLimiter::new(),
@@ -225,6 +233,7 @@ impl Registry {
             pair_failures: PairFailures::new(),
             call_backs: PairFailures::new(),
             next_link_id: 1,
+            may_believe: Vec::new(),
             our_spki: identity.spki_der.clone(),
             clipboard_tx: None,
             files_tx: None,
@@ -482,15 +491,29 @@ impl Registry {
                 clocks_differ: false,
             });
 
+        // Their yes was for the other certificate. Its link is gone, else this one was refused.
+        if !is_paired && entry.cert_der != meta.cert_der {
+            warn!("certificate changed for {}, it is not paired", meta.id);
+            entry.pairing = PairingMachine::new(false);
+            let old = std::mem::take(&mut entry.cert_der);
+            self.may_believe.push((meta.id.clone(), old));
+        }
         entry.name = meta.name.clone();
         entry.device_type = meta.device_type.clone();
         entry.protocol_version = meta.protocol_version;
         entry.paired = is_paired;
-        entry.cert_der = meta.cert_der;
+        let device = (meta.id.clone(), meta.cert_der);
+        entry.cert_der.clone_from(&device.1);
         entry.peer_addr = Some(meta.addr);
         entry.last_connected = Some(Instant::now());
         entry.incoming_capabilities = meta.incoming_capabilities;
         entry.outgoing_capabilities = meta.outgoing_capabilities;
+
+        let believes = self.may_believe.iter().position(|d| *d == device);
+        if let Some(at) = believes {
+            self.may_believe.swap_remove(at);
+            let _ = tx.send(LinkMsg::Send(Packet::pair_reject()));
+        }
 
         let weak_tx = tx.downgrade();
         // A change while the link was starting: its lane keys fit the choice of now, its lists do
@@ -502,6 +525,7 @@ impl Registry {
             tx,
             addr: meta.addr,
             listed: (meta.listed == current).then_some(meta.listed),
+            told: false,
         });
 
         self.changes.mark(changes::DEVICES);
@@ -540,7 +564,9 @@ impl Registry {
 
     /// Before [`Self::remove_link`], if the other side ended this link.
     pub fn link_ended_there(&self, device_id: &str, link_id: u64) {
-        let device = self.devices.get(device_id).filter(|d| d.paired);
+        let device = self.devices.get(device_id);
+        // Its yes to us can come before a change there, and ours after it.
+        let device = device.filter(|d| d.paired || d.pairing.state() == PairState::AcceptedByPeer);
         if let Some(link) = device.and_then(|d| d.link.as_ref())
             && link.id == link_id
             && let Some(ref tx) = self.ended_tx
@@ -561,14 +587,28 @@ impl Registry {
             // Link was already replaced by a newer connection.
             return;
         }
+        // Else a device could ask again and again.
+        if entry.pairing.state() == PairState::RequestedByPeer
+            && let Some(address) = entry.peer_addr
+        {
+            let ip = address.ip().to_canonical();
+            self.pair_failures.record(ip, Instant::now());
+        }
+        // Its yes can be on the way.
+        if entry.pairing.state() == PairState::Requested {
+            let device = (entry.id.clone(), entry.cert_der.clone());
+            self.may_believe.push(device);
+        }
+        let waits = entry.pairing.state() == PairState::AcceptedByPeer;
         entry.link = None;
-        entry.peer_addr = None;
+        // Our yes, which may still come, saves the address.
+        entry.peer_addr = entry.peer_addr.filter(|_| waits);
         entry.incoming_capabilities.clear();
         entry.outgoing_capabilities.clear();
         entry.pairing.on_disconnect();
         info!("disconnected \"{}\" ({})", entry.name, entry.id);
 
-        if !entry.paired {
+        if !entry.paired && !waits {
             self.devices.remove(device_id);
         }
         self.trust.seen(device_id);
@@ -584,6 +624,14 @@ impl Registry {
                 may_control: by_itself && self.allows(device_id, features::KVM_SEND),
             });
         }
+    }
+
+    /// The user tries again, maybe with the clock put right.
+    pub fn forget_clocks(&mut self) {
+        for device in self.devices.values_mut() {
+            device.clocks_differ = false;
+        }
+        self.changes.mark(changes::DEVICES);
     }
 
     /// The menus of the file managers show the names.
@@ -614,25 +662,28 @@ impl Registry {
         for effect in effects {
             match effect {
                 PairEffect::Send(pkt) => {
-                    if let Some(entry) = self.devices.get(device_id)
-                        && let Some(ref link) = entry.link
-                    {
+                    let link = self.devices.get(device_id).and_then(|d| d.link.as_ref());
+                    if let Some(link) = link {
                         let _ = link.tx.send(LinkMsg::Send(pkt));
+                    } else {
+                        // Only a no can come without a link.
+                        self.devices.remove(device_id);
+                    }
+                }
+                PairEffect::MayBelieve => {
+                    if let Some(d) = self.devices.get(device_id) {
+                        self.may_believe.push((d.id.clone(), d.cert_der.clone()));
                     }
                 }
                 PairEffect::StartTimer => {
-                    if let Some(entry) = self.devices.get_mut(device_id)
-                        && let Some(ref link) = entry.link
-                    {
+                    if let Some(entry) = self.devices.get_mut(device_id) {
                         entry.clocks_differ = false;
-                        let _ = link.tx.send(LinkMsg::StartPairTimer);
-                    }
-                }
-                PairEffect::StopTimer => {
-                    if let Some(entry) = self.devices.get(device_id)
-                        && let Some(ref link) = entry.link
-                    {
-                        let _ = link.tx.send(LinkMsg::StopPairTimer);
+                        entry.request_ends = None;
+                        // Whoever is asked anew, or asks, must not hear the old no later.
+                        let is_it =
+                            |d: &(String, Vec<u8>)| d.0 == entry.id && d.1 == entry.cert_der;
+                        self.may_believe.retain(|d| !is_it(d));
+                        self.pair_timer.notify_one();
                     }
                 }
                 // The device may do nothing yet, so no module hears of it.
@@ -765,6 +816,14 @@ impl Registry {
                     "dropping packet {} from unpaired device {device_id}",
                     pkt.packet_type
                 );
+                // It may believe that we are paired. KDE Connect answers the same.
+                if let Some(entry) = self.devices.get_mut(device_id)
+                    && entry.pairing.state() == PairState::NotPaired
+                    && let Some(link) = &mut entry.link
+                    && !std::mem::replace(&mut link.told, true)
+                {
+                    let _ = link.tx.send(LinkMsg::Send(Packet::pair_reject()));
+                }
             }
             packet::TYPE_PING => {
                 if let Some(entry) = self.devices.get_mut(device_id) {
@@ -862,14 +921,30 @@ impl Registry {
         device.is_some_and(|device| self.features.may_receive(device, packet_type))
     }
 
-    pub fn handle_pair_timeout(&mut self, device_id: &str, link_id: u64) {
-        let effects = match self.devices.get_mut(device_id) {
-            Some(entry) if entry.link.as_ref().is_some_and(|l| l.id == link_id) => {
-                entry.pairing.on_timeout()
+    /// The time begins for each pairing that waits for a yes and has none yet, and what is over
+    /// ends: all of them if `limit` is `None`. Returns the first end, to ask again then.
+    pub fn end_requests(&mut self, limit: Option<Duration>) -> Option<Instant> {
+        let now = Instant::now();
+        let (mut over, mut first) = (Vec::new(), None);
+        for d in self.devices.values_mut() {
+            let times = match d.pairing.state() {
+                PairState::NotPaired | PairState::Paired => continue,
+                // Our user has to go to the other computer and back.
+                PairState::AcceptedByPeer => 4,
+                PairState::Requested | PairState::RequestedByPeer => 1,
+            };
+            let ends = limit.map_or(now, |limit| {
+                *d.request_ends.get_or_insert(now + times * limit)
+            });
+            first = Some(first.map_or(ends, |first: Instant| first.min(ends)));
+            if ends <= now {
+                over.push((d.id.clone(), d.pairing.on_timeout()));
             }
-            _ => return,
-        };
-        self.apply_effects(device_id, effects);
+        }
+        for (id, effects) in over {
+            self.apply_effects(&id, effects);
+        }
+        first
     }
 
     pub fn list_devices_json(&self) -> Vec<Value> {

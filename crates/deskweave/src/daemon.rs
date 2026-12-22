@@ -329,7 +329,9 @@ fn handle_device_cmd(
         return Err(ipc::err(req.id, ErrorCode::NotFound, "device not found"));
     };
     let connected = entry.link.is_some();
-    if require_connected && !connected {
+    // Its yes is there already, so ours or our no can come without a link.
+    let accepted = entry.pairing.state() == PairState::AcceptedByPeer;
+    if require_connected && !connected && !accepted {
         return Err(ipc::err(
             req.id,
             ErrorCode::NotConnected,
@@ -745,6 +747,13 @@ async fn choice_command(
     // Unpaired while we waited.
     let entry = reg.devices.get(device);
     let entry = entry.ok_or_else(|| refuse(ErrorCode::NotFound, "device not found"))?;
+    #[cfg(all(feature = "kvm", target_os = "macos"))]
+    if on
+        && ids.contains(&features::KVM_RECEIVE)
+        && !features::PHONES.contains(&entry.device_type.as_str())
+    {
+        crate::kvm::macos::ask_for_permission();
+    }
     let mut result = reg.device_json(entry);
     if on {
         result["notThere"] = json!(not_there);
@@ -1268,6 +1277,7 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
         "connect" => (answer(req.id, connect_command(req, &app).await), false),
         "device" => (answer(req.id, device_command(req, &app)), false),
         "refresh" => {
+            app.link_ctx.registry.borrow_mut().forget_clocks();
             let targets = current_targets(&app);
             let n =
                 discovery::announce(&app.udp_socket, &app.link_ctx, app.tcp_port, &targets).await;
@@ -1277,6 +1287,11 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             let (dev_id, _) = match handle_device_cmd(req, &app, true) {
                 Ok(v) => v,
                 Err(r) => return (r, false),
+            };
+            let confirm = req.args.get("confirm").unwrap_or(&Value::Bool(false));
+            let Some(confirm) = confirm.as_bool() else {
+                let message = missing("confirm");
+                return (ipc::err(req.id, ErrorCode::BadArgs, message), false);
             };
             let mut reg = app.link_ctx.registry.borrow_mut();
             let our_spki = reg.our_spki().to_vec();
@@ -1288,10 +1303,14 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             };
             let peer_spki = tls::cert_spki_der(&entry.cert_der);
             let name = entry.name.clone();
-            match entry
-                .pairing
-                .cmd_pair(packet::now_secs(), &our_spki, &peer_spki, &name, &dev_id)
-            {
+            match entry.pairing.cmd_pair(
+                packet::now_secs(),
+                &our_spki,
+                &peer_spki,
+                &name,
+                &dev_id,
+                confirm,
+            ) {
                 Ok(effects) => {
                     let state = entry.pairing.state().as_str();
                     let code = entry.pairing.pending_code().map(str::to_owned);
@@ -1346,7 +1365,7 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
             }
         }
         "unpair" => {
-            let (dev_id, connected) = match handle_device_cmd(req, &app, false) {
+            let (dev_id, _) = match handle_device_cmd(req, &app, false) {
                 Ok(v) => v,
                 Err(r) => return (r, false),
             };
@@ -1358,13 +1377,10 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
                 );
             };
             let name = entry.name.clone();
-            match entry.pairing.cmd_unpair(connected, &name, &dev_id) {
+            match entry.pairing.cmd_unpair(&name, &dev_id) {
                 Ok(effects) => {
                     let state = entry.pairing.state().as_str();
                     reg.apply_effects(&dev_id, effects);
-                    if !connected {
-                        reg.devices.remove(&dev_id);
-                    }
                     (ipc::ok(req.id, json!({ "pair_state": state })), false)
                 }
                 Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
@@ -1763,8 +1779,14 @@ async fn serve(
         cfg.udp_port,
     );
 
+    let pair_timer = Rc::clone(&link_ctx.registry.borrow().pair_timer);
     loop {
+        let limit = Some(link_ctx.pair_timeout);
+        let ends = link_ctx.registry.borrow_mut().end_requests(limit);
         tokio::select! {
+            () = pair_timer.notified() => {}
+            () = tokio::time::sleep_until(ends.unwrap_or_else(Instant::now).into()),
+                if ends.is_some() => {}
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, _addr)) => {
@@ -1798,6 +1820,12 @@ async fn serve(
     #[cfg(feature = "kvm")]
     if let Ok(kvm) = &app.kvm {
         kvm.stop().await;
+    }
+    // Who said yes to us must not go on believing that we are paired.
+    let refused = app.link_ctx.registry.borrow_mut().end_requests(None);
+    if refused.is_some() {
+        // The links write it as soon as this thread is free.
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     #[cfg(feature = "files")]
     if let Ok(files) = &app.files {

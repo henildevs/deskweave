@@ -288,6 +288,12 @@ impl DaemonGuard {
             .join(format!("{peer_id}.json"))
     }
 
+    pub fn signal(&self, name: &str) {
+        let pid = self.pid().expect("pid").to_string();
+        let done = Command::new("kill").args([name, &pid]).status();
+        assert!(done.expect("kill").success());
+    }
+
     /// What is saved of the choice for this device.
     pub fn saved_choice(&self, peer_id: &str) -> Value {
         let text = fs::read_to_string(self.trusted_path(peer_id)).expect("read");

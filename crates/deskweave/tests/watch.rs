@@ -122,10 +122,38 @@ fn a_watcher_hears_of_a_request_that_ran_out() {
     peer.send(&Packet::pair_request(packet::now_secs() - 4000));
     watcher.hears("devices");
     assert_eq!(device()["why"], "clock");
+    call(&daemon, "refresh", json!({})).expect("tried again");
+    watcher.hears("devices");
+    assert_eq!(device()["why"], json!(null));
+    peer.send(&Packet::pair_request(packet::now_secs() - 4000));
+    wait_until("they still differ", || device()["why"] == "clock");
     peer.send(&Packet::pair_request(packet::now_secs()));
     wait_until("a good request takes it back", || {
         device()["pair_state"] == "requested_by_peer" && device()["why"].is_null()
     });
+}
+
+/// A window waits for this answer, before their yes and after it.
+#[test]
+fn a_watcher_hears_their_no() {
+    let daemon = DaemonGuard::start(DaemonOptions::default());
+    let mut watcher = Watcher::start(&daemon, json!({})).expect("watch");
+    let id = "c".repeat(32);
+    let cert = make_cert_with_cn(&id);
+    let peer = RawLinkPeer::connect(&daemon, &id, "Studio", common::capabilities(), cert);
+    daemon.wait_for_link(&id);
+    let state = || daemon.find_device(&id).expect("the device")["pair_state"].clone();
+    for said_yes in [false, true] {
+        call(&daemon, "pair", json!({ "id": id, "confirm": true })).expect("asked");
+        if said_yes {
+            peer.send(&Packet::pair_accept());
+            wait_until("their yes", || state() == "accepted_by_peer");
+        }
+        watcher.lines();
+        peer.send(&Packet::pair_reject());
+        watcher.hears("devices");
+        assert_eq!(state(), "not_paired");
+    }
 }
 
 #[cfg(feature = "files")]

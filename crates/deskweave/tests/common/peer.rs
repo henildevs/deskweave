@@ -459,7 +459,7 @@ impl Drop for RawLinkPeer {
 }
 
 impl RawLinkPeer {
-    fn hang_up(&mut self) {
+    pub fn hang_up(&mut self) {
         let (dummy, _) = mpsc::unbounded_channel();
         let old = std::mem::replace(&mut self.send_tx, dummy);
         drop(old);

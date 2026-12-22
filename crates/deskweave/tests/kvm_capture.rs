@@ -206,12 +206,6 @@ fn status(daemon: &DaemonGuard) -> Value {
     kvm(daemon, json!({}))
 }
 
-fn signal(daemon: &DaemonGuard, name: &str) {
-    let pid = daemon.pid().expect("pid").to_string();
-    let done = Command::new("kill").args([name, &pid]).status();
-    assert!(done.expect("kill").success());
-}
-
 /// Connects them again after a change of what they may do.
 fn connect_again(a: &DaemonGuard, b: &DaemonGuard) {
     let connected = |x: &DaemonGuard, y: &DaemonGuard| {
@@ -499,10 +493,10 @@ fn capture_5_a_frozen_computer_is_left() {
     }
     let desk = Desk::new();
     desk.drive();
-    signal(&desk.driven, "-STOP");
+    desk.driven.signal("-STOP");
     desk.wait_home(ms(2500));
     let grabbed = desk.a.grabbed();
-    signal(&desk.driven, "-CONT");
+    desk.driven.signal("-CONT");
     assert_eq!(grabbed, FREE);
 }
 
@@ -518,7 +512,7 @@ fn a_computer_that_stops_while_it_is_driven_is_lost() {
         wait_until("the key arrives", || desk.b.keys_held() == [KEY_A]);
         assert_eq!(status(&desk.driver)["lastEnd"], Value::Null);
         if is_killed {
-            signal(&desk.driven, "-KILL");
+            desk.driven.signal("-KILL");
         } else {
             assert!(desk.driven.stop().success());
             // Not after a kill: X11 keeps a key down whose program is gone.
@@ -539,7 +533,7 @@ fn capture_6_a_computer_that_does_not_accept() {
         return;
     }
     let desk = Desk::new();
-    signal(&desk.driven, "-STOP");
+    desk.driven.signal("-STOP");
     desk.cross();
     assert_eq!(desk.a.grabbed(), TAKEN);
     desk.wait_home(ms(1500));
@@ -883,7 +877,7 @@ fn wayland_cross_and_come_home() {
     let mut mouse = virtual_pointer::Mouse::new();
     let (a, b) = pair(DaemonOptions::default(), DaemonOptions::default());
     assert_eq!(status(&a)["capture"], "wayland");
-    signal(&b, "-STOP");
+    b.signal("-STOP");
     wait_until("a surface at the edge", || {
         a.stderr_text()
             .contains("adding capture for position right")

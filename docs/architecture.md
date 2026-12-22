@@ -114,7 +114,8 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - The plain-text identity must arrive within 1 s of the TCP connection, and the encrypted
   identity within 1 s of the TLS handshake. Each is at most 8192 bytes.
 - From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
-  Everything else is dropped and logged at `debug`.
+  Everything else is dropped and logged at `debug`; the first such packet of a link is answered with
+  `pair: false`.
 
 ### 4.5 Fast input lane (computer to computer)
 

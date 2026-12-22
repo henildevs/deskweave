@@ -32,6 +32,7 @@ const ALLOWED: &[&str] = &[
     "input-capture",
     "futures-core",
     "core-graphics",
+    "core-foundation",
     "zbus",
 ];
 

@@ -11,6 +11,8 @@ pub enum PairState {
     NotPaired,
     Requested,
     RequestedByPeer,
+    /// We asked and the other side has said yes, but our user has not compared the code yet.
+    AcceptedByPeer,
     Paired,
 }
 
@@ -20,6 +22,7 @@ impl PairState {
             PairState::NotPaired => "not_paired",
             PairState::Requested => "requested",
             PairState::RequestedByPeer => "requested_by_peer",
+            PairState::AcceptedByPeer => "accepted_by_peer",
             PairState::Paired => "paired",
         }
     }
@@ -29,9 +32,11 @@ impl PairState {
 pub enum PairEffect {
     Send(Packet),
     StartTimer,
-    StopTimer,
     SaveTrust,
     RemoveTrust,
+    /// We end it, but the other side may have said yes, or may not hear our no: a link can be dead
+    /// for a minute before anybody knows.
+    MayBelieve,
     RecordFailure,
     ClearFailures,
     /// A request was refused because the clocks differ too much.
@@ -72,6 +77,8 @@ pub fn verification_code(our_spki: &[u8], peer_spki: &[u8], timestamp_secs: i64)
 pub struct PairingMachine {
     state: PairState,
     verification: Option<String>,
+    /// Our request needs our yes too.
+    confirm: bool,
 }
 
 impl PairingMachine {
@@ -83,6 +90,7 @@ impl PairingMachine {
                 PairState::NotPaired
             },
             verification: None,
+            confirm: false,
         }
     }
 
@@ -93,8 +101,8 @@ impl PairingMachine {
     /// The code of the request that waits for an answer.
     pub fn pending_code(&self) -> Option<&str> {
         match self.state {
-            PairState::Requested | PairState::RequestedByPeer => self.verification(),
             PairState::NotPaired | PairState::Paired => None,
+            _ => self.verification(),
         }
     }
 
@@ -118,8 +126,14 @@ impl PairingMachine {
         let mut effects = Vec::new();
         if wants_pair {
             match self.state {
+                PairState::Requested if self.confirm => {
+                    effects.push(PairEffect::StartTimer);
+                    self.state = PairState::AcceptedByPeer;
+                    effects.push(PairEffect::LogInfo(format!(
+                        "\"{peer_name}\" ({peer_id}) said yes to pairing, our yes is missing"
+                    )));
+                }
                 PairState::Requested => {
-                    effects.push(PairEffect::StopTimer);
                     self.state = PairState::Paired;
                     self.verification = None;
                     effects.push(PairEffect::SaveTrust);
@@ -128,7 +142,7 @@ impl PairingMachine {
                         "paired with \"{peer_name}\" ({peer_id})"
                     )));
                 }
-                PairState::RequestedByPeer => {
+                PairState::RequestedByPeer | PairState::AcceptedByPeer => {
                     // Ignore second request before the first timed out.
                 }
                 PairState::Paired => {
@@ -169,13 +183,14 @@ impl PairingMachine {
         } else {
             match self.state {
                 PairState::NotPaired => {}
-                PairState::Requested => {
-                    effects.push(PairEffect::StopTimer);
+                PairState::Requested | PairState::AcceptedByPeer => {
                     self.state = PairState::NotPaired;
                     self.verification = None;
+                    effects.push(PairEffect::LogInfo(format!(
+                        "\"{peer_name}\" ({peer_id}) said no to pairing"
+                    )));
                 }
                 PairState::RequestedByPeer => {
-                    effects.push(PairEffect::StopTimer);
                     self.state = PairState::NotPaired;
                     self.verification = None;
                     effects.push(PairEffect::RecordFailure);
@@ -238,9 +253,11 @@ impl PairingMachine {
         peer_spki: &[u8],
         peer_name: &str,
         peer_id: &str,
+        confirm: bool,
     ) -> Result<Vec<PairEffect>, BadStateError> {
         match self.state {
             PairState::NotPaired => {
+                self.confirm = confirm;
                 let code = verification_code(our_spki, peer_spki, now_secs);
                 self.state = PairState::Requested;
                 self.verification = Some(code);
@@ -249,8 +266,12 @@ impl PairingMachine {
                     PairEffect::StartTimer,
                 ])
             }
+            // The user has not seen the code of this request.
+            PairState::RequestedByPeer if confirm => Ok(Vec::new()),
             PairState::RequestedByPeer => self.cmd_accept(peer_name, peer_id),
-            PairState::Requested => Err(BadStateError("pairing already requested")),
+            PairState::Requested | PairState::AcceptedByPeer => {
+                Err(BadStateError("pairing already requested"))
+            }
             PairState::Paired => Err(BadStateError("already paired")),
         }
     }
@@ -260,18 +281,21 @@ impl PairingMachine {
         peer_name: &str,
         peer_id: &str,
     ) -> Result<Vec<PairEffect>, BadStateError> {
-        if self.state != PairState::RequestedByPeer {
-            return Err(BadStateError("no pairing request from this device"));
+        let mut effects = Vec::new();
+        match self.state {
+            PairState::RequestedByPeer => effects.push(PairEffect::Send(Packet::pair_accept())),
+            // It is paired there already.
+            PairState::AcceptedByPeer => {}
+            _ => return Err(BadStateError("no pairing request from this device")),
         }
         self.state = PairState::Paired;
         self.verification = None;
-        Ok(vec![
-            PairEffect::StopTimer,
-            PairEffect::Send(Packet::pair_accept()),
+        effects.extend([
             PairEffect::SaveTrust,
             PairEffect::ClearFailures,
             PairEffect::LogInfo(format!("paired with \"{peer_name}\" ({peer_id})")),
-        ])
+        ]);
+        Ok(effects)
     }
 
     pub fn cmd_reject(&mut self) -> Result<Vec<PairEffect>, BadStateError> {
@@ -280,16 +304,15 @@ impl PairingMachine {
                 self.state = PairState::NotPaired;
                 self.verification = None;
                 Ok(vec![
-                    PairEffect::StopTimer,
                     PairEffect::Send(Packet::pair_reject()),
                     PairEffect::RecordFailure,
                 ])
             }
-            PairState::Requested => {
+            PairState::Requested | PairState::AcceptedByPeer => {
                 self.state = PairState::NotPaired;
                 self.verification = None;
                 Ok(vec![
-                    PairEffect::StopTimer,
+                    PairEffect::MayBelieve,
                     PairEffect::Send(Packet::pair_reject()),
                 ])
             }
@@ -301,12 +324,11 @@ impl PairingMachine {
 
     pub fn cmd_unpair(
         &mut self,
-        connected: bool,
         peer_name: &str,
         peer_id: &str,
     ) -> Result<Vec<PairEffect>, BadStateError> {
         // Takes back our own request: the other device could still say yes.
-        if self.state == PairState::Requested {
+        if matches!(self.state, PairState::Requested | PairState::AcceptedByPeer) {
             return self.cmd_reject();
         }
         if self.state != PairState::Paired {
@@ -314,23 +336,23 @@ impl PairingMachine {
         }
         self.state = PairState::NotPaired;
         self.verification = None;
-        let mut effects = Vec::new();
-        if connected {
-            effects.push(PairEffect::Send(Packet::pair_reject()));
-        }
-        effects.push(PairEffect::RemoveTrust);
-        effects.push(PairEffect::LogInfo(format!(
-            "unpaired \"{peer_name}\" ({peer_id})"
-        )));
-        Ok(effects)
+        Ok(vec![
+            PairEffect::MayBelieve,
+            PairEffect::Send(Packet::pair_reject()),
+            PairEffect::RemoveTrust,
+            PairEffect::LogInfo(format!("unpaired \"{peer_name}\" ({peer_id})")),
+        ])
     }
 
     pub fn on_timeout(&mut self) -> Vec<PairEffect> {
         match self.state {
-            PairState::Requested => {
+            PairState::Requested | PairState::AcceptedByPeer => {
                 self.state = PairState::NotPaired;
                 self.verification = None;
-                vec![PairEffect::Send(Packet::pair_reject())]
+                vec![
+                    PairEffect::MayBelieve,
+                    PairEffect::Send(Packet::pair_reject()),
+                ]
             }
             PairState::RequestedByPeer => {
                 self.state = PairState::NotPaired;
@@ -344,6 +366,8 @@ impl PairingMachine {
         }
     }
 
+    /// A yes from the other side outlives the link: a device links anew when a switch is turned
+    /// there, and our user may still be on the way from there to here.
     pub fn on_disconnect(&mut self) {
         if matches!(
             self.state,
@@ -393,13 +417,12 @@ mod tests {
     fn rx_pair_true_when_requested_becomes_paired() {
         let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(false);
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID).expect("request");
+        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("request");
         assert_eq!(m.state(), PairState::Requested);
 
         let fx = m.on_pair_packet(true, None, NOW, false, &a, &b, NAME, ID);
         assert_eq!(m.state(), PairState::Paired);
         assert!(m.verification().is_none());
-        assert!(fx.contains(&PairEffect::StopTimer));
         assert!(fx.contains(&PairEffect::SaveTrust));
         assert!(fx.contains(&PairEffect::ClearFailures));
         assert!(
@@ -505,11 +528,10 @@ mod tests {
     fn rx_pair_false_when_requested_stops_timer_no_failure() {
         let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(false);
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID).expect("pair");
+        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
         let fx = m.on_pair_packet(false, None, NOW, false, &a, &b, NAME, ID);
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(m.verification().is_none());
-        assert!(fx.contains(&PairEffect::StopTimer));
         assert!(!fx.contains(&PairEffect::RecordFailure));
     }
 
@@ -521,7 +543,6 @@ mod tests {
         let fx = m.on_pair_packet(false, None, NOW, false, &a, &b, NAME, ID);
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(m.verification().is_none());
-        assert!(fx.contains(&PairEffect::StopTimer));
         assert!(fx.contains(&PairEffect::RecordFailure));
     }
 
@@ -546,7 +567,7 @@ mod tests {
 
         // NotPaired -> Requested
         let mut m = PairingMachine::new(false);
-        let fx = m.cmd_pair(NOW, &a, &b, NAME, ID).expect("pair");
+        let fx = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
         assert_eq!(m.state(), PairState::Requested);
         assert_eq!(m.verification(), Some("2824D91B"));
         assert!(fx.contains(&PairEffect::StartTimer));
@@ -557,17 +578,18 @@ mod tests {
 
         // Requested -> error
         assert_eq!(
-            m.cmd_pair(NOW, &a, &b, NAME, ID),
+            m.cmd_pair(NOW, &a, &b, NAME, ID, false),
             Err(BadStateError("pairing already requested"))
         );
 
         // RequestedByPeer -> acts as accept
         let mut m = PairingMachine::new(false);
         let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
-        let fx = m.cmd_pair(NOW, &a, &b, NAME, ID).expect("accept via pair");
+        let fx = m
+            .cmd_pair(NOW, &a, &b, NAME, ID, false)
+            .expect("accept via pair");
         assert_eq!(m.state(), PairState::Paired);
         assert!(fx.contains(&PairEffect::SaveTrust));
-        assert!(fx.contains(&PairEffect::StopTimer));
         assert!(fx.iter().any(|e| matches!(
             e,
             PairEffect::Send(p) if p.body_bool("pair") == Some(true) && !p.body.contains_key("timestamp")
@@ -575,7 +597,7 @@ mod tests {
 
         // Paired -> error
         assert_eq!(
-            m.cmd_pair(NOW, &a, &b, NAME, ID),
+            m.cmd_pair(NOW, &a, &b, NAME, ID, false),
             Err(BadStateError("already paired"))
         );
     }
@@ -589,7 +611,7 @@ mod tests {
             Err(BadStateError("no pairing request from this device"))
         );
 
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID).expect("pair");
+        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
         assert_eq!(
             m.cmd_accept(NAME, ID),
             Err(BadStateError("no pairing request from this device"))
@@ -607,7 +629,6 @@ mod tests {
         assert_eq!(m.state(), PairState::Paired);
         assert!(m.verification().is_none());
         assert!(fx.contains(&PairEffect::SaveTrust));
-        assert!(fx.contains(&PairEffect::StopTimer));
     }
 
     #[test]
@@ -624,7 +645,6 @@ mod tests {
         let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
         let fx = m.cmd_reject().expect("reject");
         assert_eq!(m.state(), PairState::NotPaired);
-        assert!(fx.contains(&PairEffect::StopTimer));
         assert!(fx.contains(&PairEffect::RecordFailure));
         assert!(fx.iter().any(|e| matches!(
             e,
@@ -633,10 +653,9 @@ mod tests {
 
         // Requested -> does not count failure
         let mut m = PairingMachine::new(false);
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID).expect("pair");
+        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
         let fx = m.cmd_reject().expect("cancel");
         assert_eq!(m.state(), PairState::NotPaired);
-        assert!(fx.contains(&PairEffect::StopTimer));
         assert!(!fx.contains(&PairEffect::RecordFailure));
     }
 
@@ -644,14 +663,11 @@ mod tests {
     fn cmd_unpair_all_states() {
         let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(false);
-        assert_eq!(
-            m.cmd_unpair(true, NAME, ID),
-            Err(BadStateError("not paired"))
-        );
+        assert_eq!(m.cmd_unpair(NAME, ID), Err(BadStateError("not paired")));
 
         // Our own request is taken back: a late yes does nothing, and a new request is a question.
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID).expect("pair");
-        let fx = m.cmd_unpair(true, NAME, ID).expect("take back");
+        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
+        let fx = m.cmd_unpair(NAME, ID).expect("take back");
         assert!(fx.iter().any(|e| matches!(e, PairEffect::Send(_))));
         let _ = m.on_pair_packet(true, None, NOW, false, &a, &b, NAME, ID);
         assert_eq!(m.state(), PairState::NotPaired);
@@ -660,27 +676,17 @@ mod tests {
 
         let mut m = PairingMachine::new(false);
         let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
-        assert_eq!(
-            m.cmd_unpair(true, NAME, ID),
-            Err(BadStateError("not paired"))
-        );
+        assert_eq!(m.cmd_unpair(NAME, ID), Err(BadStateError("not paired")));
 
         // Connected unpair sends pair: false and removes trust.
         let mut m = PairingMachine::new(true);
-        let fx = m.cmd_unpair(true, NAME, ID).expect("unpair connected");
+        let fx = m.cmd_unpair(NAME, ID).expect("unpair connected");
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(fx.contains(&PairEffect::RemoveTrust));
         assert!(fx.iter().any(|e| matches!(
             e,
             PairEffect::Send(p) if p.body_bool("pair") == Some(false)
         )));
-
-        // Offline unpair removes trust only.
-        let mut m = PairingMachine::new(true);
-        let fx = m.cmd_unpair(false, NAME, ID).expect("unpair offline");
-        assert_eq!(m.state(), PairState::NotPaired);
-        assert!(fx.contains(&PairEffect::RemoveTrust));
-        assert!(!fx.iter().any(|e| matches!(e, PairEffect::Send(_))));
     }
 
     #[test]
@@ -688,7 +694,7 @@ mod tests {
         let (a, b) = fixture_keys();
 
         let mut m = PairingMachine::new(false);
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID).expect("pair");
+        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
         let fx = m.on_timeout();
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(m.verification().is_none());
@@ -718,7 +724,7 @@ mod tests {
     fn disconnect_resets_in_progress_pairing_without_sending() {
         let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(false);
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID).expect("pair");
+        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
         m.on_disconnect();
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(m.verification().is_none());
