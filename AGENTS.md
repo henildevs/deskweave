@@ -11,6 +11,7 @@ something") instead of deciding.
    dependencies, tests and what "done" means.
 3. `docs/architecture.md`. It holds the decisions every task must respect.
 4. `docs/twindesk-reference.md`, then every TwinDesk file the plan lists, at the pinned commit.
+5. `docs/review.md`: the gates your PR must pass. Meet gate 1 before marking it ready.
 
 ## TwinDesk is the reference for behaviour and tests
 

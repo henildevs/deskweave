@@ -72,6 +72,7 @@ emergency return, cursor lock, releasing keys on disconnect.
   `layout-api.js`, `layout-whole.test.js`, `movebench.js`
 
 ### 05 X11 input capture
+Folded into 04b (`04b-kvm-capture-linux.md`): X11 capture is built there with XFixes barriers.
 The backend Lan Mouse lacks: XInput2 raw events and a pointer grab at the edge.
 - Behaviour: `linux-helper/src/capture.c`, `linux-helper/src/crossing.c`, `linux-helper/src/inject.c`, `linux-helper/src/keys.c`, `linux-helper/src/screens.c`, `linux/helper.js`
 - Tests: `helper-move.js`, `linux-input-kinds.js` (X11 cases)
