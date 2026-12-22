@@ -56,7 +56,7 @@ start_daemon() {
   local cfg="${dir}/config" data="${dir}/data" rt="${dir}/runtime" log="${dir}/daemon.log"
   mkdir -p "$cfg" "$data" "$rt"
   chmod 700 "$rt"
-  printf '{"mdns":false}\n' > "$cfg/config.json"
+  printf '{"mdns":false,"icon":false}\n' > "$cfg/config.json"
 
   if [[ "$env_kind" == "x11" ]]; then
     env -u WAYLAND_DISPLAY \

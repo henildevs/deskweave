@@ -41,7 +41,11 @@ impl DaemonGuard {
         // PLAN-QUESTION: Plan 02b forbids tests from using mDNS port 5353 without an override
         // so budget.sh can run in parallel. Disable mDNS in lifecycle tests via config.json.
         fs::create_dir_all(&config_dir).expect("create config dir");
-        fs::write(config_dir.join("config.json"), b"{\"mdns\":false}").expect("write config.json");
+        fs::write(
+            config_dir.join("config.json"),
+            b"{\"mdns\":false,\"icon\":false}",
+        )
+        .expect("write config.json");
         let mut child = Command::new(DAEMON_BIN)
             .env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &config_dir)
