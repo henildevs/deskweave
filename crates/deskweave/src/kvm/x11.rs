@@ -12,8 +12,7 @@ use x11rb::protocol::xtest;
 use x11rb::rust_connection::RustConnection;
 
 use super::receiver::{
-    Edge, InjectOp, ScreenRect, ScrollAccum, edge_warp_point, evdev_button_to_x11,
-    evdev_key_to_x11,
+    Edge, InjectOp, ScreenRect, ScrollAccum, edge_warp_point, evdev_button_to_x11, evdev_key_to_x11,
 };
 
 pub struct X11Backend {

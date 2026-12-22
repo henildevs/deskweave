@@ -220,7 +220,13 @@ impl Receiver {
     }
 
     /// Starts a new route for this sender, releasing any previously pressed keys/buttons first.
-    pub fn on_enter(&mut self, route: u32, edge: Edge, position: f64, now: Instant) -> Vec<InjectOp> {
+    pub fn on_enter(
+        &mut self,
+        route: u32,
+        edge: Edge,
+        position: f64,
+        now: Instant,
+    ) -> Vec<InjectOp> {
         let mut ops = self.release_all();
         self.route = Some(route);
         self.last_dx = 0.0;
@@ -579,7 +585,10 @@ mod tests {
             r.on_enter(route, Edge::Left, 0.5, t);
             let ops = r.on_events(
                 route,
-                &[key_ev(1, 0.0, 0.0, 30, true), btn_ev(2, 0.0, 0.0, 272, true)],
+                &[
+                    key_ev(1, 0.0, 0.0, 30, true),
+                    btn_ev(2, 0.0, 0.0, 272, true),
+                ],
                 t,
             );
             assert_eq!(ops.len(), 2);

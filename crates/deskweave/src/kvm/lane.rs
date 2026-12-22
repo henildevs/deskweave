@@ -141,7 +141,8 @@ impl std::fmt::Debug for LaneKey {
 
 impl LaneKey {
     pub fn new(raw: &[u8; 32]) -> Self {
-        let unbound = UnboundKey::new(&AES_256_GCM, raw).expect("32-byte key valid for AES-256-GCM");
+        let unbound =
+            UnboundKey::new(&AES_256_GCM, raw).expect("32-byte key valid for AES-256-GCM");
         Self {
             key: LessSafeKey::new(unbound),
         }
@@ -151,11 +152,7 @@ impl LaneKey {
         if seq == 0 || !matches!(msg_type, TYPE_MOVE | TYPE_EVENTS | TYPE_PING | TYPE_PONG) {
             return None;
         }
-        if HEADER_LEN
-            .checked_add(body.len())?
-            .checked_add(TAG_LEN)?
-            > MAX_DATAGRAM_LEN
-        {
+        if HEADER_LEN.checked_add(body.len())?.checked_add(TAG_LEN)? > MAX_DATAGRAM_LEN {
             return None;
         }
         let mut header = [0u8; HEADER_LEN];
@@ -442,19 +439,27 @@ pub fn decode_body(msg_type: u8, bytes: &[u8]) -> Option<LaneBody> {
 }
 
 fn read_u16(bytes: &[u8], off: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(bytes.get(off..off + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        bytes.get(off..off + 2)?.try_into().ok()?,
+    ))
 }
 
 fn read_u32(bytes: &[u8], off: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(off..off + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        bytes.get(off..off + 4)?.try_into().ok()?,
+    ))
 }
 
 fn read_i32(bytes: &[u8], off: usize) -> Option<i32> {
-    Some(i32::from_le_bytes(bytes.get(off..off + 4)?.try_into().ok()?))
+    Some(i32::from_le_bytes(
+        bytes.get(off..off + 4)?.try_into().ok()?,
+    ))
 }
 
 fn read_f64(bytes: &[u8], off: usize) -> Option<f64> {
-    Some(f64::from_le_bytes(bytes.get(off..off + 8)?.try_into().ok()?))
+    Some(f64::from_le_bytes(
+        bytes.get(off..off + 8)?.try_into().ok()?,
+    ))
 }
 
 fn decode_bool(v: u8) -> Option<bool> {
@@ -580,7 +585,10 @@ mod tests {
         assert!(key_b.open(&dg).is_none(), "wrong key");
         assert!(key_a.open(&dg[..dg.len() - 1]).is_none(), "truncated");
         assert!(key_a.open(&dg[..10]).is_none(), "shorter than header");
-        assert!(key_a.open(&[0u8; MAX_DATAGRAM_LEN + 1]).is_none(), "too big");
+        assert!(
+            key_a.open(&[0u8; MAX_DATAGRAM_LEN + 1]).is_none(),
+            "too big"
+        );
 
         // Wrong version, magic, or type (even if sealed with the right key).
         assert!(key_a.seal(99, 1, b"").is_none(), "unknown type");
