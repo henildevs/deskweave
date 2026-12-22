@@ -65,6 +65,8 @@ pub struct Status {
     pub udp_port: u16,
     pub addresses: Vec<String>,
     pub mdns: bool,
+    #[serde(default)]
+    pub paused: bool,
     pub announce_targets: usize,
     pub clipboard: ClipboardStatus,
 }

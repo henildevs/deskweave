@@ -283,8 +283,13 @@ impl Features {
         *self.stored.borrow_mut() = config;
     }
 
+    /// Everything is off for now, whatever the devices may use.
+    pub fn is_paused(&self) -> bool {
+        self.stored.borrow().paused
+    }
+
     /// The gate: whether this paired device may use a feature. It is built, not locked and allowed,
-    /// and so is all it needs. Everything that comes from a device or goes to it asks this.
+    /// and so is all it needs, and nothing is paused. Everything that comes from a device or goes to it asks this.
     pub fn allows(&self, device: &TrustedDevice, id: &str) -> bool {
         self.check(id).is_ok_and(|f| {
             has(device, f.id) && f.needs.iter().all(|need| self.allows(device, need))
@@ -309,7 +314,7 @@ impl Features {
         let mut config = self.stored();
         for f in FEATURES {
             let runs = if f.id == MDNS {
-                config.mdns && self.refusal(f).is_none()
+                config.mdns && self.check(f.id).is_ok()
             } else {
                 trust.iter().any(|device| self.allows(device, f.id))
             };
@@ -347,14 +352,25 @@ impl Features {
         }
     }
 
-    /// Whether the feature is built and not locked, and so is all it needs.
+    /// Whether the feature can be used now. Without the pause: [`Self::usable`].
     pub fn check(&self, id: &str) -> Result<&'static Feature, Refusal> {
+        let f = self.usable(id)?;
+        if self.is_paused() {
+            let msg = "everything is off for now; to go on, type:  deskweave pause off";
+            let why = Some("paused");
+            return Err(Refusal(ErrorCode::BadState, msg.to_owned(), why));
+        }
+        Ok(f)
+    }
+
+    /// Whether the feature is built and not locked, and so is all it needs.
+    pub fn usable(&self, id: &str) -> Result<&'static Feature, Refusal> {
         let f = find(id)?;
         if let Some(refusal) = self.refusal(f) {
             return Err(refusal);
         }
         for need in f.needs {
-            self.check(need)?;
+            self.usable(need)?;
         }
         Ok(f)
     }
@@ -376,7 +392,7 @@ impl Features {
         let mut chosen = Vec::new();
         let mut why_not = None;
         for id in ids {
-            match self.check(id) {
+            match self.usable(id) {
                 Ok(f) => {
                     let ids = f.needs.iter().copied().chain([id]);
                     let new: Vec<_> = ids.filter(|id| !chosen.contains(id)).collect();
@@ -428,6 +444,9 @@ impl Features {
         }
         let mut state = "off";
         for device in devices.filter(|device| has(device, f.id)) {
+            if self.is_paused() {
+                return "paused";
+            }
             if self.allows(device, f.id) {
                 return "on";
             }
@@ -465,6 +484,7 @@ impl Features {
                 id => trust.iter().any(|device| has(device, id)),
             };
             let state = match self.state(f, trust.iter()) {
+                "off" if f.id == MDNS && mdns && self.is_paused() => "paused",
                 "off" if f.id == MDNS && mdns => "on",
                 state => state,
             };
@@ -474,7 +494,7 @@ impl Features {
                 "id": f.id,
                 "on": on,
                 "state": state,
-                "why": self.why_locked(f),
+                "why": self.why_locked(f).or((state == "paused").then_some(state)),
                 "devices": devices,
                 "needs": f.needs,
             })

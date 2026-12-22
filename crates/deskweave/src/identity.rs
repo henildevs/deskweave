@@ -109,8 +109,16 @@ fn is_default_files(v: &FilesConfig) -> bool {
     *v == FilesConfig::default()
 }
 
+pub const LOOKS: [&str; 3] = ["system", "light", "dark"];
+
 #[derive(Clone, PartialEq)]
 pub struct Config {
+    /// Counts from the next start; until then the other devices know the one of the [`Identity`].
+    pub name: String,
+    /// One of [`LOOKS`], for the window.
+    pub look: String,
+    /// Everything is off for now.
+    pub paused: bool,
     pub announce_to: Vec<String>,
     pub mdns: bool,
     pub clipboard: ClipboardConfig,
@@ -122,6 +130,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            name: String::new(),
+            look: LOOKS[0].to_owned(),
+            paused: false,
             announce_to: Vec::new(),
             mdns: true,
             clipboard: ClipboardConfig::default(),
@@ -142,6 +153,10 @@ fn default_max_image_mb() -> u32 {
 
 fn is_true(v: &bool) -> bool {
     *v
+}
+
+fn is_false(v: &bool) -> bool {
+    !v
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +194,10 @@ fn is_default_kvm(v: &KvmConfig) -> bool {
 struct ConfigFile {
     #[serde(rename = "deviceName")]
     device_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    look: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    paused: bool,
     #[serde(rename = "announceTo", default, skip_serializing_if = "Vec::is_empty")]
     announce_to: Vec<String>,
     #[serde(default = "default_mdns", skip_serializing_if = "is_true")]
@@ -289,6 +308,8 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
         let name = default_device_name();
         let cfg = ConfigFile {
             device_name: Some(name.clone()),
+            look: None,
+            paused: false,
             announce_to: Vec::new(),
             mdns: true,
             clipboard: ClipboardConfigFile::default(),
@@ -323,7 +344,11 @@ fn load_or_create_config(config_dir: &Path) -> Result<(String, Config), Identity
             return Ok((default_device_name(), Config::default()));
         }
     };
+    let look = parsed.look.filter(|look| LOOKS.contains(&look.as_str()));
     let user_cfg = Config {
+        name: String::new(),
+        look: look.unwrap_or_else(|| LOOKS[0].to_owned()),
+        paused: parsed.paused,
         announce_to: parsed.announce_to,
         mdns: parsed.mdns,
         clipboard: ClipboardConfig {
@@ -359,6 +384,9 @@ pub fn save_section(
     section: &str,
 ) -> Result<(), IdentityError> {
     let value = match section {
+        "deviceName" => serde_json::json!(config.name),
+        "look" => serde_json::json!(config.look),
+        "paused" => serde_json::json!(config.paused),
         "mdns" => serde_json::json!(config.mdns),
         "clipboard" => serde_json::json!({
             "sync": config.clipboard.sync,
@@ -461,7 +489,8 @@ pub fn load_or_create_with_config(
             cert_path.display()
         )));
     }
-    let (device_name, cfg) = load_or_create_config(config_dir)?;
+    let (device_name, mut cfg) = load_or_create_config(config_dir)?;
+    cfg.name.clone_from(&device_name);
 
     Ok((
         Identity {
@@ -554,6 +583,17 @@ mod tests {
         fs::remove_file(id_dir.join("cert.pem")).expect("rm cert");
         fs::write(id_dir.join("key.pem"), "partial").expect("write key");
         assert!(load_or_create(&data, &cfg).is_err());
+    }
+
+    #[test]
+    fn an_unknown_look_is_the_one_of_the_system() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (look, expected) in [("dark", "dark"), ("pink", "system")] {
+            let body = format!(r#"{{"deviceName": "Desk", "look": "{look}"}}"#);
+            fs::write(tmp.path().join("config.json"), body).expect("write config");
+            let (_, config) = load_or_create_config(tmp.path()).expect("load");
+            assert_eq!(config.look, expected);
+        }
     }
 
     #[test]
