@@ -30,8 +30,9 @@ const READ: Duration = Duration::from_secs(1);
 const SEEN: Duration = Duration::from_millis(500);
 /// How long "Forget" can be taken back.
 const TAKE_BACK: Duration = Duration::from_secs(6);
-/// After a change a link starts again, which takes one to two seconds.
+/// How long the text of another device is shown.
 const READABLE: Duration = Duration::from_secs(20);
+/// After a change a link starts again, which takes one to two seconds.
 const LINK_AGAIN: Duration = Duration::from_secs(3);
 
 /// A switch that was pressed.
@@ -68,6 +69,8 @@ struct Desk {
     rights: Value,
     /// The text of another device that is shown for a moment, and since when.
     copied: Option<(String, Instant)>,
+    /// It draws again within a minute, as a time is to be seen.
+    ticks: bool,
     /// Counts the times when it had to go: an answer that comes after that is not shown.
     hidden_texts: u64,
     /// The lost connection that was put away.
@@ -151,8 +154,11 @@ fn open() -> Result<App, slint::PlatformError> {
         .on_placed(|id, place| with(|desk| desk.put(&id, place)));
     app.window().on_winit_window_event(|_, event| {
         // Whoever looks at another window does not look at the text.
-        if *event == WindowEvent::Focused(false) {
-            in_window(Desk::hide);
+        match event {
+            WindowEvent::Focused(false) => in_window(Desk::hide),
+            // Draws again: "2 minutes ago" may be an hour ago by now.
+            WindowEvent::Focused(true) => in_window(|_| {}),
+            _ => {}
         }
         EventResult::Propagate
     });
@@ -193,12 +199,26 @@ fn with(change: impl FnOnce(&mut Desk)) {
         }
         let known = desk.known();
         let view = view(&known, &desk.shown());
-        Some((desk.app.upgrade()?, known.theme, view))
+        let app = desk.app.upgrade()?;
+        if !desk.ticks && !app.window().is_minimized() && tells_time(&known, &desk.open) {
+            desk.ticks = true;
+            let again: fn(&mut Desk) = |desk| desk.ticks = false;
+            later(Duration::from_secs(60), again);
+        }
+        Some((app, known.theme, view))
     });
     if let Some((app, theme, view)) = drawn {
         app.global::<Look>().set_theme(theme);
         show(&app, view);
     }
+}
+
+/// Whether something like "2 minutes ago" is to be seen.
+fn tells_time(known: &Known, open: &Open) -> bool {
+    let Open::Device(id) = open else { return false };
+    known
+        .device(id)
+        .is_some_and(|d| !d.here || !d.copied.is_empty() || !d.received.is_empty())
 }
 
 /// The same from another thread. When the window is closed, nobody needs it any more.
@@ -310,6 +330,7 @@ impl Desk {
             map: Value::Null,
             rights: Value::Null,
             copied: None,
+            ticks: false,
             hidden_texts: 0,
             lost: Value::Null,
             forgot: Instant::now(),
@@ -520,6 +541,8 @@ impl Desk {
         let id = opened(&self.open);
         let device = entry(all, &id).clone();
         let is_paired = device["paired"] == true;
+        let is_code = matches!(step, Code(..));
+        let was_asked = is_code || matches!(step, Waiting(..));
         match step {
             // Not by a yes of this window: it still asks.
             Code(..) if is_paired => {}
@@ -543,8 +566,17 @@ impl Desk {
                 }
             }
             Code(it, ..) | Waiting(it, _) | What(it) | There(it) | Try(it) if !is_paired => {
-                let what = w::no_yes(&it.name);
-                self.open = Open::Pair(Stopped(it, what, w::NO_YES_WHY.into(), None));
+                let soon = Instant::now() + Duration::from_secs(2);
+                let is_late = self.ends.is_some_and(|ends| ends <= soon);
+                let (what, why) = if was_asked && device["connected"] != true {
+                    (w::LOST.into(), w::NOTHING_CONNECTED)
+                } else if is_code && is_late {
+                    // The yes was missing here.
+                    (w::TOO_LONG.into(), w::TOO_LONG_WHY)
+                } else {
+                    (w::no_yes(&it.name), w::NO_YES_WHY)
+                };
+                self.open = Open::Pair(Stopped(it, what, why.into(), None));
             }
             Found(_) if device["connected"] != true => self.open = Open::Pair(Looking),
             Looking => {
@@ -818,12 +850,15 @@ impl Desk {
                 let steps = vec![("clipboard", json!({ "show": true }))];
                 let hidden = self.hidden_texts;
                 self.press(steps, move |desk, said| {
-                    let answer = said.into_iter().next().and_then(Result::ok);
-                    let answer = answer.unwrap_or_default();
                     // Here somebody else may have copied something, or the page has changed.
                     if desk.hidden_texts != hidden {
                         return;
                     }
+                    let answer = match said.into_iter().next() {
+                        Some(Ok(answer)) => answer,
+                        Some(Err(no)) => return desk.explain(&no.why, &no.text),
+                        None => return,
+                    };
                     match answer["text"].as_str() {
                         Some(text) if answer["last"]["device"] == *id => {
                             let now = Instant::now();
@@ -1002,6 +1037,15 @@ impl Desk {
     fn connect(&mut self, id: String) {
         if self.pending > 0 {
             return;
+        }
+        let device = entry(&self.all, &id).clone();
+        if ["requested", "accepted_by_peer"]
+            .map(Value::from)
+            .contains(&device["pair_state"])
+        {
+            // A window before this one asked.
+            self.asked = true;
+            return self.code(device);
         }
         let args = json!({ "id": id, "confirm": true });
         self.press(vec![("pair", args)], move |desk, said| {
@@ -1542,6 +1586,60 @@ mod tests {
         assert!(matches!(&desk.open, Open::Pair(Step::Differs(_, false))));
         let no = ("reject", json!({ "id": "b", "code": "9B4F21C7" }));
         assert_eq!(desk.tried, [no, ("unpair", json!({ "id": "b" }))]);
+    }
+
+    #[test]
+    fn it_says_whose_yes_was_missing() {
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let waiting = Step::Waiting(other_one(), 0.0);
+        let mut there = asks("");
+        there["pair_state"] = json!("not_paired");
+        there["verification"] = Value::Null;
+        let mut away = there.clone();
+        away["connected"] = json!(false);
+        let no_yes = w::no_yes("laptop");
+        for (step, device, left, what) in [
+            (&code, &there, 0, w::TOO_LONG),
+            (&code, &there, 50, &no_yes),
+            (&waiting, &there, 0, &no_yes),
+            (&code, &away, 0, w::LOST),
+            (&waiting, &away, 50, w::LOST),
+        ] {
+            let mut desk = desk(step.clone(), device.clone());
+            if let Open::Pair(Step::Code(it, ..) | Step::Waiting(it, _)) = &mut desk.open {
+                it.name = "laptop".into();
+            }
+            desk.ends = Some(Instant::now() + Duration::from_secs(left));
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Stopped(_, is, ..)) if is == what));
+        }
+    }
+
+    #[test]
+    fn a_request_of_an_earlier_window_goes_on() {
+        for state in ["requested", "accepted_by_peer"] {
+            let mut device = asks("9B4F21C7");
+            device["pair_state"] = json!(state);
+            let mut desk = desk(Step::Found(other_one()), device);
+            desk.turned -= SEEN;
+            desk.act(Act::Connect, "b");
+            assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, _)) if one == "9B4F"));
+            assert!(desk.asked && desk.tried.is_empty());
+        }
+    }
+
+    /// At rest nothing may wake up, so this is the only page that draws by itself.
+    #[test]
+    fn only_a_page_with_a_time_goes_on() {
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        let desk = desk(Step::Looking, device);
+        let mut known = desk.known();
+        let page = Open::Device("b".into());
+        assert!(!tells_time(&known, &page));
+        known.devices[0].received.push(Default::default());
+        assert!(tells_time(&known, &page));
+        assert!(!tells_time(&known, &Open::Map));
     }
 
     /// We asked and said yes. The other side dropped that and asks us now.

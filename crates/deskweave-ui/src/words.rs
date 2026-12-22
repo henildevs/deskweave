@@ -104,6 +104,9 @@ pub const NOTHING_WHY: &str = if cfg!(target_os = "macos") {
 pub const ITS_ADDRESS: &str = "Address of the other computer";
 pub const TYPE_IT: &str = "Its Deskweave shows it in the settings, under Help.";
 pub const EXAMPLE: &str = "192.168.1.20";
+pub const TOO_LONG: &str = "That took too long";
+pub const TOO_LONG_WHY: &str = "Nothing is connected. Say yes on both within the time.";
+pub const NOTHING_CONNECTED: &str = "Nothing is connected.";
 pub const NO_YES_WHY: &str = "Nobody said yes there in time, or somebody said no.";
 
 pub fn no_yes(it: &str) -> String {
