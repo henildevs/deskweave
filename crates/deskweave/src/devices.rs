@@ -12,6 +12,7 @@ use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
 use crate::limits::{PairFailures, RateLimiter};
+use crate::netif::{is_private, is_usable_link_local};
 #[cfg(feature = "notifications")]
 use crate::notify::Notifications;
 use crate::packet::{self, Packet};
@@ -142,10 +143,13 @@ pub struct Registry {
     incoming_types: Vec<&'static str>,
 }
 
-fn ipv4(addr: SocketAddr) -> Option<Ipv4Addr> {
+/// The address, if `announce_targets` could ever use it. One of a VPN must not replace it.
+fn local_ipv4(addr: SocketAddr) -> Option<Ipv4Addr> {
     match addr.ip().to_canonical() {
-        IpAddr::V4(ip) => Some(ip),
-        IpAddr::V6(_) => None,
+        IpAddr::V4(ip) if is_private(ip) || is_usable_link_local(ip) || ip.is_loopback() => {
+            Some(ip)
+        }
+        _ => None,
     }
 }
 
@@ -343,15 +347,18 @@ impl Registry {
         let link_id = self.next_link_id;
         self.next_link_id += 1;
 
-        if let Some(mut td) = trusted
-            && (td.device_name != meta.name || td.device_type != meta.device_type)
-        {
-            td.device_name = meta.name.clone();
-            td.device_type = meta.device_type.clone();
-            if let Err(e) = self.trust.save(td) {
-                warn!("failed to update trust record for {}: {e}", meta.id);
+        if let Some(mut td) = trusted {
+            let renamed = td.device_name != meta.name || td.device_type != meta.device_type;
+            let address = local_ipv4(meta.addr).or(td.last_address);
+            if renamed || td.last_address != address {
+                td.device_name = meta.name.clone();
+                td.device_type = meta.device_type.clone();
+                td.last_address = address;
+                if let Err(e) = self.trust.save(td) {
+                    warn!("failed to update trust record for {}: {e}", meta.id);
+                }
             }
-            if let Some(ref tx) = self.files_tx {
+            if renamed && let Some(ref tx) = self.files_tx {
                 let _ = tx.send(FilesEvent::PairedOrRenamed);
             }
         }
@@ -380,11 +387,6 @@ impl Registry {
         entry.paired = is_paired;
         entry.cert_der = meta.cert_der;
         entry.peer_addr = Some(meta.addr);
-        if let Some(address) = ipv4(meta.addr)
-            && let Err(e) = self.trust.seen_at(&meta.id, address)
-        {
-            warn!("failed to save the address of {}: {e}", meta.id);
-        }
         entry.last_connected = Some(Instant::now());
         entry.incoming_capabilities = meta.incoming_capabilities;
 
@@ -492,7 +494,7 @@ impl Registry {
                             cert_pem: der_to_cert_pem(&entry.cert_der),
                             cert_der: entry.cert_der.clone(),
                             paired_at: packet::now_secs(),
-                            last_address: entry.peer_addr.and_then(ipv4),
+                            last_address: entry.peer_addr.and_then(local_ipv4),
                         };
                         if let Err(e) = self.trust.save(dev) {
                             warn!("failed to save trust file for {device_id}: {e}");

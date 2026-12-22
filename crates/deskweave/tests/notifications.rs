@@ -58,14 +58,13 @@ fn titles(daemon: &DaemonGuard) -> Vec<String> {
 }
 
 fn reply(daemon: &DaemonGuard, n: &str, input: &[u8]) -> Output {
-    let mut child = Command::new(CLI_BIN)
-        .args(["notifications", "reply", n])
+    let mut cmd = Command::new(CLI_BIN);
+    cmd.args(["notifications", "reply", n])
         .env("DESKWEAVE_RUNTIME_DIR", &daemon.runtime_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("run deskweave");
+        .stderr(Stdio::piped());
+    let mut child = common::spawn(&mut cmd);
     // It may stop reading before the end.
     let _ = child.stdin.take().expect("stdin").write_all(input);
     child.wait_with_output().expect("wait")
