@@ -695,7 +695,10 @@ impl Registry {
                 }
             }
             #[cfg(feature = "notifications")]
-            packet::TYPE_NOTIFICATION => self.notifications.on_packet(device_id, peer_ip, &pkt),
+            packet::TYPE_NOTIFICATION => {
+                self.notifications
+                    .on_packet(device_id, peer_ip, peer_cert_der, pkt);
+            }
             other if other.starts_with(packet::KVM_PREFIX) => {
                 if let Some(ref tx) = self.kvm_tx {
                     let _ = tx.send(KvmEvent::IncomingPacket {
