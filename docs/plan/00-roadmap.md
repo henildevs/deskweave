@@ -54,6 +54,8 @@ Images between computers with `kdeconnect.clipboard.file` and KDE Connect's payl
 ## Computers as one desk
 
 ### 04 Mouse and keyboard (KVM)
+Parts: 04a, 04b, 04c
+
 Split into 04a (receiving side and the wire, `04a-kvm-receive.md`), 04b (capture on Linux:
 X11 barriers, InputCapture portal, layer-shell; layout and edge rules) and 04c (macOS capture on
 its own run-loop thread, cursor, permissions, signing).
@@ -72,6 +74,8 @@ emergency return, cursor lock, releasing keys on disconnect.
   `layout-api.js`, `layout-whole.test.js`, `movebench.js`
 
 ### 05 Feature switches
+Parts: 05a, 05b
+
 Every feature can be left out of the build, switched off by the user, or locked off by an
 administrator's policy file (`05-feature-switches.md`). Comes right after 04a, before 04b.
 X11 input capture, which was 05, is now part of 04b.
