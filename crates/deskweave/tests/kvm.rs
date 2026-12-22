@@ -146,7 +146,7 @@ fn make_cert_with_cn(cn: &str) -> (CertificateDer<'static>, PrivateKeyDer<'stati
 
 fn kvm_mode() -> Option<String> {
     match std::env::var("DESKWEAVE_TEST_KVM").ok() {
-        Some(v) if matches!(v.as_str(), "x11" | "wayland") => Some(v),
+        Some(v) if matches!(v.as_str(), "x11" | "wayland" | "macos") => Some(v),
         _ => None,
     }
 }
@@ -154,7 +154,7 @@ fn kvm_mode() -> Option<String> {
 fn require_mode(test_name: &str) -> Option<String> {
     let mode = kvm_mode();
     if mode.is_none() {
-        println!("{test_name}: skipped (set DESKWEAVE_TEST_KVM=x11|wayland)");
+        println!("{test_name}: skipped (set DESKWEAVE_TEST_KVM=x11|wayland|macos)");
     }
     mode
 }
@@ -1217,4 +1217,46 @@ fn kvm_x11_a_barrier_reports_injected_motion_and_can_be_released() {
     push(30.0);
     assert!(next_hit().is_none(), "released");
     assert_eq!(x11_mouse_location().0, w / 2 + 29);
+}
+
+/// 100 motions of `step` in 2 s.
+#[cfg(target_os = "macos")]
+fn sweep(peer: &mut PairedPeer, route: u32, step: i32) {
+    for i in 1..=100 {
+        let Value::Object(body) = json!({"route": route, "moveSeq": i, "dx": step * i, "dy": 0})
+        else {
+            unreachable!()
+        };
+        peer.send_packet(&Packet::new(packet::TYPE_KVM_MOVE, body));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// Moves the real pointer, so it runs only when asked: in CI. A Mac without the Accessibility
+// permission cannot be driven, and there is nothing to test then.
+#[cfg(target_os = "macos")]
+#[test]
+fn kvm_macos_a_push_at_the_edge_gives_the_pointer_back() {
+    if !require_specific("kvm_macos_push_back", "macos") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let status = set_kvm_receive(&daemon, true);
+    if status["backend"] != "macos" {
+        println!("kvm_macos_push_back: SKIPPED, no permission: {status}");
+        return;
+    }
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "5123456789abcdef0123456789abcdef");
+    peer.enter_and_get_lane_port(1, "left", 0.5);
+    sweep(&mut peer, 1, 100);
+    assert_eq!(get_kvm_status(&daemon)["sessions"][0]["route"], 1);
+    peer.enter_and_get_lane_port(2, "left", 0.5);
+    sweep(&mut peer, 2, -100);
+    let back = peer.read_packet();
+    assert_eq!(back.packet_type, packet::TYPE_KVM_RETURN);
+    assert_eq!(back.body["route"], 2);
+    let position = back.body["position"].as_f64().expect("position");
+    assert!((0.0..=1.0).contains(&position), "{position}");
+    let _ = daemon.stop();
 }
