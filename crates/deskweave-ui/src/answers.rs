@@ -208,7 +208,13 @@ fn problem(all: &Value, device: &Value) -> Option<Problem> {
 /// A word of the daemon in the words of the window. One that it does not know: what the daemon said.
 pub fn explain(why: &str, said: &str) -> Problem {
     let (title, text) = w::why(why).unwrap_or((w::DID_NOT_WORK, said));
-    let text = if text.is_empty() { said } else { text };
+    // Some sentences of the daemon are for a terminal, and some come from the system.
+    let is_plain = !said.contains("deskweave ") && !said.contains("os error");
+    let text = match text {
+        "" if is_plain => said,
+        _ if text == said && !is_plain => "",
+        _ => text,
+    };
     Problem {
         title: title.into(),
         text: text.into(),
@@ -642,7 +648,7 @@ mod tests {
         for why in
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
             not_possible policy_locked policy_unreadable paused disk_full folder_missing is_folder \
-            cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent"
+            cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()
         {
             assert!(w::why(why).is_some(), "{why}");
@@ -653,6 +659,13 @@ mod tests {
             (w::DID_NOT_WORK, "a sentence")
         );
         assert_eq!(explain("not_possible", "a sentence").text, "a sentence");
+        for said in [
+            "it works after:  deskweave pause off",
+            "Broken pipe (os error 32)",
+        ] {
+            assert_eq!(explain("something_new", said).text, "");
+            assert_eq!(explain("not_possible", said).text, "");
+        }
     }
 
     /// Whatever stands anywhere in the answers: nothing breaks.

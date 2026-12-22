@@ -291,6 +291,7 @@ pub const OK: &str = "OK";
 pub const NOT_RUNNING: &str = "Deskweave does not run. Nothing is shared.";
 pub const START: &str = "Start it";
 pub const SILENT: &str = "Deskweave does not answer";
+pub const NOT_BESIDE: &str = "The program deskweaved does not lie beside this one.";
 pub const NOT_STARTED: &str = "Deskweave could not be started.";
 pub const OTHER_VERSION: &str = "Another version of Deskweave still runs. It has to start again.";
 pub const START_AGAIN: &str = "Start again";
@@ -304,8 +305,7 @@ pub const LOST: &str = "The connection was lost";
 pub const LOST_WHY: &str = "Your pointer was there. It is back here.";
 pub const DRIVEN: &str = "It uses this computer now";
 pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
-pub const NO_CHOOSER: &str = "This desktop has no dialog for files. In a terminal: deskweave send, \
-     or deskweave files folder.";
+pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";
 
 pub fn forgot_us(it: &str) -> String {
     format!("{} does not know this computer any more.", start(&the(it)))
@@ -370,6 +370,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "This could not be saved",
             "After a restart it is as before. Is the disk full?",
         ),
+        "gone" => ("Deskweave does not run", ""),
         "silent" => (SILENT, "Try again in a moment."),
         "window_open" => ("The window is open already", ""),
         "unknown_cmd" => ("Deskweave cannot do this yet", ""),

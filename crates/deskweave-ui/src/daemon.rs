@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Talking to `deskweaved`: one connection that listens, and a short one for each press.
 use deskweave_core::paths;
+use deskweave_ui::words as w;
 use serde_json::{Value, json};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::{net::UnixStream, process::CommandExt};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -42,6 +46,9 @@ pub struct No {
 }
 
 pub type Steps = Vec<(&'static str, Value)>;
+
+/// The connection that listens.
+static WATCH: Mutex<Option<UnixStream>> = Mutex::new(None);
 
 struct Line(BufReader<UnixStream>);
 
@@ -84,7 +91,7 @@ impl From<io::Error> for No {
     fn from(e: io::Error) -> Self {
         let why = match e.kind() {
             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => "silent",
-            _ => "",
+            _ => "gone",
         };
         No {
             why: why.into(),
@@ -135,13 +142,13 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
                 Err(no) if no.why == "window_open" => return tell(News::Elsewhere),
                 Err(no) if no.why == "unknown_cmd" => why = Away::Old,
                 Err(no) if no.why == "silent" => why = Away::Silent,
-                Err(no) if !no.why.is_empty() => why = Away::NotStarted(no.text),
+                Err(no) if no.why != "gone" => why = Away::NotStarted(no.text),
                 Err(_) if wanted => {
                     wanted = false;
                     tell(News::Away(Away::Starting));
                     match begin(&mut child) {
                         Ok(()) => continue,
-                        Err(e) => why = Away::NotStarted(e.to_string()),
+                        Err(away) => why = away,
                     }
                 }
                 Err(_) if matches!(why, Away::Old | Away::Silent) => why = Away::Stopped,
@@ -170,6 +177,7 @@ fn watch(tell: &impl Fn(News)) -> Result<(), No> {
         .set_read_timeout(Some(Duration::from_secs(5)))?;
     line.ask("watch", &json!({ "window": true }))?;
     line.0.get_ref().set_read_timeout(None)?;
+    *WATCH.lock().expect("nobody panics here") = Some(line.0.get_ref().try_clone()?);
     while let Ok(said) = line.read() {
         if said["front"] == true {
             tell(News::Front);
@@ -200,10 +208,10 @@ fn commands(topic: &Value) -> &'static [&'static str] {
 }
 
 /// Starts the daemon that lies beside this program, and waits until it answers.
-fn begin(child: &mut Option<Child>) -> io::Result<()> {
-    let program = std::env::current_exe()?
-        .canonicalize()?
-        .with_file_name("deskweaved");
+fn begin(child: &mut Option<Child>) -> Result<(), Away> {
+    let me = std::env::current_exe().and_then(|me| me.canonicalize());
+    let me = me.map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
+    let program = me.with_file_name("deskweaved");
     let mut command = Command::new(&program);
     command.current_dir("/").stdin(Stdio::null());
     command.stdout(Stdio::null()).stderr(Stdio::null());
@@ -214,21 +222,69 @@ fn begin(child: &mut Option<Child>) -> io::Result<()> {
             _ => Ok(()),
         });
     }
-    let started = command.spawn();
-    let started =
-        started.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", program.display())))?;
+    let started = command.spawn().map_err(|e| {
+        let is_there = e.kind() != io::ErrorKind::NotFound;
+        Away::NotStarted(if is_there { "" } else { w::NOT_BESIDE }.into())
+    })?;
     let child = child.insert(started);
     let end = Instant::now() + Duration::from_secs(5);
     while Instant::now() < end {
         // First how it is, then whether it answers: another one may have been faster.
-        let ended = child.try_wait()?;
+        let ended = child.try_wait();
         if Line::open().is_ok() {
             return Ok(());
         }
-        if let Some(status) = ended {
-            return Err(io::Error::other(format!("it ended: {status}")));
+        if !matches!(ended, Ok(None)) {
+            return Err(Away::NotStarted(last_words(&program).unwrap_or_default()));
         }
         thread::sleep(Duration::from_millis(50));
     }
-    Err(io::Error::other("it does not answer"))
+    Err(Away::Silent)
+}
+
+/// Why it ends at once. It gets nobody who listens when it starts for real: it lives longer than
+/// this window, and must be able to write its log. So it is started once more, only to hear it.
+fn last_words(program: &Path) -> Option<String> {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    let mut child = command.stderr(Stdio::piped()).spawn().ok()?;
+    let end = Instant::now() + Duration::from_secs(2);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() > end {
+            child.kill().ok()?;
+            child.wait().ok()?;
+            return None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut said = String::new();
+    child.stderr?.read_to_string(&mut said).ok()?;
+    let last = said.lines().last()?;
+    // `[ERROR deskweave::daemon] a sentence`
+    Some(last.split_once("] ").map_or(last, |line| line.1).into())
+}
+
+/// Ends the listening, so that a window which starts now is not sent away for this one.
+pub fn leave() {
+    if let Some(line) = WATCH.lock().expect("nobody panics here").take() {
+        let _ = line.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_program_that_ends_at_once_says_why() {
+        let program =
+            std::env::temp_dir().join(format!("deskweave-ui-ends-{}", std::process::id()));
+        let says = "#!/bin/sh\necho '[INFO  a] first' >&2\necho '[ERROR a::b] no [x] folder' >&2\nexit 1\n";
+        std::fs::write(&program, says).expect("written");
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).expect("set");
+        let said = last_words(&program);
+        std::fs::remove_file(&program).expect("removed");
+        assert_eq!(said.as_deref(), Some("no [x] folder"));
+    }
 }

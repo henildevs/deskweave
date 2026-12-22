@@ -137,6 +137,9 @@ fn quit() {
 /// Closing leaves the question, and what was forgotten can no longer be taken back.
 fn close() {
     let Some(mut desk) = DESK.take() else { return };
+    // Before the last commands, which may take a while: nobody looks for the daemon any more.
+    desk.start = channel().0;
+    daemon::leave();
     let was = std::mem::replace(&mut desk.open, Open::Map);
     desk.entered(&was);
     desk.forget();
@@ -1066,7 +1069,7 @@ impl Desk {
             Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
             Some(Away::NotStarted(why)) => {
                 let text = format!("{} {why}", w::NOT_STARTED);
-                Some(bar(text, w::TRY_AGAIN, "start"))
+                Some(bar(text.trim_end().into(), w::TRY_AGAIN, "start"))
             }
             Some(Away::Silent) => Some(bar(format!("{}.", w::SILENT), w::TRY_AGAIN, "start")),
             Some(Away::Old) => Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart")),
