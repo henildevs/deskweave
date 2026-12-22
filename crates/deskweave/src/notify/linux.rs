@@ -18,7 +18,7 @@ use zbus::address::transport::{Transport, UnixSocket};
 use zbus::connection::Builder;
 use zbus::export::futures_core::Stream;
 use zbus::export::serde::Serialize;
-use zbus::message::Type;
+use zbus::message::{Flags, Type};
 use zbus::zvariant::{DynamicType, Value};
 use zbus::{Address, Message, MessageStream};
 
@@ -26,6 +26,7 @@ use super::{Event, Job, PopUp};
 use crate::devices::Registry;
 
 const NAME: &str = "org.freedesktop.Notifications";
+const PATH: &str = "/org/freedesktop/Notifications";
 const BUS_NAME: &str = "org.freedesktop.DBus";
 const TIMEOUT: Duration = Duration::from_secs(3);
 /// Only what the service itself sends, and when another one takes its place.
@@ -41,7 +42,9 @@ pub type Problem = &'static str;
 const NO_BUS: Problem = "there is no session bus";
 const LOST: Problem = "the connection to the session bus was lost";
 const NOT_ANSWERING: Problem = "the notification service of this desktop is not answering";
-const REFUSED: Problem = "this desktop has no notification service, or it refused";
+const NO_SERVICE: Problem = "this desktop has no notification service that works";
+/// Only this pop-up does not come. The next one can.
+const REFUSED: Problem = "it was refused, or came at a bad moment";
 
 /// Where the session bus is, if it is a Unix socket. The way of `zbus` to find out and to connect
 /// needs a second thread.
@@ -83,15 +86,20 @@ pub async fn run(registry: Rc<RefCell<Registry>>, wake: Rc<Notify>, path: PathBu
             (Job::Close(_), None) => Ok(()),
             (Job::Close(id), Some(bus)) => bus.close(id).await,
             (Job::Show(pop_up), _) => {
-                let id = show(&mut bus, &path, &pop_up, &mut on_event).await;
+                let is_on = || registry.borrow().notifications.is_on();
+                let id = show(&mut bus, &path, &pop_up, &is_on, &mut on_event).await;
                 id.map(|id| registry.borrow_mut().pop_up_is_shown(id, *pop_up))
             }
         };
-        if let Err(problem) = result {
-            if problem == LOST {
-                bus = None;
+        match result {
+            Ok(()) => {}
+            Err(REFUSED) => debug!("notifications: no pop-up: {REFUSED}"),
+            Err(problem) => {
+                if problem == LOST {
+                    bus = None;
+                }
+                (registry.borrow_mut()).pop_up_failed(problem, bus.is_none());
             }
-            (registry.borrow_mut()).pop_up_failed(problem, problem == REFUSED, bus.is_none());
         }
     }
 }
@@ -105,23 +113,25 @@ pub async fn say_where(name: String) {
         device_name: name,
         ..PopUp::default()
     };
-    let show = async { show(&mut None, &bus_path()?, &pop_up, &mut |_| ()).await };
+    let show = async { show(&mut None, &bus_path()?, &pop_up, &|| true, &mut |_| ()).await };
     if let Err(problem) = show.await {
         debug!("kvm: no pop-up: {problem}");
     }
 }
 
+/// `is_wanted`: asked once more just before, because to find the service can take seconds.
 async fn show(
     bus: &mut Option<Bus>,
     path: &Path,
     pop_up: &PopUp,
+    is_wanted: &dyn Fn() -> bool,
     on_event: &mut dyn FnMut(Event),
 ) -> Result<u32, Problem> {
     let bus = match bus {
         Some(bus) => bus,
         None => bus.insert(Bus::connect(path).await?),
     };
-    bus.show(pop_up, on_event).await
+    bus.show(pop_up, is_wanted, on_event).await
 }
 
 struct Bus {
@@ -129,7 +139,7 @@ struct Bus {
     stream: MessageStream,
     /// `None`: not asked yet, or another one took over.
     service: Option<Service>,
-    /// The numbers of the questions that were not answered in time.
+    /// The numbers of the calls of `Notify` that were not answered in time.
     late: Vec<NonZeroU32>,
 }
 
@@ -154,7 +164,8 @@ impl Bus {
                 late: Vec::new(),
             };
             for rule in RULES {
-                bus.call(to_bus("AddMatch", &rule), &mut |_| ()).await?;
+                let add = to_bus("AddMatch", &rule);
+                bus.call(add, &mut |_| ()).await.map_err(|_| NO_BUS)?;
             }
             Ok(bus)
         };
@@ -198,7 +209,9 @@ impl Bus {
         };
         let answer = tokio::time::timeout(TIMEOUT, answer).await;
         answer.unwrap_or_else(|_| {
-            self.late.push(serial);
+            if message.header().member().is_some_and(|m| m == "Notify") {
+                self.late.push(serial);
+            }
             Err(NOT_ANSWERING)
         })
     }
@@ -226,7 +239,6 @@ impl Bus {
             let serial = header.reply_serial()?;
             let at = self.late.iter().position(|late| *late == serial)?;
             self.late.swap_remove(at);
-            // Only the answer of `Notify` is a number.
             let id = body.deserialize().ok()?;
             return Some(Event::TooLate { id });
         }
@@ -303,41 +315,35 @@ impl Bus {
     async fn show(
         &mut self,
         pop_up: &PopUp,
+        is_wanted: &dyn Fn() -> bool,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<u32, Problem> {
-        let mut replaces = pop_up.replaces;
-        let mut shown = None;
-        for _ in 0..3 {
-            let service = match &self.service {
-                Some(service) => service.clone(),
-                None => match self.ask(on_event).await {
-                    Ok(service) => service,
-                    Err(problem) => {
-                        self.service = None;
-                        return Err(problem);
-                    }
-                },
-            };
-            if let Some((by, id)) = shown.take()
-                && by == service.name
-            {
-                return Ok(id);
+        let service = match &self.service {
+            Some(service) => service.clone(),
+            None => {
+                let asked = self.ask(on_event).await;
+                asked
+                    .inspect_err(|_| self.service = None)
+                    .map_err(|problem| {
+                        if problem == REFUSED {
+                            NO_SERVICE
+                        } else {
+                            problem
+                        }
+                    })?
             }
-            let result = self.notify(&service, replaces, pop_up, on_event).await;
-            if self.service.is_some() {
-                return result;
-            }
-            // Another service took over meanwhile, or the same one again. Whose number is it?
-            shown = result.ok().map(|id| (service.name, id));
-            replaces = 0;
+        };
+        if !is_wanted() {
+            return Err(REFUSED);
         }
-        Err(REFUSED)
+        let id = self.notify(&service, pop_up, on_event).await?;
+        // Another service took over meanwhile, or the same one again. Whose number is it?
+        self.service.is_some().then_some(id).ok_or(REFUSED)
     }
 
     async fn notify(
         &mut self,
         service: &Service,
-        replaces: u32,
         pop_up: &PopUp,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<u32, Problem> {
@@ -368,7 +374,7 @@ impl Bus {
         let (app, icon, expires) = (super::OWN_APP, "", -1);
         let arguments = (
             app,
-            replaces,
+            pop_up.replaces,
             icon,
             &pop_up.title,
             &body,
@@ -386,7 +392,10 @@ impl Bus {
         let Some(service) = &self.service else {
             return Ok(());
         };
-        let message = to_service(&service.name, "CloseNotification", &id).map_err(|_| REFUSED)?;
+        let message = Message::method_call(PATH, "CloseNotification")
+            .and_then(|m| m.with_flags(Flags::NoReplyExpected))
+            .and_then(|m| m.destination(&*service.name)?.interface(NAME)?.build(&id))
+            .map_err(|_| REFUSED)?;
         self.send(&message).await
     }
 }
@@ -400,7 +409,7 @@ fn to_bus(method: &str, body: &(impl Serialize + DynamicType)) -> Call {
 
 /// To its unique name, so that no other service gets what belongs to this one.
 fn to_service(name: &str, method: &str, body: &(impl Serialize + DynamicType)) -> Call {
-    let message = Message::method_call("/org/freedesktop/Notifications", method)?;
+    let message = Message::method_call(PATH, method)?;
     message.destination(name)?.interface(NAME)?.build(body)
 }
 

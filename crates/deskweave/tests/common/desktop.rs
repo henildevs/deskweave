@@ -13,7 +13,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use zbus::connection::Builder;
-use zbus::message::Type;
+use zbus::message::{Flags, Type};
 use zbus::zvariant::OwnedValue;
 use zbus::{Connection, Message, MessageStream};
 
@@ -51,6 +51,8 @@ struct Log {
     /// The program that asked for the last pop-up.
     caller: String,
     during: Option<During>,
+    /// How long the service needs to say what it can do.
+    thinks: Duration,
 }
 
 /// What happens once, after a pop-up is shown and before the daemon hears that.
@@ -151,6 +153,10 @@ impl Desktop {
     /// For the next pop-up.
     pub fn during(&self, during: During) {
         self.log.lock().expect("lock").during = Some(during);
+    }
+
+    pub fn thinks(&self, time: Duration) {
+        self.log.lock().expect("lock").thinks = time;
     }
 
     pub fn shown(&self) -> Vec<Shown> {
@@ -330,7 +336,11 @@ async fn handle(
     let (header, body) = (message.header(), message.body());
     let member = header.member().map(|m| m.to_string()).unwrap_or_default();
     match member.as_str() {
-        "GetCapabilities" => connection.reply(&header, &can).await.expect("reply"),
+        "GetCapabilities" => {
+            let time = log.lock().expect("lock").thinks;
+            tokio::time::sleep(time).await;
+            connection.reply(&header, &can).await.expect("reply");
+        }
         "GetServerInformation" => {
             let name = if can == GNOME { "gnome-shell" } else { "test" };
             let about = (name, "", "1", "1.2");
@@ -402,6 +412,8 @@ async fn handle(
             connection.reply(&header, &id).await.expect("reply");
         }
         "CloseNotification" => {
+            let flags = message.primary_header().flags();
+            assert!(flags.contains(Flags::NoReplyExpected));
             let id: u32 = body.deserialize().expect("a number");
             log.lock().expect("lock").closed.push(id);
             let closed = signal("NotificationClosed", None, &(id, 3u32));

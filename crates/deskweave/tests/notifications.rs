@@ -836,8 +836,9 @@ fn icon_offers_cannot_use_up_the_sockets() {
     let next = |seconds| calls.recv_timeout(Duration::from_secs(seconds));
     let first: Vec<_> = (0..5).map(|_| next(10).expect("a call")).collect();
     let pause = first[4].0 - first[0].0;
+    let as_planned = Duration::from_secs(2)..Duration::from_millis(4500);
     assert!(
-        pause > Duration::from_secs(2),
+        as_planned.contains(&pause),
         "the fifth came after {pause:?}"
     );
     let all = 5 + std::iter::from_fn(|| next(1).ok()).count();
@@ -1058,43 +1059,26 @@ mod pop_ups {
     }
 
     #[test]
-    fn a_button_sends_what_the_pop_up_said() {
-        let news = |label: &str, title: &str, silent: bool| {
+    fn a_button_sends_only_what_the_user_saw() {
+        let news = |text: &str, title: &str, silent: bool| {
             json!({
-                "id": KEY, "title": title, "actions": [label], "silent": silent,
+                "id": KEY, "title": title, "text": text, "actions": ["Approve\u{2063}"],
+                "silent": silent,
             })
         };
-        let presses = |label: &str| presses(KEY, label);
-        let desktop = Desktop::start(PLASMA);
-        let daemon = start(&desktop);
-        let phone = Device::phone(&daemon, 1, "Phone");
-        phone.received();
-        phone.send(news("Read\u{2063} 1", "Alice", false));
-        assert_eq!(desktop.wait_for(1).actions, ["a0", "Read 1"]);
-        // Pressed while it changes.
-        desktop.during(During::Press(1, "a0"));
-        phone.send(news("Read\u{2063} 2", "Alice", true));
-        let shown = desktop.wait_for(2);
-        assert_eq!((shown.id, &*shown.actions[1]), (1, "Read 2"));
-        desktop.press(1, "a0");
-        let both = [presses("Read\u{2063} 1"), presses("Read\u{2063} 2")];
-        let mut all = Vec::new();
-        wait_until("both presses", || {
-            all.append(&mut phone.received());
-            all.len() >= 2
-        });
-        assert_eq!(all, both);
-
-        // GNOME keeps the old one.
+        let approves = [presses(KEY, "Approve\u{2063}")];
         let desktop = Desktop::start(GNOME);
         let daemon = start(&desktop);
         let phone = Device::phone(&daemon, 1, "Phone");
         phone.received();
-        phone.send(news("Read\u{2063}", "Alice", false));
-        desktop.wait_for(1);
-        phone.send(news("Delete", "Alice", true));
+        phone.send(news("Pay 5", "Bank", false));
+        assert_eq!(desktop.wait_for(1).actions, ["a0", "Approve"]);
+        phone.send(news("Pay 5000", "Bank", true));
         phone.sync();
-        assert_eq!(items(&daemon)[0]["buttons"], json!(["Delete"]));
+        desktop.press(1, "a0");
+        assert_eq!(desktop.wait_for(2).body, "Phone\nPay 5000");
+        assert_eq!(phone.received(), []);
+        assert_eq!(desktop.closed(), [1]);
         let others = [
             "a1",
             "a",
@@ -1103,21 +1087,102 @@ mod pop_ups {
             "a99999999999999999999",
         ];
         for key in others.into_iter().chain(["a0"]) {
-            desktop.press(1, key); // only the last one is there
+            desktop.press(2, key); // only the last one is there
         }
-        wait_until("the press", || {
+        let pressed = || {
             let pressed = phone.received();
-            assert!(pressed.is_empty() || pressed == [presses("Read\u{2063}")]);
+            assert!(pressed.is_empty() || pressed == approves);
             !pressed.is_empty()
-        });
+        };
+        wait_until("the press", pressed);
 
-        // From another person: the old message leaves the screen at once.
-        phone.send(news("Delete", "Bob", true));
-        wait_until("it is closed", || desktop.closed() == [1]);
-        desktop.press(1, "a0");
-        thread::sleep(A_MOMENT);
+        // From another person. The old message was perhaps not read yet, so it stays.
+        phone.send(news("Pay 5000", "Bob", true));
+        phone.send(json!({ "id": 2, "title": "later" }));
+        assert_eq!(desktop.wait_for(3).title, "later");
+        assert_eq!(desktop.closed(), [1]);
+        desktop.press(2, "a0");
+        assert_eq!(desktop.wait_for(4).title, "Bob");
         assert_eq!(phone.received(), []);
-        assert_eq!(desktop.shown().len(), 1);
+
+        // Pressed while it changes.
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        phone.received();
+        phone.send(news("Pay 5", "Bank", false));
+        desktop.wait_for(1);
+        desktop.during(During::Press(1, "a0"));
+        phone.send(news("Pay 5", "Bob", true));
+        let shown = desktop.wait_for(3);
+        assert_eq!((&*shown.title, shown.replaces), ("Bob", 0));
+        assert_eq!(phone.received(), []);
+        desktop.press(shown.id, "a0");
+        wait_until("the press", || phone.received() == approves);
+    }
+
+    /// A reply goes to the person that the pop-up names.
+    #[test]
+    fn a_reply_to_an_older_message() {
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let news = |title: &str, text: &str, silent: bool| {
+            json!({
+                "id": KEY, "title": title, "text": text, "requestReplyId": text, "silent": silent,
+            })
+        };
+        phone.send(news("Alice", "1", false));
+        // So many at once that the next update has to wait for seconds.
+        (0..4).for_each(|n| phone.send(json!({ "id": n, "title": "x" })));
+        desktop.wait_for(5);
+        phone.received();
+        phone.send(news("Alice", "2", true));
+        phone.sync();
+        desktop.reply(1, "to Alice");
+        wait_until("the reply", || {
+            phone.received() == [replies("2", "to Alice")]
+        });
+        phone.send(news("Bob", "3", true));
+        phone.sync();
+        desktop.reply(1, "to Alice");
+        assert_eq!(desktop.wait_for(6).title, "Bob");
+        assert_eq!(phone.received(), []);
+    }
+
+    #[test]
+    fn a_silent_change_never_takes_a_pop_up_away() {
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let on_screen = || {
+            items(&daemon)
+                .iter()
+                .any(|e| e["title"] != "later" && e["onScreen"] == true)
+        };
+        let news = |title: &str| json!({ "id": KEY, "title": title, "silent": title != "+49 123" });
+        phone.send(news("+49 123"));
+        desktop.wait_for(1);
+        phone.send(news("Alice"));
+        let shown = desktop.wait_for(2);
+        assert_eq!((&*shown.title, shown.replaces), ("Alice", 1));
+
+        // The desktop says so too late. It is still the pop-up that we know.
+        desktop.during(During::Wait(Duration::from_millis(3500)));
+        phone.send(news("Bob"));
+        wait_until("no answer", || pop_ups(&daemon).contains("not answering"));
+        phone.send(json!({ "id": 2, "title": "later" }));
+        desktop.wait_for(4);
+        assert!(desktop.closed().is_empty() && on_screen());
+
+        // Another service took over during an update: the old number is not used there.
+        desktop.during(During::Restart);
+        phone.send(news("Carol"));
+        desktop.wait_for(5);
+        wait_until("it is forgotten", || !on_screen());
+        phone.send(json!({ "id": KEY, "title": "Dave" }));
+        assert_eq!(desktop.wait_for(6).replaces, 0);
+        assert!(desktop.closed().is_empty());
     }
 
     /// GNOME shows each change like a new pop-up.
@@ -1257,7 +1322,7 @@ mod pop_ups {
         let phone = Device::phone(&daemon, 1, "Phone");
         phone.send(json!({ "id": 1, "title": "1" }));
         phone.sync();
-        let none = "pop-ups: none (this desktop has no notification service, or it refused)";
+        let none = "pop-ups: none (this desktop has no notification service that works)";
         wait_until("the reason", || pop_ups(&daemon) == none);
 
         // No icon is fetched for it. The phone does not wait either.
@@ -1299,11 +1364,18 @@ mod pop_ups {
             desktop.press(id, "a0");
             wait_until("the press", || phone.received() == [presses(key, "Open")]);
         };
-        // The service comes back under its name, and the number is still right.
+        // Another service takes over, or the same one again: nobody knows whose number it is.
         desktop.during(During::Restart);
         phone.send(news("restart"));
         desktop.wait_for(1);
-        works(1, "restart");
+        let refusals = || {
+            daemon
+                .stderr_text()
+                .matches("no pop-up: it was refused")
+                .count()
+        };
+        wait_until("it is given up", || refusals() == 1);
+        assert_eq!(items(&daemon)[0]["onScreen"], false);
 
         // Another program answers first.
         desktop.during(During::Forge);
@@ -1319,7 +1391,10 @@ mod pop_ups {
         assert_eq!(desktop.wait_for(4).title, "after");
         works(4, "after");
         assert_eq!(items(&daemon)[1]["onScreen"], false);
-        assert_eq!(pop_ups(&daemon), "pop-ups: dbus");
+        assert_eq!(
+            (pop_ups(&daemon), refusals()),
+            ("pop-ups: dbus".to_owned(), 2)
+        );
 
         // Too late: nobody knows any more what it is, so it is closed.
         desktop.during(During::Wait(Duration::from_millis(3500)));
@@ -1332,7 +1407,42 @@ mod pop_ups {
         phone.send(news("off"));
         desktop.wait_for(6);
         cli(&daemon, &OFF);
-        wait_until("all are closed", || desktop.closed().len() == 5);
+        wait_until("all that it knows are closed", || {
+            let mut closed = desktop.closed();
+            closed.sort_unstable();
+            closed == [2, 4, 5, 6]
+        });
+    }
+
+    #[test]
+    fn a_refused_pop_up_does_not_cost_the_next_one_its_icon() {
+        let desktop = Desktop::start(GNOME);
+        let port = free_ports(2);
+        let daemon = start_on(&desktop, port);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        desktop.during(During::Refuse);
+        phone.send(json!({ "id": 1, "title": "refused" }));
+        wait_until("the refusal", || {
+            daemon.stderr_text().contains("no pop-up: it was refused")
+        });
+        assert_eq!(pop_ups(&daemon), "pop-ups: dbus");
+        let server = phone.serve(port, TINY_PNG);
+        phone.offer(json!({ "id": 2, "title": "x" }), TINY_PNG.len(), port);
+        assert_eq!(desktop.wait_for(2).icon.as_deref(), Some(TINY_PNG));
+        server.join().expect("the icon");
+    }
+
+    #[test]
+    fn nothing_pops_up_after_receiving_was_turned_off() {
+        let desktop = Desktop::start(GNOME);
+        desktop.thinks(Duration::from_millis(1500));
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        phone.send(json!({ "id": 1, "title": "x" }));
+        phone.sync();
+        thread::sleep(A_MOMENT);
+        cli(&daemon, &OFF); // it waits until all is over
+        assert_eq!(desktop.shown().len(), 0);
     }
 
     #[test]
@@ -1457,6 +1567,7 @@ mod pop_ups {
             let title = format!("{n}");
             phone.offer(json!({ "id": n, "title": title }), 1000, port);
         }
+        phone.sync();
         let start = Instant::now();
         let server = other.serve(port + 1, TINY_PNG);
         other.offer(

@@ -113,16 +113,19 @@ struct OnDesktop {
     is_open: bool,
     /// Our number of what it says. An update can be from another person.
     n: u64,
-    buttons: Vec<String>,
     can_reply: bool,
-    look: u64,
+    /// The number of its icon.
+    icon: Option<u64>,
+    /// `None`: it is about to change, so we do not know what the user sees.
+    look: Option<u64>,
 }
 
 impl OnDesktop {
     /// Whether the user would see another pop-up. `replies`: the desktop has a field for a reply.
     fn differs(&self, entry: &Entry, replies: bool) -> bool {
         let field = replies && self.can_reply != entry.reply_id.is_some();
-        self.is_open && (field || self.look != entry.look())
+        let icon = self.icon != entry.icon.as_ref().map(|i| i.number);
+        self.is_open && (field || icon || self.look != Some(entry.look()))
     }
 }
 
@@ -147,12 +150,10 @@ impl Drop for IconFile {
 }
 
 impl Entry {
-    /// The same number: a pop-up of it would look the same, but for the field for a reply.
+    /// The same number: a pop-up of it would say the same, with the same buttons.
     fn look(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
-        let icon = self.icon.as_ref().map(|i| i.number);
-        let texts = (&self.app, &self.title, &self.text);
-        (texts, &self.buttons, icon).hash(&mut hasher);
+        (&self.app, &self.title, &self.text, &self.buttons).hash(&mut hasher);
         hasher.finish()
     }
 }
@@ -164,6 +165,7 @@ pub struct PopUp {
     key: String,
     n: u64,
     look: u64,
+    icon_number: Option<u64>,
     /// The desktop's number of the pop-up to replace, or 0.
     pub replaces: u32,
     pub title: String,
@@ -381,26 +383,18 @@ impl Store {
         if applied.is_news && may_show(next, MAX_BURST, now) {
             self.entries[at].draw = Draw::Alert;
         } else {
-            self.update(at, now);
+            self.update(at);
         }
     }
 
-    /// Lets the pop-up of this entry change, if there is one that says something else.
-    fn update(&mut self, at: usize, now: Instant) {
+    /// Lets the pop-up of this entry change, if there is one that looks different.
+    fn update(&mut self, at: usize) {
         let entry = &mut self.entries[at];
-        let Some(shown) = entry.on_desktop.as_ref() else {
-            return;
-        };
-        if entry.draw == Draw::Alert {
-            return;
-        }
-        let next = self.next_pop_up.get(&entry.device);
-        let is_its_turn = next.is_none_or(|next| *next <= now);
-        if shown.n != entry.n && !(self.updates && shown.is_open && is_its_turn) {
-            // It shows the message of another person, so it cannot stay as it is.
-            self.to_close.push(shown.id);
-            (entry.on_desktop, entry.draw) = (None, Draw::Nothing);
-        } else if self.updates && shown.differs(entry, self.replies) {
+        let shown = entry.on_desktop.as_ref();
+        if self.updates
+            && entry.draw != Draw::Alert
+            && shown.is_some_and(|p| p.differs(entry, self.replies))
+        {
             entry.draw = Draw::Update;
         }
     }
@@ -465,6 +459,7 @@ impl Store {
                     continue;
                 }
                 replaces = old.id;
+                e.on_desktop.iter_mut().for_each(|p| p.look = None);
             }
             e.draw = Draw::Nothing;
             let device_name = name_of(&e.device);
@@ -479,6 +474,7 @@ impl Store {
                 key: e.key.clone(),
                 n: e.n,
                 look: e.look(),
+                icon_number: e.icon.as_ref().map(|i| i.number),
                 replaces,
                 title: titles.next().unwrap_or(&device_name).clone(),
                 from,
@@ -493,7 +489,7 @@ impl Store {
     }
 
     /// The desktop shows it, as `id`.
-    fn is_shown(&mut self, id: u32, pop_up: PopUp, now: Instant) {
+    fn is_shown(&mut self, id: u32, pop_up: PopUp) {
         let is_it = |e: &Entry| e.device == pop_up.device && e.key == pop_up.key;
         let Some(at) = self.entries.iter().position(is_it) else {
             self.to_close.push(id); // gone meanwhile
@@ -503,11 +499,11 @@ impl Store {
             id,
             is_open: true,
             n: pop_up.n,
-            buttons: pop_up.buttons,
             can_reply: pop_up.can_reply,
-            look: pop_up.look,
+            icon: pop_up.icon_number,
+            look: Some(pop_up.look),
         });
-        self.update(at, now); // changed meanwhile
+        self.update(at); // changed meanwhile
     }
 
     fn forget_desktop(&mut self) {
@@ -675,6 +671,10 @@ impl Notifications {
             let _ = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((ip, port))).await;
         };
         tasks.all.spawn_local(Box::pin(icon) as Task);
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.running.is_some()
     }
 
     /// The list stays: a short gap must not take away unread messages.
@@ -913,7 +913,7 @@ impl Registry {
             let store = &mut self.notifications.store;
             // The phone takes each reply ID once. The pop-up loses its field for it.
             store.entries[at].reply_id = None;
-            store.update(at, Instant::now());
+            store.update(at);
             store.wake.notify_one();
         }
         Ok(())
@@ -929,20 +929,16 @@ impl Registry {
 
     pub fn pop_up_is_shown(&mut self, id: u32, pop_up: PopUp) {
         self.notifications.problem = None;
-        self.notifications
-            .store
-            .is_shown(id, pop_up, Instant::now());
+        self.notifications.store.is_shown(id, pop_up);
     }
 
-    /// `refused`: only this one failed. Else those that wait would fail too. They stay in the list.
-    pub fn pop_up_failed(&mut self, problem: &'static str, refused: bool, lost_desktop: bool) {
+    /// Those that wait would fail too. They stay in the list.
+    pub fn pop_up_failed(&mut self, problem: &'static str, lost_desktop: bool) {
         debug!("notifications: no pop-up: {problem}");
         let all = &mut self.notifications;
         all.problem = Some(problem);
-        if !refused {
-            let entries = all.store.entries.iter_mut();
-            entries.for_each(|e| e.draw = Draw::Nothing);
-        }
+        let entries = all.store.entries.iter_mut();
+        entries.for_each(|e| e.draw = Draw::Nothing);
         if lost_desktop {
             all.store.forget_desktop();
         }
@@ -956,7 +952,13 @@ impl Registry {
                 (store.replies, store.updates) = (replies, updates);
                 return;
             }
-            Event::TooLate { id } => return store.to_close.push(id),
+            Event::TooLate { id } => {
+                let has_it = |e: &Entry| e.on_desktop.as_ref().is_some_and(|p| p.id == id);
+                if !store.entries.iter().any(has_it) {
+                    store.to_close.push(id);
+                }
+                return;
+            }
             Event::Pressed { id, button } => (id, Some(button), String::new()),
             Event::Replied { id, text } => (id, None, text),
             Event::Closed { id, timed_out } => {
@@ -970,15 +972,22 @@ impl Registry {
                 return;
             }
         };
-        let mut shown = store.entries.iter().filter_map(|e| e.on_desktop.as_ref());
-        let Some(shown) = shown.find(|p| p.id == id) else {
+        let is_it = |e: &&mut Entry| e.on_desktop.as_ref().is_some_and(|p| p.id == id);
+        let Some(entry) = store.entries.iter_mut().find(is_it) else {
             return;
         };
-        // Its number: if there is a message of another person now, it is not answered.
-        let n = shown.n;
+        let (n, look) = (entry.n, entry.look());
+        // A button can mean something else with another text. A reply goes to the same person.
+        let is_outdated = entry.on_desktop.as_ref().is_some_and(|shown| match button {
+            Some(_) => shown.look != Some(look),
+            None => shown.n != n,
+        });
+        if is_outdated {
+            entry.draw = Draw::Alert; // the user decides again, on what they see then
+            return;
+        }
         let answer = match button {
-            // What the user saw, also when the phone has other buttons now.
-            Some(button) => Answer::Button(shown.buttons.get(button).cloned()),
+            Some(button) => Answer::Button(entry.buttons.get(button).cloned()),
             None => Answer::Reply(&text),
         };
         if let Err(refusal) = self.answer_notification(n, &answer) {
@@ -1221,7 +1230,10 @@ mod tests {
             items.iter().map(|e| e["canReply"] == true).collect()
         };
         assert_eq!(can_reply(&mut all), [true, false]);
+        let now = Instant::now();
+        all.store.next_pop_up.insert("tablet".to_owned(), now);
         all.forget("tablet");
+        assert!(all.store.next_pop_up.is_empty());
         assert_eq!(can_reply(&mut all), [false]);
     }
 
@@ -1260,7 +1272,7 @@ mod tests {
                 Job::Close(id) => done.push(format!("close {id}")),
                 Job::Show(pop_up) => {
                     done.push(format!("{} at {}", pop_up.title, pop_up.replaces));
-                    store.is_shown(id, *pop_up, Instant::now());
+                    store.is_shown(id, *pop_up);
                 }
                 _ => {}
             }
@@ -1332,7 +1344,24 @@ mod tests {
     }
 
     #[test]
-    fn over_the_limit_a_pop_up_changes_later_or_leaves_if_it_is_from_another_person() {
+    fn a_change_that_the_desktop_did_not_confirm_is_drawn_again() {
+        let news = |text: &str| json!({ "id": "a", "title": "Bank", "text": text });
+        let silent = |text: &str| {
+            json!({
+                "id": "a", "title": "Bank", "text": text, "silent": true,
+            })
+        };
+        let mut store = plasma();
+        let todo = jobs(&mut store, news("5"), false);
+        show(&mut store, todo, 7);
+        assert_eq!(jobs(&mut store, silent("5000"), false).len(), 1);
+        // The user may see 5000 now.
+        let todo = jobs(&mut store, silent("5"), false);
+        assert_eq!(show(&mut store, todo, 7), "Bank at 7");
+    }
+
+    #[test]
+    fn over_the_limit_a_pop_up_changes_later() {
         let mut store = plasma();
         let news = |title: &str, text: &str| json!({ "id": "a", "title": title, "text": text });
         let todo = jobs(&mut store, news("Alice", "1"), false);
@@ -1341,28 +1370,15 @@ mod tests {
         store
             .next_pop_up
             .insert("phone".to_owned(), now + 5 * second);
-        let mut send = |body: Value, at: Instant| {
-            let applied = store.apply("phone", &packet(body), false);
-            store.draw(&applied.expect("an entry"), at);
-            store.next_job(|_| "Phone".to_owned(), at)
-        };
-        for text in ["2", "3"] {
-            let job = send(news("Alice", text), now);
+        for (title, text) in [("Alice", "2"), ("Alice", "3"), ("Bob", "3")] {
+            let applied = store.apply("phone", &packet(news(title, text)), false);
+            store.draw(&applied.expect("an entry"), now);
+            let job = store.next_job(|_| "Phone".to_owned(), now);
             assert!(matches!(job, Job::Wait(Some(at)) if at == now + 5 * second));
         }
-        assert!(matches!(send(news("Bob", "2"), now), Job::Close(7)));
-
-        let todo = jobs(&mut store, news("Alice", "4"), false);
-        show(&mut store, todo, 8);
-        store
-            .next_pop_up
-            .insert("phone".to_owned(), now + 5 * second);
-        let last = packet(news("Alice", "5"));
-        let applied = store.apply("phone", &last, false).expect("an entry");
-        store.draw(&applied, now);
         assert!(all_jobs(&mut store, now + 4 * second).is_empty());
         let todo = all_jobs(&mut store, now + 5 * second);
-        assert_eq!(show(&mut store, todo, 8), "Alice at 8", "the last text");
+        assert_eq!(show(&mut store, todo, 7), "Bob at 7", "the last one");
     }
 
     #[test]
