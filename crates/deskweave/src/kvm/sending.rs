@@ -215,6 +215,7 @@ impl KvmManager {
     pub(super) async fn capture_failed(&mut self, reason: String) {
         log::warn!("kvm: input capture stopped working: {reason}; to retry, allow control again");
         self.sending.failed = true;
+        self.remember_end("lost");
         self.go_home("the input capture ended", None).await;
         self.close_capture(reason).await;
     }
@@ -226,7 +227,10 @@ impl KvmManager {
     pub async fn on_captured(&mut self, captured: Captured, now: Instant) {
         match captured {
             Captured::Closed(reason) => self.capture_failed(reason).await,
-            Captured::Lost(why) => self.go_home(why, None).await,
+            Captured::Lost(why) => {
+                self.remember_end("lost");
+                self.go_home(why, None).await;
+            }
             Captured::Push {
                 edge,
                 outward,
@@ -925,6 +929,7 @@ mod tests {
                 .await;
         }
         h.assert_home_once("input lost", true, right);
+        assert_eq!(h.last_end(), "lost");
 
         // These also close the capture.
         let mut h = Home::driving().await;
@@ -932,6 +937,7 @@ mod tests {
         assert_eq!(h.capture.take(), [right, "close"], "capture ended");
         assert_eq!(h.sent_types(), ["leave"]);
         assert_eq!(h.rig.mgr.status_json()["captureReason"], "gone");
+        assert_eq!(h.last_end(), "lost");
 
         let mut h = Home::driving().await;
         let mut off = settings("right");
@@ -942,7 +948,6 @@ mod tests {
 
         let mut h = Home::driving().await;
         h.rig.mgr.shutdown().await;
-        assert_eq!(h.last_end(), "quit");
         assert_eq!(h.capture.take(), [right, "close"], "daemon stops");
         assert_eq!(h.sent_types(), ["leave"]);
     }
@@ -1139,6 +1144,15 @@ mod tests {
             assert_eq!(self.state(), "home", "{case}");
             assert_eq!(self.capture.watched.borrow().open, [Edge::Right], "{case}");
         }
+    }
+
+    /// The other computer must not take it for an ordinary way home.
+    #[tokio::test]
+    async fn a_daemon_that_stops_gives_nothing_back() {
+        let mut h = Home::driven().await;
+        h.rig.mgr.shutdown().await;
+        assert_eq!(h.rig.rec.take(), [key(false)], "but it lets the keys go");
+        assert_eq!(h.rig.sent(), []);
     }
 
     #[tokio::test]

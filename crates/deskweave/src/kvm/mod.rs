@@ -499,8 +499,11 @@ impl KvmManager {
 
     /// The daemon stops.
     pub async fn shutdown(&mut self) {
-        self.remember_end("quit");
         self.go_home("the daemon stops", None).await;
+        // No `return`, which says that all is well: the end of the link tells the other computer.
+        let peers = self.peers.values_mut();
+        let ops: Vec<_> = peers.flat_map(|p| p.receiver.end_session()).collect();
+        self.apply_ops(&ops).await;
         self.stop_receiving().await;
         self.close_capture("the daemon stops".to_owned()).await;
     }

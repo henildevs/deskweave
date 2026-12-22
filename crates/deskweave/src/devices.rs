@@ -281,7 +281,7 @@ impl Registry {
         }
         let (id, addr) = (link.id, link.addr);
         let _ = link.tx.send(LinkMsg::Close);
-        self.remove_link(device_id, id);
+        self.end_link(device_id, id, false);
         Some(addr)
     }
 
@@ -550,6 +550,10 @@ impl Registry {
     }
 
     pub fn remove_link(&mut self, device_id: &str, link_id: u64) {
+        self.end_link(device_id, link_id, true);
+    }
+
+    fn end_link(&mut self, device_id: &str, link_id: u64, by_itself: bool) {
         let Some(entry) = self.devices.get_mut(device_id) else {
             return;
         };
@@ -577,7 +581,7 @@ impl Registry {
         if let Some(ref tx) = self.kvm_tx {
             let _ = tx.send(KvmEvent::LinkLost {
                 device_id: device_id.to_owned(),
-                may_control: self.allows(device_id, features::KVM_SEND),
+                may_control: by_itself && self.allows(device_id, features::KVM_SEND),
             });
         }
     }
@@ -1004,6 +1008,17 @@ mod tests {
             all
         }
 
+        /// Whether a link ended, and by itself.
+        #[cfg(all(feature = "kvm", feature = "clipboard", target_os = "linux"))]
+        fn lost(&mut self) -> Option<bool> {
+            let events = std::iter::from_fn(|| self.kvm.try_recv().ok());
+            let mut lost = events.filter_map(|event| match event {
+                KvmEvent::LinkLost { may_control, .. } => Some(may_control),
+                _ => None,
+            });
+            lost.next()
+        }
+
         fn hears(&mut self, packet_type: &str) -> bool {
             self.heard();
             // Enough for each module to take it.
@@ -1172,5 +1187,22 @@ mod tests {
 
         fs::remove_dir_all(tmp.path().join("trusted")).expect("remove");
         assert_eq!(connect("192.168.1.7"), None, "written without a change");
+    }
+
+    /// `deny <device> clipboard` while the pointer is there: nobody lost anything.
+    #[cfg(all(feature = "kvm", feature = "clipboard", target_os = "linux"))]
+    #[test]
+    fn a_link_that_ends_for_a_choice_is_not_lost() {
+        let mut probe = Probe::new(&[features::KVM_SEND, features::CLIPBOARD]);
+        let trust = &mut probe.registry.trust;
+        let denied = trust.set_allowed(ID, &[features::CLIPBOARD], false);
+        denied.expect("saved");
+        assert!(probe.registry.close_outdated_link(ID).is_some());
+        assert_eq!(probe.lost(), Some(false));
+
+        let mut probe = Probe::new(&[features::KVM_SEND]);
+        let link = probe.registry.devices[ID].link.as_ref().expect("a link").id;
+        probe.registry.remove_link(ID, link);
+        assert_eq!(probe.lost(), Some(true));
     }
 }
