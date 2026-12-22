@@ -202,13 +202,15 @@ impl Item {
 
 type Entries = Vec<(&'static str, Value<'static>)>;
 
-/// Shows the icon while it is on, until the daemon stops. `view`: `None` while it is off. `wait`:
-/// for tests, in place of the two long times.
+/// Shows the icon while it is on, until the daemon stops. `view`: `None` while it is off. `shown`
+/// hears whether there is a panel for it, often without a change. `wait`: for tests, in place of the
+/// two long times.
 pub async fn run(
     changes: &Changes,
     view: impl Fn() -> Option<View>,
     press: impl Fn(Press),
     stops: impl Fn() -> bool,
+    shown: impl Fn(bool),
     wait: Option<Duration>,
 ) {
     let view = || if stops() { None } else { view() };
@@ -222,10 +224,11 @@ pub async fn run(
             }
             let _ = changed.changed().await;
         }
-        if let Err(problem) = show(changes, &view, &press, wait, &mut is_first).await {
+        if let Err(problem) = show(changes, &view, &press, &shown, wait, &mut is_first).await {
             if is_first {
                 info!("no icon in the panel: {problem}");
             }
+            shown(false);
             // Once by itself, because the desktop can start after us. Then only when something
             // changes: a daemon at rest does not wake up.
             let mut later = changes.subscribe();
@@ -255,6 +258,7 @@ async fn show(
     changes: &Changes,
     view: &impl Fn() -> Option<View>,
     press: &impl Fn(Press),
+    shown: &impl Fn(bool),
     wait: Option<Duration>,
     is_first: &mut bool,
 ) -> Result<(), Problem> {
@@ -279,12 +283,14 @@ async fn show(
     let Some(first) = view() else { return Ok(()) };
     icon.update(first);
     icon.register();
+    icon.send(to_bus("NameHasOwner", &WATCHER));
     let mut next_look = Instant::now() + PAUSE;
     loop {
         for message in std::mem::take(&mut icon.out) {
             dbus::send(&stream, &message).await?;
         }
         icon.wishes.drain(..).for_each(press);
+        icon.has_panel.into_iter().for_each(shown);
         let look = async {
             tokio::time::sleep_until(next_look.into()).await;
             let _ = changed.changed().await;
@@ -326,6 +332,8 @@ struct Icon {
     out: Vec<Message>,
     /// What the user has clicked.
     wishes: Vec<Press>,
+    /// `None`: the bus has not answered yet.
+    has_panel: Option<bool>,
     view: View,
     items: Vec<Item>,
     /// Of the menu.
@@ -496,8 +504,11 @@ impl Icon {
             (Type::Signal, [Value::Str(name), Value::Str(old), Value::Str(now)])
                 if sender == Some(BUS_NAME) && member == "NameOwnerChanged" =>
             {
-                if name == WATCHER && !now.is_empty() {
-                    self.register();
+                if name == WATCHER {
+                    self.has_panel = Some(!now.is_empty());
+                    if !now.is_empty() {
+                        self.register();
+                    }
                 }
                 // What it has shown went with it.
                 let shown = self.pop_up.as_ref().and_then(|p| p.shown.as_ref());
@@ -519,6 +530,10 @@ impl Icon {
                 }
             }
             (Type::Signal, _) => {}
+            // Of all that we ask the bus, only this has such an answer.
+            (Type::MethodReturn, [Value::Bool(there)]) if sender == Some(BUS_NAME) => {
+                self.has_panel = Some(*there);
+            }
             (Type::MethodReturn | Type::Error, fields) => self.read_answer(message, fields),
             (Type::MethodCall, fields) => {
                 let answer = self.answer(message, fields).unwrap_or_else(|| {

@@ -30,6 +30,8 @@ pub struct Known {
     /// `None`: this Deskweave does not have it.
     pub at_login: Option<bool>,
     pub icon: Option<bool>,
+    /// The icon is on, but nothing on this desktop shows it.
+    pub no_panel: bool,
     pub paused: bool,
     /// This computer can control others. If not, nothing speaks of its keys, and "Try it" begins there.
     pub controls: bool,
@@ -581,7 +583,12 @@ fn settings(known: &Known) -> Part {
         known.at_login,
         Act::AtLogin,
     ));
-    lines.extend(switch(w::ICON, w::ICON_SHOWS, known.icon, Act::Icon));
+    let shows = if known.no_panel {
+        w::NO_PANEL
+    } else {
+        w::ICON_SHOWS
+    };
+    lines.extend(switch(w::ICON, shows, known.icon, Act::Icon));
     if !known.paused {
         lines.push(Line {
             press: press(w::TURN_OFF, Act::Pause),

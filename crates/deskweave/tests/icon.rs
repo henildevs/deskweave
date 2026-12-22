@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::desktop::{A_MOMENT, Desktop, During, PLASMA, ask_bus};
+use common::desktop::{A_MOMENT, Desktop, During, PLASMA, ask_bus, connect, runtime};
 use common::panel::{ITEM, ITEM_PATH, MENU, MENU_PATH, Panel, WATCHER, text};
 use common::peer::*;
 use common::watcher::Watcher;
@@ -387,6 +387,40 @@ fn the_icon_comes_back_with_the_bus() {
     change(false);
     Panel::start(&desktop);
     assert_eq!(count(), 3);
+}
+
+/// The window says so then. The icon stays on, and comes with the panel.
+#[test]
+fn the_window_hears_whether_there_is_a_panel() {
+    let mut desktop = Desktop::without_service();
+    let daemon = DaemonGuard::start(options(&desktop));
+    let mut watcher = Watcher::start(&daemon, json!({})).expect("watch");
+    watcher.hears("settings");
+    let shown = || call(&daemon, "settings", json!({}))["iconShown"].as_bool();
+    wait_until("nobody shows it", || shown() == Some(false));
+    // The first look may have been before the answer of the bus.
+    watcher.lines();
+    let panel = Panel::start(&desktop);
+    watcher.hears("settings");
+    assert_eq!(shown(), Some(true));
+    let released = panel.connection.release_name(WATCHER);
+    panel.runtime.block_on(released).expect("release");
+    watcher.hears("settings");
+    assert_eq!(shown(), Some(false));
+    drop(panel);
+
+    // One that is there before the icon.
+    let icon = |on: bool| call(&daemon, "settings", json!({ "icon": on }))["iconShown"].clone();
+    assert!(icon(false).is_null(), "it is off");
+    let runtime = runtime();
+    let panel = runtime.block_on(connect(&desktop.address()));
+    let panel = panel.expect("the bus");
+    let name = panel.request_name(WATCHER);
+    runtime.block_on(name).expect("the name");
+    icon(true);
+    wait_until("it is there", || shown() == Some(true));
+    desktop.stop_bus();
+    wait_until("the bus is gone", || shown() == Some(false));
 }
 
 /// A device that wants to connect. The daemon takes one call in 500 ms.

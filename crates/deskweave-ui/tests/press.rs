@@ -328,6 +328,16 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "no-panel",
+        &[
+            ALL,
+            ("Change", "Folder "),
+            ("Turn off", "Pause "),
+            ("Done", "Map "),
+            ("Keys and help", "Keys "),
+        ],
+    ),
+    (
         "asked",
         &[
             ALL,
@@ -420,7 +430,7 @@ fn every_switch_and_icon_says_what_it_does() {
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match name {
-            "settings" | "asked" => vec!["AtLogin ".into(), "Icon ".into()],
+            "settings" | "no-panel" | "asked" => vec!["AtLogin ".into(), "Icon ".into()],
             _ if states.is_empty() => vec![],
             _ => {
                 assert_eq!(states.len(), words.len(), "{}", c.what);
@@ -994,6 +1004,19 @@ fn headings_and_buttons_of_both_halves_stand_in_line() {
 }
 
 /// The sentence at the top, and what stands at a switch that does not simply say on or off.
+#[test]
+fn the_settings_say_if_nothing_shows_the_icon() {
+    for (name, text) in [
+        ("settings", "Shows where your pointer is"),
+        ("no-panel", "This desktop shows no such icons"),
+    ] {
+        let (known, open) = made_up::situation(name).unwrap();
+        let lines = view(&known, &open).right.lines;
+        let icon = lines.iter().find(|l| l.name == "Icon in the panel");
+        assert_eq!(icon.unwrap().text, text);
+    }
+}
+
 #[test]
 fn how_things_are_is_said() {
     for (name, text, first_switch) in [

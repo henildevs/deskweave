@@ -126,6 +126,7 @@ pub const NAMES: &[&str] = &[
     "paused",
     "paused-device",
     "settings",
+    "no-panel",
     "keys",
     "edit",
     "forget",
@@ -330,6 +331,10 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             if name == "paused" { Open::Map } else { mac() }
         }
         "settings" => Open::Settings,
+        "no-panel" => {
+            known.no_panel = true;
+            Open::Settings
+        }
         "keys" => Open::Keys,
         "edit" => Open::Edit("mac".into()),
         "forget" => Open::Forget("mac".into()),

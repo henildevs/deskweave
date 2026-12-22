@@ -376,6 +376,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             .map_or(Theme::System, |i| THEMES[i]),
         at_login: settings["startAtLogin"].as_bool(),
         icon: settings["icon"].as_bool(),
+        no_panel: settings["iconShown"] == false,
         paused: is_paused,
         pointer: match kvm["state"].as_str() {
             Some("driving") => text(&kvm["device"]),
@@ -767,6 +768,17 @@ mod tests {
         assert_eq!(known(&all, NOW).at_login, None);
         all["settings"]["startAtLogin"] = json!(false);
         assert_eq!(known(&all, NOW).at_login, Some(false));
+    }
+
+    /// An older Deskweave does not say it.
+    #[test]
+    fn a_desktop_without_a_panel_for_the_icon() {
+        let mut all = all();
+        assert!(!known(&all, NOW).no_panel);
+        for shown in [true, false] {
+            all["settings"]["iconShown"] = json!(shown);
+            assert_eq!(known(&all, NOW).no_panel, !shown);
+        }
     }
 
     #[test]

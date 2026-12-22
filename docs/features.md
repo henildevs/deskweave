@@ -108,7 +108,8 @@ the pop-up has no "yes": compare the code first. At most one comes in 10 seconds
 
 KDE Plasma and most other desktops show such icons. GNOME needs the extension "AppIndicator and
 KStatusNotifierItem Support", which Ubuntu has already. Without it there is no icon, but the pop-up
-still comes. On a Mac there is neither yet.
+still comes. The settings in the window say so: "This desktop shows no such icons". You can leave the
+switch on: the icon comes as soon as there is a panel for it. On a Mac there is neither yet.
 
 ## Starting when you log in
 
