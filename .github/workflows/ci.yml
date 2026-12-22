@@ -234,7 +234,7 @@ jobs:
             sudo chown -R "$(id -u):$(id -g)" /tmp/apt-cache-linux
           fi
           sudo dpkg -i --force-unsafe-io /tmp/apt-cache-linux/*.deb
-      - run: scripts/run-tests.sh
+      - run: exec scripts/run-tests.sh
         env:
           DESKWEAVE_TEST_MULTICAST: "1"
           DESKWEAVE_TEST_NETCHANGE: "1"
@@ -294,19 +294,19 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: scripts/run-tests.sh
+      - run: exec scripts/run-tests.sh
         env:
           DESKWEAVE_TEST_MULTICAST: "1"
           DESKWEAVE_TEST_NETCHANGE: "1"
       # One uses the clipboard of this Mac and the other its pointer, so they run side by side.
       - name: Test with the real clipboard and pointer
         run: |
+          trap 'cat "$RUNNER_TEMP/kvm.out"' EXIT
           DESKWEAVE_TEST_KVM=macos cargo test --test kvm --locked kvm_macos -- --nocapture --test-threads=1 \
             > "$RUNNER_TEMP/kvm.out" 2>&1 &
           failed=0
           DESKWEAVE_TEST_CLIPBOARD=macos cargo test --test clipboard --locked -- --nocapture --test-threads=1 || failed=1
           wait $! || failed=1
-          cat "$RUNNER_TEMP/kvm.out"
           exit "$failed"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -331,7 +331,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: scripts/run-tests.sh
+      - run: exec scripts/run-tests.sh
         env:
           DESKWEAVE_TEST_MULTICAST: "1"
           DESKWEAVE_TEST_NETCHANGE: "1"
