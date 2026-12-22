@@ -119,6 +119,8 @@ Push the pointer against that edge for a moment, and it goes over. Push it back 
 | Ctrl+Alt+Super+Esc | the pointer comes back, and `kvm-send` is turned off. On the computer that is driven it only ends that; `kvm-receive` stays on |
 | Scroll Lock | the pointer stays on the computer where it is; again: it is free |
 
+The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
+
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
 
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the

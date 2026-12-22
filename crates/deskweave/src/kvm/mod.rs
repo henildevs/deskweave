@@ -354,6 +354,8 @@ struct PeerState {
     last_sent_route: u32,
 }
 
+type FirstCrossing = Box<dyn FnOnce(&str)>;
+
 /// Everything about sharing mouse and keyboard: the paired peers, the UDP input lane socket, the
 /// backend that injects, and the capture ([`sending`]).
 pub struct KvmManager {
@@ -370,6 +372,8 @@ pub struct KvmManager {
     sending: Sending,
     /// Told when the emergency keys have turned sending off, so that this can be saved.
     pub emergency: Rc<Notify>,
+    /// Called once, with the ID of the first device that this computer drives.
+    pub on_first_crossing: Option<FirstCrossing>,
 }
 
 impl KvmManager {
@@ -385,6 +389,7 @@ impl KvmManager {
             peers: HashMap::new(),
             sending: Sending::new(),
             emergency: Rc::new(Notify::new()),
+            on_first_crossing: None,
         }
     }
 

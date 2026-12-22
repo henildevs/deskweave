@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
+use log::debug;
 use tokio::net::UnixStream;
 use tokio::sync::Notify;
 use zbus::address::transport::{Transport, UnixSocket};
@@ -91,6 +92,21 @@ pub async fn run(registry: Rc<RefCell<Registry>>, wake: Rc<Notify>, path: PathBu
             }
             (registry.borrow_mut()).pop_up_failed(problem, bus.is_none());
         }
+    }
+}
+
+/// One pop-up when the pointer went to another computer for the first time. It has its own
+/// connection, because receiving may be off. Without a notification service nothing happens.
+pub async fn say_where(name: String) {
+    let pop_up = PopUp {
+        title: format!("The pointer is on {name}"),
+        from: "Press Right Alt twice to come back.".to_owned(),
+        device_name: name,
+        ..PopUp::default()
+    };
+    let show = async { show(&mut None, &bus_path()?, &pop_up, &mut |_| ()).await };
+    if let Err(problem) = show.await {
+        debug!("kvm: no pop-up: {problem}");
     }
 }
 

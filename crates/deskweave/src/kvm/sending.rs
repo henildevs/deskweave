@@ -351,6 +351,9 @@ impl KvmManager {
         let body = json!({ "edge": edge.opposite(), "position": position, "lanePort": port });
         self.send_tls(&device, &Packet::kvm(packet::TYPE_KVM_ENTER, route, body));
         info!("kvm: driving {device}");
+        if let Some(call) = self.on_first_crossing.take() {
+            call(&device);
+        }
         self.sending.driving = Some(Driving {
             device,
             edge,

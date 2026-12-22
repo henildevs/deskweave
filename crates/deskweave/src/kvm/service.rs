@@ -38,6 +38,15 @@ impl KvmService {
         registry.borrow_mut().set_kvm_tx(event_tx);
         let mut mgr = KvmManager::new(ctl_tx.clone());
         let emergency = Rc::clone(&mgr.emergency);
+        #[cfg(all(feature = "notifications", target_os = "linux"))]
+        {
+            let registry = Rc::clone(registry);
+            mgr.on_first_crossing = Some(Box::new(move |device| {
+                let registry = registry.borrow();
+                let name = registry.devices.get(device).map_or("?", |d| &d.name);
+                tokio::task::spawn_local(crate::notify::linux::say_where(name.to_owned()));
+            }));
+        }
         let task = tokio::task::spawn_local(async move {
             mgr.apply_config(config).await;
             run(mgr, event_rx, ctl_rx, stop_rx).await;

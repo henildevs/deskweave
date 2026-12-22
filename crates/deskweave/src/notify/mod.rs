@@ -156,6 +156,7 @@ impl Entry {
 }
 
 /// All that a pop-up needs.
+#[derive(Default)]
 pub struct PopUp {
     device: String,
     key: String,
