@@ -404,6 +404,9 @@ failure for the address.
 
 Log `info!("paired with \"{name}\" ({id})")` on every entry into `Paired`.
 
+Since 06a there is a fifth state, `AcceptedByPeer`: we asked with `"confirm": true`, the other side has said yes, and our
+user has not yet. `docs/protocol.md` has its rules. And a request that ends with its link counts as a failure too.
+
 **Verification code** (KDE Connect `PairingHandler::verificationKey`): take both devices'
 `SubjectPublicKeyInfo` DER. Compare the two byte strings lexicographically; the **greater**
 comes first. SHA-256 over `greater || lesser || timestamp`, where `timestamp` is the pairing

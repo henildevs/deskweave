@@ -454,12 +454,13 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
             "paired" => "paired".to_owned(),
             "requested" => format!("pairing requested (code {code})"),
             "requested_by_peer" => format!("wants to pair (code {code})"),
+            "accepted_by_peer" => format!("said yes to pairing (code {code})"),
             _ => "not paired".to_owned(),
         };
         let online = if connected { "connected" } else { "offline" };
         println!("{name}  {id}  {state}  {online}");
         match pair_state {
-            "requested_by_peer" => println!("{HOW_TO_ACCEPT}"),
+            "requested_by_peer" | "accepted_by_peer" => println!("{HOW_TO_ACCEPT}"),
             "not_paired" if connected => {
                 let start = id.get(..8).unwrap_or(id);
                 println!("  to pair, type:  deskweave pair {start}");

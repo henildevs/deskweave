@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::net::{IpAddr, SocketAddr};
-use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,7 +13,6 @@ use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tokio::time::Sleep;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 use crate::devices::{LinkMeta, LinkMsg, Registry};
@@ -575,7 +573,6 @@ async fn run_after_tls(
         return;
     };
 
-    let mut pair_timer: Option<Pin<Box<Sleep>>> = None;
     // Lives outside the loop: `select!` may drop the read future halfway through a line.
     let mut line_buf = Vec::new();
 
@@ -621,24 +618,8 @@ async fn run_after_tls(
                             break is_end(&e);
                         }
                     }
-                    Some(LinkMsg::StartPairTimer) => {
-                        let ends = Instant::now() + ctx.pair_timeout;
-                        pair_timer = Some(Box::pin(tokio::time::sleep_until(ends.into())));
-                        let mut registry = ctx.registry.borrow_mut();
-                        if let Some(device) = registry.devices.get_mut(&device_id) {
-                            device.request_ends = Some(ends);
-                        }
-                        registry.changes.mark(crate::changes::DEVICES);
-                    }
-                    Some(LinkMsg::StopPairTimer) => {
-                        pair_timer = None;
-                    }
                     Some(LinkMsg::Close) | None => break false,
                 }
-            }
-            () = wait_timer(&mut pair_timer) => {
-                pair_timer = None;
-                ctx.registry.borrow_mut().handle_pair_timeout(&device_id, link_id);
             }
         }
     };
@@ -654,13 +635,6 @@ async fn run_after_tls(
 fn is_end(e: &std::io::Error) -> bool {
     use std::io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
     matches!(e.kind(), UnexpectedEof | ConnectionReset | BrokenPipe)
-}
-
-async fn wait_timer(timer: &mut Option<Pin<Box<Sleep>>>) {
-    match timer {
-        Some(t) => t.as_mut().await,
-        None => std::future::pending().await,
-    }
 }
 
 #[cfg(test)]

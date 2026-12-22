@@ -101,7 +101,8 @@ to notice its end. Topics: `devices`, `files`, `clipboard`, `kvm`, `notification
 | This computer | `settings` answers and takes `name`, `look` (`system`, `light`, `dark`), `folder`, and from 06d on `startAtLogin` and `icon`. A new `name` is saved and counts from the next start of Deskweave; the answer has both names while they differ. |
 | Messages | `notifications` takes `"peek": true`: the list without moving the mark "since your last list", and with a `version` for each message. `reply`, `action` and `dismiss` take this `version` and are refused if the message has changed since. The window always does it this way; the rule for the CLI stays. |
 
-`IPC_VERSION` becomes 3. An unknown topic or field is ignored by both sides.
+`IPC_VERSION` becomes 3, and 4 with `confirm`: an older daemon ignores that word and pairs without our yes, so the
+window must not ask one to pair. The commands do not look at the version. An unknown topic or field is ignored by both sides.
 
 **What was copied last** is a record of its own, `current {kind, device, at}`, set for every change of the clipboard
 before any filter: also for a marked text, a text that is too large, something that is neither text nor image, and an
@@ -143,9 +144,8 @@ goes through all.
 - The name of this computer goes to the network, as today. More than 32 characters or a forbidden one is refused, not
   replaced in silence.
 - `pause` wins over everything, also over `allow` during a pause.
-- **A stranger who said yes first.** On the side that asked, the yes of the other one completes the pairing. After 05c
-  a new device may do nothing, so nothing is shared yet. "The codes differ" in the window sends `reject`, and `unpair`
-  if the pairing is already complete. Leaving the question, with Escape or by closing the window, counts as "differ".
+- **A stranger who said yes first.** The window asks with `"confirm": true`: their yes alone pairs nothing, and nothing
+  is saved before the user has said yes here too (`protocol.md`, "Pairing packet"). "The codes differ" sends `reject`. Leaving the question, with Escape or by closing the window, counts as "differ".
   The choices appear only after "Yes, the same" on this side.
 
 ## 06b: the window

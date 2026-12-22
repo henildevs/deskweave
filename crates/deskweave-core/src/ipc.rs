@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const IPC_VERSION: u32 = 3;
+/// 4: `pair` knows `confirm`. An older daemon ignores it, and pairs without our yes.
+pub const IPC_VERSION: u32 = 4;
 /// Without the line end. Large enough for the paths of some thousand files.
 pub const MAX_LINE: usize = 1024 * 1024;
 
