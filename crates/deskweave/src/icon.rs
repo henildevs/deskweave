@@ -529,7 +529,11 @@ impl Icon {
             _ => return None,
         };
         let reply = Message::method_return(&header);
-        let item = |id: i32| self.items.iter().find(|item| item.id == id);
+        // 0 is the menu itself.
+        let item = |id: i32| match id {
+            0 => Some(vec![("children-display", "submenu".into())]),
+            _ => (self.items.iter().find(|item| item.id == id)).map(Item::properties),
+        };
         let fields = match (of, header.member()?.as_str(), fields) {
             (PROPERTIES, "GetAll", [Value::Str(interface)]) => {
                 let all = Properties(self.properties(interface, path)?);
@@ -546,26 +550,23 @@ impl Icon {
             }
             (ITEM, "SecondaryActivate" | "ContextMenu" | "Scroll", _) => Vec::new(),
             (MENU, "GetLayout", [Value::I32(parent), ..]) => {
-                let (properties, children) = if *parent == 0 {
-                    let child = |i: &Item| layout(i.id, i.properties(), Vec::new());
-                    let top = vec![("children-display", "submenu".into())];
-                    (top, self.items.iter().map(child).collect())
-                } else {
-                    (item(*parent)?.properties(), Vec::new())
-                };
-                vec![self.revision.into(), layout(*parent, properties, children)]
+                let child = |i: &Item| layout(i.id, i.properties(), Vec::new());
+                let children = self.items.iter().filter(|_| *parent == 0).map(child);
+                let layout = layout(*parent, item(*parent)?, children.collect());
+                vec![self.revision.into(), layout]
             }
             (MENU, "GetGroupProperties", [Value::Array(ids), _]) => {
-                let wanted = |i: &&Item| ids.is_empty() || ids.contains(&i.id.into());
-                let items = self.items.iter().filter(wanted);
-                let items = items.map(|i| structure(vec![i.id.into(), dict(i.properties())]));
+                let all = std::iter::once(0).chain(self.items.iter().map(|i| i.id));
+                let wanted = all.filter(|id| ids.is_empty() || ids.contains(&(*id).into()));
+                let items = wanted.filter_map(|id| Some((id, item(id)?)));
+                let items = items.map(|(id, all)| structure(vec![id.into(), dict(all)]));
                 vec![array(
                     <(i32, HashMap<&str, Value>)>::SIGNATURE,
                     items.collect(),
                 )]
             }
             (MENU, "GetProperty", [Value::I32(id), Value::Str(name)]) => {
-                let mut all = item(*id)?.properties().into_iter();
+                let mut all = item(*id)?.into_iter();
                 vec![variant(all.find(|p| p.0 == name.as_str())?.1)]
             }
             (MENU, "Event", event @ [Value::I32(_), Value::Str(_), ..]) => {

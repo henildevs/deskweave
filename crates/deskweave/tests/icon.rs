@@ -385,6 +385,40 @@ fn the_menu_turns_everything_off_and_on_again() {
     assert!(!paused());
 }
 
+/// The library of GNOME and others asks for the menu itself too, which is number 0.
+#[test]
+fn each_part_of_the_menu_can_be_asked_for() {
+    let desktop = Desktop::without_service();
+    let _daemon = DaemonGuard::start(options(&desktop));
+    let panel = Panel::start(&desktop);
+    let quit = panel.wait_for_item(QUIT);
+    let group = |ids: &[i32]| {
+        let answer = panel.call(
+            MENU_PATH,
+            MENU,
+            "GetGroupProperties",
+            &(ids, Vec::<&str>::new()),
+        );
+        let answer = answer.expect("an answer").body().deserialize();
+        let items: Vec<(i32, HashMap<String, OwnedValue>)> = answer.expect("items");
+        items
+    };
+    let some = group(&[0, quit, 77]);
+    assert_eq!((some.len(), some[0].0, some[1].0), (2, 0, quit));
+    assert_eq!(text(&some[0].1, "children-display"), "submenu");
+    assert_eq!(text(&some[1].1, "label"), QUIT);
+    assert_eq!(group(&[]).len(), panel.items().len() + 1);
+    let one = |id: i32, name: &str| {
+        let answer = panel.call(MENU_PATH, MENU, "GetProperty", &(id, name))?;
+        answer.body().deserialize::<OwnedValue>()
+    };
+    let shown = String::try_from(one(0, "children-display").expect("it"));
+    assert_eq!(shown.expect("a text"), "submenu");
+    let label = String::try_from(one(quit, "label").expect("it"));
+    assert_eq!(label.expect("a text"), QUIT);
+    one(77, "label").expect_err("there is none");
+}
+
 /// A copy of the daemon with a window next to it, that notes each start.
 fn with_window(desktop: &Desktop) -> (DaemonGuard, PathBuf) {
     let tmp = DaemonGuard::new_temp();
