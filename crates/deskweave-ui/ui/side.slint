@@ -12,6 +12,7 @@ export component PartView inherits VerticalLayout {
     // While connecting the buttons stand at the bottom, at the same height in both halves.
     in property <bool> pinned;
     spacing: gap;
+    alignment: pinned && part.presses.length == 0 ? start : stretch;
     VerticalLayout {
         alignment: start;
         spacing: 7px;
@@ -20,8 +21,9 @@ export component PartView inherits VerticalLayout {
             ink: root.ink.text;
             wrap: word-wrap;
             font-size: root.title-size;
+            font-family: "Deskweave Headings";
             font-weight: 750;
-            letter-spacing: -0.02 * self.font-size;
+            letter-spacing: -0.03 * self.font-size;
             line-height-factor: 0.755;
         }
         if root.part.text != "": Words { text: root.part.text; ink: root.ink.second; wrap: word-wrap; }
@@ -54,7 +56,6 @@ export component PartView inherits VerticalLayout {
             for press in root.part.presses: Button { press: press; ink: root.ink; }
         }
     }
-    if pinned && part.presses.length == 0: Rectangle { vertical-stretch: 1; }
 }
 
 // The side of the window in the colour of the open device. In a narrow window it is the whole window.

@@ -21,12 +21,13 @@ component Art inherits Rectangle {
         Words {
             x: root.m;
             // The signs stand on their line; what the font keeps free below them does not count.
-            y: parent.height - (root.narrow ? 16px : 20px) - self.font-metrics.ascent;
+            y: parent.height - (root.narrow ? 16px : 20px) - self.font-metrics.ascent - 0.02 * self.font-size;
             text: root.part.code;
             ink: white;
             font-size: root.code-size;
+            font-family: "Deskweave Headings";
             font-weight: 750;
-            letter-spacing: 0.01 * self.font-size;
+            letter-spacing: -0.01 * self.font-size;
         }
     }
     if part.pointer: Pointer {
