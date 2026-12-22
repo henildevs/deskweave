@@ -569,13 +569,9 @@ fn cmd_choice(
         if let Some(words) = entry["notThere"].as_array()
             && words.contains(&json!(w.word))
         {
-            let there = match w.word {
-                "control" => "be-controlled",
-                "be-controlled" => "control",
-                same => same,
-            };
             println!(
-                "    {name} does not allow this yet. Allow it there too, with the word {there}."
+                "    {name} does not allow this yet. {}",
+                what_to_do_there(&entry, w.word)
             );
         }
         if w.word == "control" {
@@ -589,6 +585,17 @@ fn cmd_choice(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Another program than Deskweave has no words.
+fn what_to_do_there(dev: &Value, word: &str) -> String {
+    let there = match word {
+        _ if PHONES.contains(&text(dev, "type")) => return "Allow it there too.".to_owned(),
+        "control" => "be-controlled",
+        "be-controlled" => "control",
+        same => same,
+    };
+    format!("If it has Deskweave, allow it there too, with the word {there}.")
 }
 
 /// What was taken away: a word if nothing of it is left, else the ID.
@@ -1371,6 +1378,13 @@ mod tests {
             denied(&entry, &["kvm-send", "files-send"]),
             [files, control]
         );
+    }
+
+    #[test]
+    fn a_phone_is_told_no_word() {
+        let hint = |kind: &str| what_to_do_there(&json!({ "type": kind }), "control");
+        assert_eq!(hint("phone"), "Allow it there too.");
+        assert!(hint("laptop").ends_with("with the word be-controlled."));
     }
 
     #[test]
