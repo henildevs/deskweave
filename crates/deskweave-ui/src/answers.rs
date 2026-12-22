@@ -278,6 +278,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             emergency: ended["why"] == "emergency"
                 && ended["device"] == id
                 && !is_on(device, "control"),
+            turning_off: false,
             problem: problem(all, device),
             id,
         }

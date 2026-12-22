@@ -57,6 +57,8 @@ pub struct Device {
     pub last: String,
     /// The emergency keys ended it, and nothing was turned on again since.
     pub emergency: bool,
+    /// The switch that works is on its way to off.
+    pub turning_off: bool,
     /// What is wrong with this one, if it is here.
     pub problem: Option<Problem>,
 }
@@ -476,6 +478,7 @@ fn one(known: &Known, device: &Device) -> Part {
                     ..Press::default()
                 },
                 text: match state {
+                    Switch::Working if device.turning_off => w::TURNING_OFF.into(),
                     Switch::Working => w::TURNING_ON.into(),
                     Switch::Stopping => w::TURNING_OFF.into(),
                     Switch::Half => w::on_there(&device.name).into(),

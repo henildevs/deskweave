@@ -81,7 +81,8 @@ pub fn choose(folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
             let paths = shown.URLs().into_iter().filter_map(|url| url.path());
             chosen.extend(paths.map(|path| path.to_string().into()));
         }
-        then(Ok(chosen));
+        // The sizes are read next, and the disk may sleep: not here, where the window lives.
+        std::thread::spawn(move || then(Ok(chosen)));
     }));
 }
 

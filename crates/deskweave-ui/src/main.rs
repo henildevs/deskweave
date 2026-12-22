@@ -36,6 +36,8 @@ const LINK_AGAIN: Duration = Duration::from_secs(3);
 struct Busy {
     id: String,
     word: String,
+    /// It is being turned off.
+    off: bool,
     /// What the other side allowed before.
     they: Value,
     /// None while it works. Then the device counts as connected until here.
@@ -924,6 +926,7 @@ impl Desk {
         let word = word.to_owned();
         let of = (id.clone(), word.clone());
         self.busy.push(Busy {
+            off: wanted == "off",
             id,
             word,
             they,
@@ -1034,9 +1037,11 @@ impl Desk {
         let mut known = answers::known(&all, now);
         known.devices.retain(|d| !self.hidden.contains(&d.id));
         for busy in self.busy.iter().filter(|b| b.until.is_none()) {
-            let device = known.devices.iter_mut().find(|d| d.id == busy.id);
-            let choices = device.into_iter().flat_map(|d| &mut d.choices);
-            for choice in choices.filter(|c| c.0 == busy.word) {
+            let Some(device) = known.devices.iter_mut().find(|d| d.id == busy.id) else {
+                continue;
+            };
+            for choice in device.choices.iter_mut().filter(|c| c.0 == busy.word) {
+                device.turning_off = busy.off;
                 choice.1 = Switch::Working;
             }
         }
@@ -1417,6 +1422,7 @@ mod tests {
         let mut desk = desk(Step::Looking, device);
         desk.open = Open::Device("b".into());
         desk.act(Act::Choice, "files off");
+        assert!(desk.known().devices[0].turning_off);
         let there = &mut desk.all["devices"]["devices"][0];
         (there["connected"], there["theyAllow"]) = (json!(false), Value::Null);
         desk.act(Act::Choice, "clipboard off");
@@ -1534,6 +1540,7 @@ mod tests {
             "connected": false, "offers": ["files"], "features": { "files-send": "on" } });
         let mut desk = desk(Step::Add, device);
         let busy = |until| Busy {
+            off: false,
             id: "b".into(),
             word: "files".into(),
             they: json!(["files-send"]),
