@@ -18,10 +18,8 @@ trap cleanup EXIT
 # Never touch the desktop of whoever runs this.
 unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS XDG_SESSION_TYPE
 
-run_test() {  # run_test <test file>
-  cargo test -p deskweave --test "$1" --locked -- --nocapture --test-threads=1
-}
-export -f run_test
+desktop_test=(cargo test -p deskweave --locked)
+one_at_a_time=(-- --nocapture --test-threads=1)
 cargo test -p deskweave --test clipboard --test kvm --locked --no-run
 
 printf 'xwayland disable\noutput * resolution 640x480\n' > "${OUT}/sway.conf"
@@ -50,12 +48,12 @@ group() {  # group <name> <command...>
   pids+=($!)
 }
 group clipboard-x11 env DESKWEAVE_TEST_CLIPBOARD=x11 \
-  xvfb-run -n 91 bash -c 'run_test clipboard'
+  xvfb-run -n 91 "${desktop_test[@]}" --test clipboard "${one_at_a_time[@]}"
 group kvm-x11 env DESKWEAVE_TEST_KVM=x11 \
-  xvfb-run -n 92 -s "-screen 0 640x480x24" bash -c 'run_test kvm'
+  xvfb-run -n 92 -s "-screen 0 640x480x24" "${desktop_test[@]}" --test kvm "${one_at_a_time[@]}"
 group wayland env XDG_RUNTIME_DIR="$OUT" WAYLAND_DISPLAY="$WL_SOCK" SWAYSOCK="$SWAY_SOCK" \
   DESKWEAVE_TEST_CLIPBOARD=wayland DESKWEAVE_TEST_KVM=wayland \
-  bash -c 'run_test clipboard && run_test kvm'
+  "${desktop_test[@]}" --test clipboard --test kvm "${one_at_a_time[@]}"
 
 failed=0
 for i in "${!pids[@]}"; do
