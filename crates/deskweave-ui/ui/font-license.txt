@@ -1,13 +1,43 @@
-font.ttf
-  Mona Sans 2.001, unchanged. From https://github.com/github/mona-sans, tag v2.0.27,
-  googlefonts/variable/MonaSans[wdth,wght].ttf
+font.ttf, "Deskweave Text", and headings.ttf, "Deskweave Headings"
+  Modified versions of Mona Sans 2.001, with names of their own, because the licence reserves the
+  name "Mona". The outlines are unchanged.
+  font.ttf: only the normal width (100); all weights.
+  headings.ttf: one cut, width 112 and weight 750, with digits of one width in place of the usual ones.
+  In both, the features for other forms of letters are left out. All 546 characters are there.
+  SHA-256 ee8f9ed8a26b7b0cb9c514c59be6ca96eaba373e990f677df0f16a996395af3a  font.ttf
+  SHA-256 5264c42ec0e7929ee1b694ba9a25d5bbf9ced85641a56a60aeb4ab41971cd7f9  headings.ttf
+
+The original
+  https://github.com/github/mona-sans, tag v2.0.27, googlefonts/variable/MonaSans[wdth,wght].ttf
   SHA-256 54e36a01c4c0e304b00a50effb4780867a18358bed460b636a4c83634d399511
 
-headings.ttf
-  A modified version: one cut of font.ttf, made with fontTools (width 112, weight 750, and digits
-  of one width in place of the usual ones). Its name is "Deskweave Headings", because the licence
-  reserves the name "Mona".
-  SHA-256 bbddb93c89cfadb982ed74db90e9b84df9bdde6b0613e9744f9a50d1b922e219
+How they were made: python3 this.py 'MonaSans[wdth,wght].ttf', with fonttools 4.69.1
+
+  import io, sys
+  from fontTools import subset
+  from fontTools.ttLib import TTFont
+  from fontTools.varLib.instancer import instantiateVariableFont
+
+  def make(file, name, axes):
+      cut = io.BytesIO()
+      instantiateVariableFont(TTFont(sys.argv[1], recalcTimestamp=False), axes).save(cut)
+      font = TTFont(cut, recalcTimestamp=False)
+      if name == "Deskweave Headings":  # digits of one width
+          digits = {c: g + ".tf" for c, g in font.getBestCmap().items() if 48 <= c <= 57}
+          for table in font["cmap"].tables:
+              table.cmap.update(digits)
+      keep = subset.Options(layout_features=["ccmp", "kern", "liga", "locl", "mark", "mkmk"], notdef_outline=True)
+      small = subset.Subsetter(keep)
+      small.populate(unicodes=font.getBestCmap())
+      small.subset(font)
+      names = font["name"]
+      names.names = [n for n in names.names if n.nameID in (0, 5, 13, 14)]
+      for number, text in {1: name, 2: "Regular", 4: name, 6: name.replace(" ", ""), 16: name, 17: "Regular"}.items():
+          names.setName(text, number, 3, 1, 0x409)
+      font.save(file)
+
+  make("font.ttf", "Deskweave Text", {"wdth": 100})
+  make("headings.ttf", "Deskweave Headings", {"wdth": 112, "wght": 750})
 
 The licence of both:
 
