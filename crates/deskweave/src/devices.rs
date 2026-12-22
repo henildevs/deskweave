@@ -616,6 +616,14 @@ impl Registry {
         }
     }
 
+    /// The user tries again, maybe with the clock put right.
+    pub fn forget_clocks(&mut self) {
+        for device in self.devices.values_mut() {
+            device.clocks_differ = false;
+        }
+        self.changes.mark(changes::DEVICES);
+    }
+
     /// The menus of the file managers show the names.
     pub fn renamed(&self) {
         if let Some(tx) = &self.files_tx {

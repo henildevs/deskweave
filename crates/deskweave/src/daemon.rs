@@ -1270,6 +1270,7 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
         "connect" => (answer(req.id, connect_command(req, &app).await), false),
         "device" => (answer(req.id, device_command(req, &app)), false),
         "refresh" => {
+            app.link_ctx.registry.borrow_mut().forget_clocks();
             let targets = current_targets(&app);
             let n =
                 discovery::announce(&app.udp_socket, &app.link_ctx, app.tcp_port, &targets).await;

@@ -122,6 +122,11 @@ fn a_watcher_hears_of_a_request_that_ran_out() {
     peer.send(&Packet::pair_request(packet::now_secs() - 4000));
     watcher.hears("devices");
     assert_eq!(device()["why"], "clock");
+    call(&daemon, "refresh", json!({})).expect("tried again");
+    watcher.hears("devices");
+    assert_eq!(device()["why"], json!(null));
+    peer.send(&Packet::pair_request(packet::now_secs() - 4000));
+    wait_until("they still differ", || device()["why"] == "clock");
     peer.send(&Packet::pair_request(packet::now_secs()));
     wait_until("a good request takes it back", || {
         device()["pair_state"] == "requested_by_peer" && device()["why"].is_null()
