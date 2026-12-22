@@ -261,6 +261,11 @@ impl ClipboardController {
         self.start_backend(link_ctx);
     }
 
+    /// What was copied until now goes to nobody any more.
+    pub fn forget(&self) {
+        self.sync.borrow_mut().forget();
+    }
+
     /// Ends all images on their way, from and to every device, and waits for that.
     pub async fn end_transfers(&self) {
         self.transfers.stop().await;

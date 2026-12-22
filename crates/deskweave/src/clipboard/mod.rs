@@ -208,11 +208,16 @@ impl Sync {
     pub fn set_sync(&mut self, enabled: bool) {
         self.sync = enabled;
         if !enabled {
-            self.last = None;
-            self.last_image = None;
-            self.last_change_ms = 0;
-            self.forget_current();
+            self.forget();
         }
+    }
+
+    /// What was copied until now goes to nobody any more.
+    pub fn forget(&mut self) {
+        self.last = None;
+        self.last_image = None;
+        self.last_change_ms = 0;
+        self.forget_current();
     }
 
     /// Nobody looks at the clipboard from here on.
@@ -798,6 +803,9 @@ mod tests {
         assert_eq!(pkt.body_str("content"), Some("clip-text"));
         assert_eq!(pkt.body_i64("timestamp"), Some(12345));
 
+        s.forget();
+        assert!(s.on_link().is_none());
+        assert!(s.on_local_change("clip-text", false, 12346).is_some());
         s.set_sync(false);
         assert!(s.on_link().is_none());
     }

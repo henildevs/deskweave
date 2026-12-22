@@ -453,7 +453,7 @@ async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reason>, 
         registry.trust.iter().map(|d| d.device_id.clone()).collect()
     };
     let ids: Vec<&'static str> = features::FEATURES.iter().map(|f| f.id).collect();
-    let change = |_: &mut Registry| {
+    let change = |_registry: &mut Registry| {
         let mut config = app.features.stored();
         config.paused = paused;
         let mut notes = Vec::new();
@@ -461,6 +461,12 @@ async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reason>, 
             notes.push(not_saved(!paused, &e.0)?);
         }
         app.features.store(config);
+        // If it is on again before the modules hear of it, what was copied meanwhile must not go out.
+        #[cfg(feature = "clipboard")]
+        {
+            app.clipboard.forget();
+            _registry.changes.mark(changes::CLIPBOARD);
+        }
         Ok(notes)
     };
     change_rights(app, &devices, &ids, !paused, &change).await
@@ -869,7 +875,9 @@ async fn pause_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value, 
     let on = req.args.get("on").and_then(Value::as_bool);
     let on = on.ok_or_else(|| Refusal(ErrorCode::BadArgs, missing("on"), None))?;
     let warning = set_paused(app, on).await?;
-    Ok(with_warning(json!({ "paused": on }), warning))
+    // Somebody may have changed it again while this waited.
+    let paused = app.features.is_paused();
+    Ok(with_warning(json!({ "paused": paused }), warning))
 }
 
 /// The `send` command: sends files and links to one device.
