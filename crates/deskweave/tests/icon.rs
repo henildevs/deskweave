@@ -10,11 +10,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
 
-use common::desktop::{Desktop, ask_bus, connect, runtime};
+use common::desktop::{Desktop, During, PLASMA, ask_bus, connect, runtime};
 use common::peer::*;
 use common::watcher::Watcher;
 use common::{DAEMON_BIN, DaemonGuard, DaemonOptions, wait_until};
+use deskweave::packet::{self, Packet};
 use serde_json::json;
 use tokio::runtime::Runtime;
 use zbus::zvariant::{DynamicType, ObjectPath, OwnedValue, Value};
@@ -334,8 +337,6 @@ fn a_transfer_can_be_stopped_in_the_menu() {
 #[test]
 #[cfg(feature = "files")]
 fn a_batch_that_stays_away_is_no_longer_on_its_way() {
-    use deskweave::packet::{self, Packet};
-
     let desktop = Desktop::without_service();
     let mut options = options(&desktop);
     let gap = ("DESKWEAVE_FILES_BATCH_GAP_MS", "2000".to_owned());
@@ -428,6 +429,82 @@ fn without_a_bus_it_is_silent() {
     let count = || daemon.stderr_text().matches("no icon in the panel").count();
     wait_until("it says so", || count() == 1);
     let _peer = RawLinkPeer::connect_and_pair(&daemon, &"c".repeat(32), "Desk");
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    thread::sleep(Duration::from_millis(600));
     assert_eq!(count(), 1);
+}
+
+/// A device that wants to connect. The daemon takes one call in 500 ms.
+fn ask(daemon: &DaemonGuard, id: &str, name: &str) -> RawLinkPeer {
+    thread::sleep(Duration::from_millis(600));
+    let id = id.repeat(32);
+    let cert = make_cert_with_cn(&id);
+    let peer = RawLinkPeer::connect(daemon, &id, name, common::capabilities(), cert);
+    peer.send(&Packet::pair_request(packet::now_secs()));
+    peer
+}
+
+/// A little longer than the time between two pop-ups.
+const TURN: Duration = Duration::from_millis(10_500);
+
+#[test]
+fn who_wants_to_connect_is_shown_once_and_look_opens_the_window() {
+    let desktop = Desktop::start(PLASMA);
+    let (daemon, log) = with_window(&desktop);
+    let peer = ask(&daemon, "a", "De<b>sk\u{202e}");
+    let shown = desktop.wait_for(1);
+    let title = "A computer that calls itself \u{201c}Debsk\u{201d} wants to connect";
+    assert_eq!((&*shown.app, &*shown.title), ("Deskweave", title));
+    let body = "Compare the code in Deskweave before you accept.";
+    assert_eq!(shown.body, body);
+    assert_eq!(shown.actions, ["look", "Look"], "and no yes");
+    assert!(shown.resident);
+
+    // Only a press of this button on this pop-up, told by the service itself, counts.
+    let starts = || fs::read_to_string(&log).unwrap_or_default().lines().count();
+    thread::sleep(Duration::from_millis(300));
+    desktop.press(shown.id + 1, "look");
+    desktop.press(shown.id, "default");
+    desktop.press_from_another_program(shown.id, "look");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(starts(), 0);
+    desktop.press(shown.id, "look");
+    wait_until("the window", || starts() == 1);
+    wait_until("it is closed", || desktop.closed() == [shown.id]);
+    thread::sleep(TURN);
+    assert_eq!(desktop.shown().len(), 1, "the same request again");
+    drop(peer);
+}
+
+#[test]
+fn requests_cannot_fill_the_screen() {
+    let desktop = Desktop::start(PLASMA);
+    let daemon = DaemonGuard::start(options(&desktop));
+    let first = ask(&daemon, "a", "One");
+    let shown = desktop.wait_for(1);
+    assert!(shown.actions.is_empty(), "there is no window to open");
+    assert_eq!(shown.body, "To see the code, type:  deskweave devices");
+    let _others = ["b", "c"].map(|id| ask(&daemon, id, "Another"));
+    thread::sleep(TURN);
+    assert_eq!(desktop.shown().len(), 1, "one at a time");
+    // The request is over, and so is its pop-up.
+    drop(first);
+    let second = desktop.wait_for(2);
+    assert_eq!(desktop.closed(), [shown.id]);
+    desktop.close(second.id, 2);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(desktop.shown().len(), 2, "too soon");
+}
+
+/// Another program answers in place of the notification service, and says that "Look" was pressed.
+#[test]
+fn an_answer_that_is_not_from_the_service_opens_nothing() {
+    let desktop = Desktop::start(PLASMA);
+    let (daemon, log) = with_window(&desktop);
+    desktop.during(During::Forge);
+    let _peer = ask(&daemon, "a", "Desk");
+    let shown = desktop.wait_for(1);
+    thread::sleep(Duration::from_millis(500));
+    desktop.press(shown.id, "look");
+    thread::sleep(Duration::from_millis(300));
+    assert!(!log.exists());
 }

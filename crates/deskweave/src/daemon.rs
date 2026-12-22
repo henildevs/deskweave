@@ -1264,7 +1264,18 @@ fn icon_view(app: &AppState) -> Option<icon::View> {
     let name = |id: &str| registry.shown_name(id).unwrap_or("?").to_owned();
     let here = registry.devices.values();
     let here = here.filter(|device| device.paired && device.link.is_some());
+    let requests = registry.devices.values();
+    let requests = requests.filter(|d| d.pairing.state() == PairState::RequestedByPeer);
+    let requests = requests.map(|device| icon::Request {
+        key: (
+            device.id.clone(),
+            device.pairing.pending_code().unwrap_or_default().to_owned(),
+        ),
+        name: device.name.clone(),
+        is_phone: features::PHONES.contains(&&*device.device_type),
+    });
     let mut view = icon::View {
+        requests: requests.collect(),
         paused: app.features.is_paused(),
         connected: here.map(|device| name(&device.id)).collect(),
         window: window_program().is_some(),

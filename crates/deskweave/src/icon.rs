@@ -2,9 +2,11 @@
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/traymenu.js
 
 //! The icon in the Linux panel (`org.kde.StatusNotifierItem`) and its menu
-//! (`com.canonical.dbusmenu`), on a D-Bus connection of their own.
+//! (`com.canonical.dbusmenu`), on a D-Bus connection of their own. Over the same one goes the pop-up
+//! when somebody wants to connect.
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 use log::info;
@@ -24,11 +26,19 @@ const MENU_PATH: &str = "/MenuBar";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// It knows all icons, and the panels ask it.
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
-const RULE: &str = "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',\
-                    arg0='org.kde.StatusNotifierWatcher'";
+const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
+const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
+const RULES: [&str; 2] = [
+    "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',\
+     arg0='org.kde.StatusNotifierWatcher'",
+    "type='signal',sender='org.freedesktop.Notifications',\
+     interface='org.freedesktop.Notifications'",
+];
 /// Many changes at once are one new look.
 const PAUSE: Duration = Duration::from_millis(250);
 const MAX_STOPS: usize = 8;
+/// So that nobody in the network can fill the screen.
+const BETWEEN_POP_UPS: Duration = Duration::from_secs(10);
 
 /// What there is to see.
 #[derive(Default)]
@@ -42,6 +52,15 @@ pub struct View {
     pub moving: Vec<(u64, String, bool)>,
     /// Whether there is a window to open.
     pub window: bool,
+    /// Those who want to connect now.
+    pub requests: Vec<Request>,
+}
+
+pub struct Request {
+    /// The ID of the device and the code: another request has another code.
+    pub key: (String, String),
+    pub name: String,
+    pub is_phone: bool,
 }
 
 /// What the user wants.
@@ -197,8 +216,13 @@ async fn show(
         view: View::default(),
         items: Vec::new(),
         revision: 0,
+        pop_up: None,
+        told: Vec::new(),
+        last_pop_up: None,
     };
-    icon.send(to_bus("AddMatch", &RULE)).await?;
+    for rule in RULES {
+        icon.send(to_bus("AddMatch", &rule)).await?;
+    }
     let mut changed = changes.subscribe();
     let mut next_look = Instant::now();
     let mut is_known = false;
@@ -209,6 +233,7 @@ async fn show(
                 let _ = changed.changed().await;
             }
         };
+        let turn = icon.next_pop_up();
         tokio::select! {
             message = dbus::next(&mut icon.stream) => {
                 for wish in icon.read(&message?).await? {
@@ -224,6 +249,8 @@ async fn show(
                 }
                 next_look = Instant::now() + PAUSE;
             }
+            () = tokio::time::sleep_until(turn.unwrap_or_else(Instant::now).into()),
+                if turn.is_some() => icon.show_pop_up().await?,
         }
     }
 }
@@ -234,6 +261,21 @@ struct Icon {
     items: Vec<Item>,
     /// Of the menu.
     revision: u32,
+    pop_up: Option<PopUp>,
+    /// The requests that had their pop-up.
+    told: Vec<(String, String)>,
+    last_pop_up: Option<Instant>,
+}
+
+/// The one on the screen.
+struct PopUp {
+    request: (String, String),
+    /// Of our last call for it.
+    serial: NonZeroU32,
+    /// Its number, and the unique name of the program that shows it.
+    shown: Option<(u32, String)>,
+    /// That program is the notification service.
+    is_sure: bool,
 }
 
 impl Icon {
@@ -275,11 +317,99 @@ impl Icon {
             let signal = signal.and_then(|s| s.build(&(self.revision, 0i32)));
             self.send(signal).await?;
         }
+        let waits = |key: &(String, String)| self.view.requests.iter().any(|r| r.key == *key);
+        self.told.retain(waits);
+        if self.pop_up.as_ref().is_some_and(|p| !waits(&p.request)) {
+            self.close_pop_up().await?;
+        }
+        Ok(())
+    }
+
+    /// When the next request may show itself. One pop-up at a time.
+    fn next_pop_up(&self) -> Option<Instant> {
+        let is_new = |r: &Request| !self.told.contains(&r.key);
+        let waits = self.pop_up.is_none() && self.view.requests.iter().any(is_new);
+        let last = self.last_pop_up;
+        waits.then(|| last.map_or_else(Instant::now, |last| last + BETWEEN_POP_UPS))
+    }
+
+    /// There is no "Yes" in it: that is worth nothing before the user has seen the code.
+    async fn show_pop_up(&mut self) -> Result<(), Problem> {
+        let mut requests = self.view.requests.iter();
+        let Some(request) = requests.find(|r| !self.told.contains(&r.key)) else {
+            return Ok(());
+        };
+        let kind = if request.is_phone {
+            "phone"
+        } else {
+            "computer"
+        };
+        let name = &request.name;
+        let title = format!("A {kind} that calls itself \u{201c}{name}\u{201d} wants to connect");
+        let (body, actions) = if self.view.window {
+            let body = "Compare the code in Deskweave before you accept.";
+            (body, vec!["look", "Look"])
+        } else {
+            ("To see the code, type:  deskweave devices", Vec::new())
+        };
+        // Resident: else one click makes GNOME close all of ours.
+        let hints = HashMap::from([("urgency", Value::U8(1)), ("resident", true.into())]);
+        let arguments = ("Deskweave", 0u32, "", title, body, actions, hints, -1i32);
+        let notify = Message::method_call(NOTIFICATIONS_PATH, "Notify")
+            .and_then(|m| m.destination(NOTIFICATIONS)?.interface(NOTIFICATIONS))
+            .and_then(|m| m.build(&arguments));
+        self.told.push(request.key.clone());
+        self.last_pop_up = Some(Instant::now());
+        self.pop_up = notify.as_ref().ok().map(|notify| PopUp {
+            request: request.key.clone(),
+            serial: notify.primary_header().serial_num(),
+            shown: None,
+            is_sure: false,
+        });
+        self.send(notify).await
+    }
+
+    async fn close_pop_up(&mut self) -> Result<(), Problem> {
+        let Some((id, service)) = self.pop_up.take().and_then(|pop_up| pop_up.shown) else {
+            return Ok(());
+        };
+        let close = Message::method_call(NOTIFICATIONS_PATH, "CloseNotification")
+            .and_then(|m| m.with_flags(Flags::NoReplyExpected))
+            .and_then(|m| m.destination(service)?.interface(NOTIFICATIONS))
+            .and_then(|m| m.build(&id));
+        self.send(close).await
+    }
+
+    /// The answer to one of our two calls for the pop-up: its number, and then who the notification
+    /// service is. Any program can send an answer to the first one.
+    async fn read_answer(&mut self, message: &Message) -> Result<(), Problem> {
+        let (header, body) = (message.header(), message.body());
+        let sender = header.sender().map_or("", |s| s.as_str());
+        let Some(pop_up) = &mut self.pop_up else {
+            return Ok(());
+        };
+        if header.reply_serial() != Some(pop_up.serial) {
+            return Ok(());
+        }
+        let is_answer = message.message_type() == Type::MethodReturn;
+        if let Some((_, service)) = &pop_up.shown {
+            if sender == BUS_NAME {
+                pop_up.is_sure = is_answer && body.deserialize() == Ok(service.as_str());
+            }
+        } else if let (true, Ok(id)) = (is_answer, body.deserialize()) {
+            pop_up.shown = Some((id, sender.to_owned()));
+            if let Ok(ask) = to_bus("GetNameOwner", &NOTIFICATIONS) {
+                pop_up.serial = ask.primary_header().serial_num();
+                self.send(Ok(ask)).await?;
+            }
+        } else {
+            self.pop_up = None;
+        }
         Ok(())
     }
 
     /// Any program can send us anything.
-    async fn read(&self, message: &Message) -> Result<Vec<Press>, Problem> {
+    async fn read(&mut self, message: &Message) -> Result<Vec<Press>, Problem> {
         let header = message.header();
         let sender = header.sender().map(|s| s.as_str());
         let member = header.member().map_or("", |m| m.as_str());
@@ -291,6 +421,28 @@ impl Icon {
                 {
                     self.register().await?;
                 }
+                Ok(Vec::new())
+            }
+            Type::Signal => {
+                let shown = self.pop_up.as_ref().filter(|pop_up| pop_up.is_sure);
+                let shown = shown.and_then(|pop_up| pop_up.shown.as_ref());
+                let Some((id, _)) = shown.filter(|(_, service)| sender == Some(service)) else {
+                    return Ok(Vec::new());
+                };
+                let body = message.body();
+                if member == "ActionInvoked" && body.deserialize() == Ok((*id, "look")) {
+                    self.close_pop_up().await?;
+                    return Ok(vec![Press::Open]);
+                }
+                if member == "NotificationClosed"
+                    && body.deserialize::<(u32, u32)>().is_ok_and(|b| b.0 == *id)
+                {
+                    self.pop_up = None;
+                }
+                Ok(Vec::new())
+            }
+            Type::MethodReturn | Type::Error => {
+                self.read_answer(message).await?;
                 Ok(Vec::new())
             }
             Type::MethodCall => {
@@ -305,7 +457,6 @@ impl Icon {
                 }
                 Ok(wishes)
             }
-            _ => Ok(Vec::new()),
         }
     }
 
