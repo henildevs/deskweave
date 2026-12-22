@@ -58,15 +58,19 @@ fn bad_requests_change_nothing() {
 #[test]
 #[cfg(feature = "mdns")]
 fn mdns_turns_off_and_on_while_running() {
+    let port = common::free_udp_port();
     let d = DaemonGuard::start(DaemonOptions {
         mdns: true,
-        mdns_port: Some(common::free_udp_port()),
+        mdns_port: Some(port),
         ..DaemonOptions::default()
     });
     let running = || d.ipc_call("status", Map::new()).result.expect("status")["mdns"] == true;
     assert!(running());
     assert_eq!(cli(&d, "feature off mdns"), (true, "mdns off".to_owned()));
     assert!(!running());
+    common::wait_until("the mDNS socket is closed", || {
+        std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok()
+    });
     assert_eq!(state(&d, "mdns"), "off");
     assert_eq!(cli(&d, "feature on mdns"), (true, "mdns on".to_owned()));
     assert!(running());
@@ -115,6 +119,8 @@ fn turning_off_works_even_if_it_cannot_be_saved() {
         "{text}"
     );
     assert_eq!(state(&d, "clipboard"), "off");
+    let (ok, text) = cli(&d, "clipboard images off");
+    assert!(ok && text.contains("warning: "), "the old command: {text}");
     // Turning on is not worth a promise that is not kept.
     assert!(!cli(&d, "feature on clipboard").0);
     assert_eq!(state(&d, "clipboard"), "off");
@@ -130,10 +136,10 @@ fn a_policy_locks_features_off() {
         fs::create_dir(dir).expect("mkdir");
         fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    let saved = json!({ "mdns": false, "clipboard": { "sync": true }, "kvm": { "receive": true } });
+    let saved = json!({ "mdns": true, "clipboard": { "sync": true }, "kvm": { "receive": true } });
     fs::write(config.join("config.json"), saved.to_string()).expect("write config");
     let policy = policy.join("policy.json");
-    let off = json!({ "off": ["clipboard", "kvm-receive", "from-the-future"] });
+    let off = json!({ "off": ["mdns", "clipboard", "kvm-receive", "from-the-future"] });
     fs::write(&policy, off.to_string()).expect("write policy");
     fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
     let opts = DaemonOptions {
@@ -165,6 +171,7 @@ fn a_policy_locks_features_off() {
     assert!(list.contains("clipboard          locked off"), "{list}");
     let status = d.ipc_call("status", Map::new()).result.expect("status");
     assert_eq!(status["clipboard"]["sync"], false);
+    assert_eq!(status["mdns"], false);
     assert!(
         d.stderr_text()
             .contains("unknown feature: \"from-the-future\"")
@@ -172,6 +179,8 @@ fn a_policy_locks_features_off() {
 
     // Changing something else in the same section does not save the lock.
     assert!(cli(&d, "clipboard images off").0);
+    let status = d.ipc_call("status", Map::new()).result.expect("status");
+    assert_eq!(status["clipboard"]["sync"], false, "and does not start it");
     assert_eq!(d.stop().code(), Some(0));
     let text = fs::read_to_string(config.join("config.json")).expect("read config");
     let after: Value = serde_json::from_str(&text).expect("parse config");

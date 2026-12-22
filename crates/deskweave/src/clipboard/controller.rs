@@ -419,3 +419,30 @@ async fn run_clipboard_backend(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::payload::PayloadLimits;
+
+    #[tokio::test]
+    async fn stopping_ends_every_task_and_waits_for_it() {
+        let local = tokio::task::LocalSet::new();
+        let stopped = local.run_until(async {
+            let state = Rc::new(PayloadState::new(PayloadLimits::default()));
+            let ctrl = ClipboardController::new(identity::ClipboardConfig::default(), state);
+            let held = Rc::new(());
+            for tasks in [&ctrl.transfers, &ctrl.writes] {
+                let held = Rc::clone(&held);
+                tasks.spawn(async move {
+                    std::future::pending::<()>().await;
+                    drop(held);
+                });
+            }
+            tokio::task::yield_now().await;
+            ctrl.stop().await;
+            Rc::strong_count(&held)
+        });
+        assert_eq!(stopped.await, 1);
+    }
+}

@@ -128,6 +128,13 @@ mod tests {
     }
 
     #[test]
+    fn the_real_policy_belongs_to_root() {
+        let (path, owner) = location();
+        assert!(path.is_absolute() && path.ends_with("policy.json"));
+        assert_eq!(owner, 0);
+    }
+
+    #[test]
     fn nothing_there_allows_everything() {
         let (tmp, path, me) = setup();
         assert_eq!(read(&path, me), Ok(Policy::None));

@@ -115,6 +115,7 @@ listed to compile (for example `dl-libxcb`), stop and ask under Questions; do no
   `0600`, keeping every other field and unknown fields as they were), returns the new settings
   plus `"backend": "x11" | "wayland-ext" | "wayland-wlr" | "macos" | "none"` and, when `none`,
   `"reason"`. With no `args` it only returns them.
+  Since 05b, one request may not turn something on and something else off (`BadArgs`).
 - CLI: `deskweave clipboard` (prints `sync on|off, concealed items skipped|sent, backend <name>`),
   `deskweave clipboard on`, `deskweave clipboard off`.
 - `status` gains `"clipboard": {"sync": ..., "backend": ...}`.

@@ -1042,6 +1042,34 @@ fn turned_on_over_an_open_link() {
     d.stop();
 }
 
+#[test]
+fn commands_at_the_same_time_run_one_after_the_other() {
+    if require_mode("commands_at_the_same_time_run_one_after_the_other").is_none() {
+        return;
+    }
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut d = DaemonGuard::start(DaemonOptions::default());
+    let sync = |on: bool| {
+        d.ipc_call(
+            "clipboard",
+            Map::from_iter([("sync".to_owned(), json!(on))]),
+        )
+    };
+    for round in 0..20 {
+        assert!(sync(true).ok);
+        thread::scope(|s| {
+            s.spawn(|| sync(false));
+            s.spawn(|| sync(true));
+        });
+        let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+        let runs = status["backend"] != "none";
+        assert_eq!(status["sync"], runs, "round {round}: {status}");
+    }
+    d.stop();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn turning_off_and_on_leaks_nothing() {

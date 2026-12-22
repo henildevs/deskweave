@@ -214,6 +214,15 @@ fn network_change_macos_sees_loopback_alias_event() {
 
 #[test]
 fn mdns_sends_goodbye_ttl_zero_on_shutdown() {
+    expect_goodbye(|d| assert_eq!(d.stop().code(), Some(0)));
+}
+
+#[test]
+fn mdns_sends_goodbye_when_it_is_turned_off() {
+    expect_goodbye(|d| assert!(d.run_cli(&["feature", "off", "mdns"]).status.success()));
+}
+
+fn expect_goodbye(end: impl FnOnce(&mut DaemonGuard)) {
     let mdns_port = free_udp_port();
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).expect("create sock");
     sock.set_reuse_address(true).expect("reuseaddr");
@@ -237,8 +246,7 @@ fn mdns_sends_goodbye_ttl_zero_on_shutdown() {
     });
     let dev_id = d.device_id.clone();
 
-    let status = d.stop();
-    assert_eq!(status.code(), Some(0));
+    end(&mut d);
 
     let mut buf = [0u8; 4096];
     let deadline = Instant::now() + Duration::from_secs(5);
