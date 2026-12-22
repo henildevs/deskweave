@@ -687,3 +687,12 @@ fn main() -> ExitCode {
         [] => unreachable!("checked args.is_empty() above"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn terminal_codes_are_not_printed() {
+        let text = super::for_terminal("a\u{1b}[2J\r\u{9b}b\n\tc\u{e9}");
+        assert_eq!(text, "a?[2J??b\n\tc\u{e9}");
+    }
+}

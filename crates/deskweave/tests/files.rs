@@ -11,6 +11,7 @@ use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,21 +27,23 @@ type Tls = StreamOwned<ServerConnection, TcpStream>;
 /// A daemon that receives files, with room for two devices.
 struct Computer {
     daemon: DaemonGuard,
-    ports: u16,
+    /// Held from the start, so that no other program takes one.
+    listeners: [TcpListener; 2],
 }
 
 impl Computer {
     fn start(env: &[(&'static str, &str)]) -> Self {
-        let (ports, last) = pick_free_port_range(2);
+        let listeners = two_ports();
+        let port = |l: &TcpListener| Some(l.local_addr().expect("address").port());
         let daemon = DaemonGuard::start(DaemonOptions {
-            payload_port_min: Some(ports),
-            payload_port_max: Some(last),
+            payload_port_min: port(&listeners[0]),
+            payload_port_max: port(&listeners[1]),
             payload_timeout_ms: Some(1500),
             log_filter: Some("trace".to_owned()),
             env: env.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),
             ..Default::default()
         });
-        let computer = Self { daemon, ports };
+        let computer = Self { daemon, listeners };
         computer.cli(&["feature", "on", "files-receive"]);
         computer
     }
@@ -54,9 +57,8 @@ impl Computer {
 
     fn device(&self, n: u16) -> Device<'_> {
         let id = format!("{n}").repeat(32);
-        let port = self.ports + n;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("bind");
-        listener.set_nonblocking(true).expect("nonblocking");
+        let listener = self.listeners[usize::from(n)].try_clone().expect("clone");
+        let port = listener.local_addr().expect("address").port();
         Device {
             computer: self,
             peer: RawLinkPeer::connect_and_pair(&self.daemon, &id, "Phone"),
@@ -104,6 +106,21 @@ impl Computer {
     fn content(&self, name: &str) -> Vec<u8> {
         fs::read(self.downloads().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
     }
+}
+
+/// Two ports in a row.
+fn two_ports() -> [TcpListener; 2] {
+    let bind = |port| {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
+        listener.set_nonblocking(true).expect("nonblocking");
+        Some(listener)
+    };
+    let pair = || {
+        let first = bind(0)?;
+        let port = first.local_addr().ok()?.port();
+        Some([first, bind(port.checked_add(1)?)?])
+    };
+    (0..64).find_map(|_| pair()).expect("two free ports")
 }
 
 fn names_in(dir: &Path) -> Vec<String> {
@@ -590,6 +607,11 @@ fn only_old_partial_files_of_our_own_are_swept() {
     make("other.part", old);
     let link = downloads.join(".deskweave-bbbbbbbbbbbbbbbb.part");
     std::os::unix::fs::symlink(downloads.join("other.part"), &link).expect("link");
+    let age = Command::new("touch")
+        .args(["-h", "-t", "202001010000"])
+        .arg(&link)
+        .status();
+    assert!(age.expect("touch").success());
     computer.cli(&["feature", "off", "files-receive"]);
     computer.cli(&["feature", "on", "files-receive"]);
     let kept = [
@@ -630,7 +652,8 @@ fn a_long_transfer_needs_little_memory_and_no_lasting_thread() {
     wait_until("one thread", || status("Threads:") == 1);
     for _ in 0..32 {
         stream.write_all(&block).expect("send");
-        assert!(status("Threads:") <= 2);
+        // Two for the disk: the next job can start before the last thread is idle.
+        assert!(status("Threads:") <= 3);
     }
     finish(stream, b"");
     computer.wait_for("done");
@@ -650,14 +673,15 @@ fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
     let phone = computer.device(0);
     phone.announce_of(3, "a", 10);
     phone.announce_of(3, "empty", 0);
-    phone.announce_of(3, "b", 10);
+    let content = some_bytes(600_000); // three writes
+    phone.announce_of(3, "b", 600_000);
     let start = Instant::now();
     finish(phone.accept(), b"0123456789");
     // The sender waits less for its next file than one write of the first takes.
     let second = phone.accept();
     assert!(start.elapsed() < Duration::from_millis(500));
     answers_at_once(&computer);
-    finish(second, b"0123456789");
+    finish(second, &content);
     wait_until("the first file", || {
         computer.names().contains(&"a".to_owned())
     });
@@ -666,6 +690,85 @@ fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
         computer.names().contains(&"empty".into())
     });
     wait_until("all files", || computer.names() == ["a", "b", "empty"]);
+    assert!(computer.content("b") == content);
+}
+
+#[test]
+fn turning_off_waits_until_the_partial_file_is_gone() {
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "300")]);
+    let phone = computer.device(0);
+    phone.announce("a", 1000);
+    let _stream = phone.accept();
+    wait_until("a partial file", || !computer.names().is_empty());
+    computer.cli(&["feature", "off", "files-receive"]);
+    assert!(computer.names().is_empty());
+}
+
+/// A slow connection is fine, a silent one is not.
+#[test]
+fn only_silence_ends_a_transfer() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    phone.announce("slow", 10);
+    let mut stream = phone.accept();
+    for _ in 0..10 {
+        thread::sleep(Duration::from_millis(250)); // longer than the limit, all together
+        stream.write_all(b"x").expect("send");
+        stream.flush().expect("send");
+    }
+    finish(stream, b"");
+    computer.wait_for("done");
+
+    phone.announce("says nothing at all", 10);
+    let _stream = phone.accept_tcp();
+    let failed = computer.wait_for("failed");
+    assert_eq!(failed["error"], "the device did not answer");
+}
+
+#[test]
+fn only_the_ports_for_files_are_called() {
+    let computer = Computer::start(&[]);
+    let mut phone = computer.device(0);
+    phone.listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    phone.listener.set_nonblocking(true).expect("nonblocking");
+    phone.port = phone.listener.local_addr().expect("address").port();
+    phone.announce("other port", 10);
+    assert_eq!(computer.wait_for("failed")["error"], "no usable port");
+    assert!(phone.is_not_called());
+}
+
+#[test]
+fn devices_do_not_change_each_others_transfers() {
+    let computer = Computer::start(&[]);
+    let one = computer.device(0);
+    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
+    let two = computer.device(1);
+    one.announce_of(3, "one", 3);
+    let first = one.accept();
+    two.announce_of(3, "two", 3);
+    let mut second = two.accept();
+    wait_until("two transfers", || computer.transfers().len() == 2);
+    two.send(
+        packet::TYPE_SHARE_UPDATE,
+        json!({ "numberOfFiles": 2 }),
+        None,
+    );
+    two.sync();
+    let find = |device: &Device| {
+        let all = computer.transfers();
+        let mine = |t: &Value| t["device"] == device.peer.id.as_str() && t["kind"] == "file";
+        all.into_iter().find(mine).expect("a transfer")
+    };
+    assert_eq!(
+        (&find(&one)["files"], &find(&two)["files"]),
+        (&json!(3), &json!(2))
+    );
+    computer.cli(&["files", "cancel", &find(&two)["id"].to_string()]);
+    assert!(is_closed(&mut second.sock));
+    finish(first, b"one");
+    wait_until("the other file", || find(&one)["filesDone"] == 1);
+    assert_eq!(find(&two)["state"], "cancelled");
+    assert_eq!(computer.names(), ["one"]);
 }
 
 #[test]
@@ -812,7 +915,14 @@ fn files_that_would_fill_the_disk_are_refused() {
     let free = (200_u64 << 20).to_string();
     let computer = Computer::start(&[("DESKWEAVE_DISK_FREE_BYTES", &free)]);
     let phone = computer.device(0);
-    for size in [101 << 20, i64::MAX, (16 << 40) + 1, -2, i64::MIN] {
+    let too_big = "the file is too big";
+    for (size, error) in [
+        (101 << 20, "not enough free disk space"),
+        (i64::MAX, too_big),
+        ((16 << 40) + 1, too_big),
+        (-2, too_big),
+        (i64::MIN, too_big),
+    ] {
         let known = computer.transfers().len();
         phone.announce("big", size);
         let start = Instant::now();
@@ -824,7 +934,7 @@ fn files_that_would_fill_the_disk_are_refused() {
         wait_until("one more transfer", || {
             computer.transfers().len() == known + 1
         });
-        computer.wait_for("failed");
+        assert_eq!(computer.wait_for("failed")["error"], error, "{size}");
     }
     phone.announce("fits", 100 << 20);
     let mut stream = phone.accept();

@@ -21,7 +21,8 @@ use tempfile::TempDir;
 pub const DAEMON_BIN: &str = env!("CARGO_BIN_EXE_deskweaved");
 pub const CLI_BIN: &str = env!("CARGO_BIN_EXE_deskweave");
 pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
-pub const WAIT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Long, because it only matters when a test fails, or on a slow computer.
+pub const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct DaemonOptions {
     pub tcp_port: String,

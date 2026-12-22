@@ -943,6 +943,18 @@ fn incoming_and_no_echo() {
         !d.stderr_text().contains(sample),
         "daemon logged clipboard text"
     );
+
+    // A shared text goes to the clipboard too.
+    assert!(
+        d.run_cli(&["feature", "on", "files-receive"])
+            .status
+            .success()
+    );
+    let mut share = Packet::ping(None);
+    share.packet_type = "kdeconnect.share.request".to_owned();
+    share.body = Map::from_iter([("text".to_owned(), json!("shared"))]);
+    peer.send(&share);
+    wait_for_clipboard(&mode, "shared", Duration::from_secs(2));
     d.stop();
 }
 
