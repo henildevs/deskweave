@@ -69,6 +69,8 @@ not depend on that one: it looks where the pointer really is. The owner's try by
   tap in it. It has no commands and no state of its own. To end both: turn the tap off,
   invalidate its source and wake the loop. A loop without a source ends by itself, and then its thread
   invalidates the tap, when no callback can run any more.
+- **Nobody listens to a tap that has ended.** The system may call it once more when the next one drives already, and
+  "turned off" would then give the mouse back in the middle of a push. So each tap knows whether it is over.
 - **The daemon's thread does everything else, in order:** creating and destroying taps, disconnecting,
   warping, hiding, showing, connecting. No request between threads, so no late start and no answer to
   wait for.
