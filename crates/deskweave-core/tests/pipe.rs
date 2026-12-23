@@ -5,7 +5,7 @@
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -182,20 +182,23 @@ fn clear_existing(path: &Path) -> Result<(), i32> {
     run(clear_existing_socket(path))
 }
 
+/// The window keeps its end open until it reads. That must not stop the next daemon.
 #[test]
 fn when_the_daemon_ends_the_name_is_free() {
     let path = name("ends");
-    let daemon = daemon(&path, false);
+    let first = daemon(&path, false);
+    let _never_reads = connect(&path);
     let mut pipe = connect(&path);
-    drop(daemon);
+    drop(first);
     assert_eq!(pipe.read(&mut [0; 8]).expect("the end"), 0);
-    drop(pipe);
     let start = Instant::now();
     while clear_existing(&path) != Ok(()) {
         assert!(start.elapsed() < LONG, "the name is still taken");
     }
     let error = Pipe::connect(&path).err().expect("nobody");
     assert_eq!(error.kind(), ErrorKind::NotFound);
+    let _next = daemon(&path, false);
+    says_again(&path, "the next one\n");
 }
 
 #[test]
@@ -217,7 +220,8 @@ fn foreign(path: &Path, rights: &str) -> impl Sized + use<> {
     };
     let runtime = runtime();
     let inside = runtime.enter();
-    let options = ServerOptions::new();
+    let mut options = ServerOptions::new();
+    options.reject_remote_clients(false);
     let attributes = (&raw mut attributes).cast();
     // SAFETY: `attributes` and the rights in it live until the call returns.
     let pipe = unsafe { options.create_with_security_attributes_raw(path, attributes) };
@@ -235,9 +239,99 @@ fn a_stolen_name_gets_no_word() {
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     assert_eq!(
         error.to_string(),
-        "the control pipe belongs to another user"
+        "another program has taken the control pipe"
     );
     assert!(run(async { UnixListener::bind(&path).is_err() }));
+}
+
+/// The way through the network, on the same computer.
+#[test]
+fn nobody_comes_in_through_the_network() {
+    let user = pipe::user().expect("user");
+    let open = |path: &Path| {
+        let path = path.to_string_lossy().replace(r"\\.\", r"\\localhost\");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path);
+        file.map(drop)
+    };
+    let path = name("remote");
+    let _daemon = daemon(&path, false);
+    let error = open(&path).expect_err("refused");
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{error}");
+    // The same way does lead into a pipe that does not refuse it.
+    let path = name("open-remote");
+    let _open = foreign(&path, &format!("D:P(A;;GA;;;{user})"));
+    open(&path).expect("open");
+}
+
+/// A program of the same user, but with "low integrity": a copy of this one.
+#[test]
+fn a_program_with_few_rights_is_refused_and_not_believed() {
+    const ME: &str = "a_program_with_few_rights_is_refused_and_not_believed";
+    let user = pipe::user().expect("user");
+    if let Ok(ours) = std::env::var("DESKWEAVE_TEST_FEW_RIGHTS") {
+        for (read, write) in [(true, false), (false, true), (true, true)] {
+            let mut way = std::fs::OpenOptions::new();
+            let error = way
+                .read(read)
+                .write(write)
+                .open(&ours)
+                .expect_err("refused");
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{error}");
+        }
+        let rights = format!("O:{user}D:P(A;;GA;;;{user})");
+        let _taken = foreign(Path::new(&format!("{ours}-taken")), &rights);
+        println!("\nready");
+        let _ = std::io::stdin().read(&mut [0]); // until the test ends
+        return;
+    }
+    let copy =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("few-{}.exe", std::process::id()));
+    std::fs::copy(std::env::current_exe().expect("this"), &copy).expect("copy");
+    let mut icacls = Command::new("icacls");
+    let lower = icacls
+        .arg(&copy)
+        .args(["/setintegritylevel", "low"])
+        .output();
+    assert!(lower.expect("icacls").status.success());
+
+    let path = name("few");
+    let _daemon = daemon(&path, false);
+    let mut program = Command::new(&copy);
+    let program = program.args(["--exact", ME, "--nocapture"]);
+    let program = program.env("DESKWEAVE_TEST_FEW_RIGHTS", &path);
+    let mut program = program
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start");
+    let mut lines = BufReader::new(program.stdout.take().expect("stdout")).lines();
+    let is_ready = lines.any(|line| line.is_ok_and(|line| line == "ready"));
+    let taken = format!("{}-taken", path.display());
+    let believed = Pipe::connect(taken).err().map(|e| e.kind());
+    drop(program.stdin.take());
+    let ended = program.wait().expect("wait");
+    std::fs::remove_file(&copy).expect("remove");
+    assert!(is_ready && ended.success(), "it did get in");
+    assert_eq!(believed, Some(ErrorKind::PermissionDenied));
+}
+
+/// As with `deskweave stop`: the answer waits for a client that is slow.
+#[test]
+fn the_last_answer_arrives_after_the_daemon_is_gone() {
+    let path = name("last");
+    let mut pipe = run(async {
+        let mut listener = UnixListener::bind(&path).expect("bind");
+        let pipe = connect(&path);
+        let (mut stream, ()) = listener.accept().await.expect("accept");
+        stream.write_all(&[b'x'; 10_000]).await.expect("write");
+        pipe
+    });
+    let mut all = Vec::new();
+    pipe.read_to_end(&mut all).expect("read");
+    assert_eq!(all.len(), 10_000);
 }
 
 /// `DESKWEAVE_TEST_USER` is `name:password` of a second user, whom CI makes. Without one, nothing is

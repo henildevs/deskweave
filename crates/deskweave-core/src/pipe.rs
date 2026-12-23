@@ -21,8 +21,8 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY,
-    TOKEN_USER, TokenUser,
+    GetAce, GetTokenInformation, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OVERLAPPED, ReadFile, SECURITY_IDENTIFICATION, WriteFile,
@@ -35,6 +35,9 @@ use windows_sys::Win32::System::Threading::{
 
 /// How long [`Pipe::connect`] waits while the daemon talks to others.
 const BUSY: Duration = Duration::from_secs(2);
+
+/// The integrity level of an ordinary program.
+const MEDIUM: u32 = 0x2000;
 
 /// Text for a call of Windows.
 pub fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
@@ -144,7 +147,7 @@ pub struct Pipe {
 }
 
 impl Pipe {
-    /// Only to a pipe that this user made: another one could have taken the name first. The other side
+    /// Only to a pipe that is ours: another program could have taken the name first. The other side
     /// learns who we are, but cannot act as us.
     pub fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
@@ -162,16 +165,16 @@ impl Pipe {
                     // SAFETY: The name ends with a zero.
                     check(unsafe { WaitNamedPipeW(wide(path).as_ptr(), left) })?;
                     if Instant::now() >= end {
-                        return Err(e);
+                        return Err(late());
                     }
                 }
                 other => break other?,
             }
         };
-        if owner(&file)? != user()? {
+        if !is_ours(&file)? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "the control pipe belongs to another user",
+                "another program has taken the control pipe",
             ));
         }
         Self::new(file, None, None)
@@ -245,9 +248,7 @@ impl Pipe {
             ))
         };
         match ended {
-            Err(e) if e.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => {
-                Err(io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))
-            }
+            Err(e) if e.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => Err(late()),
             ended => ended.map(|()| length as usize),
         }
     }
@@ -282,24 +283,42 @@ impl Write for Pipe {
     }
 }
 
-fn owner(pipe: &File) -> io::Result<String> {
-    let (mut sid, mut rights) = (null_mut(), null_mut());
-    // SAFETY: The handle is open; `sid` points into `rights`, which `Rights` frees after its use.
+fn late() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "no answer in time")
+}
+
+/// Whether this user made it, with a program that has the usual rights. One with "low integrity", such
+/// as a part of a browser that reads foreign pages, belongs to the same user but must not be trusted.
+fn is_ours(pipe: &File) -> io::Result<bool> {
+    let (mut sid, mut labels, mut rights) = (null_mut(), null_mut(), null_mut());
+    // SAFETY: The handle is open; `sid` and `labels` point into `rights`, which `Rights` frees after
+    // their use. A label is a `SYSTEM_MANDATORY_LABEL_ACE`, and its SID starts at `SidStart`.
     unsafe {
         let error = GetSecurityInfo(
             pipe.as_raw_handle(),
             SE_KERNEL_OBJECT,
-            OWNER_SECURITY_INFORMATION,
+            OWNER_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
             &raw mut sid,
             null_mut(),
             null_mut(),
-            null_mut(),
+            &raw mut labels,
             &raw mut rights,
         );
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error as i32));
         }
         let _rights = Rights(rights);
-        sid_text(sid)
+        if sid_text(sid)? != user()? {
+            return Ok(false);
+        }
+        if labels.is_null() || (*labels).AceCount == 0 {
+            return Ok(true); // the usual level, medium
+        }
+        let mut label = null_mut();
+        check(GetAce(labels, 0, &raw mut label))?;
+        let label = label.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+        let level = sid_text((&raw mut (*label).SidStart).cast())?;
+        let level = level.strip_prefix("S-1-16-").and_then(|l| l.parse().ok());
+        Ok(level.is_some_and(|level: u32| level >= MEDIUM))
     }
 }
