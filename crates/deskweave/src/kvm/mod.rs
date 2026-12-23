@@ -56,6 +56,10 @@ use self::sending::Sending;
 /// injecting them all would hold up everything else the daemon does.
 const MAX_EVENTS_PER_TLS_PACKET: usize = 256;
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
+/// After a capture of a Mac failed.
+#[cfg(target_os = "macos")]
+const TRY_AGAIN: Duration = Duration::from_secs(2);
+
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
 /// Requests to the task that owns the [`KvmManager`].
@@ -433,10 +437,14 @@ impl KvmManager {
         {
             self.capture_failed(reason).await;
         }
+        // The screen is unlocked, or the permission is there. The window asks again after each
+        // change, also after a try that failed.
+        let now = Instant::now();
         if self.sending.failed
-            && matches!(self.sending.capture.reason(), Some(r) if r.why == Some("no_permission"))
-            && macos::may_control()
+            && self.sending.try_at.is_none_or(|at| now >= at)
+            && macos_capture::why_not().is_none()
         {
+            self.sending.try_at = Some(now + TRY_AGAIN);
             self.sending.failed = false;
             self.update_capture().await;
         }

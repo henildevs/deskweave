@@ -27,7 +27,7 @@ pub enum Captured {
     /// The pointer touched the edge that leads back (Wayland).
     AtBackEdge,
     /// The input is no longer ours, for this reason.
-    Lost(&'static str),
+    Lost(Reason),
     /// The capture ended, and cannot be used any more.
     Closed(Reason),
 }
@@ -166,7 +166,7 @@ impl Capture {
             Self::MacOs(c) => c.start(),
             Self::None { reason } => Err(reason.clone()),
             #[cfg(test)]
-            Self::Recording(r) => r.start().map_err(Reason::from),
+            Self::Recording(r) => r.start(),
         }
     }
 
@@ -226,18 +226,18 @@ impl Capture {
 
 #[cfg(test)]
 pub mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::rc::Rc;
 
-    use super::Watch;
+    use super::{Reason, Watch};
 
     /// Capture that writes down what it is asked to do.
     #[derive(Clone, Default)]
     pub struct Recorder {
         log: Rc<RefCell<Vec<String>>>,
         pub watched: Rc<RefCell<Watch>>,
-        /// Another program has the input.
-        pub busy: Rc<Cell<bool>>,
+        /// Why it does not begin.
+        pub refuses: Rc<RefCell<Option<Reason>>>,
     }
 
     impl Recorder {
@@ -254,9 +254,9 @@ pub mod tests {
             Ok(())
         }
 
-        pub fn start(&self) -> Result<(), String> {
-            if self.busy.get() {
-                return Err("busy".to_owned());
+        pub fn start(&self) -> Result<(), Reason> {
+            if let Some(reason) = self.refuses.borrow().clone() {
+                return Err(reason);
             }
             self.log("start");
             Ok(())

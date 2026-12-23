@@ -1701,9 +1701,9 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
     assert_eq!(status["state"], "driving", "{status}");
     // Each event made by a program says where the pointer is, unlike those of a mouse. The daemon
     // looks every 100 ms and puts it back.
-    std::thread::sleep(Duration::from_millis(150));
-    hands.moved((500.0, 400.0), (1, 0));
     wait_until("the pointer is held in the middle", || {
+        hands.moved((500.0, 400.0), (1, 0));
+        std::thread::sleep(Duration::from_millis(120));
         is_near(hands.pointer(), middle)
     });
 
@@ -1747,9 +1747,23 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
     hands.moved((100.0, 100.0), (1, 1));
     assert!(is_near(hands.pointer(), (100.0, 100.0)));
 
+    // The other computer drives this one: what it moves is no use of the mouse here.
+    std::thread::sleep(Duration::from_millis(600));
+    peer.enter_and_get_lane_port(90, "right", 0.5);
+    sweep(&mut peer, 90, None, (-6, 0));
+    let is_driven = || get_kvm_status(&daemon)["sessions"][0]["route"] == 90;
+    assert!(is_driven(), "{}", get_kvm_status(&daemon));
+    wait_until("the mouse here takes it back", || {
+        hands.moved((400.0, 300.0), (20, 20));
+        !is_driven()
+    });
+
     // Killed while it drives: the system gives everything back.
     std::thread::sleep(Duration::from_millis(600));
     hands.cross(&mut peer, screen);
+    hands.key(0x00, true);
+    assert!(!Hands::is_down(0x00), "it has the keys");
+    hands.key(0x00, false);
     let pid = daemon.pid().expect("runs").to_string();
     let killed = std::process::Command::new("kill")
         .args(["-9", &pid])
@@ -1759,5 +1773,9 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
         hands.moved((200.0, 100.0), (1, 1));
         is_near(hands.pointer(), (200.0, 100.0))
     });
+    hands.key(0x00, true);
+    let is_down = Hands::is_down(0x00);
+    hands.key(0x00, false);
+    assert!(is_down, "and the keys");
     drop(daemon);
 }

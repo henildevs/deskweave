@@ -10,7 +10,6 @@
 
 use std::ffi::{CStr, c_void};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -19,7 +18,7 @@ use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::mach_port::{CFMachPort, CFMachPortInvalidate, CFMachPortRef};
 use core_foundation::runloop::{
-    CFRunLoop, CFRunLoopSource, CFRunLoopWakeUp, kCFRunLoopDefaultMode,
+    CFRunLoop, CFRunLoopSource, CFRunLoopSourceInvalidate, CFRunLoopWakeUp, kCFRunLoopDefaultMode,
 };
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
@@ -31,8 +30,8 @@ use tokio::sync::Notify;
 
 use super::capture::{Captured, Watch};
 use super::crossing::landing_point;
-use super::mac_core::{self, Core, Input, MOVED, Tap};
-use super::macos::{MARK, displays, may_control, pointer};
+use super::mac_core::{Core, Input, RELEASE_WAIT, Tap};
+use super::macos::{MARK, displays, no_permission, pointer};
 use super::receiver::Edge;
 use super::service::wait_deadline;
 use crate::autorelease;
@@ -46,7 +45,6 @@ const PLACE_EVERY: Duration = Duration::from_millis(100);
 const AT_HID: u32 = 0;
 const FIRST: u32 = 0;
 const ONLY_LOOK: u32 = 1;
-const HID_STATE: i32 = 1;
 
 type Callback = unsafe extern "C" fn(*mut c_void, u32, CGEventRef, *mut c_void) -> CGEventRef;
 
@@ -68,18 +66,21 @@ unsafe extern "C" {
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     fn CGEventGetDoubleValueField(event: CGEventRef, field: u32) -> f64;
-    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
-    fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
     fn CGSetLocalEventsSuppressionInterval(seconds: f64) -> i32;
     fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
 }
 
 /// What the daemon and the thread of the tap both use.
 struct Shared {
     core: Mutex<Core>,
     wake: Notify,
-    /// The system counts hiding and showing. Who clears this shows the pointer, so it is shown once.
-    is_hidden: AtomicBool,
+    /// The system counts hiding and showing. Held while the pointer is hidden or shown.
+    is_hidden: Mutex<bool>,
 }
 
 impl Shared {
@@ -96,9 +97,16 @@ impl Shared {
         if let Some((x, y)) = landing_point(&displays(), edge, position) {
             let _ = CGDisplay::warp_mouse_cursor_position(CGPoint::new(x.into(), y.into()));
         }
-        if self.is_hidden.swap(false, Ordering::AcqRel) {
+        let mut is_hidden = self.is_hidden();
+        if std::mem::take(&mut *is_hidden) {
             let _ = CGDisplay::main().show_cursor();
         }
+    }
+
+    fn is_hidden(&self) -> MutexGuard<'_, bool> {
+        self.is_hidden
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -106,56 +114,57 @@ impl Shared {
 struct EventTap {
     kind: Tap,
     port: CFMachPort,
+    source: CFRunLoopSource,
     run_loop: Arc<OnceLock<CFRunLoop>>,
 }
 
-/// The source of a loop may be made on one thread and added on another.
-struct Source(CFRunLoopSource);
-// SAFETY: Core Foundation counts and locks its own objects, and the daemon does not use this one.
-unsafe impl Send for Source {}
+/// Both may be made on one thread and used on another.
+struct Parts(CFMachPort, CFRunLoopSource);
+// SAFETY: Core Foundation counts and locks its own objects.
+unsafe impl Send for Parts {}
 
 impl EventTap {
     fn open(kind: Tap, shared: &Arc<Shared>) -> Result<Self, Reason> {
-        let (options, events) = match kind {
-            Tap::Moves => (ONLY_LOOK, 1 << MOVED),
-            // Without gestures and media keys: nobody asks for them.
-            Tap::Look => (ONLY_LOOK, 0x0E40_1CFE),
-            Tap::Keep => (0, u64::MAX),
-        };
+        let options = if kind == Tap::Keep { 0 } else { ONLY_LOOK };
         let user = Arc::as_ptr(shared).cast_mut().cast();
         // SAFETY: the callback has the right signature. `shared` lives as long as the thread, and
         // only the loop of that thread calls it.
-        let port = unsafe { CGEventTapCreate(AT_HID, FIRST, options, events, on_event, user) };
+        let port =
+            unsafe { CGEventTapCreate(AT_HID, FIRST, options, kind.events(), on_event, user) };
         if port.is_null() {
-            return Err(why_not().map_or_else(
-                || Reason::new("not_possible", "macOS gives no event tap"),
-                |(why, text)| Reason::new(why, text),
-            ));
+            let unknown = || Reason::new("not_possible", "macOS gives no event tap");
+            return Err(why_not().unwrap_or_else(unknown));
         }
         // SAFETY: it is not null, and ours.
         let port = unsafe { CFMachPort::wrap_under_create_rule(port) };
+        let source = port.create_runloop_source(0);
+        let source = source.map_err(|()| Reason::new("not_possible", "no source for the tap"))?;
         let tap = Self {
             kind,
             port,
+            source,
             run_loop: Arc::default(),
         };
-        let source = tap.port.create_runloop_source(0);
-        let source = source.map_err(|()| Reason::new("not_possible", "no source for the tap"))?;
-        let (source, run_loop) = (Source(source), Arc::clone(&tap.run_loop));
+        let parts = Parts(tap.port.clone(), tap.source.clone());
+        let run_loop = Arc::clone(&tap.run_loop);
         let shared = Arc::clone(shared);
         let thread = std::thread::Builder::new()
             .name("kvm-tap".to_owned())
             .stack_size(256 * 1024);
         thread
             .spawn(move || {
-                let (source, _shared) = (source, shared);
+                let (Parts(port, source), _shared) = ({ parts }, shared);
                 let here = CFRunLoop::get_current();
                 // First this: whoever ends the tap from now on wakes the loop. Whoever did it before
                 // has made the source invalid, and a loop without a source ends at once.
                 let _ = run_loop.set(here.clone());
                 // SAFETY: a constant of the framework.
-                here.add_source(&source.0, unsafe { kCFRunLoopDefaultMode });
+                here.add_source(&source, unsafe { kCFRunLoopDefaultMode });
                 CFRunLoop::run_current();
+                // Here, where no callback can run any more: what the system does with the tap after
+                // a callback is not documented.
+                // SAFETY: the port is alive.
+                unsafe { CFMachPortInvalidate(port.as_concrete_TypeRef()) };
             })
             .map_err(|e| Reason::from(e.to_string()))?;
         Ok(tap)
@@ -169,10 +178,10 @@ impl EventTap {
 
 impl Drop for EventTap {
     fn drop(&mut self) {
-        // SAFETY: the port and the loop are alive, and these may be called from any thread.
+        // SAFETY: all three are alive, and these may be called from any thread.
         unsafe {
             CGEventTapEnable(self.port.as_concrete_TypeRef(), false);
-            CFMachPortInvalidate(self.port.as_concrete_TypeRef());
+            CFRunLoopSourceInvalidate(self.source.as_concrete_TypeRef());
             // Its last source is gone, but it would notice that only when it wakes.
             if let Some(run_loop) = self.run_loop.get() {
                 CFRunLoopWakeUp(run_loop.as_concrete_TypeRef());
@@ -188,6 +197,11 @@ unsafe extern "C" fn on_event(
     event: CGEventRef,
     user: *mut c_void,
 ) -> CGEventRef {
+    // What we posted for another computer is no input.
+    // SAFETY: an event of the system, valid until this returns. 42 is what its sender wrote on it.
+    if !event.is_null() && unsafe { CGEventGetIntegerValueField(event, 42) } == MARK {
+        return event;
+    }
     // SAFETY: `EventTap::open` gave this address, and its thread keeps the data alive.
     let shared = unsafe { &*user.cast_const().cast::<Shared>() };
     let pass = autorelease::within(|| {
@@ -234,7 +248,6 @@ unsafe fn read(kind: u32, event: CGEventRef) -> Input {
         };
         Input {
             kind,
-            ours: whole(42) == MARK,
             at: (at.x, at.y),
             delta: (whole(4), whole(5)),
             flags: CGEventGetFlags(event),
@@ -282,17 +295,15 @@ fn may_hide_in_background() {
 }
 
 /// Why the input of this Mac cannot be taken now.
-fn why_not() -> Option<(&'static str, &'static str)> {
-    if !may_control() {
-        return Some((
-            "no_permission",
-            "the Accessibility permission of macOS is missing",
-        ));
+pub fn why_not() -> Option<Reason> {
+    if let Some(reason) = no_permission() {
+        return Some(reason);
     }
+    let not_possible = |text| Some(Reason::new("not_possible", text));
     // SAFETY: takes nothing, and what it returns is ours.
     let session = unsafe { CGSessionCopyCurrentDictionary() };
     if session.is_null() {
-        return Some(("not_possible", "nobody is logged in at the screen"));
+        return not_possible("nobody is logged in at the screen");
     }
     // SAFETY: it is not null, and ours.
     let session: CFDictionary<CFString, CFType> =
@@ -303,20 +314,15 @@ fn why_not() -> Option<(&'static str, &'static str)> {
         value.map(bool::from)
     };
     if is("kCGSSessionOnConsoleKey") == Some(false) {
-        return Some(("not_possible", "another user is at the screen"));
+        return not_possible("another user is at the screen");
     }
     if is("CGSSessionScreenIsLocked") == Some(true) {
-        return Some(("not_possible", "the screen is locked"));
+        return not_possible("the screen is locked");
     }
-    // It is there when something of this program has loaded the parts for windows, as the clipboard does.
-    let is_secure = function(c"IsSecureEventInputEnabled").is_some_and(|f| {
-        // SAFETY: `Boolean IsSecureEventInputEnabled(void)`.
-        unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u8>(f)() != 0 }
-    });
-    is_secure.then_some((
-        "password_field",
-        "somebody types a password on this Mac, and macOS keeps the keys for that program",
-    ))
+    // SAFETY: takes nothing and only answers.
+    let is_secure = unsafe { IsSecureEventInputEnabled() != 0 };
+    let text = "somebody types a password on this Mac, and macOS keeps the keys for that program";
+    is_secure.then(|| Reason::new("password_field", text))
 }
 
 pub struct MacCapture {
@@ -331,9 +337,8 @@ pub struct MacCapture {
 
 impl MacCapture {
     pub fn open() -> Result<Self, Reason> {
-        if !may_control() {
-            let text = "the Accessibility permission of macOS is missing";
-            return Err(Reason::new("no_permission", text));
+        if let Some(reason) = no_permission() {
+            return Err(reason);
         }
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
             .map_err(|()| Reason::new("not_possible", "macOS gives no event source"))?;
@@ -346,7 +351,7 @@ impl MacCapture {
             shared: Arc::new(Shared {
                 core: Mutex::default(),
                 wake: Notify::new(),
-                is_hidden: AtomicBool::new(false),
+                is_hidden: Mutex::default(),
             }),
             tap: None,
             source,
@@ -367,7 +372,8 @@ impl MacCapture {
         if self.shared.core().is_driving() {
             return Ok(());
         }
-        self.fix_tap()
+        // Without it a tap that only looks may go on, and no push would lead anywhere.
+        no_permission().map_or_else(|| self.fix_tap(), Err)
     }
 
     /// Makes the tap that is needed now, if it is not there or does not work any more.
@@ -388,8 +394,8 @@ impl MacCapture {
     }
 
     pub fn start(&mut self) -> Result<(), Reason> {
-        if let Some((why, text)) = why_not() {
-            return Err(Reason::new(why, text));
+        if let Some(reason) = why_not() {
+            return Err(reason);
         }
         self.shared.core().prepare();
         if let Err(e) = self.fix_tap() {
@@ -398,15 +404,7 @@ impl MacCapture {
             self.fix_tap()?;
             return Err(e);
         }
-        // SAFETY: both take numbers and only answer.
-        let is_key_down = |key: &u16| unsafe { CGEventSourceKeyState(HID_STATE, *key) };
-        let is_button_down = |n: &u32| unsafe { CGEventSourceButtonState(HID_STATE, *n) };
-        let keys = (0..0x80).filter(is_key_down).map(mac_core::key);
-        let buttons = (0..5).filter(is_button_down);
-        let down: Vec<_> = keys
-            .chain(buttons.map(|n| mac_core::button(n.into())))
-            .collect();
-        self.shared.core().begin(down);
+        self.shared.core().begin();
         let screen = CGDisplay::main().bounds();
         self.middle = (
             (screen.origin.x + screen.size.width / 2.0).floor(),
@@ -421,9 +419,11 @@ impl MacCapture {
     /// The mouse does not move the pointer any more, and nobody sees it.
     fn hold(&self) {
         let _ = CGDisplay::associate_mouse_and_mouse_cursor_position(false);
-        if !self.shared.is_hidden.swap(true, Ordering::AcqRel) {
+        let mut is_hidden = self.shared.is_hidden();
+        if !std::mem::replace(&mut *is_hidden, true) {
             let _ = CGDisplay::main().hide_cursor();
         }
+        drop(is_hidden);
         let middle = CGPoint::new(self.middle.0, self.middle.1);
         let _ = CGDisplay::warp_mouse_cursor_position(middle);
         // This may have been so slow that the tap has given the mouse back meanwhile.
@@ -448,14 +448,16 @@ impl MacCapture {
     pub async fn next(&mut self) -> Captured {
         loop {
             let now = Instant::now();
-            let (captured, is_driving, is_dead, has_left, leaves_at) = {
+            let (is_driving, is_dead, has_left, leaves_at, captured) = {
                 let mut core = self.shared.core();
+                let captured = core.pop();
                 (
-                    core.pop(),
                     core.is_driving(),
                     core.is_dead,
-                    core.has_left(now),
+                    // It says so once.
+                    captured.is_none() && core.has_left(now),
                     core.leaves_at(),
+                    captured,
                 )
             };
             if let Some(captured) = captured {
@@ -475,11 +477,11 @@ impl MacCapture {
             }
             if is_driving && now >= self.look_at {
                 self.look_at = now + LOOK_EVERY;
-                if let Some((_, text)) = why_not() {
-                    return Captured::Lost(text);
+                if let Some(reason) = why_not() {
+                    return Captured::Lost(reason);
                 }
                 if !self.tap.as_ref().is_some_and(EventTap::is_on) {
-                    return Captured::Lost("macOS turned the capture off");
+                    return Captured::Lost("macOS turned the capture off".into());
                 }
             }
             let deadline = if is_driving {
@@ -505,26 +507,15 @@ impl MacCapture {
         let (edge, position) = self.shared.core().left();
         self.stop(edge, position);
         self.shared.core().watch(&Watch::default());
-        if self.shared.core().leaves_at().is_none() {
-            return;
+        if self.shared.core().leaves_at().is_some() {
+            // `next` ends the tap when nothing is held any more.
+            let wait = async move {
+                loop {
+                    self.next().await;
+                }
+            };
+            tokio::task::spawn_local(tokio::time::timeout(RELEASE_WAIT, wait));
         }
-        tokio::task::spawn_local(async move {
-            loop {
-                let (has_left, leaves_at) = {
-                    let mut core = self.shared.core();
-                    (core.has_left(Instant::now()), core.leaves_at())
-                };
-                if has_left {
-                    // The tap ends here.
-                    drop(self.tap.take());
-                    return;
-                }
-                tokio::select! {
-                    () = self.shared.wake.notified() => {}
-                    () = wait_deadline(leaves_at) => {}
-                }
-            }
-        });
     }
 }
 
@@ -543,7 +534,34 @@ mod tests {
         CGEvent, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
     };
 
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
+
+    unsafe extern "C" {
+        fn CGCursorIsVisible() -> u32;
+    }
+
+    fn is_visible() -> bool {
+        // SAFETY: takes nothing and only answers.
+        unsafe { CGCursorIsVisible() != 0 }
+    }
+
+    /// Whether the programs here know that this key is held.
+    fn is_down(key: u16) -> bool {
+        unsafe extern "C" {
+            fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+        }
+        // SAFETY: takes numbers and only answers. 0 is the state of the session.
+        unsafe { CGEventSourceKeyState(0, key) }
+    }
+
+    fn press(key: u16, pressed: bool) {
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).expect("source");
+        let event = CGEvent::new_keyboard_event(source, key, pressed).expect("event");
+        event.post(CGEventTapLocation::HID);
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     fn open() -> Option<(MacCapture, tokio::runtime::Runtime)> {
         if std::env::var("DESKWEAVE_TEST_KVM").as_deref() != Ok("macos") {
@@ -586,6 +604,7 @@ mod tests {
         let mut moves = 0;
         for _ in 0..150 {
             capture.start().map_err(|e| e.text).expect("start");
+            assert!(!is_visible(), "driving");
             let (captured, _) = rt.block_on(async {
                 let wait = Duration::from_millis(500);
                 let captured = tokio::time::timeout(wait, capture.next()).await;
@@ -596,7 +615,7 @@ mod tests {
             });
             moves += usize::from(matches!(captured, Ok(Captured::Motion { .. })));
             assert_eq!(capture.tap.as_ref().map(|tap| tap.kind), Some(Tap::Moves));
-            assert!(!capture.shared.is_hidden.load(Ordering::Relaxed));
+            assert!(is_visible(), "at home");
         }
         is_over.store(true, Ordering::Relaxed);
         mover.join().expect("mover");
@@ -617,8 +636,11 @@ mod tests {
         };
         capture.start().map_err(|e| e.text).expect("start");
         let begin = Instant::now();
+        press(0x00, true);
+        assert!(!is_down(0x00), "it is for the other computer");
+        press(0x00, false);
         // Nobody calls `next`.
-        while capture.shared.is_hidden.load(Ordering::Relaxed) {
+        while !is_visible() {
             assert!(begin.elapsed() < Duration::from_secs(5), "still taken");
             move_a_bit(300.0);
         }
@@ -627,8 +649,46 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         let at = pointer(&capture.source).expect("pointer");
         assert!((at.0 - 321.0).abs() < 2.0, "{at:?}");
+        press(0x00, true);
+        let works = is_down(0x00);
+        press(0x00, false);
+        assert!(works, "the keys are back");
         let next = rt.block_on(capture.next());
         assert!(matches!(next, Captured::Lost(_)), "{next:?}");
+    }
+
+    #[test]
+    fn a_tap_that_ends_while_driving_is_noticed() {
+        let Some((mut capture, rt)) = open() else {
+            return;
+        };
+        capture.start().map_err(|e| e.text).expect("start");
+        let tap = capture.tap.as_ref().expect("tap");
+        // SAFETY: the port is alive.
+        unsafe { CGEventTapEnable(tap.port.as_concrete_TypeRef(), false) };
+        let wait = Duration::from_secs(3);
+        let next = rt.block_on(async { tokio::time::timeout(wait, capture.next()).await });
+        assert!(matches!(next, Ok(Captured::Lost(_))), "{next:?}");
+    }
+
+    #[test]
+    fn what_is_held_when_the_capture_closes_is_let_go_unseen() {
+        let Some((mut capture, rt)) = open() else {
+            return;
+        };
+        capture.start().map_err(|e| e.text).expect("start");
+        press(0x00, true);
+        let shared = Arc::clone(&capture.shared);
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            capture.close();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(is_visible() && shared.core().leaves_at().is_some());
+            press(0x00, false);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(shared.core().tap().is_none(), "nothing is held any more");
+        });
+        assert!(!is_down(0x00));
     }
 
     const STUCK_AT_LEAST: Duration = Duration::from_millis(1500);
