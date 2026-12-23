@@ -372,38 +372,36 @@ impl State {
     /// See [`Files::dropped`].
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
     fn dropped(&self, device: &str, let_go: Instant) -> Result<Dropped, Option<Instant>> {
-        let from = |t: &&Transfer| t.direction == In && t.device == device;
-        let from = self.transfers.iter().filter(from);
-        let mut batches: Vec<_> = from
-            .filter_map(|t| match &t.what {
-                What::Files(batch) => Some((t, batch)),
-                _ => None,
-            })
-            .collect();
-        // Those that have ended are behind the others.
-        batches.sort_by_key(|(t, _)| t.id);
         // The device sends one job after the other: the time runs only while no other one goes on.
         let mut until = Some(let_go + DROP_WAIT);
-        for (t, batch) in batches {
-            if t.begin >= let_go {
-                if until.is_some_and(|until| t.begin >= until) {
-                    break;
-                }
-                return Ok(Dropped {
-                    progress: t.progress,
-                    error: t.error.clone(),
-                    files: batch.files,
-                    done: batch.files_done,
-                    paths: batch.received.iter().map(|r| r.path.clone()).collect(),
-                    folders: batch.received.iter().map(|r| u64::from(r.is_folder)).sum(),
-                });
-            }
-            until = match t.progress.is_active() {
-                true => None,
-                false => until.map(|until| until.max(batch.last_end + DROP_WAIT)),
+        let mut first: Option<(&Transfer, &Batch)> = None;
+        for t in &self.transfers {
+            let What::Files(batch) = &t.what else {
+                continue;
             };
+            if t.direction != In || t.device != device {
+                continue;
+            }
+            if t.begin < let_go {
+                until = match t.progress.is_active() {
+                    true => None,
+                    false => until.map(|until| until.max(batch.last_end + DROP_WAIT)),
+                };
+            } else if first.is_none_or(|(first, _)| t.id < first.id) {
+                // Those that have ended are behind the others.
+                first = Some((t, batch));
+            }
         }
-        Err(until)
+        let in_time = |(t, _): &(&Transfer, _)| until.is_none_or(|until| t.begin < until);
+        let (t, batch) = first.filter(in_time).ok_or(until)?;
+        Ok(Dropped {
+            progress: t.progress,
+            error: t.error.clone(),
+            files: batch.files,
+            done: batch.files_done,
+            paths: batch.received.iter().map(|r| r.path.clone()).collect(),
+            folders: batch.received.iter().map(|r| u64::from(r.is_folder)).sum(),
+        })
     }
 
     /// One file of a batch has ended.
