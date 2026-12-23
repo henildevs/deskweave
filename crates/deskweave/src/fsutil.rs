@@ -26,14 +26,18 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     let rights = Rights::new(&format!("{rights}(A;OICI;FA;;;{user})"))?;
     let (mut there, mut list, mut default) = (0, null_mut(), 0);
     // SAFETY: `list` points into `rights`, which lives until the end; the name ends with a zero. What
-    // is in the folder already gets the same rights.
+    // is in the folder already gets the same rights. An empty `list` would mean "everybody".
     let code = unsafe {
-        GetSecurityDescriptorDacl(
+        if GetSecurityDescriptorDacl(
             rights.as_ptr(),
             &raw mut there,
             &raw mut list,
             &raw mut default,
-        );
+        ) == 0
+            || list.is_null()
+        {
+            return Err(io::Error::last_os_error());
+        }
         SetNamedSecurityInfoW(
             wide(dir).as_ptr(),
             SE_FILE_OBJECT,

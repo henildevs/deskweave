@@ -22,7 +22,8 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     GetAce, GetTokenInformation, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    PSECURITY_DESCRIPTOR, PSID, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+    TOKEN_USER, TokenElevationType, TokenElevationTypeFull, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OVERLAPPED, ReadFile, SECURITY_IDENTIFICATION, WriteFile,
@@ -87,24 +88,37 @@ fn owned(handle: HANDLE) -> OwnedHandle {
     unsafe { OwnedHandle::from_raw_handle(handle) }
 }
 
-/// The user who runs this program, as Windows writes it: `S-1-5-21-...`.
-pub fn user() -> io::Result<String> {
+/// What Windows knows of this program. A `TOKEN_USER` and the longest SID have 84 bytes; `u64` for the
+/// alignment.
+fn about_us(what: TOKEN_INFORMATION_CLASS) -> io::Result<[u64; 16]> {
     let mut token = null_mut();
     // SAFETY: The handle of the own process is always valid; `token` takes the new handle.
     check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) })?;
     let token = owned(token);
-    // A `TOKEN_USER` and the longest SID have 84 bytes; `u64` for the alignment.
     let (mut buffer, mut length) = ([0u64; 16], 0);
     // SAFETY: The buffer can be written, and its size is right.
     check(unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
-            TokenUser,
+            what,
             buffer.as_mut_ptr().cast(),
             size_of_val(&buffer) as u32,
             &raw mut length,
         )
     })?;
+    Ok(buffer)
+}
+
+/// Whether it runs "as administrator", while the other programs of this user do not. Where all of them
+/// are administrators, Windows has no such difference.
+pub fn is_raised() -> io::Result<bool> {
+    let kind = about_us(TokenElevationType)?[0] as i32;
+    Ok(kind == TokenElevationTypeFull)
+}
+
+/// The user who runs this program, as Windows writes it: `S-1-5-21-...`.
+pub fn user() -> io::Result<String> {
+    let buffer = about_us(TokenUser)?;
     // SAFETY: On success the buffer starts with a `TOKEN_USER`, whose SID lies in the same buffer.
     unsafe { sid_text((*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid) }
 }

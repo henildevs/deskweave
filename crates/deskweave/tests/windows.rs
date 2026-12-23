@@ -16,7 +16,14 @@ use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
 
 #[test]
 fn nobody_else_can_read_key_and_settings() {
-    let daemon = DaemonGuard::start(DaemonOptions::default());
+    // Everybody may read what is made here, if nobody says no.
+    let tmp = DaemonGuard::new_temp();
+    let mut icacls = Command::new("icacls");
+    icacls
+        .arg(tmp.path())
+        .args(["/grant", "*S-1-1-0:(OI)(CI)R"]);
+    assert!(common::output(&mut icacls).status.success());
+    let daemon = DaemonGuard::start_in(tmp, DaemonOptions::default());
     for (folder, files) in [
         (&daemon.runtime_dir, &[][..]),
         (&daemon.data_dir.join("identity"), &["key.pem", "cert.pem"]),
@@ -28,7 +35,7 @@ fn nobody_else_can_read_key_and_settings() {
         }
     }
     // The helper wrote this one before the daemon started, with the rights of any file.
-    let words = ["feature", "icon", "off"];
+    let words = ["feature", "off", "mdns"];
     let changed = daemon.run_cli(&words);
     assert!(changed.status.success(), "{changed:?}");
     assert_eq!(read_mode(&daemon.config_dir.join("config.json")), 0o600);

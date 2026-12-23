@@ -85,6 +85,7 @@ const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 enum SendError {
     NotRunning,
+    Busy,
     BadResponse,
     TooLong,
     Io(std::io::Error),
@@ -121,6 +122,7 @@ fn send_request(
         Err(e) if e.kind() == ErrorKind::ConnectionRefused || e.kind() == ErrorKind::NotFound => {
             return Err(SendError::NotRunning);
         }
+        Err(e) if cfg!(windows) && e.kind() == ErrorKind::TimedOut => return Err(SendError::Busy),
         Err(e) => return Err(SendError::Io(e)),
     };
 
@@ -149,6 +151,10 @@ fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<
         Ok(r) => r,
         Err(SendError::NotRunning) => {
             eprintln!("deskweaved is not running");
+            return Err(ExitCode::from(1));
+        }
+        Err(SendError::Busy) => {
+            eprintln!("error: deskweaved is busy; try again");
             return Err(ExitCode::from(1));
         }
         Err(SendError::BadResponse) => {

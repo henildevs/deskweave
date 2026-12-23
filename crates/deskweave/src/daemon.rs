@@ -801,6 +801,13 @@ fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
 }
 
 pub fn run() -> i32 {
+    #[cfg(windows)]
+    if !matches!(deskweave_core::pipe::is_raised(), Ok(false)) {
+        // Every program of the user could tell it what to do.
+        error!("deskweaved must not run as administrator; start it the usual way");
+        return 1;
+    }
+
     let runtime_dir = match paths::runtime_dir() {
         Ok(d) => d,
         Err(e) => {

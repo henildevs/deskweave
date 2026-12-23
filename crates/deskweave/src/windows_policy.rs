@@ -97,9 +97,6 @@ mod tests {
         let look = || read(HKEY_CURRENT_USER, &key);
         assert!(matches!(look(), Ok(Policy::None)), "no key");
 
-        reg(&["add", &full]);
-        assert!(matches!(look(), Ok(Policy::None)), "an empty key");
-
         let list = [
             "add",
             &full,
@@ -121,6 +118,7 @@ mod tests {
         reg(&["delete", &full, "/v", "Off"]);
         assert!(look().is_err(), "a typing mistake");
         reg(&["delete", &full, "/v", "Of"]);
+        assert!(matches!(look(), Ok(Policy::None)), "an empty key");
         reg(&["add", &full, "/v", "Off", "/t", "REG_SZ", "/d", "clipboard"]);
         assert!(look().is_err(), "text and no list");
         let long = "x".repeat(8000);
