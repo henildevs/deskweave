@@ -701,6 +701,8 @@ async fn serve(
         changes.mark(changes::SETTINGS);
         let _ = tokio::time::timeout(2 * icon::TIME_TO_LEAVE, icon).await;
     }
+    #[cfg(feature = "clipboard")]
+    app.clipboard.closed().await;
     // Last: the disk can be slow, and the keys held on another computer had to come up first.
     app.link_ctx.registry.borrow_mut().save_last_seen();
 
