@@ -130,6 +130,7 @@ jobs:
 
   # The window: a build of its own, so that the daemon never gets its libraries. Then the whole folder
   # that somebody needs to try it. As a `tar`, because an artifact forgets which files are programs.
+  # The folder for the Mac comes from `macos-intel`, at the same time: one after the other took 18 minutes.
   window:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['window']
@@ -178,6 +179,7 @@ jobs:
       - run: cargo fmt -p deskweave-ui --check
       - run: cargo clippy -p deskweave-ui --all-targets --locked -- -D warnings
       - run: cargo build --release --locked
+        if: runner.os == 'Linux'
       # The pictures are the same on both systems, to the last byte. So only one writes them.
       - run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -197,12 +199,17 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       - run: cargo build -p deskweave-ui --bins --example look --profile window --locked
+        if: runner.os == 'Linux'
       - run: cp target/release/deskweave target/release/deskweaved target/window/
+        if: runner.os == 'Linux'
       - run: scripts/budget.sh target/window window
+        if: runner.os == 'Linux'
       - run: tar -czf deskweave.tar.gz -C target/window deskweave deskweaved deskweave-ui
+        if: runner.os == 'Linux'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
         with:
-          name: deskweave-with-window-${{ matrix.os }}
+          name: deskweave-with-window-ubuntu-24.04
           path: deskweave.tar.gz
           retention-days: 30
           if-no-files-found: error
@@ -331,7 +338,7 @@ jobs:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['macos-intel']
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -353,6 +360,16 @@ jobs:
           path: |
             target/release/deskweaved
             target/release/deskweave
+          retention-days: 30
+          if-no-files-found: error
+      - run: cargo build -p deskweave-ui --bins --example look --profile window --locked
+      - run: cp target/release/deskweave target/release/deskweaved target/window/
+      - run: scripts/budget.sh target/window window
+      - run: tar -czf deskweave.tar.gz -C target/window deskweave deskweaved deskweave-ui
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deskweave-with-window-macos-26-intel
+          path: deskweave.tar.gz
           retention-days: 30
           if-no-files-found: error
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
