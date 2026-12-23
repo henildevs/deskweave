@@ -13,7 +13,7 @@ deskweave feature off files                     # no device may use it any more
 | Word | What it allows | Offered for |
 |---|---|---|
 | `clipboard` | share copied text and images, both ways | all |
-| `files` | send it files and links, and receive them | all |
+| `files` | send it files, folders and links, and receive them | all |
 | `control` | use this mouse and keyboard on it (Linux) | computers |
 | `be-controlled` | let it control the mouse and keyboard **here** | computers |
 | `notifications` | show its notifications here | phones |
@@ -43,8 +43,8 @@ example `deskweave deny "My phone" clipboard-images`:
 |---|---|---|
 | `clipboard` | shares copied text | `clipboard` |
 | `clipboard-images` | shares copied images; needs `clipboard` | `clipboard` |
-| `files-receive` | receives files, links and texts that the device shares with this computer | `files` |
-| `files-send` | sends files and links that you choose to the device | `files` |
+| `files-receive` | receives files, folders, links and texts that the device shares with this computer | `files` |
+| `files-send` | sends files, folders and links that you choose to the device | `files` |
 | `kvm-send` | moves the mouse and keyboard here over to the device | `control` |
 | `kvm-receive` | lets the device control the mouse and keyboard here | `be-controlled` |
 | `notifications-receive` | receives the notifications of the device | `notifications` |
@@ -135,6 +135,8 @@ in the KDE Connect app of your phone, or on the other computer.
   If that folder is gone (a drive that is unplugged), they go to Downloads meanwhile.
 - **Nothing is ever opened by itself**, and nothing pops up yet. `deskweave files` lists what came.
 - A file never replaces another one: the second `photo.jpg` becomes `photo 2.jpg`.
+- A folder is there when all of it has come, and not before. It never replaces or fills another one: the
+  second `Photos` becomes `Photos 2`.
 - A link or text that a device shares is copied to your clipboard only if this device may use
   `clipboard`. `deskweave files text` prints the last text in any case.
 - `deskweave files cancel <number>` stops it, and all else that this device is sending
@@ -142,7 +144,7 @@ in the KDE Connect app of your phone, or on the other computer.
 - "Size unknown" means that the sender did not say how large the file is, so it may be incomplete.
 - About 100 MB of the disk always stay free. A file that needs more is refused.
 
-## Sending files
+## Sending files and folders
 
 After `deskweave allow <device> files`:
 
@@ -152,10 +154,10 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
 
 - The device is its name, its ID, or the start of its ID. It must be paired and
   connected, and allowed to use `files`.
-- What starts with `http://` or `https://` is a link. After `--`, everything is a file.
-- If one file is missing, or is a folder, nothing at all is sent. Folders cannot be sent yet.
+- What starts with `http://` or `https://` is a link. After `--`, nothing is a link.
+- If one file is missing, nothing at all is sent.
 - **"Sent" means that all bytes left this computer.** The other device does not confirm that it has
-  saved them.
+  saved them. Only a folder is confirmed: "sent" means that it is saved there.
 - Ctrl-C ends only the display. `deskweave files` shows what is going on, and
   `deskweave files cancel <number>` stops it. With `--no-wait`, the command returns at once.
 - One selection after the other goes to a device; up to 16 more wait. If a file fails, those behind
@@ -166,6 +168,26 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
   is not shown there; `deskweave files` lists transfers that failed.
 - "... did not fetch the file": a firewall on this computer may block `deskweaved`, or the
   other device does not allow it.
+
+### Whole folders
+
+`deskweave send "My laptop" Photos` sends the folder with all that is in it. That works between computers
+that both have Deskweave, in a version that knows folders. KDE Connect cannot take folders, so for a phone
+the command says so, and nothing is sent. Choose the files in it instead.
+
+- It arrives complete or not at all. If something breaks off, nothing of it is left on the other side.
+- **Not sent:** links, pipes and devices in the folder, and what goes away meanwhile. At the end you see
+  `sent Photos, 3 items were not sent`. If a file or folder in it may not be read, all of it ends, and the
+  message names it.
+- **What gets lost:** programs and scripts lose the right to run, as every received file does. So a program
+  of a Mac (`.app`) does not start on the other side. Pack it as a zip file first. Folders get the time at
+  which they arrive; files keep theirs.
+- Characters that some disks refuse (`:`, `?`, `*`, `"`, `<`, `>`, `|` and `\`) become `_`, dots and spaces at
+  the end of a name go away, and a very long name is cut. If two names are the same after that, the second
+  one gets a number.
+- At most 1 000 000 files and folders, 32 folders in each other and 16 TiB.
+- **Open only what you trust.** A project folder brings its `.git` with it, and git runs commands that stand
+  in the configuration there. It is like an archive that you unpack.
 
 ## The notifications of your phone
 
