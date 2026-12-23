@@ -81,9 +81,10 @@ homes() { # openSUSE's image has no `find`
 }
 
 step "getting the image"
+# At most 310 s, so that this message comes before the 10 minutes are over that ci.yml gives.
 for try in 1 2 3; do
-  timeout 200 docker pull -q "$image" > /dev/null && break
-  [ "$try" -lt 3 ] || no "three tries, and still no image"
+  timeout 100 docker pull -q "$image" > /dev/null && break
+  [ "$try" -lt 3 ] || no "three tries of at most 100 s, and still no image. Nothing of ours was tried yet"
   sleep 5
 done
 

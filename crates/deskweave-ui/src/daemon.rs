@@ -3,13 +3,14 @@
 use deskweave_core::paths;
 use deskweave_ui::words as w;
 use serde_json::{Value, json};
+use std::ffi::CString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::{net::UnixStream, process::CommandExt};
+use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -267,10 +268,44 @@ fn beside() -> io::Result<PathBuf> {
     Ok(me.canonicalize().unwrap_or(me).with_file_name("deskweaved"))
 }
 
+/// Whether an update has put another file where this program was started from. The first call remembers
+/// which file it is. Without a file there it was moved or deleted, or the update is not done yet.
+pub fn was_replaced() -> bool {
+    static FIRST: OnceLock<(PathBuf, Option<(u64, u64)>)> = OnceLock::new();
+    let which = |path: &Path| path.metadata().ok().map(|file| (file.dev(), file.ino()));
+    let (me, first) = FIRST.get_or_init(|| {
+        let me = std::env::current_exe().unwrap_or_default();
+        let first = which(&me);
+        (me, first)
+    });
+    first.is_some() && which(me).is_some_and(|now| Some(now) != *first)
+}
+
+/// Whether this place on a Mac is a disk image, or the one where macOS runs a program that was only
+/// downloaded. An external disk is neither: it can be written.
+fn must_move(program: &Path, is_read_only: impl Fn(&Path) -> bool) -> bool {
+    paths::mac_place_will_be_gone(&program.to_string_lossy())
+        && (!program.starts_with("/Volumes") || is_read_only(program))
+}
+
+/// Also if nobody can tell.
+fn is_read_only(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return true;
+    };
+    let mut disk = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` ends with a zero byte, and `disk` has room for the result.
+    if unsafe { libc::statvfs(path.as_ptr(), disk.as_mut_ptr()) } != 0 {
+        return true;
+    }
+    // SAFETY: `statvfs` returned 0, so it filled `disk`.
+    unsafe { disk.assume_init() }.f_flag & libc::ST_RDONLY != 0
+}
+
 /// Starts that daemon, and waits until it answers.
 fn begin(child: &mut Option<Child>) -> Result<(), Away> {
     let program = beside().map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
-    if cfg!(target_os = "macos") && paths::mac_place_will_be_gone(&program.to_string_lossy()) {
+    if cfg!(target_os = "macos") && must_move(&program, is_read_only) {
         return Err(Away::NotStarted(w::MOVE_FIRST.into()));
     }
     let mut command = Command::new(&program);
@@ -381,8 +416,11 @@ mod tests {
         const AGAIN: &str = "DESKWEAVE_TEST_REPLACED";
         let me = std::env::current_exe().expect("a path");
         if std::env::var_os(AGAIN).is_some() {
+            assert!(!was_replaced() && !was_replaced());
             std::fs::remove_file(&me).expect("removed");
+            assert!(!was_replaced(), "it is only gone");
             std::fs::write(&me, "the new one").expect("written");
+            assert!(was_replaced(), "it is another one");
             assert_eq!(beside().expect("a path"), me.with_file_name("deskweaved"));
             return;
         }
@@ -398,6 +436,25 @@ mod tests {
         let said = said.expect("started");
         let text = String::from_utf8_lossy(&said.stdout);
         assert!(said.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    /// The image itself is tried by `scripts/try-mac-image.sh`.
+    #[test]
+    fn only_a_disk_that_cannot_be_written_is_a_disk_image() {
+        let here = std::env::temp_dir();
+        assert!(!is_read_only(&here) && is_read_only(Path::new("/not there")));
+        let on_a_disk = Path::new("/Volumes/x/deskweaved");
+        assert!(must_move(on_a_disk, |_| true) && !must_move(on_a_disk, |_| false));
+        assert!(!must_move(Path::new("/Applications/x/deskweaved"), |_| {
+            true
+        }));
+        assert!(must_move(
+            Path::new("/x/AppTranslocation/1/d/deskweaved"),
+            |_| false
+        ));
+        // The system of a Mac is on a disk of its own that nobody can write.
+        #[cfg(target_os = "macos")]
+        assert!(is_read_only(Path::new("/System/Library")));
     }
 
     #[test]
