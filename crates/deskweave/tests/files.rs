@@ -218,6 +218,8 @@ fn why(error: &str) -> Option<&'static str> {
         ("became shorter", "cannot_read"),
         ("is not a file", "cannot_read"),
         ("No such file", "cannot_read"),
+        ("more than 10000 files", "too_many"),
+        ("wait already", "too_many"),
         ("is a folder", "is_folder"),
         ("cannot take folders", "is_folder"),
         ("the folder is too big", "folder_too_big"),
@@ -839,7 +841,7 @@ fn a_chosen_folder_is_used_while_it_exists() {
     let config: Value = serde_json::from_slice(&fs::read(config).expect("read")).expect("json");
     assert_eq!(
         config["files"],
-        json!({ "receive": false, "send": false, "folder": chosen })
+        json!({ "receive": false, "send": false, "drag": false, "folder": chosen })
     );
     computer.cli(&["files", "folder", "default"]);
     assert_eq!(computer.files(json!({}))["why"], json!(null));
