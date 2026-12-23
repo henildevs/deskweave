@@ -72,6 +72,8 @@ only that brings the question of the system) and "send them".
 **Nothing of this may stop the daemon.** The questions about the drag and `Files::check` run outside its loop, one at a
 time, 300 ms at most together (a first guess): opening a file can wait for the user's answer to macOS, and a pasteboard was seen that
 did not answer for 12 s. A late answer is thrown away: no Escape, no crossing. While one still hangs, no other is asked.
+The 300 ms are for steps 1 to 3 under "macOS". The looks for the sign also run outside the loop, but have their own limit of
+1 s. For GNOME the 100 ms of part 2 count.
 
 ## macOS
 
@@ -102,20 +104,23 @@ Three things for the code:
 - **Twice the picture was gone for a moment, about 10 ms,** right after Escape and came back. So the sign counts only if several looks in a
   row, over 50 ms, find no picture. One look costs 1.3 ms.
 - **The picture can be late:** 0.1 s after the press, but about 2.1 s in half of the drags on that Mac. So at the edge: a
-  picture means a drag, ask for the list. No picture, but the count has changed: a doubt, it does not cross.
+  picture **and** a changed count mean a drag, ask for the list. Only one of the two: a doubt, it does not cross.
 - **The count can change within 2 ms of the first motion.** The daemon may read it too late to see a difference, and then a drag
-  looks like "nothing". So the picture is asked first, and the count is read at the press, not at the first motion.
+  looks like "nothing". So the count is read at the press, not at the first motion.
 
 **The order:**
 1. Is the button held, and is there a picture of a drag? **It is a drag of files only if all windows at that level have
    one owner, not us, and the count differs from the one at the press.** A tool for screenshots may have a window there, too, and
-   the pasteboard may still hold the files of an older drag. The owner is the program that gets the Escape.
+   the pasteboard may still hold the files of an older drag. The owner is the program that gets the Escape. The count from the
+   press is valid only for that press: it is forgotten at the release and whenever a tap is opened or closed. Without one it
+   is a doubt: no list is read, no Escape is sent, it does not cross.
 2. The list, only the type for addresses of files and never a text, and all that can say no.
 3. Owner and count once more: the same as in 1? Else no Escape is sent, and it does not cross.
 4. Escape to that owner, without flags. We do not hold the pointer. If it leaves the edge before the sign, it stays at home and
    nothing is sent.
 5. Wait for the sign, 1 s at most. Was the button held all the time? Only then it crosses. Else it stays at home and nothing is sent.
-6. While the capture starts, no release is reported. So ask for the button once more after `start()`. If it is up, or
+6. While the capture starts, no release is reported. So compare the number of presses and releases (part 1) and
+   ask for the button once more after `start()`. If they differ, the button is up, or
    `start()` or the link fails, go home and forget the list.
 
 **The other way, not needed now:** a nearly transparent window of our own at the edge takes the drop. It worked in 50 of 50, and
@@ -199,7 +204,7 @@ owner's Mac is left for the test of part 1, from the window.
 |---|---|
 | A1: Escape goes to the program with the keyboard | we send it to the owner of the picture, without flags. The source need not be in front |
 | A5: there is a sign | no window of our own, and no PR more before part 1 |
-| A2: yes, but the count changes too soon | the picture is asked first. The count is read at the press of the button |
+| A2: yes, but the count changes too soon | the count is read at the press of the button |
 | A4: no question | the list is still read only when the push is complete |
 | B: one order is sound, and the list can be read | part 2 stays, with our own capture (#59) |
 | B: a held window, text or file crosses and hangs | the repair in plain `kvm` first |
@@ -215,7 +220,9 @@ Each is one PR and usable by itself. The numbers are changed lines without tests
 - `kvm/mac_core.rs`: while a neighbour takes files, the tap at home also gets press, release and motion with the left button, only
   to look. Today it gets only motion without a button, so it would not see a drag push. Still no key is seen at home, and
   what was clicked is not known. The thread of the tap reads `changeCount` at the press, outside the lock of `Core` and without
-  waking the daemon. If that fails, this drag does not cross. No picture at the edge: it stays at home, as today with a held button. If the count
+  waking the daemon. If that fails, this drag does not cross. The tap also counts presses and releases of the left button, in every
+  state, also while the capture starts. `carry.rs` notes that number at the first question and compares it before Escape, at
+  the sign and after `start()`. If it differs, the list is forgotten. No picture at the edge: it stays at home, as today with a held button. If the count
   has changed, the next push asks again.
 - `kvm/mac_drag.rs` (new): the count, the file URLs (Finder's `/.file/id=` form becomes a path), Escape without modifier
   flags and with our mark, only to the owner of the picture; the button; the sign of A5, which must hold for 50 ms.
@@ -279,7 +286,7 @@ computer, or within 10 s after, counts as the drop.
 
 | Part | By automation |
 |---|---|
-| 1, pure | Every row of the table of obstacles. A press before the release sends nothing; one drop sends once; the release of another button is no drop. The held button and Escape never reach the other side. An answer that comes after the drag. The button let go before, during and after Escape. No sign of the end. A picture that is gone for 10 ms and comes back. A changed count without a picture. Let go and pressed again before the sign. A foreign window at the level of the picture with an old list. Another owner just before Escape. The pointer leaves the edge during the wait. A pasteboard that hangs: the daemon goes on. The link lost between Escape and the sign. The button let go while the capture starts. Each modifier. Emergency keys, Scroll Lock and a lost link while carrying. A second drop while 16 transfers wait. The 250 ms after `Cross` |
+| 1, pure | Every row of the table of obstacles. A press before the release sends nothing; one drop sends once; the release of another button is no drop. The held button and Escape never reach the other side. An answer that comes after the drag. The button let go before, during and after Escape. No sign of the end. A picture that is gone for 10 ms and comes back. A changed count without a picture. Let go and pressed again before the sign. A foreign window at the level of the picture with an old list. A drag that began before the link, with an older count from a press. Another owner just before Escape. The pointer leaves the edge during the wait. A pasteboard that hangs: the daemon goes on. The link lost between Escape and the sign. The button let go while the capture starts. Each modifier. Emergency keys, Scroll Lock and a lost link while carrying. A second drop while 16 transfers wait. The 250 ms after `Cross` |
 | 1, switch | `allow files` grants neither `files-drag` nor `kvm-send`; `allow drag` grants no `kvm-send`, and nothing to a phone |
 | 1, GitHub's Mac | The Swift program drags a file and a folder to a test peer: the bytes arrive, the original stays, its drag ended without a drop, no other program got the Escape. Coming home, and `kill -9` while carrying: nothing is moved |
 | 2, pure | The order, Escape that comes back to us, an ordinary drop just before the refusal and then a dragged window, no answer, a list over 4 MiB |
