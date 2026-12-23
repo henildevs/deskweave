@@ -168,6 +168,7 @@ impl ClipboardController {
         self.drop_notes(registry);
         let sync = self.sync.borrow();
         obj["notes"] = json!(sync.notes.values().collect::<Vec<_>>());
+        obj["notesOf"] = json!(sync.notes.keys().collect::<Vec<_>>());
         if cfg.sync && backend == "none" {
             obj["why"] = json!("not_possible");
         } else if !sync.notes.is_empty() {
@@ -411,6 +412,7 @@ fn handle_local_change(
             .borrow_mut()
             .on_local_change(&text, change.concealed, packet::now_millis());
         if let Some(pkt) = pkt {
+            sync.borrow_mut().forget_notes();
             let sent = link_ctx.registry.borrow().send_to_capable_peers(&pkt);
             clipboard::log_sent(text.len(), &sent);
         }
@@ -419,6 +421,7 @@ fn handle_local_change(
             sync.borrow_mut()
                 .on_local_image(&png, change.concealed, packet::now_millis());
         if let Some((pkt, bytes)) = offered {
+            sync.borrow_mut().forget_notes();
             let peers = link_ctx
                 .registry
                 .borrow()

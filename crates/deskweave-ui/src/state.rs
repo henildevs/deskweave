@@ -26,6 +26,8 @@ pub struct Known {
     pub new_name: Option<String>,
     pub address: String,
     pub folder: String,
+    /// Files are not built in, or the administrator does not allow them.
+    pub no_files: bool,
     pub theme: Theme,
     /// `None`: this Deskweave does not have it.
     pub at_login: Option<bool>,
@@ -33,6 +35,8 @@ pub struct Known {
     /// The icon is on, but nothing on this desktop shows it.
     pub no_panel: bool,
     pub paused: bool,
+    /// Deskweave does not run, or does not answer.
+    pub away: bool,
     /// This computer can control others. If not, nothing speaks of its keys, and "Try it" begins there.
     pub controls: bool,
     pub devices: Vec<Device>,
@@ -194,6 +198,8 @@ pub struct View {
     pub can_edit: bool,
     /// Computers can be pulled to a place.
     pub can_place: bool,
+    /// Another device can be connected.
+    pub can_add: bool,
     /// How much of the files is sent, from 0 to 1, and how long the rest takes.
     pub sent: f32,
     pub remains: String,
@@ -204,7 +210,8 @@ pub struct View {
 
 pub fn view(known: &Known, open: &Open) -> View {
     let mut view = page(known, open);
-    view.can_place = known.controls;
+    view.can_place = known.controls && !known.paused && !known.away;
+    view.can_add = !known.away;
     let at = match open {
         Open::Pair(step) => format!("{:?}", discriminant(step)),
         Open::Device(id)
@@ -503,7 +510,9 @@ fn one(known: &Known, device: &Device) -> Part {
     let text = match edge {
         _ if sending.is_some_and(|s| s.incoming) => w::GIVES.into(),
         _ if sending.is_some() => w::GETS.into(),
-        _ if device.choices.iter().all(|c| c.1 == Switch::Off) => w::NOTHING_ON.into(),
+        _ if !device.choices.is_empty() && device.choices.iter().all(|c| c.1 == Switch::Off) => {
+            w::NOTHING_ON.into()
+        }
         Some(_) if known.pointer == device.id => {
             w::you_control(back(place).expect("it has a place"))
         }
@@ -649,6 +658,7 @@ fn settings(known: &Known) -> Part {
             ..line(w::LOOK, "", LineKind::Look)
         },
     ];
+    lines.retain(|l| !(known.no_files && l.press.act == Act::Folder));
     lines.extend(switch(
         w::BY_ITSELF,
         w::AT_LOGIN,
@@ -958,6 +968,26 @@ mod tests {
         known.controls = true;
         let here = (true, w::NO_PLACE.into(), 1, w::JUST_CONNECTED.into());
         assert_eq!(seen(&known), here);
+        // It would be refused.
+        known.paused = true;
+        assert!(!view(&known, &Open::Map).can_place);
+    }
+
+    #[test]
+    fn nothing_is_offered_that_cannot_work() {
+        let mut known = known();
+        assert!(view(&known, &Open::Map).can_add);
+        known.away = true;
+        assert!(!view(&known, &Open::Map).can_add && !view(&known, &Open::Map).can_place);
+        // An administrator turned everything off.
+        known.devices[0].choices.clear();
+        let mac = view(&known, &Open::Device("mac".into())).right;
+        assert_eq!(mac.said.text, w::JUST_CONNECTED);
+        for no_files in [false, true] {
+            known.no_files = no_files;
+            let lines = view(&known, &Open::Settings).right.lines;
+            assert_eq!(lines.iter().any(|l| l.name == w::RECEIVED), !no_files);
+        }
     }
 
     #[test]

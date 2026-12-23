@@ -519,7 +519,8 @@ fn a_silent_sender_is_reported() {
     wait_until("a note about the firewall", || {
         let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
         let note = status["notes"][0].as_str().unwrap_or("");
-        note.starts_with("SilentPeer sent an image") && note.contains("firewall")
+        let is_its = status["notesOf"][0] == "77770000777700007777000077770000";
+        note.starts_with("SilentPeer sent an image") && note.contains("firewall") && is_its
     });
 }
 

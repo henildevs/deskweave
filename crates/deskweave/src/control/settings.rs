@@ -99,7 +99,11 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
     } else if let Some(on) = req.args.get("startAtLogin") {
         let on = on.as_bool();
         let on = on.ok_or_else(|| bad_args(missing("startAtLogin")))?;
-        let refused = |e| Refusal(ErrorCode::BadState, e, Some("not_saved"));
+        let why = match app.login.has_program() {
+            true => "not_saved",
+            false => "bad_place",
+        };
+        let refused = |e| Refusal(ErrorCode::BadState, e, Some(why));
         app.login.set(on).map_err(refused)?;
         app.link_ctx
             .registry
@@ -113,7 +117,8 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
             "look" if identity::LOOKS.contains(&text) => "look",
             "name" => {
                 let msg = "a name has 1 to 32 characters, and none of \" ' , ; : . ! ? ( ) [ ] < >";
-                return Err(bad_args(msg.to_owned()));
+                let why = Some("bad_name");
+                return Err(Refusal(ErrorCode::BadArgs, msg.to_owned(), why));
             }
             "look" => {
                 let looks = identity::LOOKS.join(", ");

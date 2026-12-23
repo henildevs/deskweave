@@ -232,7 +232,7 @@ impl Files {
                             block deskweaved. Or receiving files is off there.";
                 Reason::new("no_answer", text)
             }
-            (e, _) => e.to_string().into(),
+            (e, _) => Reason::new("broken_off", e.to_string()),
         })?;
         let mut left = file.size;
         while left > 0 {

@@ -189,6 +189,13 @@ impl Sync {
         old.is_some()
     }
 
+    /// Something new was copied here, so nobody waits for the old image any more.
+    pub fn forget_notes(&mut self) {
+        if !std::mem::take(&mut self.notes).is_empty() {
+            self.changes.mark(changes::CLIPBOARD);
+        }
+    }
+
     pub fn sync_enabled(&self) -> bool {
         self.sync
     }
