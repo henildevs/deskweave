@@ -1003,11 +1003,18 @@ fn two_computers() {
     for (me, daemon) in [("a", &["deskweaved"][..]), ("b", &[])] {
         let home = folder.join(me);
         let exe = |entry: fs::DirEntry| fs::read_link(entry.path().join("exe")).ok();
-        let processes = fs::read_dir("/proc").expect("proc").flatten();
-        let left: Vec<_> = processes
-            .filter_map(exe)
-            .filter(|exe| exe.starts_with(&home))
-            .collect();
+        let left = || -> Vec<_> {
+            let processes = fs::read_dir("/proc").expect("proc").flatten();
+            let ours = processes.filter_map(exe);
+            ours.filter(|exe| exe.starts_with(&home)).collect()
+        };
+        let daemon: Vec<_> = daemon.iter().map(|name| home.join(name)).collect();
+        // The window closes when its daemon lets go of it. That one needs a moment more until it is gone.
+        let end = Instant::now() + Duration::from_secs(10);
+        while left() != daemon && Instant::now() < end {
+            sleep(Duration::from_millis(20));
+        }
+        let left = left();
         let socket = home.join("run/deskweave/ctl.sock");
         let stopped = std::os::unix::net::UnixStream::connect(socket).map(|mut socket| {
             std::io::Write::write_all(&mut socket, b"{\"id\":1,\"cmd\":\"shutdown\"}\n")
@@ -1017,7 +1024,6 @@ fn two_computers() {
             !daemon.is_empty(),
             "{me}: its daemon answers"
         );
-        let daemon: Vec<_> = daemon.iter().map(|name| home.join(name)).collect();
         assert_eq!(left, daemon);
     }
     let is_fine =
