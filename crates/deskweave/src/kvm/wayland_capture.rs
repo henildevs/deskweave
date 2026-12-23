@@ -144,6 +144,8 @@ enum Seen {
     /// The input is ours.
     Begin,
     Press(u16),
+    /// Home has the input again.
+    Home,
     /// `until` is over.
     Time,
 }
@@ -196,6 +198,10 @@ impl Repair {
                 self.until = (now + QUIET).min(end);
                 Todo::GiveBack
             }
+            (RepairStep::GiveBack(end), Seen::Home) => {
+                self.until = (now + QUIET).min(end);
+                Todo::Nothing
+            }
             (RepairStep::GiveBack(_), Seen::Time) => Todo::LetGo,
             _ => Todo::Nothing,
         }
@@ -210,6 +216,8 @@ pub enum Told {
     Input(Event),
     /// The desktop took it back.
     Lost,
+    /// Home has it again, after we gave it back. The library does not say this.
+    Home,
     /// See [`Captured::Anew`].
     Anew,
 }
@@ -446,6 +454,7 @@ impl WaylandCapture {
                     self.release().await;
                     None
                 }
+                Ok(Told::Home) => self.repair(Seen::Home).await,
                 Ok(Told::Begin(edge)) => self.begin(edge).await,
                 Ok(Told::Input(event)) => match (self.button(&event).await, self.mode) {
                     (Some(captured), _) => Some(captured),
@@ -499,6 +508,12 @@ impl WaylandCapture {
             Todo::TakeAgain(px) => return Some(Captured::TakeAgain(self.edge, px)),
             Todo::Press => return Some(Captured::MissedRelease(button)),
             Todo::GiveBack => {
+                #[cfg(feature = "kvm-portal")]
+                if matches!(self.inner, Inner::Portal(_)) {
+                    // What is let go before `Told::Home` comes to us, and not to home.
+                    // The portal has a shorter limit of its own.
+                    repair.until += GIVE_BACK;
+                }
                 self.pressed.clear();
                 self.give_back().await;
             }
@@ -1072,6 +1087,35 @@ mod tests {
         assert_eq!(c.start(), Ok(()));
         assert_eq!(c.button(&button(LEFT, 0)).await, None);
         assert_eq!(c.mode, Mode::Driving);
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn a_button_is_not_let_go_before_gnome_has_the_input_again() {
+        use crate::kvm::edge_portal::tests::{ready, soon, try_all};
+        try_all(async {
+            let (desk, portal) = ready("50.1").await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), Some(free));
+            c.watch.open.push(Edge::Right);
+            desk.says("Activated", 1, (1920.0, 300.0)).await;
+            desk.sends(Some(1), &[]);
+            let taken = async {
+                while c.mode == Mode::Free {
+                    let next = tokio::time::timeout(Duration::from_millis(1), c.next());
+                    let _ = next.await;
+                }
+            };
+            soon(taken).await;
+            c.mode = Mode::Driving;
+            desk.stuck(true);
+            desk.sends(None, &[button(LEFT, 0)]);
+            assert_eq!(soon(c.next()).await, Captured::MissedRelease(LEFT));
+            desk.sends(None, &[button(LEFT, 1)]);
+            let early = tokio::time::timeout(3 * QUIET, c.next()).await;
+            assert!(early.is_err(), "{early:?}");
+            desk.stops();
+            assert_eq!(soon(c.next()).await, Captured::GiveRelease(LEFT));
+        });
     }
 
     #[test]
