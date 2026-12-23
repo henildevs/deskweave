@@ -244,7 +244,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `x509-cert` | Subject CN and the public key, for pinning and the verification code |
-| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
+| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; `x11rb` on X11; `core-graphics` on macOS | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS until there is an `.app` | The version that `input-emulation` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. None on macOS yet. |
@@ -307,9 +307,6 @@ holds changed copies of other people's packages, each with its licence and the r
   because the receiver connects to the sender (KDE Connect's protocol). Seen with the firewall of
   macOS: the TCP connection opens, but `deskweaved` never gets it. By decision there is no way
   around it; `deskweave clipboard` names the firewall as a possible reason on both computers.
-- **macOS injection (plan 04a, for 04c to solve):** Lan Mouse's `input-emulation` calls
-  `get_mouse_location().unwrap()`. If macOS cannot tell the pointer position, that stops the
-  daemon, because release builds abort on panic.
 - **Wayland RemoteDesktop restore token (plan 04a):** Lan Mouse's `input-emulation` (`libei`
   backend) hardcodes its restore-token file to `$XDG_CACHE_HOME/lan-mouse/remote-desktop.token`
   without mode `0600` instead of `data_dir()/kvm-restore-token` (`0600`). Replacing `input-emulation`'s
@@ -337,4 +334,3 @@ holds changed copies of other people's packages, each with its licence and the r
     needs version 2 of the InputCapture portal and a newer `input-capture` (plan 04d).
   - Touchpad gestures with three and four fingers stay on the computer with the touchpad: the
     InputCapture portal has no gestures (plan 04d).
-  - A Mac that is driven does not move its pointer to the place where it came in (plan 04c).
