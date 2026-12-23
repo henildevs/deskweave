@@ -1,0 +1,22 @@
+name: try
+on:
+  push:
+    branches: [try/folders]
+permissions:
+  contents: read
+jobs:
+  folders:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show active-toolchain
+      - run: cargo test -p deskweave --lib --test files --locked --no-run
+      - run: |
+          failed=0
+          for n in 1 2 3; do
+            echo "TRY $n"
+            cargo test -p deskweave --lib --locked files:: || failed=1
+            cargo test -p deskweave --test files --locked || failed=1
+          done
+          exit "$failed"
