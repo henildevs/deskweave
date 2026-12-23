@@ -254,7 +254,7 @@ give the other computer its place. On the other one, the Mac needs `be-controlle
 
 Take files or folders in Finder, push them against the edge, and let go on the other computer: they are
 sent to its folder for received files. It is always a copy, and the originals stay where they are. At the
-edge it takes a bit more than half a second, because the drag has to end on the Mac first.
+edge it takes about a second, because the drag has to end on the Mac first.
 
 - Let go before the pointer is over there: that is an ordinary drop on the Mac, or nothing happens.
 - Esc on the other computer, or coming back with the button held: nothing is sent.
