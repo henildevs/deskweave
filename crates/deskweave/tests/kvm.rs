@@ -1757,6 +1757,9 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
         hands.moved((400.0, 300.0), (20, 20));
         !is_driven()
     });
+    let back = peer.next_kvm();
+    assert_eq!(back.packet_type, packet::TYPE_KVM_RETURN);
+    assert_eq!(back.body["route"], 90, "the other computer is told");
 
     // Killed while it drives: the system gives everything back.
     std::thread::sleep(Duration::from_millis(600));
@@ -1769,13 +1772,12 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
         .args(["-9", &pid])
         .status();
     assert!(killed.expect("kill").success());
-    wait_until("the mouse works again", || {
+    wait_until("mouse and keys work again", || {
         hands.moved((200.0, 100.0), (1, 1));
-        is_near(hands.pointer(), (200.0, 100.0))
+        hands.key(0x00, true);
+        let is_down = Hands::is_down(0x00);
+        hands.key(0x00, false);
+        is_down && is_near(hands.pointer(), (200.0, 100.0))
     });
-    hands.key(0x00, true);
-    let is_down = Hands::is_down(0x00);
-    hands.key(0x00, false);
-    assert!(is_down, "and the keys");
     drop(daemon);
 }
