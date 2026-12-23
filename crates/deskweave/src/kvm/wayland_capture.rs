@@ -444,6 +444,11 @@ impl WaylandCapture {
             let captured = match told {
                 Err(e) => {
                     (self.ended, self.strip) = (true, None);
+                    #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
+                    if e == super::edge_portal::STUCK {
+                        // The window cannot be reached now.
+                        tokio::task::spawn_local(crate::notify::linux::say_stuck());
+                    }
                     return Captured::Closed(e.into());
                 }
                 Ok(Told::Anew) => Some(Captured::Anew),
