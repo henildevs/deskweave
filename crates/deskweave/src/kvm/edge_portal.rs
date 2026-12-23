@@ -84,6 +84,8 @@ pub struct Portal {
     given_back: u32,
     /// The call that gives it back, and its limit.
     release: Option<(u32, Instant)>,
+    /// GNOME still has to stop sending the input to us.
+    is_leaving: bool,
     /// The capture that the input belongs to.
     sending: u32,
     /// The portal must have said by then that this one began.
@@ -246,6 +248,7 @@ impl Portal {
             active: None,
             given_back: 0,
             release: None,
+            is_leaving: false,
             sending: 0,
             silent: None,
             early: Vec::new(),
@@ -311,7 +314,7 @@ impl Portal {
         let Some((id, edge, (x, y))) = self.active.take() else {
             return;
         };
-        self.given_back = id;
+        (self.given_back, self.is_leaving) = (id, true);
         let at = match edge {
             Edge::Left => (x + inside, y),
             Edge::Right => (x - inside, y),
@@ -393,7 +396,6 @@ impl Portal {
                 return if failed {
                     Err("the desktop does not take the input back".into())
                 } else {
-                    self.ready.push_back(Told::Home);
                     Ok(())
                 };
             }
@@ -445,9 +447,7 @@ impl Portal {
                     self.ready.push_back(Told::Lost);
                 } else if id == self.given_back {
                     // Home has it, whatever becomes of our call.
-                    if self.release.take().is_some() {
-                        self.ready.push_back(Told::Home);
-                    }
+                    self.release = None;
                 }
             }
             "ZonesChanged" => self.set(false),
@@ -522,6 +522,10 @@ impl Portal {
             }
             EiEvent::DeviceStopEmulating(_) => {
                 self.silent = None;
+                // The portal answers the call before GNOME has done it. What was pressed then came to us.
+                if std::mem::take(&mut self.is_leaving) {
+                    self.ready.push_back(Told::Home);
+                }
                 return Ok(());
             }
             EiEvent::PointerMotion(e) => {
@@ -896,6 +900,14 @@ mod tests {
             context.flush().expect("flush");
         }
 
+        /// GNOME has taken the input back.
+        fn stops(&self) {
+            let world = self.world.borrow();
+            let (context, device) = world.pointer.as_ref().expect("a pointer");
+            device.stop_emulating();
+            context.flush().expect("flush");
+        }
+
         /// It has been asked so often.
         async fn asked(&self, name: &str, times: usize) {
             let count = || {
@@ -911,18 +923,14 @@ mod tests {
         }
 
         /// The portal, as far as it goes by itself.
-        /// Returns how often it said that home has the input again.
-        async fn settles(&self, portal: &mut Portal) -> usize {
-            let mut home = 0;
+        async fn settles(&self, portal: &mut Portal) {
             let settled = async {
                 while portal.step.is_some() || portal.release.is_some() || portal.stale {
                     let told = timeout(ms(1), portal.next()).await;
-                    home += usize::from(told == Ok(Ok(Told::Home)));
-                    assert!(matches!(told, Err(_) | Ok(Ok(Told::Home))), "{told:?}");
+                    assert!(told.is_err(), "{told:?}");
                 }
             };
             soon(settled).await;
-            home
         }
     }
 
@@ -1035,7 +1043,11 @@ mod tests {
             for (id, inside, x) in [(1, 1.0, 1919.0), (2, 200.0, 1720.0)] {
                 takes(&desk, &mut portal, id).await;
                 portal.release(inside);
-                assert_eq!(desk.settles(&mut portal).await, 1);
+                // The answer of the portal says nothing about it.
+                desk.settles(&mut portal).await;
+                desk.stops();
+                assert_eq!(soon(portal.next()).await, Ok(Told::Home));
+                assert!(once(&mut portal).await.is_none(), "said once");
                 let given_back = desk.world.borrow().given_back.last().copied();
                 assert_eq!(given_back, Some((id, (x, 300.0))));
             }
@@ -1175,7 +1187,7 @@ mod tests {
             portal.release(1.0);
             desk.says("Deactivated", 2, (0.0, 0.0)).await;
             // It is home, so it does not matter that the call is never answered.
-            assert_eq!(desk.settles(&mut portal).await, 1);
+            desk.settles(&mut portal).await;
             takes(&desk, &mut portal, 3).await;
         });
     }

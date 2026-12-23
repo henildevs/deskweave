@@ -448,7 +448,10 @@ fn a_phone_and_a_computer_are_offered_what_fits() {
     let offers = json!(["clipboard", "files", "notifications"]);
     assert_eq!(d.find_device(ID).expect("it")["offers"], offers);
     let list = says(&d, &["features"]);
-    let nobody = "\nFits none of your devices: control, be-controlled\n";
+    let nobody = match cfg!(all(feature = "drag", feature = "kvm-portal")) {
+        true => "\nFits none of your devices: drag, control, be-controlled\n",
+        false => "\nFits none of your devices: control, be-controlled\n",
+    };
     if cfg!(all(feature = "kvm", target_os = "linux")) {
         assert!(list.ends_with(nobody), "{list}");
     }
