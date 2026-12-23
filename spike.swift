@@ -58,26 +58,21 @@ if mode == "hold" { // drive until killed
   print("  hide in background", background()); print("  disconnect", CGAssociateMouseAndMouseCursorPosition(0).rawValue, "hide", CGDisplayHideCursor(CGMainDisplayID()).rawValue)
   _ = openHid(); let a = at(); _ = take(); hand(40, 0); print("  driving: pointer moved by", at().x - a.x, "events", take())
   print("  driving"); sleep(600); exit(0) }
-print("trusted", AXIsProcessTrusted(), "listen", CGPreflightListenEventAccess(), "post", CGPreflightPostEventAccess(), "secure input", IsSecureEventInputEnabled())
-print("session", (CGSessionCopyCurrentDictionary() as? [String: Any])?.map { "\($0.key)=\($0.key.contains("ame") ? "-" : "\($0.value)")" }.sorted() ?? ["none"])
-let b = CGDisplayBounds(CGMainDisplayID()); print("display", b)
-print("Q1 listen-only", tap(.listenOnly) != nil, "active", tap(.defaultTap) != nil, "empty mask listen", tap(.listenOnly, 0) != nil, "empty mask active", tap(.defaultTap, 0) != nil)
-guard let l = tap(.listenOnly) else { exit(0) }; onThread(l)
-post(300, 300, 0, true); _ = take()
-post(310, 300, 10, true); print("Q2 marked move", take()); post(320, 300, 10, false); print("Q2 unmarked move", take())
-post(b.maxX - 1, 300, 5, true); _ = take(); post(b.maxX + 50, 300, 50, true); print("Q2 pushed over the edge", take(), "pointer", at())
-print("Q4 hid open", openHid()); post(500, 400, 0, true); _ = take(); print("Q4 a hand, result", hand(15, 0), take(), "pointer", at())
-post(b.maxX - 1, 400, 0, true); _ = take(); hand(30, 0); hand(30, 0); print("Q4 a hand pushes at the edge", take(), "pointer", at())
-post(500, 400, 0, true); _ = take(); print("Q4 disconnect", CGAssociateMouseAndMouseCursorPosition(0).rawValue); hand(25, 5); hand(25, 5); print("Q4 while disconnected", take(), "pointer", at())
-let w0 = Date(); CGWarpMouseCursorPosition(CGPoint(x: 600, y: 400)); print("Q6b warp took ms", Date().timeIntervalSince(w0) * 1000, "pointer", at()); _ = take()
-CGAssociateMouseAndMouseCursorPosition(1); hand(25, 5); print("Q4 after warp and connect, at once", take(), "pointer", at())
-CGWarpMouseCursorPosition(CGPoint(x: 600, y: 400)); for i in 1...6 { let p = at(); hand(10, 0); print("Q4 warp without connect, move \(i): pointer moved", at().x - p.x) }
-CGAssociateMouseAndMouseCursorPosition(1); _ = take()
-CGEvent.tapEnable(tap: l, enable: false); print("Q9 enabled after disabling", CGEvent.tapIsEnabled(tap: l)); CGEvent.tapEnable(tap: l, enable: true)
-let m0 = rss(); var worst = 0.0, sum = 0.0
-for _ in 0..<500 { let t0 = Date(); let t = tap(.defaultTap)!; let ms = Date().timeIntervalSince(t0) * 1000; worst = max(worst, ms); sum += ms; CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
-print("Q6 active tap: ms mean", sum / 500, "worst", worst, "memory KiB before", m0, "after 500", rss())
-print("Q7 visible", visible(), "background", background(), "hide", CGDisplayHideCursor(CGMainDisplayID()).rawValue, "visible", visible()); CGDisplayShowCursor(CGMainDisplayID()); print("Q7 shown again", visible())
-_ = take(); let me = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: 0xa00), timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (0 << 16) | (0xa << 8), data2: -1)!
-me.cgEvent!.post(tap: .cghidEventTap); usleep(100000); print("Q10 media key", take())
-_ = take(); post(700, 400, 1, true); let k = CGEvent(keyboardEventSource: src, virtualKey: 105, keyDown: true)!; k.post(tap: .cghidEventTap); let k2 = CGEvent(keyboardEventSource: src, virtualKey: 105, keyDown: false)!; k2.post(tap: .cghidEventTap); usleep(100000); print("Q3 keys in the listen-only tap", take())
+@_silgen_name("CGSetLocalEventsSuppressionInterval") func suppress(_ s: Double) -> Int32
+func steps(_ what: String, _ n: Int = 4) { var o: [Double] = []; for _ in 0..<n { let p = at(); hand(10, 0); o.append(at().x - p.x) }; print("  \(what): each hand of 10 moves", o) }
+_ = openHid(); let mid = CGPoint(x: 600, y: 400); let me = CGMainDisplayID()
+func home() { CGAssociateMouseAndMouseCursorPosition(1); CGWarpMouseCursorPosition(mid); usleep(400000) }
+home(); steps("nothing done")
+print("R1 disconnect, no background property"); CGAssociateMouseAndMouseCursorPosition(0); steps("disconnected"); home()
+print("R2 background property", background()); CGAssociateMouseAndMouseCursorPosition(0); steps("disconnected"); home()
+print("R3 swallow only"); swallow = true; let t = tap(.defaultTap)!; onThread(t); steps("swallowing"); _ = take()
+CGAssociateMouseAndMouseCursorPosition(0); steps("swallowing and disconnected"); print("  seen", take()); CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t); swallow = false
+CGAssociateMouseAndMouseCursorPosition(1); steps("connected, no warp"); home()
+print("R4 hide and show; visible now", visible())
+for i in 1...3 { let h = CGDisplayHideCursor(me); let v = visible(); usleep(100000); let v2 = visible(); let sh = CGDisplayShowCursor(me); let v3 = visible(); usleep(100000); print("  round \(i): hide", h.rawValue, "at once", v, "later", v2, "show", sh.rawValue, "at once", v3, "later", visible()) }
+print("R5 warp then connect"); CGAssociateMouseAndMouseCursorPosition(0); CGWarpMouseCursorPosition(mid); CGAssociateMouseAndMouseCursorPosition(1); steps("after it", 7); home()
+print("R6 suppression 0", suppress(0)); CGAssociateMouseAndMouseCursorPosition(0); CGWarpMouseCursorPosition(mid); CGAssociateMouseAndMouseCursorPosition(1); steps("after it", 5); home()
+print("R7 disconnected by one thread, connected by another"); let g = DispatchSemaphore(value: 0); Thread.detachNewThread { CGAssociateMouseAndMouseCursorPosition(0); CGDisplayHideCursor(me); g.signal() }; g.wait(); steps("disconnected", 2); CGAssociateMouseAndMouseCursorPosition(1); CGDisplayShowCursor(me); usleep(100000); steps("connected", 2); print("  visible", visible())
+print("R8 a tap on a stopped loop"); swallow = true; let u = tap(.defaultTap)!; let stuck = DispatchSemaphore(value: 0); Thread.detachNewThread { CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, u, 0), .commonModes); CGEvent.tapEnable(tap: u, enable: true); stuck.signal(); Thread.sleep(forTimeInterval: 6); CFRunLoopRun() }; stuck.wait()
+let w = Date(); for i in 1...12 { let p = at(); hand(10, 0); let q = at(); if q.x != p.x || !CGEvent.tapIsEnabled(tap: u) { print("  hand \(i) after s", Date().timeIntervalSince(w), "moved", q.x - p.x, "enabled", CGEvent.tapIsEnabled(tap: u)); break }; usleep(200000) }
+sleep(6); print("  told", take().suffix(3)); exit(0)
