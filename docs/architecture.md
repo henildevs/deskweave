@@ -20,7 +20,8 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 1 | Linux x86-64: X11, and Wayland on GNOME 45+, KDE Plasma 6.1+, wlroots (sway, Hyprland) | Main development platform |
 | 1 | macOS 13+ on Intel (`x86_64-apple-darwin`) | macOS 26 is the last Intel release. Rust has this target at Tier 2 since 1.90, so our CI is the safety net. |
 | 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
-| 2 (later) | Apple-silicon macOS, Linux arm64 | Should mostly just build |
+| 1 | macOS 13+ on Apple silicon (`aarch64-apple-darwin`) | In the same disk image as Intel. Only a release builds that half, and starts it on such a Mac; the tests run there after a merge. |
+| 2 (later) | Linux arm64 | Should mostly just build |
 | 2 (later) | Browser page for iPhone and others | Late milestone |
 | 3 (later) | Windows 10 and 11 (`x86_64-pc-windows-msvc`) | Roadmap 19 |
 | Not planned | Native iOS app | |
@@ -290,8 +291,8 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
 | Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless` | Linux |
 | KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session` | Linux (`ubuntu-26.04`), from milestone 2 |
-| Linux packages | `scripts/try-package.sh`: install, start, update while it runs and remove, in clean containers. Only installing uses the internet, for the libraries of the system | Ubuntu 22.04 and Fedora; more systems for a release (plan 18a) |
-| Disk image for the Mac | `scripts/try-mac-image.sh`: open it, copy the app, its signature and parts, start and end it; from the image no daemon starts | macOS Intel; more for a release (plan 18a) |
+| Linux packages | `scripts/try-package.sh`: install, start, update while it runs and remove, in clean containers. Only installing uses the internet, for the libraries of the system | Ubuntu 22.04 and Fedora; seven systems for a release (`release.yml`) |
+| Disk image for the Mac | `scripts/try-mac-image.sh`: open it, copy the app, its signature and parts, start and end it; from the image no daemon starts | macOS Intel; for a release also macOS 15 and Apple silicon |
 | Real hardware (two machines, Wayland prompts, phone) | manual checklist per milestone | later, by the owner |
 
 Tests never use the internet, never need hardware, and never sleep more than 2 s in total

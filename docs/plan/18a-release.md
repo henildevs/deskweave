@@ -90,35 +90,38 @@ shows "off".
 
 ## How it is built and signed
 
-**Who starts it.** Somebody with write access presses "Run workflow" on GitHub. **Only the owner can publish:** the last job waits for their "Approve".
-"Reject" makes it a rehearsal: everything is built and tested, and nothing is public. Without an answer it would hold up the next release for 30 days. The new `.github/workflows/release.yml`:
+**Who starts it.** Somebody with write access presses "Run workflow" on GitHub. Without "draft" it is a rehearsal, from any branch: everything is
+built and tried, and nothing else happens. With it, and only on `main`, a **draft** is made at the end. Nobody else can see that, and **nothing is
+published by itself:** a person presses "Publish release", after the owner's yes. That makes the tag, on the commit that was built. `.github/workflows/release.yml`:
 
 | Job | What it does | May |
 |---|---|---|
-| `check` | stops, with a test for each case, unless this is `main`, the version has no tag yet, and `CHANGELOG.md` has a section for it | `contents: read` |
-| `ci` | all jobs of `ci.yml` for exactly this commit, those on Apple silicon too | `contents: read`, `actions: read` (its job `plan` needs it) |
-| `linux` | builds without a cache, packs, tries the packages in seven systems | `contents: read` |
-| `mac` | builds for both kinds of Mac on one Intel Mac, without a cache; makes the disk image and tries it | `contents: read` |
+| `check` | `scripts/release.py`: stops, with a test for each case, unless the version has no tag yet and `CHANGELOG.md` has a section for it; for a draft also unless this is `main` and `ci.yml` has passed there for exactly this commit, on Apple silicon too | `contents: read`, `actions: read` |
+| `linux` | builds without a cache, packs, and does the same once more with a higher version, for trying the update | `contents: read` |
+| `linux-try` | tries the packages in seven systems, at the same time | `contents: read` |
+| `mac-half` | builds without a cache, for each kind of Mac on an Intel Mac of its own, at the same time | `contents: read` |
+| `mac` | makes the disk image from both halves, and tries it on macOS 26 | `contents: read` |
 | `mac-try` | tries the same image on macOS 15 (Intel) and on Apple silicon | `contents: read` |
-| `publish` | environment `release`: states the origin of the files, makes a draft, adds all files, publishes it | `contents: write`, `id-token: write`, `attestations: write` |
+| `draft` | checks that the files are the ones that were tried, states their origin, makes a draft, adds all files and looks at them | `contents: write`, `id-token: write`, `attestations: write` |
 
-- **What stops it:** any red job, a file over its limit, or no approval. A job that found no free Mac is started again alone.
+- **What stops it:** any red job, or a file over its limit. A job that found no free Mac is started again alone.
+- `ci.yml` is not run a second time: it ran on `main` already, and four Macs more would wait for one of the five there are. If a commit changed only
+  texts, it did not run; the message names the command that starts it.
 - One release at a time: a concurrency group of its own, and a second run waits. All actions are pinned by their SHA, as in `ci.yml`.
-- The files go from job to job as `release-linux` and `release-mac`, and `publish` fetches exactly these two by name. `ci.yml` runs in the same
-  workflow and has a `deskweave-linux-x86_64` of its own.
-- **Started again after a failure,** `publish` deletes a draft of this version and makes a new one. A published release stops it. It is tried once in
-  a throw-away repository, because the rehearsal ends before it: with a draft that was left, and `--target` with a commit that is no longer the
-  newest. If GitHub refuses that, nothing is public, and the release is started again.
-- **No secret exists at all.** And `publish` compiles nothing and runs no code of our dependencies: it only takes the finished files. So what is
-  compiled never holds the right to write. A pull request can start none of this.
-- `ci.yml` gets `workflow_call`, and `github.workflow` in the name of its concurrency group. Else a merge to `main` would cancel a release.
+- The files go from job to job as `release-linux` and `release-mac`. Their SHA-256 sums go another way, as an output of the job that made them, and
+  each later job compares them. The same sums stand in `SHA256SUMS` beside the files.
+- **Started again after a failure,** `draft` deletes a draft of this version and makes a new one. A tag of this version stops it. If something fails, no
+  draft is left. The rehearsal ends before it, so `scripts/release.py --self-test` runs its two scripts against a made-up GitHub, on each PR. Not tried
+  yet with the real one.
+- **No secret exists at all.** And `draft` does not check out the repository, compiles nothing and runs no code of our dependencies: it only takes the
+  finished files. So what is compiled never holds the right to write. A pull request can start none of this.
 
-**Settings on GitHub, once, by the owner:** the environment `release` (reviewer: the owner; only the branch `main`; administrators may not skip it),
-and "immutable releases" on. Then nobody can swap a file or move a tag later. A mistake is repaired by a new version.
+**A setting on GitHub, once, by the owner:** "immutable releases" on. Then nobody can swap a file or move a tag later. A mistake is repaired by a new
+version. (An environment that waits for an "Approve" is not needed: publishing the draft is that approval.)
 
 **What can be checked.** `actions/attest` states for each file: built by this workflow, from this commit. GitHub adds a statement for the whole
 release and shows the SHA-256 of each file. This says where a file comes from, not that it is good. Somebody with write access could still make a
-release by hand, and a workflow on a branch of his can make such a statement, too. So the command on the page asks for this workflow **and** for
+release by hand, and publish a draft without asking; and a workflow on a branch of his can make such a statement, too. So the command on the page asks for this workflow **and** for
 `main`, where only the owner gets anything in without a review:
 `gh attestation verify <file> --repo henildevs/deskweave --signer-workflow henildevs/deskweave/.github/workflows/release.yml --source-ref refs/heads/main`
 
@@ -220,14 +223,15 @@ that belongs to the owner of the computer. The window already names the firewall
   process and no file of the package is left, and the settings in the home folder are still there. The container needs `--cap-add SYS_PTRACE`, or the
   script cannot see the programs of others. It loses its network before anything of ours starts. Also there: a daemon of a second user that hangs,
   a copy in a home folder and a program of the same name in another container; the last two must go on.
-  The programs of the higher version are one byte longer, because the `rpm` of openSUSE leaves a file alone that is the same. Also `desktop-file-validate`, `appstreamcli validate`, and one version everywhere.
+  In a CI run the programs of the higher version are one byte longer, because the `rpm` of openSUSE leaves a file alone that is the same. Also `desktop-file-validate`, `appstreamcli validate`, and one version everywhere.
 - **The update as people see it,** only for a release: the programs are built a second time with a higher version. The new window has the button
   "Start again"; after a press on it the daemon answers with the new version. (Changing the number in a finished program does not work: tried.)
+  `try-package.sh` does it by itself when the higher version is another build.
 - **`scripts/try-mac-image.sh <image> <processors>`, on each Mac:** open the image, copy the app; the signature is whole, with the hardened runtime;
   both kinds of processor are in each program; it starts, the daemon answers, and it ends. From the image itself it starts no daemon. The press on
   "Quit Weave" is tried on Linux, with a real window and a real daemon.
 - **Not possible on GitHub:** the warning of macOS, which needs a hand; macOS 13, 14 and 27, which GitHub does not offer.
-- **By hand, before the owner approves:** install, update and remove with a double click on Ubuntu 22.04, 24.04 and 26.04, Debian and Fedora
+- **By hand, before the owner says yes:** install, update and remove with a double click on Ubuntu 22.04, 24.04 and 26.04, Debian and Fedora
   (there above all: does it take a package without a signature?), and write down where a command is needed; the image on a Mac, downloaded with a browser; connect two computers. On the Mac also: does it ask for the
   local network and *Accessibility* again after an update, and are the permissions the same if the window or the login started the daemon?
 
@@ -238,7 +242,7 @@ that belongs to the owner of the computer. The window already names the firewall
 | **18a1** | the name: texts, `name.rs`, `Weave.app` in `mac-app.sh`, tests, README, wiki. Nothing else | 200 |
 | **18a2** | the Linux packages: `packaging/`, `scripts/package-linux.sh`, `scripts/try-package.sh`, icon, licences, `ci.yml`, `ci_plan.py` | 300 |
 | **18a3** | the Mac: image for both kinds from `mac-app.sh`, icon, "Quit Weave", not from the image, the line for the login; `rustup target add aarch64-apple-darwin` only where the release is built (18a4), as every job would load 30 MB more for nothing; `mac-app.sh` in `ci_plan.py` belongs to `macos-intel` now, or its test is skipped | 230 |
-| **18a4** | `release.yml`, `CHANGELOG.md`, `docs/install.md` (word for word what a Mac shows, with pictures), `architecture.md` (Apple silicon is supported) | 280 |
+| **18a4** | `release.yml`, `CHANGELOG.md`, `docs/install.md` (word for word what a Mac shows), `architecture.md` (Apple silicon is supported) | 280 |
 
 18a2 and 18a3 can be written side by side; 18a2 is merged first, because both need the icon, `ci.yml` and `ci_plan.py`. Then a rehearsal, the tests by hand, and 0.1.0.
 
