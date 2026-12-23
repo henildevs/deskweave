@@ -28,8 +28,9 @@ use serde_json::{Map, Value, json};
 
 type Tls = StreamOwned<ServerConnection, TcpStream>;
 
-/// For a test where a device says nothing for a while, but not because silence is what it is about.
-const PATIENT: (&str, &str) = ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "20000");
+/// For a test about the limit for silence. All others leave more time: a busy computer can stand still for
+/// longer than this, and that is silence, too.
+const SHORT_LIMIT: (&str, &str) = ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "1500");
 
 /// More than all buffers of a connection hold.
 const LONG: u64 = 64 << 20;
@@ -235,7 +236,7 @@ fn options(ports: u16, count: u16) -> DaemonOptions {
     DaemonOptions {
         payload_port_min: Some(ports),
         payload_port_max: Some(ports + count - 1),
-        payload_timeout_ms: Some(1500),
+        payload_timeout_ms: Some(20_000),
         log_filter: Some("trace".to_owned()),
         ..Default::default()
     }
@@ -523,7 +524,7 @@ fn many_small_files_arrive_and_the_list_stays_short() {
 
 #[test]
 fn only_complete_files_are_kept() {
-    let computer = Computer::start(&[]);
+    let computer = Computer::start(&[SHORT_LIMIT]);
     let phone = computer.device(0);
     let content = some_bytes(5000);
 
@@ -1002,7 +1003,7 @@ fn turning_off_waits_until_the_partial_file_is_gone() {
 /// A slow connection is fine, a silent one is not.
 #[test]
 fn only_silence_ends_a_transfer() {
-    let computer = Computer::start(&[]);
+    let computer = Computer::start(&[SHORT_LIMIT]);
     let mut phone = computer.device(0);
     phone.announce("slow", 10);
     let mut stream = phone.accept();
@@ -1042,7 +1043,7 @@ fn only_the_ports_for_files_are_called() {
 
 #[test]
 fn devices_do_not_change_each_others_transfers() {
-    let computer = Computer::start(&[PATIENT]);
+    let computer = Computer::start(&[]);
     let one = computer.device(0);
     let two = computer.device(1);
     one.announce_of(3, "one", 3);
@@ -1111,7 +1112,7 @@ fn turning_off_does_not_wait_for_ever_for_the_disk() {
 /// A file that waits to be fetched can send on the link, too.
 #[test]
 fn a_change_ends_the_link_also_while_a_file_is_offered() {
-    let computer = Computer::sending(&[]);
+    let computer = Computer::sending(&[SHORT_LIMIT]);
     let phone = computer.device(0);
     computer.send(&phone.peer.id, &[&computer.file("a", b"content")]);
     phone.share_number(0);
@@ -1127,7 +1128,7 @@ fn a_change_ends_the_link_also_while_a_file_is_offered() {
 
 #[test]
 fn a_device_cannot_make_an_endless_queue() {
-    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "300"), PATIENT]);
+    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "300")]);
     let phone = computer.device(0);
     phone.announce_of(2000, "first", 10);
     let first = phone.accept();
@@ -1150,7 +1151,7 @@ fn a_device_cannot_make_an_endless_queue() {
 /// A phone that says nothing holds up only itself.
 #[test]
 fn a_silent_device_does_not_hold_up_another() {
-    let computer = Computer::start(&[]);
+    let computer = Computer::start(&[SHORT_LIMIT]);
     let silent = computer.device(0);
     let other = computer.device(1);
     silent.announce("never", 1000);
@@ -1308,7 +1309,7 @@ fn empty_files_without_end_stop_at_the_limit() {
 
 #[test]
 fn a_batch_is_sent_one_file_at_a_time() {
-    let mut computer = Computer::sending(&[PATIENT]);
+    let mut computer = Computer::sending(&[]);
     let phone = computer.device(0);
     // From the folder that the command runs in, which is not that of the daemon.
     let first = fs::read("Cargo.toml").expect("read");
@@ -1670,7 +1671,7 @@ fn file_managers_get_an_entry_for_each_paired_device() {
 /// A slow connection is fine, a silent one is not.
 #[test]
 fn only_silence_ends_sending() {
-    let computer = Computer::sending(&[]);
+    let computer = Computer::sending(&[SHORT_LIMIT]);
     let phone = computer.device(0);
     let long = computer.long_file();
     let id = computer.send(&phone.peer.id, &[&long]);
@@ -1867,7 +1868,7 @@ fn what_is_checked_before_a_slow_disk_is_checked_again_after_it() {
 /// `send && rm` must not delete a file that did not arrive.
 #[test]
 fn the_command_fails_if_a_file_was_not_sent() {
-    let computer = Computer::sending(&[]);
+    let computer = Computer::sending(&[SHORT_LIMIT]);
     let mut phone = computer.device(0);
     let path = computer.file("a\u{1b}[31m", b"1");
     let start = |n: usize| {
@@ -2025,7 +2026,7 @@ fn entries_go_where_the_desktop_keeps_its_files() {
 /// A firewall is named only if nobody took the connection.
 #[test]
 fn a_firewall_is_not_blamed_for_a_connection_that_came_about() {
-    let computer = Computer::sending(&[]);
+    let computer = Computer::sending(&[SHORT_LIMIT]);
     let phone = computer.device(0);
     phone.announce("a", 5);
     let (cert, key) = make_cert_with_cn(&phone.peer.id);
@@ -2056,7 +2057,7 @@ fn a_firewall_is_not_blamed_for_a_connection_that_came_about() {
 
 #[test]
 fn a_folder_arrives_complete_or_not_at_all() {
-    let computer = Computer::start(&[]);
+    let computer = Computer::start(&[SHORT_LIMIT]);
     let other = computer.device(0);
     let long = some_bytes(600_000);
     let whole = [
@@ -2194,6 +2195,7 @@ fn folders_that_would_fill_the_disk_are_refused() {
     let computer = Computer::start(&[
         ("DESKWEAVE_DISK_FREE_BYTES", &bytes),
         ("DESKWEAVE_DISK_FREE_FILES", &files),
+        SHORT_LIMIT, // what came before the disk said no is read, and then it waits for more
     ]);
     let other = computer.device(0);
     let fails = || {
@@ -2411,8 +2413,7 @@ fn a_folder_that_is_too_big_is_not_sent() {
 /// It asks again when the turn of the folder comes.
 #[test]
 fn a_device_that_does_not_know_folders_any_more() {
-    // Nobody reads the first file while the device connects again.
-    let computer = Computer::sending(&[("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "20000")]);
+    let computer = Computer::sending(&[]);
     let mut other = computer.device(0);
     let id = other.peer.id.clone();
     let (long, photos) = (computer.long_file(), computer.folder("photos", 3));
@@ -2443,7 +2444,7 @@ fn a_device_that_does_not_know_folders_any_more() {
 /// connection. More than its buffers hold has to be on the way for that.
 #[test]
 fn a_blocked_folder_may_take_longer_than_a_file() {
-    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "5000")]);
+    let computer = Computer::sending(&[SHORT_LIMIT, ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "5000")]);
     let other = computer.device(0);
     let photos = computer.folder("photos", 8000);
     let id = computer.send(&other.peer.id, &[&photos, &photos]);
@@ -2486,7 +2487,7 @@ fn a_blocked_folder_may_take_longer_than_a_file() {
 /// All of the folder is on the way, and the slow disk there says now and then that it is still busy.
 #[test]
 fn a_device_that_is_still_busy_gets_more_time() {
-    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "4000")]);
+    let computer = Computer::sending(&[SHORT_LIMIT, ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "4000")]);
     let other = computer.device(0);
     let photos = computer.folder("photos", 3);
     let mut sent = 0;
@@ -2557,7 +2558,7 @@ fn many_files(computer: &DaemonGuard) -> String {
 
 #[test]
 fn a_disk_that_needs_longer_than_the_sender_waits() {
-    let wait = ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "2000");
+    let wait = ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "4000");
     let [a, b] = two_different_computers(&[wait], &[wait, ("DESKWEAVE_DISK_DELAY_MS", "10")]);
     let start = Instant::now();
     let out = a.run_cli(&["send", &b.device_id, &many_files(&a)]);
