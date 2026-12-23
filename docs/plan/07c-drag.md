@@ -174,10 +174,9 @@ So the order is:
 
 Never `Disable` and `Enable`. Today's library always gives back 1 pixel inside, so this needs our own capture (#59).
 
-**A fault of today, without files.** This capture never says that a button is held. So a window, a text or a file crosses as a
-bare pointer, and the drag hangs at home until the next click, which drops it: 5 of 5 files, 5 of 5 texts, 3 of 3 windows, and
-Nautilus moved the file. The repair is a change of its own in plain `kvm`, before part 2 and useful without it. It must also
-cover windows, which have no `XdndSelection`, and drags of X11 programs.
+**A held button without files.** 04b has repaired most of it: a file, a text and drags of X11 programs stay at home. A window,
+marked text and a scroll bar of a Wayland program still cross with the button held, and the pointer comes home when it is let go. Part 1
+of `04e-own-capture.md` repairs that, and part 2 of it gives this plan the 200 pixels.
 
 **Still open, for a try by hand:** the same through the portal, as the try spoke to Mutter directly and one more hop can make the
 race worse; a real mouse and a touchpad, as the input was simulated; how the jump of 200 pixels looks; the button let go
