@@ -11,7 +11,7 @@ pub mod watcher;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -32,6 +32,9 @@ pub const CLI_BIN: &str = env!("CARGO_BIN_EXE_deskweave");
 pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Long, because it only matters when a test fails, or on a slow computer.
 pub const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How much of a daemon's log a failed test shows.
+const LOG_LINES: usize = 60;
 
 pub struct DaemonOptions {
     pub tcp_port: String,
@@ -204,12 +207,12 @@ impl DaemonGuard {
         } else {
             cmd.env_remove("DESKWEAVE_PAYLOAD_PORT_MAX");
         }
-        cmd.envs(opts.env);
         if let Some(ms) = opts.payload_timeout_ms {
             cmd.env("DESKWEAVE_PAYLOAD_TIMEOUT_MS", ms.to_string());
         } else {
             cmd.env_remove("DESKWEAVE_PAYLOAD_TIMEOUT_MS");
         }
+        cmd.envs(opts.env);
 
         if let Some(display) = opts.wayland_display {
             cmd.env("WAYLAND_DISPLAY", display)
@@ -315,6 +318,15 @@ impl DaemonGuard {
         self.stderr_lines.lock().expect("lock stderr").join("\n")
     }
 
+    /// Waits for a line in the log. The daemon writes it before it does the next thing, but a thread
+    /// here reads it, and that one can be behind. The log is complete after [`Self::stop`]: only then
+    /// it is certain that a line is not there.
+    pub fn wait_for_log(&self, text: &str) {
+        wait_until(&format!("a line with {text:?}"), || {
+            self.stderr_text().contains(text)
+        });
+    }
+
     pub fn run_cli(&self, args: &[&str]) -> Output {
         let mut cmd = Command::new(CLI_BIN);
         cmd.args(args)
@@ -374,6 +386,18 @@ impl DaemonGuard {
         });
     }
 
+    /// Whether the daemon takes the call of this device from this address. It has sent its identity
+    /// by then, but it hangs up if that of the device is not there within 1 s, as on a slow computer.
+    pub fn takes_link(&self, id: &str, from: SocketAddr, is_closed: impl Fn() -> bool) -> bool {
+        let (from, mut is_taken) = (from.to_string(), false);
+        wait_until("the daemon takes the link or hangs up", || {
+            let device = self.find_device(id);
+            is_taken = device.is_some_and(|d| d["connected"] == true && d["address"] == from);
+            is_taken || is_closed()
+        });
+        is_taken
+    }
+
     pub fn stop(&mut self) -> ExitStatus {
         let _ = self.run_cli(&["stop"]);
         let mut child = self.child.take().expect("child still owned");
@@ -393,6 +417,14 @@ impl Drop for DaemonGuard {
         }
         if let Some(h) = self.stderr_thread.take() {
             let _ = h.join();
+        }
+        // The only way to see why a test failed on a computer of GitHub.
+        if thread::panicking() {
+            let log = self.stderr_text();
+            let from = log.lines().count().saturating_sub(LOG_LINES);
+            for line in log.lines().skip(from) {
+                eprintln!("[{:.4}] {line}", self.device_id);
+            }
         }
     }
 }

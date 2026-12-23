@@ -46,7 +46,7 @@ not depend on that one: it looks where the pointer really is. The owner's try by
 
 - `kvm/mac_events.rs` decides what to post. It makes no system call and is tested on Linux.
   `kvm/macos.rs` posts it.
-- **Keys** by their place, evdev to Mac, from TwinDesk's table. Unknown keys are dropped.
+- **Keys** by their place, evdev to Mac. The table follows TwinDesk's until issue #59. Unknown keys are dropped.
 - **Flags** are set on every event from the modifiers that *we* hold, with the bits for left and
   right, and the flags of arrows, function keys and keypad. Without them shortcuts do not match.
 - **Pointer:** onto another display if one is there, else it stops at the edge of its own. The delta
