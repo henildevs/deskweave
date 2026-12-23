@@ -58,6 +58,7 @@ impl DaemonGuard {
             .env("DESKWEAVE_UDP_PORT", "0")
             .env("DESKWEAVE_DISCOVERY_TARGETS", "")
             .env("DESKWEAVE_LOG", "info")
+            .env("DESKWEAVE_TEST_NO_CLIPBOARD", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

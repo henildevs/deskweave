@@ -474,6 +474,13 @@ fn the_settings_of_this_computer() {
     ] {
         let error = set(&daemon, wrong.clone()).expect_err(&wrong.to_string());
         assert_eq!(error.code, ErrorCode::BadArgs);
+        // The window has words for a name that somebody typed.
+        let is_name = !wrong["name"].is_null() && wrong["look"].is_null();
+        assert_eq!(
+            error.why.as_deref(),
+            is_name.then_some("bad_name"),
+            "{wrong}"
+        );
     }
     assert_eq!(set(&daemon, json!({})), Ok(first));
 

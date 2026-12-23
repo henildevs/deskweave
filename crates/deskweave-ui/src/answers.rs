@@ -842,6 +842,15 @@ mod tests {
         assert_eq!(known(&all, NOW).at_login, Some(false));
     }
 
+    #[test]
+    fn without_files_there_is_no_folder_to_choose() {
+        let mut all = all();
+        all["files"] = json!({ "folder": "/home/me/Downloads" });
+        assert!(!known(&all, NOW).no_files);
+        all["files"] = Value::Null;
+        assert!(known(&all, NOW).no_files);
+    }
+
     /// An older Deskweave does not say it.
     #[test]
     fn a_desktop_without_a_panel_for_the_icon() {
