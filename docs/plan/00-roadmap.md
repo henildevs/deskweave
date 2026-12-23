@@ -101,10 +101,11 @@ of a Mac comes with 18.
   `intro.js`, `sidebar-model.js`, `atomicfile.js`
 
 ### 07 Files
-Parts: 07a, 07b, 07c
+Parts: 07a, 07b, 07d, 07c
 
-Split into 07a (receiving files, links and text), 07b (sending, and the file manager menus) and
-07c (drag across the edge between computers, folders). Plan for 07a and 07b: `07-files.md`, for 07c: `07c-drag.md`.
+Split into 07a (receiving files, links and text), 07b (sending, and the file manager menus), 07d
+(whole folders) and 07c (drag across the edge between computers). 07d is built before 07c. Plans:
+[07a and 07b](07-files.md), [07c](07c-drag.md), [07d](07d-folders.md).
 Send and receive (`kdeconnect.share` and payload transfer), Send to, the receive folder, drag
 across the edge between computers, progress and cancel.
 - Behaviour: `linux/filedrop.js`, `linux/filerecv.js`, `linux/dragrecv.js`, `linux/sendto.js`,

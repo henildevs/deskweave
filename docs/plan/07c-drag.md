@@ -1,282 +1,238 @@
-# 07c: Dragging files over the edge, and folders
+# 07c: Dragging files over the edge
 
-Revision 1. Not reviewed yet (gate 0). Two tries come before any code, see "Step 0".
+Revision 2, after a review. Folders are now a plan of their own, `07d-folders.md`, and are built first. Two tries come
+before any code, see "Step 0". The section "GNOME" is open until its try has answered.
 
 ## Goal
 
-Take files in the file manager, push them over the edge like the bare pointer, and let go: they are on
-the other computer. And a folder can be sent as a whole, by dragging it or with "Send files".
-It needs 07a, 07b, 04b, and for a Mac part 2 of 04c. Phones are not part of it.
+Take files or folders in the file manager, push them over the edge like the bare pointer, and let go: they are on
+the other computer. It needs 07d, 04b, and for a Mac part 2 of 04c. Phones are not part of it.
 
-**Our own code** (issues #59 and #60). TwinDesk shows what the feature does, its edge cases and limits, and
-which cases to test. None of its code, comments or tables is copied or translated. Formats and rules come from
-the documents under "Sources". Nothing new uses the lan-mouse libraries. No new dependency.
+**Our own code** (issues #59 and #60). They override the port rules in `AGENTS.md`: nothing here is ported. TwinDesk only
+shows what the feature does, its edge cases and limits. Formats and rules come from the documents under "Sources".
+Nothing new uses the lan-mouse libraries. No new dependency.
 
 ## What people see
 
 | Step | The computer they come from | The computer they go to |
 |---|---|---|
 | Drag to the edge and push | the same push as without files | nothing |
-| It crosses | the drag ends there, as with Escape. The files stay where they are | the pointer comes in. From part 3 on: "3 files from <name>. Let go to put them into Downloads" |
-| Let go | "Sending 3 files" in the window | the files arrive in the receive folder. From part 3 on: "3 files are in Downloads", with "Show in folder" |
+| It crosses | the drag ends there, as with Escape. The files stay where they are | the pointer comes in. Linux, from part 3 on: "3 files from <name>. Let go to put them into Downloads" |
+| Let go | "Sending 3 files" in the window | they arrive in the receive folder. Linux, from part 3 on: "3 files are in Downloads", with "Show in folder" |
 
-It is always a copy, never a move. The files go to the receive folder and nowhere else (`docs/architecture.md`,
-section 5), so not into the window under the pointer.
-
-**When something is in the way.** Until the button is let go on the other side, nothing is sent, and the
-originals are never touched.
+It is always a copy, never a move, and it goes to the receive folder (`docs/architecture.md`, section 5), not into the
+window under the pointer. Until the button is let go on the other side nothing is sent.
 
 | What happens | Result |
 |---|---|
-| The button is let go before it crossed | an ordinary drop at home. Deskweave has done nothing |
+| The button is let go before it crossed | an ordinary drop at home |
 | Escape on the other side | nothing is sent, the pointer stays there. The other computer does not get the Escape |
-| Back home with the button held, by the edge, the keys or a lost link | nothing is sent. The drag does not go on at home: start again |
-| Lost link or full disk after the drop | the transfer fails with its reason, and no half file is left (07) |
-| The other computer may not get files, or does not take them | it does not cross. The drag goes on at home, and the window says why |
-| A folder, and the other side cannot take folders | the same (`is_folder`) |
-| More than 10 000 single files | the same (`too_many`): drag their folder instead |
-| A window, a text, or what is no file yet (a picture out of a web page or a mail) | it does not cross, as today |
+| Back home with the button held: edge, keys, emergency keys, lost link | nothing is sent. The drag does not go on at home: start again |
+| Scroll Lock while carrying | the pointer stays on that computer, as always. Letting go sends |
+| Shift, Ctrl, Option, Alt, Cmd or Super is held | it does not cross. With them Escape means something else (Force Quit, the next window) |
+| The other computer may not get files, or cannot take a folder | it does not cross. The drag goes on at home, and the window says why |
+| `send` says no at the drop (a file is gone, 16 transfers wait, `files` was just denied) | nothing is sent, and the window says why |
+| Lost link or full disk after the drop | the transfer fails with its reason, no half file is left (07) |
+| A text, or what is no file yet (a picture out of a web page or a mail) | it does not cross |
 | macOS asks whether Deskweave may read the Desktop | it asks at the first push, while the pointer is at home. The next push crosses |
 
 ## How it works everywhere
 
-1. **Look only at the edge.** When a drag pushes at an edge whose neighbour takes files, ask the system which files
-   are dragged. No watching, no timer, nothing at rest.
-2. **Ask everything that can say no:** may this device get files, is it linked, can the files be read, can the
-   input be taken. Any "no": the drag goes on at home.
-3. **End the drag at home,** with Escape. Only then does the pointer cross.
-4. **Carry** the list of paths. The press of the button is not sent to the other computer: it would click there,
-   and a held button blocks the way back.
-5. **On the release:** `Files::send`, once. It checks the paths again.
+1. **Look only at the edge.** When a drag pushes at an edge, ask the system what is dragged. No watching, no timer.
+2. **Three answers.** *Nothing is dragged*: the pointer crosses as today. *These files*: go on. *Anything else*, a text, a
+   list that is too long, no answer in time: it does not cross. A doubt never counts as "nothing".
+3. **Ask everything that can say no:** may this device get them, is it linked, can they be read, can the input be taken,
+   is a modifier held.
+4. **End the drag at home:** is the button still held? Escape. Wait until the drag **is seen to have ended**. Is the
+   button still held? Only then the pointer crosses. If the end is not seen, it stays at home and nothing is sent.
+5. **Carry** the list of paths. The other computer does not hear of the held button: it would click there, and a held
+   button blocks the way back.
+6. **On the release:** `Files::send`, once. It checks the paths again.
 
-Step 3 is the heart of it. A drag left waiting at home would drop its files there with the next click, in
-whatever is under the pointer, and a file manager would move them. Even after a crash of ours.
+Steps 4 and 5 are the heart of it. A drag left waiting at home would drop its files with the next click, in whatever is
+under the pointer, and a file manager would move them. Even after a crash of ours.
 
-**A drop needs a release without a press.** If a press comes first while carrying, the button was let go somewhere
-between, so the list is forgotten. The same covers an old list that a system still shows after its drag.
+What is left: if the button is let go between the look at it and Escape, the program in front gets one Escape without a
+drag. That is a gap of about a millisecond, and nothing crosses then.
 
-**Who does what.** The new `kvm/carry.rs` is pure: nothing, asked, in hand (for 1 s at most), carrying. It gets the
-input before `Drive` does. `kvm` does not import `files`: `daemon.rs` gives it two functions, "may these go to this
-device?" and "send them". The first is a new `Files::check`: the checks of today, and it opens the first file,
-because on a Mac only that brings the question of the system. `Crossing` does not change: for a drag whose files may
-go, the held button does not count.
+**A drop needs a release of the left button without a press.** If a press comes first while carrying, the button was let
+go somewhere between, and the list is forgotten. Other buttons go to the other computer as always.
 
-## Platforms
+**Who does what.** The new `kvm/carry.rs` is pure: nothing, asked, ending (1 s at most), carrying. Each question has a number;
+an answer to an older drag is thrown away. `Crossing` says once that the push is complete. All that follows goes past
+it, or its rest of 250 ms after `Cross` would hold the drag back. `kvm` does not import `files`: `daemon.rs` gives it two
+functions, "may these go to this device?" (a new `Files::check`, which also opens the first file, because on a Mac
+only that brings the question of the system) and "send them".
 
-| From | Verdict | Why |
+## macOS
+
+Any program can read the drag pasteboard, and the event tap of 04c is there. A held button is known, so whatever is not
+a file stays at home as today. Two things are open: whether Escape ends a drag of Finder, and **what tells us that it has
+ended**. The pointer is moved to the middle of the screen when it crosses, and the release is passed on to the Mac. So
+if Escape did nothing, Finder would drop the files there. Best guess for the sign: during a drag the window server
+shows its picture in a window at the level `kCGDraggingWindow`, and the list of windows gives the level without any
+permission. Try A5.
+
+If there is no sign: a transparent window of our own takes the drop at the edge, as any program may. Then no Escape is
+needed, and the end is certain. It runs in a helper for that moment only, as the daemon has no AppKit loop.
+
+## GNOME (open until try B has answered)
+
+The portal tells that the pointer is at the edge, then motion, keys and buttons, but nothing about a drag. From
+Mutter's source, the same in 46.2 (Ubuntu 24.04), 48.4 and 50.0:
+- **The edge also counts during a drag,** and each event goes to the capture before the drag gets it.
+- **The files can be read.** Mutter offers the drag of a Wayland program to X11 programs as `XdndSelection`. When the
+  drag is over, it still owns the selection, but refuses.
+- **Escape ends the drag without a drop,** if it gets to the drag. While we capture, it comes to us instead.
+
+**The three answers here.** Only a selection that **Mutter** owns counts. An X11 program may keep an old one for hours; that
+is the same as none. Mutter is known by its window: same X client as `_NET_SUPPORTING_WM_CHECK`. Then `TARGETS` is asked:
+refused is "nothing", `text/uri-list` is "files", all else is "anything else".
+
+**A fault of today, without files.** This capture never says that a button is held. So a window, a text or a file crosses
+today as a bare pointer, and the drag waits at home for the next click. If the try confirms it, the repair is a change of
+its own in plain `kvm`, before part 2 and useful without it. It must also cover windows, which have no `XdndSelection`, and
+drags of X11 programs. What the capture does see is a release without a press.
+
+**The order.** "Give back, then Escape" is a race: giving back goes over D-Bus, Escape over another socket, and the pointer
+is 1 pixel inside and still pushed, so the edge captures again at once. The try measures these, each many times and
+with the hand pushing on:
+
+| Order | Why it could be sound | What it needs |
 |---|---|---|
-| **macOS** | yes, part 1 | Any program can read the drag pasteboard, and the event tap is there. Open: Escape (step 0) |
-| **GNOME on Wayland** | very likely, part 2 | See below |
-| X11 | yes, part 6 | The list can be read and the button is known. How a drag ends varies by program |
-| KDE and sway on Wayland | later | Other rules than Mutter's, and today's capture is lan-mouse's. Again with our own (#59) |
-| **To** any of them | yes, from part 1 on | For the receiver these are ordinary files |
+| a. Give back, a step inwards, Escape; both on one socket | the pointer is away from the edge when Escape comes | nothing new |
+| b. Give back with a place further inside (`cursor_position` of `Release`) | one call for both | our own capture (#59); today's library picks the place |
+| c. `Disable` the capture, Escape, `Enable` it | no edge can capture meanwhile | the same |
 
-### GNOME
+In each the list is asked again: only when Mutter refuses it has the drag ended. If our capture sees the Escape, it was
+too early. **If none is sound every time, drags from GNOME fall away,** and "Send files" and the menu stay the way.
 
-The portal tells only that the pointer is at the edge, and then motion, keys and buttons. It says nothing about
-a drag. But three other things are in Mutter's source, the same in 46.2 (Ubuntu 24.04), 48.4 and 50.0:
-1. **The edge also counts during a drag.** `on_barrier_hit` starts the capture without a look at buttons or drags,
-   and each event goes to the capture before the drag gets it. So the release comes to us.
-2. **The files can be read.** Mutter offers the drag of a Wayland program to X11 programs as the selection
-   `XdndSelection`, and answers whoever asks, also without a window at the pointer. Our clipboard works like that on
-   GNOME already (03). GTK answers before the drop. Without a drag Mutter refuses.
-3. **Escape ends the drag without a drop.**
+Escape goes out through what injects input when this computer is controlled. So a drag crosses only **if some device may
+also control this computer** (`kvm-receive`). Else the window says so (`drag_needs_control`); we do not ask for it.
 
-While the input is captured, Escape would come to us and not to the drag. So when the push is complete: give the
-input back, send Escape, wait until Mutter refuses the list, and cross with the next motion against the edge. The
-user is still pushing, so it comes at once. If it does not come within 1 s, the list is forgotten.
+## Other systems
 
-Escape goes out through what injects input when this computer is controlled. So on GNOME a drag crosses only **if
-some device may also control this computer** (`kvm-receive`): only then has the desktop given that right. Else the
-window says so (`drag_needs_control`).
+**To** any computer it works from part 1 on: for the receiver these are ordinary files. **From** KDE and sway: after our own
+capture (#59). **From** X11: later, when somebody asks.
 
 ## Step 0: two tries, before any code
 
-On a branch that is not merged, as for 04c. The answers go into this plan.
+On branches that are not merged. The answers go into this plan, and then it is reviewed again.
 
-**A. GitHub's Mac** with simulated input, then once by hand on the owner's Mac. The drag comes from Finder, and from
-a small Swift program that prints how its drag ended.
-1. Move with the button held, post Escape at the HID level, let go over another Finder window. Is the file still in
-   its place? With the source in front, and with another program in front.
+**A. GitHub's Mac** with simulated input, then once by hand on the owner's Mac. The drags come from Finder and from a small
+Swift program that prints how its drag ended. A second one prints each key that it gets.
+1. Post Escape during a drag, then let go over another Finder window. Is the file still in its place? **Who got the
+   Escape?** With the source in front, with another program in front, and with Option and with Cmd held.
 2. Does `changeCount` of the drag pasteboard change with each drag of a file, and not with a drag of a window?
-3. Has every event of one drag the same `mouseEventNumber`, and the next drag a new one?
+3. Is the held button read correctly right before and right after Escape, also if it is let go between?
 4. Does reading the drag pasteboard bring a question of the system? Apple speaks only of the general one.
+5. **What tells that the drag has ended?** Log every 5 ms, with Escape, a drop, and Escape ignored: windows at the level of
+   drags, the pasteboard, the button. How long after Escape does the sign come?
 
-**B. GNOME Shell 46 without a screen** on GitHub's Ubuntu (`gnome-shell --headless --virtual-monitor 1280x720`, own
-D-Bus and home folder), nobody's desktop. A script speaks to `org.gnome.Mutter.InputCapture` and `.RemoteDesktop`
-directly, so no dialog has to be answered. Drag a file out of Nautilus to the edge.
-1. Does `Activated` come during the drag?
-2. Does an X11 client without a window at the pointer get `text/uri-list` from `XdndSelection`?
-3. After `Release`, does Escape end the drag, is the list refused then, and is the file still there?
-4. Does the next motion against the edge bring `Activated` again, with the button still held?
-5. Does the release reach us, and does the first click after coming home work normally?
-6. A window is dragged against the edge and let go during the push. By the source its release is lost, and it hangs
-   on the pointer until the next click. That would be a fault of today, without files.
+**B. GNOME Shell 46 without a screen** on GitHub's Ubuntu (branch `try/gnome-drag`): the capture during a drag; the list and
+its time to answer; text and X11 drags, and what they leave behind; the orders above, counted; the held window.
 
 | Answer | What follows |
 |---|---|
-| A1 only with the source in front | other drags do not cross. Nearly every drag brings its program to the front |
-| A1 no | a transparent window of ours takes the drop at the edge, in a helper program that runs only for that moment, as the daemon has no AppKit loop. One PR more, before part 1 |
-| A2 or A3 no; A4 yes | the daemon reads the count with each press of the button at home, one wake-up for each click; it reads the list only when the push is complete |
-| B1, B2, B3 or B5 no | **no drags from GNOME.** "Send files" and the menu of the file manager stay the way. Part 2 falls away |
-| B4 no | the user has to push once more |
-| B6 yes | a fix of its own, before part 2 |
+| A1: Escape goes to the program in front, not to the drag | the drag crosses only if its source is in front, or our own window takes the drop |
+| A1 no, or A5 without a sign | our own window. One PR more, before part 1 |
+| A2 no | the daemon reads the count with each press of the button at home, one wake-up for each click |
+| A4 yes | it reads the list only when the push is complete, and the documentation says what is asked |
+| B: no order is sound, or the list cannot be read | no drags from GNOME, part 2 falls away |
+| B: a held window or file crosses | the repair in plain `kvm` first |
 
 ## The parts
 
-Each is one PR and usable by itself. The numbers are changed lines without tests, estimated. Parts 4 and 5 touch
-other files than 1 to 3 and can be made at the same time.
+Each is one PR and usable by itself. The numbers are changed lines without tests, estimated.
 
-### Part 1: from a Mac (about 400)
+**Part 1: from a Mac (about 450).**
+- `kvm/carry.rs` (new), `kvm/mod.rs`, `kvm/sending.rs`: as above. `files/send.rs`: `Files::check`. `daemon.rs`, `features.rs`,
+  `Cargo.toml` (`drag`, and the pasteboard feature of `objc2-app-kit`, which is there).
+- `kvm/capture.rs`, `kvm/macos_capture.rs`: "a drag pushes", "end it", "it has ended". `why_not` is asked before Escape.
+- `kvm/mac_core.rs`: at home the tap also gets `leftMouseDragged`, only while a neighbour takes files. Still no click and no
+  key is seen at home. The first event of a drag is reported once, and the daemon reads `changeCount`. If it is
+  still the same at the edge, no files are dragged.
+- `kvm/mac_drag.rs` (new): the count, the file URLs (Finder's `/.file/id=` form becomes a path), Escape without modifier
+  flags and with our mark, the button, the sign of A5.
+- Why a drag did not cross, or was refused at the drop: in `lastEnd`, which the window shows already. New words in
+  `words.rs`, the test list in `answers.rs` and `06-window.md`: `too_many`, `drag_keys`, `drag_no_end`, `drag_no_file`. The
+  others are there (`is_folder`, `cannot_read`, `peer_refused`). The switch in the window.
 
-- `kvm/carry.rs` (new), `kvm/sending.rs`: as above. `files/send.rs`: `Files::check`. `daemon.rs`, `features.rs`.
-- `kvm/mac_core.rs`: at home the tap also gets `leftMouseDragged`, only while a neighbour takes files. Still no click
-  and no key is seen at home. The first event of a drag is reported once, and the daemon reads `changeCount`. If it is
-  still the same at the edge, no files are dragged. Reading it late errs on the safe side: the drag does not cross.
-- `kvm/mac_drag.rs` (new): the count, the file URLs (Finder's `/.file/id=` form becomes a path), and Escape with our
-  mark. `objc2-app-kit` is there; `kvm` gets its pasteboard feature.
-- `why_not` is asked before Escape. The release passes to the Mac as today: no drag waits for it any more.
-- `"drag": {"why", "device", "at"}` in the status of `kvm`, shown in the window where it shows `lastEnd`.
+**Part 2: from GNOME (about 350), if the try allows it.** `kvm/x_drag.rs` (new) asks for `XdndSelection` with `x11rb`, outside the
+loop of the daemon: it goes on while the answer is on its way. At most 4 MiB, 100 ms, only `file:` addresses of this
+computer. One connection while the feature runs: silent, but it keeps XWayland running, as our clipboard does.
+`kvm/sending.rs`: the first report of a push asks, then the order that won. Escape is an `InjectOp` of ours. One new word, `drag_needs_control`.
 
-### Part 2: from GNOME (about 350)
-
-- `kvm/x_drag.rs` (new): asks for `XdndSelection` as `text/uri-list` with `x11rb`. Only `file:` addresses of this
-  computer count. At most 4 MiB and 100 ms, else it counts as no drag. One connection while the feature runs on GNOME:
-  silent, but it keeps XWayland running, as our clipboard does.
-- `kvm/sending.rs`: the first report of a push asks, then the order under "GNOME". At most three Escapes in 300 ms. If
-  the list is still there, the pointer stays at home.
-- Escape is an `InjectOp` of ours. The files with lan-mouse do not change, so #59 can replace them later.
-
-### Part 3: the other computer says what happens (about 250)
-
-- Linux: one pop-up when files come in, and the same one changes when they have arrived, or says why not. "Show in
-  folder" asks the file manager (`org.freedesktop.FileManager1`). It needs `icon`, which has the code for pop-ups.
-- Mac: Finder shows the files if they arrive within 10 s of the drop, else nothing. Pop-ups come with 18.
-- Linux as the sender: a pop-up when a drag did not cross, with the reason. One in 10 s at most.
-
-### Part 4: a folder with `deskweave send` (about 450)
-
-- `files/folder.rs` (new): the format, pure, both ways. `files/disk.rs`, `send.rs`, `mod.rs`: walking a folder, and the
-  hidden folder that arrives. A folder is one item of a batch.
-- **One connection for the whole folder.** One for each file would cost signatures and round trips each time, too
-  much for a project folder with 20 000 small files.
-- **Sending:** count first, for the display, then walk and send. Links are not followed and not sent, nor are pipes and
-  devices; the transfer says how many were left out. A file that cannot be read ends the transfer.
-- **Receiving:** into `.deskweave-<random>.part/` in the receive folder. When the end has come, one `rename` gives it its
-  name. That refuses to replace a file or a folder with something in it; then `Photos 2` is tried. Never half a folder.
-- A cancel deletes the hidden folder in the pool. The clean-up at start takes such folders, too, if nobody locks them.
-
-### Part 5: folders everywhere (about 200)
-
-In a drag (`Files::check` allows them if the device takes the packet below), "Send a folder" in the window, and the
-entries of Nemo and Dolphin, which are only for files today.
-
-### Part 6: from X11 (about 300)
-
-- `x_drag.rs` again. XFixes tells once when a drag begins. From then until the button is let go, and no longer, we get
-  raw button releases. So an old list never counts for a window that is moved now.
-- Escape through XTest, then the normal `start`, for up to 300 ms, until the file manager has let go of the pointer. If
-  it does not, the pointer stays at home, and the window says so.
+**Part 3: the other computer says what happens (about 200).** Linux: one pop-up when files come in; the same one changes when
+they have arrived, or says why not. "Show in folder" asks `org.freedesktop.FileManager1`. It needs `icon`, which has the code
+for pop-ups. As the sender: a pop-up with the reason when a drag did not cross. A Mac shows it only in the window until
+plan 18; Finder does not come up by itself, it could take the keys that somebody is typing.
 
 ## On the wire
 
-Parts 1, 2 and 6 change nothing: a drop is a normal `kdeconnect.share.request`.
+A drop is a normal `kdeconnect.share.request`, or `deskweave.files.folder` of 07d. Part 3 adds one optional field, which others
+ignore: `files` in `deskweave.kvm.enter`, how many come along, 1 to 10 000. What this device then sends while it drives this
+computer, or within 10 s after, counts as the drop.
 
-**Part 3** adds two optional fields that others ignore:
-- `files` in `deskweave.kvm.enter`: how many come along, 1 to 1 000 000. For the text only.
-- `"dragged": true` in `kdeconnect.share.request` and `deskweave.files.folder`. It counts only if this device drives
-  this computer, or did within the last 10 s.
+## Limits
 
-**Part 4** adds `deskweave.files.folder`, from `files-send` to `files-receive`, in both lists. KDE Connect has nothing
-for folders. If a device does not list it, a folder is refused before anything is sent, as today. Fields: `name`
-(cleaned like a `filename`), `numberOfFiles` and `totalPayloadSize` as in the share packet (the folder counts as one
-file; only for the display), `payloadSize` (always `-1`) and `payloadTransferInfo`.
-
-The payload is a row of records. Numbers are big-endian; a name is a `u16` length and UTF-8.
-
-| First byte | Then | Meaning |
-|---|---|---|
-| `F` | name, `u64` size, `i64` time in ms, the bytes | a file here |
-| `D` | name | a folder here, and go into it |
-| `U` | | go up |
-| `E` | | the end, only at the top; then the TLS close |
-
-There are no paths, so none has to be checked. Without `E`, or with anything after it, all of it is deleted.
-
-## Limits against a hostile peer
-
-- **Who gets a drag** can end it with `return`, and then nothing is sent. It cannot ask for a file. Until the drop it
+- Who gets a drag can end it with `return`, and then nothing is sent. It cannot ask for a file, and until the drop it
   learns only how many come.
-- **Who sends a folder:** each name goes through `clean_name`. Inside the new folder a leading dot stays, or a `.git`
-  would be broken; the folder's own name cannot start with one. Names that are equal after that get a number. Every
-  file and folder is made with "must be new", so nothing is written through a link.
-- Depth 100, 1 000 000 entries, 16 TiB in total, 30 s of silence. Free space and free inodes are checked at the start,
-  every 16 MiB and every 1000 entries.
-- Never an execute bit, and on a Mac the quarantine mark on each file. So a program of a Mac (`.app`) does not start on
-  the other side, also because its links are missing. The documentation says: zip it.
-- Pop-ups and Finder windows only for `dragged`, one for each drop and one in 10 s. Logs never have a name.
+- 10 000 paths, 4 MiB, as in 07. A folder counts as one; its limits are in 07d. `Files::check` never looks into a folder.
+- Pop-ups: one for each drop and one in 10 s, on both sides. Logs never have a name.
 
 ## Switch
 
-| Id | Cargo feature | Default | Needs | Word |
-|---|---|---|---|---|
-| `files-drag` | `drag` = `files` + `kvm` | off | `files-send` and `kvm-send` for the same device | `files` |
+| Id | Cargo feature | Section | Default | Needs | Word |
+|---|---|---|---|---|---|
+| `files-drag` | `drag` = `files` + `kvm` | `files` | off | `files-send` | `drag`, not for phones: "send it files by dragging them over the edge" |
 
-A new `allow <device> files` includes it, and it can be denied by itself. The administrator can lock it. Off: the tap
-at home sees no drags, and there is no X11 connection. Folders belong to `files-send` and `files-receive`: unused, they
-cost nothing.
-Documents that change with the parts: `docs/protocol.md`, `docs/architecture.md` (what the tap sees at home, the X11
-connection), `docs/features.md`, wiki.
+- **A word of its own.** `files` stays what it was, so nobody gets more than he allowed. `drag` brings `files-send` along, as its
+  text says, and **never** the control of the mouse: `kvm-send` is not in "needs". Without it no pointer crosses, so no
+  drag either. The answer of `allow <device> drag` says that `control` is missing, and the window shows the same.
+- So the rule "what a feature needs is in the same section" stays, and its test, too.
+- Devices with `files` and `control` do not get it by themselves. The window offers it once.
+- The administrator can lock it. Off: the tap at home sees no drags, and there is no X11 connection.
+- Documents: `docs/protocol.md`, `docs/architecture.md` (what the tap sees, the X11 connection), `docs/features.md`, wiki.
 
 ## Budgets
 
 - At rest: no thread, timer or wake-up more. During a drag away from the edge: on a Mac the thread of the tap, and the
   daemon once for each drag. Elsewhere nothing.
-- GNOME: a push without files costs one question more. A crossing with files takes at most 150 ms longer than without.
-- Memory: at most 2 MiB for 10 000 paths, given back at the drop; at most 2 MiB for a folder of any size, as in 07.
-- `deskweaved`: at most 25 KiB more for each of parts 1, 2, 3 and 6, and 45 KiB for part 4.
-- For information: 20 000 files of 1 KiB in a folder, between two daemons on loopback. Aim: under 10 s on an SSD.
+- GNOME: a push without files costs one question, and the bare pointer crosses no later: the push takes longer.
+- Looking for the end of a drag: only after Escape, for 1 s at most.
+- At most 2 MiB for 10 000 paths, given back at the drop. `deskweaved`: at most 25 KiB more for each part.
 
 ## Tests
 
 | Part | By automation |
 |---|---|
-| 1 | Pure: every row of the table of obstacles; a press before the release sends nothing; one drop sends once; the held button and Escape never reach the other side; a count that did not change; nothing is asked away from the edge. GitHub's Mac: the Swift program drags a file to a test peer, the bytes arrive, the original stays, its drag ended without a drop. Coming home and `kill -9` while carrying: nothing is moved |
-| 2 | Pure: the order of giving back, Escape, asking and crossing; no answer; Escape without effect; no second touch. Real: `x_drag.rs` against GNOME Shell without a screen, with 1 file, 10 000 files and no drag. The portal's dialog cannot be answered there, so the whole way is tried by hand |
-| 3 | A fake notification service: the texts, one pop-up only, nothing for `dragged` from a device that does not drive us, 100 drops in a second |
-| 4 | Pure: the format there and back, cut at every byte, each limit, `U` at the top, random bytes. Two daemons: hidden and empty files, empty folders, umlauts, 100 levels, a link to `/etc`, a pipe, a taken name. Cancel, unpairing, feature off, full disk, killed daemon half-way: nothing is left, or the next start removes it. The slow disk of 07. KDE Connect: refused |
-| 5 | Files and folders in one drag, to a device with and without the new packet; the menu entries for a folder |
-| 6 | Xvfb with an XDND source of our own that ends with Escape, and one that ignores it; a window moved after an old drag |
+| 1, pure | Every row of the table of obstacles. A press before the release sends nothing; one drop sends once; the release of another button is no drop. The held button and Escape never reach the other side. An answer that comes after the drag. The button let go before, during and after Escape. No sign of the end. Each modifier. Emergency keys, Scroll Lock and a lost link while carrying. A second drop while 16 transfers wait. The 250 ms after `Cross` |
+| 1, switch | `allow files` grants neither `files-drag` nor `kvm-send`; `allow drag` grants no `kvm-send`, and nothing to a phone |
+| 1, GitHub's Mac | The Swift program drags a file and a folder to a test peer: the bytes arrive, the original stays, its drag ended without a drop, no other program got the Escape. Coming home, and `kill -9` while carrying: nothing is moved |
+| 2, pure | The order, Escape that comes back to us, no answer, a list over 4 MiB |
+| 2, real | GNOME Shell without a screen: 1 file, 10 000 files, a text, a window, no drag, an old selection of an X11 program (a bare push crosses, no Escape is sent), a slow source. The dialog of the portal cannot be answered there, so the whole way is tried by hand |
+| 3 | A fake notification service: the texts, one pop-up only, nothing from a device that does not drive us, 100 drops in a second |
 
-**By hand, from the window, no commands.** Part 1: one file, 50 pictures and a 5 GB video from the Mac to Linux; let go
-at home; Escape; back home with the button held; no network while carrying; `files` denied on the other side. Each
+**By hand, from the window, no commands.** Part 1: one file, 50 pictures, a folder and a 5 GB video from the Mac to Linux; let
+go at home; Escape; back home with the button held; no network while carrying; `files` denied on the other side. Each
 time: is every original where it was? Part 2: the same from Linux to the Mac, and a window and a text against the edge.
-Part 3: is it clear where the files went? Part 5: a project folder and a photo folder, both ways.
+Part 3: is it clear where the files went?
 
 ## Left out, and why
 
-- **Into the folder or window under the pointer.** The other computer would have to start a real drag: AppKit windows in
-  a program of its own on a Mac, and on Wayland only out of a window of ours. It also breaks the rule of the receive
-  folder. "Show in folder" gives real files to drag on from.
+- **Into the folder or window under the pointer.** The other computer would have to start a real drag, and it breaks the
+  rule of the receive folder. "Show in folder" gives real files to drag on from. Decide again after using part 3.
 - **Dragging out of the computer that is controlled,** back over the edge. It needs a packet of its own. Until then use
   the mouse of that computer, or its "Send files".
-- **Promised files** (Photos, mail), moving, going on with a broken transfer, a picture of the file at the pointer, and
-  going on with the drag at home after coming back.
-
-## Open questions
-
-Work goes on with the proposal if nobody answers.
-1. **Is "always into Downloads" enough?** Yes for parts 1 to 6. Decide again after using part 3; then a plan of its own.
-2. **On GNOME a drag also needs the right to control this computer.** Say so in the window; do not ask for it ourselves.
-3. **May Finder come up by itself after a drop?** Yes, within 10 s: the user is looking at that screen.
-4. **Links in a folder:** leave them out and say how many, instead of refusing the folder.
-5. **Should devices that have `files` already get `files-drag`?** Not by themselves. The window offers it once.
+- **Promised files** (Photos, mail), moving, a picture of the file at the pointer, and going on with the drag at home after
+  coming back.
 
 ## Sources
 
 - Apple: [drag pasteboard](https://developer.apple.com/documentation/appkit/nspasteboard/name-swift.struct/drag),
-  [event fields](https://developer.apple.com/documentation/coregraphics/cgeventfield), [alert](https://mjtsai.com/blog/2025/05/12/pasteboard-privacy-preview-in-macos-15-4/) (quoted)
+  [window levels](https://developer.apple.com/documentation/coregraphics/cgwindowlevelkey), [alert](https://mjtsai.com/blog/2025/05/12/pasteboard-privacy-preview-in-macos-15-4/) (quoted)
 - [InputCapture portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.InputCapture.html).
   It does not say what happens to a drag, so the source decides, read only for the behaviour. Mutter 46.2:
-  [capture](https://gitlab.gnome.org/GNOME/mutter/-/blob/46.2/src/backends/meta-input-capture-session.c), [events](https://gitlab.gnome.org/GNOME/mutter/-/blob/46.2/src/core/display.c), [drag](https://gitlab.gnome.org/GNOME/mutter/-/blob/46.2/src/wayland/meta-wayland-data-device.c), [selection](https://gitlab.gnome.org/GNOME/mutter/-/blob/46.2/src/x11/meta-x11-selection.c); [GTK 4.14](https://gitlab.gnome.org/GNOME/gtk/-/blob/4.14.2/gdk/wayland/gdkdrag-wayland.c)
-- [XDND](https://www.freedesktop.org/wiki/Specifications/XDND/), [ICCCM](https://www.x.org/releases/current/doc/xorg-docs/icccm/icccm.html), [FileManager1](https://www.freedesktop.org/wiki/Specifications/file-manager-interface/)
+  [capture](https://gitlab.gnome.org/GNOME/mutter/-/blob/46.2/src/backends/meta-input-capture-session.c), [events](https://gitlab.gnome.org/GNOME/mutter/-/blob/46.2/src/core/display.c), [drag](https://gitlab.gnome.org/GNOME/mutter/-/blob/46.2/src/wayland/meta-wayland-data-device.c), [selection](https://gitlab.gnome.org/GNOME/mutter/-/blob/46.2/src/x11/meta-x11-selection.c)
+- [XDND](https://www.freedesktop.org/wiki/Specifications/XDND/), [ICCCM](https://www.x.org/releases/current/doc/xorg-docs/icccm/icccm.html), [EWMH](https://specifications.freedesktop.org/wm-spec/latest/), [FileManager1](https://www.freedesktop.org/wiki/Specifications/file-manager-interface/)
