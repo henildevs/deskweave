@@ -31,6 +31,8 @@ pub struct Answers(pub Instant, pub Vec<(&'static str, Value)>);
 pub enum Away {
     Starting,
     Stopped,
+    /// "Quit" was pressed. Only the window itself says it.
+    Ending,
     NotStarted(String),
     /// It runs, but it does not answer.
     Silent,
@@ -268,6 +270,9 @@ fn beside() -> io::Result<PathBuf> {
 /// Starts that daemon, and waits until it answers.
 fn begin(child: &mut Option<Child>) -> Result<(), Away> {
     let program = beside().map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
+    if cfg!(target_os = "macos") && paths::mac_place_will_be_gone(&program.to_string_lossy()) {
+        return Err(Away::NotStarted(w::MOVE_FIRST.into()));
+    }
     let mut command = Command::new(&program);
     command.current_dir("/").stdin(Stdio::null());
     command.stdout(Stdio::null()).stderr(Stdio::null());

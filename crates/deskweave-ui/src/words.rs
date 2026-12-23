@@ -390,15 +390,20 @@ pub const EMERGENCY_WHY: &str = if cfg!(target_os = "macos") {
 pub const IS_OFF: &str = concat!(name!(), " is off. Nothing is shared.");
 pub const ON_AGAIN: &str = "Turn on again";
 pub const OFF_FOR_NOW: &str = "Turn off for now";
-pub const UNTIL_ON_AGAIN: &str = "Nothing is shared until you turn it on again";
+pub const UNTIL_ON_AGAIN: &str = "Until you turn it on again";
 pub const TURN_OFF: &str = "Turn off";
+pub const QUIT_ALL: &str = concat!("Quit ", name!());
+pub const QUIT_STOPS: &str = "Also stops files on their way";
+pub const QUIT: &str = "Quit";
 
 pub const OK: &str = "OK";
 pub const NOT_RUNNING: &str = concat!(name!(), " does not run. Nothing is shared.");
 pub const START: &str = "Start it";
 pub const SILENT: &str = concat!(name!(), " does not answer");
 pub const NOT_BESIDE: &str = "The program deskweaved does not lie beside this one.";
+pub const MOVE_FIRST: &str = concat!("Move ", name!(), " to Applications, and open it there.");
 pub const STARTING: &str = concat!(name!(), " is starting.");
+pub const ENDING: &str = concat!(name!(), " is ending.");
 pub const NOT_STARTED: &str = concat!(name!(), " could not be started.");
 pub const OTHER_VERSION: &str = concat!("Another version of ", name!(), " still runs.");
 pub const START_AGAIN: &str = "Start again";
@@ -559,6 +564,7 @@ pub fn size(bytes: u64) -> String {
 }
 
 // This computer
+pub const THIS_COMPUTER: &str = "This computer";
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
 /// Who a message is from, in our words: its title and text can pretend to be anybody.

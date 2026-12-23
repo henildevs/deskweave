@@ -344,6 +344,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ALL,
             ("Change", "Folder "),
             ("Turn off", "Pause "),
+            ("Quit", "Quit "),
             ("Done", "Map "),
             ("Keys and help", "Keys "),
         ],
@@ -354,6 +355,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ALL,
             ("Change", "Folder "),
             ("Turn off", "Pause "),
+            ("Quit", "Quit "),
             ("Done", "Map "),
             ("Keys and help", "Keys "),
         ],
@@ -365,6 +367,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Look", "Look "),
             ("Change", "Folder "),
             ("Turn off", "Pause "),
+            ("Quit", "Quit "),
             ("Done", "Map "),
             ("Keys and help", "Keys "),
         ],
@@ -790,11 +793,13 @@ fn an_icon_has_a_hint() {
 
 #[test]
 fn the_first_and_the_smallest_window() {
-    open("map-1", Theme::Light, (1060, 640)); // makes the platform ready
+    let c = open("settings", Theme::Light, (1060, 672));
+    let below = |b: &ElementHandle| Rect::of(b).bottom > 672.0 - 28.0;
+    assert!(!c.any("Button").iter().any(below), "nothing to scroll");
     let app = window().unwrap();
     show(&app, View::default());
     app.show().unwrap();
-    assert_eq!(app.window().size(), PhysicalSize::new(1060, 640));
+    assert_eq!(app.window().size(), PhysicalSize::new(1060, 672));
     let inner = i_slint_core::window::WindowInner::from_pub(app.window()).component();
     let least = |way| {
         let tree = i_slint_core::item_tree::ItemTreeRc::borrow_pin(&inner);

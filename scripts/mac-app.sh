@@ -1,15 +1,109 @@
 #!/bin/bash
-# Builds Weave on this Mac and puts Weave.app into Applications, replacing an older one, also one that is
-# still called Deskweave.app.
+# Without arguments: builds Weave on this Mac and puts Weave.app into Applications, replacing an older one,
+# also one that is still called Deskweave.app.
 # Needs Apple's command line tools (`xcode-select --install`). Gets Rust from rustup.rs if it is missing.
-# The signature is made on this Mac, without an Apple account: such an app is for this Mac only.
+#
+# scripts/mac-app.sh image <folder for it> <folder with the programs> [<the same for the other processor>]
+# makes the disk image that others download, and compiles nothing: from the three programs, and
+# `licences.txt` in the first folder (ci.yml shows how to make them). scripts/try-mac-image.sh tries it.
+#
+# The signature is made without an Apple account, so macOS warns about an app that was downloaded.
 set -euo pipefail
 unset CDPATH
+
+MAX_BYTES=4560000 # of the image, for each kind of processor. Raised only in a plan, like those of budget.sh
+
+no() { echo "error: $*" >&2; exit 1; }
+to="" folders=()
+if [ $# -gt 0 ]; then
+  if [ "$1" != image ] || [ $# -lt 3 ] || [ $# -gt 4 ]; then
+    echo "Usage: $0 [image <folder for the image> <folder with the programs> [<the same for the other processor>]]" >&2
+    exit 2
+  fi
+  mkdir -p "$2"
+  to=$(cd "$2" && pwd)
+  for folder in "${@:3}"; do folders+=("$(cd "$folder" && pwd)"); done
+fi
 cd "$(dirname "$0")/.."
 
 name=$(sed -n 's/^ *"\(.*\)"$/\1/p' crates/deskweave-core/src/name.rs)
-[ -n "$name" ] || { echo "No name found in name.rs." >&2; exit 1; }
+[ -n "$name" ] || no "no name found in name.rs"
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml crates/deskweave/Cargo.toml | head -1)
+[ -n "$version" ] || no "no version found in Cargo.toml"
 id=io.github.henildevs.deskweave
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# make_app <Weave.app> <folder with the three programs>...: signed, with the icon and the licences.
+make_app() {
+  local app="$1" program folder size those
+  shift
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$tmp/icon.iconset"
+  for program in deskweave deskweaved deskweave-ui; do
+    those=()
+    for folder in "$@"; do those+=("$folder/$program"); done
+    lipo -create "${those[@]}" -output "$app/Contents/MacOS/$program"
+    chmod 755 "$app/Contents/MacOS/$program"
+  done
+  for size in 16 32 128 256; do
+    sips -z $size $size packaging/icon.png --out "$tmp/icon.iconset/icon_${size}x$size.png" > /dev/null
+    sips -z $((2 * size)) $((2 * size)) packaging/icon.png --out "$tmp/icon.iconset/icon_${size}x$size@2x.png" > /dev/null
+  done
+  cp packaging/icon.png "$tmp/icon.iconset/icon_512x512.png"
+  iconutil -c icns "$tmp/icon.iconset" -o "$app/Contents/Resources/icon.icns"
+  { sed "s/@NAME@/$name/g" packaging/copyright; cat LICENSE; } > "$app/Contents/Resources/copyright.txt"
+  cp crates/deskweave-ui/ui/font-license.txt "$app/Contents/Resources/"
+  if [ -f "$1/licences.txt" ]; then cp "$1/licences.txt" "$app/Contents/Resources/"; fi
+  cat > "$app/Contents/Info.plist" <<P
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>$name</string>
+<key>CFBundleIdentifier</key><string>$id</string>
+<key>CFBundleExecutable</key><string>deskweave-ui</string>
+<key>CFBundleIconFile</key><string>icon</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>$name finds and connects your other computers in your network.</string>
+</dict></plist>
+P
+  plutil -lint -s "$app/Contents/Info.plist"
+  # The hardened runtime keeps other programs from putting their code into this one, which may get the
+  # permission to control the Mac.
+  codesign --force --deep --options runtime -s - "$app"
+  codesign --verify --deep --strict "$app"
+}
+
+if [ -n "$to" ]; then
+  scripts/check-licences.sh "${folders[0]}/licences.txt"
+  grep -q '^  objc2-foundation [0-9]' "${folders[0]}/licences.txt" || no "licences.txt is not for a Mac"
+  mkdir "$tmp/image"
+  make_app "$tmp/image/$name.app" "${folders[@]}"
+  for program in deskweave deskweaved; do # the half for this Mac says it; the other one is from the same build
+    its=$("$tmp/image/$name.app/Contents/MacOS/$program" --version)
+    [ "$its" = "$program $version" ] || no "$program says \"$its\", and Cargo.toml says \"$version\""
+  done
+  kinds=$(lipo -archs "$tmp/image/$name.app/Contents/MacOS/deskweave-ui")
+  ln -s /Applications "$tmp/image/Applications"
+  # On GitHub it is refused at times ("Resource busy"), because the system still looks at the new files.
+  for try in 1 2 3 4 5; do
+    if hdiutil create -quiet -ov -volname "$name" -fs HFS+ -format ULMO -srcfolder "$tmp/image" "$tmp/new.dmg"; then break; fi
+    [ "$try" != 5 ] || no "hdiutil makes no image"
+    sleep 3
+  done
+  bytes=$(stat -f %z "$tmp/new.dmg")
+  max=$((MAX_BYTES * $(wc -w <<< "$kinds")))
+  echo "$name $version for $kinds: $bytes bytes, limit $max"
+  [ "$bytes" -le "$max" ] || no "the image is over its limit"
+  file=deskweave-mac-universal.dmg
+  if [ ${#folders[@]} = 1 ]; then file="deskweave-mac-$kinds.dmg"; fi
+  mv "$tmp/new.dmg" "$to/$file"
+  exit
+fi
+
 to=/Applications
 [ -w "$to" ] || to="$HOME/Applications"
 ours() { [ "$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2> /dev/null)" = "$id" ]; }
@@ -40,33 +134,11 @@ cargo build -p deskweave --release --locked
 # `strip` below keeps what the window needs, so cargo must not strip it.
 CARGO_PROFILE_WINDOW_STRIP=none cargo build -p deskweave-ui --profile window --locked
 
-app="target/mac-app/$name.app"
-rm -rf target/mac-app
-mkdir -p "$app/Contents/MacOS"
-cp target/release/deskweave target/release/deskweaved target/window/deskweave-ui "$app/Contents/MacOS/"
-strip -x "$app/Contents/MacOS/deskweave-ui"
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml crates/deskweave/Cargo.toml | head -1)
-[ -n "$version" ] || { echo "No version found in Cargo.toml." >&2; exit 1; }
-cat > "$app/Contents/Info.plist" <<P
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleName</key><string>$name</string>
-<key>CFBundleIdentifier</key><string>$id</string>
-<key>CFBundleExecutable</key><string>deskweave-ui</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>$version</string>
-<key>LSMinimumSystemVersion</key><string>13.0</string>
-<key>NSHighResolutionCapable</key><true/>
-<key>NSLocalNetworkUsageDescription</key><string>$name finds and connects your other computers in your network.</string>
-</dict></plist>
-P
-plutil -lint -s "$app/Contents/Info.plist"
-# The hardened runtime keeps other programs from putting their code into this one, which may get the
-# permission to control the Mac.
-codesign --force --deep --options runtime -s - "$app"
-codesign --verify --deep --strict "$app"
+mkdir "$tmp/programs"
+cp target/release/deskweave target/release/deskweaved target/window/deskweave-ui "$tmp/programs/"
+strip -x "$tmp/programs/deskweave-ui"
+app="$tmp/$name.app"
+make_app "$app" "$tmp/programs"
 
 mkdir -p "$to"
 new="$to/.$name-new.app"  # a copy that breaks off leaves the old app as it is

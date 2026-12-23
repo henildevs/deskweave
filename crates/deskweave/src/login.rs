@@ -128,6 +128,7 @@ mod desktop_entry {
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // there only the tests use it
 mod launch_agent {
+    pub use deskweave_core::paths::mac_place_will_be_gone as will_be_gone;
     use std::path::PathBuf;
 
     pub const NOT_IN_PATH: &[char] = &[];
@@ -141,7 +142,8 @@ mod launch_agent {
         home.is_absolute().then(|| home.join(name))
     }
 
-    /// Without `KeepAlive`, so that Quit is the end.
+    /// Without `KeepAlive`, so that Quit is the end. With the ID of the app, macOS counts the daemon to
+    /// it: one permission for the local network, whoever started it, and one name in the login items.
     pub fn entry(program: &str) -> String {
         let program = program.replace('&', "&amp;").replace('<', "&lt;");
         let program = program.replace('>', "&gt;");
@@ -150,6 +152,7 @@ mod launch_agent {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>{LABEL}</string>
+  <key>AssociatedBundleIdentifiers</key><string>{LABEL}</string>
   <key>ProgramArguments</key><array><string>{program}</string></array>
   <key>RunAtLoad</key><true/>
   <key>ProcessType</key><string>Interactive</string>
@@ -160,11 +163,6 @@ mod launch_agent {
 
     pub fn starts(text: &str, program: &str) -> bool {
         text == entry(program)
-    }
-
-    /// A disk image, or the place where macOS runs a program that was only downloaded.
-    pub fn will_be_gone(program: &str) -> bool {
-        program.starts_with("/Volumes/") || program.contains("/AppTranslocation/")
     }
 }
 

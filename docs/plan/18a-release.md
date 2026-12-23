@@ -22,7 +22,7 @@ Three downloads. Their names are the same in every release, so a link to the new
 |---|---|---|
 | `deskweave-linux-x86_64.deb` | Ubuntu 22.04 and newer, Debian 12 and newer, and what builds on them | 4.8 MB (measured) |
 | `deskweave-linux-x86_64.rpm` | Fedora; the same file works on openSUSE Leap 16 and Tumbleweed | 4.8 MB (measured) |
-| `deskweave-mac-universal.dmg` | macOS 13 and newer, Intel and Apple silicon in one file | about 9 MB (Intel half: 4.5, measured) |
+| `deskweave-mac-universal.dmg` | macOS 13 and newer, Intel and Apple silicon in one file | 7.9 MB (measured) |
 
 | | Linux | Mac |
 |---|---|---|
@@ -165,12 +165,23 @@ nightly:** no nightly compiler, and no builds of `main` among the releases.
   Tried. If a new compiler changes that, the test on 22.04 fails.
 - **Starting at login stays as it is,** one file in the home folder. A systemd service would be a second way for the same.
 
+**In the disk image:** `Weave.app` and a link to Applications. Made by `scripts/mac-app.sh image`, from programs that are built already. In the
+app: the three programs in `Contents/MacOS`, each for both kinds of processor, and in `Contents/Resources` the icon, `copyright.txt`,
+`licences.txt` and `font-license.txt`.
+
+- **Its libraries for Apple's systems** (`objc2` and its relatives, `block2`, `dispatch`, `objc-sys`, eleven names) bring no file with their licence, and
+  the names of some stand nowhere in them. So `licences.hbs` says who wrote them, as their repository does. `scripts/check-licences.sh` looks for
+  names that are missing, for the packages and for the image.
+
 ## Changes in the program
 
 - **"Quit Weave"** in the settings of the window, on both systems. A Mac has no icon in its menu bar yet, and GNOME often shows none, so today nobody
-  can end the daemon there without a terminal. It sends `shutdown` and closes the window.
+  can end the daemon there without a terminal. It sends `shutdown`, the daemon lets go of all keys that are held and stops what it sends and
+  receives, and the window closes when the daemon has ended. A transfer is not asked about, but the line says "Also stops files on their way". What
+  was forgotten just before is forgotten first. If the daemon hangs, the window stays and says so. For this line the window is 672 high at first, not
+  640, and "Turn off for now" says it shorter.
 - **Not from the disk image.** If the window lies in `/Volumes/` or where macOS puts an app that was not moved (`AppTranslocation`), it starts no
-  daemon and says "Move Weave to Applications, and open it there". The check exists in `login.rs` and moves to `deskweave-core`.
+  daemon and says "Move Weave to Applications, and open it there." If the installed one runs already, it shows that one. The check exists in `login.rs` and moves to `deskweave-core`.
 - **One line in the entry for the login** of a Mac, `AssociatedBundleIdentifiers`. Apple asks for it, so that macOS counts the daemon to the app for
   the permission of the local network.
 
@@ -194,14 +205,14 @@ that belongs to the owner of the computer. The window already names the firewall
 | | Now | Limit, checked in the workflow |
 |---|---|---|
 | `.deb`, `.rpm` | 4.8 MB each | 5.5 MB each, checked in `package-linux.sh` |
-| `.dmg` for both kinds of Mac | about 9 MB | what is measured + 15 %, at most 11 MB |
+| `.dmg` for both kinds of Mac | 7.9 MB (for Intel only: 3.8 MB) | 4.56 MB for each kind of processor, so 9.12 MB; checked in `mac-app.sh` |
 | On the disk | Linux 16.1 MB, Mac about 18 MB | by the limits of `budget.sh` for each program |
 
 ## Tests
 
 | When | What |
 |---|---|
-| Each PR that builds the window | the packages are made in the job `window`; the `.deb` is tried in a container of Ubuntu 22.04, the oldest, the `.rpm` in Fedora, at the same time: about a minute and a half more. On the Intel Mac a disk image is made from the programs that are built anyway, and its signature is checked |
+| Each PR that builds the window | the packages are made in the job `window`; the `.deb` is tried in a container of Ubuntu 22.04, the oldest, the `.rpm` in Fedora, at the same time: about a minute and a half more. On the Intel Mac a disk image is made from the programs that are built anyway, so for Intel only, and tried whole with `scripts/try-mac-image.sh`: one to two and a half minutes |
 | Only for a release | the packages in Ubuntu 22.04, 24.04, 26.04, Debian 12 and 13, Fedora and openSUSE Leap; the image on macOS 15 and 26 with Intel, and on Apple silicon |
 
 - **`scripts/try-package.sh <image> <packages> <the same, higher version>`, in each container:** install with the tool of the system; start `deskweave-ui` as an ordinary user under Xvfb: its
@@ -212,8 +223,9 @@ that belongs to the owner of the computer. The window already names the firewall
   The programs of the higher version are one byte longer, because the `rpm` of openSUSE leaves a file alone that is the same. Also `desktop-file-validate`, `appstreamcli validate`, and one version everywhere.
 - **The update as people see it,** only for a release: the programs are built a second time with a higher version. The new window has the button
   "Start again"; after a press on it the daemon answers with the new version. (Changing the number in a finished program does not work: tried.)
-- **On each Mac:** open the image, copy the app; the signature is whole; both kinds of processor are in each program; it starts, the daemon answers,
-  it quits. From the image itself it starts no daemon.
+- **`scripts/try-mac-image.sh <image> <processors>`, on each Mac:** open the image, copy the app; the signature is whole, with the hardened runtime;
+  both kinds of processor are in each program; it starts, the daemon answers, and it ends. From the image itself it starts no daemon. The press on
+  "Quit Weave" is tried on Linux, with a real window and a real daemon.
 - **Not possible on GitHub:** the warning of macOS, which needs a hand; macOS 13, 14 and 27, which GitHub does not offer.
 - **By hand, before the owner approves:** install, update and remove with a double click on Ubuntu 22.04, 24.04 and 26.04, Debian and Fedora
   (there above all: does it take a package without a signature?), and write down where a command is needed; the image on a Mac, downloaded with a browser; connect two computers. On the Mac also: does it ask for the
@@ -225,7 +237,7 @@ that belongs to the owner of the computer. The window already names the firewall
 |---|---|---|
 | **18a1** | the name: texts, `name.rs`, `Weave.app` in `mac-app.sh`, tests, README, wiki. Nothing else | 200 |
 | **18a2** | the Linux packages: `packaging/`, `scripts/package-linux.sh`, `scripts/try-package.sh`, icon, licences, `ci.yml`, `ci_plan.py` | 300 |
-| **18a3** | the Mac: image for both kinds from `mac-app.sh`, icon, "Quit Weave", not from the image, the line for the login; `aarch64-apple-darwin` in `rust-toolchain.toml`; `mac-app.sh` in `ci_plan.py` belongs to `macos-intel` now, or its test is skipped | 230 |
+| **18a3** | the Mac: image for both kinds from `mac-app.sh`, icon, "Quit Weave", not from the image, the line for the login; `rustup target add aarch64-apple-darwin` only where the release is built (18a4), as every job would load 30 MB more for nothing; `mac-app.sh` in `ci_plan.py` belongs to `macos-intel` now, or its test is skipped | 230 |
 | **18a4** | `release.yml`, `CHANGELOG.md`, `docs/install.md` (word for word what a Mac shows, with pictures), `architecture.md` (Apple silicon is supported) | 280 |
 
 18a2 and 18a3 can be written side by side; 18a2 is merged first, because both need the icon, `ci.yml` and `ci_plan.py`. Then a rehearsal, the tests by hand, and 0.1.0.

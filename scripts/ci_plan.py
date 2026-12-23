@@ -35,9 +35,10 @@ DAEMON = ALL - {"window"}  # the window needs only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
     (r"docs/.*\.md$|[^/]*\.md$|\.gitignore$|\.github/pull_request_template\.md$", set()),
-    (r"packaging/|LICENSE$|scripts/(package-linux|try-package)\.sh$", {"window"}),
+    (r"packaging/(about\.toml|copyright|icon\.png|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"window", "macos-intel"}),
+    (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"window"}),
+    (r"scripts/(mac-app|try-mac-image)\.sh$", {"macos-intel"}),
     (r"scripts/progress\.py$|\.github/workflows/progress\.yml$", set()),
-    (r"scripts/mac-app\.sh$", set()),  # for people who build on their Mac; no job uses it
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
     (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "window"}),
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),
@@ -89,8 +90,12 @@ def self_test():
     on_linux = {"lint", "features", "minimal", "linux", "linux-tests", "interop", "android"}
     expected = {
         "docs/a.md": set(), "README.md": set(), "deny.toml": set(),
-        "scripts/progress.py": set(), "scripts/mac-app.sh": set(), ".github/workflows/progress.yml": set(),
-        "LICENSE": {"window"}, "packaging/control": {"window"},  # they are in the packages
+        "scripts/progress.py": set(), ".github/workflows/progress.yml": set(),
+        "packaging/control": {"window"}, "LICENSE": {"window", "macos-intel"},  # they are in what people install
+        "packaging/icon.png": {"window", "macos-intel"}, "packaging/copyright": {"window", "macos-intel"},
+        "packaging/about.toml": {"window", "macos-intel"}, "packaging/licences.hbs": {"window", "macos-intel"},
+        "scripts/check-licences.sh": {"window", "macos-intel"},
+        "scripts/mac-app.sh": {"macos-intel"}, "scripts/try-mac-image.sh": {"macos-intel"},
         "scripts/package-linux.sh": {"window"}, "scripts/try-package.sh": {"window"},
         "scripts/budget.sh": {"minimal", "linux", "macos-intel", "window"},
         "scripts/clipboard-desktop-test.sh": {"linux"},

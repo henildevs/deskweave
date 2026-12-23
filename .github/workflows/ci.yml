@@ -427,6 +427,19 @@ jobs:
           path: deskweave.tar.gz
           retention-days: 30
           if-no-files-found: error
+      # The disk image, for this kind of processor only. A release makes and tries the one for both.
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-about@0.9.3
+      - name: Collect the licences of the libraries
+        run: |
+          cargo fetch --locked
+          cargo about generate -c packaging/about.toml --workspace --locked --offline --fail \
+            --target x86_64-apple-darwin --target aarch64-apple-darwin -o target/window/licences.txt packaging/licences.hbs
+      - run: scripts/mac-app.sh image target/image target/window
+        timeout-minutes: 5
+      - run: scripts/try-mac-image.sh target/image/deskweave-mac-x86_64.dmg x86_64
+        timeout-minutes: 5
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml

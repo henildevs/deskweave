@@ -717,6 +717,10 @@ fn settings(known: &Known) -> Part {
             ..line(w::OFF_FOR_NOW, w::UNTIL_ON_AGAIN, LineKind::Button)
         });
     }
+    lines.push(Line {
+        press: press(w::QUIT, Act::Quit),
+        ..line(w::QUIT_ALL, w::QUIT_STOPS, LineKind::Button)
+    });
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
     Part {
         lines,
@@ -1110,6 +1114,7 @@ mod tests {
             let view = view(&known, &Open::Settings);
             let off = view.right.lines.iter().any(|l| l.press.act == Act::Pause);
             assert_eq!((off, view.bar.press.act == Act::Resume), (!paused, paused));
+            assert!(view.right.lines.iter().any(|l| l.press.act == Act::Quit));
         }
     }
 

@@ -425,7 +425,10 @@ pub fn known(all: &Value, now: u64) -> Known {
                 .contains(&f["state"]);
             f["id"] == "kvm-send" && !is_off
         }),
-        name: first_of([&settings["name"], &status["device_name"]]),
+        name: match first_of([&settings["name"], &status["device_name"]]) {
+            unknown if unknown.is_empty() => w::THIS_COMPUTER.into(), // no daemon has answered yet
+            name => name,
+        },
         new_name: settings["newName"].as_str().map(str::to_owned),
         address: match port {
             Some(port) if !address.is_empty() => format!("{address}:{port}"),

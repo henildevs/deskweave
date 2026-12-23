@@ -107,6 +107,11 @@ pub fn socket_path() -> Result<PathBuf, PathError> {
     Ok(runtime_dir()?.join("ctl.sock"))
 }
 
+/// On a Mac: a disk image, or the place where macOS runs a program that was only downloaded.
+pub fn mac_place_will_be_gone(program: &str) -> bool {
+    program.starts_with("/Volumes/") || program.contains("/AppTranslocation/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
