@@ -103,7 +103,10 @@ Apple silicon, is started by hand for each new state of `main`, in a fork, so th
 away from a pull request:
 
 ```sh
-gh repo sync <fork> -b main && gh workflow run ci.yml -R <fork> --ref main
+gh repo sync <fork> -b main
+gh workflow enable ci.yml -R <fork>
+gh workflow run ci.yml -R <fork> --ref main
+gh workflow disable ci.yml -R <fork>   # else the next sync starts a run of its own
 ```
 
 If it is red, that is repaired before anything else merges. A release needs a full run here, on its own
