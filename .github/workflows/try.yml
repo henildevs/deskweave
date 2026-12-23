@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - timeout-minutes: 20
+      - timeout-minutes: 23
         run: |
           D="$HOME/dragtry"; mkdir -p "$D/Reader.app/Contents/MacOS"
           swiftc -swift-version 5 -O try/drag.swift -o "$D/drag" 2>&1 | grep -E "error|warning: unre" || true

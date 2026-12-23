@@ -32,7 +32,7 @@ final class Pad: NSView, NSDraggingSource {
         beginDraggingSession(with: [item], event: event, source: self)
         tell("began")
     }
-    func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor c: NSDraggingContext) -> NSDragOperation { .copy }
+    func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor c: NSDraggingContext) -> NSDragOperation { [.copy, .move, .generic] }
     func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation: NSDragOperation) {
         tell("ended:\(operation.rawValue)")
     }
@@ -139,7 +139,7 @@ func key(_ code: UInt16, _ down: Bool, flags: CGEventFlags? = nil) {
 // ---------------------------------------------------------------- the eyes
 
 let dragLevel = Int(CGWindowLevelForKey(.draggingWindow))
-struct Seen: Equatable { var level = 0, count = 0, hid = false, all = false, others = "", x = 0, y = 0, pid: pid_t = 0 }
+struct Seen: Equatable { var level = 0, count = 0, hid = false, all = false, others = "", x = 0, y = 0, pid: pid_t = 0, wide = 0 }
 
 final class Eyes {
     private let lock = NSLock()
@@ -161,9 +161,9 @@ final class Eyes {
                             now.level += 1
                             now.pid = w[kCGWindowOwnerPID as String] as? pid_t ?? 0
                             let b = w[kCGWindowBounds as String] as? [String: Double] ?? [:]
-                            now.x = Int(b["X"] ?? 0); now.y = Int(b["Y"] ?? 0)
+                            now.x = Int(b["X"] ?? 0); now.y = Int(b["Y"] ?? 0); now.wide = Int(b["Width"] ?? 0)
                         }
-                        if layer > 0 { others.append("\(layer)/\(w[kCGWindowOwnerName as String] as? String ?? "?")") }
+                        if layer > 0 { others.append("\(layer)/\(w[kCGWindowOwnerName as String] as? String ?? "?")" + (layer == dragLevel ? "[\(now.x),\(now.y) \(now.wide)]" : "")) }
                     }
                     now.others = Dictionary(grouping: others) { $0 }.map { "\($0.key)x\($0.value.count)" }.sorted().joined(separator: ",").replacingOccurrences(of: " ", with: "_")
                     now.count = board.changeCount
@@ -277,9 +277,8 @@ struct Case {
     var name: String
     var own = false            // the drag comes from our program, else from Finder
     var other = false          // a third program is in front when the button goes down
-    var force = false          // the third program comes to the front during the drag
+    var ahead: String? = nil   // brought to the front during the drag: "third" or "source"
     var toPid = false          // Escape goes to the program that owns the picture of the drag
-    var quick = false          // edge: the sign is that the picture leaves the pointer
     var caught = false         // edge: no Escape, a window of ours comes up there and takes the drop
     var escape = true
     var modifier: (UInt16, CGEventFlags)? = nil
@@ -352,6 +351,7 @@ func running() {
             else { try! fm.removeItem(atPath: to + "/" + name) }
         }
     }
+    func restore() { if !fm.fileExists(atPath: ours + "/two.txt") { fm.createFile(atPath: ours + "/two.txt", contents: Data("two".utf8)) } }
     func icon() -> CGPoint? {
         for _ in 0..<60 {
             if let w = finderWindow("from-here"), let r = find(w, "one.txt") { return CGPoint(x: r.midX.rounded(), y: min(r.midY, r.minY + 30).rounded()) }
@@ -364,7 +364,7 @@ func running() {
     }
 
     func trial(_ c: Case, _ i: Int, shot: String? = nil) {
-        reset(); rest(350)
+        reset(); restore(); rest(350)
         guard let start = c.own ? ownPad : icon() else { print("R \(c.name) \(i) NO ICON"); return }
         bring(c)
         let ahead = front()
@@ -388,9 +388,12 @@ func running() {
         if c.wander {
             for p in [thirdPad, CGPoint(x: w - 1, y: 300), CGPoint(x: w - 1, y: h - 160), CGPoint(x: 400, y: h - 160), ownPad, goal] { glide(.leftMouseDragged, p); rest(60) }
         }
-        if c.force {
-            third.set("front")
-            for n in 0..<25 { jiggle(n); rest(20) }
+        if let who = c.ahead {
+            let app = AXUIElementCreateApplication((who == "third" ? third : own).process.processIdentifier)
+            for n in 0..<50 {
+                if n % 10 == 0 { if front() == who { break }; AXUIElementSetAttributeValue(app, "AXFrontmost" as CFString, kCFBooleanTrue) }
+                jiggle(n); rest(20)
+            }
         }
         if let m = c.modifier { key(m.0, true); rest(60) }
         let dragging = eyes.now()
@@ -426,8 +429,7 @@ func running() {
             while ms() < end {
                 let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
                 let picture = list.first { $0[kCGWindowLayer as String] as? Int == dragLevel }
-                let x = (picture?[kCGWindowBounds as String] as? [String: Double])?["X"] ?? 0
-                if picture == nil || (c.quick && abs(x - Double(dragging.x)) > 8) { sign = ms() - t0; break }
+                if picture == nil { sign = ms() - t0; break }
                 mouse(.leftMouseDragged, goal)
                 rest(5)
             }
@@ -475,7 +477,7 @@ func running() {
             + (c.edge ? " sign=\(f(sign))" : "") + (c.caught ? " catcher=[\(words(catcher))]" : "") + " left=\(left.map(f) ?? "-") owner=\(names[pid] ?? "Finder?\(pid)")" + " cost=\(f(cost.0))/\(f(cost.1)) source=[\(words(own))] third=[\(words(third))]")
         if i == 1 {
             var last = ""
-            for x in log { if x.1.others != last { print("RAW \(c.name) \(f(x.0 - zero)) \(x.1.others)"); last = x.1.others } }
+            for x in log { let bare = "\(x.1.level) " + x.1.others.replacingOccurrences(of: "\\[[^\\]]*\\]", with: "", options: .regularExpression); if bare != last { print("RAW \(c.name) \(f(x.0 - zero)) \(x.1.others)"); last = bare } }
         }
     }
     func many(_ c: Case, _ n: Int, shot: String? = nil) { for i in 1...n { trial(c, i, shot: i == 1 ? shot : nil) } }
@@ -495,11 +497,12 @@ func running() {
         if want("a") {
         many(Case(name: p + "-drop", own: own, escape: false), n, shot: p + "-drop")
         many(Case(name: p + "-esc", own: own), n, shot: p + "-esc")
+        if own { many(Case(name: p + "-ahead-esc", own: own, ahead: "source"), n) }
         many(Case(name: p + "-behind-drop", own: own, other: true, escape: false), n)
         many(Case(name: p + "-behind-esc", own: own, other: true), n)
-        many(Case(name: p + "-third-drop", own: own, other: true, force: true, escape: false), n)
-        many(Case(name: p + "-third-esc", own: own, other: true, force: true), n)
-        many(Case(name: p + "-third-pid", own: own, other: true, force: true, toPid: true), 2 * n)
+        many(Case(name: p + "-third-drop", own: own, other: true, ahead: "third", escape: false), n)
+        many(Case(name: p + "-third-esc", own: own, other: true, ahead: "third"), n)
+        many(Case(name: p + "-third-pid", own: own, other: true, ahead: "third", toPid: true), 2 * n)
         many(Case(name: p + "-over-third", own: own, overThird: true), n)
         many(Case(name: p + "-wander", own: own, escape: false, wander: true), n)
         // The same with eyes that look only ten times a second: do the eyes themselves slow it down?
@@ -510,18 +513,19 @@ func running() {
         if want("b") {
         many(Case(name: p + "-edge-none", own: own, escape: false, edge: true), n)
         many(Case(name: p + "-edge", own: own, edge: true), 2 * n)
-        many(Case(name: p + "-edge-quick", own: own, quick: true, edge: true), 2 * n)
-        many(Case(name: p + "-edge-third-pid", own: own, other: true, force: true, toPid: true, edge: true), 2 * n)
-        many(Case(name: p + "-caught", own: own, other: true, force: true, caught: true, escape: false, edge: true), n, shot: p + "-caught")
-        for d in [0.0, 5, 20, 50] { many(Case(name: p + "-up-after-\(Int(d))", own: own, hold: d), n) }
-        many(Case(name: p + "-up-first", own: own, other: true, force: true, early: true), n)
+        many(Case(name: p + "-edge-third", own: own, other: true, ahead: "third", edge: true), n)
+        many(Case(name: p + "-edge-third-pid", own: own, other: true, ahead: "third", toPid: true, edge: true), 2 * n)
+        many(Case(name: p + "-caught", own: own, other: true, ahead: "third", caught: true, escape: false, edge: true), n, shot: p + "-caught")
+        for d in [0.0, 5] { many(Case(name: p + "-pid-up-after-\(Int(d))", own: own, toPid: true, hold: d), n) }
+        for d in [0.0, 5, 20, 50] { many(Case(name: p + "-up-after-\(Int(d))", own: own, ahead: own ? "source" : nil, hold: d), n) }
+        many(Case(name: p + "-up-first", own: own, other: true, ahead: "third", early: true), n)
         }
     }
 
     // The board and the level for what is no file.
     func other(_ name: String, _ n: Int, front: CGPoint, _ at: CGPoint, _ goal: CGPoint, back: Bool = false) {
         for i in 1...n {
-            reset(); click(front); eyes.clear()
+            reset(); restore(); click(front); eyes.clear()
             let c0 = eyes.now().count, t = ms(), was = places()
             mouse(.mouseMoved, at); rest(40); mouse(.leftMouseDown, at); rest(80)
             if at != goal {
@@ -563,10 +567,10 @@ func running() {
     for own in [false, true] where want("keys") {
         let p = own ? "own" : "finder"
         for (m, what) in [(option, "option"), (command, "command")] {
-            many(Case(name: p + "-none-" + what, own: own, escape: false, modifier: m), max(1, n / 2))
-            many(Case(name: p + "-esc-" + what, own: own, modifier: m), n, shot: p + "-" + what)
-            many(Case(name: p + "-esc-" + what + "-bare", own: own, modifier: m, bare: true), n)
-            many(Case(name: p + "-third-pid-" + what, own: own, other: true, force: true, toPid: true, modifier: m), n)
+            many(Case(name: p + "-none-" + what, own: own, ahead: own ? "source" : nil, escape: false, modifier: m), max(1, n / 2))
+            many(Case(name: p + "-esc-" + what, own: own, ahead: own ? "source" : nil, modifier: m), n, shot: p + "-" + what)
+            many(Case(name: p + "-esc-" + what + "-bare", own: own, ahead: own ? "source" : nil, modifier: m, bare: true), n)
+            many(Case(name: p + "-third-pid-" + what, own: own, other: true, ahead: "third", toPid: true, modifier: m), n)
         }
     }
 
@@ -574,7 +578,7 @@ func running() {
     for (k, extra) in ["", "-EnablePasteboardPrivacyDeveloperPreview YES"].enumerated() where want("read") {
         for own in [false, true] {
             for i in 1...max(1, n / 2) {
-                reset(); rest(300)
+                reset(); restore(); rest(300)
                 guard let start = own ? ownPad : icon() else { continue }
                 click(own ? ownTitle : finderEmpty)
                 let t9 = ms()
@@ -597,7 +601,9 @@ func running() {
     for (k, extra) in ["", "-EnablePasteboardPrivacyDeveloperPreview YES"].enumerated() where want("read") {
         let file = "\(root)/general-\(k).txt"
         shell("open -g -n \(root)/Reader.app --args read general \(file) \(extra)")
-        rest(3000)
+        let t = ms()
+        while ms() < t + 12000, !fm.fileExists(atPath: file) { rest(100) }
+        rest(500)
         shell("screencapture -x \(root)/shot-general-\(k).png")
         print("GENERAL preview=\(k):", (try? String(contentsOfFile: file, encoding: .utf8))?.trimmingCharacters(in: .newlines) ?? "NO ANSWER", "layers", eyes.now().others)
     }
