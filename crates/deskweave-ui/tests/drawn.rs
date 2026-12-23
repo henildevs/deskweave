@@ -774,7 +774,8 @@ fn only_who_gets_the_files_invites() {
         let drag = c.app.global::<Drag>();
         let at = over.map(|n: usize| Rect::of(&c.by_id("Standing::glass")[n]).middle());
         let (x, y) = at.unwrap_or((-1.0, -1.0));
-        (drag.set_x(x), drag.set_y(y));
+        drag.set_x(x);
+        drag.set_y(y);
         mock_elapsed_time(Duration::from_millis(20));
         let says = c.texts().iter().filter(|t| t.0 == words::LET_GO).count();
         let rings = |id| c.by_id(id).len();
@@ -812,7 +813,8 @@ fn what_is_scrolled_away_gets_nothing() {
         .find(|r| r.y < pile.bottom && r.bottom > pile.bottom);
     let row = row.expect("one is cut by the edge");
     for (y, is_in) in [(pile.bottom - 2.0, true), (pile.bottom + 2.0, false)] {
-        (drag.set_x(row.middle().0), drag.set_y(y));
+        drag.set_x(row.middle().0);
+        drag.set_y(y);
         mock_elapsed_time(Duration::from_millis(20));
         assert_eq!(drag.get_on() != "", is_in, "{y}");
     }
