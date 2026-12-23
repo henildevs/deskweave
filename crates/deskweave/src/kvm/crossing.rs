@@ -242,6 +242,22 @@ pub fn entry_point(monitors: &[ScreenRect], edge: Edge, position: f64) -> Option
         .map(|(_, point)| point)
 }
 
+/// Where the pointer goes when it comes in at `position` of `edge`: 1 pixel inside, so that
+/// nothing that lies in wait at the edge itself notices it.
+pub(super) fn landing_point(
+    monitors: &[ScreenRect],
+    edge: Edge,
+    position: f64,
+) -> Option<(i32, i32)> {
+    let (x, y) = entry_point(monitors, edge, position)?;
+    Some(match edge {
+        Edge::Left => (x + 1, y),
+        Edge::Right => (x - 1, y),
+        Edge::Top => (x, y + 1),
+        Edge::Bottom => (x, y - 1),
+    })
+}
+
 /// Where a point is along `edge` of the whole [`desktop`], from 0 (left or top end) to 1.
 pub fn position(desktop: ScreenRect, edge: Edge, x: i32, y: i32) -> f64 {
     let (at, start, len) = match edge {

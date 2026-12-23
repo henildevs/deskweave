@@ -5,6 +5,8 @@ pub mod crossing;
 pub mod drive;
 pub mod keys;
 pub mod lane;
+#[cfg(any(target_os = "macos", test))]
+mod mac_events;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod receiver;
@@ -24,7 +26,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use input_event::{Event, KeyboardEvent, PointerEvent};
 use log::{debug, warn};
 use serde_json::{Value, json};
@@ -76,7 +78,7 @@ pub fn bind_lane_socket() -> std::io::Result<(Rc<UdpSocket>, u16)> {
     Ok((Rc::new(sock), port))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn op_to_event(op: InjectOp) -> Option<Event> {
     match op {
         InjectOp::Warp { .. } => None,
@@ -109,7 +111,7 @@ pub enum Backend {
     #[cfg(target_os = "linux")]
     Wayland(wayland::WaylandBackend),
     #[cfg(target_os = "macos")]
-    Macos(macos::MacosBackend),
+    Macos(Box<macos::MacosBackend>),
     None {
         reason: Reason,
     },
@@ -146,8 +148,8 @@ impl Backend {
     pub async fn open() -> Self {
         #[cfg(target_os = "macos")]
         {
-            match macos::MacosBackend::open().await {
-                Ok(b) => Self::Macos(b),
+            match macos::MacosBackend::open() {
+                Ok(b) => Self::Macos(Box::new(b)),
                 Err(reason) => {
                     warn!("kvm: backend unavailable: {}", reason.text);
                     Self::None { reason }
@@ -217,7 +219,7 @@ impl Backend {
             #[cfg(target_os = "linux")]
             Self::Wayland(b) => b.apply(op).await,
             #[cfg(target_os = "macos")]
-            Self::Macos(b) => b.apply(op).await,
+            Self::Macos(b) => b.apply(op),
             Self::None { .. } => Ok(()),
             #[cfg(test)]
             Self::Recording(r) => r.apply(op),
@@ -244,6 +246,10 @@ impl Backend {
         if let Self::X11(b) = self {
             b.clear_scroll();
         }
+        #[cfg(target_os = "macos")]
+        if let Self::Macos(b) = self {
+            b.clear_scroll();
+        }
     }
 
     pub async fn shutdown(self) {
@@ -253,8 +259,6 @@ impl Backend {
                 Self::X11(b) => b.shutdown(),
                 #[cfg(target_os = "linux")]
                 Self::Wayland(b) => b.shutdown().await,
-                #[cfg(target_os = "macos")]
-                Self::Macos(b) => b.shutdown().await,
                 #[cfg(test)]
                 Self::Recording(r) => r.shutdown().await,
                 _ => {}
