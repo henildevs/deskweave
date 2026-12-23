@@ -1016,3 +1016,137 @@ fn a_window_that_closes_does_not_end_it() {
     sleep(ms(300));
     assert_eq!(desk.state(), "driving");
 }
+
+fn held_at_home(display: &str) -> Result<bool, String> {
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+    rt.block_on(deskweave::kvm::wayland_held::held_at_home(Some(display)))
+}
+
+/// What GNOME would say about a drag, played by the test.
+#[test]
+fn held_1_a_drag_at_home_is_seen() {
+    if !mode_is("held_1_a_drag_at_home_is_seen", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let conn = &screen.conn;
+    let button = |kind| {
+        xtest::fake_input(conn, kind, 1, 0, screen.root, 0, 0, 0).expect("button");
+        conn.sync().expect("sync");
+    };
+    assert_eq!(held_at_home(&screen.display), Ok(false));
+    button(BUTTON_PRESS_EVENT);
+    assert_eq!(held_at_home(&screen.display), Ok(true));
+    sleep(ms(2100));
+    assert_eq!(held_at_home(&screen.display), Ok(false), "an old answer");
+    button(BUTTON_RELEASE_EVENT);
+    assert_eq!(held_at_home(&screen.display), Ok(false));
+
+    let atom = |name: &str| {
+        let cookie = conn.intern_atom(false, name.as_bytes()).expect("atom");
+        cookie.reply().expect("atom").atom
+    };
+    let (dnd, check) = (atom("XdndSelection"), atom("_NET_SUPPORTING_WM_CHECK"));
+    let gnome = conn.generate_id().expect("id");
+    let (class, aux) = (WindowClass::INPUT_ONLY, CreateWindowAux::new());
+    conn.create_window(0, gnome, screen.root, 0, 0, 1, 1, 0, class, 0, &aux)
+        .expect("window");
+    let now = x11rb::CURRENT_TIME;
+    conn.set_selection_owner(gnome, dnd, now).expect("owner");
+    conn.sync().expect("sync");
+    assert_eq!(
+        held_at_home(&screen.display),
+        Ok(false),
+        "a program, not GNOME"
+    );
+
+    let (replace, window) = (xproto::PropMode::REPLACE, xproto::AtomEnum::WINDOW);
+    conn.change_property32(replace, screen.root, check, window, &[gnome])
+        .expect("property");
+    conn.sync().expect("sync");
+    for (answer, expected) in [
+        (Some(true), Ok(true)),
+        (Some(false), Ok(false)),
+        (None, Err("no answer in time".to_owned())),
+        (Some(false), Ok(false)),
+    ] {
+        let (held, asker) = std::thread::scope(|scope| {
+            let gnome = scope.spawn(|| {
+                let request = loop {
+                    if let Event::SelectionRequest(e) = conn.wait_for_event().expect("event") {
+                        break e;
+                    }
+                };
+                let Some(dragged) = answer else {
+                    return request.requestor;
+                };
+                let event = xproto::SelectionNotifyEvent {
+                    response_type: xproto::SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: request.time,
+                    requestor: request.requestor,
+                    selection: request.selection,
+                    target: request.target,
+                    property: if dragged {
+                        request.property
+                    } else {
+                        x11rb::NONE
+                    },
+                };
+                conn.send_event(false, request.requestor, EventMask::NO_EVENT, event)
+                    .expect("answer");
+                conn.sync().expect("sync");
+                request.requestor
+            });
+            let held = held_at_home(&screen.display);
+            (held, gnome.join().expect("the desktop"))
+        });
+        assert_eq!(held, expected, "{answer:?}");
+        // GNOME Shell crashes if it answers a window that is gone.
+        sleep(ms(200));
+        let asker = conn.get_window_attributes(asker).expect("window").reply();
+        assert_eq!(asker.is_ok(), answer.is_none(), "{answer:?}");
+    }
+}
+
+#[test]
+fn held_2_an_x_server_that_is_grabbed_is_not_waited_for() {
+    if !mode_is(
+        "held_2_an_x_server_that_is_grabbed_is_not_waited_for",
+        "x11",
+    ) {
+        return;
+    }
+    let screen = Screen::new();
+    screen.conn.grab_server().expect("grab");
+    screen.conn.sync().expect("sync");
+    let start = Instant::now();
+    assert_eq!(
+        held_at_home(&screen.display),
+        Err("no answer in time".to_owned())
+    );
+    let took = start.elapsed();
+    assert!(took < ms(500), "{took:?}");
+    screen.conn.ungrab_server().expect("ungrab");
+    screen.conn.sync().expect("sync");
+    assert_eq!(held_at_home(&screen.display), Ok(false));
+}
+
+/// GNOME listens for its first X11 program, and starts XWayland for it.
+#[test]
+fn held_3_xwayland_is_not_started() {
+    if !mode_is("held_3_xwayland_is_not_started", "x11") {
+        return;
+    }
+    let number = 900 + std::process::id() % 100;
+    let path = format!("/tmp/.X11-unix/X{number}");
+    let _ = std::fs::remove_file(&path);
+    let listener = std::os::unix::net::UnixListener::bind(&path).expect("listen");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let held = held_at_home(&format!(":{number}"));
+    let came = listener.accept();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(held, Ok(false));
+    assert!(came.is_err(), "nobody connected");
+}

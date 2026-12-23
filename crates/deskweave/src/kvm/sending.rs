@@ -55,6 +55,8 @@ pub(super) struct Sending {
     /// The settings, `receive` aside.
     config: KvmConfig,
     pub(super) capture: Capture,
+    /// The button that [`KvmManager::missed_release`] has pressed here, and must let go.
+    pressed: Option<u16>,
     pub(super) opening: bool,
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
@@ -81,6 +83,7 @@ impl Sending {
         Self {
             config: KvmConfig::default(),
             capture: Capture::none("send off"),
+            pressed: None,
             opening: false,
             failed: false,
             #[cfg(any(target_os = "macos", test))]
@@ -234,6 +237,7 @@ impl KvmManager {
         }
         self.sending.watch = Watch::default();
         capture.close().await;
+        self.give_release().await;
     }
 
     pub(super) async fn capture_failed(&mut self, reason: Reason) {
@@ -285,10 +289,7 @@ impl KvmManager {
             }
             Captured::Event(kind) => self.on_input(kind, now).await,
             Captured::MissedRelease(code) => self.missed_release(code).await,
-            Captured::GiveRelease(code) => {
-                let pressed = false;
-                self.apply_ops(&[InjectOp::Button { code, pressed }]).await;
-            }
+            Captured::GiveRelease(_) => self.give_release().await,
             Captured::TakeAgain(edge) => {
                 let (dx, dy) = match edge {
                     Edge::Left => (-NUDGE_PX, 0.0),
@@ -310,11 +311,25 @@ impl KvmManager {
         if self.backend.reason().is_some() {
             debug!("kvm: home cannot be told");
             self.sending.capture.cannot_repair().await;
+        } else {
+            self.sending.pressed = Some(code);
         }
         for edge in EDGES {
             self.sending.crossing.left(edge);
         }
         self.go_home("a button was held", None).await;
+    }
+
+    /// Lets go what [`Self::missed_release`] has pressed, also if the capture ends in between.
+    async fn give_release(&mut self) {
+        if let Some(code) = self.sending.pressed.take() {
+            let pressed = false;
+            // Not `apply_ops`, which may end the capture, too. If it fails, the next input tells.
+            let op = InjectOp::Button { code, pressed };
+            if let Err(e) = self.backend.apply(op).await {
+                debug!("kvm: the button is not let go: {e}");
+            }
+        }
     }
 
     async fn on_input(&mut self, kind: EventKind, now: Instant) {
@@ -1626,16 +1641,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_button_is_let_go_at_home_if_the_capture_ends_during_the_repair() {
+        for end in ["off", "closed", "stop"] {
+            let mut h = Home::driving().await;
+            h.captured(Captured::MissedRelease(0x110)).await;
+            assert_eq!(h.rig.rec.take(), [button(true)]);
+            match end {
+                "off" => {
+                    let mut config = settings("right");
+                    config.send = false;
+                    h.rig.mgr.configure_sending(config).await;
+                }
+                "closed" => h.captured(Captured::Closed("ended".into())).await,
+                _ => h.rig.mgr.shutdown().await,
+            }
+            assert_eq!(h.rig.rec.take(), [button(false)], "{end}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_button_let_go_during_the_push_ends_the_push() {
-        let mut h = Home::new().await;
-        h.push_by(Edge::Right, 50.0).await;
-        h.captured(Captured::MissedRelease(0x110)).await;
-        assert_eq!(h.rig.rec.take(), [button(true)]);
-        h.now += Duration::from_millis(200);
-        h.push_by(Edge::Right, 50.0).await;
-        assert_eq!(h.state(), "home", "the push starts again");
+        for missed in [false, true] {
+            let mut h = Home::new().await;
+            for n in 0..4 {
+                if missed && n == 3 {
+                    h.captured(Captured::MissedRelease(0x110)).await;
+                    assert_eq!(h.rig.rec.take(), [button(true)]);
+                }
+                h.push_by(Edge::Right, 50.0).await;
+                h.now += Duration::from_millis(50);
+            }
+            assert_eq!(h.state() == "home", missed, "the push starts again");
+        }
 
         // The same if home says at the next touch of the edge that something is held.
+        let mut h = Home::new().await;
         h.push_by(Edge::Right, 50.0).await;
         h.capture.take();
         let button = true;
