@@ -104,7 +104,7 @@ of a Mac comes with 18.
 Parts: 07a, 07b, 07c
 
 Split into 07a (receiving files, links and text), 07b (sending, and the file manager menus) and
-07c (drag across the edge between computers, folders). Plan for 07a and 07b: `07-files.md`.
+07c (drag across the edge between computers, folders). Plan for 07a and 07b: `07-files.md`, for 07c: `07c-drag.md`.
 Send and receive (`kdeconnect.share` and payload transfer), Send to, the receive folder, drag
 across the edge between computers, progress and cancel.
 - Behaviour: `linux/filedrop.js`, `linux/filerecv.js`, `linux/dragrecv.js`, `linux/sendto.js`,
