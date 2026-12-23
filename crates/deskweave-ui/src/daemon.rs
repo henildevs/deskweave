@@ -156,6 +156,15 @@ pub fn press(
     })
 }
 
+/// Asks one thing again of which nobody tells that it has changed.
+pub fn look(command: &'static str, then: impl FnOnce(Answers) + Send + 'static) {
+    thread::spawn(move || {
+        if let Ok(line) = short() {
+            then(fetch(line, &[command]));
+        }
+    });
+}
+
 /// Tells how things are, for as long as the window is open. Opening the window starts the daemon if
 /// none runs; later only `start` does.
 pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
@@ -164,7 +173,13 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
         let mut told = None;
         loop {
             match watch(&tell) {
-                Ok(()) => (wanted, why, told) = (false, Away::Stopped, None),
+                Ok(()) => {
+                    (wanted, why, told) = (start.try_recv().is_ok(), Away::Stopped, None);
+                    // Somebody has already pressed "Start again".
+                    if wanted {
+                        continue;
+                    }
+                }
                 Err(no) if no.why == "window_open" => return tell(News::Elsewhere),
                 Err(no) if no.why == "unknown_cmd" => why = Away::Old,
                 Err(no) if no.why == "silent" => why = Away::Silent,
@@ -187,7 +202,8 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
             }
             // The only clock of the window: while Deskweave is away, it looks once a second.
             match start.recv_timeout(Duration::from_secs(1)) {
-                Ok(()) => wanted = true,
+                // Whoever pressed hears how it went, also if it is as before.
+                Ok(()) => (wanted, told) = (true, None),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }

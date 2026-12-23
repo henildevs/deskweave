@@ -176,6 +176,14 @@ fn one() {
         press(Act::Look, "");
         until("found", |d| matches!(step(&d.open), Step::Found(_)));
 
+        // It is the only one, so looking for another one takes its time, and then says so.
+        press(Act::Look, "");
+        until("it looks", |d| matches!(step(&d.open), Step::Looking));
+        until("no other one", |d| {
+            matches!(step(&d.open), Step::Found(_))
+                && d.known().bar.is_some_and(|bar| bar.text == w::NO_OTHER)
+        });
+
         // The other one says yes first, but here the codes differ.
         press(Act::Connect, "");
         tell("code 1", &code());
@@ -247,7 +255,7 @@ fn one() {
             d.busy.is_empty() && d.it().is_some_and(|it| it.here)
         });
 
-        // Files: two that are stopped on their way, one that arrives, and a folder, which cannot.
+        // Files: two that are stopped on their way, one that arrives, and a folder.
         let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("set"));
         fs::write(home.join("a b.txt"), "hello").expect("written");
         let big = fs::File::create(home.join("big.bin")).expect("created");
@@ -304,14 +312,13 @@ fn one() {
             wait_for("shown"),
             home.join("Downloads/from b.txt").display().to_string()
         );
-        choose(&["."]);
+        fs::create_dir_all(home.join("Photos/sub")).expect("created");
+        fs::write(home.join("Photos/sub/x"), "hello").expect("written");
+        choose(&["Photos"]);
         press(Act::Send, "");
-        let title = w::why("is_folder").expect("a known word").0;
-        until("a folder cannot be sent", move |d| {
-            d.bar
-                .as_ref()
-                .is_some_and(|bar| bar.text.starts_with(title))
-        });
+        let arrived = home.with_file_name("b").join("Downloads/Photos/sub/x");
+        let arrived: &std::path::Path = Box::leak(arrived.into_boxed_path());
+        until("a folder arrived", |_| arrived.exists());
         press(Act::Settings, "");
         choose(&["run"]);
         press(Act::Folder, "");
@@ -384,8 +391,13 @@ fn one() {
         until("forgotten", |d| d.it().is_none() && d.open == Open::Map);
         press(Act::Undo, "");
         until("taken back", |d| d.it().is_some());
+        press(Act::Open, &id);
+        press(Act::Edit, "");
+        press(Act::Place, "2");
+        until("moved once more", |d| d.undo.is_some());
         sleep(TAKE_BACK + Duration::from_millis(500));
         assert!(look(|d| d.it().is_some()), "it is still there");
+        assert!(look(|d| d.undo.is_none()), "the word about the move went");
         press(Act::Open, &id);
         press(Act::Forget, "");
         press(Act::ForgetNow, "");

@@ -895,6 +895,61 @@ fn kvm_x11_a_choice_survives_a_restart() {
     let _ = daemon.stop();
 }
 
+/// The switch must reach what types, at once and after a restart, not only the status.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_swapped_control_types_super() {
+    if !require_specific("kvm_x11_swapped_control", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let tmp = DaemonGuard::new_temp();
+    let [c, d, r] = ["config", "data", "run"].map(|n| tmp.path().join(n));
+    let start = || {
+        let opts = DaemonOptions {
+            allow: &["be-controlled"],
+            ..DaemonOptions::default()
+        };
+        let own = DaemonGuard::new_temp();
+        DaemonGuard::start_with_dirs(own, opts, c.clone(), d.clone(), r.clone())
+    };
+    let types = |peer: &mut PairedPeer, there: u16| {
+        let port = peer.enter_and_get_lane_port(1, "left", 0.5);
+        let kind = EventKind::Key {
+            code: 29, // Control
+            pressed: true,
+        };
+        let event = InputEvent {
+            seq: 1,
+            fence_move: 0,
+            fence_dx: 0.0,
+            fence_dy: 0.0,
+            kind,
+        };
+        let events = vec![event];
+        peer.send_lane(port, &LaneBody::Events { route: 1, events });
+        wait_until(&format!("key {there} is held"), || x11_key_pressed(there));
+        let leave = json!({ "route": 1 }).as_object().cloned();
+        peer.send_packet(&Packet::new(packet::TYPE_KVM_LEAVE, leave.expect("object")));
+        wait_until(&format!("key {there} is let go"), || {
+            !x11_key_pressed(there)
+        });
+    };
+    let mut daemon = start();
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "6123456789abcdef0123456789abcdef");
+    types(&mut peer, 29);
+    let on = json!({ "swapControl": true }).as_object().cloned();
+    assert!(daemon.ipc_call("kvm", on.expect("object")).ok);
+    peer.connect_again(&daemon);
+    types(&mut peer, 125);
+    let _ = daemon.stop();
+    let mut daemon = start();
+    // The same device: to pair a new one would apply the settings once more.
+    peer.connect_again(&daemon);
+    types(&mut peer, 125);
+    let _ = daemon.stop();
+}
+
 // A TLS 1.2 link gets no lane: its exporter does not reliably bind to the session. TLS still works.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1275,12 +1330,14 @@ fn kvm_x11_a_barrier_reports_injected_motion_and_can_be_released() {
     assert_eq!(x11_mouse_location().0, w / 2 + 29);
 }
 
-/// 60 motions of `step`, in 1.2 s or more.
+/// 60 motions of `step`, in 1.2 s or more. `before`: as many went before, and got here.
 #[cfg(target_os = "macos")]
-fn sweep(peer: &mut PairedPeer, route: u32, step: (i32, i32)) {
+fn sweep(peer: &mut PairedPeer, route: u32, before: Option<i32>, step: (i32, i32)) {
+    let (seq, at) = before.map_or((0, 0), |at| (60, at));
     for i in 1..=60 {
-        let (dx, dy) = (step.0 * i, step.1 * i);
-        let Value::Object(body) = json!({"route": route, "moveSeq": i, "dx": dx, "dy": dy}) else {
+        let (dx, dy) = (at + step.0 * i, step.1 * i);
+        let body = json!({"route": route, "moveSeq": seq + i, "dx": dx, "dy": dy});
+        let Value::Object(body) = body else {
             unreachable!()
         };
         peer.send_packet(&Packet::new(packet::TYPE_KVM_MOVE, body));
@@ -1301,27 +1358,537 @@ fn kvm_macos_a_push_at_the_edge_gives_the_pointer_back() {
     let status = get_kvm_status(&daemon);
     assert_eq!(status["backend"], "macos", "no permission? {status}");
 
-    // To the bottom right corner, then 600 px back: towards the edge, but not at it.
-    for (route, step) in [(1, (100, 100)), (2, (-10, 0))] {
-        peer.enter_and_get_lane_port(route, "left", 0.5);
-        sweep(&mut peer, route, step);
-        assert_eq!(get_kvm_status(&daemon)["sessions"][0]["route"], route);
-    }
-    // Along the bottom to the left, back to the right, then down.
-    for (route, edge, step) in [
-        (3, "left", (-100, 0)),
-        (4, "right", (100, 0)),
-        (5, "bottom", (0, 100)),
+    // Across the screen, and near the edge it came in at, but not at it: it stays.
+    peer.enter_and_get_lane_port(1, "left", 0.5);
+    sweep(&mut peer, 1, None, (100, 100));
+    assert_eq!(get_kvm_status(&daemon)["sessions"][0]["route"], 1);
+    peer.enter_and_get_lane_port(2, "left", 0.5);
+    sweep(&mut peer, 2, None, (10, 0));
+    sweep(&mut peer, 2, Some(600), (-8, 0));
+    assert_eq!(get_kvm_status(&daemon)["sessions"][0]["route"], 2);
+    // Back out where it came in. That it is there at all shows that entering placed the pointer.
+    for (route, edge, at, step) in [
+        (3, "left", 0.25, (-100, 0)),
+        (4, "right", 0.75, (100, 0)),
+        (5, "bottom", 0.4, (0, 100)),
     ] {
-        peer.enter_and_get_lane_port(route, edge, 0.5);
-        sweep(&mut peer, route, step);
+        peer.enter_and_get_lane_port(route, edge, at);
+        sweep(&mut peer, route, None, step);
         let back = peer.read_packet();
         assert_eq!(back.packet_type, packet::TYPE_KVM_RETURN);
         assert_eq!(back.body["route"], route);
-        assert_eq!(
-            back.body["position"], 1.0,
-            "{edge}: the bottom right corner"
-        );
+        let position = back.body["position"].as_f64().unwrap();
+        assert!((position - at).abs() < 0.01, "{edge}: {position}");
     }
+    let _ = daemon.stop();
+}
+
+/// What a program on this Mac sees of an event that we posted.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Seen {
+    kind: u32,
+    key: i64,
+    flags: u64,
+    repeat: bool,
+    clicks: i64,
+    lines: i64,
+    pixels: i64,
+    button: i64,
+    delta: (i64, i64),
+    at: (f64, f64),
+}
+
+/// Listens to our own events, and to nothing else, while `act` runs and until `count` have come.
+#[cfg(target_os = "macos")]
+fn posted_while(count: usize, act: impl FnOnce()) -> Vec<Seen> {
+    use core_foundation::runloop::{CFRunLoop, kCFRunLoopDefaultMode};
+    use core_graphics::event::{
+        CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType as T,
+        CallbackResult, EventField as F,
+    };
+    use std::sync::mpsc;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (ready, is_ready) = mpsc::channel();
+    let (stop, stopped) = mpsc::channel::<()>();
+    let into = Arc::clone(&seen);
+    let listener = std::thread::spawn(move || {
+        let kinds = vec![
+            T::LeftMouseDown,
+            T::LeftMouseUp,
+            T::RightMouseDown,
+            T::RightMouseUp,
+            T::MouseMoved,
+            T::RightMouseDragged,
+            T::KeyDown,
+            T::KeyUp,
+            T::FlagsChanged,
+            T::ScrollWheel,
+        ];
+        CGEventTap::with_enabled(
+            CGEventTapLocation::Session,
+            CGEventTapPlacement::HeadInsertEventTap,
+            CGEventTapOptions::ListenOnly,
+            kinds,
+            |_, kind, event| {
+                let field = |f| event.get_integer_value_field(f);
+                if field(F::EVENT_SOURCE_USER_DATA) == deskweave::kvm::macos::MARK {
+                    into.lock().unwrap().push(Seen {
+                        kind: kind as u32,
+                        key: field(F::KEYBOARD_EVENT_KEYCODE),
+                        flags: event.get_flags().bits(),
+                        repeat: field(F::KEYBOARD_EVENT_AUTOREPEAT) != 0,
+                        clicks: field(F::MOUSE_EVENT_CLICK_STATE),
+                        lines: field(F::SCROLL_WHEEL_EVENT_DELTA_AXIS_1),
+                        pixels: field(F::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1),
+                        button: field(F::MOUSE_EVENT_BUTTON_NUMBER),
+                        delta: (field(F::MOUSE_EVENT_DELTA_X), field(F::MOUSE_EVENT_DELTA_Y)),
+                        at: (event.location().x, event.location().y),
+                    });
+                }
+                CallbackResult::Keep
+            },
+            || {
+                ready.send(()).unwrap();
+                while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                    // SAFETY: a constant of the framework.
+                    let mode = unsafe { kCFRunLoopDefaultMode };
+                    CFRunLoop::run_in_mode(mode, Duration::from_millis(50), false);
+                }
+            },
+        )
+        .expect("this test needs the Accessibility permission");
+    });
+    is_ready.recv().unwrap();
+    act();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while seen.lock().unwrap().len() < count && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // One too many would come now.
+    std::thread::sleep(Duration::from_millis(200));
+    stop.send(()).unwrap();
+    listener.join().unwrap();
+    let seen = seen.lock().unwrap();
+    seen.clone()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn kvm_macos_programs_see_input_like_that_of_a_mac() {
+    if !require_specific("kvm_macos_programs_see", "macos") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = start_daemon();
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "6123456789abcdef0123456789abcdef");
+    let port = peer.enter_and_get_lane_port(1, "left", 0.5);
+
+    let key = |code, pressed| EventKind::Key { code, pressed };
+    let button = |pressed| EventKind::Button { code: 272, pressed };
+    let axis = ScrollAxis::Vertical;
+    let kinds = [
+        key(42, true),   // left Shift
+        key(103, true),  // Up
+        key(103, true),  // held
+        key(103, false), //
+        key(42, false),
+        button(true),
+        button(false),
+        button(true),
+        button(false),
+        EventKind::Scroll { axis, v120: 120 },
+        EventKind::ScrollSmooth { axis, value: -25.0 },
+    ];
+    // How far the pointer went before each of them. A lost motion comes with the event after it.
+    let right = |pressed| EventKind::Button { code: 273, pressed };
+    let kinds = kinds.map(|kind| ((0, 0.0, 0.0), kind));
+    let dragged = [
+        ((1, 10.0, 5.0), right(true)),
+        ((2, 30.0, 4.0), right(false)),
+    ];
+    let events = (1..).zip(kinds.into_iter().chain(dragged));
+    let events = events.map(|(seq, (fence, kind))| InputEvent {
+        seq,
+        fence_move: fence.0,
+        fence_dx: fence.1,
+        fence_dy: fence.2,
+        kind,
+    });
+    let events: Vec<_> = events.collect();
+    // The two motions count, too.
+    let count = events.len() + 2;
+    let seen = posted_while(count, || {
+        for events in events.chunks(lane::MAX_EVENTS_PER_PACKET) {
+            let events = events.to_vec();
+            peer.send_lane(port, &LaneBody::Events { route: 1, events });
+        }
+    });
+    assert_eq!(seen.len(), count, "{seen:#?}");
+
+    const SHIFT: u64 = 0x2_0002;
+    const ARROW: u64 = 0xA0_0000;
+    let keys = seen[..5].iter();
+    let keys: Vec<_> = keys
+        .map(|s| (s.kind, s.key, s.flags & (SHIFT | ARROW), s.repeat))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            (12, 0x38, SHIFT, false),
+            (10, 0x7E, SHIFT | ARROW, false),
+            (10, 0x7E, SHIFT | ARROW, true),
+            (11, 0x7E, SHIFT | ARROW, false),
+            (12, 0x38, 0, false),
+        ]
+    );
+    let clicks: Vec<_> = seen[5..9].iter().map(|s| (s.kind, s.clicks)).collect();
+    assert_eq!(clicks, [(1, 1), (2, 1), (1, 2), (2, 2)], "a double click");
+    assert_eq!((seen[9].kind, seen[9].lines), (22, -3), "three lines down");
+    assert_eq!((seen[10].kind, seen[10].pixels), (22, 25), "up");
+    // Moved, pressed, dragged, released: the right button.
+    let mouse: Vec<_> = seen[11..]
+        .iter()
+        .map(|s| (s.kind, s.button, s.delta))
+        .collect();
+    assert_eq!(
+        mouse,
+        [
+            (5, 0, (10, 5)),
+            (3, 1, (0, 0)),
+            (7, 1, (20, -1)),
+            (4, 1, (0, 0)),
+        ]
+    );
+    let way = |from: usize, to: usize| {
+        let (from, to) = (seen[from].at, seen[to].at);
+        ((to.0 - from.0).round(), (to.1 - from.1).round())
+    };
+    assert_eq!(
+        [way(11, 12), way(11, 13), way(13, 14)],
+        [(0.0, 0.0), (20.0, -1.0), (0.0, 0.0)]
+    );
+
+    // Somebody here has moved the pointer since: the next click is there.
+    std::thread::sleep(Duration::from_millis(150));
+    let there = core_graphics::geometry::CGPoint::new(222.0, 111.0);
+    core_graphics::display::CGDisplay::warp_mouse_cursor_position(there).expect("warp");
+    std::thread::sleep(Duration::from_millis(50));
+    let click = InputEvent {
+        seq: 14,
+        fence_move: 2,
+        fence_dx: 30.0,
+        fence_dy: 4.0,
+        kind: button(true),
+    };
+    let release = InputEvent {
+        seq: 15,
+        kind: button(false),
+        ..click
+    };
+    let seen = posted_while(2, || {
+        let events = vec![click, release];
+        peer.send_lane(port, &LaneBody::Events { route: 1, events });
+    });
+    let places: Vec<_> = seen.iter().map(|s| (s.kind, s.at)).collect();
+    assert_eq!(places, [(1, (222.0, 111.0)), (2, (222.0, 111.0))]);
+    let _ = daemon.stop();
+}
+
+/// Input like that of a real mouse and keyboard: without our mark.
+#[cfg(target_os = "macos")]
+struct Hands(core_graphics::event_source::CGEventSource);
+
+#[cfg(target_os = "macos")]
+impl Hands {
+    fn new() -> Self {
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+        Self(CGEventSource::new(CGEventSourceStateID::HIDSystemState).expect("event source"))
+    }
+
+    fn mouse(&self, kind: core_graphics::event::CGEventType, at: (f64, f64), (dx, dy): (i64, i64)) {
+        use core_graphics::event::{CGEvent, CGEventTapLocation, CGMouseButton, EventField};
+        let at = core_graphics::geometry::CGPoint::new(at.0, at.1);
+        let event = CGEvent::new_mouse_event(self.0.clone(), kind, at, CGMouseButton::Left);
+        let event = event.expect("mouse event");
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, dx);
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy);
+        event.post(CGEventTapLocation::HID);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    fn moved(&self, at: (f64, f64), delta: (i64, i64)) {
+        self.mouse(core_graphics::event::CGEventType::MouseMoved, at, delta);
+    }
+
+    fn key(&self, key: u16, pressed: bool) {
+        use core_graphics::event::{CGEvent, CGEventTapLocation};
+        let event = CGEvent::new_keyboard_event(self.0.clone(), key, pressed);
+        event.expect("key event").post(CGEventTapLocation::HID);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    /// Up is positive, as macOS counts.
+    fn scroll(&self, unit: u32, up: i32) {
+        use core_graphics::event::{CGEvent, CGEventTapLocation};
+        let event = CGEvent::new_scroll_event(self.0.clone(), unit, 1, up, 0, 0);
+        event.expect("scroll event").post(CGEventTapLocation::HID);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    fn pointer(&self) -> (f64, f64) {
+        let event = core_graphics::event::CGEvent::new(self.0.clone()).expect("event");
+        (event.location().x, event.location().y)
+    }
+
+    /// Whether the programs here think that this key is down.
+    fn is_down(key: u16) -> bool {
+        #[link(name = "ApplicationServices", kind = "framework")]
+        unsafe extern "C" {
+            fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+        }
+        // SAFETY: takes numbers and only answers.
+        unsafe { CGEventSourceKeyState(0, key) }
+    }
+
+    /// Pushes over the right edge, a quarter down, until the peer is asked to take the input.
+    fn cross(&self, peer: &mut PairedPeer, (width, height): (f64, f64)) -> u64 {
+        let at = (width - 1.0, height / 4.0);
+        self.moved((width - 40.0, at.1), (-1, 0));
+        // Long enough to cross, and not much longer: the peer has one second to answer.
+        for _ in 0..12 {
+            self.moved(at, (30, 0));
+        }
+        let enter = peer.next_kvm();
+        assert_eq!(enter.packet_type, packet::TYPE_KVM_ENTER, "{enter:?}");
+        assert_eq!(enter.body["edge"], "left");
+        let position = enter.body["position"].as_f64().expect("position");
+        assert!((position - 0.25).abs() < 0.01, "{position}");
+        let route = enter.body["route"].as_u64().expect("route");
+        // No lane, so everything comes over TLS.
+        peer.say(packet::TYPE_KVM_LANE, json!({ "route": route }));
+        route
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl PairedPeer {
+    fn say(&mut self, packet_type: &str, body: Value) {
+        let Value::Object(body) = body else {
+            unreachable!()
+        };
+        self.send_packet(&Packet::new(packet_type, body));
+    }
+
+    /// The next packet about control. Answers what only asks whether we are there.
+    fn next_kvm(&mut self) -> Packet {
+        loop {
+            let packet = self.read_packet();
+            if packet.packet_type == packet::TYPE_KVM_PING {
+                let route = packet.body["route"].clone();
+                self.say(packet::TYPE_KVM_PONG, json!({ "route": route }));
+            } else if packet.packet_type.starts_with("deskweave.kvm.") {
+                return packet;
+            }
+        }
+    }
+
+    /// The next `count` events, and how far the pointer has gone by then.
+    fn events(&mut self, count: usize) -> (Vec<Value>, (f64, f64)) {
+        let (mut events, mut way) = (Vec::new(), (0.0, 0.0));
+        // A key that is never let go repeats for ever.
+        let end = Instant::now() + Duration::from_secs(10);
+        while events.len() < count {
+            assert!(Instant::now() < end, "{events:?}");
+            let packet = self.next_kvm();
+            match packet.packet_type.as_str() {
+                packet::TYPE_KVM_MOVE => {
+                    let sum = |name: &str| packet.body[name].as_f64().expect("a number");
+                    way = (sum("dx"), sum("dy"));
+                }
+                packet::TYPE_KVM_EVENTS => {
+                    let new = packet.body["events"].as_array().expect("events");
+                    for event in new {
+                        let mut event = event.as_object().expect("event").clone();
+                        for extra in ["seq", "moveSeq", "fence"] {
+                            event.remove(extra);
+                        }
+                        let event = Value::Object(event);
+                        // A busy computer may hold a key for so long that it repeats. A button never does.
+                        let is_repeat =
+                            event["key"]["pressed"] == true && events.last() == Some(&event);
+                        if !is_repeat {
+                            events.push(event);
+                        }
+                    }
+                }
+                other => panic!("{other}"),
+            }
+        }
+        (events, way)
+    }
+}
+
+// Takes the real mouse and keyboard, so it runs only when asked: in CI.
+#[cfg(target_os = "macos")]
+#[test]
+fn kvm_macos_drives_the_computer_at_its_edge() {
+    use core_graphics::event::CGEventType as T;
+
+    if !require_specific("kvm_macos_drives", "macos") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        allow: &["be-controlled", "control"],
+        ..DaemonOptions::default()
+    });
+    let id = "6123456789abcdef0123456789abcdef";
+    let mut peer = PairedPeer::connect_and_pair(&daemon, id);
+    let place = json!({ "place": { "device": id, "edge": "right" } });
+    let resp = daemon.ipc_call("kvm", place.as_object().expect("object").clone());
+    assert!(resp.ok, "{:?}", resp.error);
+    wait_until("the edge is watched", || {
+        let status = get_kvm_status(&daemon);
+        status["capture"] == "macos" && status["state"] == "home"
+    });
+
+    // The runner has one display.
+    let bounds = core_graphics::display::CGDisplay::main().bounds();
+    let screen = (bounds.size.width, bounds.size.height);
+    let middle = ((screen.0 / 2.0).floor(), (screen.1 / 2.0).floor());
+    let is_near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 2.0 && (a.1 - b.1).abs() < 2.0;
+    let hands = Hands::new();
+
+    let route = hands.cross(&mut peer, screen);
+    let status = get_kvm_status(&daemon);
+    assert_eq!(status["state"], "driving", "{status}");
+    // Each event made by a program says where the pointer is, unlike those of a mouse. The daemon
+    // looks every 100 ms and puts it back.
+    wait_until("the pointer is held in the middle", || {
+        hands.moved((500.0, 400.0), (1, 0));
+        std::thread::sleep(Duration::from_millis(120));
+        is_near(hands.pointer(), middle)
+    });
+
+    // The rest of the push counts, so only the difference is known.
+    hands.key(0x00, true);
+    assert!(!Hands::is_down(0x00), "a program here got the key");
+    hands.key(0x00, false);
+    let (events, before) = peer.events(2);
+    let key = |pressed: bool| json!({ "key": { "code": 30, "pressed": pressed } });
+    assert_eq!(events, [key(true), key(false)]);
+    for _ in 0..10 {
+        hands.moved(middle, (7, -3));
+    }
+    hands.mouse(T::LeftMouseDown, middle, (0, 0));
+    hands.mouse(T::LeftMouseDragged, middle, (5, 0));
+    hands.mouse(T::LeftMouseUp, middle, (0, 0));
+    hands.scroll(1, -2);
+    hands.scroll(0, 10);
+    let (events, after) = peer.events(4);
+    let button = |pressed: bool| json!({ "button": { "code": 272, "pressed": pressed } });
+    let wheel = json!({ "scroll": { "axis": "vertical", "v120": 240 } });
+    let smooth = json!({ "scrollSmooth": { "axis": "vertical", "value": -10.0 } });
+    assert_eq!(events, [button(true), button(false), wheel, smooth]);
+    assert_eq!((after.0 - before.0, after.1 - before.1), (75.0, -30.0));
+    assert!(is_near(hands.pointer(), middle), "{:?}", hands.pointer());
+
+    // Home again, where the other computer says.
+    let back = json!({ "route": route, "position": 0.75 });
+    peer.say(packet::TYPE_KVM_RETURN, back);
+    wait_until("the pointer is home", || {
+        get_kvm_status(&daemon)["state"] == "home"
+    });
+    assert_eq!(peer.next_kvm().packet_type, packet::TYPE_KVM_LEAVE);
+    let (x, y) = hands.pointer();
+    let is_home = x > screen.0 - 80.0 && x < screen.0 && (y - screen.1 * 0.75).abs() < 3.0;
+    assert!(is_home, "{x} {y} of {screen:?}");
+    hands.key(0x00, true);
+    let is_down = Hands::is_down(0x00);
+    hands.key(0x00, false);
+    assert!(is_down, "the keys work here again");
+    hands.moved((100.0, 100.0), (1, 1));
+    assert!(is_near(hands.pointer(), (100.0, 100.0)));
+
+    // The other computer drives this one: what it moves is no use of the mouse here.
+    std::thread::sleep(Duration::from_millis(600));
+    peer.enter_and_get_lane_port(90, "right", 0.5);
+    sweep(&mut peer, 90, None, (-6, 0));
+    let is_driven = || get_kvm_status(&daemon)["sessions"][0]["route"] == 90;
+    assert!(is_driven(), "{}", get_kvm_status(&daemon));
+    wait_until("the mouse here takes it back", || {
+        hands.moved((400.0, 300.0), (20, 20));
+        !is_driven()
+    });
+    let back = peer.next_kvm();
+    assert_eq!(back.packet_type, packet::TYPE_KVM_RETURN);
+    assert_eq!(back.body["route"], 90, "the other computer is told");
+
+    // Killed while it drives: the system gives everything back.
+    std::thread::sleep(Duration::from_millis(600));
+    hands.cross(&mut peer, screen);
+    hands.key(0x00, true);
+    assert!(!Hands::is_down(0x00), "it has the keys");
+    hands.key(0x00, false);
+    let pid = daemon.pid().expect("runs").to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &pid])
+        .status();
+    assert!(killed.expect("kill").success());
+    wait_until("mouse and keys work again", || {
+        hands.moved((200.0, 100.0), (1, 1));
+        hands.key(0x00, true);
+        let is_down = Hands::is_down(0x00);
+        hands.key(0x00, false);
+        is_down && is_near(hands.pointer(), (200.0, 100.0))
+    });
+    drop(daemon);
+}
+
+// Issue 54. It uses the pointer and the only clipboard of the Mac, so CI runs it on its own.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_text_copied_while_driven_is_sent_sooner() {
+    use std::io::Write as _;
+
+    if !require_specific("macos_text_copied_while_driven", "macos") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions {
+        allow: &["be-controlled", "clipboard"],
+        ..DaemonOptions::default()
+    });
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "7123456789abcdef0123456789abcdef");
+    // One after the other, so each has to wait for the next look at the clipboard.
+    let copy = |peer: &mut PairedPeer, name: &str, times: usize| {
+        let start = Instant::now();
+        for i in 0..times {
+            let text = format!("{name} {i}");
+            let pbcopy = Command::new("pbcopy")
+                .stdin(std::process::Stdio::piped())
+                .spawn();
+            let mut pbcopy = pbcopy.expect("pbcopy");
+            let mut stdin = pbcopy.stdin.take().expect("piped");
+            stdin.write_all(text.as_bytes()).expect("written");
+            drop(stdin);
+            assert!(pbcopy.wait().expect("pbcopy").success());
+            while peer.read_packet().body_str("content") != Some(&text) {}
+        }
+        start.elapsed()
+    };
+    copy(&mut peer, "ready", 1);
+    peer.enter_and_get_lane_port(1, "left", 0.5);
+    let driven = copy(&mut peer, "driven", 10);
+    // At least 4.5 s if it did not look more often.
+    assert!(driven < Duration::from_secs(4), "{driven:?}");
+    peer.say(packet::TYPE_KVM_LEAVE, json!({ "route": 1 }));
+    wait_until("nobody drives it", || {
+        get_kvm_status(&daemon)["state"] == "home"
+    });
+    let at_rest = copy(&mut peer, "at rest", 4);
+    assert!(at_rest > Duration::from_millis(1200), "{at_rest:?}");
     let _ = daemon.stop();
 }

@@ -42,6 +42,7 @@ impl KvmService {
         registry.borrow_mut().set_kvm_tx(event_tx);
         let changes = registry.borrow().changes.clone();
         let mut mgr = KvmManager::new(ctl_tx.clone(), changes);
+        mgr.driven = registry.borrow().driven.clone();
         let emergency = Rc::clone(&mgr.emergency);
         #[cfg(all(feature = "notifications", target_os = "linux"))]
         {
@@ -128,6 +129,9 @@ pub(super) async fn run(
         let mut shown = pointer.borrow_mut();
         if (shown.0, shown.1.as_deref()) != (state, device) {
             *shown = (state, device.map(str::to_owned));
+            let driven = state == "driven";
+            let set = |was: &mut bool| std::mem::replace(was, driven) != driven;
+            mgr.driven.send_if_modified(set);
             mgr.mark();
         }
     }

@@ -16,7 +16,7 @@ export enum Act {
     none, close, map, open, settings, keys, edit, add,
     look, phone, connect, same, differ, cancel, all, choose, done,
     choice, send, stop, name, colour, place, forget, forget-now, undo,
-    resume, pause, folder, theme, at-login, icon, rest, reveal, copied, message, answer,
+    resume, pause, folder, theme, at-login, icon, swap-control, rest, reveal, copied, message, answer,
 }
 
 export struct Press { text: string, act: Act, of: string, main: bool }
@@ -77,6 +77,9 @@ export global Do {
     in-out property <int> downs;
     // The computer that is pulled over the map. It is let go when the devices change meanwhile.
     in-out property <string> held;
+    // This computer can control others. If not, a place would mean nothing.
+    in property <bool> can-place: true;
+    in property <bool> can-add: true;
     callback act(act: Act, of: string);
     // An address that was typed, and that nobody has called yet. "Try again" and Return call it.
     in-out property <string> address;

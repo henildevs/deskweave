@@ -52,7 +52,7 @@ struct Log {
     caller: String,
     during: Option<During>,
     /// How long the service needs to say what it can do.
-    thinks: Duration,
+    thinks: bool,
 }
 
 /// What happens once, after a pop-up is shown and before the daemon hears that.
@@ -174,8 +174,9 @@ impl Desktop {
         self.log.lock().expect("lock").during = Some(during);
     }
 
-    pub fn thinks(&self, time: Duration) {
-        self.log.lock().expect("lock").thinks = time;
+    /// While it does, it does not say what it can, and nothing pops up.
+    pub fn thinks(&self, yes: bool) {
+        self.log.lock().expect("lock").thinks = yes;
     }
 
     pub fn shown(&self) -> Vec<Shown> {
@@ -276,6 +277,7 @@ where
 
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.thinks(false); // else the service does not end when a test fails
         if let Some(service) = self.service.take() {
             let _ = service.orders.send(Order::Stop);
             let _ = service.thread.join();
@@ -356,8 +358,9 @@ async fn handle(
     let member = header.member().map(|m| m.to_string()).unwrap_or_default();
     match member.as_str() {
         "GetCapabilities" => {
-            let time = log.lock().expect("lock").thinks;
-            tokio::time::sleep(time).await;
+            while log.lock().expect("lock").thinks {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             connection.reply(&header, &can).await.expect("reply");
         }
         "GetServerInformation" => {

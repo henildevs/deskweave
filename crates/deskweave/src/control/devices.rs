@@ -227,7 +227,7 @@ pub async fn choice_command(
     let entry = entry.ok_or_else(|| refuse(ErrorCode::NotFound, "device not found"))?;
     #[cfg(all(feature = "kvm", target_os = "macos"))]
     if on
-        && ids.contains(&features::KVM_RECEIVE)
+        && (ids.contains(&features::KVM_RECEIVE) || ids.contains(&features::KVM_SEND))
         && !features::PHONES.contains(&entry.device_type.as_str())
     {
         crate::kvm::macos::ask_for_permission();
@@ -251,9 +251,8 @@ pub fn device_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refus
         let label = label.as_str().ok_or_else(|| bad_args(missing("label")))?;
         let clean = packet::sanitize_name(label);
         if clean.is_empty() && !label.trim().is_empty() {
-            return Err(bad_args(
-                "'label' has no letter that can be shown".to_owned(),
-            ));
+            let msg = "'label' has no letter that can be shown".to_owned();
+            return Err(Refusal(ErrorCode::BadArgs, msg, Some("bad_name")));
         }
         device.label = Some(clean).filter(|label| !label.is_empty());
     }

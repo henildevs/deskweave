@@ -96,9 +96,9 @@ to notice its end. Topics: `devices`, `files`, `clipboard`, `kvm`, `notification
 | Connecting | `connect` answers when it knows the result, after 5 s at the latest: connected, or a `why` from the list below. An attempt that takes longer is given up, so that the next one does not open a second link beside it. `connect` and `pause` join the slow commands of the CLI, which else gives up after 5 s itself. `devices` has `expiresIn` for a pairing request. The window always sends the code that it showed with `accept`, so that a second request in the same moment is not accepted by mistake. |
 | What was copied last | `clipboard` status gets `"last": {"kind": "text" / "image" / "hidden" / "other" / "none", "device": "<id>" or null, "at": …, "width", "height"}`. Never the text. |
 | Showing it | `{"cmd": "clipboard", "args": {"show": true}}`: at most 500 characters of the text that came from a device, while it is still the last thing copied. |
-| How the mouse is | `kvm` status gets `"locked": true` (Scroll Lock) and `"lastEnd": {"why": "lost" / "emergency", "device", "at"}`. |
+| How the mouse is | `kvm` status gets `"locked": true` (Scroll Lock) and `"lastEnd": {"why": "lost" / "emergency" / "password_field", "device", "at"}`. |
 | Pause | `{"cmd": "pause", "args": {"on": true}}`, in the CLI `deskweave pause on` and `off`. See below. |
-| This computer | `settings` answers and takes `name`, `look` (`system`, `light`, `dark`), `folder`, and from 06d on `startAtLogin` and `icon`. While the icon is on, the answer on Linux has `iconShown`: `false` if this desktop has no panel that shows icons, or no session bus. A change of it is told as `settings`. A new `name` is saved and counts from the next start of Deskweave; the answer has both names while they differ. |
+| This computer | `settings` answers and takes `name`, `look` (`system`, `light`, `dark`), `folder`, and from 06d on `startAtLogin` and `icon`. Where there is no icon to turn on (on a Mac, in a build without it, or when the administrator forbids it), the answer leaves `icon` out. While the icon is on, the answer on Linux has `iconShown`: `false` if this desktop has no panel that shows icons, or no session bus. A change of it is told as `settings`. A new `name` is saved and counts from the next start of Deskweave; the answer has both names while they differ. |
 | Messages | `notifications` takes `"peek": true`: the list without moving the mark "since your last list", and with a `version` for each message. `reply`, `action` and `dismiss` take this `version` and are refused if the message has changed since. The window always does it this way; the rule for the CLI stays. |
 
 `IPC_VERSION` becomes 3, and 4 with `confirm`: an older daemon ignores that word and pairs without our yes, so the
@@ -132,9 +132,9 @@ only once.
 **Why.** The window has words of its own, and may not compare English sentences. Every refusal or problem that it
 shows gets an optional string `why` beside the text. `error.code` stays as it is: it is a closed list, and a new word
 there would make the whole answer unreadable for an older CLI. The words: `no_answer`, `clock`, `bad_address`,
-`no_network`, `portal_asks`, `portal_refused`, `no_permission`, `not_possible`, `policy_locked`, `policy_unreadable`,
-`paused`, `disk_full`, `folder_missing`, `is_folder`, `cannot_read`, `left_out`, `peer_refused`, `broken_off`,
-`timeout`, `image_failed`, `not_saved`, `window_open`. An unknown one is shown with the text of the daemon. A test
+`no_network`, `portal_asks`, `portal_refused`, `no_permission`, `password_field`, `not_possible`, `policy_locked`, `policy_unreadable`,
+`paused`, `disk_full`, `folder_missing`, `cannot_write`, `is_folder`, `folder_too_big`, `cannot_read`, `left_out`, `peer_refused`, `broken_off`,
+`timeout`, `image_failed`, `not_saved`, `window_open`, `bad_name`, `bad_place`. An unknown one is shown with the text of the daemon. A test
 goes through all.
 
 ### Security of 06a
@@ -358,6 +358,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 |---|---|---|
 | Size of `deskweave-ui` | 9.5 MiB | 10.3 MB |
 | Memory (PSS) with the map open | 20 MiB | 12.7 MB |
+| The same on GitHub's Mac at twice the scale (footprint) | 18 MiB | 15.8 MiB; 24.3 before the memory of old frames was given back. A Retina display needs more: not measured yet |
 | Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
 | CPU at rest, 10 s | 20 ms | 0 ms |
 | CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
@@ -366,7 +367,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 
 `scripts/budget.sh` measures the window under Xvfb in the same way, on Linux. The daemon is measured with a D-Bus
 running, because the icon connects at every start; without a bus it says so once at most in the log. On macOS only the
-size counts, because CI has no way to measure the rest reliably. A limit is set to what is measured plus 15 % when 06b
+size and the memory count, because CI has no way to measure the rest reliably. A limit is set to what is measured plus 15 % when 06b
 is ready, if that is less than the table. The test window had the ribbon without the rule above, so 06b begins by
 measuring it again.
 

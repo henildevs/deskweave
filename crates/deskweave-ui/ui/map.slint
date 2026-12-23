@@ -70,7 +70,7 @@ component Grab inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: root.pulled ? grabbing : pointer;
         moved => {
-            if (root.device.kind != Kind.phone && root.device.place != Place.middle
+            if (Do.can-place && root.device.kind != Kind.phone && root.device.place != Place.middle
                 && (root.pulled || Math.abs(self.mouse-x / 1px - self.pressed-x / 1px) + Math.abs(self.mouse-y / 1px - self.pressed-y / 1px) > 7)) {
                 root.pull(!root.pulled, self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
                 root.pulled = true;

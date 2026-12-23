@@ -223,7 +223,7 @@ fn bind_payload_listener(limits: &PayloadLimits) -> Result<(TcpListener, u16), P
     Err(PayloadError::NoPortAvailable)
 }
 
-/// Announces `size` bytes with `packet`, and waits for the device to connect for them.
+/// Announces `size` bytes with `packet` (`None`: nobody knows how many), and waits for the device to connect for them.
 ///
 /// The sender listens on the first free port in `limits.port_min..=limits.port_max` (default
 /// `1739..=1764`), sends the packet with `payloadSize` and `payloadTransferInfo.port` on the link,
@@ -234,7 +234,7 @@ pub(crate) async fn accept_peer(
     limits: &PayloadLimits,
     target: OfferTarget,
     mut packet: Packet,
-    size: u64,
+    size: Option<u64>,
 ) -> Result<server::TlsStream<TcpStream>, PayloadError> {
     let (listener, port) = match bind_payload_listener(limits) {
         Ok(v) => v,
@@ -321,7 +321,7 @@ pub async fn offer(
         return Err(PayloadError::TooManyOffers);
     };
     let (limits, size) = (&state.limits, bytes.len() as u64);
-    let mut tls_stream = accept_peer(server_cfg, limits, target, packet, size).await?;
+    let mut tls_stream = accept_peer(server_cfg, limits, target, packet, Some(size)).await?;
 
     match tokio::time::timeout(limits.timeout, async {
         tls_stream.write_all(&bytes).await?;

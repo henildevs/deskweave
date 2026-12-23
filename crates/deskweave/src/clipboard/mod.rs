@@ -139,6 +139,8 @@ pub struct Sync {
     /// Size in pixels of the image that last came from a device, and when.
     remote_image: Option<([u8; 8], Instant)>,
     last_change_ms: i64,
+    /// Counts what was copied here and what came from a device.
+    copies: u32,
     current: Current,
     /// Why the last image from or to a device did not arrive, for `deskweave clipboard`.
     pub notes: BTreeMap<String, String>,
@@ -171,6 +173,7 @@ impl Sync {
             last_image: None,
             remote_image: None,
             last_change_ms: 0,
+            copies: 0,
             current: NOTHING,
             notes: BTreeMap::new(),
             changes: Changes::default(),
@@ -187,6 +190,13 @@ impl Sync {
             self.notes.insert(device.to_owned(), note);
         }
         old.is_some()
+    }
+
+    /// Something new was copied here, so nobody waits for the old image any more.
+    pub fn forget_notes(&mut self) {
+        if !std::mem::take(&mut self.notes).is_empty() {
+            self.changes.mark(changes::CLIPBOARD);
+        }
     }
 
     pub fn sync_enabled(&self) -> bool {
@@ -311,6 +321,11 @@ impl Sync {
         self.max_image_bytes = max_bytes;
     }
 
+    /// While it stays the same, nothing newer was copied, here or there.
+    pub fn copies(&self) -> u32 {
+        self.copies
+    }
+
     pub fn last_change_ms(&self) -> i64 {
         self.last_change_ms
     }
@@ -341,6 +356,7 @@ impl Sync {
             return None;
         }
         self.last = Some(text.to_owned());
+        self.copies = self.copies.wrapping_add(1);
         self.last_change_ms = now_ms;
         Some(Packet::clipboard(text))
     }
@@ -385,6 +401,7 @@ impl Sync {
             return None;
         }
         self.last_image = Some(hash);
+        self.copies = self.copies.wrapping_add(1);
         self.last_change_ms = now_ms;
         Some((
             Packet::clipboard_file(&image_filename(now_ms)),
@@ -447,6 +464,7 @@ impl Sync {
             return None;
         }
         self.last_image = Some(hash);
+        self.copies = self.copies.wrapping_add(1);
         self.remote_image = image_pixels(&bytes).map(|pixels| (pixels, Instant::now()));
         Some(bytes)
     }
@@ -463,6 +481,7 @@ impl Sync {
             return None;
         }
         self.last = Some(content.to_owned());
+        self.copies = self.copies.wrapping_add(1);
         Some(content.to_owned())
     }
 
@@ -502,6 +521,50 @@ pub fn peer_accepts(
     paired && connected && incoming_capabilities.contains(pkt_type)
 }
 
+/// When to look at the clipboard of a Mac, which does not say that something was copied.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct Checks {
+    driven: bool,
+    /// The next check is soon: something has changed.
+    soon: bool,
+    last: Option<tokio::time::Instant>,
+    /// Since when it has been changed but empty.
+    empty_since: Option<tokio::time::Instant>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Checks {
+    /// Whoever drives this computer from another one copies here and pastes there a moment later. The
+    /// next check is soon, also when the pointer has just gone back.
+    fn set_driven(&mut self, driven: bool) {
+        (self.driven, self.soon) = (driven, true);
+    }
+
+    /// Never more often than every 100 ms, however often the other computer comes and goes.
+    async fn next(&mut self) {
+        let wait = if self.driven || self.soon { 100 } else { 500 };
+        if let Some(last) = self.last {
+            tokio::time::sleep_until(last + Duration::from_millis(wait)).await;
+        }
+        self.soon = false;
+        self.last = Some(tokio::time::Instant::now());
+    }
+
+    /// Whether the text may still come: some programs clear the clipboard first, and fill it a moment
+    /// later. After 2 s it is just empty.
+    fn may_fill(&mut self, is_empty: bool) -> bool {
+        if !is_empty {
+            self.empty_since = None;
+            return false;
+        }
+        let since = *self
+            .empty_since
+            .get_or_insert_with(tokio::time::Instant::now);
+        since.elapsed() < Duration::from_secs(2)
+    }
+}
+
 /// Trait-free platform clipboard backend.
 pub enum Backend {
     #[cfg(target_os = "linux")]
@@ -526,6 +589,11 @@ impl Backend {
     pub fn open(image_cfg: SharedImageConfig, writes: Tasks) -> Self {
         #[cfg(target_os = "macos")]
         {
+            // Elsewhere the tests take away the display. A Mac has only one clipboard, and it belongs
+            // to whoever runs them.
+            if std::env::var_os("DESKWEAVE_TEST_NO_CLIPBOARD").is_some() {
+                return Self::none("in a test");
+            }
             match macos::MacosBackend::open(image_cfg) {
                 Ok(b) => Self::Macos(b),
                 Err(reason) => {
@@ -648,7 +716,14 @@ impl Backend {
     #[cfg(target_os = "macos")]
     pub fn reset_poll_interval(&mut self) {
         if let Self::Macos(b) = self {
-            b.reset_poll_interval();
+            b.checks.soon = true;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_driven(&mut self, driven: bool) {
+        if let Self::Macos(b) = self {
+            b.checks.set_driven(driven);
         }
     }
 }
@@ -1015,6 +1090,12 @@ mod tests {
             sync.last = None;
         }
 
+        // What was copied here ends every note about an image that did not arrive.
+        sync.note("phone", Some("it did not arrive".to_owned()));
+        told.mark_unchanged();
+        sync.forget_notes();
+        assert!(sync.notes.is_empty() && told.has_changed().expect("open"));
+
         // The same again is no news: Wayland and clipboard managers report what we put there.
         sync.is_from("phone".to_owned(), Some("a".to_owned()), None);
         sync.saw(&copied("a"));
@@ -1048,5 +1129,37 @@ mod tests {
         sync.set_sync(false);
         assert_eq!(kind(&sync), ("none".to_owned(), false));
         assert_eq!(sync.text_from_device(|_| true), None);
+    }
+
+    /// Issue 54. At rest nothing may run more often than every 500 ms.
+    #[tokio::test(start_paused = true)]
+    async fn a_mac_is_looked_at_more_often_while_it_is_driven() {
+        let mut checks = Checks::default();
+        let mut took = async |driven: Option<bool>| {
+            let start = tokio::time::Instant::now();
+            driven.into_iter().for_each(|on| checks.set_driven(on));
+            checks.next().await;
+            start.elapsed().as_millis()
+        };
+        assert_eq!(took(None).await, 0, "the first one is at once");
+        assert_eq!(took(None).await, 500);
+        // Also if another computer comes and goes all the time.
+        assert_eq!(took(Some(true)).await, 100, "driven: soon");
+        assert_eq!(took(None).await, 100);
+        assert_eq!(took(Some(false)).await, 100, "back again: soon");
+        assert_eq!(took(None).await, 500, "and then as before");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cleared_clipboard_has_two_seconds_to_be_filled() {
+        let mut checks = Checks::default();
+        for _ in 0..2 {
+            assert!(checks.may_fill(true));
+            tokio::time::advance(Duration::from_millis(1900)).await;
+            assert!(checks.may_fill(true));
+            tokio::time::advance(Duration::from_millis(200)).await;
+            assert!(!checks.may_fill(true), "it is just empty");
+            assert!(!checks.may_fill(false), "the next one starts anew");
+        }
     }
 }

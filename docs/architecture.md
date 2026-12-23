@@ -22,7 +22,8 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
 | 2 (later) | Apple-silicon macOS, Linux arm64 | Should mostly just build |
 | 2 (later) | Browser page for iPhone and others | Late milestone |
-| Not planned | Windows, native iOS app | |
+| 3 (later) | Windows 10 and 11 (`x86_64-pc-windows-msvc`) | Roadmap 19 |
+| Not planned | Native iOS app | |
 
 Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
 
@@ -140,8 +141,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      after 1 s idle; the budget's thread check stays as it is.)
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
      blocking pool: at most one job at a time per transfer, two when sending.
-     Besides transfers that is the clean-up when it is turned on, the check of a chosen folder or
-     of files to send, the entries for the Linux file managers, and `deskweave files`. A slow disk
+     Besides transfers of files and folders that is the clean-up when it is turned on, the check of a
+     chosen folder or of files to send, the entries for the Linux file managers, and `deskweave files`. A slow disk
      must not freeze the pointer (plan 07).
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
@@ -150,7 +151,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **No polling** where an event source exists. No timer ticks faster than once per second
   unless a plan says so. The planned exceptions: macOS has no clipboard-change event, so a
   500 ms pasteboard check runs while clipboard sync is on and a clipboard peer is connected
-  (plan 03), as KDE Connect does. And after a change, a program that uses `watch` hears of the next
+  (plan 03), as KDE Connect does; while another computer drives this Mac it runs every 100 ms, and
+  once soon after that ends (plan 04c). And after a change, a program that uses `watch` hears of the next
   one 250 ms later at the earliest (plan 06a); without a change or a watcher this timer does not run.
 - **Idle links are quiet.** No application-level pings. TCP keepalive detects dead peers with
   KDE Connect's settings: first probe after 30 s idle, then every 10 s, drop after 3 failed
@@ -244,7 +246,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `x509-cert` | Subject CN and the public key, for pinning and the verification code |
-| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
+| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; `x11rb` on X11; `core-graphics` on macOS | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS until there is an `.app` | The version that `input-emulation` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. None on macOS yet. |
@@ -273,7 +275,7 @@ The smallest build (`--no-default-features`) has its own, tighter limits.
 The window has a build profile (`--profile window`) and limits of its own
 (`scripts/budget.sh target/window window`): size, memory (PSS) with the
 daemon running, CPU time and wakeups at rest, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
-the size counts.
+the size and the memory (footprint) count.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
 settings window under 30 MB; nothing at all for the media process while no session runs.
@@ -295,7 +297,8 @@ unless the plan says so.
 
 ## 11. Licence
 
-GPL-3.0-only, because we may copy from TwinDesk (GPL-3.0-only). Every source file starts with
+GPL-3.0-only, because parts still derive from TwinDesk (GPL-3.0-only) and we link the Lan Mouse
+libraries. New code is our own (`AGENTS.md`, issue #59). Every source file starts with
 `// SPDX-License-Identifier: GPL-3.0-only`. `deny.toml` keeps every dependency on a licence
 compatible with that. The window's font is under the SIL Open Font License; its source and licence
 stand in `crates/deskweave-ui/ui/font-license.txt`, which must go along with every package. `vendor/`
@@ -307,9 +310,6 @@ holds changed copies of other people's packages, each with its licence and the r
   because the receiver connects to the sender (KDE Connect's protocol). Seen with the firewall of
   macOS: the TCP connection opens, but `deskweaved` never gets it. By decision there is no way
   around it; `deskweave clipboard` names the firewall as a possible reason on both computers.
-- **macOS injection (plan 04a, for 04c to solve):** Lan Mouse's `input-emulation` calls
-  `get_mouse_location().unwrap()`. If macOS cannot tell the pointer position, that stops the
-  daemon, because release builds abort on panic.
 - **Wayland RemoteDesktop restore token (plan 04a):** Lan Mouse's `input-emulation` (`libei`
   backend) hardcodes its restore-token file to `$XDG_CACHE_HOME/lan-mouse/remote-desktop.token`
   without mode `0600` instead of `data_dir()/kvm-restore-token` (`0600`). Replacing `input-emulation`'s
@@ -337,4 +337,3 @@ holds changed copies of other people's packages, each with its licence and the r
     needs version 2 of the InputCapture portal and a newer `input-capture` (plan 04d).
   - Touchpad gestures with three and four fingers stay on the computer with the touchpad: the
     InputCapture portal has no gestures (plan 04d).
-  - A Mac that is driven does not move its pointer to the place where it came in (plan 04c).

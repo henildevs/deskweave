@@ -5,8 +5,17 @@ just before work starts. Large milestones may be split into several numbered pla
 says what each milestone covers and where its TwinDesk reference is; the detailed plan is the
 contract.
 
-**The order now:** 05c and 05d, then 06, then the rest in the order of this page, and 08c and 08d at the very end:
-Deskweave is first of all for computers, and it was getting too phone-centric.
+**The order now** (issue #67). The milestones keep their numbers.
+1. **Finish what is started:** mouse and keyboard on Mac and Linux (04), clipboard (03), files (07), the window (06).
+2. **First release for Mac and Linux** (18a). At the very end it would show too late what people use and what breaks.
+3. **Screen sharing** (11).
+4. **Windows** (19).
+5. **Three or more devices** (15): common on a desk.
+6. **The rest, in the order of this page:** 09, 10, 12, 13, then 18b, and 08c and 08d at the end: Deskweave is first of
+   all for computers, and it was getting too phone-centric.
+7. **Only when users ask for them:** 14, 16, 17. They are large, and mouse, clipboard, files and screens do not need them.
+
+Automatic updates (20) stay later, without a plan yet.
 
 TwinDesk paths are at commit `1004343` (see `../twindesk-reference.md`). "Tests" are files in
 TwinDesk's `shared/test/` unless a path is given.
@@ -101,10 +110,11 @@ of a Mac comes with 18.
   `intro.js`, `sidebar-model.js`, `atomicfile.js`
 
 ### 07 Files
-Parts: 07a, 07b, 07c
+Parts: 07a, 07b, 07c, 07d
 
-Split into 07a (receiving files, links and text), 07b (sending, and the file manager menus) and
-07c (drag across the edge between computers, folders). Plan for 07a and 07b: `07-files.md`.
+Split into 07a (receiving files, links and text), 07b (sending, and the file manager menus), 07c
+(drag across the edge between computers) and 07d (whole folders, before 07c). Plan for 07a and 07b:
+`07-files.md`, for 07d: `07d-folders.md`.
 Send and receive (`kdeconnect.share` and payload transfer), Send to, the receive folder, drag
 across the edge between computers, progress and cancel.
 - Behaviour: `linux/filedrop.js`, `linux/filerecv.js`, `linux/dragrecv.js`, `linux/sendto.js`,
@@ -142,7 +152,10 @@ phone camera as webcam (v4l2loopback), phone mic and sound. Media runs in `deskw
 
 ### 11 Screen sharing and remote screen
 The `deskweave-media` process: capture, hardware H.264, `str0m`, the viewer window, control
-of the remote screen.
+of the remote screen. The first version works in the local network only. Its plan must not rule out
+connections over the internet later: it does not take for granted that both computers are in the same
+network, or that a device is known by its local address. Building anything for the internet, such as a
+server, is not part of it.
 - Behaviour: `linux/pcscreen.js`, `linux/screen.js`, `linux/monitor*.js`, `linux/peer.js`
 - Tests: `screencodec.js`, `hevc-h264.test.js`, `hw-encoder.js`, `screen-pick.js`,
   `screen-ch.test.js`, `screen-viewers.test.js`, `viewer-metrics.js`,
@@ -158,15 +171,45 @@ headless outputs, a spare XRandR output on X11, `CGVirtualDisplay` on macOS.
 - Behaviour: `linux/sound.js`, `linux/a2dp.js`
 - Tests: `sound-route.test.js`, `hub-audio-route.test.js`, `mic.js`
 
-### 14 The other computer's apps in their own windows
-- Behaviour: `linux/pcapps.js`, `linux/peerapps.js`, `linux/apps.js`, `linux/desktopapps.js`
-- Tests: `appinfo.js`, `app-panel.js`, `appstart.js`, `appturn.js`, `movewin.js`, `sysapps.js`
-
 ## Later
 
 ### 15 Three or more devices (mesh)
 - Behaviour: `linux/mesh/`, `docs/mesh.md`, `docs/multi-device.md`, `docs/mesh-graph.md`
 - Tests: `mesh-*.js`, `linux/mesh/test/`
+
+### 18a The first release, for Mac and Linux
+`.deb` and a tarball for Linux, an `.app` for macOS (Intel and Apple silicon), signing, firewall rules, short
+instructions for installing. Open: signing and notarizing for a Mac needs a paid Apple account. The
+maintainer decides that before 18a; everything else can be prepared without it.
+- Behaviour: `packaging/`, `.github/workflows/build-*.yml`
+- Tests: `packaging.js`, `firewall-utf8.js`, `linux-firewalld-zones.js`
+
+### 18b More packaging
+Everything else about packaging, and what the first release shows to be missing.
+
+### 19 Windows
+Windows 10 and 11, computers only: the same daemon, CLI and window. Split when its plan is written.
+Proposed parts, in this order:
+- 19a: it builds and runs. Everything that is Unix-only gets a Windows side: the control socket (a
+  named pipe that only this user may open), private files, the policy file, network changes, starting
+  at login. CI builds, tests and measures it, with budgets of its own.
+- 19b: clipboard and files. Windows tells programs when the clipboard changes, so nothing is polled.
+- 19c: mouse and keyboard, first being driven, then driving others. Not over the login screen, nor
+  over programs that run as administrator.
+- 19d: window, icon in the taskbar, installer, signing, firewall rule.
+- Behaviour: `windows/`, `windows-helper/`
+- Tests: `windows/test`, `windows-helper/test`
+
+### 20 Automatic updates
+Later. No plan yet.
+
+## When users ask for it
+
+Large, and nothing else needs them.
+
+### 14 The other computer's apps in their own windows
+- Behaviour: `linux/pcapps.js`, `linux/peerapps.js`, `linux/apps.js`, `linux/desktopapps.js`
+- Tests: `appinfo.js`, `app-panel.js`, `appstart.js`, `appturn.js`, `movewin.js`, `sysapps.js`
 
 ### 16 Shared folders, terminal, ReZume
 - Behaviour: `linux/smb.js`, `linux/sshd.js`, `linux/terminal.js`, `docs/rezume.md`
@@ -175,11 +218,6 @@ headless outputs, a spare XRandR output on X11, `CGVirtualDisplay` on macOS.
 ### 17 Browser page for iPhone and others
 - Behaviour: `linux/web.js`, `web/`
 - Tests: `web-i18n.js`, `web-usbc.js`. This milestone uses Playwright.
-
-### 18 Packaging and release
-`.deb` and a tarball for Linux, an `.app` for Intel macOS, firewall rules, signing.
-- Behaviour: `packaging/`, `.github/workflows/build-*.yml`
-- Tests: `packaging.js`, `firewall-utf8.js`, `linux-firewalld-zones.js`
 
 ## At the end
 
@@ -202,6 +240,6 @@ from here, system volume, a keyboard on the phone, locking, keep awake and Wake-
 
 ## Not planned now
 
-Windows, the native iOS app, Android TV, AirPlay receiving, the login-screen Full KVM edition,
-the self-updater, and interface languages other than English. See
+The native iOS app, Android TV, AirPlay receiving, the login-screen Full KVM edition, and
+interface languages other than English. See
 `../twindesk-reference.md`.

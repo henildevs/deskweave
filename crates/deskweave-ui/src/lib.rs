@@ -124,6 +124,8 @@ pub fn show(app: &App, view: state::View) {
     {
         app.global::<Do>().set_held(Default::default());
     }
+    app.global::<Do>().set_can_place(view.can_place);
+    app.global::<Do>().set_can_add(view.can_add);
     let now = app.global::<Now>();
     now.set_part(view.sent);
     now.set_left(view.remains.into());

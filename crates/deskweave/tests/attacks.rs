@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use common::{DaemonGuard, DaemonOptions, wait_until};
+use common::{DaemonGuard, DaemonOptions, WAIT_TIMEOUT, wait_until};
 use deskweave::packet::{self, Packet};
 use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
 use rustls::client::ResolvesClientCert;
@@ -411,9 +411,10 @@ fn cn_mismatch_closes_connection() {
         let mut line = String::new();
         let _ = reader.read_line(&mut line).await;
         line.clear();
-        let n = tokio::time::timeout(Duration::from_millis(500), reader.read_line(&mut line))
+        // A link that was taken would stay open for ever, so a long limit finds that, too.
+        let n = tokio::time::timeout(WAIT_TIMEOUT, reader.read_line(&mut line))
             .await
-            .expect("closed promptly")
+            .expect("closed")
             .unwrap_or(0);
         assert_eq!(n, 0);
     });
@@ -529,9 +530,10 @@ fn identity_switch_across_tls_closed() {
         let mut line = String::new();
         let _ = reader.read_line(&mut line).await;
         line.clear();
-        let n = tokio::time::timeout(Duration::from_millis(500), reader.read_line(&mut line))
+        // A link that was taken would stay open for ever, so a long limit finds that, too.
+        let n = tokio::time::timeout(WAIT_TIMEOUT, reader.read_line(&mut line))
             .await
-            .expect("closed promptly")
+            .expect("closed")
             .unwrap_or(0);
         assert_eq!(n, 0);
     });

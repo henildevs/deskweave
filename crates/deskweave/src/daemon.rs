@@ -724,6 +724,17 @@ impl CertClone for rustls::pki_types::CertificateDer<'static> {
     }
 }
 
+/// The loop of the daemon.
+fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    #[cfg(target_os = "macos")]
+    rt.on_thread_park(crate::autorelease::drain);
+    rt.enable_io()
+        .enable_time()
+        .thread_keep_alive(Duration::from_secs(1))
+        .build()
+}
+
 pub fn run() -> i32 {
     let runtime_dir = match paths::runtime_dir() {
         Ok(d) => d,
@@ -783,12 +794,7 @@ pub fn run() -> i32 {
 
     let sock_path = runtime_dir.join("ctl.sock");
 
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .thread_keep_alive(Duration::from_secs(1))
-        .build()
-    {
+    let rt = match runtime() {
         Ok(rt) => rt,
         Err(e) => {
             error!("failed to start runtime: {e}");
@@ -804,4 +810,71 @@ pub fn run() -> i32 {
     // Not for ever: a disk that does not answer would keep the program alive.
     rt.shutdown_timeout(Duration::from_secs(1));
     code
+}
+
+#[cfg(all(
+    test,
+    target_os = "macos",
+    target_pointer_width = "64",
+    feature = "kvm"
+))]
+mod tests {
+    use std::ffi::c_void;
+    use std::time::{Duration, Instant};
+
+    use crate::kvm::macos::MacosBackend;
+    use crate::kvm::receiver::InjectOp;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Heap {
+        blocks: u32,
+        bytes: [usize; 3],
+    }
+
+    unsafe extern "C" {
+        fn malloc_zone_statistics(zone: *mut c_void, stats: *mut Heap);
+    }
+
+    /// The daemon grew while its Mac was driven. The events move nothing.
+    #[test]
+    fn events_leave_nothing_behind() {
+        // Only the job that has the permission.
+        if std::env::var("DESKWEAVE_TEST_KVM").as_deref() != Ok("macos") {
+            return eprintln!("skipped (requires DESKWEAVE_TEST_KVM=macos)");
+        }
+        let mut mac = MacosBackend::open().map_err(|e| e.text).expect("open");
+        let rt = super::runtime().expect("runtime");
+        let blocks = || {
+            let mut heap = Heap::default();
+            // SAFETY: no zone means all of them, and the struct is that of `malloc/malloc.h`.
+            unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut heap) };
+            i64::from(heap.blocks)
+        };
+        let mut still = || {
+            let still = InjectOp::Move { dx: 0.0, dy: 0.0 };
+            mac.apply(still).expect("permission");
+        };
+        let mut round = || {
+            let before = blocks();
+            for _ in 0..100 {
+                still();
+                rt.block_on(async { tokio::time::sleep(Duration::from_millis(1)).await });
+            }
+            blocks() - before
+        };
+        round();
+        // Each leaves 200 if only `once_a_second` empties the pool: it does not come in every round.
+        let rounds: Vec<_> = (0..6).map(|_| round()).collect();
+        assert!(rounds.iter().all(|grown| *grown < 100), "{rounds:?}");
+        // Input without a pause: the loop never sleeps, and at most a second of it stays.
+        let (before, begin, mut events) = (blocks(), Instant::now(), 0);
+        while begin.elapsed() < Duration::from_secs(3) {
+            still();
+            events += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let grown = blocks() - before;
+        assert!(grown < events, "{grown} of {events} events");
+    }
 }

@@ -35,25 +35,30 @@ impl DaemonGuard {
     }
 
     fn start_in(tmp: TempDir) -> Self {
+        // Disable mDNS and the icon: see below.
+        Self::start_with(tmp, "{\"mdns\":false,\"icon\":false}")
+    }
+
+    fn start_with(tmp: TempDir, config: &str) -> Self {
         let runtime_dir = tmp.path().join("runtime");
         let config_dir = tmp.path().join("config");
         let data_dir = tmp.path().join("data");
         // PLAN-QUESTION: Plan 02b forbids tests from using mDNS port 5353 without an override
         // so budget.sh can run in parallel. Disable mDNS in lifecycle tests via config.json.
         fs::create_dir_all(&config_dir).expect("create config dir");
-        fs::write(
-            config_dir.join("config.json"),
-            b"{\"mdns\":false,\"icon\":false}",
-        )
-        .expect("write config.json");
+        fs::write(config_dir.join("config.json"), config).expect("write config.json");
         let mut child = Command::new(DAEMON_BIN)
             .env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &config_dir)
             .env("DESKWEAVE_DATA_DIR", &data_dir)
+            // For a config.json that does not count: no real mDNS, and no icon on a real desktop.
+            .env("DESKWEAVE_MDNS_PORT", "0")
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
             .env("DESKWEAVE_TCP_PORT", "0")
             .env("DESKWEAVE_UDP_PORT", "0")
             .env("DESKWEAVE_DISCOVERY_TARGETS", "")
             .env("DESKWEAVE_LOG", "info")
+            .env("DESKWEAVE_TEST_NO_CLIPBOARD", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -385,6 +390,53 @@ fn oversized_line_gets_too_large_and_closes() {
 }
 
 #[test]
+fn damaged_settings_are_told_and_stay() {
+    let bad = "{\"deviceName\": \"Desk\",";
+    let daemon = DaemonGuard::start_with(DaemonGuard::new_temp(), bad);
+    let file = daemon._tmp.path().join("config/config.json");
+    let status = daemon.run_cli(&["status"]);
+    assert!(status.status.success());
+    let text = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        text.contains(&format!("saved: {}\n", file.display())),
+        "{text}"
+    );
+    let refuses = |daemon: &DaemonGuard, file: &PathBuf, stays: &str| {
+        // The smallest build has nothing to change by a command.
+        if !cfg!(feature = "files") {
+            return;
+        }
+        let change = daemon.run_cli(&["files", "folder", "/tmp"]);
+        let text = String::from_utf8_lossy(&change.stderr);
+        assert!(!change.status.success(), "{change:?}");
+        assert!(text.contains("then start Deskweave again"), "{text}");
+        assert_eq!(fs::read_to_string(file).expect("read"), stays);
+    };
+    refuses(&daemon, &file, bad);
+    // Repaired meanwhile: this daemon still does not know what is in it.
+    let good = r#"{"files": {"receive": true, "folder": "/chosen"}}"#;
+    fs::write(&file, good).expect("write");
+    refuses(&daemon, &file, good);
+    // Turning everything off must always work, with a warning.
+    let pause = daemon.run_cli(&["pause", "on"]);
+    assert!(pause.status.success(), "{pause:?}");
+    let text = [pause.stdout, pause.stderr].concat();
+    let text = String::from_utf8_lossy(&text);
+    assert!(text.contains("could not be read when"), "{text}");
+    assert_eq!(fs::read_to_string(&file).expect("read"), good);
+
+    // Whole JSON, but one value of the wrong kind.
+    let odd = r#"{"mdns": "no", "files": {"receive": true, "folder": "/chosen"}}"#;
+    let daemon = DaemonGuard::start_with(DaemonGuard::new_temp(), odd);
+    let file = daemon._tmp.path().join("config/config.json");
+    refuses(&daemon, &file, odd);
+
+    let whole = DaemonGuard::start();
+    let text = whole.run_cli(&["status"]).stdout;
+    assert!(!String::from_utf8_lossy(&text).contains("repair"));
+}
+
+#[test]
 fn cli_and_daemon_version_and_bad_args() {
     let out = Command::new(DAEMON_BIN)
         .arg("--version")
@@ -419,6 +471,31 @@ fn cli_and_daemon_version_and_bad_args() {
         .expect("deskweave bogus");
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("unknown command 'bogus'"));
+
+    for (args, says) in [
+        (&["pause", "maybe"][..], "'pause' does not take 'maybe'"),
+        (&["login", "maybe"], "'login' does not take 'maybe'"),
+        (&["status", "extra"], "'status' does not take 'extra'"),
+        (&["devices", "-j"], "'devices' does not take '-j'"),
+        (&["files", "foo"], "'files' does not take 'foo'"),
+    ] {
+        let out = Command::new(CLI_BIN).args(args).output().expect("run");
+        assert_eq!(out.status.code(), Some(2));
+        let text = String::from_utf8_lossy(&out.stderr);
+        // And how it goes, for this command only.
+        let usage = text.contains(&format!("\n  {} ", args[0]));
+        assert!(
+            text.contains(says) && usage && !text.contains("\n  accept"),
+            "{text}"
+        );
+    }
+
+    for args in [&["pai", "x"][..], &[""]] {
+        let out = Command::new(CLI_BIN).args(args).output().expect("run");
+        assert_eq!(out.status.code(), Some(2));
+        let says = format!("unknown command '{}'", args[0]);
+        assert!(String::from_utf8_lossy(&out.stderr).contains(&says));
+    }
 
     let out = Command::new(CLI_BIN).output().expect("deskweave no args");
     assert_eq!(out.status.code(), Some(2));

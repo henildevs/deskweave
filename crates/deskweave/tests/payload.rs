@@ -121,8 +121,8 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
         println!("payload test 1 peak RSS (1 MiB): {hwm}");
     }
 
-    assert!(!d.stderr_text().contains("1700000000001.png"));
     d.stop();
+    assert!(!d.stderr_text().contains("1700000000001.png"));
 
     // Also verify exact byte-for-byte SHA-256 through payload::fetch directly.
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -519,7 +519,14 @@ fn a_silent_sender_is_reported() {
     wait_until("a note about the firewall", || {
         let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
         let note = status["notes"][0].as_str().unwrap_or("");
-        note.starts_with("SilentPeer sent an image") && note.contains("firewall")
+        let is_its = status["notesOf"][0] == "77770000777700007777000077770000";
+        note.starts_with("SilentPeer sent an image") && note.contains("firewall") && is_its
+    });
+    // The next copy of the same device ends it.
+    peer.send(&Packet::clipboard("later"));
+    wait_until("no note any more", || {
+        let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+        status["notes"] == serde_json::json!([])
     });
 }
 
@@ -748,12 +755,12 @@ fn fetch_refuses_payload_server_with_other_valid_cert() {
     srv_thread.join().expect("server thread joined");
     thread::sleep(Duration::from_millis(500));
 
+    d.stop();
     assert!(
         !d.stderr_text().contains("clipboard: received image"),
         "the daemon accepted a payload from a server with the wrong certificate:\n{}",
         d.stderr_text()
     );
-    d.stop();
 }
 
 // No backend runs here, as without a desktop: the transfer must end all the same.
