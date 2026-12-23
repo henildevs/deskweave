@@ -2288,3 +2288,342 @@ fn macos_tiff_is_sent_as_valid_png() {
     );
     d.stop();
 }
+
+/// A program that has copied something, and answers when the test says so.
+#[cfg(target_os = "linux")]
+struct X11SlowOwner {
+    conn: x11rb::rust_connection::RustConnection,
+    root: u32,
+    window: u32,
+    clipboard: u32,
+    data: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl X11SlowOwner {
+    fn start() -> Self {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let (conn, screen) = x11rb::connect(None).expect("connect");
+        let root = conn.setup().roots[screen].root;
+        let atom = |name: &[u8]| {
+            let atom = conn.intern_atom(false, name).expect("atom");
+            atom.reply().expect("atom").atom
+        };
+        let (clipboard, data) = (atom(b"CLIPBOARD"), atom(b"DESKWEAVE_CLIP_DATA"));
+        let mut owner = Self {
+            conn,
+            root,
+            window: 0,
+            clipboard,
+            data,
+        };
+        owner.window = owner.new_window();
+        owner
+    }
+
+    fn new_window(&self) -> u32 {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+
+        let window = self.conn.generate_id().expect("id");
+        let (class, aux) = (WindowClass::INPUT_ONLY, CreateWindowAux::new());
+        self.conn
+            .create_window(0, window, self.root, 0, 0, 1, 1, 0, class, 0, &aux)
+            .expect("window");
+        window
+    }
+
+    fn own(&self) {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        use x11rb::wrapper::ConnectionExt as _;
+
+        self.conn
+            .set_selection_owner(self.window, self.clipboard, x11rb::CURRENT_TIME)
+            .expect("own");
+        self.conn.sync().expect("sync");
+    }
+
+    fn question(&self) -> Option<x11rb::protocol::xproto::SelectionRequestEvent> {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::Event;
+
+        while let Some(event) = self.conn.poll_for_event().expect("event") {
+            if let Event::SelectionRequest(e) = event {
+                return Some(e);
+            }
+        }
+        None
+    }
+
+    /// Copies, and returns the question for the text. `go_on` lets the one who asks work.
+    fn copy(&self, mut go_on: impl FnMut()) -> x11rb::protocol::xproto::SelectionRequestEvent {
+        while self.question().is_some() {}
+        self.own();
+        common::until_some("the question for the text", || {
+            go_on();
+            while let Some(e) = self.question() {
+                if e.property == self.data {
+                    return Some(e);
+                }
+                self.answer(e, x11rb::NONE);
+            }
+            None
+        })
+    }
+
+    fn write(&self, window: u32) {
+        use x11rb::protocol::xproto::{AtomEnum, PropMode};
+        use x11rb::wrapper::ConnectionExt as _;
+
+        let (mode, kind) = (PropMode::REPLACE, AtomEnum::STRING);
+        self.conn
+            .change_property8(mode, window, self.data, kind, b"secret")
+            .expect("write");
+        self.conn.sync().expect("sync");
+    }
+
+    fn answer(&self, e: x11rb::protocol::xproto::SelectionRequestEvent, property: u32) {
+        use x11rb::protocol::xproto::{
+            ConnectionExt as _, EventMask, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
+        };
+        use x11rb::wrapper::ConnectionExt as _;
+
+        let answer = SelectionNotifyEvent {
+            response_type: SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: e.time,
+            requestor: e.requestor,
+            selection: e.selection,
+            target: e.target,
+            property,
+        };
+        self.conn
+            .send_event(false, e.requestor, EventMask::NO_EVENT, answer)
+            .expect("answer");
+        self.conn.sync().expect("sync");
+    }
+
+    fn is_there(&self, window: u32) -> bool {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let attributes = self.conn.get_window_attributes(window).expect("window");
+        attributes.reply().is_ok()
+    }
+
+    /// Whether any program could read what was copied.
+    fn can_be_read(&self, window: u32) -> bool {
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+
+        let property = self
+            .conn
+            .get_property(false, window, self.data, AtomEnum::ANY, 0, 9)
+            .expect("property");
+        property.reply().is_ok_and(|p| !p.value.is_empty())
+    }
+}
+
+/// GNOME Shell crashes if it refuses a question of a window that is gone.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_window_that_reads_stays_until_the_last_answer() {
+    use deskweave::clipboard::{Backend, Tasks};
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let name = "the_window_that_reads_stays_until_the_last_answer";
+    if require_mode(name).as_deref() != Some("x11") {
+        return;
+    }
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let owner = X11SlowOwner::start();
+    let hint = b"x-kde-passwordManagerHint";
+    let hint = owner.conn.intern_atom(false, hint).expect("atom");
+    let types = [hint.reply().expect("atom").atom, AtomEnum::STRING.into()];
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+
+    let cases = [
+        "refuses all",
+        // It says that there are a hint and a text, and refuses to give them.
+        "has a hint",
+        // Something else is copied before the first answer, which comes too late or never.
+        "copies again",
+        // We copy something while a question is open.
+        "we copy",
+        "we copy, then it refuses",
+    ];
+    // There are three questions: for the types, and for UTF8_STRING and STRING, or for the hint and
+    // STRING. So many of them are answered before the daemon ends.
+    for (answered, case) in (0..=3).flat_map(|n| cases.map(|case| (n, case))) {
+        let mut backend = rt.block_on(async {
+            let images = std::rc::Rc::new(std::cell::Cell::new((true, 1000)));
+            Backend::open(images, Tasks::default())
+        });
+        assert_eq!(backend.name(), "x11");
+        while owner.question().is_some() {}
+        owner.own();
+        let (mut asks, mut late) = (0, case == "copies again");
+        let (mut asker, mut open) = (x11rb::NONE, None);
+        let deadline = Instant::now() + common::WAIT_TIMEOUT;
+        let mut done = false;
+        while !done && open.is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "{answered}, {case}: {asks} questions"
+            );
+            let soon = Duration::from_millis(20);
+            let read = async { tokio::time::timeout(soon, backend.next_change()).await };
+            done = rt.block_on(read).is_ok();
+            while let Some(e) = owner.question() {
+                if std::mem::take(&mut late) {
+                    owner.own();
+                    continue;
+                }
+                (asks, asker) = (asks + 1, e.requestor);
+                if asks > answered {
+                    open = Some(e);
+                    break;
+                }
+                if case == "has a hint" && asks == 1 {
+                    let (mode, kind) = (PropMode::REPLACE, AtomEnum::ATOM);
+                    let to = (e.requestor, e.property);
+                    owner
+                        .conn
+                        .change_property32(mode, to.0, to.1, kind, &types)
+                        .expect("types");
+                    owner.answer(e, e.property);
+                } else {
+                    owner.answer(e, x11rb::NONE);
+                }
+            }
+        }
+        assert_eq!(done, answered == 3, "{answered}, {case}");
+        let we_copy = case.starts_with("we copy");
+        if we_copy {
+            backend.set_text("ours");
+        }
+        let refuses = case == "we copy, then it refuses";
+        if let Some(e) = open.filter(|_| refuses) {
+            owner.answer(e, x11rb::NONE);
+        }
+        // It reads the last answer. And what a program sends just before it ends can be lost.
+        let last = Duration::from_millis(100);
+        let read = async { tokio::time::timeout(last, backend.next_change()).await };
+        let _ = rt.block_on(read);
+        drop(backend);
+        thread::sleep(Duration::from_millis(200));
+        let stays = case == "copies again" || (answered < 3 && !refuses);
+        assert_eq!(owner.is_there(asker), stays, "{answered}, {case}");
+        // What it copied ends with it all the same.
+        let now = owner.conn.get_selection_owner(owner.clipboard);
+        let now = now.expect("owner").reply().expect("owner").owner;
+        let expected = if we_copy { x11rb::NONE } else { owner.window };
+        assert_eq!(now, expected, "{answered}, {case}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn what_was_copied_stays_in_no_window() {
+    use deskweave::clipboard::{Backend, Tasks};
+
+    if require_mode("what_was_copied_stays_in_no_window").as_deref() != Some("x11") {
+        return;
+    }
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let owner = X11SlowOwner::start();
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+    let open = || {
+        rt.block_on(async {
+            let images = std::rc::Rc::new(std::cell::Cell::new((true, 1000)));
+            Backend::open(images, Tasks::default())
+        })
+    };
+    let work = |backend: &mut Backend| {
+        let soon = Duration::from_millis(20);
+        let read = async { tokio::time::timeout(soon, backend.next_change()).await };
+        let _ = rt.block_on(read);
+    };
+
+    // A run that was killed left it. The window stays: GNOME may still want to refuse something.
+    let left = owner.new_window();
+    owner.write(left);
+    let mut backend = open();
+    common::wait_until("the old content is gone", || !owner.can_be_read(left));
+    assert!(owner.is_there(left));
+
+    // The answer comes after something else was copied, and then there is even more of it.
+    let e = owner.copy(|| work(&mut backend));
+    owner.write(e.requestor);
+    work(&mut backend);
+    backend.set_text("ours");
+    owner.answer(e, owner.data);
+    for what in ["the late answer is gone", "the next piece is gone"] {
+        common::wait_until(what, || {
+            work(&mut backend);
+            !owner.can_be_read(e.requestor)
+        });
+        owner.write(e.requestor);
+    }
+
+    // It hangs in the middle of its answer: that must not hold up the end for long.
+    let e = owner.copy(|| work(&mut backend));
+    owner.write(e.requestor);
+    let limit = Duration::from_secs(10);
+    let closed = rt.block_on(async { tokio::time::timeout(limit, backend.close()).await });
+    assert!(closed.is_ok(), "it waits for ever");
+    assert!(!owner.can_be_read(e.requestor));
+    assert!(owner.is_there(e.requestor), "GNOME would crash");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn ending_in_the_middle_of_a_copy_leaves_nothing_to_read() {
+    let name = "ending_in_the_middle_of_a_copy_leaves_nothing_to_read";
+    if require_mode(name).as_deref() != Some("x11") {
+        return;
+    }
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let owner = X11SlowOwner::start();
+
+    for stops in [false, true] {
+        // It waits for one second only. If this computer was too slow for that, once more.
+        let in_time = (0..20).any(|_| {
+            let mut d = DaemonGuard::start(DaemonOptions::default());
+            let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+            let mut peer = RawPeer::connect(addr, &"37".repeat(16), "ClipPeer37");
+            peer.pair_with(&d);
+            d.choose("allow", &peer.id, &["clipboard"]);
+            check_backend(&d);
+            let start = Instant::now();
+            let e = owner.copy(|| thread::sleep(Duration::from_millis(5)));
+            if stops {
+                d.signal("-TERM");
+                thread::sleep(Duration::from_millis(100));
+            } else {
+                d.choose("deny", &peer.id, &["clipboard"]);
+            }
+            owner.write(e.requestor);
+            owner.answer(e, owner.data);
+            if start.elapsed() > Duration::from_millis(900) {
+                return false;
+            }
+            if stops {
+                assert!(d.stop().success());
+                assert!(!owner.can_be_read(e.requestor));
+            }
+            common::wait_until("the window is gone", || !owner.is_there(e.requestor));
+            true
+        });
+        assert!(in_time, "stops: {stops}");
+    }
+}
