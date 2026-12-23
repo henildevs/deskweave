@@ -389,10 +389,12 @@ func running() {
             for p in [thirdPad, CGPoint(x: w - 1, y: 300), CGPoint(x: w - 1, y: h - 160), CGPoint(x: 400, y: h - 160), ownPad, goal] { glide(.leftMouseDragged, p); rest(60) }
         }
         if let who = c.ahead {
-            let app = AXUIElementCreateApplication((who == "third" ? third : own).process.processIdentifier)
-            for n in 0..<50 {
-                if n % 10 == 0 { if front() == who { break }; AXUIElementSetAttributeValue(app, "AXFrontmost" as CFString, kCFBooleanTrue) }
-                jiggle(n); rest(20)
+            // As a user can do it: Cmd and Tab to the program before, up to four times.
+            for _ in 0..<4 {
+                for n in 0..<15 { jiggle(n); rest(20) }
+                if front() == who { break }
+                key(55, true); rest(40); key(48, true, flags: .maskCommand); key(48, false, flags: .maskCommand); rest(40); key(55, false)
+                for n in 0..<15 { jiggle(n); rest(20) }
             }
         }
         if let m = c.modifier { key(m.0, true); rest(60) }
@@ -510,14 +512,16 @@ func running() {
         many(Case(name: p + "-esc-slow-eyes", own: own), max(1, n / 2))
         pause = 5000
         }
-        if want("b") {
-        many(Case(name: p + "-edge-none", own: own, escape: false, edge: true), n)
-        many(Case(name: p + "-edge", own: own, edge: true), 2 * n)
+        if want("c") {
         many(Case(name: p + "-edge-third", own: own, other: true, ahead: "third", edge: true), n)
         many(Case(name: p + "-edge-third-pid", own: own, other: true, ahead: "third", toPid: true, edge: true), 2 * n)
         many(Case(name: p + "-caught", own: own, other: true, ahead: "third", caught: true, escape: false, edge: true), n, shot: p + "-caught")
         many(Case(name: p + "-over-third-ahead", own: own, other: true, ahead: "third", overThird: true), n)
         many(Case(name: p + "-over-third-ahead-pid", own: own, other: true, ahead: "third", toPid: true, overThird: true), n)
+        }
+        if want("b") {
+        many(Case(name: p + "-edge-none", own: own, escape: false, edge: true), n)
+        many(Case(name: p + "-edge", own: own, edge: true), 2 * n)
         for d in [0.0, 5] { many(Case(name: p + "-pid-up-after-\(Int(d))", own: own, toPid: true, hold: d), n) }
         for d in [0.0, 5, 20, 50] { many(Case(name: p + "-up-after-\(Int(d))", own: own, ahead: own ? "source" : nil, hold: d), n) }
         many(Case(name: p + "-up-first", own: own, other: true, ahead: "third", early: true), n)
