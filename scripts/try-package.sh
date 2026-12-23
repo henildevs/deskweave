@@ -21,18 +21,18 @@ case "$image" in
   ubuntu:* | debian:*)
     install=(apt-get install -yq --no-install-recommends -o Acquire::Retries=3)
     update=("${install[@]}" "/new/$file.deb") remove=(apt-get remove -yq deskweave)
-    tools=(xvfb x11-utils desktop-file-utils appstream) file=$file.deb
+    tools=(xvfb x11-utils xdotool desktop-file-utils appstream) file=$file.deb
     version=(dpkg-query -W -f '${Version}' deskweave) list=(dpkg-query -L deskweave) ;;
   fedora:*)
     install=(dnf install -yq --setopt=install_weak_deps=False --setopt=tsflags=)
     update=("${install[@]}" --disablerepo=* "/new/$file.rpm") remove=(dnf remove -yq --disablerepo=* deskweave)
-    tools=(xorg-x11-server-Xvfb xwininfo desktop-file-utils appstream) file=$file.rpm
+    tools=(xorg-x11-server-Xvfb xwininfo xdotool desktop-file-utils appstream) file=$file.rpm
     version=(rpm -q --qf '%{VERSION}' deskweave) list=(rpm -ql deskweave) ;;
   opensuse/*)
     install=(zypper -nq --no-gpg-checks install --allow-unsigned-rpm --no-recommends)
     update=(zypper -nq --no-refresh --no-gpg-checks install --allow-unsigned-rpm "/new/$file.rpm")
     remove=(zypper -nq --no-refresh remove deskweave)
-    tools=(xorg-x11-server-Xvfb xwininfo desktop-file-utils AppStream) file=$file.rpm
+    tools=(xorg-x11-server-Xvfb xwininfo xdotool desktop-file-utils AppStream) file=$file.rpm
     version=(rpm -q --qf '%{VERSION}' deskweave) list=(rpm -ql deskweave) ;;
   *) echo "error: this script does not know how to install a package in $image" >&2; exit 2 ;;
 esac
@@ -74,7 +74,7 @@ programs() { # number, user and path of each program with our name
     exe=$(readlink "$p/exe") && echo "${p#/proc/} $(stat -c %u "$p") $exe"; done 2> /dev/null' | grep deskweave | sort -n
 }
 window() { as 1000 xwininfo -root -tree | grep "\"$name\": (\".*\" \"deskweave\")"; }
-answers() { as "$1" /usr/bin/deskweave status; }
+answers() { as "$1" /usr/bin/deskweave status "${@:2}"; }
 all_run() { [ "$(programs | grep -c ' /usr/bin/deskweaved$')" = 3 ]; }
 homes() { # openSUSE's image has no `find`
   as_root bash -c 'shopt -s globstar dotglob; for f in /home/**; do [ ! -f "$f" ] || sha256sum "$f"; done'
@@ -149,6 +149,22 @@ after=$(programs)
 [ "$(grep -c ' (deleted)$' <<< "$after")" = 3 ] || no "the update did not replace the programs that run"
 answers 1000 > /dev/null
 window > /dev/null
+
+# Only for a release: there the higher version is another build, and not the same programs in a new package.
+newer=$(as_root deskweave --version)
+if [ "$newer" != "$says" ]; then
+  step "pressing \"Start again\" in the new window"
+  as_root bash -c 'kill "$1"' - "$(programs | sed -n 's, 1000 /usr/bin/deskweave-ui .*,,p')"
+  closed() { ! window; }
+  wait_for "end of the old window" closed
+  runs_newer() { [ "deskweave $(answers 1000 --json | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p')" = "$newer" ]; }
+  ! runs_newer || no "the daemon has the new version before the press"
+  start 1000 "$(entry Exec)"
+  wait_for "new window" window
+  # The button is there because the window lies in the corner of this display, which has no window manager.
+  press() { as 1000 xdotool mousemove 0 0 mousemove 966 86 click 1; sleep 1; runs_newer; }
+  wait_for "daemon of the new version" press
+fi
 
 step "removing while it runs"
 files=$(as_root "${list[@]}")
