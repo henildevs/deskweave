@@ -393,7 +393,8 @@ def start_drag(app=None, ready=has_file):
         mouse.by(8, 0)
         pump(0.02)
     wait("drag-begin", lambda: app.count("drag-begin") > n)
-    wait("the list", lambda: ready(lister.ask(quiet=True)), 2, must=False)
+    if lister:
+        wait("the list", lambda: ready(lister.ask(quiet=True)), 2, must=False)
 
 
 def escape_and_wait(limit=1.0, step=0):
@@ -1195,16 +1196,19 @@ try:
     x11_name = js("imports.gi.GLib.getenv('DISPLAY')")
     os.environ["XAUTHORITY"] = js("imports.gi.GLib.getenv('XAUTHORITY')") or ""
     log("XWayland is", x11_name)
-    lister = List(x11_name)
+    # Without a program that uses it, GNOME does not start XWayland.
+    NO_X = os.environ.get("PART") == "no-xwayland"
+    lister = None if NO_X else List(x11_name)
     source = App("source", ["/usr/bin/python3", HERE + "/app.py", "source", FILE], env)
     target = App("target", ["/usr/bin/python3", HERE + "/app.py", "target", FILE], env)
     text = App("text", ["/usr/bin/python3", HERE + "/app.py", "text", FILE], env)
-    x11 = App("x11", ["/usr/bin/python3", HERE + "/app.py", "x11", FILE],
+    x11 = None if NO_X else App("x11", ["/usr/bin/python3", HERE + "/app.py", "x11", FILE],
               dict(env, GDK_BACKEND="x11", DISPLAY=x11_name, XAUTHORITY=os.environ["XAUTHORITY"]))
     wait("the windows", lambda: all(frame(app.name) for app in apps), 40)
     pump(1)
     place("text", 440, 20)
-    place("x11", 60, 420)
+    if x11:
+        place("x11", 60, 420)
     place("source", 60, 60)
     place("target", 640, 300)
     log("frames:", frame("source"), frame("target"))
@@ -1245,10 +1249,14 @@ try:
     run("s2z XWayland, how it ends", s2z)
     run("s9 Alt", s9)
     marks = App("marks", ["/usr/bin/python3", HERE + "/app.py", "marks", FILE], env)
-    x11marks = App("x11marks", ["/usr/bin/python3", HERE + "/app.py", "x11marks", FILE],
+    x11marks = None if NO_X else App("x11marks", ["/usr/bin/python3", HERE + "/app.py", "x11marks", FILE],
                    dict(env, GDK_BACKEND="x11", DISPLAY=x11_name, XAUTHORITY=os.environ["XAUTHORITY"]))
-    wait("the windows", lambda: frame("marks") and frame("x11marks"), 20)
+    wait("the windows", lambda: frame("marks") and (NO_X or frame("x11marks")), 20)
     pump(1)
+    if "e2e" in ONLY:
+        exec(compile(open(HERE + "/real.py").read(), "real.py", "exec"), globals())
+        raise SystemExit
+
     run("m1 marking and scrolling", m1)
     place("marks", 860, 420)
     place("x11marks", 880, 440)
@@ -1262,10 +1270,6 @@ try:
     run("m5 let go on the desktop", m5)
     place("marks", 440, 400)
     run("m4 old answers", m4)
-
-    if "e2e" in ONLY:
-        exec(compile(open(HERE + "/real.py").read(), "real.py", "exec"), globals())
-        raise SystemExit
     scene("Nautilus")
     place("target", 900, 420)
     env2 = {k: v for k, v in env.items() if k != "GSK_RENDERER"}

@@ -18,7 +18,7 @@ jobs:
       # The state before the change, from the branch it is made on.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: fe1c38484faa694ddd03e9aeaee4cf74ed8a8b3c
+          ref: 42318d232b2d0e40dad9d0fe558df893721521b6
           path: src
           persist-credentials: false
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [before, after, no-right]
+        part: [before, after, no-right, no-xwayland]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

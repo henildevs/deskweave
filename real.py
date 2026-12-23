@@ -141,6 +141,12 @@ KINDS = {
     "marking in an X11 program": lambda: fresh(x11marks),
     "file of an X11 program": lambda: start_drag(x11),
 }
+if NO_X:
+    KINDS = {k: v for k, v in KINDS.items() if "X11" not in k}
+
+
+def xwaylands():
+    return subprocess.run(["pgrep", "-c", "-x", "Xwayland"], capture_output=True, text=True).stdout.strip()
 
 
 def hangs(kind):
@@ -157,17 +163,21 @@ def hangs(kind):
     mouse.to(1000, 650)
     if "X11" in kind:
         return False  # XWayland does not know it; the next click tells
+    if NO_X:
+        app = {"file": source, "text": text}[kind]
+        return app.count("drag-begin") > app.count("drag-end")
     return lister.ask("TARGETS", quiet=True) is not None or bool(lister.d.screen().root.query_pointer().mask & 0x700)
 
 
 def arrange():
     place("source", 60, 60)
     place("text", 440, 20)
-    place("x11", 60, 420)
     place("marks", 440, 330)
-    place("x11marks", 60, 60)
+    if not NO_X:
+        place("x11", 60, 420)
+        place("x11marks", 60, 60)
     js("(() => { for (const t of ['x11marks', 'marks', 'source']) global.get_window_actors().map(a => a.meta_window)"
-       ".find(w => w.title === t).raise(); return 1; })()")
+       ".find(w => w.title === t)?.raise(); return 1; })()")
     # A window that was let go at the edge fills half the screen.
     js("(() => { const w = global.get_window_actors().map(a => a.meta_window).find(w => w.title === 'target');"
        "w.unmaximize(3); w.move_resize_frame(true, 820, 40, 360, 260); return 1; })()")
@@ -189,7 +199,7 @@ def go_home(a):
 
 
 def one(a, kind, when):
-    app = marks if kind in ("marking", "scroll bar") else x11marks
+    app = marks if kind in ("marking", "scroll bar") else x11marks or marks
     KINDS[kind]()
     crossed, drops, presses = a.count("kvm: driving"), target.count("DROP"), app.count("raw-press")
     mouse.keep_pushing()
@@ -274,7 +284,9 @@ def measure(version, may_inject, times):
                 answer("e1", "%s | %s, let go %s" % (name, kind, when),
                        "of %d: %s" % (times - broken, seen))
         answer("e2", name + ": a bare push crosses after all that", bare(a, 5))
-        for _ in range(3):
+        answer("e5", name + ": Xwayland processes; XWayland did not answer in time",
+               "%s; %d times" % (xwaylands(), a.count("no answer in time")))
+        for _ in range(0 if NO_X else 3):
             # XWayland does not see this release, and goes on to say "held".
             start_drag(x11)
             mouse.to(1150, 650)
@@ -316,6 +328,9 @@ if PART == "before":
                "of 3: hangs %d, dropped by the next click %d" % (n, later))
     measure("before", True, 3)
 elif PART == "after":
+    measure("after", True, 6)
+elif PART == "no-xwayland":
+    answer("e5", "Xwayland processes at the start", xwaylands())
     measure("after", True, 6)
 else:
     measure("after", False, 4)
