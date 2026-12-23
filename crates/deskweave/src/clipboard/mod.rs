@@ -545,6 +545,11 @@ impl Backend {
     pub fn open(image_cfg: SharedImageConfig, writes: Tasks) -> Self {
         #[cfg(target_os = "macos")]
         {
+            // Elsewhere the tests take away the display. A Mac has only one clipboard, and it belongs
+            // to whoever runs them.
+            if std::env::var_os("DESKWEAVE_TEST_NO_CLIPBOARD").is_some() {
+                return Self::none("in a test");
+            }
             match macos::MacosBackend::open(image_cfg) {
                 Ok(b) => Self::Macos(b),
                 Err(reason) => {
