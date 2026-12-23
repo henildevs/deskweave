@@ -50,7 +50,7 @@ index f3fdd38..807880f 100644
  #[cfg(target_os = "linux")]
  pub mod x11_capture;
 diff --git a/crates/deskweave/src/kvm/sending.rs b/crates/deskweave/src/kvm/sending.rs
-index 3fbc819..60fdee3 100644
+index 3fbc819..b571b46 100644
 --- a/crates/deskweave/src/kvm/sending.rs
 +++ b/crates/deskweave/src/kvm/sending.rs
 @@ -25,6 +25,9 @@ use crate::packet::{self, Packet};
@@ -63,7 +63,7 @@ index 3fbc819..60fdee3 100644
  /// This computer drives `device`.
  pub(super) struct Driving {
      device: String,
-@@ -281,7 +284,36 @@ impl KvmManager {
+@@ -281,7 +284,37 @@ impl KvmManager {
                  }
              }
              Captured::Event(kind) => self.on_input(kind, now).await,
@@ -87,20 +87,21 @@ index 3fbc819..60fdee3 100644
 +    /// The user held something at home, a window or a selection, and has let it go now. So the
 +    /// pointer goes back to it. Without the right to inject, it hangs there until the next click.
 +    async fn missed_release(&mut self, code: u16) {
++        debug!("kvm: a button was let go that home still holds");
 +        let pressed = true;
 +        self.apply_ops(&[InjectOp::Button { code, pressed }]).await;
 +        if self.backend.reason().is_some() {
-+            debug!("kvm: a button was let go, and home cannot be told");
++            debug!("kvm: home cannot be told");
 +            self.sending.capture.cannot_repair().await;
-         }
++        }
 +        for edge in EDGES {
 +            self.sending.crossing.left(edge);
-+        }
+         }
 +        self.go_home("a button was held", None).await;
      }
  
      async fn on_input(&mut self, kind: EventKind, now: Instant) {
-@@ -1576,6 +1608,46 @@ mod tests {
+@@ -1576,6 +1609,67 @@ mod tests {
          assert!(!h.rig.mgr.sending.opening, "nor when it is entered again");
      }
  
@@ -130,6 +131,27 @@ index 3fbc819..60fdee3 100644
 +        h.push_by(Edge::Right, 50.0).await;
 +        assert_eq!(h.state(), "home", "the push starts again");
 +
++        // The same if home says at the next touch of the edge that something is held.
++        h.push_by(Edge::Right, 50.0).await;
++        h.capture.take();
++        let button = true;
++        let held = Held {
++            button,
++            ..Held::default()
++        };
++        let (edge, outward, position) = (Edge::Right, 0.0, None);
++        h.captured(Captured::Push {
++            edge,
++            outward,
++            position,
++            held,
++        })
++        .await;
++        assert_eq!(h.capture.take(), ["let go"]);
++        h.now += Duration::from_millis(200);
++        h.push_by(Edge::Right, 50.0).await;
++        assert_eq!(h.state(), "home");
++
 +        h.captured(Captured::TakeAgain(Edge::Right)).await;
 +        let (dx, dy) = (NUDGE_PX, 0.0);
 +        assert_eq!(h.rig.rec.take(), [InjectOp::Move { dx, dy }], "outward");
@@ -148,7 +170,7 @@ index 3fbc819..60fdee3 100644
      async fn receiving_off_or_broken_gives_back() {
          let mut h = Home::driven().await;
 diff --git a/crates/deskweave/src/kvm/wayland_capture.rs b/crates/deskweave/src/kvm/wayland_capture.rs
-index 7719ed7..419b8fc 100644
+index 7719ed7..6ff6685 100644
 --- a/crates/deskweave/src/kvm/wayland_capture.rs
 +++ b/crates/deskweave/src/kvm/wayland_capture.rs
 @@ -21,6 +21,7 @@ use super::crossing::{Held, PUSH_GAP, outward};
@@ -321,10 +343,10 @@ index 7719ed7..419b8fc 100644
 +                event = std::future::poll_fn(|cx| Pin::new(&mut *inner).poll_next(cx)) => event,
 +                held = answer(&mut self.home, self.asking) => {
 +                    self.asking = false;
-+                    if self.held_at_home(held) {
-+                        self.release().await;
++                    match self.mode {
++                        Mode::Pushing(edge, _) if self.held_at_home(held) => return held_push(edge),
++                        _ => continue,
 +                    }
-+                    continue;
 +                }
 +                () = super::service::wait_deadline(until) => {
 +                    match self.repair(Seen::Time).await {
@@ -350,7 +372,7 @@ index 7719ed7..419b8fc 100644
                  },
              };
              if let Some(captured) = captured {
-@@ -175,13 +297,79 @@ impl WaylandCapture {
+@@ -175,14 +297,77 @@ impl WaylandCapture {
          }
      }
  
@@ -420,17 +442,16 @@ index 7719ed7..419b8fc 100644
          }
          if !self.watch.driven && self.watch.open.contains(&edge) {
              self.mode = Mode::Pushing(edge, Instant::now() + PUSH_GAP);
+-            return None;
 +            let asked = self.home.as_mut().map(HeldAtHome::ask);
 +            self.asking = matches!(asked, Some(Ok(None)));
-+            if let Some(Some(answer)) = asked.map(Result::transpose)
-+                && self.held_at_home(answer)
-+            {
-+                self.release().await;
-+            }
-             return None;
++            let answer = asked.map(Result::transpose).flatten();
++            let held = answer.is_some_and(|answer| self.held_at_home(answer));
++            return held.then(|| held_push(edge));
          }
          self.release().await;
-@@ -220,7 +408,8 @@ impl WaylandCapture {
+         (self.watch.driven && self.watch.back == Some(edge)).then_some(Captured::AtBackEdge)
+@@ -220,7 +405,8 @@ impl WaylandCapture {
      }
  
      pub async fn close(mut self) {
@@ -440,10 +461,24 @@ index 7719ed7..419b8fc 100644
          for _ in 0..TERMINATE_TRIES {
              let ended = self.inner.terminate();
              if let Ok(result) = tokio::time::timeout(TERMINATE_TRY, ended).await {
-@@ -241,6 +430,14 @@ impl WaylandCapture {
+@@ -241,6 +427,28 @@ impl WaylandCapture {
      }
  }
  
++/// Something is held at home: this push does not count, and those before it neither. The answer is
++/// [`WaylandCapture::release`], as for each push that must not cross.
++fn held_push(edge: Edge) -> Captured {
++    Captured::Push {
++        edge,
++        outward: 0.0,
++        position: None,
++        held: Held {
++            button: true,
++            ..Held::default()
++        },
++    }
++}
++
 +/// Pending while nothing was asked.
 +async fn answer(home: &mut Option<HeldAtHome>, asking: bool) -> Result<bool, String> {
 +    match home {
@@ -455,7 +490,7 @@ index 7719ed7..419b8fc 100644
  /// The modifier bits of xkb's usual keymaps.
  fn held_modifiers(bits: u32) -> Held {
      Held {
-@@ -282,6 +479,39 @@ fn captured(event: Event) -> Option<Captured> {
+@@ -282,6 +490,39 @@ fn captured(event: Event) -> Option<Captured> {
  mod tests {
      use super::*;
  

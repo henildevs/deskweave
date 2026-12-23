@@ -121,14 +121,24 @@ def drag_window():
         pump(0.02)
 
 
+def fresh(app):
+    """Nothing is marked: a press on marked text would drag it."""
+    x, y, _w, _h = frame(app.name)
+    mouse.to(x + 200, y + 200)
+    mouse.button(True)
+    mouse.button(False)
+    pump(0.5)
+    mark_text(app)
+
+
 KINDS = {
     "file": lambda: start_drag(source),
     "text": lambda: start_drag(text, lambda r: r != "timeout"),
     "file of an X11 program": lambda: start_drag(x11),
     "window": drag_window,
-    "marking": lambda: mark_text(marks),
+    "marking": lambda: fresh(marks),
     "scroll bar": lambda: scroll_bar(marks),
-    "marking in an X11 program": lambda: mark_text(x11marks),
+    "marking in an X11 program": lambda: fresh(x11marks),
 }
 
 
@@ -155,7 +165,10 @@ def arrange():
     place("x11marks", 60, 60)
     js("(() => { for (const t of ['x11marks', 'marks', 'source']) global.get_window_actors().map(a => a.meta_window)"
        ".find(w => w.title === t).raise(); return 1; })()")
-    place("target", 820, 40)
+    # A window that was let go at the edge fills half the screen.
+    js("(() => { const w = global.get_window_actors().map(a => a.meta_window).find(w => w.title === 'target');"
+       "w.move_resize_frame(true, 820, 40, 360, 260); return 1; })()")
+    pump(0.2)
 
 
 def at_edge():
@@ -171,12 +184,9 @@ def go_home(a):
 
 
 def one(a, kind, late):
-    if kind in ("file", "text", "window"):
-        place("x11marks", 60, 700) if kind == "file" else None
     app = marks if kind in ("marking", "scroll bar") else x11marks
     KINDS[kind]()
     crossed, drops, presses = a.count("kvm: driving"), target.count("DROP"), app.count("raw-press")
-    keys = [x.count("raw-key") for x in apps]
     mouse.keep_pushing()
     at_edge()
     pump(0.6 if late else 0.08)
@@ -201,6 +211,15 @@ def one(a, kind, late):
     pump(0.1)
     return {"crossed": out, "home by itself": home, "HANGS": hung, "dropped at once": dropped,
             "DROPPED BY THE NEXT CLICK": later, "a press reached the program": pressed}
+
+
+def control(kind):
+    """The same drag, let go on the empty desktop, with no edge near and no program of ours."""
+    KINDS[kind]()
+    mouse.to(1150, 650)
+    mouse.button(False)
+    pump(0.9)
+    return hangs(kind)
 
 
 def bare(a, times):
@@ -253,9 +272,21 @@ def measure(version, may_inject, times):
         pump(1)
 
 
-measure("before", True, 4)
-measure("after", True, 8)
-import shutil
-shutil.rmtree("/tmp/try/after-A")
-shutil.rmtree("/tmp/try/after-B")
-measure("after", False, 4)
+PART = os.environ["PART"]
+if PART == "before":
+    arrange()
+    for kind in KINDS:
+        n = 0
+        for _ in range(4):
+            n += control(kind)
+            clean()
+            mouse.to(*middle("target"))
+            mouse.button(True)
+            mouse.button(False)
+            arrange()
+        answer("e3", "counter-check | %s, let go on the desktop, no program of ours" % kind, "of 4: hangs %d" % n)
+    measure("before", True, 4)
+elif PART == "after":
+    measure("after", True, 10)
+else:
+    measure("after", False, 8)
