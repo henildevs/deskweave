@@ -1,0 +1,10 @@
+The libraries in these programs, and their licences.
+{{#each licenses}}
+
+=== Licence: {{{name}}}
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}} {{{crate.repository}}}{{#if crate.authors}} by {{#each crate.authors}}{{{this}}}{{#unless @last}}, {{/unless}}{{/each}}{{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

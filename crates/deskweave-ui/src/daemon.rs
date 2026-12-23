@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::{net::UnixStream, process::CommandExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -258,11 +258,16 @@ fn commands(topic: &Value) -> &'static [&'static str] {
     }
 }
 
-/// Starts the daemon that lies beside this program, and waits until it answers.
+/// The daemon that lies beside this program. After an update Linux calls the file of this program
+/// "deskweave-ui (deleted)", which cannot be looked up, but its folder is still the right one.
+fn beside() -> io::Result<PathBuf> {
+    let me = std::env::current_exe()?;
+    Ok(me.canonicalize().unwrap_or(me).with_file_name("deskweaved"))
+}
+
+/// Starts that daemon, and waits until it answers.
 fn begin(child: &mut Option<Child>) -> Result<(), Away> {
-    let me = std::env::current_exe().and_then(|me| me.canonicalize());
-    let me = me.map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
-    let program = me.with_file_name("deskweaved");
+    let program = beside().map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
     let mut command = Command::new(&program);
     command.current_dir("/").stdin(Stdio::null());
     command.stdout(Stdio::null()).stderr(Stdio::null());
@@ -363,6 +368,31 @@ mod tests {
         BufReader::new(theirs).read_line(&mut asked).expect("asked");
         let asked: Value = serde_json::from_str(&asked).expect("JSON");
         assert_eq!(asked["args"], json!({ "peek": true }));
+    }
+
+    /// Runs itself once more under another name, and that one replaces its own file, as an update does.
+    #[test]
+    fn a_window_that_was_updated_still_finds_the_daemon() {
+        const AGAIN: &str = "DESKWEAVE_TEST_REPLACED";
+        let me = std::env::current_exe().expect("a path");
+        if std::env::var_os(AGAIN).is_some() {
+            std::fs::remove_file(&me).expect("removed");
+            std::fs::write(&me, "the new one").expect("written");
+            assert_eq!(beside().expect("a path"), me.with_file_name("deskweaved"));
+            return;
+        }
+        let copy = me.with_file_name(format!("replaced-{}", std::process::id()));
+        std::fs::hard_link(&me, &copy).expect("a second name");
+        let mut again = Command::new(&copy);
+        again.args([
+            "--exact",
+            "daemon::tests::a_window_that_was_updated_still_finds_the_daemon",
+        ]);
+        let said = again.env(AGAIN, "1").output();
+        std::fs::remove_file(&copy).expect("removed");
+        let said = said.expect("started");
+        let text = String::from_utf8_lossy(&said.stdout);
+        assert!(said.status.success() && text.contains("1 passed"), "{text}");
     }
 
     #[test]

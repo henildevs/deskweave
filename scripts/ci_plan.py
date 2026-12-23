@@ -34,7 +34,8 @@ ALL = set(JOBS)
 DAEMON = ALL - {"window"}  # the window needs only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
-    (r"docs/.*\.md$|[^/]*\.md$|LICENSE$|\.gitignore$|\.github/pull_request_template\.md$", set()),
+    (r"docs/.*\.md$|[^/]*\.md$|\.gitignore$|\.github/pull_request_template\.md$", set()),
+    (r"packaging/|LICENSE$|scripts/(package-linux|try-package)\.sh$", {"window"}),
     (r"scripts/progress\.py$|\.github/workflows/progress\.yml$", set()),
     (r"scripts/mac-app\.sh$", set()),  # for people who build on their Mac; no job uses it
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
@@ -87,8 +88,10 @@ def self_test():
     daemon = tests | {"linux", "macos-intel", "interop", "android"}
     on_linux = {"lint", "features", "minimal", "linux", "linux-tests", "interop", "android"}
     expected = {
-        "docs/a.md": set(), "README.md": set(), "LICENSE": set(), "deny.toml": set(),
+        "docs/a.md": set(), "README.md": set(), "deny.toml": set(),
         "scripts/progress.py": set(), "scripts/mac-app.sh": set(), ".github/workflows/progress.yml": set(),
+        "LICENSE": {"window"}, "packaging/control": {"window"},  # they are in the packages
+        "scripts/package-linux.sh": {"window"}, "scripts/try-package.sh": {"window"},
         "scripts/budget.sh": {"minimal", "linux", "macos-intel", "window"},
         "scripts/clipboard-desktop-test.sh": {"linux"},
         "scripts/desktop-tests.sh": {"linux-tests"},

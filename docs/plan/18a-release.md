@@ -20,8 +20,8 @@ Three downloads. Their names are the same in every release, so a link to the new
 
 | File | For | Size |
 |---|---|---|
-| `deskweave-linux-x86_64.deb` | Ubuntu 22.04 and newer, Debian 12 and newer, and what builds on them | 4.7 MB (measured) |
-| `deskweave-linux-x86_64.rpm` | Fedora; the same file works on openSUSE Leap 16 and Tumbleweed | 4.7 MB (measured) |
+| `deskweave-linux-x86_64.deb` | Ubuntu 22.04 and newer, Debian 12 and newer, and what builds on them | 4.8 MB (measured) |
+| `deskweave-linux-x86_64.rpm` | Fedora; the same file works on openSUSE Leap 16 and Tumbleweed | 4.8 MB (measured) |
 | `deskweave-mac-universal.dmg` | macOS 13 and newer, Intel and Apple silicon in one file | about 9 MB (Intel half: 4.5, measured) |
 
 | | Linux | Mac |
@@ -138,18 +138,25 @@ nightly:** no nightly compiler, and no builds of `main` among the releases.
 | `/usr/share/applications/deskweave.desktop` | "Weave" in the list of programs. The file has the technical name of the window, or Wayland shows no icon |
 | `/usr/share/icons/hicolor/512x512/apps/deskweave.png` | the icon |
 | `/usr/share/metainfo/io.github.henildevs.deskweave.metainfo.xml` | AppStream: name, text and licence for programs that list software |
-| `/usr/share/doc/deskweave/` | `copyright`, licences of all libraries, licence of the font |
+| `/usr/share/doc/deskweave/` | `copyright` with our licence, `licences.txt` for all libraries, `font-license.txt` |
 
 - **The icon:** the two small computers that the panel shows already, on a rounded square in the colours of the window (without one macOS 26 puts it
   on a grey one). One file for all systems, `packaging/icon.png`, 512 pixels; `sips` and `iconutil` of the Mac make its format from it. A new icon is
   a change of this file.
-- **Licences.** Most libraries ask for their text to go along. `cargo-about` (pinned, only in the workflow) collects them. GitHub offers the source
+- **Licences.** Most libraries ask for their text to go along. `cargo-about` (pinned, only in the workflow) collects them, by
+  `packaging/about.toml`. By itself it loses the names of the authors of seven libraries, because it does not recognise their
+  file or chooses another. MIT asks for these names, so `about.toml` points to the files. Five libraries bring no file with their
+  licence (four `lyon_*`, `taffy`), and four of Slint one with a blank for the name: there the authors stand beside the name
+  of the library. `package-linux.sh` stops if a licence has a blank for the name and the library is not one of these nine. GitHub offers the source
   beside the files, as the GPL asks, and `Cargo.lock` names the exact version of each library.
 - **Made with `dpkg-deb` and `rpmbuild`,** which GitHub's Ubuntu has already, from one folder and a short text for each. Other tools would have to be
-  built and trusted. The packages have no signature of their own, as that needs a key; openSUSE may ask about it.
+  built and trusted. The packages have no signature of their own, as that needs a key. openSUSE may ask about it, and on
+  Fedora 45 a plain `rpm -i` refuses such a package (tried), so the page says `sudo dnf install ./<file>`, which works.
+- **Only packages that GitHub built are published.** Those made on somebody's computer contain the names of its folders.
 - **The same lines in both,** before removing and not before an update, each with its own condition (`dpkg` says `remove`, `rpm` says 0): it ends the window and the daemon, of all users. A program that can use the mouse
   must not go on after somebody removed it. It goes by `/proc/*/exe`, which must be `/usr/bin/deskweaved` or `/usr/bin/deskweave-ui`; after an update
-  "(deleted)" stands behind it. By name it would end somebody's own copy, and a small Debian has no `pkill`. Tried.
+  "(deleted)" stands behind it. By name it would end somebody's own copy, and a small Debian has no `pkill`. The root folder of the process must be ours,
+  too: a program in a container on the same computer shows the same path. First it asks them to end, and after five seconds it ends them. Tried.
 - **The `.deb` asks for** `libc6 (>= 2.35)`, `libgcc-s1`, `libfontconfig1`, `libx11-6`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libxkbcommon0`,
   `libxkbcommon-x11-0`, `libwayland-client0`. **The `.rpm`** asks for the same by the names of the files (`libX11.so.6()(64bit)`), which Fedora and
   openSUSE share. By hand, because the window loads most of them only while it runs, and no tool sees that. Recommended: `xdg-desktop-portal`, for
@@ -186,28 +193,30 @@ that belongs to the owner of the computer. The window already names the firewall
 
 | | Now | Limit, checked in the workflow |
 |---|---|---|
-| `.deb`, `.rpm` | 4.7 MB each | 5.5 MB each |
+| `.deb`, `.rpm` | 4.8 MB each | 5.5 MB each, checked in `package-linux.sh` |
 | `.dmg` for both kinds of Mac | about 9 MB | what is measured + 15 %, at most 11 MB |
-| On the disk | Linux 15.5 MB, Mac about 18 MB | by the limits of `budget.sh` for each program |
+| On the disk | Linux 16.1 MB, Mac about 18 MB | by the limits of `budget.sh` for each program |
 
 ## Tests
 
 | When | What |
 |---|---|
-| Each PR that builds the window | the packages are made in the job `window`; the `.deb` is tried in a container of Ubuntu 22.04, the oldest, the `.rpm` in Fedora: about two minutes more. On the Intel Mac a disk image is made from the programs that are built anyway, and its signature is checked |
+| Each PR that builds the window | the packages are made in the job `window`; the `.deb` is tried in a container of Ubuntu 22.04, the oldest, the `.rpm` in Fedora, at the same time: about a minute and a half more. On the Intel Mac a disk image is made from the programs that are built anyway, and its signature is checked |
 | Only for a release | the packages in Ubuntu 22.04, 24.04, 26.04, Debian 12 and 13, Fedora and openSUSE Leap; the image on macOS 15 and 26 with Intel, and on Apple silicon |
 
-- **`scripts/try-package.sh`, in each container:** install with the tool of the system; start `deskweave-ui` as an ordinary user under Xvfb: its
+- **`scripts/try-package.sh <image> <packages> <the same, higher version>`, in each container:** install with the tool of the system; start `deskweave-ui` as an ordinary user under Xvfb: its
   window is there and `deskweaved` answers. Install a package with a higher version over it: the old daemon still answers. Remove: no program, no
   process and no file of the package is left, and the settings in the home folder are still there. The container needs `--cap-add SYS_PTRACE`, or the
-  script cannot see the programs of others. Also `desktop-file-validate`, `appstreamcli validate`, and one version everywhere.
+  script cannot see the programs of others. It loses its network before anything of ours starts. Also there: a daemon of a second user that hangs,
+  a copy in a home folder and a program of the same name in another container; the last two must go on.
+  The programs of the higher version are one byte longer, because the `rpm` of openSUSE leaves a file alone that is the same. Also `desktop-file-validate`, `appstreamcli validate`, and one version everywhere.
 - **The update as people see it,** only for a release: the programs are built a second time with a higher version. The new window has the button
   "Start again"; after a press on it the daemon answers with the new version. (Changing the number in a finished program does not work: tried.)
 - **On each Mac:** open the image, copy the app; the signature is whole; both kinds of processor are in each program; it starts, the daemon answers,
   it quits. From the image itself it starts no daemon.
 - **Not possible on GitHub:** the warning of macOS, which needs a hand; macOS 13, 14 and 27, which GitHub does not offer.
-- **By hand, before the owner approves:** install, update and remove with a double click on Ubuntu 22.04, 24.04 and 26.04, Debian and Fedora, and
-  write down where a command is needed; the image on a Mac, downloaded with a browser; connect two computers. On the Mac also: does it ask for the
+- **By hand, before the owner approves:** install, update and remove with a double click on Ubuntu 22.04, 24.04 and 26.04, Debian and Fedora
+  (there above all: does it take a package without a signature?), and write down where a command is needed; the image on a Mac, downloaded with a browser; connect two computers. On the Mac also: does it ask for the
   local network and *Accessibility* again after an update, and are the permissions the same if the window or the login started the daemon?
 
 ## Small PRs

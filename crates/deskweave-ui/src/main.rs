@@ -2425,6 +2425,18 @@ mod tests {
         assert!(desk.tried.is_empty());
     }
 
+    /// After an update the daemon of before goes on running.
+    #[test]
+    fn a_daemon_of_another_version_can_be_started_again() {
+        let mut desk = beside();
+        for (version, is_other) in [("0.0.9", true), (env!("CARGO_PKG_VERSION"), false)] {
+            desk.all["status"] = json!({ "version": version });
+            let bar = desk.known().bar.map(|bar| (bar.text, bar.press.of));
+            let other = (w::OTHER_VERSION.into(), "restart".into());
+            assert_eq!(bar, is_other.then_some(other), "{version}");
+        }
+    }
+
     fn yes(desk: &Desk) -> String {
         let presses = view(&desk.known(), &desk.shown()).right.presses;
         let yes = presses.into_iter().find(|press| press.act == Act::Same);
