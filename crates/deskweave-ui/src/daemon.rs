@@ -31,6 +31,8 @@ pub struct Answers(pub Instant, pub Vec<(&'static str, Value)>);
 pub enum Away {
     Starting,
     Stopped,
+    /// "Quit" was pressed. Only the window itself says it.
+    Ending,
     NotStarted(String),
     /// It runs, but it does not answer.
     Silent,
@@ -262,6 +264,9 @@ fn commands(topic: &Value) -> &'static [&'static str] {
 fn begin(child: &mut Option<Child>) -> Result<(), Away> {
     let me = std::env::current_exe().and_then(|me| me.canonicalize());
     let me = me.map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
+    if cfg!(target_os = "macos") && paths::mac_place_will_be_gone(&me.to_string_lossy()) {
+        return Err(Away::NotStarted(w::MOVE_FIRST.into()));
+    }
     let program = me.with_file_name("deskweaved");
     let mut command = Command::new(&program);
     command.current_dir("/").stdin(Stdio::null());

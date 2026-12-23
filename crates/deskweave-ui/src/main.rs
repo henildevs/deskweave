@@ -644,6 +644,9 @@ impl Desk {
                     window.request_user_attention(Some(UserAttentionType::Informational));
                 });
             }
+            News::Away(Away::Stopped) if self.away == Some(Away::Ending) => return quit(),
+            // Its last changes. They must not look as if it went on.
+            News::Answers(_) if self.away == Some(Away::Ending) => {}
             News::Away(away) => self.lose(away),
             News::Answers(answers) => {
                 self.opens = false;
@@ -1469,19 +1472,29 @@ impl Desk {
                 }
                 "restart" => {
                     self.starts();
+                    // If it hangs, nothing starts either.
                     self.press(vec![("shutdown", json!({}))], |desk, said| {
-                        // It hangs, so nothing starts either.
-                        if matches!(said.first(), Some(Err(no)) if no.why == "silent") {
-                            // The listener hangs with it otherwise, and never looks again.
-                            daemon::leave();
-                            desk.lose(Away::Silent);
-                        }
+                        desk.has_ended(&said);
                     });
                     let _ = self.start.send(());
                 }
                 _ => self.set("pause", json!({ "on": false })),
             },
             Act::Pause => self.set("pause", json!({ "on": true })),
+            Act::Quit => {
+                self.away = Some(Away::Ending);
+                // First, in the same row: without the daemon nothing is forgotten any more.
+                let mut steps = vec![("shutdown", json!({}))];
+                if let Some(Undo::Forgot(device)) = self.undo.take() {
+                    steps.insert(0, ("unpair", json!({ "id": device.id })));
+                }
+                self.press(steps, |desk, said| {
+                    desk.hidden.clear();
+                    if desk.has_ended(&said) {
+                        quit();
+                    }
+                });
+            }
             Act::Theme => {
                 let look = answers::LOOKS.get(index);
                 self.set("settings", json!({ "look": look }));
@@ -1902,6 +1915,17 @@ impl Desk {
         });
     }
 
+    /// What came of `shutdown`, the last command. `false`: it hangs.
+    fn has_ended(&mut self, said: &[Result<Value, No>]) -> bool {
+        let hangs = matches!(said.last(), Some(Err(no)) if no.why == "silent");
+        if hangs {
+            // The listener hangs with it otherwise, and never looks again.
+            daemon::leave();
+            self.lose(Away::Silent);
+        }
+        !hangs
+    }
+
     /// What was forgotten can no longer be taken back.
     fn forget(&mut self) {
         let Some(Undo::Forgot(device)) = self.undo.take_if(|u| matches!(u, Undo::Forgot(_))) else {
@@ -1994,6 +2018,8 @@ impl Desk {
         let on_top = self.on_top();
         known.bar = match &self.away {
             Some(Away::Starting) => (!self.opens).then(|| bar(w::STARTING.into(), "", "")),
+            Some(Away::Ending) => Some(bar(w::ENDING.into(), "", "")),
+            Some(Away::NotStarted(why)) if why == w::MOVE_FIRST => Some(bar(why.clone(), "", "")),
             Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
             Some(Away::NotStarted(why)) => {
                 let why = why.split(" (os error").next().unwrap_or_default();
@@ -2128,6 +2154,7 @@ mod tests {
             (&Open::Map, Act::Pause, "", "pause", on(true)),
             (&Open::Map, Act::Resume, "", "pause", on(false)),
             (&Open::Map, Act::Resume, "restart", "shutdown", json!({})),
+            (&Open::Settings, Act::Quit, "", "shutdown", json!({})),
             (&device, Act::Stop, "", "files", json!({ "cancel": 7 })),
             (
                 &edit,
@@ -3235,6 +3262,42 @@ mod tests {
         let (why, text) = ("silent".into(), String::new());
         answer(&mut desk, Err(No { why, text }));
         assert!(desk.away == Some(Away::Silent));
+    }
+
+    #[test]
+    fn quitting_forgets_first_and_says_if_it_hangs() {
+        let mut desk = beside();
+        desk.act(Act::ForgetNow, "b");
+        desk.tried.clear();
+        desk.waits.clear();
+        desk.act(Act::Settings, "");
+        desk.act(Act::Quit, "");
+        let steps = [("unpair", json!({ "id": "b" })), ("shutdown", json!({}))];
+        assert_eq!(desk.tried, steps);
+        let bar = |desk: &Desk| desk.known().bar.expect("a bar");
+        assert_eq!(
+            (&*bar(&desk).text, &*bar(&desk).press.text),
+            (w::ENDING, "")
+        );
+        let then = desk.waits.remove(0);
+        let silent = || No {
+            why: "silent".into(),
+            text: String::new(),
+        };
+        desk.answered(vec![Err(silent()), Err(silent())], None, then);
+        assert!(bar(&desk).text.starts_with(w::SILENT) && bar(&desk).press.of == "start");
+        assert!(
+            desk.hidden.is_empty(),
+            "nobody knows whether it is forgotten"
+        );
+    }
+
+    #[test]
+    fn in_a_disk_image_it_says_only_what_to_do() {
+        let mut desk = beside();
+        desk.lose(Away::NotStarted(w::MOVE_FIRST.into()));
+        let bar = desk.known().bar.expect("a bar");
+        assert_eq!((&*bar.text, &*bar.press.text), (w::MOVE_FIRST, ""));
     }
 
     #[test]

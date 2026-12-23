@@ -8,8 +8,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::thread::{sleep, spawn};
+
+static CLOSED: AtomicBool = AtomicBool::new(false);
 
 /// Runs in a process of its own: a program has one event loop.
 fn window_that(script: impl FnOnce() + Send + 'static) {
@@ -26,6 +29,7 @@ fn window_that(script: impl FnOnce() + Send + 'static) {
         script();
     });
     slint::run_event_loop_until_quit().expect("the loop runs");
+    CLOSED.store(true, Relaxed);
     app.hide().expect("it closes");
     close();
     hand.join().expect("the script went through");
@@ -760,6 +764,14 @@ fn other() {
         until("closing the window was a no", |d| {
             matches!(step(&d.open), Step::Stopped(.., None))
         });
+
+        press(Act::Settings, "");
+        press(Act::Quit, "");
+        let end = Instant::now() + Duration::from_secs(30);
+        while !CLOSED.load(Relaxed) {
+            assert!(Instant::now() < end, "\"Quit\" does not close the window");
+            sleep(Duration::from_millis(20));
+        }
     });
 }
 
@@ -975,8 +987,8 @@ fn two_computers() {
     let one = one.wait();
     let ended = [one, start("a", "real::one_again").wait(), other.wait()];
 
-    // The windows are gone, and the daemons that they started live on.
-    for me in ["a", "b"] {
+    // The windows are gone. The daemon of the one that was closed lives on, the other one was quit.
+    for (me, daemon) in [("a", &["deskweaved"][..]), ("b", &[])] {
         let home = folder.join(me);
         let exe = |entry: fs::DirEntry| fs::read_link(entry.path().join("exe")).ok();
         let processes = fs::read_dir("/proc").expect("proc").flatten();
@@ -988,8 +1000,13 @@ fn two_computers() {
         let stopped = std::os::unix::net::UnixStream::connect(socket).map(|mut socket| {
             std::io::Write::write_all(&mut socket, b"{\"id\":1,\"cmd\":\"shutdown\"}\n")
         });
-        assert!(stopped.is_ok(), "{me}: its daemon has ended");
-        assert_eq!(left, [home.join("deskweaved")]);
+        assert_eq!(
+            stopped.is_ok(),
+            !daemon.is_empty(),
+            "{me}: its daemon answers"
+        );
+        let daemon: Vec<_> = daemon.iter().map(|name| home.join(name)).collect();
+        assert_eq!(left, daemon);
     }
     let is_fine =
         |end: &std::io::Result<std::process::ExitStatus>| matches!(end, Ok(end) if end.success());

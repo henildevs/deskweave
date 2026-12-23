@@ -160,7 +160,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
     let mut switched = false;
     match act {
         Act::None | Act::Rest | Act::Reveal | Act::Copied | Act::Message | Act::Answer => {}
-        Act::Close => slint::quit_event_loop().expect("the loop runs"),
+        Act::Close | Act::Quit => slint::quit_event_loop().expect("the loop runs"),
         Act::Map | Act::Cancel | Act::Done => {
             w.known.pointer.clear();
             w.open = Open::Map;
