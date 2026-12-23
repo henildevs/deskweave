@@ -280,8 +280,9 @@ mod tests {
             (&[Home, At(Edge::Left)], no_end),
             // An ordinary drop, and then something else is dragged.
             (&[Home, Nothing(true), At(EDGE), Nothing(false)], None),
-            (&[Home, Nothing(true), Time], None),
-            (&[Home, Nothing(true), At(EDGE), Time], None),
+            // The hand stopped.
+            (&[Home, Nothing(true), Time], no_end),
+            (&[Home, Nothing(true), At(EDGE), Time], no_end),
             (&[LetGo, Home, Nothing(true)], None),
             (&[Home, LetGo, At(EDGE), Nothing(true)], None),
         ] {

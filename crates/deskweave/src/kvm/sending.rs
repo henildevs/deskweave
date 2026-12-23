@@ -499,7 +499,7 @@ impl KvmManager {
                 Err(Reason::new("drag_cross_key", "a key is set for crossing"))
             } else if capture.injects_escape() && self.backend.reason().is_some() {
                 let text =
-                    "first let a device control this computer: Weave needs that to end the drag";
+                    "first let a device control this computer: that is how the drag is ended";
                 Err(Reason::new("drag_needs_control", text))
             } else {
                 Ok(files)

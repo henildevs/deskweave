@@ -608,9 +608,7 @@ impl WaylandCapture {
                 }
                 Ok(Told::Anew) => Some(Captured::Anew),
                 #[cfg(feature = "drag")]
-                Ok(Told::Home) => self.drag(DragSeen::Home).await,
-                #[cfg(not(feature = "drag"))]
-                Ok(Told::Home) => None,
+                Ok(Told::Home) if self.drag.ending.is_some() => self.drag(DragSeen::Home).await,
                 Ok(Told::Lost) if self.mode == Mode::Driving => {
                     Some(Captured::Lost("the desktop took the input back".into()))
                 }
