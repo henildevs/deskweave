@@ -248,6 +248,7 @@ unsafe extern "C" fn on_event(
             let mut core = shared.core();
             // Asked under the lock: `begin` takes it after the tap before has ended.
             if listener.is_over.load(Ordering::Relaxed) {
+                eprintln!("LATE turned_off={} drives={}", kind >= 0xFFFF, core.is_driving());
                 return true;
             }
             core.event(&input, now)
@@ -665,6 +666,10 @@ mod tests {
         let mut moves = 0;
         for _ in 0..150 {
             capture.start().map_err(|e| e.text).expect("start");
+            if is_visible() {
+                let drives = capture.shared.core().is_driving();
+                eprintln!("PTR drives={drives} said={:?}", capture.shared.core().pop());
+            }
             assert!(!is_visible(), "driving");
             let (captured, _) = rt.block_on(async {
                 let wait = Duration::from_millis(500);

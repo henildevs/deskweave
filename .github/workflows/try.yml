@@ -1,0 +1,26 @@
+name: try
+on:
+  push:
+    branches: [try/mac-pointer]
+permissions:
+  contents: read
+jobs:
+  pointer:
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show active-toolchain
+      - run: cargo test -p deskweave --lib --locked --no-run
+      - run: DESKWEAVE_TEST_KVM=macos cargo test -p deskweave --lib --locked macos_capture -- --test-threads=1
+      - run: |
+          export DESKWEAVE_TEST_KVM=macos
+          for busy in 4 6; do
+            for _ in $(seq $busy); do yes > /dev/null & done
+            end=$((SECONDS + 300)); ok=0; bad=0
+            while [ $SECONDS -lt $end ]; do
+              if cargo test -q -p deskweave --lib --locked taps_come_and_go -- --nocapture --test-threads=1 > out.txt 2>&1; then ok=$((ok + 1)); else bad=$((bad + 1)); grep -A1 "panicked at" out.txt | sed "s/^/BAD $busy /"; fi
+              grep -E "^(PTR|LATE)" out.txt | sort | uniq -c | sed "s/^ */HIT busy=$busy /" || true
+            done
+            echo "SUM busy=$busy ok=$ok bad=$bad"; killall yes 2>/dev/null || true
+          done
