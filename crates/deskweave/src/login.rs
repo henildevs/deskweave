@@ -161,8 +161,12 @@ mod launch_agent {
         )
     }
 
+    /// The entry of an earlier build has no line with the ID of the app. It starts this program, too, and
+    /// becomes a new one when it is turned on again.
     pub fn starts(text: &str, program: &str) -> bool {
-        text == entry(program)
+        let new = entry(program);
+        let is_old = |line: &&str| !line.contains("<key>AssociatedBundleIdentifiers</key>");
+        text == new || text.lines().eq(new.lines().filter(is_old))
     }
 }
 
@@ -251,6 +255,12 @@ mod tests {
         assert!(text.contains("<key>RunAtLoad</key><true/>") && !text.contains("KeepAlive"));
         assert!(starts(&text, "/Users/x/R&D <1>/deskweaved"));
         assert!(!starts(&text, "/Users/x/deskweaved"));
+        let id = "  <key>AssociatedBundleIdentifiers</key><string>io.github.henildevs.deskweave</string>\n";
+        let old = text.replace(id, "");
+        assert!(old != text && starts(&old, "/Users/x/R&D <1>/deskweaved"));
+        assert!(!starts(&old, "/Users/x/deskweaved"));
+        let other = old.replace("<true/>", "<false/>");
+        assert!(!starts(&other, "/Users/x/R&D <1>/deskweaved"));
         let translocated = "/private/var/folders/ab/AppTranslocation/1/d/Weave.app/deskweaved";
         assert!(will_be_gone(translocated) && will_be_gone("/Volumes/Weave/deskweaved"));
         assert!(!will_be_gone("/Applications/Weave.app/deskweaved"));

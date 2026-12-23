@@ -407,6 +407,10 @@ pub const MOVE_FIRST: &str = concat!("Move ", name!(), " to Applications, and op
 pub const STARTING: &str = concat!(name!(), " is starting.");
 pub const ENDING: &str = concat!(name!(), " is ending.");
 pub const NOT_STARTED: &str = concat!(name!(), " could not be started.");
+pub const UPDATED: &str = concat!(
+    name!(),
+    " was updated. Close this window and open it again."
+);
 pub const OTHER_VERSION: &str = concat!("Another version of ", name!(), " still runs.");
 pub const START_AGAIN: &str = "Start again";
 pub const NEW_NAME: &str = concat!(
