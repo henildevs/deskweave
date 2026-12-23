@@ -346,7 +346,10 @@ func running() {
             let d: CGFloat = c.edge ? 0 : CGFloat(n % 2)
             mouse(.leftMouseDragged, CGPoint(x: goal.x - d, y: goal.y + CGFloat(n % 2)))
         }
-        for n in 0..<12 { jiggle(n); rest(20) }
+        // This Mac is slow: wait until the drag is really there, and then a bit more.
+        var k = 0
+        while eyes.now().level == 0, ms() < tDown + 8000 { jiggle(k); k += 1; rest(20) }
+        for n in 0..<15 { jiggle(n); rest(20) }
         if c.wander {
             for p in [thirdPad, CGPoint(x: w - 1, y: 300), CGPoint(x: w - 1, y: h - 160), CGPoint(x: 400, y: h - 160), ownPad, goal] { glide(.leftMouseDragged, p); rest(60) }
         }
@@ -394,6 +397,9 @@ func running() {
         if let shot { shell("screencapture -x \(root)/\(shot)-after.png") }
         if let m = c.modifier { rest(60); key(m.0, false) }
         rest(900)
+        k = 0
+        while eyes.now().level > 0, k < 100 { rest(50); k += 1 }
+        rest(200)
 
         // What came of it.
         let name = c.own ? "two.txt" : "one.txt"
@@ -449,10 +455,14 @@ func running() {
             reset(); click(front); eyes.clear()
             let c0 = eyes.now().count, t = ms()
             mouse(.mouseMoved, at); rest(40); mouse(.leftMouseDown, at); rest(80)
-            if at != goal { glide(.leftMouseDragged, goal); rest(150) }
+            if at != goal {
+                glide(.leftMouseDragged, goal)
+                // As long as a drag may need to start here.
+                for n in 0..<75 { if eyes.now().level > 0 { break }; mouse(.leftMouseDragged, CGPoint(x: goal.x + CGFloat(n % 2), y: goal.y)); rest(20) }
+            }
             let mid = eyes.now()
             if back { glide(.leftMouseDragged, at) }
-            mouse(.leftMouseUp, hand); rest(500)
+            mouse(.leftMouseUp, hand); rest(1500)
             print("B \(name) \(i) board=\(eyes.now().count - c0) dragged=\(mid.level) max=\(eyes.get().map { $0.1.level }.max()!) source=\(own.said(since: t).map { $0.1 })")
         }
     }
@@ -470,13 +480,13 @@ func running() {
     // How fast is a release known?
     for i in 1...(2 * n) {
         click(ownTitle)
-        mouse(.leftMouseDown, ownPad); rest(80); glide(.leftMouseDragged, thirdPad); rest(100)
+        mouse(.leftMouseDown, ownPad); rest(80); glide(.leftMouseDragged, thirdPad); while eyes.now().level == 0, hand.x > 0 { mouse(.leftMouseDragged, thirdPad); rest(20) }
         let was = leftDown() && leftDownAll(), t = ms()
         mouse(.leftMouseUp, thirdPad)
         var a = -1.0, b = -1.0
         while ms() < t + 200, a < 0 || b < 0 { if a < 0, !leftDown() { a = ms() - t }; if b < 0, !leftDownAll() { b = ms() - t } }
         print("U \(i) was=\(was) known=\(String(format: "%.3f", a)) all=\(String(format: "%.3f", b))")
-        rest(500)
+        rest(1200)
     }
     }
 
@@ -498,8 +508,9 @@ func running() {
                 reset(); rest(300)
                 guard let start = own ? ownPad : icon() else { continue }
                 click(own ? ownTitle : finderEmpty)
+                let t9 = ms()
                 mouse(.mouseMoved, start); rest(40); mouse(.leftMouseDown, start); rest(80)
-                glide(.leftMouseDragged, CGPoint(x: 420, y: h - 160)); rest(100)
+                glide(.leftMouseDragged, CGPoint(x: 420, y: h - 160)); while eyes.now().level == 0, ms() < t9 + 8000 { mouse(.leftMouseDragged, hand); rest(20) }
                 let file = "\(root)/read-\(k)-\(own)-\(i).txt"
                 let t = ms()
                 shell("open -g -n \(root)/Reader.app --args read drag \(file) \(extra)")
@@ -508,7 +519,7 @@ func running() {
                 if i == 1 { shell("screencapture -x \(root)/shot-read-\(k)-\(own).png") }
                 print("READ preview=\(k) own=\(own) \(i) after \(Int(ms() - t)) ms:", (try? String(contentsOfFile: file, encoding: .utf8))?.trimmingCharacters(in: .newlines) ?? "NO ANSWER", "layers", eyes.now().others)
                 key(53, true); key(53, false); rest(300)
-                mouse(.leftMouseUp, hand); rest(300)
+                mouse(.leftMouseUp, hand); rest(1500)
             }
         }
     }
