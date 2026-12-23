@@ -1283,6 +1283,14 @@ mod tests {
             h
         }
 
+        /// A Mac asks nobody and tries again by itself, but not again at once.
+        fn tried_just_now(&mut self) {
+            #[cfg(target_os = "macos")]
+            {
+                self.rig.mgr.sending.try_at = Some(Instant::now() + Duration::from_secs(60));
+            }
+        }
+
         fn assert_given_back(&mut self, case: &str, body: Value) {
             assert_eq!(self.rig.rec.take(), [key(false)], "{case}: released once");
             assert_eq!(self.rig.sent(), [("return".to_owned(), body)], "{case}");
@@ -1528,6 +1536,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_capture_is_not_asked_for_again() {
         let mut h = Home::driven().await;
+        h.tried_just_now();
         h.rig.mgr.sending.opening = true;
         h.rig.mgr.on_capture_opened(Capture::none("refused")).await;
         assert!(!h.rig.mgr.sending.opening);
@@ -1640,6 +1649,7 @@ mod tests {
     #[tokio::test]
     async fn a_capture_that_ended_is_not_asked_for_again() {
         let mut h = Home::driven().await;
+        h.tried_just_now();
         h.rig.mgr.sending.opening = false;
         h.captured(Captured::Closed("gone".into())).await;
         h.rig.hold_key(2).await;
