@@ -178,15 +178,15 @@ headless outputs, a spare XRandR output on X11, `CGVirtualDisplay` on macOS.
 - Tests: `mesh-*.js`, `linux/mesh/test/`
 
 ### 18a The first release, for Mac and Linux
-People see the name "Weave", the technical names stay `deskweave`. A `.deb` and a tarball for Linux, one disk image for
+People see the name "Weave", the technical names stay `deskweave`. A `.deb` and an `.rpm` for Linux, one disk image for
 macOS (Intel and Apple silicon), a release workflow that only the owner can publish with, a page for installing. Decided:
 there will be no paid Apple account, so macOS warns at the first start, and the page says so. Plan: [`18a-release.md`](18a-release.md).
 - Behaviour: `packaging/`, `.github/workflows/build-*.yml`
 - Tests: `packaging.js`, `firewall-utf8.js`, `linux-firewalld-zones.js` (all n/a, see the plan)
 
 ### 18b More packaging
-Everything else about packaging, and what the first release shows to be missing. First an `.rpm`, and the icon in the
-menu bar of a Mac.
+Everything else about packaging, and what the first release shows to be missing. First the icon in the menu bar
+of a Mac.
 
 ### 19 Windows
 Windows 10 and 11, computers only: the same daemon, CLI and window. Split when its plan is written.
