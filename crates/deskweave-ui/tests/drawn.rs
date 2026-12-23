@@ -701,6 +701,12 @@ fn who_was_under_a_drag_is_forgotten() {
         assert_eq!((&*drag.get_on(), &*drag.get_to()), ("", "mac"));
         (on.to_string(), to.to_string())
     };
+    // Something else is drawn anew, and the pointer has not moved.
+    hold();
+    let (known, on) = made_up::situation("drag").unwrap();
+    show(&c.app, view(&known, &on));
+    mock_elapsed_time(Duration::from_millis(20));
+    assert_eq!(drag.get_on(), "imac");
     let none = (String::new(), "mac".to_owned());
     let nobody = (String::new(), String::new());
     hold();
@@ -757,6 +763,7 @@ fn only_who_gets_the_files_invites() {
         ("drag-side", false, Some(1), (1, 0, 1)),
         ("drag-side", false, Some(2), (1, 0, 1)),
         ("drag-side", false, Some(4), (0, 0, 0)),
+        ("drag-side", true, None, (1, 0, 0)), // it is the open one
         ("nothing-on", false, None, (1, 0, 0)),
         ("nothing-on", false, Some(2), (1, 0, 1)),
     ] {

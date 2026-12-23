@@ -131,6 +131,9 @@ struct Desk {
     /// What a press would have sent, where there is no window.
     #[cfg(test)]
     tried: Steps,
+    /// Who got what was dropped, and how many files.
+    #[cfg(test)]
+    gave: Vec<(String, usize)>,
     /// How often it asked by itself.
     #[cfg(test)]
     looked: std::cell::Cell<u32>,
@@ -453,7 +456,7 @@ fn look_at_hand() {
 fn saw_hand(hand: drag::Hand) {
     let looks = DESK.with_borrow_mut(|desk| {
         let desk = desk.as_mut()?;
-        if desk.looks > 0 || matches!(hand, drag::Hand::Up) {
+        if matches!(hand, drag::Hand::Up) {
             desk.looks += 1;
         }
         Some(desk.looks)
@@ -614,6 +617,8 @@ impl Desk {
             listener: None,
             #[cfg(test)]
             tried: Vec::new(),
+            #[cfg(test)]
+            gave: Vec::new(),
             #[cfg(test)]
             looked: std::cell::Cell::default(),
             #[cfg(test)]
@@ -1150,6 +1155,8 @@ impl Desk {
         else {
             return;
         };
+        #[cfg(test)]
+        self.gave.push((to.clone(), files.len()));
         std::thread::spawn(move || {
             let files = sized(files);
             in_window(move |desk| desk.give(to, files, others));
@@ -2921,6 +2928,10 @@ mod tests {
         with_dropped(|dropped| (dropped.to.clone(), dropped.files.len()))
     }
 
+    fn gave() -> Vec<(String, usize)> {
+        DESK.with_borrow(|desk| desk.as_ref().expect("a desk").gave.clone())
+    }
+
     /// Wayland: the names may come seconds later, when something else hangs over another device.
     #[test]
     fn a_later_drag_does_not_change_who_gets_the_files() {
@@ -2940,9 +2951,9 @@ mod tests {
         assert_eq!(app.global::<Drag>().get_to(), "c");
         assert_eq!(goes_to(), Some(("b".into(), 0)), "it still waits");
         held_now(Dropped(vec!["/a".into()], 0));
-        assert_eq!(goes_to(), None, "it is sent");
         held_now(LetGo);
-        assert_eq!(goes_to(), Some(("c".into(), 0)));
+        held_now(Dropped(vec!["/b".into(), "/c".into()], 0));
+        assert_eq!(gave(), [("b".into(), 1), ("c".into(), 2)]);
     }
 
     /// X11 and a Mac: we ask where the pointer is, and it goes on after the hand has let go.
@@ -2961,7 +2972,7 @@ mod tests {
         assert_eq!(goes_to(), Some(("b".into(), 2)));
         // The next drag, before the time for more files is over.
         held_now(Over(None));
-        assert_eq!(goes_to(), None, "it is sent");
+        assert_eq!(gave(), [("b".into(), 2)]);
         saw_hand(Holds(c.0, c.1));
         held_now(File("/c".into()));
         assert_eq!(goes_to(), Some(("c".into(), 1)));

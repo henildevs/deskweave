@@ -178,13 +178,22 @@ Built as follows.
   says so. While they hang over the window, the device that would get them has a ring and the words "Let go to send".
   Beside all devices they go to the open one, or to the only one that can get files. Otherwise the window says what to do.
   A drop that cannot be sent is never silent.
-  Where the pointer is: Wayland says it, X11 and macOS are asked every 50 ms, only while something hangs over the window.
+  Where the pointer is: Wayland says it, X11 and macOS are asked every 20 ms, only while something hangs over the window.
+  Who gets them is fixed when they are let go, and nothing changes it later: on Wayland before the names are read, which may take the
+  other program 5 s, on X11 at the first look without a held button. After 1 s without a button and without files the drag is
+  over: the other program has died. A page that turns, or a device that goes away, leaves nobody under the pointer until it is looked
+  up again. Nothing on the map moves during a drag, so on the row below the map only the ring shows it.
+  What is not on this computer, such as a picture of a web page, is not sent, and the window says how many. On X11 winit refuses
+  the whole drag if one of them is of that kind; then nothing hangs over the window.
   winit tells nothing of drags on Wayland. So `drag.rs` listens to `wl_data_device` itself, on the connection of the window, in a thread
   that sleeps otherwise. For that `wayland-client` and `x11rb` are direct dependencies of the window; winit
   brings both along in the same versions, so nothing new is built.
-  GNOME tells only one `wl_data_device` of each program, the newest one until the focus changes, and the clipboard of the
-  window has one, too. So ours is made anew when the focus changes. The yes to a drag is repeated with each step: a late word
-  of the other program about its own window can take it back.
+  GNOME tells only one `wl_data_device` of each program: the first in a list that it turns round with each new focus. The clipboard
+  of the window has one in it, too. So two more of ours are made, each when the focus goes away, and then one of ours is at both ends.
+  They are never released: a drag that is on its way to a released one would end the connection, and with it the window. Other
+  desktops tell all of them the same; the first one counts. The yes to a drag is repeated with each step: a late word of the other
+  program about its own window can take it back.
+  On X11 any program can pretend a drag. It could just as well press "Send files" itself, so nothing guards against it.
 - **Menus:** Nemo gets `Extensions=any;` in place of `nodirs`, Dolphin `inode/directory` in addition. Nautilus and Caja pass
   folders already. The menus of an older version are replaced at the start, as today.
 
@@ -228,7 +237,7 @@ Built as follows.
 | Another user | played by renames: a link, or a private folder of the user, in the place of the hidden one; an empty folder there, too. `sweep` leaves folders without the marker or with another mode. Not tested: that `sweep` leaves the folder of another user, as that needs a second user |
 | Two daemons | files and folders in one batch, a count of more than 10 s before the first packet; the bar with empty files; cancel on each side, unpairing, feature off, full disk, no inodes: nothing is left. Cancel and feature off at the sender while it waits for "saved", too. After a cancel the memory comes back. What a killed program leaves: `sweep` removes it once the test has set its time back by a day, and leaves a younger one and a locked one alone |
 | Other devices | KDE Connect and a phone: refused, nothing was sent, files still go. The peer stops listing the packet while the folder waits. `-1`, a size and a size over `i64` in the packet |
-| Dropping | tried in containers with real programs: GNOME 46 and Sway on Wayland, and X11. A file, a folder, only text, Escape, leaving again; onto a device, beside all; before and after the window had the focus and the clipboard. In the tests: who gets it, and each answer |
+| Dropping | tried in containers with real programs: GNOME 46 and Sway on Wayland, and X11. A file, a folder, only text, Escape, leaving again; onto a device, beside all; before and after the window had the focus and the clipboard, and with many changes of the focus. In the tests: who gets it, each answer, and a whole drag on X11 with a program of the test, also one that dies during it |
 | Window | the button, the texts, "Show in folder" for a folder, the rest after a broken folder. Menus: a folder, and both together |
 | Mac on GitHub | names, quarantine on a file deep inside and on the folders, the lock on a folder, `dir.rs` |
 
