@@ -19,7 +19,7 @@ use super::receiver::{Edge, ScreenRect};
 const STUCK: Duration = Duration::from_millis(1500);
 const QUEUE_MAX: usize = 1024;
 /// The longest wait for the user to let go of what was pressed for the other computer.
-const RELEASE_WAIT: Duration = Duration::from_secs(3);
+pub const RELEASE_WAIT: Duration = Duration::from_secs(3);
 /// How old the list of displays may be: one may have been unplugged.
 const DISPLAYS_AGE: Duration = Duration::from_millis(500);
 
@@ -46,8 +46,6 @@ const TURNED_OFF: u32 = 0xFFFF;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Input {
     pub kind: u32,
-    /// It carries our mark: `macos.rs` posted it for another computer.
-    pub ours: bool,
     pub at: (f64, f64),
     pub delta: (i64, i64),
     pub flags: u64,
@@ -94,14 +92,23 @@ pub enum Tap {
     Keep,
 }
 
+impl Tap {
+    /// One bit for each kind.
+    pub fn events(self) -> u64 {
+        match self {
+            // At home no key and no click is seen.
+            Self::Moves => 1 << MOVED,
+            // Without gestures and media keys: nobody asks for them.
+            Self::Look => 0x0E40_1CFE,
+            Self::Keep => u64::MAX,
+        }
+    }
+}
+
 /// A key or a button, for what is held.
 type Thing = u32;
 
-pub fn key(key: u16) -> Thing {
-    key.into()
-}
-
-pub fn button(number: i64) -> Thing {
+fn button(number: i64) -> Thing {
     0x1_0000 + number.clamp(0, 0xFF) as u32
 }
 
@@ -125,11 +132,8 @@ pub struct Core {
     touched: Vec<Edge>,
     /// Where the pointer touched an edge last.
     left: (Edge, f64),
-    /// Down since before the crossing. The programs here know of it, so they get its release.
-    before: BTreeSet<Thing>,
-    /// Released while starting.
-    released: BTreeSet<Thing>,
-    /// Pressed while driving. The programs here must not get its release.
+    /// Pressed while driving. The programs here must not get its release, but that of all others:
+    /// they saw the press.
     pressed: BTreeSet<Thing>,
     queue: VecDeque<(Instant, Captured)>,
     /// The system has turned off a tap that only looks.
@@ -145,8 +149,6 @@ impl Default for Core {
             read_at: None,
             touched: Vec::new(),
             left: (Edge::Left, 0.5),
-            before: BTreeSet::new(),
-            released: BTreeSet::new(),
             pressed: BTreeSet::new(),
             queue: VecDeque::new(),
             is_dead: false,
@@ -160,6 +162,10 @@ impl Core {
         self.watch = watch.clone();
         self.read_at = None;
         self.touched.clear();
+        // What was typed here while another computer controlled this one means something else now.
+        if self.state == State::Free {
+            self.queue.clear();
+        }
     }
 
     pub fn tap(&self) -> Option<Tap> {
@@ -193,8 +199,6 @@ impl Core {
     /// Before the tap that can keep events is made.
     pub fn prepare(&mut self) {
         self.state = State::Starting;
-        self.before.clear();
-        self.released.clear();
         self.pressed.clear();
     }
 
@@ -203,10 +207,7 @@ impl Core {
         self.state = State::Free;
     }
 
-    /// `down`: what the system says is held now. What the tap has seen since is newer.
-    pub fn begin(&mut self, down: impl IntoIterator<Item = Thing>) {
-        let down = down.into_iter().filter(|it| !self.released.contains(it));
-        self.before.extend(down);
+    pub fn begin(&mut self) {
         self.queue.clear();
         self.state = State::Driving;
     }
@@ -257,9 +258,6 @@ impl Core {
             answer.wake = true;
             return answer;
         }
-        if input.ours {
-            return answer;
-        }
         if self.is_driving() && self.is_stuck(now) {
             self.lose("Deskweave did not keep up", now);
             answer.home = Some(self.left);
@@ -267,21 +265,14 @@ impl Core {
         match self.state {
             State::Free if self.watch.driven => self.look(input, now),
             State::Free if input.kind == MOVED => self.at_edges(input, now),
-            State::Free => {}
-            State::Starting => match what(input) {
-                What::Down(it, _) => {
-                    self.before.insert(it);
-                    self.released.remove(&it);
-                }
-                What::Up(it, _) => {
-                    self.before.remove(&it);
-                    self.released.insert(it);
-                }
-                _ => {}
-            },
+            State::Free | State::Starting => {}
             State::Driving => answer.pass = self.keep(input, now),
             State::Leaving(_) => {
                 match what(input) {
+                    // Nobody saw its release: it belongs to the programs here now.
+                    What::Down(it, _) => {
+                        self.pressed.remove(&it);
+                    }
                     What::Up(it, _) => answer.pass = !self.pressed.remove(&it),
                     What::Repeat(it) => answer.pass = !self.pressed.contains(&it),
                     _ => {}
@@ -301,10 +292,14 @@ impl Core {
 
     fn lose(&mut self, why: &'static str, now: Instant) {
         self.leave(now);
-        self.queue.push_back((now, Captured::Lost(why)));
+        self.queue.push_back((now, Captured::Lost(why.into())));
     }
 
     fn report(&mut self, captured: Captured, now: Instant) {
+        // Only when the daemon hangs. While driving, `is_stuck` ends it before.
+        if self.queue.len() >= QUEUE_MAX {
+            self.queue.pop_front();
+        }
         self.queue.push_back((now, captured));
     }
 
@@ -386,8 +381,7 @@ impl Core {
             }
             What::Up(it, kind) => {
                 self.report_input(kind, now);
-                self.pressed.remove(&it);
-                return self.before.remove(&it);
+                return !self.pressed.remove(&it);
             }
             What::CapsLock => {
                 let code = KEY_CAPS_LOCK;
@@ -419,8 +413,8 @@ fn what(input: &Input) -> What {
         let code = key_from_mac(input.key);
         let kind = code.map(|code| EventKind::Key { code, pressed });
         match pressed {
-            true => What::Down(key(input.key), kind),
-            false => What::Up(key(input.key), kind),
+            true => What::Down(input.key.into(), kind),
+            false => What::Up(input.key.into(), kind),
         }
     };
     match input.kind {
@@ -431,7 +425,7 @@ fn what(input: &Input) -> What {
         RIGHT_UP => click(1, false),
         OTHER_DOWN => click(input.button, true),
         OTHER_UP => click(input.button, false),
-        KEY_DOWN if input.repeat => What::Repeat(key(input.key)),
+        KEY_DOWN if input.repeat => What::Repeat(input.key.into()),
         KEY_DOWN => typed(true),
         KEY_UP => typed(false),
         FLAGS_CHANGED => match key_from_mac(input.key) {
@@ -492,10 +486,10 @@ mod tests {
         core
     }
 
-    fn driving(down: &[Thing]) -> Core {
+    fn driving() -> Core {
         let mut core = core(&[Edge::Right], false);
         core.prepare();
-        core.begin(down.iter().copied());
+        core.begin();
         core
     }
 
@@ -556,6 +550,9 @@ mod tests {
         // The first motion away ends the push, and the others say nothing.
         assert_eq!(go(moved(990.0, 250.0, (-9, 0))), [push(-9.0, None)]);
         assert_eq!(go(moved(980.0, 250.0, (-9, 0))), []);
+        // Also if it does not say that it goes away.
+        go(moved(999.0, 250.0, (1, 0)));
+        assert_eq!(go(moved(990.0, 250.0, (0, 9))), [push(-1.0, None)]);
         // Dragging, typing and clicking are nobody's business.
         for kind in [LEFT_DRAGGED, KEY_DOWN, LEFT_DOWN, SCROLL] {
             let input = Input {
@@ -565,11 +562,6 @@ mod tests {
             };
             assert_eq!(go(input), []);
         }
-        let ours = Input {
-            ours: true,
-            ..moved(999.0, 250.0, (30, 0))
-        };
-        assert_eq!(go(ours), []);
         let with_keys = Input {
             flags: 0x2_0000 | 0x4_0000 | 0x8_0000 | 0x10_0000,
             ..moved(999.0, 250.0, (30, 0))
@@ -597,7 +589,7 @@ mod tests {
 
     #[test]
     fn while_driving_everything_is_told_and_kept() {
-        let mut core = driving(&[]);
+        let mut core = driving();
         let now = Instant::now();
         let mut go = |input: Input, passes: bool| {
             assert_eq!(core.event(&input, now).pass, passes, "{input:?}");
@@ -648,19 +640,20 @@ mod tests {
                 assert_eq!(go(click, false), [button]);
             }
         }
-        // Volume and the like stay here, and what we post for another computer is not input.
-        assert_eq!(go(pressed(MEDIA, 0), true), []);
-        let ours = Input {
-            ours: true,
-            ..pressed(KEY_DOWN, LETTER)
+        // The left one is still held.
+        let other_shift = Input {
+            flags: 0x2_0002,
+            ..pressed(FLAGS_CHANGED, 0x3C)
         };
-        assert_eq!(go(ours, true), []);
+        assert_eq!(go(other_shift, true), [typed(54, false)]);
+        // Volume and the like stay here.
+        assert_eq!(go(pressed(MEDIA, 0), true), []);
     }
 
     #[test]
     fn a_wheel_tells_notches_and_a_trackpad_points() {
         use ScrollAxis::{Horizontal, Vertical};
-        let mut core = driving(&[]);
+        let mut core = driving();
         let mut go = |scroll, smooth| {
             let input = Input {
                 kind: SCROLL,
@@ -685,37 +678,34 @@ mod tests {
         let now = Instant::now();
         let mut core = core(&[Edge::Right], false);
         core.prepare();
-        // Between making the tap and asking the system: one more is pressed, and one let go.
-        assert!(core.event(&pressed(KEY_DOWN, 0x01), now).pass);
-        assert!(core.event(&pressed(KEY_UP, 0x02), now).pass);
-        core.begin([key(LETTER), key(0x02), button(0)]);
+        // Shift was held already, and this is pressed before it drives.
+        assert!(core.event(&pressed(KEY_DOWN, LETTER), now).pass);
+        core.begin();
         assert_eq!(said(&mut core), []);
-        // Its repeats write nothing here, and its release comes here and there.
+        // Its repeats write nothing here.
         let repeat = Input {
             repeat: true,
             ..pressed(KEY_DOWN, LETTER)
         };
         assert!(!core.event(&repeat, now).pass);
-        for (kind, key, passes) in [
-            (KEY_UP, LETTER, true),
-            (KEY_UP, 0x01, true),
-            (LEFT_UP, 0, true),
-            // The system did not know yet that this one was let go.
-            (KEY_DOWN, 0x02, false),
-            (KEY_UP, 0x02, false),
-            // The second time it was pressed for the other computer.
-            (KEY_DOWN, LETTER, false),
-            (KEY_UP, LETTER, false),
+        for (input, passes) in [
+            (pressed(KEY_UP, LETTER), true),
+            (shift(false), true),
+            (pressed(LEFT_UP, 0), true),
+            // Now it is pressed for the other computer.
+            (pressed(KEY_DOWN, LETTER), false),
+            (pressed(KEY_UP, LETTER), false),
         ] {
-            assert_eq!(core.event(&pressed(kind, key), now).pass, passes, "{key}");
+            assert_eq!(core.event(&input, now).pass, passes, "{input:?}");
         }
-        assert_eq!(said(&mut core).len(), 7);
+        // The sender knows what the other computer has seen pressed.
+        assert_eq!(said(&mut core).len(), 5);
     }
 
     #[test]
     fn what_was_pressed_there_does_not_end_here() {
         let now = Instant::now();
-        let mut core = driving(&[]);
+        let mut core = driving();
         core.event(&pressed(KEY_DOWN, LETTER), now);
         core.event(&shift(true), now);
         assert!(core.leave(now) && !core.leave(now), "once only");
@@ -738,7 +728,7 @@ mod tests {
         assert_eq!(core.tap(), Some(Tap::Moves));
         assert_eq!(said(&mut core), []);
         // Somebody who never lets go.
-        let mut core = driving(&[]);
+        let mut core = driving();
         core.event(&pressed(KEY_DOWN, LETTER), now);
         core.leave(now);
         assert!(!core.has_left(now + Duration::from_millis(2999)));
@@ -748,26 +738,28 @@ mod tests {
     #[test]
     fn a_daemon_that_hangs_does_not_keep_the_mouse() {
         let now = Instant::now();
-        let mut core = driving(&[]);
-        core.left = (Edge::Right, 0.25);
-        assert_eq!(core.left(), (Edge::Right, 0.25));
+        let mut core = driving();
         let motion = moved(500.0, 250.0, (1, 0));
         // Motion adds up in one entry, and its age counts from the beginning.
         for ms in [0, 700, 1400] {
             let answer = core.event(&motion, now + Duration::from_millis(ms));
             assert!(!answer.pass && answer.home.is_none());
         }
+        let mut other = driving();
+        for delta in [(3, -2), (1, 5)] {
+            other.event(&moved(0.0, 0.0, delta), now);
+        }
+        assert_eq!(said(&mut other), [Captured::Motion { dx: 4.0, dy: 3.0 }]);
         let answer = core.event(&motion, now + Duration::from_millis(1501));
-        assert_eq!(answer.home, Some((Edge::Right, 0.25)));
-        assert!(answer.pass && answer.wake);
+        assert!(answer.home.is_some() && answer.pass && answer.wake);
         assert!(!core.leave(now), "the mouse is back already");
         assert_eq!(
             said(&mut core),
-            [Captured::Lost("Deskweave did not keep up")]
+            [Captured::Lost("Deskweave did not keep up".into())]
         );
 
         // Or it takes them, but too slowly.
-        let mut core = driving(&[]);
+        let mut core = driving();
         for _ in 0..QUEUE_MAX / 2 {
             for kind in [KEY_DOWN, KEY_UP] {
                 assert!(core.event(&pressed(kind, LETTER), now).home.is_none());
@@ -775,7 +767,7 @@ mod tests {
         }
         assert!(core.event(&motion, now).home.is_some());
         // One that takes everything is never too slow.
-        let mut core = driving(&[]);
+        let mut core = driving();
         for ms in 0..5000 {
             let answer = core.event(&motion, now + Duration::from_millis(ms));
             assert!(answer.wake && answer.home.is_none());
@@ -784,11 +776,81 @@ mod tests {
     }
 
     #[test]
+    fn the_mouse_comes_home_once_and_where_it_left() {
+        let now = Instant::now();
+        let later = |ms| now + Duration::from_millis(ms);
+        for lost in [moved(1.0, 1.0, (1, 0)), pressed(0xFFFF_FFFE, 0)] {
+            let mut core = core(&[Edge::Right], false);
+            core.event(&moved(999.0, 125.0, (30, 0)), now);
+            core.prepare();
+            core.begin();
+            assert_eq!(said(&mut core), [], "a push from before is over");
+            core.event(&pressed(KEY_DOWN, LETTER), now);
+            let answer = core.event(&lost, later(1600));
+            assert_eq!(answer.home, Some((Edge::Right, 0.25)));
+            assert_eq!(answer.home, Some(core.left()));
+            assert!(answer.wake);
+            let again = core.event(&lost, later(4000));
+            assert!(again.pass && again.home.is_none());
+            // It was pressed for the other computer.
+            let release = pressed(KEY_UP, LETTER);
+            assert!(!core.event(&release, later(4000)).pass);
+        }
+    }
+
+    #[test]
+    fn a_crossing_knows_nothing_of_the_one_before() {
+        let now = Instant::now();
+        let (down, up) = (pressed(KEY_DOWN, LETTER), pressed(KEY_UP, LETTER));
+        let mut core = driving();
+        core.event(&down, now);
+        core.event(&up, now);
+        assert!(core.leave(now) && core.has_left(now), "typed, not held");
+        core.prepare();
+        core.begin();
+        core.event(&down, now);
+        // It was let go when nobody looked.
+        core.leave(now);
+        assert!(core.has_left(now + RELEASE_WAIT));
+        core.prepare();
+        assert!(core.event(&down, now).pass);
+        core.begin();
+        assert!(core.event(&up, now).pass);
+    }
+
+    #[test]
+    fn while_leaving_a_new_press_belongs_to_the_programs_here() {
+        let now = Instant::now();
+        let mut core = driving();
+        // Nobody saw its release.
+        core.event(&shift(true), now);
+        core.leave(now);
+        for is_down in [true, false] {
+            assert!(core.event(&shift(is_down), now).pass, "{is_down}");
+        }
+    }
+
+    #[test]
+    fn what_waits_does_not_grow_and_is_gone_with_a_new_wish() {
+        let now = Instant::now();
+        let mut core = core(&[], true);
+        for _ in 0..QUEUE_MAX {
+            for kind in [KEY_DOWN, KEY_UP] {
+                core.event(&pressed(kind, LETTER), now);
+            }
+        }
+        assert_eq!(core.queue.len(), QUEUE_MAX);
+        // Not controlled any more. At home a key would be taken for Scroll Lock.
+        core.watch(&Watch::default());
+        assert_eq!(said(&mut core), []);
+    }
+
+    #[test]
     fn a_tap_that_the_system_turns_off_ends_the_driving() {
         let now = Instant::now();
         for kind in [0xFFFF_FFFE, 0xFFFF_FFFF] {
             let off = pressed(kind, 0);
-            let mut core = driving(&[]);
+            let mut core = driving();
             assert!(core.event(&off, now).home.is_some());
             assert!(core.is_dead && matches!(said(&mut core)[..], [Captured::Lost(_)]));
             let mut core = self::core(&[Edge::Right], false);
@@ -809,11 +871,6 @@ mod tests {
         let motion = Captured::Motion { dx: 2.0, dy: 0.0 };
         assert_eq!(go(moved(999.0, 0.0, (2, 0))), [motion]);
         assert_eq!(go(moved(999.0, 0.0, (0, 0))), []);
-        let ours = Input {
-            ours: true,
-            ..moved(999.0, 0.0, (2, 0))
-        };
-        assert_eq!(go(ours), []);
         assert_eq!(go(pressed(KEY_DOWN, LETTER)), [typed(30, true)]);
         assert_eq!(go(pressed(LEFT_DOWN, 0)).len(), 1);
         let scroll = Input {
@@ -836,12 +893,13 @@ mod tests {
         assert_eq!(core(&[], false).tap(), None);
         let mut core = core(&[Edge::Left], false);
         assert_eq!(core.tap(), Some(Tap::Moves));
+        assert_eq!(Tap::Moves.events(), 1 << 5, "at home no keys and no clicks");
         core.prepare();
         assert_eq!(core.tap(), Some(Tap::Keep));
         core.give_up();
         assert_eq!(core.tap(), Some(Tap::Moves));
         core.prepare();
-        core.begin([]);
+        core.begin();
         // Nothing is open while it drives, and yet the tap stays.
         core.watch(&Watch::default());
         assert!(core.is_driving() && core.tap() == Some(Tap::Keep));

@@ -811,6 +811,14 @@ mod tests {
     }
 
     #[test]
+    fn either_direction_can_wait_for_macos() {
+        let waits = |kvm: Value| waits_for_macos(&json!({ "kvm": kvm }));
+        assert!(waits(json!({ "why": "no_permission" })));
+        assert!(waits(json!({ "captureWhy": "no_permission" })));
+        assert!(!waits(json!({ "why": "not_possible", "captureWhy": null })));
+    }
+
+    #[test]
     fn a_connection_that_was_lost_long_ago_is_no_news() {
         let mut all = all();
         for (ago, title) in [(60, w::LOST), (3600, "")] {
