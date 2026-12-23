@@ -195,9 +195,18 @@ impl KvmManager {
             device.is_some_and(|device| self.sending.config.drags.contains(device))
         };
         let drags: Vec<Edge> = open.iter().copied().filter(may_drag).collect();
+        let watch = Watch {
+            open,
+            drags,
+            placed,
+            back: self.sending.back,
+            driven: self.sending.driven.is_some(),
+        };
         #[cfg(feature = "drag")]
-        self.sending.carry.may_cross(&drags);
-        if placed.is_empty() && self.sending.back.is_none() {
+        if watch != self.sending.watch {
+            self.sending.carry.looks_anew();
+        }
+        if watch.placed.is_empty() && watch.back.is_none() {
             let reason = if self.sending.config.send {
                 "no neighbour is placed"
             } else {
@@ -219,13 +228,6 @@ impl KvmManager {
             }
             return;
         }
-        let watch = Watch {
-            open,
-            drags,
-            placed,
-            back: self.sending.back,
-            driven: self.sending.driven.is_some(),
-        };
         if watch != self.sending.watch {
             let result = self.sending.capture.watch(&watch).await;
             self.sending.watch = watch;
@@ -2019,13 +2021,15 @@ mod tests {
             }
 
             fn settings() -> KvmConfig {
-                KvmConfig {
-                    drags: vec![PEER.to_owned()],
-                    ..settings("right")
-                }
+                let mut settings = settings("right");
+                settings.drags = vec![PEER.to_owned(), "other".to_owned()];
+                let top = ("top".to_owned(), "other".to_owned());
+                settings.neighbours.extend([top]);
+                settings
             }
 
             async fn drag_by(&mut self, outward: f64, position: Option<f64>) {
+            /// At the top edge is another computer, which is not there now.
                 let held = Held {
                     button: true,
                     ..Held::default()
@@ -2258,7 +2262,9 @@ mod tests {
         #[tokio::test]
         async fn what_ends_the_push_ends_the_crossing() {
             local(async {
-                for case in ["leaves", "let go", "link", "off", "home"] {
+                for case in [
+                    "leaves", "let go", "link", "off", "home", "another", "replaced",
+                ] {
                     let mut drags = Drags::new().await;
                     drags.push().await;
                     // It takes 600 ms of a clock that only the questions move, and nobody has read the
@@ -2288,6 +2294,9 @@ mod tests {
         #[tokio::test]
         async fn a_button_let_go_while_the_capture_starts_brings_the_pointer_home() {
             local(async {
+                    if case == "replaced" {
+                        drags.home.rig.link("other", None).await;
+                    }
                 for case in ["let go", "let go and pressed", "no capture"] {
                     let mut drags = Drags::new().await;
                     drags.push().await;
@@ -2298,6 +2307,15 @@ mod tests {
                         _ => *drags.home.capture.refuses.borrow_mut() = Some("gone".into()),
                     }
                     drags.home.rig.mgr.handle_ctl(ctl).await;
+                        // From now on nobody tells that the pointer leaves the edge.
+                        "another" => drags.home.rig.link("other", None).await,
+                        "replaced" => {
+                            let mut config = Drags::settings();
+                            config.neighbours = settings("right").neighbours;
+                            let there = config.neighbours.get_mut("right").expect("placed");
+                            *there = "other".to_owned();
+                            drags.home.rig.mgr.apply_config(config).await;
+                        }
                     assert_eq!(drags.home.state(), "home", "{case}");
                     let started: &[&str] = match case {
                         "no capture" => &[],

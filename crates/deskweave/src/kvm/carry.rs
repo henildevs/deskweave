@@ -296,9 +296,10 @@ impl Carry {
         }
     }
 
-    /// Files may cross these edges now, and no other one.
-    pub fn may_cross(&mut self, edges: &[Edge]) {
-        if matches!(&self.state, State::Asked(asked) if !edges.contains(&asked.edge)) {
+    /// The edges or their neighbours are others now. The capture forgets where the pointer was, so nobody
+    /// would tell that it goes away from the edge.
+    pub fn looks_anew(&mut self) {
+        if matches!(self.state, State::Asked(_)) {
             self.forget();
         }
     }
@@ -621,7 +622,10 @@ pub mod tests {
         let mut carry = carrying();
         carry.cancel();
         assert!(!carry.has_files());
+        // Who comes and goes meanwhile changes nothing.
         assert_eq!(carry.input(click(272, false)), Input::Keep);
+        carry.looks_anew();
+        assert!(carry.has_files());
     }
 
     #[test]
@@ -632,7 +636,6 @@ pub mod tests {
         assert!(ask(&mut carry).is_none(), "it hangs");
         carry.moved(Edge::Top, None, true);
         carry.moved(Edge::Right, Some(0.6), true);
-        carry.may_cross(&[Edge::Right]);
         assert!(!is_over.load(Ordering::Relaxed));
         let asked = carry.answered().expect("wanted");
         assert_eq!((asked.edge, asked.position), (Edge::Right, Some(0.6)));
@@ -640,7 +643,7 @@ pub mod tests {
         for (nr, ends) in [
             (|c| c.moved(Edge::Right, None, true)) as fn(&mut Carry),
             |c| c.moved(Edge::Right, Some(0.5), false),
-            |c| c.may_cross(&[Edge::Left]),
+            Carry::looks_anew,
             Carry::forget,
         ]
         .into_iter()
