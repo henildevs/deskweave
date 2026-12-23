@@ -306,6 +306,10 @@ fn icon_view(app: &AppState) -> Option<icon::View> {
         let moving = moving.map(|(id, device, comes)| (id, name(&device), comes));
         view.moving = moving.collect();
     }
+    #[cfg(feature = "drag")]
+    {
+        (view.note, view.again) = crate::dropped::note(app);
+    }
     Some(view)
 }
 
