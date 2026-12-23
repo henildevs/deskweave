@@ -2561,21 +2561,29 @@ fn a_folder_needs_little_memory() {
         folder.display().to_string()
     });
     let memory = |d: &DaemonGuard| proc_status_of(d, "RssAnon:");
-    let idle = [memory(&a), memory(&b)];
-    let mut most = [0; 2];
+    let open_files = |d: &DaemonGuard| {
+        let open = fs::read_dir(format!("/proc/{}/fd", d.pid().expect("pid")));
+        open.expect("read").count()
+    };
+    let idle = [&a, &b].map(|d| (memory(d), open_files(d)));
+    let (mut most, mut most_open) = ([0; 2], [0; 2]);
     let start = Instant::now();
     let args = ["send", &b.device_id, &folders[0], &folders[1]];
     thread::scope(|scope| {
         let command = scope.spawn(|| a.run_cli(&args).status.success());
         while !(command.is_finished() && b.tmp.path().join("Downloads/more").exists()) {
             for (n, d) in [&a, &b].into_iter().enumerate() {
-                most[n] = most[n].max(memory(d).saturating_sub(idle[n]));
+                most[n] = most[n].max(memory(d).saturating_sub(idle[n].0));
+                most_open[n] = most_open[n].max(open_files(d).saturating_sub(idle[n].1));
             }
             assert!(start.elapsed() < Duration::from_secs(60));
             thread::sleep(Duration::from_millis(5));
         }
         assert!(command.join().expect("the command"));
     });
-    println!("in {:?}, {most:?} KiB more", start.elapsed());
+    let time = start.elapsed();
+    println!("in {time:?}, {most:?} KiB and {most_open:?} open files more");
     assert!(most.iter().all(|more| *more <= 2048), "{most:?} KiB more");
+    // A Mac allows 256 for all that a program does.
+    assert!(most_open.iter().all(|more| *more <= 40), "{most_open:?}");
 }
