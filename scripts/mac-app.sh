@@ -11,7 +11,7 @@
 set -euo pipefail
 unset CDPATH
 
-MAX_BYTES=5500000 # of the image, for each kind of processor. Raised only in a plan, like those of budget.sh
+MAX_BYTES=4560000 # of the image, for each kind of processor. Raised only in a plan, like those of budget.sh
 
 no() { echo "error: $*" >&2; exit 1; }
 to="" folders=()
