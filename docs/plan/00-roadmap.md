@@ -8,8 +8,8 @@ contract.
 **The order now** (issue #67). The milestones keep their numbers.
 1. **Finish what is started:** mouse and keyboard on Mac and Linux (04), clipboard (03), files (07), the window (06).
 2. **First release for Mac and Linux** (18a). At the very end it would show too late what people use and what breaks.
-3. **Screen sharing** (11).
-4. **Windows** (19).
+3. **Windows** (19).
+4. **Screen sharing** (11).
 5. **Three or more devices** (15): common on a desk.
 6. **The rest, in the order of this page:** 09, 10, 12, 13, then 18b, and 08c and 08d at the end: Deskweave is first of
    all for computers, and it was getting too phone-centric.
@@ -103,7 +103,7 @@ Parts: 06a, 06b, 06c, 06d
 The `deskweave-ui` binary (Slint): connecting, a map of all screens, one side for the open device, files, the
 settings; the icon in the panel; starting at login. Split into 06a (what the daemon needs for it), 06b (the window),
 06c (files, clipboard and messages in it) and 06d (icon, login, pop-up). Plan: `06-window.md`. The icon in the menu bar
-of a Mac comes with 18.
+of a Mac comes with 18b.
 - Behaviour: `linux/ui-*.js`, `linux/autostart.js`, `linux/settings.js`, `linux/store.js`,
   `docs/guide/getting-started.md`
 - Tests: `traymenu.js`, `linux-autostart.js`, `modules.js`, `lazy-features.js`, `welcome.js`,
@@ -178,14 +178,15 @@ headless outputs, a spare XRandR output on X11, `CGVirtualDisplay` on macOS.
 - Tests: `mesh-*.js`, `linux/mesh/test/`
 
 ### 18a The first release, for Mac and Linux
-`.deb` and a tarball for Linux, an `.app` for macOS (Intel and Apple silicon), signing, firewall rules, short
-instructions for installing. Open: signing and notarizing for a Mac needs a paid Apple account. The
-maintainer decides that before 18a; everything else can be prepared without it.
+People see the name "Weave", the technical names stay `deskweave`. A `.deb` and an `.rpm` for Linux, one disk image for
+macOS (Intel and Apple silicon), a release workflow that only the owner can publish with, a page for installing. Decided:
+there will be no paid Apple account, so macOS warns at the first start, and the page says so. Plan: [`18a-release.md`](18a-release.md).
 - Behaviour: `packaging/`, `.github/workflows/build-*.yml`
-- Tests: `packaging.js`, `firewall-utf8.js`, `linux-firewalld-zones.js`
+- Tests: `packaging.js`, `firewall-utf8.js`, `linux-firewalld-zones.js` (all n/a, see the plan)
 
 ### 18b More packaging
-Everything else about packaging, and what the first release shows to be missing.
+Everything else about packaging, and what the first release shows to be missing. First the icon in the menu bar
+of a Mac.
 
 ### 19 Windows
 Windows 10 and 11, computers only: the same daemon, CLI and window. Split when its plan is written.
