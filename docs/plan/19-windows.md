@@ -1,6 +1,6 @@
 # 19: Windows
 
-Revision 1, before gate 0. Starts after the first release for Mac and Linux (18a). Written after seven runs on GitHub's Windows machines in a fork;
+Revision 2, after a review, before gate 0. Starts after the first release for Mac and Linux (18a). Written after eleven runs on GitHub's Windows machines in a fork;
 numbers in brackets such as (R4) name the run, see "Tried". What was not tried says so.
 
 ## Goal
@@ -19,8 +19,8 @@ as on Linux, and it never asks for more rights than an ordinary program has.
 | Install | one file, `deskweave-windows-x86_64.exe`, double click. No administrator, no questions. It goes to `%LOCALAPPDATA%\Programs\Weave` |
 | Start | "Weave" in the start menu. "When you log in" in the settings starts it with the computer |
 | While it runs | an icon beside the clock, with the menu of Linux: who is connected, pause, open the window, quit |
-| Update | install the new file over the old one. The installer first ends the daemon in the orderly way |
-| Remove | Settings, Apps. Settings, keys and paired devices stay, as on the other systems; the page names the folder |
+| Update | install the new file over the old one. The installer first ends the daemon in the orderly way and closes the window: an open window locks its own file (R8) |
+| Remove | Settings, Apps. Daemon and window are closed, and the value that starts Weave at login goes, too. Settings, keys and paired devices stay, as on the other systems; the page names the folder |
 
 ### The first start, honestly
 
@@ -49,7 +49,7 @@ as on Linux, and it never asks for more rights than an ordinary program has.
 
 | What | What we do |
 |---|---|
-| **A program that runs as administrator is in front** (Task Manager, an installer) | Windows keeps an ordinary program away from it. `SendInput` even reports success while nothing happens, and the hook sees no key and no mouse (R4). So Weave looks at the program in front, which it may (R4). Driving: the pointer does not cross, or comes home. Driven: control goes back. The window: "A program with administrator rights is in front. Windows does not let Weave work there." |
+| **A program that runs as administrator is in front** (Task Manager, an installer) | Windows keeps an ordinary program away from it. `SendInput` even reports success while nothing happens, and neither the hooks nor raw input hear a key or the mouse (R4, R10). So Weave looks at the program in front, which it may (R4). Driving: the pointer does not cross, or comes home. Driven: control goes back. The window: "A program with administrator rights is in front. Windows does not let Weave work there." |
 | **"Do you want to allow this app …" and the lock screen** | They are on a desktop that only Windows itself may use. The pointer comes home, and all keys are let go. "This computer is locked or asks for permission. Answer there, with its own mouse." |
 | Ctrl+Alt+Del, Win+L | always act on the computer with the keyboard. Win+L locks it, so the pointer comes home |
 | Remote desktop into this computer | clipboard and files work. Mouse and keyboard say "not while somebody uses this computer from far away" |
@@ -69,15 +69,20 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19c** The window | it opens, pairs and changes settings | `deskweave-ui/src/{daemon,chooser,drag,main,words}.rs`, `build.rs`, a manifest | pipe as in 19a, `IFileOpenDialog`, `SHOpenFolderAndSelectItems` | 450 | window 5.7 MB (R6) |
 | **19d** Icon, pop-ups, login | closing the window leaves an icon; it starts at login; logging out ends it cleanly | `windows_thread.rs`, `windows_icon.rs`, `login.rs`, `icon.rs` (its `View` is shared), `features.rs` | `Shell_NotifyIconW`, a hidden window, `RegSetValueExW`, `WM_ENDSESSION` | 550 | 40 KB |
 | **19e** Clipboard | text and pictures both ways, secrets left out | `clipboard/{mod,windows}.rs` | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550 | 150 KB |
-| **19f** Files | send and receive files and folders | `files/{dir_windows,disk,name}.rs` | `CreateFileW`, `GetFileInformationByHandleEx`, `GetDiskFreeSpaceExW` | 600 | 300 KB |
+| **19f1** Files | send and receive single files | `files/{disk,name}.rs`, `files/dir_windows.rs` begun | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
+| **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{dir_windows,folder,disk}.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 150 KB |
 | **19g** Being driven | a Linux computer moves, clicks and types here | `kvm/{mod,windows,windows_keys}.rs` | `SendInput`, `EnumDisplayMonitors`, raw input, `GetTokenInformation`, `SetWinEventHook` | 550 | 40 KB |
 | **19h1** Driving, the rules | the pure part decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 500 | 20 KB |
-| **19h2** Driving others | the pointer leaves over the edge and always comes home | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 550 | 30 KB |
+| **19h2** Driving others | the pointer leaves over the edge and comes home; killed and hanging programs free the mouse. **Still turned off for people** | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 600 | 25 KB |
+| **19h3** Always home | a lost hook, more rights, lock, sleep, our own menu, fast mice; then it is turned on | `kvm/{windows_capture,windows_watch}.rs` | `SetWinEventHook`, `WTSRegisterSessionNotification` | 450 | 10 KB |
 | **19i** Installer and release | a double click installs, updates and removes it | `packaging/windows.nsi`, `scripts/try-windows.ps1`, `release.yml`, `release.py`, `install.md` | none | 400 | 0 |
 | **19j** Dragging files over the edge | later, after the first Windows release; begins with a try, like 07c | `kvm/windows_drag.rs` | `RegisterDragDrop` | 450 | 20 KB |
 
 **Order.** 19a, 19b, then 19c, so that everything after it can be tried without a terminal. 19f can be written beside 19d; 19e needs the hidden window of
-19d. 19g to 19h2 one after the other. The first Windows release follows 19i. If 19f grows over the limit, folders become a PR of their own.
+19d. 19g to 19h3 one after the other. The first Windows release follows 19i.
+
+**Why 19f and 19h2 are split.** `disk.rs` has 1100 lines without its tests, and 200 more in `dir.rs` are calls of Unix. What is shared stays; new are `dir.rs` and
+the places in `disk.rs` that use it, mostly for folders. The capture of the Mac has 590 lines without tests, and Windows needs more guards than a Mac.
 
 **Crates.** `windows-sys` 0.61.2, already in the tree through tokio and `socket2`: only declarations, so it costs nothing by itself. The window has the
 crate `windows` 0.62.2 through Slint, and uses that for the file dialog. New in the daemon, only on Windows: `png` 0.18.1, which the tests of the window use
@@ -123,28 +128,36 @@ tokio sleeps in one call of Windows, and a message loop in another. They cannot 
 
 | Thread | Lives while | Does |
 |---|---|---|
-| `windows` | clipboard, icon, or mouse and keyboard are in use | a hidden window: news of the clipboard, icon and its menu, lock, sleep, end of the session, change of screens. It only wakes the daemon |
-| `input` | a neighbour is open or this computer is driven | raw input and the hooks. Nothing else, because all input of the computer waits for it |
+| `windows` | clipboard, icon, or mouse and keyboard are in use | a hidden window: news of the clipboard, icon and its menu, end of the session, change of screens. It only wakes the daemon |
+| `input` | a neighbour is open or this computer is driven | raw input, the hooks, and all news that brings the mouse home: program in front, desktop, lock, sleep. Nothing else, because all input of the computer waits for it |
 
-They are two, because the shell can be slow to answer about the icon, and the mouse would stand still meanwhile. Both sleep. A thread with both hooks
+They are two, because the shell can be slow to answer about the icon. Meanwhile the mouse would stand still, and the news would come too late. All of this
+worked together on one thread, with a window that only gets messages; the news was there in the same moment (R9). Both sleep. A thread with both hooks
 costs about 30 KB (R1). Without these features the daemon has **one** thread (R5). A few threads of Windows itself come at the start and go after a while.
-The hidden window is a real one, because a "message-only" window gets no broadcasts.
+The window of `windows` is a real one, because a "message-only" window gets no broadcasts.
 
 ### 5. Being driven (19g)
 
 - **Keys** go in by place, as scan codes, so the layout of this computer decides, as everywhere. The codes come from [Microsoft's table](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-keyboard-input). Each repeat of the sender is sent.
 - **Motion:** Windows applies its own acceleration to injected steps: 10 became 8, and 50 became 88 (R1). The sender has done that already. So we add up the
   place ourselves and send it as an absolute position on the whole desktop. CI checks that each pixel is hit.
-- **Our mark** is a number in `dwExtraInfo`. The hook sees it (R1). What does not carry it is the hand of somebody here, and takes control back. "No device" is no
+- **Our mark** is a number in `dwExtraInfo`. The hook sees it (R1), and it arrives in raw input for keys, motion and buttons (R9). So our own input never takes control back. What does not carry it is the hand of somebody here, and takes control back. "No device" is no
   sign for that: a touchpad may have none either, says Microsoft.
-- **Who notices local use?** Raw input, only while driven. It reports and holds nothing up.
-- **The program in front** is looked at when it changes (`EVENT_SYSTEM_FOREGROUND`), not by a timer. If it has more rights than we do, `return` is sent, with a new
+- **Who notices local use?** Raw input of mouse and keys, only while driven. It reports and holds nothing up.
+- **The program in front** is looked at when it changes (`EVENT_SYSTEM_FOREGROUND`), not by a timer. The news comes to an ordinary
+  program also when the other one has more rights (R9, R10). If it has more rights than we do, `return` is sent, with a new
   optional word `why`, so that the other window can say it. Older versions ignore it.
 
 ### 6. Driving others (19h), and never losing the mouse
 
 **At home** there is no hook. Raw input tells of motion, and only motion; it works in the background (R3). At the edge the pointer stands still, and the step
 still says how hard somebody pushes (R3). So a hanging Weave cannot slow the mouse down at home, and no key is seen.
+Each step wakes the thread, with a fast mouse 8000 times a second. So after a wake it reads all steps at once and then waits 8 ms. Limit in 19h2: **at most 2 % of one
+processor core** with 8000 steps a second, nothing while the mouse is still, and the daemon is only woken at an edge.
+
+**Keys held while crossing.** Ctrl is pressed at home, the pointer crosses, Ctrl is released: a hook that keeps this release leaves Ctrl pressed at home until somebody presses it again (R10). So
+19h1 takes the states of the Mac from [04c](04c-kvm-macos.md), with "leaving": at the crossing it reads which keys are held; the release of a key from home is passed on at home, too;
+after coming home the releases of what was pressed while driving are still kept, until nothing is held or for 3 s. With a mouse button held nothing crosses.
 
 **While driving:** both hooks keep all input. The pointer goes to the middle of its screen, as on a Mac. A step is "where it would be" minus "where it is" (R1), so it feels
 like this mouse. Windows has no call to hide the pointer everywhere, and changing the pointers of the system would outlive a crash. Instead a window of 3 by 3
@@ -154,15 +167,18 @@ pixels, nearly transparent, stands under it and shows no pointer: it is gone, th
 |---|---|---|
 | The daemon is killed | mouse and keyboard are free after 1 to 3 ms | R1, both systems |
 | The daemon hangs, its input thread lives | that thread takes everything back after 1.5 s: it owns hooks and window | same rule as on the Mac; test in 19h2 |
-| The input thread hangs | Windows waits 300 ms for each event and then passes it on: slow, but free. Microsoft allows up to 1 s | R1, both systems |
-| Windows throws the hook out without telling | raw input also hears what a hook keeps (R3). Motion there that the hook did not see: come home | R3; Microsoft warns of it, we did not see it in 28 late answers |
-| A program with more rights comes to the front | the hook is blind, so typing would go to the wrong place. Look before crossing, and at each change: come home | R4 |
-| Lock, "Do you want to allow", sleep, other user | `EVENT_SYSTEM_DESKTOPSWITCH` and the news of the session: come home, let go of all keys | by hand |
+| The input thread hangs | Windows holds **each** step for 330 ms: the mouse can hardly be used. So while driving the daemon asks that thread for a sign of life each 0.5 s. After three questions without an answer the process ends itself, and all is free at once. Opening the window starts it again. Questions are counted, not time, so waking up from sleep is no alarm | R9, both systems |
+| Windows throws out the hook of the mouse | raw input hears motion also when the hook keeps it (R3). Motion there that the hook did not see: come home | R3; we did not see Windows do it in 28 late answers |
+| Windows throws out only the hook of the keyboard | typing would land in the program here. With keys it is the other way round: raw input hears a key **only if no hook kept it**. So while driving any key in raw input means: come home. The one exception is the release of a key from home, which our hook lets through and remembers. At most that one key lands here | R9, R10, both systems |
+| A window of the daemon itself is in front (the menu of the icon) | its own keyboard hook then hears nothing, as long as it listens to raw keys (R10). So raw keys are only on while driving or driven, and nothing crosses while the menu is open. The window of Weave is another program and does no harm | R10 |
+| A program with more rights comes to the front | the hook is blind, so typing would go to the wrong place. Look before crossing, and at each change: come home. The news comes, also from there; raw input would not tell | R4, R9, R10 |
+| Lock, another desktop | `EVENT_SYSTEM_DESKTOPSWITCH`, for the lock also the news of the session: come home, let go of all keys. Both came at once | R9 |
+| "Do you want to allow", sleep, other user | the same, and see part 11 | not tried, by hand |
 
 - The callback only takes one lock, decides in `windows_core.rs` and wakes the daemon. No log, no disk, no call into the shell.
-- On layouts with AltGr, Windows adds a left Ctrl that nobody pressed. It must not reach the other computer. Known from others, a test in 19h2.
+- On layouts with AltGr, Windows adds a left Ctrl that nobody pressed. It must not reach the other computer. Known from others, a test in 19h3.
 - A mouse that reports places instead of steps (tablets, virtual machines, remote desktop) does not cross, as on X11.
-- Fast mice send up to 8000 steps in a second. Raw input is then read in bundles. What that costs is measured in 19h2.
+- All of this was seen with injected input. 19h3 begins by repeating it with a real mouse and keyboard, by hand.
 
 ### 7. Several screens with different scale
 
@@ -176,14 +192,14 @@ All three programs say in their manifest that they know each screen's scale. The
   tries in 100 ms. This becomes part of the exceptions for the blocking pool.
 - **Text:** `\r\n` there, `\n` on the wire, and the comparison against echoes uses the second form.
 - **Pictures:** the format `PNG` if it is there, else the bitmap that Windows always offers, made into PNG with the crate `png`. When we write: `PNG`, and a bitmap only when
-  a program asks for it. Written in safe Rust, because the picture comes from another device. The limits for size and pixels stay.
+  a program asks for it. Before the daemon ends, Windows asks for what is still missing (`WM_RENDERALLFORMATS`). We answer it, else the bitmap is gone with the daemon. Written in safe Rust, because the picture comes from another device. The limits for size and pixels stay.
 - **Secrets:** with `ExcludeClipboardContentFromMonitorProcessing`, or a zero in `CanIncludeInClipboardHistory` or `CanUploadToCloudClipboard`, nothing is sent, as on the other
   systems. The marks can be read (R1). Also the older `Clipboard Viewer Ignore`, which some password managers set.
 - **What we write is marked "not to the cloud",** so that Windows does not send text of another device to Microsoft. The history on this computer stays the user's choice.
 
 ### 9. Files
 
-- **Names.** `clean_name` already replaces what Windows forbids. New, on Windows: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `9`, `LPT1` to `9`, also with an ending, get a `_` in front. This is
+- **Names.** `clean_name` already replaces what Windows forbids. New, on Windows: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `9`, `LPT1` to `9`, and `COM` and `LPT` with a raised `¹`, `²` or `³`, also with an ending, get a `_` in front. This is
   no detail: writing a file `NUL` **reports success and keeps nothing** (R2).
 - **Long paths** work without any setting: 537 characters (R2), because Rust writes them in the long form.
 - **Mark of the web.** Every received file gets `Zone.Identifier` with zone 3, as it gets the quarantine mark on a Mac. It survives the rename at the end (R2). Office then opens it
@@ -202,10 +218,14 @@ All three programs say in their manifest that they know each screen's scale. The
 
 ### 11. Sleep, end, login
 
-- Before sleep: come home, let go of all keys. After it: announce again, as after a change of the network.
+- Before sleep: come home, let go of all keys. New laptops sleep in another way ("Modern Standby"). There ordinary programs may never hear of it, and what people report
+  about it does not agree. So three things: we ask for the news (`RegisterSuspendResumeNotification`); the lock, which mostly comes with sleep, brings the mouse home, too; and
+  if both fail, the other computer lets go of all keys after 2 s without a word from us (04b). By hand, on such a laptop. After sleep: announce again, as after a change of the network.
 - End of the session and the installer: the hidden window hears it and the daemon ends as with `stop`, in at most 2 s. While no feature runs there is no window, and nothing to clean up.
 - **Login:** one value in `HKCU\…\CurrentVersion\Run`. It stands in Settings, Apps, Startup. If somebody turns it off there, we cannot read that in a documented way, so the text says "Windows can
-  still have it turned off".
+  still have it turned off". The uninstaller deletes the value (R8).
+- **The installer and an open window:** it runs `deskweave stop`, then asks the window to close with `taskkill`, which belongs to Windows, only for this user and without force. The
+  window was gone after 39 ms, everything after 1.5 s (R11). With the daemon running this was not tried: the throwaway build did not start there without a variable. A test in 19i.
 
 ## Features and budgets
 
@@ -223,7 +243,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | | Measured | First limit |
 |---|---|---|
 | Daemon without features | 2.03 MB (R6) | 2.4 MB |
-| with `mdns` | 2.15 MB; ready in 28 to 59 ms; private 1.2 MB, 7.3 MB with shared pages; 1 thread; 0 ms (R5) | private 2 MB, 10 MB with shared pages, 20 ms |
+| with `mdns` | 2.15 MB; ready in 28 to 59 ms; private 1.2 MB, 7.3 MB with shared pages; 1 thread; 0 ms (R5) | private 2 MB, 10 MB with shared pages, 35 ms: Windows counts in steps of 15.6 ms, so this is two of them |
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6) | 0.6 MB |
@@ -256,8 +276,8 @@ permission, so everything runs with high rights; a program with a lower label sh
 | clipboard: text, picture, marks of secrets, a program that hangs | screens with different scale, plugged in and out |
 | files: forbidden names, swap of a folder, mark of the web, full disk | lock, "Do you want to allow", sleep, change of user, remote desktop |
 | driven: each pixel, keys, wheel, a hand here takes over | pop-ups: GitHub's machine has "do not disturb" on, none was seen (R6) |
-| driving: cross, 150 times home, killed, hanging daemon, hanging thread, hook gone, administrator in front | AltGr and other layouts, a password manager, Office and Paint for pictures |
-| installer: install, update while it runs, remove | Windows 10 |
+| driving: cross, 150 times home, killed, hanging daemon, hanging thread, each hook gone, administrator in front, Ctrl held while crossing | AltGr and other layouts, a password manager, Office and Paint for pictures |
+| installer: install; update and remove **while daemon and window run**; the login value is gone | Windows 10 |
 
 By hand only from 19c on, with a double click, and with a list of few steps for each part.
 
@@ -267,8 +287,14 @@ By hand only from 19c on, with a double click, and with a list of few steps for 
 | `windows-tests` | the same, and tests | about 5, at the same time as `windows` |
 | `windows-window` | the window, 19c on | 8 without stored builds (R6), about 3 with |
 
+- **Stored builds:** GitHub keeps 10 GB for a repository and then throws out the oldest. About 6 are used, 1.6 of them by the window on Linux alone. **Windows gets at most 1 GB.** Stored, from
+  `main` only: Rust itself, and the libraries for `windows`, `windows-tests` and `windows-window`, one profile each. Not stored: anything of `windows-11-arm`, installers, NSIS, our own
+  crates. 19b measures it. Over 1 GB the window goes first; it then takes 8 minutes.
+- The stored builds do not notice a changed `[profile]`: `rust-cache` reads the `Cargo.toml` of each crate, and ours has the profiles in the one above them. So the Windows jobs put
+  `hashFiles('Cargo.toml')` into its `key`. The jobs we have share this gap; a small PR of its own.
+
 - `ci_plan.py`: a file `windows*.rs` or `*.nsi` starts only these jobs. A file for X11, Wayland or the Mac does not start them. `features` checks two builds for Windows, none and all.
-- Pull requests use `windows-2025`. `windows-11-arm` runs the tests after a merge, as Apple silicon does. Windows machines did not make us wait in any of the seven runs, unlike Macs.
+- Pull requests use `windows-2025`. `windows-11-arm` runs the tests after a merge, as Apple silicon does. Windows machines did not make us wait in any of the runs, unlike Macs.
 - `release.yml` gets the jobs `windows` and `windows-try`. The draft has one file more, with its sum and its statement of origin.
 
 ## Risks, and what we do not know
@@ -292,7 +318,8 @@ gestures; saying for sure that the firewall blocks us; `winget`; automatic updat
 
 ## Tried
 
-All on 2026-12-23, branch `try/windows` of a fork. System: Windows Server 2025, build 26100. R1 also on Windows 11, build 26200, ARM, with the same answers.
+All on 2026-12-23, branch `try/windows` of a fork. System: Windows Server 2025, build 26100. R1, R9 and R10 also on Windows 11, build 26200, ARM, with the same answers, except that
+there the start menu lay over the windows of R9 and R10, so "more rights" and "our own window" were seen on the server only.
 
 | | Run | What |
 |---|---|---|
@@ -303,13 +330,19 @@ All on 2026-12-23, branch `try/windows` of a fork. System: Windows Server 2025, 
 | R5 | 51437378648 | the core of the daemon runs, three starts. Red at the end only because the try used a command that does not exist |
 | R6 | 51438579518 | sizes, icon, window without a console, installer made with Inno Setup. Its times for the window are wrong, see R7 |
 | R7 | 51440969389 | start of the window, installer made with NSIS |
+| R8 | 51445431281 | removing while the window is open; login value. The other two jobs did not build, a mistake in the try |
+| R9 | 51445736486 | our mark in raw input, a lost keyboard hook, a hanging input thread, news of the program in front, of the desktop and of the lock |
+| R10 | 51446225564 | the same with three programs: our own window, an ordinary one, one with more rights; Ctrl held while crossing |
+| R11 | 51447308708 | removing once more, each step timed |
 
-**Only read, not tried:** all that Windows shows at the first start, signing, the lock screen and the desktop of "Do you want to allow", remote desktop, sleep.
+**Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds,
+a hook that Windows itself throws out (we took it away ourselves), all of it with a real mouse and keyboard.
 
 ## Sources
 
-- Input: [keyboard hook](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc), [mouse hook, time limit](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc), [`SendInput`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput), [raw input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input), [its header](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputheader), [events](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants)
+- Input: [keyboard hook](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc), [mouse hook, time limit](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc), [`SendInput`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput), [raw input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input), [its header](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputheader), [events](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants), [how they arrive](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook)
 - Rights: [the question for permission](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works), [`uiAccess`](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview), [pipes](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights), [shared ports](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse), [session news](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change)
 - First start: [SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation), [Smart App Control](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions), [firewall](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules), [ways to publish](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/choose-distribution-path), [Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart), [free Store account](https://blogs.windows.com/windowsdeveloper/2025/09/10/free-developer-registration-for-individual-developers-on-microsoft-store/)
-- Clipboard and files: [formats and marks](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats), [owner](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata), [names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file), [long paths](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)
-- Rest: [icon and pop-ups](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw), [start at login](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys), [network changes](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-notifyunicastipaddresschange), [Unix sockets in Rust](https://github.com/rust-lang/rust/pull/147335), [GitHub's machines](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+- Clipboard and files: [formats and marks](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats), [owner](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata), [before the owner ends](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderallformats), [names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file), [long paths](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)
+- Sleep: [news](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registersuspendresumenotification), [Modern Standby](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/prepare-software-for-modern-standby), [reports that do not agree](https://learn.microsoft.com/en-us/answers/questions/48395/cannot-receive-wm-powerbroadcast-message-on-win10)
+- Rest: [`taskkill`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/taskkill), [stored builds](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching), [icon and pop-ups](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw), [start at login](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys), [network changes](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-notifyunicastipaddresschange), [Unix sockets in Rust](https://github.com/rust-lang/rust/pull/147335), [GitHub's machines](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)

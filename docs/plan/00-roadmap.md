@@ -195,8 +195,8 @@ Windows 11, computers only: the same daemon, command and window. Windows 10 shou
 tries on GitHub's Windows machines: [`19-windows.md`](19-windows.md). In this order:
 - 19a: the core runs there (a named pipe as the control socket, private files, policy, network changes). 19b: CI and budgets.
 - 19c: the window. 19d: icon beside the clock, pop-ups, starting at login.
-- 19e: clipboard. 19f: files and folders.
-- 19g: being driven. 19h: driving others, in two PRs.
+- 19e: clipboard. 19f1: files. 19f2: folders.
+- 19g: being driven. 19h1 to 19h3: driving others; turned on only when the mouse always comes home.
 - 19i: installer, and Windows in the release. Unsigned at first, so Windows warns, and the page says so.
 - 19j: dragging files over the edge, after the first Windows release.
 
