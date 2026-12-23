@@ -1479,13 +1479,18 @@ mod pop_ups {
     #[test]
     fn nothing_pops_up_after_it_was_taken_away() {
         let desktop = Desktop::start(GNOME);
-        desktop.thinks(Duration::from_millis(1500));
+        desktop.thinks(true);
         let daemon = start(&desktop);
         let phone = Device::phone(&daemon, 1, "Phone");
         phone.send(json!({ "id": 1, "title": "x" }));
         phone.sync();
         thread::sleep(A_MOMENT);
-        phone.deny(); // it waits until all is over
+        let id = &phone.peer.id;
+        thread::scope(|scope| {
+            scope.spawn(|| daemon.choose("deny", id, WORD)); // it waits until all is over
+            wait_until("it is taken away", || items(&daemon).is_empty());
+            desktop.thinks(false);
+        });
         assert_eq!(desktop.shown().len(), 0);
     }
 
