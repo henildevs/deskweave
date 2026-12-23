@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Derived from TwinDesk (GPL-3.0-only) @ 1004343: mac-helper/Sources/macshare-helper/KeyCodes.swift, mac-helper/Sources/macshare-helper/Inject.swift
 
 //! What to post on a Mac for each operation: keys, flags, clicks, scrolling and where the pointer goes.
 //! No call into the system, so that it is tested on Linux, too. `macos.rs` posts the results.
