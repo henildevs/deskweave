@@ -1396,7 +1396,12 @@ mod pop_ups {
         let mut call = silent.accept().expect("a call").0;
         assert_eq!(call.read(&mut [0; 9]).expect("the end"), 0);
 
-        // One that never answers delays nothing else.
+        // One that never answers delays nothing else. Nobody may still be looking for one: what comes
+        // meanwhile is not tried.
+        wait_until("both have failed", || {
+            let failed = "no pop-up: this desktop has no notification service that works";
+            daemon.stderr_text().matches(failed).count() == 2
+        });
         desktop.start_service(GNOME, false);
         phone.send(json!({ "id": 2, "title": "2" }));
         phone.send(json!({ "id": 3, "title": "3" }));
@@ -1531,7 +1536,7 @@ mod pop_ups {
             items(&daemon)[0]["onScreen"] == false
         });
         let lost = "pop-ups: none (the connection to the session bus was lost)";
-        assert_eq!(pop_ups(&daemon), lost);
+        wait_until("the reason", || pop_ups(&daemon) == lost);
         desktop.start_service(GNOME, true);
         phone.send(json!({ "id": 2, "title": "y", "actions": ["Open"] }));
         assert_eq!(desktop.wait_for(2).id, 2);
