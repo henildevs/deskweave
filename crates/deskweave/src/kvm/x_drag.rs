@@ -191,7 +191,11 @@ impl Ending {
             (Step::Ended, Seen::Nothing(false)) => {
                 Todo::GiveUp("something else is dragged now".into())
             }
-            (Step::Ended, Seen::Time) => Todo::GiveUp("the hand does not push any more".into()),
+            // Nothing was dropped either, so they hear of it.
+            (Step::Ended, Seen::Time) => Todo::GiveUp(Reason::new(
+                "drag_no_end",
+                "the pointer did not go on over the edge",
+            )),
             (_, Seen::Home) => Todo::Wait,
             _ => no_end(),
         }

@@ -272,8 +272,8 @@ what arrives.
 
 - Let go before the pointer is over there: that is an ordinary drop at home, or nothing happens.
 - Esc on the other computer, or coming back with the button held: nothing is sent.
-- With Shift, Control, Alt (Option) or Super (Command) held, files stay at home. So they never cross if you have
-  set `"crossModifier"`, and the window says so.
+- With Shift, Control, Option or Command held on a Mac, or Alt on GNOME, files stay at home. So they never cross if you
+  have set `"crossModifier"`, and the window says so. With Control or Shift on GNOME they cross, always as a copy.
 - Only files cross. A text, a window, or a picture out of a web page stays.
 - If macOS asks whether Weave may read a folder, answer it and push once more.
 - At most 10 000 files at once. A folder counts as one.

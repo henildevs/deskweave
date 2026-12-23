@@ -551,7 +551,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "drag_no_end" => (
             "The files stayed here",
-            "The program they are in did not let go of them. Try again.",
+            "They did not get over the edge. Try again, and keep pushing.",
         ),
         "drag_needs_control" => (
             "Files cannot go over the edge yet",
