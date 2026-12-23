@@ -6,6 +6,8 @@
 #![cfg(feature = "files")]
 
 mod common;
+#[cfg(target_os = "macos")]
+mod finder;
 
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
