@@ -122,7 +122,7 @@ impl MacosBackend {
 
     /// An error: the user has taken the permission away.
     pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
-        self.keep_awake()?;
+        self.once_a_second()?;
         let post = match op {
             InjectOp::Warp { edge, position } => {
                 landing_point(&displays(), edge, position).map(|(x, y)| Post::Mouse {
@@ -197,7 +197,7 @@ impl MacosBackend {
         Ok(())
     }
 
-    fn keep_awake(&mut self) -> Result<(), String> {
+    fn once_a_second(&mut self) -> Result<(), String> {
         let now = Instant::now();
         if self.awake.is_some_and(|at| now - at < AWAKE_EVERY) {
             return Ok(());
@@ -255,5 +255,48 @@ mod tests {
     fn there_is_a_display_with_a_size() {
         let displays = displays();
         assert!(displays.iter().any(|d| d.width > 0 && d.height > 0));
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Heap {
+        blocks: u32,
+        bytes: [usize; 3],
+    }
+
+    unsafe extern "C" {
+        fn malloc_zone_statistics(zone: *mut c_void, stats: *mut Heap);
+    }
+
+    /// The daemon grew while its Mac was driven. The events move nothing.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn events_leave_nothing_behind() {
+        let mut mac = match MacosBackend::open() {
+            Ok(mac) => mac,
+            Err(e) if std::env::var_os("CI").is_none() => return eprintln!("skipped: {}", e.text),
+            Err(e) => panic!("{}", e.text),
+        };
+        let blocks = || {
+            let mut heap = Heap::default();
+            // SAFETY: no zone means all of them, and the struct is that of `malloc/malloc.h`.
+            unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut heap) };
+            i64::from(heap.blocks)
+        };
+        let mut rt = tokio::runtime::Builder::new_current_thread();
+        rt.on_thread_park(crate::autorelease::drain);
+        let rt = rt.enable_time().build().expect("runtime");
+        let mut round = || {
+            let before = blocks();
+            for _ in 0..500 {
+                mac.apply(InjectOp::Move { dx: 0.0, dy: 0.0 })
+                    .expect("permission");
+                rt.block_on(tokio::time::sleep(Duration::from_millis(1)));
+            }
+            blocks() - before
+        };
+        // Other tests run beside it, so one quiet round is enough. Without the pool each has 1000.
+        let rounds: Vec<_> = (0..5).map(|_| round()).collect();
+        assert!(rounds.iter().any(|grown| *grown < 250), "{rounds:?}");
     }
 }
