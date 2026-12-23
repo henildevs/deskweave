@@ -185,6 +185,14 @@ jobs:
       - run: cargo fmt -p deskweave-ui --check
       - run: cargo clippy -p deskweave-ui --all-targets --locked -- -D warnings
         if: runner.os == 'Linux'
+      # Cargo takes the library from the commit that `Cargo.toml` names. Else a change of vendor/ would count for nothing here.
+      - name: Is vendor/ what is built?
+        if: runner.os == 'Linux'
+        run: |
+          set -o pipefail
+          built=$(cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu |
+            jq -er '.packages[] | select(.name == "icu_segmenter_data") | .manifest_path')
+          diff -r -x README.md vendor/icu_segmenter_data "$(dirname "$built")"
       - run: cargo build --release --locked
         if: runner.os == 'Linux'
       # The pictures are the same on both systems, to the last byte. So only one writes them.
