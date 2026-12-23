@@ -700,7 +700,7 @@ impl Backend {
             Self::Wayland(b) => b.has_ended(),
             #[cfg(target_os = "macos")]
             Self::Macos(_) => false,
-            Self::None { .. } => true,
+            Self::None { .. } => false,
         }
     }
 

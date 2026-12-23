@@ -485,7 +485,8 @@ fn handle_local_change(
 }
 
 fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: ClipboardCmd) {
-    if backend.has_ended() {
+    // What was still waiting when the clipboard was turned off must not come any more.
+    if backend.has_ended() || !sync.borrow().sync_enabled() {
         return;
     }
     match cmd {
@@ -642,6 +643,17 @@ mod tests {
             };
             ctrl.handle_event(offer, &ctx);
             assert_eq!(ctrl.fetches.borrow().contains_key(ID), on);
+        }
+    }
+
+    #[test]
+    fn a_text_that_waited_is_not_put_when_sync_is_off() {
+        let sync = RefCell::new(clipboard::Sync::new(true, false));
+        for on in [false, true] {
+            sync.borrow_mut().set_sync(on);
+            let cmd = ClipboardCmd::Text("phone".to_owned(), "text".to_owned());
+            put(&mut ClipboardBackend::none("test"), &sync, cmd);
+            assert_eq!(sync.borrow().text_from_device(|_| true).is_some(), on);
         }
     }
 

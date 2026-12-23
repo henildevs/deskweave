@@ -315,6 +315,8 @@ impl X11Backend {
                 Ok(Some(Event::SelectionNotify(ev))) => {
                     self.handle_selection_notify(ev);
                 }
+                // Who wants what we own does not have to wait for this.
+                Ok(Some(Event::SelectionRequest(ev))) => self.handle_selection_request(ev),
                 Ok(Some(_)) => {}
                 Ok(None) if self.readable().await => {}
                 _ => return,
@@ -693,8 +695,13 @@ impl X11Backend {
                         true
                     }
                 }
-                Ok(None) => true,
-                Err(_) => true,
+                Ok(None) | Err(_) => {
+                    // This piece is lost, and the rest alone would pass for all of it.
+                    if let Some(ref mut read) = self.incoming {
+                        read.is_other = true;
+                    }
+                    true
+                }
             };
             if done {
                 if let Some(ref mut read) = self.incoming {
