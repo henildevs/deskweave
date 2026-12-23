@@ -229,11 +229,12 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     })
 }
 
-/// Whether macOS has not allowed something yet.
-pub fn waits_for_macos(all: &Value) -> bool {
-    ["why", "captureWhy"]
-        .iter()
-        .any(|why| all["kvm"][why] == "no_permission")
+/// Whether macOS has not allowed something yet, or cannot watch the edge right now, for example while
+/// another user is at the screen. The daemon tries again only when it is asked. Elsewhere that would not
+/// help: there each try can be a question of the desktop, so only the button does it.
+pub fn waits_for_macos(all: &Value, is_mac: bool) -> bool {
+    let (why, capture) = (&all["kvm"]["why"], &all["kvm"]["captureWhy"]);
+    why == "no_permission" || capture == "no_permission" || is_mac && capture == "not_possible"
 }
 
 /// A word of the daemon in the words of the window. One that it does not know: what the daemon said.
@@ -866,10 +867,14 @@ mod tests {
 
     #[test]
     fn either_direction_can_wait_for_macos() {
-        let waits = |kvm: Value| waits_for_macos(&json!({ "kvm": kvm }));
+        let on = |is_mac, kvm: Value| waits_for_macos(&json!({ "kvm": kvm }), is_mac);
+        let waits = |kvm: Value| on(true, kvm);
         assert!(waits(json!({ "why": "no_permission" })));
         assert!(waits(json!({ "captureWhy": "no_permission" })));
         assert!(!waits(json!({ "why": "not_possible", "captureWhy": null })));
+        // The edge can be watched again when the screen is back. Linux is not asked for that.
+        assert!(waits(json!({ "captureWhy": "not_possible" })));
+        assert!(!on(false, json!({ "captureWhy": "not_possible" })));
     }
 
     #[test]

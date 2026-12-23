@@ -433,6 +433,106 @@ fn all_screens_have_one_size_and_stand_in_lines() {
 }
 
 #[test]
+fn who_is_alone_finds_the_way_to_another_device() {
+    for size in SIZES {
+        let c = open("map-1", Theme::Light, size);
+        let heard = c.heard();
+        let button = &c.buttons()[0];
+        assert_eq!(button.0, words::ADD);
+        let ((x, y), name) = (button.1.middle(), Rect::of(&c.by_id("Standing::name")[0]));
+        assert!(near(x, name.middle().0) && button.1.y > name.bottom);
+        c.click(x, y);
+        assert_eq!(heard.take(), ["Add "]);
+        let c = open("map-2", Theme::Light, size);
+        assert!(c.buttons().is_empty(), "{}: there is one already", c.what);
+        // Only a phone is there, or Deskweave does not run.
+        let mut phone = made_up::situation("map-2").unwrap().0;
+        phone.devices.retain(|d| d.id == "phone");
+        let mut away = made_up::situation("map-1").unwrap().0;
+        away.away = true;
+        for known in [phone, away] {
+            let c = open_this("map-1", &known, &Open::Map, Theme::Light, size);
+            assert!(c.buttons().is_empty(), "{}: it leads nowhere new", c.what);
+        }
+    }
+}
+
+/// Also when they were pulled there: the free places need the whole map only as long as one is held.
+#[test]
+fn two_computers_stand_in_the_middle() {
+    for size in SIZES {
+        for place in [Place::Left, Place::Right, Place::Above, Place::Below] {
+            let (mut known, on) = made_up::situation("map-2").unwrap();
+            known.devices[0].place = place;
+            let c = open_this("map-2", &known, &on, Theme::Light, size);
+            let both = || {
+                let two = c.by_id("Standing::glass");
+                assert_eq!(two.len(), 2);
+                [Rect::of(&two[0]), Rect::of(&two[1])]
+            };
+            let ([a, b], line) = (both(), Rect::of(&c.by_id("Map::line")[0]).y);
+            let across = (a.x.min(b.x) + a.right.max(b.right)) / 2.0;
+            assert!(near(across, c.w / 2.0), "{} {place:?}: {across}", c.what);
+            // The name below the lower one belongs to it.
+            let (top, bottom) = (a.y.min(b.y) - 56.0, line - a.bottom.max(b.bottom) - 52.0);
+            assert!(
+                (top - bottom).abs() < 9.0,
+                "{} {place:?}: {top} above, {bottom} below",
+                c.what
+            );
+            // It stays in the hand while the map makes room, and gets the place that is shown.
+            let heard = c.heard();
+            let send = |event| c.app.window().dispatch_event(event);
+            let (x, y) = b.middle();
+            let to = |x, y| WindowEvent::PointerMoved {
+                position: LogicalPosition::new(x, y),
+            };
+            send(to(x, y));
+            send(WindowEvent::PointerPressed {
+                position: LogicalPosition::new(x, y),
+                button: Left,
+            });
+            for i in 1..=3u8 {
+                send(to(x + 8.0 * f32::from(i), y));
+            }
+            let screens = c.by_id("Standing::glass");
+            let held = |e: &ElementHandle| near(Rect::of(e).middle().0, x + 24.0);
+            assert!(
+                screens.iter().any(held),
+                "{} {place:?}: not in the hand",
+                c.what
+            );
+            let spots = ["Left", "Right", "Above", "Below"];
+            let spots = spots.map(|name| c.texts().into_iter().find(|t| t.0 == name));
+            let spots = spots.map(|spot| Rect::of(&spot.expect("each place has its name").1));
+            // Its name stands in the middle of a place, which is as large as a screen.
+            let (w, h) = ((b.right - b.x) / 2.0, (b.bottom - b.y) / 2.0);
+            for spot in &spots {
+                let (x, y) = spot.middle();
+                assert!(
+                    x - w >= -1.0 && x + w <= c.w + 1.0 && y - h >= 55.0 && y + h <= line,
+                    "{} {place:?}: a place at {x}, {y} is not on the map",
+                    c.what
+                );
+            }
+            for (spot, name) in spots.iter().zip(["Left", "Right", "Above", "Below"]) {
+                if name != format!("{place:?}") {
+                    let (x, y) = spot.middle();
+                    send(to(x, y));
+                    let position = LogicalPosition::new(x, y);
+                    send(WindowEvent::PointerReleased {
+                        position,
+                        button: Left,
+                    });
+                    assert_eq!(heard.take(), [format!("mac {name}")], "{}", c.what);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn the_map_keeps_its_distances() {
     each(&[Theme::Light], |c| {
         let screens: Vec<Rect> = c.by_id("Standing::glass").iter().map(Rect::of).collect();
@@ -924,6 +1024,12 @@ fn a_press_answers_only_what_was_asked() {
             ("code", "differs", "No", "Differ "),
             ("waiting", "what", "Cancel", "Cancel "),
             ("looking", "found", "Connect a phone instead", "Phone "),
+            (
+                "not-found",
+                "phone-steps",
+                "Connect a phone instead",
+                "Phone ",
+            ),
             ("what", "there", "Turn on all three", "All mac"),
             ("what", "device", "Let me choose", "Choose mac"),
             ("there", "map-5", "Later", "Done "),
@@ -1247,6 +1353,11 @@ fn a_field_hands_over_its_text_before_the_press() {
             .dispatch_event(WindowEvent::KeyReleased { text });
         assert!(heard.borrow()[0].contains("xy"), "{}", c.what);
         assert_eq!(heard.take()[1..], ["Close "]);
+        // The desktop closes it, for example with Alt+F4.
+        let c = half("edit");
+        let heard = c.heard();
+        deskweave_ui::end_typing(&c.app);
+        assert!(heard.take()[0].contains("xy"), "{}", c.what);
         let c = half("not-found");
         let heard = elsewhere(&c);
         let again = c.buttons().into_iter().find(|b| b.0 == "Try again");

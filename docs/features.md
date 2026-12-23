@@ -250,7 +250,8 @@ the owner or administrator of the computer can allow `deskweaved`. After that, t
 ## Dragging files over the edge
 
 So far only from a Mac, to any computer with Weave. On the Mac: `deskweave allow <device> control drag`, and
-give the other computer its place. On the other one, the Mac needs `be-controlled` and `files`.
+give the other computer its place. On the other one, the Mac needs `be-controlled` and `files`. The window of the Mac offers
+it once, right after connecting, and later as a switch on the page of the device.
 
 Take files or folders in Finder, push them against the edge, and let go on the other computer: they are
 sent to its folder for received files. It is always a copy, and the originals stay where they are. At the
