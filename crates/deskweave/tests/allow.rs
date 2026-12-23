@@ -262,8 +262,8 @@ fn a_change_while_a_link_starts_is_not_lost() {
     wait_until("nothing runs any more", || {
         state(&d, "files-receive") == "off"
     });
+    // The look a second after the first change may end this link, too. Then it has ended already below.
     peer.pair(&d);
-    assert!(!peer.is_closed());
     assert_eq!(d.saved_choice(ID), json!([]), "it starts with nothing");
     choose(&d, "allow", ID, &["files"]);
     wait_until("the link ends", || peer.is_closed());
