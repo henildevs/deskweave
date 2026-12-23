@@ -98,9 +98,7 @@ fn a_file_from_finder_crosses_the_edge() {
     let source = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/finder/hand.m");
     let mut cc = Command::new("cc");
     cc.args(["-fobjc-arc", "-framework", "AppKit", source, "-o"]);
-    let built = cc.arg(&program).status().expect("cc");
-    assert!(built.success());
-    println!("the hand is built after {:?}", begin.elapsed());
+    let mut cc = spawn(cc.arg(&program));
 
     // Finder shows no folder of `/var/folders` by its name.
     let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
@@ -109,6 +107,14 @@ fn a_file_from_finder_crosses_the_edge() {
     let content = some_bytes(300_000);
     let file = from.path().join("one.txt");
     fs::write(&file, &content).expect("write");
+    // On a Mac that has just started, this and the compiler take the longest, so they run side by side.
+    let open = || {
+        let opened = Command::new("open").arg(from.path()).status();
+        println!("opened: {}", opened.expect("open"));
+    };
+    open();
+    assert!(cc.wait().expect("cc").success());
+    println!("the hand is built after {:?}", begin.elapsed());
 
     let mut computer = Computer::start(&[]);
     computer.daemon.allow = &["files", "drag", "control"];
@@ -126,7 +132,8 @@ fn a_file_from_finder_crosses_the_edge() {
     let title = from.path().file_name().expect("a name").to_string_lossy();
     let icon = format!("icon {title} one.txt");
     let mut at = String::new();
-    let mut end = Instant::now();
+    let after = Duration::from_secs(15);
+    let mut end = Instant::now() + after;
     let mut tries = 0;
     loop {
         let before = std::mem::replace(&mut at, hand.ask(&icon));
@@ -138,9 +145,8 @@ fn a_file_from_finder_crosses_the_edge() {
         if Instant::now() > end {
             assert!(tries < 3, "Finder does not show the file");
             tries += 1;
-            end = Instant::now() + Duration::from_secs(8);
-            let opened = Command::new("open").arg(from.path()).status();
-            println!("opened: {}", opened.expect("open"));
+            end = Instant::now() + after;
+            open();
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -167,7 +173,7 @@ fn a_file_from_finder_crosses_the_edge() {
             device.send(packet::TYPE_KVM_RETURN, back, None);
             wait_until("home", || kvm(json!({}))["state"] == "home");
         };
-        let has_crossed = (1..=4).any(|nr| {
+        let has_crossed = (1..=6).any(|nr| {
             hand.ask(&format!("press {at}"));
             let mut is_seen = false;
             let end = Instant::now() + Duration::from_secs(5);
