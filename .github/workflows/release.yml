@@ -1,25 +1,14 @@
-name: release
-run-name: ${{ inputs.draft && 'release, up to a draft' || 'rehearsal of a release' }}
-
-# Builds and tries all files of a release (docs/plan/18a-release.md). By itself it publishes nothing: at most it
-# makes a draft, which nobody can see, and a person publishes that by hand.
-#   gh workflow run release.yml                  rehearsal: everything but the draft, from any branch
-#   gh workflow run release.yml -f draft=true    the same from `main`, and then the draft
-# A pull request cannot start it. Nothing is taken from a cache, and there is no secret.
+name: try
 on:
-  workflow_dispatch:
-    inputs:
-      draft:
-        description: Make a draft release at the end. Only from main. Without it this is a rehearsal.
-        type: boolean
-        default: false
+  push:
+    branches: [try/release]
 
 permissions: {}
 
 # One at a time, on any branch: a second one waits.
 concurrency:
-  group: release
-  cancel-in-progress: false
+  group: try-release
+  cancel-in-progress: true
 
 env:
   # See ci.yml.
@@ -39,13 +28,13 @@ jobs:
       title: ${{ steps.check.outputs.title }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 scripts/release.py --self-test
+      # The branch for trying has no job `draft`, which the test looks at.
       - id: check
         run: python3 scripts/release.py notes.md | tee -a "$GITHUB_OUTPUT"
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          DRAFT: ${{ inputs.draft }}
+          DRAFT: "false"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-notes
@@ -217,74 +206,27 @@ jobs:
           SUMS: ${{ needs.mac.outputs.sums }}
       - run: scripts/try-mac-image.sh image/deskweave-mac-universal.dmg x86_64 arm64
 
-  # The only job that may write. So it gets no code: it does not check out the repository, it builds nothing, and it
-  # starts none of the files. `scripts/release.py --self-test` tries its last step.
-  draft:
-    if: inputs.draft && github.ref == 'refs/heads/main'
-    needs: [check, linux, linux-try, mac, mac-try]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  mac-texts:
+    needs: [mac, mac-try]
+    if: always() && needs.mac.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-linux
-          path: files
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-mac
-          path: files
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          path: image
+      - run: bash mac-texts.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
-          name: release-notes
-      - name: Exactly the three files that were tried
-        shell: bash
-        run: |
-          cd files
-          printf '%s\n' "$LINUX" "$MAC" > SHA256SUMS
-          sha256sum --check --strict SHA256SUMS
-          those="deskweave-linux-x86_64.deb deskweave-linux-x86_64.rpm deskweave-mac-universal.dmg"
-          [ "$(cut -c 67- SHA256SUMS | sort | xargs)" = "$those" ]
-          [ "$(find . -type f ! -name SHA256SUMS -printf '%P\n' | sort | xargs)" = "$those" ]
-        env:
-          LINUX: ${{ needs.linux.outputs.sums }}
-          MAC: ${{ needs.mac.outputs.sums }}
-      # GitHub's public statement that this workflow built these files from this commit.
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: files/*
-      # A draft of an earlier try goes away first, so files of two builds never meet. If something fails here, no
-      # draft is left either. The tag comes into being when somebody publishes the draft.
-      - name: Make the draft
-        shell: bash
-        run: |
-          drafts() {
-            gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
-              --jq '.[] | select(.draft and .tag_name == env.TAG) | .id'
-          }
-          remove_drafts() {
-            local id ids
-            ids=$(drafts)
-            for id in $ids; do gh api --method DELETE "repos/$GH_REPO/releases/$id"; done
-          }
-          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
-          if grep -qxF "refs/tags/$TAG" <<< "$tags"; then
-            echo "::error::$TAG exists already. A release is never changed: raise the version."
-            exit 1
-          fi
-          remove_drafts
-          trap 'remove_drafts' ERR
-          gh release create "$TAG" files/* --draft --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md
-          id=$(drafts)
-          gh api "repos/$GH_REPO/releases/$id/assets" --jq '.[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' |
-            LC_ALL=C sort > there
-          (cd files; sha256sum -- *) | LC_ALL=C sort | diff - there
-          echo "The draft of $TITLE is ready. Only a person can publish it, under \"Releases\"." >> "$GITHUB_STEP_SUMMARY"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: v${{ needs.check.outputs.version }}
-          TITLE: ${{ needs.check.outputs.title }}
+          name: shots-${{ matrix.os }}
+          path: shots
+          retention-days: 3
