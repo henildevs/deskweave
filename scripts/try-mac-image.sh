@@ -1,0 +1,102 @@
+#!/bin/bash
+# Tries a disk image on this Mac: opens it, copies the app out of it, looks at its signature and its parts,
+# starts it, and ends it. From the image itself it must start no daemon.
+# Everything is in a folder of its own, with settings and ports of its own. /Applications is not touched.
+# A file that was not downloaded has no mark of a download, so macOS does not warn here.
+set -euo pipefail
+
+if [ $# -lt 2 ]; then
+  echo "Usage: $0 <image> <x86_64 or arm64, or both: what each program must contain>" >&2
+  exit 2
+fi
+image=$1
+shift
+kinds=$(printf '%s\n' "$@" | sort | xargs)
+
+tmp=$(cd "$(mktemp -d /tmp/dwi.XXXXXX)" && pwd -P)
+volume=""
+no() { echo "error: $*" >&2; exit 1; }
+# limit <seconds> <command>...: macOS has no `timeout`.
+limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
+# Only those that lie in one of our two folders. A Weave that somebody uses here goes on.
+ours() { echo "^($tmp|${volume:-$tmp})/.*/deskweave$1( |\$)"; }
+cleanup() {
+  pkill -KILL -f "$(ours '(d|-ui)')" || true
+  [ -z "$volume" ] || limit 60 hdiutil detach -quiet -force "$volume" || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+export DESKWEAVE_RUNTIME_DIR="$tmp/run" DESKWEAVE_CONFIG_DIR="$tmp/config" DESKWEAVE_DATA_DIR="$tmp/data" \
+  DESKWEAVE_DISCOVERY_TARGETS="" DESKWEAVE_UDP_PORT=17190 DESKWEAVE_MDNS_PORT=15390
+# opens <Weave.app>: like a double click, but with our folders.
+opens() {
+  local name args=()
+  for name in RUNTIME_DIR CONFIG_DIR DATA_DIR DISCOVERY_TARGETS UDP_PORT MDNS_PORT; do
+    args+=(--env "DESKWEAVE_$name=$(printenv "DESKWEAVE_$name")")
+  done
+  limit 60 open -n "${args[@]}" "$1"
+}
+# within <seconds> <what> <command>...
+within() {
+  local end=$((SECONDS + $1)) what=$2
+  shift 2
+  until "$@"; do
+    [ $SECONDS -lt "$end" ] || no "not in time: $what"
+    sleep 0.2
+  done
+}
+runs() { pgrep -f "$(ours "$1")" > /dev/null; }
+gone() { ! runs "$1"; }
+ends() { pkill -f "$(ours "$1")"; within 10 "the end of deskweave$1" gone "$1"; }
+
+limit 60 hdiutil verify -quiet "$image" || no "the image is damaged"
+limit 60 hdiutil attach -nobrowse -readonly -plist "$image" > "$tmp/attached" || no "the image does not open"
+volume=$(sed -n 's,.*<string>\(/Volumes/.*\)</string>.*,\1,p' "$tmp/attached")
+[ -d "$volume" ] || no "the image is not in /Volumes"
+[ "$(readlink "$volume/Applications")" = /Applications ] || no "no way to Applications in the image"
+apps=("$volume"/*.app)
+[ ${#apps[@]} = 1 ] && [ -d "${apps[0]}" ] || no "not one app in the image"
+
+echo "From the image: a window, and no daemon."
+opens "${apps[0]}"
+within 30 "the window from the image" runs -ui
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  sleep 0.5
+  gone d || no "a daemon runs from the image"
+done
+[ ! -e "$tmp/run/ctl.sock" ] || no "a daemon was started from the image"
+runs -ui || no "the window from the image did not stay"
+ends -ui
+
+echo "Copied, as somebody does who drags it to Applications."
+app="$tmp/Applications/$(basename "${apps[0]}")"
+ditto "${apps[0]}" "$app"
+limit 60 hdiutil detach -quiet "$volume" || limit 60 hdiutil detach -quiet -force "$volume" || no "the image does not close"
+volume=""
+codesign --verify --deep --strict --all-architectures "$app" || no "the signature is broken"
+for program in deskweave deskweaved deskweave-ui; do
+  its=$(lipo -archs "$app/Contents/MacOS/$program" | xargs -n 1 | sort | xargs)
+  [ "$its" = "$kinds" ] || no "$program is for \"$its\", not for \"$kinds\""
+  for kind in $kinds; do
+    signed=$(codesign -dv --arch "$kind" "$app/Contents/MacOS/$program" 2>&1)
+    grep -q '^CodeDirectory .*flags=.*(adhoc,runtime)' <<< "$signed" || no "$program for $kind has no hardened runtime"
+  done
+done
+for file in icon.icns copyright.txt licences.txt font-license.txt; do
+  [ -s "$app/Contents/Resources/$file" ] || no "$file is not in the app"
+done
+
+echo "Started: a window, and a daemon that answers."
+cli() { limit 20 "$app/Contents/MacOS/deskweave" "$@"; }
+answers() { cli status > "$tmp/status" 2>&1; }
+opens "$app"
+within 30 "the window" runs -ui
+within 30 "an answer of the daemon" answers
+cat "$tmp/status"
+runs d || no "another daemon answered"
+ends -ui
+answers || no "the daemon ended with its window"
+cli stop || no "the daemon does not end"
+within 10 "the end of the daemon" gone d
+echo "ok: $image"
