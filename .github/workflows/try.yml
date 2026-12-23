@@ -1,0 +1,19 @@
+name: try
+on:
+  push:
+    branches: [try/window-rest]
+permissions:
+  contents: read
+jobs:
+  rest:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    env: { CARGO_PROFILE_WINDOW_LTO: "off", CARGO_PROFILE_WINDOW_CODEGEN_UNITS: "16", CARGO_PROFILE_RELEASE_LTO: "off", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show active-toolchain
+      - run: cargo build -p deskweave-ui --bins --example look --profile window --locked && cp target/window/deskweave-ui new
+      - run: cp old-main.rs crates/deskweave-ui/src/main.rs && cargo build -p deskweave-ui --bins --profile window --locked && cp target/window/deskweave-ui old
+      - run: cargo build --release --locked && cp target/release/deskweave target/release/deskweaved target/window/
+      - run: |
+          for which in old new old new; do cp $which target/window/deskweave-ui; scripts/budget.sh target/window window 2>&1 | sed "s/^/CHECK $which /" || true; done
