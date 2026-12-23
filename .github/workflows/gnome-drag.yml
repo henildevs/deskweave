@@ -24,6 +24,8 @@ jobs:
           dpkg-query -W gnome-shell libmutter-14-0 nautilus libei1 xwayland libgtk-4-1
       - name: Try
         run: exec sh ./run.sh
+        env:
+          ONLY: s0 s1 s2z  # empty: all
       - name: Pictures and full logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -422,7 +422,12 @@ def clean():
     pump(0.15)
 
 
+ONLY = os.environ.get("ONLY", "").split()
+
+
 def run(name, what):
+    if ONLY and name.split()[0] not in ONLY:
+        return
     scene(name)
     try:
         what()
@@ -571,6 +576,42 @@ def s2y():
     lister.ask()
     clean()
     answer("2V", "  and after that: owner", who())
+
+
+def s2z():
+    """How a drag of a program under XWayland ends, and who owns the list then."""
+    seen = dict.fromkeys(("Escape ended it within 1 s", "refused 1 s after a cancelled drag",
+                          "activated at the edge", "release to capture", "over after that release", "dropped later"), 0)
+    owners = []
+    for _ in range(5):
+        start_drag(x11)
+        n = x11.count("drag-end")
+        hand.escape()
+        seen["Escape ended it within 1 s"] += wait("end", lambda: x11.count("drag-end") > n, 1, must=False)
+        mouse.button(False)
+        wait("end", lambda: x11.count("drag-end") > n, 1, must=False)
+        pump(1)
+        owners.append(who())
+        seen["refused 1 s after a cancelled drag"] += lister.ask() is None
+    for _ in range(5):
+        start_drag(x11)
+        n, drops = x11.count("drag-end"), target.count("DROP")
+        edge.ei.seen.clear()
+        seen["activated at the edge"] += edge.push(must=False)
+        lister.ask()
+        mouse.button(False)
+        seen["release to capture"] += "release" in edge.ei.seen
+        pump(0.6)
+        seen["over after that release"] += x11.count("drag-end") > n
+        edge.release()
+        mouse.to(*middle("target"))
+        mouse.button(True)
+        mouse.button(False)
+        pump(0.5)
+        seen["dropped later"] += target.count("DROP") > drops
+        clean()
+    answer("2q", "drags of a program under XWayland, 5 times each", seen)
+    answer("2Q", "  owner 1 s after a cancelled drag", owners)
 
 
 def s9():
@@ -913,6 +954,7 @@ try:
     run("r5 three tries", lambda: rate("3r5", "pushing on: Release and Escape, up to 3 times", 20, three_tries))
     run("s2x answers", s2x)
     run("s2y XWayland", s2y)
+    run("s2z XWayland, how it ends", s2z)
     run("s9 Alt", s9)
 
     scene("Nautilus")
