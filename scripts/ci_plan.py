@@ -94,7 +94,7 @@ def rows(*command):
     if out.returncode:  # not knowing means running everything
         print(f"{command}: {out.stderr}", file=sys.stderr)
         return []
-    return [json.loads(line) for line in out.stdout.splitlines()]
+    return [json.loads(line) for line in out.stdout.split("\n") if line]  # splitlines() knows more line ends
 
 
 def passed_before(env, files):
@@ -179,7 +179,8 @@ def self_test():
         own, other = {"repo": {"full_name": "o/r"}}, {"repo": {"full_name": "x/r"}}
         pulls = [{"number": 1, "head": own}, {"number": 2, "head": other}, {"number": 3, "head": {"repo": None}}]
         names = [("refs/heads/main", "a"), ("refs/pull/1/merge", "b"), ("refs/pull/2/merge", "c"), ("refs/pull/3/merge", "d"),
-                 ("refs/heads/x", "e"), ("refs/pull/2/merge", "f\nrefs/heads/main\tg"), ("refs/pull/2/merge", 'h\n["refs/heads/main","i"]\tj')]
+                 ("refs/heads/x", "e"), ("refs/pull/2/merge", "f\nrefs/heads/main\tg"), ("refs/pull/2/merge", 'h\n["refs/heads/main","i"]\tj'),
+                 ("refs/pull/2/merge", "k\u0085\u2028l")]
 
         def github(**files):
             for name, content in files.items():
@@ -227,7 +228,9 @@ def self_test():
     assert "continue-on-error" not in workflow and workflow.count("|| true") == 1 == workflow.count("always()")
     assert "    if: always()\n" in jobs["all-checks"] and "    if: github.event_name == 'workflow_dispatch'\n" in jobs["macos-arm-tests"]
     assert all(f'wait "${name}" || failed=1\n' in jobs["mac-image"] for name in ["daemon", "licences"])
+    assert '          exit "$failed"\n' in jobs["mac-image"]
     main = "      - if: github.ref == 'refs/heads/main'\n        "
+    assert jobs["all-checks"].index("jq -e") < jobs["all-checks"].index("touch stored")
     assert f"{main}run: touch stored\n{main}uses: actions/cache/save@" in jobs["all-checks"]
     assert jobs["all-checks"].rstrip().endswith("path: stored\n          key: ${{ needs.plan.outputs.stored }}")
     question = re.search(r"jq -e '(.*?)' <<<", jobs["all-checks"], re.S)[1]
