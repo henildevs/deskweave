@@ -157,7 +157,7 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
 - What starts with `http://` or `https://` is a link. After `--`, nothing is a link.
 - If one file is missing, nothing at all is sent.
 - **"Sent" means that all bytes left this computer.** The other device does not confirm that it has
-  saved them.
+  saved them. Only a folder is confirmed: "sent" means that it is saved there.
 - Ctrl-C ends only the display. `deskweave files` shows what is going on, and
   `deskweave files cancel <number>` stops it. With `--no-wait`, the command returns at once.
 - One selection after the other goes to a device; up to 16 more wait. If a file fails, those behind

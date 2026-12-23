@@ -301,6 +301,8 @@ The payload is a row of records. Numbers are little-endian. A name is a `u16` le
   every 1000 files and folders.
 - 30 s of silence from the sender end it. The sender waits up to 5 minutes until the receiver takes more,
   because a slow disk needs long for many small files.
+- **The receiver answers with its own `close_notify`, once the folder has its final name.** The sender waits for that, up
+  to 5 minutes, before it sends anything else. A connection that ends in another way means: not saved.
 - The sender counts all folders of a batch before its first packet. It follows no link in a folder, and leaves
   out what is not a file or folder.
 - Accepted: a `.git` arrives with its configuration, and git runs commands that stand in it. It is like an
