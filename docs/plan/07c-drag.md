@@ -1,7 +1,7 @@
 # 07c: Dragging files over the edge
 
 Revision 2, after a review. Folders are now a plan of their own, `07d-folders.md`, and are built first. Two tries come
-before any code, see "Step 0". The section "GNOME" is open until its try has answered.
+before any code, see "Step 0". Try B, on GNOME, has answered: drags from GNOME are possible. Try A, on a Mac, is open.
 
 ## Goal
 
@@ -76,36 +76,55 @@ permission. Try A5.
 If there is no sign: a transparent window of our own takes the drop at the edge, as any program may. Then no Escape is
 needed, and the end is certain. It runs in a helper for that moment only, as the daemon has no AppKit loop.
 
-## GNOME (open until try B has answered)
+## GNOME
 
-The portal tells that the pointer is at the edge, then motion, keys and buttons, but nothing about a drag. From
-Mutter's source, the same in 46.2 (Ubuntu 24.04), 48.4 and 50.0:
-- **The edge also counts during a drag,** and each event goes to the capture before the drag gets it.
-- **The files can be read.** Mutter offers the drag of a Wayland program to X11 programs as `XdndSelection`. When the
-  drag is over, it still owns the selection, but refuses.
-- **Escape ends the drag without a drop,** if it gets to the drag. While we capture, it comes to us instead.
+The portal tells that the pointer is at the edge, then motion, keys and buttons, but nothing about a drag. Try B showed the
+rest on GNOME Shell 46.0 with Mutter 46.2 (runs 51272557973, 51273939213 and 51274968710 of `try/gnome-drag`):
 
-**The three answers here.** Only a selection that **Mutter** owns counts. An X11 program may keep an old one for hours; that
-is the same as none. Mutter is known by its window: same X client as `_NET_SUPPORTING_WM_CHECK`. Then `TARGETS` is asked:
-refused is "nothing", `text/uri-list` is "files", all else is "anything else".
+| Question | Seen |
+|---|---|
+| Does the edge count during a drag? | yes, for a file, a text and a window. The release comes to the capture then |
+| Can the files be read? | yes, as `XdndSelection`, by an X11 window that is never shown, in about 1 ms, also while we capture. A text answers without `text/uri-list` |
+| And without a drag? | Mutter refuses, also after a drop and during the drag of a window |
+| Does Escape end the drag? | yes: the program is told, nothing is dropped, and Mutter refuses the list about 3 ms later. While we capture, Escape comes to us instead |
+| With a key held? | with Alt it does not end the drag but opens the switcher of windows. Ctrl and Shift do no harm |
+| Drags of a program under XWayland (GTK 4)? | it owns the selection itself, and Escape did not end its drag in 5 of 5. 1 s after a drop or a cancelled drag nobody owned it |
 
-**A fault of today, without files.** This capture never says that a button is held. So a window, a text or a file crosses
-today as a bare pointer, and the drag waits at home for the next click. If the try confirms it, the repair is a change of
-its own in plain `kvm`, before part 2 and useful without it. It must also cover windows, which have no `XdndSelection`, and
-drags of X11 programs. What the capture does see is a release without a press.
+**The three answers here.** Mutter is known by its window: same X client as `_NET_SUPPORTING_WM_CHECK`. If **Mutter** owns the
+selection, `TARGETS` is asked: refused is "nothing", `text/uri-list` is "files", all else is "anything else". If a program
+owns it, its files do not cross: we could not end that drag. No owner is "nothing". A window that is dragged looks like
+"nothing" too; that is for the repair below.
 
-**The order.** "Give back, then Escape" is a race: giving back goes over D-Bus, Escape over another socket, and the pointer
-is 1 pixel inside and still pushed, so the edge captures again at once. The try measures these, each many times and
-with the hand pushing on:
+**The order.** Giving back goes over D-Bus, Escape over another socket, and the hand still pushes, so the edge can capture
+again before Escape is there. Measured with motion every 2 ms:
 
-| Order | Why it could be sound | What it needs |
-|---|---|---|
-| a. Give back, a step inwards, Escape; both on one socket | the pointer is away from the edge when Escape comes | nothing new |
-| b. Give back with a place further inside (`cursor_position` of `Release`) | one call for both | our own capture (#59); today's library picks the place |
-| c. `Disable` the capture, Escape, `Enable` it | no edge can capture meanwhile | the same |
+| Order | The drag ended |
+|---|---|
+| Give back 1 pixel inside, as today, then Escape | 17 of 40. In the others the Escape came to us |
+| The same, with a step of 100 pixels inwards on the socket of the Escape | 32 of 40 |
+| The same, up to three times | 40 of 40, but mostly only after 100 ms, up to 206 |
+| `Disable` the capture, Escape, `Enable` it | 30 of 30, but the capture then gets no motion and no buttons any more |
+| **Give back 200 pixels inside, then Escape** | **60 of 60**, 20 of them with 30 pixels every 2 ms. The next crossing and the release worked each time |
+| No Escape (counter-check) | 0 of 10, and the file was dropped at home |
 
-In each the list is asked again: only when Mutter refuses it has the drag ended. If our capture sees the Escape, it was
-too early. **If none is sound every time, drags from GNOME fall away,** and "Send files" and the menu stay the way.
+So the order is:
+1. Is Alt held? Then it does not cross. Is the owner Mutter, and are there files?
+2. `Release` with a `cursor_position` 200 pixels inside the edge.
+3. Escape.
+4. Ask for the list until Mutter refuses it, 100 ms at most. **Not refused, or our capture saw the Escape: the pointer stays
+   at home and nothing is sent.**
+5. Cross with the next motion that reaches the edge.
+
+Never `Disable` and `Enable`. Today's library always gives back 1 pixel inside, so this needs our own capture (#59).
+
+**A fault of today, without files.** This capture never says that a button is held. So a window, a text or a file crosses as a
+bare pointer, and the drag hangs at home until the next click, which drops it: 5 of 5 files, 5 of 5 texts, 3 of 3 windows, and
+Nautilus moved the file. The repair is a change of its own in plain `kvm`, before part 2 and useful without it. It must also
+cover windows, which have no `XdndSelection`, and drags of X11 programs.
+
+**Still open, for a try by hand:** the same through the portal, as the try spoke to Mutter directly and one more hop can make the
+race worse; a real mouse and a touchpad, as the input was simulated; how the jump of 200 pixels looks; the button let go
+in the 3 ms before Escape, which should be an ordinary drop at home; newer versions of GNOME; programs with Qt, and browsers.
 
 Escape goes out through what injects input when this computer is controlled. So a drag crosses only **if some device may
 also control this computer** (`kvm-receive`). Else the window says so (`drag_needs_control`); we do not ask for it.
@@ -129,8 +148,7 @@ Swift program that prints how its drag ended. A second one prints each key that 
 5. **What tells that the drag has ended?** Log every 5 ms, with Escape, a drop, and Escape ignored: windows at the level of
    drags, the pasteboard, the button. How long after Escape does the sign come?
 
-**B. GNOME Shell 46 without a screen** on GitHub's Ubuntu (branch `try/gnome-drag`): the capture during a drag; the list and
-its time to answer; text and X11 drags, and what they leave behind; the orders above, counted; the held window.
+**B. GNOME Shell 46 without a screen** on GitHub's Ubuntu (branch `try/gnome-drag`): **done**, the answers are under "GNOME".
 
 | Answer | What follows |
 |---|---|
@@ -138,8 +156,8 @@ its time to answer; text and X11 drags, and what they leave behind; the orders a
 | A1 no, or A5 without a sign | our own window. One PR more, before part 1 |
 | A2 no | the daemon reads the count with each press of the button at home, one wake-up for each click |
 | A4 yes | it reads the list only when the push is complete, and the documentation says what is asked |
-| B: no order is sound, or the list cannot be read | no drags from GNOME, part 2 falls away |
-| B: a held window or file crosses | the repair in plain `kvm` first |
+| B: one order is sound, and the list can be read | part 2 stays, with our own capture (#59) |
+| B: a held window, text or file crosses and hangs | the repair in plain `kvm` first |
 
 ## The parts
 
@@ -158,10 +176,10 @@ Each is one PR and usable by itself. The numbers are changed lines without tests
   `words.rs`, the test list in `answers.rs` and `06-window.md`: `too_many`, `drag_keys`, `drag_no_end`, `drag_no_file`. The
   others are there (`is_folder`, `cannot_read`, `peer_refused`). The switch in the window.
 
-**Part 2: from GNOME (about 350), if the try allows it.** `kvm/x_drag.rs` (new) asks for `XdndSelection` with `x11rb`, outside the
+**Part 2: from GNOME (about 350).** It needs our own capture (#59). `kvm/x_drag.rs` (new) asks for `XdndSelection` with `x11rb`, outside the
 loop of the daemon: it goes on while the answer is on its way. At most 4 MiB, 100 ms, only `file:` addresses of this
 computer. One connection while the feature runs: silent, but it keeps XWayland running, as our clipboard does.
-`kvm/sending.rs`: the first report of a push asks, then the order that won. Escape is an `InjectOp` of ours. One new word, `drag_needs_control`.
+`kvm/sending.rs`: the first report of a push asks, then the order under "GNOME". Escape is an `InjectOp` of ours. One new word, `drag_needs_control`.
 
 **Part 3: the other computer says what happens (about 200).** Linux: one pop-up when files come in; the same one changes when
 they have arrived, or says why not. "Show in folder" asks `org.freedesktop.FileManager1`. It needs `icon`, which has the code
