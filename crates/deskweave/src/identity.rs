@@ -71,6 +71,8 @@ pub struct KvmConfig {
     /// Edge to device ID.
     pub neighbours: BTreeMap<String, String>,
     pub cross_modifier: String,
+    /// Control and Command (Super) change places in what another computer types here.
+    pub swap_control: bool,
 }
 
 impl Default for KvmConfig {
@@ -80,6 +82,7 @@ impl Default for KvmConfig {
             send: false,
             neighbours: BTreeMap::new(),
             cross_modifier: "none".to_owned(),
+            swap_control: false,
         }
     }
 }

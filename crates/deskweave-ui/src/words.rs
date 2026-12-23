@@ -532,6 +532,12 @@ pub const AT_LOGIN: &str = "When you log in";
 pub const ICON: &str = "Icon in the panel";
 pub const ICON_SHOWS: &str = "Shows where your pointer is";
 pub const NO_PANEL: &str = "This desktop shows no such icons";
+pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
+    "Swap Control and Command"
+} else {
+    "Swap Ctrl and Super"
+};
+pub const FROM_OTHERS: &str = "When another computer types here";
 pub const KEYS: &str = "Keys and help";
 pub const HELP: &str = "Help";
 #[cfg(not(target_os = "macos"))]

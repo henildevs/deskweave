@@ -437,6 +437,32 @@ fn the_places_change_together_or_not_at_all() {
     assert!(!saved.contains(one), "{saved}");
 }
 
+#[cfg(feature = "kvm")]
+#[test]
+fn control_and_command_change_places_and_stay_so() {
+    let mut daemon = DaemonGuard::start(DaemonOptions::default());
+    let set = |daemon: &DaemonGuard, args: Value| call(daemon, "kvm", args);
+    assert_eq!(set(&daemon, json!({})).expect("kvm")["swapControl"], false);
+    set(&daemon, json!({ "swapControl": "on" })).expect_err("no switch");
+    let out = daemon.run_cli(&["kvm", "swap-control", "on"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("change places"),
+        "{text}"
+    );
+    daemon.stop();
+    let tmp = std::mem::replace(&mut daemon.tmp, DaemonGuard::new_temp());
+    let daemon = DaemonGuard::start_in(tmp, as_it_was());
+    assert_eq!(set(&daemon, json!({})).expect("kvm")["swapControl"], true);
+    assert!(
+        daemon
+            .run_cli(&["kvm", "swap-control", "off"])
+            .status
+            .success()
+    );
+    assert_eq!(set(&daemon, json!({})).expect("kvm")["swapControl"], false);
+}
+
 /// For a start that keeps `config.json`.
 fn as_it_was() -> DaemonOptions {
     DaemonOptions {

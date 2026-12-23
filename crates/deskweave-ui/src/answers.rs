@@ -430,6 +430,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             .map_or(Theme::System, |i| THEMES[i]),
         at_login: settings["startAtLogin"].as_bool(),
         icon: settings["icon"].as_bool(),
+        swap_control: kvm["swapControl"].as_bool(),
         no_panel: settings["iconShown"] == false,
         paused: is_paused,
         pointer: match kvm["state"].as_str() {
@@ -866,6 +867,10 @@ mod tests {
         assert_eq!(known(&all, NOW).at_login, None);
         all["settings"]["startAtLogin"] = json!(false);
         assert_eq!(known(&all, NOW).at_login, Some(false));
+        for (said, shown) in [(Value::Null, None), (json!(true), Some(true))] {
+            all["kvm"]["swapControl"] = said;
+            assert_eq!(known(&all, NOW).swap_control, shown);
+        }
     }
 
     #[test]

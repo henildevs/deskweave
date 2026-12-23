@@ -1183,6 +1183,10 @@ impl Desk {
                 let on = self.known().icon != Some(true);
                 self.set("settings", json!({ "icon": on }));
             }
+            Act::SwapControl => {
+                let on = self.known().swap_control != Some(true);
+                self.set("kvm", json!({ "swapControl": on }));
+            }
         }
     }
 
@@ -1840,6 +1844,13 @@ mod tests {
                 "",
                 "settings",
                 json!({ "icon": false }),
+            ),
+            (
+                &Open::Settings,
+                Act::SwapControl,
+                "",
+                "kvm",
+                json!({ "swapControl": true }),
             ),
             (
                 &Open::Settings,
