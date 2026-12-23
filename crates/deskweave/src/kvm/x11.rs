@@ -12,7 +12,7 @@ use x11rb::protocol::xtest;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::crossing::entry_point;
+use super::crossing::landing_point;
 use super::receiver::{
     Edge, InjectOp, ScreenRect, ScrollAccum, evdev_button_to_x11, evdev_key_to_x11,
 };
@@ -45,22 +45,6 @@ pub(super) fn monitors(conn: &RustConnection, root: Window, screen: ScreenRect) 
         monitors.push(screen);
     }
     monitors
-}
-
-/// Where the pointer goes when it comes in at `position` of `edge`: 1 pixel inside, so that
-/// nothing that lies in wait at the edge itself notices it.
-pub(super) fn landing_point(
-    monitors: &[ScreenRect],
-    edge: Edge,
-    position: f64,
-) -> Option<(i32, i32)> {
-    let (x, y) = entry_point(monitors, edge, position)?;
-    Some(match edge {
-        Edge::Left => (x + 1, y),
-        Edge::Right => (x - 1, y),
-        Edge::Top => (x, y + 1),
-        Edge::Bottom => (x, y - 1),
-    })
 }
 
 pub struct X11Backend {
@@ -192,6 +176,8 @@ impl X11Backend {
                 };
                 self.fake(event, key, x11rb::NONE, 0, 0)?;
             }
+            // The X server repeats a held key itself.
+            InjectOp::KeyRepeat { .. } => {}
             InjectOp::Scroll { axis, v120 } => {
                 let clicks = self.scroll.add_v120(axis, v120);
                 self.wheel_clicks(&clicks)?;
