@@ -1601,7 +1601,8 @@ impl Hands {
     fn cross(&self, peer: &mut PairedPeer, (width, height): (f64, f64)) -> u64 {
         let at = (width - 1.0, height / 4.0);
         self.moved((width - 40.0, at.1), (-1, 0));
-        for _ in 0..20 {
+        // Long enough to cross, and not much longer: the peer has one second to answer.
+        for _ in 0..12 {
             self.moved(at, (30, 0));
         }
         let enter = peer.next_kvm();
@@ -1698,8 +1699,7 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
 
     let route = hands.cross(&mut peer, screen);
     let status = get_kvm_status(&daemon);
-    let log = daemon.stderr_text();
-    assert_eq!(status["state"], "driving", "{status}\n{log}");
+    assert_eq!(status["state"], "driving", "{status}");
     // Each event made by a program says where the pointer is, unlike those of a mouse. The daemon
     // looks every 100 ms and puts it back.
     wait_until("the pointer is held in the middle", || {

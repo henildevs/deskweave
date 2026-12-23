@@ -395,6 +395,9 @@ impl Drop for DaemonGuard {
         if let Some(h) = self.stderr_thread.take() {
             let _ = h.join();
         }
+        if std::thread::panicking() {
+            eprintln!("the log of the daemon:\n{}", self.stderr_text());
+        }
     }
 }
 

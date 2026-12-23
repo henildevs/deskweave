@@ -12,13 +12,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup show active-toolchain
       - run: cargo test --test kvm --locked --no-run
-      - name: many times, the second half with a busy processor
+      - name: quiet, then 2, 4 and 6 programs that take a whole processor
         run: |
-          export DESKWEAVE_TEST_KVM=macos; end=$((SECONDS + 660)); n=0; bad=0
-          while [ $SECONDS -lt $end ]; do
-            n=$((n + 1))
-            if [ $n = 16 ]; then for _ in 1 2 3 4 5 6; do yes > /dev/null & done; fi
-            s=$SECONDS
-            if cargo test -q --test kvm --locked kvm_macos_drives -- --nocapture --test-threads=1 > out.txt 2>&1; then echo "TRY $n ok $((SECONDS - s)) s"
-            else bad=$((bad + 1)); echo "TRY $n BAD $((SECONDS - s)) s"; grep -vE "^$|running|warning" out.txt | cut -c1-400 | sed 's/^/LOG /' | tail -40; fi
-          done; echo "TRY total $n, bad $bad"
+          export DESKWEAVE_TEST_KVM=macos; sysctl -n hw.ncpu
+          for busy in 0 2 4 6; do
+            for _ in $(seq $busy); do yes > /dev/null & done
+            end=$((SECONDS + 130)); ok=0; bad=0
+            while [ $SECONDS -lt $end ] && [ $bad -lt 14 ]; do
+              if cargo test -q --test kvm --locked kvm_macos_drives -- --nocapture --test-threads=1 > out.txt 2>&1; then ok=$((ok + 1))
+              else bad=$((bad + 1)); echo "WHY $busy: $(grep -oE "tests/kvm.rs:[0-9]+" out.txt | head -1) | $(grep -E "pointer is back|macOS|WARN.*kvm|ERROR" out.txt | sed 's/.*\] //' | cut -c1-150 | tr '\n' ';')"; fi
+            done
+            echo "SUM busy=$busy ok=$ok bad=$bad"; killall yes 2>/dev/null || true
+          done
