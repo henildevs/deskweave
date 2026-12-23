@@ -10,7 +10,8 @@ mod real;
 
 use answers::{EDGES, TONES, entries, entry};
 use daemon::{Answers, Away, News, No, Steps};
-use deskweave_ui::{App, Do, Drag, Look, ask_who_is_under, show, state::*, window, words as w};
+use deskweave_ui::{App, Do, Drag, Look, ask_who_is_under, end_typing, show};
+use deskweave_ui::{state::*, window, words as w};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
@@ -271,7 +272,7 @@ fn open() -> Result<App, slint::PlatformError> {
                 if desk.all["files"]["why"] == "folder_missing" {
                     desk.look_at("files");
                 }
-                if answers::waits_for_macos(&desk.all) {
+                if desk.waits_for_macos() {
                     desk.look_at("kvm");
                 }
             }),
@@ -279,7 +280,12 @@ fn open() -> Result<App, slint::PlatformError> {
         }
         EventResult::Propagate
     });
-    app.window().on_close_requested(|| {
+    let weak = app.as_weak();
+    // Alt+F4, or the menu of the desktop.
+    app.window().on_close_requested(move || {
+        if let Some(app) = weak.upgrade() {
+            end_typing(&app);
+        }
         quit();
         slint::CloseRequestResponse::HideWindow
     });
@@ -714,6 +720,10 @@ impl Desk {
         }
     }
 
+    fn waits_for_macos(&self) -> bool {
+        answers::waits_for_macos(&self.all, cfg!(target_os = "macos"))
+    }
+
     fn take(&mut self, Answers(asked, answers): Answers) {
         let side = |open: &Open| !matches!(open, Open::Pair(_));
         let id = opened(&self.open);
@@ -750,7 +760,7 @@ impl Desk {
             }
         }
         // The switch is in the settings of macOS, and nobody tells when it is turned.
-        if answers::waits_for_macos(&self.all) && !self.asks_again {
+        if self.waits_for_macos() && !self.asks_again {
             self.asks_again = true;
             later(ASK_AGAIN, |desk| {
                 desk.asks_again = false;
@@ -786,6 +796,14 @@ impl Desk {
             self.say(w::CHANGED.into());
         }
         self.all["notifications"]["items"] = messages;
+        // It was opened while its phone was away, or before the phone took an answer. Now it does.
+        if let Open::Message(open) = &mut self.open
+            && !open.can_reply
+            && answers::message(&self.all, |m| m["version"] == open.version)
+                .is_some_and(|now| now.can_reply)
+        {
+            open.can_reply = true;
+        }
         if self.known().devices.iter().all(|d| d.copied.is_empty()) {
             self.hide();
         }
@@ -2248,6 +2266,17 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_works_also_while_connecting() {
+        let mut desk = beside();
+        desk.open = Open::Pair(Step::What(other_one()));
+        desk.act(Act::Choice, "drag on");
+        let args = json!({ "id": "b", "features": ["drag"] });
+        assert_eq!(desk.tried, [("allow", args)]);
+        answer(&mut desk, Ok(json!({})));
+        assert!(matches!(desk.open, Open::Pair(Step::What(_))));
+    }
+
+    #[test]
     fn a_refused_switch_says_so() {
         let mut desk = beside();
         desk.act(Act::Choice, "clipboard off");
@@ -3419,6 +3448,44 @@ mod tests {
         open_the_message(&mut desk);
         desk.act(Act::Name, typed);
         desk
+    }
+    #[test]
+    fn a_message_can_be_answered_when_its_phone_is_back() {
+        let mut desk = with_a_message("");
+        let phone = |desk: &mut Desk, here: bool| {
+            desk.all["devices"]["devices"][1]["connected"] = json!(here);
+            let mut same = item("v2", "At eight?");
+            same["canReply"] = json!(here);
+            news(desk, vec![same]);
+        };
+        phone(&mut desk, false);
+        let message = desk.known().devices[1].message.clone();
+        desk.open = Open::Message(message.expect("it is still there"));
+        let page = seen(&desk);
+        assert!(page.lines.is_empty() && page.said.problem.title == w::NOT_HERE);
+        phone(&mut desk, true);
+        let page = seen(&desk);
+        assert_eq!(page.lines[0].name, w::YOUR_ANSWER);
+        assert!(page.presses[0].text == w::SEND_IT && page.said.problem.title.is_empty());
+        // Away again, maybe while somebody types: everything stays as it is.
+        phone(&mut desk, false);
+        let page = seen(&desk);
+        assert_eq!(page.lines[0].name, w::YOUR_ANSWER);
+        assert!(page.theirs.len() == 1 && page.said.problem.title.is_empty());
+        // One that only tells something waits for nothing.
+        let Open::Message(open) = &mut desk.open else {
+            panic!("no message");
+        };
+        (open.can_reply, open.buttons) = (false, Vec::new());
+        assert!(seen(&desk).said.problem.title.is_empty());
+        // Another text is another message: it says so when something is pressed.
+        let mut desk = with_a_message("");
+        let Open::Message(open) = &mut desk.open else {
+            panic!("no message");
+        };
+        open.can_reply = false;
+        news(&mut desk, vec![item("v3", "At nine?")]);
+        assert!(seen(&desk).lines.is_empty());
     }
     fn open_the_message(desk: &mut Desk) {
         let press = &seen(desk).messages[0].press;
