@@ -470,7 +470,7 @@ fn a_file_arrives_with_its_time_and_without_execute_bits() {
         );
         let mark = String::from_utf8_lossy(&out.stdout);
         assert!(
-            mark.starts_with("0081;") && mark.contains(";Deskweave;"),
+            mark.starts_with("0081;") && mark.contains(";Weave;"),
             "{mark}"
         );
     }
@@ -1614,7 +1614,10 @@ fn file_managers_get_an_entry_for_each_paired_device() {
     let scripts = tmp.join(".local/share/nautilus/scripts");
     fs::create_dir_all(&scripts).expect("mkdir");
     fs::write(scripts.join("mine"), "").expect("write");
-    let entry = "Send to Phone (Deskweave)";
+    // An older version made this one.
+    let old = scripts.join("Send to Phone (Deskweave)");
+    fs::write(old, "#!/bin/sh\n# Made by Deskweave\n").expect("write");
+    let entry = "Send to Phone (Weave)";
     let have = |expected: &[&str]| {
         wait_until("the entries", || names_in(&scripts) == expected);
     };
@@ -1645,23 +1648,23 @@ fn file_managers_get_an_entry_for_each_paired_device() {
 
     let id = "1".repeat(32);
     let old = RawLinkPeer::connect_and_pair(&computer.daemon, &id, "Old");
-    have(&["Send to Old (Deskweave)", "mine"]);
+    have(&["Send to Old (Weave)", "mine"]);
     let key = (old.cert_der.clone(), old.key_der.clone_key());
     drop(old);
     let same = "00".to_owned() + &"2".repeat(30);
     let _same = RawLinkPeer::connect_and_pair(&computer.daemon, &same, "Old");
-    let label = |id: &str| format!("Send to Old {id} (Deskweave)");
+    let label = |id: &str| format!("Send to Old {id} (Weave)");
     have(&[&label(&same), &label(&id), "mine"]);
     let script = fs::read_to_string(scripts.join(label(&id)));
     assert!(script.expect("read").contains(&format!("--no-wait {id} ")));
     computer.cli(&["unpair", &same]);
     thread::sleep(Duration::from_millis(600));
     let _renamed = RawLinkPeer::connect(&computer.daemon, &id, "New", common::capabilities(), key);
-    have(&["Send to New (Deskweave)", "mine"]);
+    have(&["Send to New (Weave)", "mine"]);
     let args = json!({ "id": id, "label": "Mine" });
     let args = args.as_object().expect("an object").clone();
     assert!(computer.daemon.ipc_call("device", args).ok);
-    have(&["Send to Mine (Deskweave)", "mine"]);
+    have(&["Send to Mine (Weave)", "mine"]);
 }
 
 /// A slow connection is fine, a silent one is not.
@@ -2014,7 +2017,7 @@ fn entries_go_where_the_desktop_keeps_its_files() {
     let _phone = computer.device(0);
     for dir in [data + "/nautilus/scripts", config + "/caja/scripts"] {
         wait_until("the entry", || {
-            names_in(Path::new(&dir)) == ["Send to Phone (Deskweave)"]
+            names_in(Path::new(&dir)) == ["Send to Phone (Weave)"]
         });
     }
 }

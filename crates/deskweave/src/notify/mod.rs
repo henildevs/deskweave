@@ -69,8 +69,9 @@ const STOP_WAIT: Duration = Duration::from_secs(4);
 /// This long after its link began, a phone is asked again. After twice that, what it did not list
 /// is gone there too.
 const SYNC_STEP: Duration = Duration::from_secs(5);
-/// The app name of our own pop-ups, which another program may send back to us.
-const OWN_APP: &str = "Deskweave";
+/// The app names of our own pop-ups, which another program may send back to us: this version's, and that
+/// of an older one on the other computer.
+const OWN_APPS: [&str; 2] = [deskweave_core::name!(), deskweave_core::name::OLD_NAME];
 
 struct Entry {
     /// Our number for it.
@@ -283,7 +284,7 @@ impl Store {
         let at = self.entries.iter().position(known);
         let field = |name| packet.body_str(name).unwrap_or_default();
         let app = clean::line(field("appName"), MAX_APP);
-        if app == OWN_APP {
+        if OWN_APPS.contains(&app.as_str()) {
             debug!("notifications: ignoring our own, sent back by {device}");
             return None;
         }
@@ -1185,10 +1186,12 @@ mod tests {
     #[test]
     fn our_own_pop_up_is_not_taken_back() {
         for (app, kept) in [
+            ("Weave", false),
+            (" We\u{200b}ave ", false),
+            // An older version on the other computer.
             ("Deskweave", false),
-            (" Desk\u{200b}weave ", false),
             ("WhatsApp", true),
-            ("Deskweave Notes", true),
+            ("Weave Notes", true),
         ] {
             let store = after(&[json!({ "id": "a", "appName": app })]);
             assert_eq!(!store.entries.is_empty(), kept, "{app:?}");

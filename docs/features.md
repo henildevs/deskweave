@@ -23,10 +23,10 @@ deskweave feature off files                     # no device may use it any more
 - A device that is offline can be changed too.
 - Each `allow` and `deny` says what the device may use now. `deskweave devices` says it for every
   paired device.
-- After pairing, Deskweave offers only what fits the kind of device: phone or computer. Everything
+- After pairing, Weave offers only what fits the kind of device: phone or computer. Everything
   is offered for any other kind. This is only a proposal: you can allow every word to every device.
 - `allow` tells you if the other device does not allow it yet, as far as it can see that. If the
-  other one is a computer with Deskweave, it also tells you the word to type there: for `control`
+  other one is a computer with Weave, it also tells you the word to type there: for `control`
   that is `be-controlled`, and the other way round.
 - With a phone, copied text goes to it by itself. To send text from it, tap "Send clipboard" in the
   KDE Connect app.
@@ -101,7 +101,7 @@ Its picture tells how things are: nobody is here, connected, the pointer is on a
 another computer uses this one, something is on its way, or turned off for now. The menu says the
 same in words. There you can bring the pointer back, stop what is being sent or received, turn
 everything off for now and on again, open the window, and quit. After you quit, no device can reach
-this computer until Deskweave starts again.
+this computer until Weave starts again.
 
 When a device wants to connect, a pop-up says how it calls itself. Anybody can choose any name, so
 the pop-up has no "yes": compare the code first. At most one comes in 10 seconds.
@@ -113,13 +113,13 @@ switch on: the icon comes as soon as there is a panel for it. On a Mac there is 
 
 ## Starting when you log in
 
-`deskweave login on` starts Deskweave each time you log in, `deskweave login off` ends that, and
+`deskweave login on` starts Weave each time you log in, `deskweave login off` ends that, and
 `deskweave login` shows how it is. This changes one file and nothing else, and counts from the next login:
 
 - Linux: `~/.config/autostart/deskweave.desktop`
 - macOS: `~/Library/LaunchAgents/io.github.henildevs.deskweave.plist`
 
-It is "on" only if the file starts the copy of Deskweave that runs now. So after you have moved the
+It is "on" only if the file starts the copy of Weave that runs now. So after you have moved the
 program, turn it on again. This is no feature, so the policy file below does not lock it.
 
 Some places are refused, and the answer says so. On a Mac: a copy that runs from a disk image, move it to
@@ -162,7 +162,7 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
   `deskweave files cancel <number>` stops it. With `--no-wait`, the command returns at once.
 - One selection after the other goes to a device; up to 16 more wait. If a file fails, those behind
   it in the same selection are not sent.
-- On Linux, each device that may use `files` also gets an entry `Send to <name> (Deskweave)`
+- On Linux, each device that may use `files` also gets an entry `Send to <name> (Weave)`
   in Files (under Scripts), Caja (Scripts), Nemo and Dolphin, if they are installed. Taking `files` away removes
   the entry. Only files with the line `# Made by Deskweave` are ever changed or removed. An error
   is not shown there; `deskweave files` lists transfers that failed.
@@ -174,7 +174,7 @@ In the window, open the device and press "Send files" or "Send a folder", or dro
 ### Whole folders
 
 `deskweave send "My laptop" Photos` sends the folder with all that is in it. That works between computers
-that both have Deskweave, in a version that knows folders. KDE Connect cannot take folders, so for a phone
+that both have Weave, in a version that knows folders. KDE Connect cannot take folders, so for a phone
 the command says so, and nothing is sent. The window has no "Send a folder" there. Choose the files in it instead.
 
 - It arrives complete or not at all. If something breaks off, nothing of it is left on the other side.
@@ -216,9 +216,11 @@ Good to know:
 
 - What the notifications say is kept in memory only, at most 50 for each device, and is never
   written to a file or a log. Taking it away, or unpairing the phone, forgets them at once. Their
-  icons are files in Deskweave's runtime folder, and go with them. Icons can be missing for what
+  icons are files in Weave's runtime folder, and go with them. Icons can be missing for what
   the phone showed before you allowed this.
 - What the lock screen shows is a setting of your desktop.
+- Notifications of an app that is called exactly `Weave`, or `Deskweave`, are left out: they count as
+  our own pop-ups, sent back by the other device.
 - `deskweave notifications` says after `pop-ups:` if they do not work, and why.
 - Many at once: each device can show 5 pop-ups and then one each second. The others are in the list.
 - When only a detail changes, like the progress of a download, the pop-up on screen changes too.
@@ -239,7 +241,7 @@ allow it to the other one, and the word brings the images. On the computer that 
 
 An image or a file is fetched from the computer that sends it. If a firewall there blocks incoming
 connections, it does not arrive. Text, pairing, and mouse and keyboard still work if that computer
-made the connection. Deskweave does not change firewall settings and does not go around them: only
+made the connection. Weave does not change firewall settings and does not go around them: only
 the owner or administrator of the computer can allow `deskweaved`. After that, type
 `deskweave refresh` there: the computers then look for each other again.
 
@@ -247,7 +249,7 @@ the owner or administrator of the computer can allow `deskweaved`. After that, t
 
 1. Pair the two computers.
 2. On the computer that you want to drive: `deskweave allow <device> be-controlled`, where
-   `<device>` is the name of the one with the mouse. A Mac asks whether Deskweave may control it.
+   `<device>` is the name of the one with the mouse. A Mac asks whether Weave may control it.
    Turn it on in the settings that open, then type the same command again.
 3. On the computer with the mouse: `deskweave allow <device> control`, and
    `deskweave kvm place <device> right` (or `left`, `top`, `bottom`), where `<device>` is the name of
@@ -269,7 +271,7 @@ On Wayland, Scroll Lock works only while the pointer is on the other computer.
 
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the
 desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:
-when the first device gets it, and when Deskweave starts.
+when the first device gets it, and when Weave starts.
 
 On GNOME, a file, a text or a window that you drag against the edge stays on this computer. The
 pointer may cross for a moment, and comes back when you let go. For that, allow `be-controlled` too,
@@ -277,7 +279,7 @@ for at least one device: without it, what you let go at the edge can hang on the
 next click. On other Wayland desktops this can happen in any case.
 
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
-`control`, `alt`, `shift` or `super`, and restart Deskweave.
+`control`, `alt`, `shift` or `super`, and restart Weave.
 
 If Control and Command (on Linux Ctrl and Super) lie where you do not expect them when another
 computer types here, let them change places: in the settings of the window, or with
@@ -286,7 +288,7 @@ computer.
 
 ## For administrators: locking features off
 
-Create this file as root. Deskweave reads it when it starts, so restart it after a change.
+Create this file as root. Weave reads it when it starts, so restart it after a change.
 
 - Linux: `/etc/deskweave/policy.json`
 - macOS: `/Library/Application Support/Deskweave/policy.json`
@@ -308,7 +310,7 @@ Create this file as root. Deskweave reads it when it starts, so restart it after
   can be taken away from a device, but not allowed.
 
 A policy binds the installed program. Somebody who may run other programs can run another build of
-Deskweave, or start this one in a sandbox that hides the file, unless you also control which
+Weave, or start this one in a sandbox that hides the file, unless you also control which
 programs may run.
 
 ## Leaving features out of the program

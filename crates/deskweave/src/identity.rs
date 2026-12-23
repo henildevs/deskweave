@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use deskweave_core::name;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::{fsutil, packet, tls};
 
 pub const DEVICE_TYPE: &str = "desktop";
-const DEFAULT_DEVICE_NAME: &str = "Deskweave";
+const DEFAULT_DEVICE_NAME: &str = name!();
 const DAY_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Debug)]
@@ -373,7 +374,13 @@ pub fn save_section(
     // over it.
     if let Some(file) = &config.unread {
         return Err(IdentityError(format!(
-            "{} could not be read when Deskweave started. Repair or delete it, then start Deskweave again",
+            concat!(
+                "{} could not be read when ",
+                name!(),
+                " started. Repair or delete it, then start ",
+                name!(),
+                " again"
+            ),
             file.display()
         )));
     }
