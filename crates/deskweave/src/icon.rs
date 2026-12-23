@@ -328,15 +328,10 @@ async fn show(
         let again = icon.view.again;
         let look = async {
             tokio::time::sleep_until(next_look.into()).await;
-            let again = async {
-                match again {
-                    Some(at) => tokio::time::sleep_until(at.into()).await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                _ = changed.changed() => {}
-                () = again => {}
+            let change = changed.changed();
+            match again {
+                Some(at) => _ = tokio::time::timeout_at(at.into(), change).await,
+                None => _ = change.await,
             }
         };
         let turn = [icon.next_request(), icon.next_note()];
