@@ -177,9 +177,25 @@ headless outputs, a spare XRandR output on X11, `CGVirtualDisplay` on macOS.
 - Tests: `web-i18n.js`, `web-usbc.js`. This milestone uses Playwright.
 
 ### 18 Packaging and release
-`.deb` and a tarball for Linux, an `.app` for Intel macOS, firewall rules, signing.
+`.deb` and a tarball for Linux, an `.app` for macOS (Intel and Apple silicon), firewall rules, signing.
 - Behaviour: `packaging/`, `.github/workflows/build-*.yml`
 - Tests: `packaging.js`, `firewall-utf8.js`, `linux-firewalld-zones.js`
+
+### 19 Windows
+Windows 10 and 11, computers only: the same daemon, CLI and window. Split when its plan is written.
+Proposed parts, in this order:
+- 19a: it builds and runs. Everything that is Unix-only gets a Windows side: the control socket (a
+  named pipe that only this user may open), private files, the policy file, network changes, starting
+  at login. CI builds, tests and measures it, with budgets of its own.
+- 19b: clipboard and files. Windows tells programs when the clipboard changes, so nothing is polled.
+- 19c: mouse and keyboard, first being driven, then driving others. Not over the login screen, nor
+  over programs that run as administrator.
+- 19d: window, icon in the taskbar, installer, signing, firewall rule.
+- Behaviour: `windows/`, `windows-helper/`
+- Tests: `windows/test`, `windows-helper/test`
+
+### 20 Automatic updates
+Later. No plan yet.
 
 ## At the end
 
@@ -202,6 +218,6 @@ from here, system volume, a keyboard on the phone, locking, keep awake and Wake-
 
 ## Not planned now
 
-Windows, the native iOS app, Android TV, AirPlay receiving, the login-screen Full KVM edition,
-the self-updater, and interface languages other than English. See
+The native iOS app, Android TV, AirPlay receiving, the login-screen Full KVM edition, and
+interface languages other than English. See
 `../twindesk-reference.md`.
