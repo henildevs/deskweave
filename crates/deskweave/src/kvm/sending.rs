@@ -2063,7 +2063,8 @@ mod tests {
 
             /// The next message to the daemon's loop.
             async fn answered(&mut self) {
-                let ctl = self.ctl.recv().await.expect("open");
+                let ctl = tokio::time::timeout(Duration::from_secs(10), self.ctl.recv()).await;
+                let ctl = ctl.expect("nobody was asked").expect("open");
                 self.home.rig.mgr.handle_ctl(ctl).await;
             }
 
