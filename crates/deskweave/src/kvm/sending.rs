@@ -25,6 +25,9 @@ use crate::packet::{self, Packet};
 /// remembers its own mouse and keys if it comes back by itself.
 const TAKEN_BACK: Duration = Duration::from_secs(1);
 
+/// The pointer is 1 pixel inside the edge after the input was given back.
+const NUDGE_PX: f64 = 4.0;
+
 /// This computer drives `device`.
 pub(super) struct Driving {
     device: String,
@@ -52,6 +55,8 @@ pub(super) struct Sending {
     /// The settings, `receive` aside.
     config: KvmConfig,
     pub(super) capture: Capture,
+    /// The button that [`KvmManager::missed_release`] has pressed here, and must let go.
+    pressed: Option<u16>,
     pub(super) opening: bool,
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
@@ -78,6 +83,7 @@ impl Sending {
         Self {
             config: KvmConfig::default(),
             capture: Capture::none("send off"),
+            pressed: None,
             opening: false,
             failed: false,
             #[cfg(any(target_os = "macos", test))]
@@ -231,6 +237,7 @@ impl KvmManager {
         }
         self.sending.watch = Watch::default();
         capture.close().await;
+        self.give_release().await;
     }
 
     pub(super) async fn capture_failed(&mut self, reason: Reason) {
@@ -281,6 +288,47 @@ impl KvmManager {
                 }
             }
             Captured::Event(kind) => self.on_input(kind, now).await,
+            Captured::MissedRelease(code) => self.missed_release(code).await,
+            Captured::GiveRelease(_) => self.give_release().await,
+            Captured::TakeAgain(edge) => {
+                let (dx, dy) = match edge {
+                    Edge::Left => (-NUDGE_PX, 0.0),
+                    Edge::Right => (NUDGE_PX, 0.0),
+                    Edge::Top => (0.0, -NUDGE_PX),
+                    Edge::Bottom => (0.0, NUDGE_PX),
+                };
+                self.apply_ops(&[InjectOp::Move { dx, dy }]).await;
+            }
+        }
+    }
+
+    /// The user held something at home, a window or a selection, and has let it go now. So the
+    /// pointer goes back to it. Without the right to inject, it hangs there until the next click.
+    async fn missed_release(&mut self, code: u16) {
+        debug!("kvm: a button was let go that home still holds");
+        let pressed = true;
+        self.apply_ops(&[InjectOp::Button { code, pressed }]).await;
+        if self.backend.reason().is_some() {
+            debug!("kvm: home cannot be told");
+            self.sending.capture.cannot_repair().await;
+        } else {
+            self.sending.pressed = Some(code);
+        }
+        for edge in EDGES {
+            self.sending.crossing.left(edge);
+        }
+        self.go_home("a button was held", None).await;
+    }
+
+    /// Lets go what [`Self::missed_release`] has pressed, also if the capture ends in between.
+    pub(super) async fn give_release(&mut self) {
+        if let Some(code) = self.sending.pressed.take() {
+            let pressed = false;
+            // Not `apply_ops`, which may end the capture, too. If it fails, the next input tells.
+            let op = InjectOp::Button { code, pressed };
+            if let Err(e) = self.backend.apply(op).await {
+                debug!("kvm: the button is not let go: {e}");
+            }
         }
     }
 
@@ -1574,6 +1622,92 @@ mod tests {
         assert!(!h.rig.mgr.sending.opening);
         h.rig.hold_key(2).await;
         assert!(!h.rig.mgr.sending.opening, "nor when it is entered again");
+    }
+
+    fn button(pressed: bool) -> InjectOp {
+        let code = 0x110;
+        InjectOp::Button { code, pressed }
+    }
+
+    #[tokio::test]
+    async fn a_button_that_was_held_at_home_brings_the_pointer_back_and_is_let_go_there() {
+        let mut h = Home::driving().await;
+        h.captured(Captured::MissedRelease(0x110)).await;
+        assert_eq!(h.rig.rec.take(), [button(true)], "only the capture sees it");
+        h.assert_home_once("held", true, "stop Right 0.25");
+        assert_eq!(h.last_end(), Value::Null, "the user did it");
+        h.captured(Captured::GiveRelease(0x110)).await;
+        assert_eq!(h.rig.rec.take(), [button(false)]);
+    }
+
+    #[tokio::test]
+    async fn a_button_is_let_go_at_home_if_the_capture_ends_during_the_repair() {
+        for end in ["off", "closed", "stop"] {
+            let mut h = Home::driving().await;
+            h.captured(Captured::MissedRelease(0x110)).await;
+            assert_eq!(h.rig.rec.take(), [button(true)]);
+            match end {
+                "off" => {
+                    let mut config = settings("right");
+                    config.send = false;
+                    h.rig.mgr.configure_sending(config).await;
+                }
+                "closed" => h.captured(Captured::Closed("ended".into())).await,
+                _ => h.rig.mgr.shutdown().await,
+            }
+            assert_eq!(h.rig.rec.take(), [button(false)], "{end}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_button_let_go_during_the_push_ends_the_push() {
+        for missed in [false, true] {
+            let mut h = Home::new().await;
+            for n in 0..4 {
+                if missed && n == 3 {
+                    h.captured(Captured::MissedRelease(0x110)).await;
+                    assert_eq!(h.rig.rec.take(), [button(true)]);
+                }
+                h.push_by(Edge::Right, 50.0).await;
+                h.now += Duration::from_millis(50);
+            }
+            assert_eq!(h.state() == "home", missed, "the push starts again");
+        }
+
+        // The same if home says at the next touch of the edge that something is held.
+        let mut h = Home::new().await;
+        h.push_by(Edge::Right, 50.0).await;
+        h.capture.take();
+        let button = true;
+        let held = Held {
+            button,
+            ..Held::default()
+        };
+        let (edge, outward, position) = (Edge::Right, 0.0, None);
+        h.captured(Captured::Push {
+            edge,
+            outward,
+            position,
+            held,
+        })
+        .await;
+        assert_eq!(h.capture.take(), ["let go"]);
+        h.now += Duration::from_millis(200);
+        h.push_by(Edge::Right, 50.0).await;
+        assert_eq!(h.state(), "home");
+
+        h.captured(Captured::TakeAgain(Edge::Right)).await;
+        let (dx, dy) = (NUDGE_PX, 0.0);
+        assert_eq!(h.rig.rec.take(), [InjectOp::Move { dx, dy }], "outward");
+    }
+
+    #[tokio::test]
+    async fn without_the_right_to_inject_the_input_is_only_given_back() {
+        let mut h = Home::driving().await;
+        h.rig.mgr.backend = super::super::Backend::none("receive off");
+        h.captured(Captured::MissedRelease(0x110)).await;
+        assert_eq!(h.capture.take(), ["cannot repair", "stop Right 0.25"]);
+        assert_eq!(h.state(), "home");
     }
 
     #[tokio::test]
