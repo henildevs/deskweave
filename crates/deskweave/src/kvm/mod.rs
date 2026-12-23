@@ -416,6 +416,15 @@ impl KvmManager {
     pub async fn handle_ctl(&mut self, ctl: KvmCtl) {
         match ctl {
             KvmCtl::Status(reply) => {
+                // The user has just given the permission. Nobody tells us, but the window asks.
+                #[cfg(target_os = "macos")]
+                if self.receive
+                    && matches!(&self.backend, Backend::None { reason } if reason.why == Some("no_permission"))
+                    && macos::may_control()
+                {
+                    let backend = Backend::open().await;
+                    self.on_backend_opened(backend).await;
+                }
                 let _ = reply.send(self.status_json());
             }
             KvmCtl::Apply { config, reply } => {

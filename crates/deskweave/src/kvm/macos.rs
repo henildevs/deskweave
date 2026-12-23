@@ -29,7 +29,7 @@ const AWAKE_EVERY: Duration = Duration::from_secs(1);
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: CFStringRef;
-    fn AXIsProcessTrusted() -> u8;
+    fn CGPreflightPostEventAccess() -> u8;
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
     fn CGEventSourceSetLocalEventsSuppressionInterval(source: *mut c_void, seconds: f64);
 }
@@ -49,6 +49,13 @@ pub fn ask_for_permission() {
         let options = CFDictionary::from_CFType_pairs(&[(ask, CFBoolean::true_value())]);
         AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef());
     }
+}
+
+/// Whether the user lets this program control the computer. `AXIsProcessTrusted` would keep its first
+/// no for as long as the program runs.
+pub fn may_control() -> bool {
+    // SAFETY: takes nothing and only answers.
+    unsafe { CGPreflightPostEventAccess() != 0 }
 }
 
 /// The displays now, in points: the unit of the injected motion, too. Asked anew each time, so that
@@ -78,8 +85,7 @@ pub struct MacosBackend {
 
 impl MacosBackend {
     pub fn open() -> Result<Self, Reason> {
-        // SAFETY: takes nothing and only answers.
-        if unsafe { AXIsProcessTrusted() } == 0 {
+        if !may_control() {
             let text = "macOS does not let this program control the computer: the Accessibility permission is missing";
             return Err(Reason::new("no_permission", text));
         }
