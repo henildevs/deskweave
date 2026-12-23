@@ -5,8 +5,10 @@
 use slint::winit_030::winit::{event::WindowEvent, window::Window};
 use std::path::PathBuf;
 
+// A Mac tells of each file by itself, and so never needs two of these.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Held {
-    /// Where, in the window. `None`: ask `place`.
+    /// Where, in the window. `None`: ask `hand`.
     Over(Option<(f32, f32)>),
     Gone,
     /// Let go. The names come later.
