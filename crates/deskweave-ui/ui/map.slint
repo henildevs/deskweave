@@ -296,6 +296,14 @@ export component Map inherits Rectangle {
         Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; aimed: grab.aimed; free: Math.max(root.x-of(Place.left), root.width - root.x-of(Place.right) - root.screen) - root.m; narrow: root.narrow; gap: root.gap; }
     }
 
+    // Nobody else is here yet.
+    if root.devices.length == 1 && root.shelf.length == 0 && Do.can-add: Button {
+        x: (root.width - self.width) / 2;
+        y: root.y-of(Place.middle) + root.screen * 0.625 + 44px;
+        width: self.preferred-width;
+        press: { text: Say.add, act: Act.add, main: true };
+    }
+
     below := Rectangle {
         property <bool> tight: root.width < 660px;
         // The message beside the phones. They keep out of its way.

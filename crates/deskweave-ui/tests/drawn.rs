@@ -432,6 +432,22 @@ fn all_screens_have_one_size_and_stand_in_lines() {
     });
 }
 
+#[test]
+fn who_is_alone_finds_the_way_to_another_device() {
+    for size in SIZES {
+        let c = open("map-1", Theme::Light, size);
+        let heard = c.heard();
+        let button = &c.buttons()[0];
+        assert_eq!(button.0, words::ADD);
+        let ((x, y), name) = (button.1.middle(), Rect::of(&c.by_id("Standing::name")[0]));
+        assert!(near(x, name.middle().0) && button.1.y > name.bottom);
+        c.click(x, y);
+        assert_eq!(heard.take(), ["Add "]);
+        let c = open("map-2", Theme::Light, size);
+        assert!(c.buttons().is_empty(), "{}: there is one already", c.what);
+    }
+}
+
 /// Also when they were pulled there: the free places need the whole map only as long as one is held.
 #[test]
 fn two_computers_stand_in_the_middle() {

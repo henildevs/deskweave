@@ -272,7 +272,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("phone-steps", &[BACK, ("Back", "Add ")]),
-    ("map-1", &[]),
+    ("map-1", &[("Add a device", "Add ")]),
     ("map-2", &[]),
     ("map-3", &[]),
     ("map-5", &[]),
