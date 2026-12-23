@@ -28,6 +28,10 @@ pub const MARK: i64 = 0x4457_4b56;
 /// Input that a program posts does not keep the display on. The permission is looked at as often.
 const AWAKE_EVERY: Duration = Duration::from_secs(1);
 
+/// For so long after an event of ours the pointer is where that put it. macOS tells the place before
+/// it for a moment, and the next event would take the motion back.
+const PLACED: Duration = Duration::from_millis(100);
+
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: CFStringRef;
@@ -77,7 +81,7 @@ pub(super) fn displays() -> Vec<ScreenRect> {
     displays.collect()
 }
 
-/// Where the pointer is.
+/// Where the pointer is, as macOS tells it.
 pub(super) fn pointer(source: &CGEventSource) -> Option<(f64, f64)> {
     let event = CGEvent::new(source.clone()).ok()?;
     Some((event.location().x, event.location().y))
@@ -86,6 +90,8 @@ pub(super) fn pointer(source: &CGEventSource) -> Option<(f64, f64)> {
 pub struct MacosBackend {
     source: CGEventSource,
     hand: Hand,
+    /// Where our last mouse event put the pointer.
+    placed: Option<((f64, f64), Instant)>,
     awake: Option<Instant>,
     awake_id: u32,
 }
@@ -106,14 +112,24 @@ impl MacosBackend {
         Ok(Self {
             source,
             hand: Hand::default(),
+            placed: None,
             awake: None,
             awake_id: 0,
         })
     }
 
+    fn pointer(&self) -> Option<(f64, f64)> {
+        if let Some((at, since)) = self.placed
+            && since.elapsed() < PLACED
+        {
+            return Some(at);
+        }
+        pointer(&self.source)
+    }
+
     /// See [`super::Backend::at_edge`].
     pub fn at_edge(&self, edge: Edge) -> Option<Option<f64>> {
-        let (x, y) = pointer(&self.source)?;
+        let (x, y) = self.pointer()?;
         Some(at_outer_edge(&displays(), edge, x, y))
     }
 
@@ -124,28 +140,34 @@ impl MacosBackend {
     /// An error: the user has taken the permission away.
     pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         self.once_a_second()?;
-        let post =
-            match op {
-                InjectOp::Warp { edge, position } => landing_point(&displays(), edge, position)
-                    .map(|(x, y)| Post::Mouse {
-                        what: Mouse::Moved,
-                        at: (f64::from(x), f64::from(y)),
-                        delta: (0, 0),
-                        button: 0,
-                        clicks: 0,
-                    }),
-                InjectOp::Move { dx, dy } => pointer(&self.source)
-                    .and_then(|from| self.hand.motion(&displays(), from, dx, dy)),
-                InjectOp::Button { code, pressed } => pointer(&self.source)
-                    .and_then(|at| self.hand.button(code, pressed, at, Instant::now())),
-                InjectOp::Key { code, pressed } => self.hand.key(code, pressed),
-                InjectOp::KeyRepeat { code } => self.hand.repeat(code),
-                InjectOp::Scroll { axis, v120 } => self.hand.wheel(axis, v120),
-                InjectOp::ScrollSmooth { axis, value } => self.hand.smooth(axis, value),
-            };
+        let post = match op {
+            InjectOp::Warp { edge, position } => {
+                landing_point(&displays(), edge, position).map(|(x, y)| Post::Mouse {
+                    what: Mouse::Moved,
+                    at: (f64::from(x), f64::from(y)),
+                    delta: (0, 0),
+                    button: 0,
+                    clicks: 0,
+                })
+            }
+            InjectOp::Move { dx, dy } => self
+                .pointer()
+                .and_then(|from| self.hand.motion(&displays(), from, dx, dy)),
+            InjectOp::Button { code, pressed } => self
+                .pointer()
+                .and_then(|at| self.hand.button(code, pressed, at, Instant::now())),
+            InjectOp::Key { code, pressed } => self.hand.key(code, pressed),
+            InjectOp::KeyRepeat { code } => self.hand.repeat(code),
+            InjectOp::Scroll { axis, v120 } => self.hand.wheel(axis, v120),
+            InjectOp::ScrollSmooth { axis, value } => self.hand.smooth(axis, value),
+        };
         // One event that macOS does not create is lost. The next one counts again: it may be a release.
-        if post.is_some_and(|post| self.post(&post).is_err()) {
-            debug!("kvm: macOS did not create an event");
+        if let Some(post) = post {
+            if self.post(&post).is_err() {
+                debug!("kvm: macOS did not create an event");
+            } else if let Post::Mouse { at, .. } = post {
+                self.placed = Some((at, Instant::now()));
+            }
         }
         Ok(())
     }
