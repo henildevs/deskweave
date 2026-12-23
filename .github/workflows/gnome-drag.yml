@@ -62,7 +62,7 @@ jobs:
       - name: Try
         run: exec sh ./run.sh
         env:
-          ONLY: ${{ matrix.part == 'probe' && 'm4' || 'e2e' }}  # empty: all
+          ONLY: ${{ matrix.part == 'probe' && 'm4 m5' || 'e2e' }}  # empty: all
           PART: ${{ matrix.part }}
       - name: Pictures and full logs
         if: always()

@@ -795,13 +795,72 @@ def m3():
     answer("8i", "  pointer on an X11 window again", mask())
 
 
+class SyncValue(C.Structure):
+    _fields_ = [("hi", C.c_int), ("lo", C.c_uint)]
+
+
+class SystemCounter(C.Structure):
+    _fields_ = [("name", C.c_char_p), ("counter", C.c_ulong), ("resolution", SyncValue)]
+
+
+class Idle:
+    """Milliseconds since XWayland last got input, from the extension SYNC."""
+
+    def __init__(self):
+        self.x, self.ext = C.CDLL("libX11.so.6"), C.CDLL("libXext.so.6")
+        self.x.XOpenDisplay.restype = C.c_void_p
+        self.d = C.c_void_p(self.x.XOpenDisplay(x11_name.encode()))
+        a, b, n = C.c_int(), C.c_int(), C.c_int()
+        self.ext.XSyncQueryExtension(self.d, C.byref(a), C.byref(b))
+        self.ext.XSyncInitialize(self.d, C.byref(a), C.byref(b))
+        self.ext.XSyncListSystemCounters.restype = C.POINTER(SystemCounter)
+        found = self.ext.XSyncListSystemCounters(self.d, C.byref(n))
+        self.counters = {found[i].name.decode(): found[i].counter for i in range(n.value)}
+
+    def ms(self):
+        v = SyncValue()
+        self.ext.XSyncQueryCounter(self.d, C.c_ulong(self.counters["IDLETIME"]), C.byref(v))
+        return v.lo
+
+
 def xstate():
-    idle = {}
-    try:
-        idle["saver"] = lister.d.screen().root.screensaver_query_info().idle
-    except Exception as e:
-        idle["saver"] = "none: %s" % type(e).__name__
-    return "%s, owner %s, idle %s ms" % (mask(), who(), idle["saver"])
+    global idle
+    if "idle" not in globals():
+        idle = Idle()
+        log("counters:", idle.counters)
+    ms = idle.ms()
+    return "%s, owner %s, idle %d ms" % (mask(), who(), ms)
+
+
+def m5():
+    """A drag of an X11 program that ends on the empty desktop, with no capture at all."""
+    for _ in range(3):
+        start_drag(x11)
+        answer("9k", "file: held", xstate())
+        mouse.to(1150, 650)
+        answer("9l", "file: on the desktop", xstate())
+        mouse.button(False)
+        for wait_ms in (0.1, 0.8):
+            pump(wait_ms)
+            answer("9m", "file: let go %.1f s ago" % wait_ms, xstate())
+        mouse.to(1000, 650)
+        answer("9n", "file: moved on the desktop", xstate())
+        mouse.to(*middle("target"))
+        answer("9o", "file: moved over a Wayland window", xstate())
+        mouse.button(True)
+        mouse.button(False)
+        pump(0.2)
+        answer("9p", "file: clicked there", xstate())
+        edge.push()
+        answer("9q", "file: a bare push", xstate())
+        edge.release()
+        edge.push()
+        answer("9r", "file: and again", xstate())
+        edge.release()
+        mouse.to(*middle("x11"))
+        pump(0.2)
+        answer("9s", "file: over the X11 window", xstate())
+        clean()
 
 
 def m4():
@@ -1196,6 +1255,8 @@ try:
     place("source", 60, 60)
     run("m2 the repair", m2)
     run("m3 XWayland and buttons", m3)
+    run("m5 let go on the desktop", m5)
+    place("marks", 440, 400)
     run("m4 old answers", m4)
 
     if "e2e" in ONLY:
