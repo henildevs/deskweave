@@ -267,35 +267,16 @@ pub fn transfer_of<'a>(all: &'a Value, number: &Value) -> Option<&'a Value> {
 
 /// Files come or go, or wait for it.
 pub fn is_moving(all: &Value) -> bool {
+    let moves = |t: &Value| t["state"] == "running" || t["state"] == "waiting";
     list(&all["files"]["transfers"]).any(moves)
 }
 
-fn moves(t: &Value) -> bool {
-    t["state"] == "running" || t["state"] == "waiting"
-}
-
-fn comes(t: &Value) -> bool {
-    t["direction"] == "in" && t["kind"] == "file"
-}
-
-/// The numbers of the transfers that come in now.
-pub fn coming(all: &Value) -> Vec<Value> {
-    let coming = list(&all["files"]["transfers"]).filter(|t| moves(t) && comes(t));
-    coming.map(|t| t["id"].clone()).collect()
-}
-
-/// The highest number of a transfer. `None`: nothing is known of them yet.
-pub fn newest(all: &Value) -> Option<u64> {
-    all["files"]["transfers"].as_array()?;
-    let numbers = list(&all["files"]["transfers"]).filter_map(|t| t["id"].as_u64());
-    Some(numbers.max().unwrap_or(0))
-}
-
-/// One that did not arrive: it came in before, or began and ended since the last answer.
-pub fn not_got<'a>(all: &'a Value, coming: &[Value], newest: Option<u64>) -> Option<&'a Value> {
-    let is_new = |t: &Value| newest.is_some_and(|newest| t["id"].as_u64() > Some(newest));
-    list(&all["files"]["transfers"])
-        .find(|t| comes(t) && t["state"] == "failed" && (coming.contains(&t["id"]) || is_new(t)))
+/// The files that did not arrive. `None`: nothing is known of any yet.
+pub fn not_got(all: &Value) -> Option<Vec<Value>> {
+    let failed =
+        |t: &&Value| t["direction"] == "in" && t["kind"] == "file" && t["state"] == "failed";
+    let transfers = all["files"]["transfers"].as_array()?;
+    Some(transfers.iter().filter(failed).cloned().collect())
 }
 
 /// The last files that came from a device, the newest first.

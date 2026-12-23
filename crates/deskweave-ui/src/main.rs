@@ -15,6 +15,7 @@ use slint::ComponentHandle;
 use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
@@ -94,7 +95,7 @@ struct Desk {
     /// When it was said. `None`: it stays until somebody has read it.
     said: Option<Instant>,
     /// Whose files did not arrive, and when that was said last.
-    failed: Option<(String, Instant)>,
+    failed: HashMap<String, Instant>,
     /// We asked the other computer, not it us.
     asked: bool,
     /// The code that the user said yes to.
@@ -377,7 +378,7 @@ impl Desk {
             hidden: Vec::new(),
             bar: None,
             said: None,
-            failed: None,
+            failed: HashMap::new(),
             asked: false,
             yes: String::new(),
             turned: Instant::now(),
@@ -478,7 +479,7 @@ impl Desk {
             .map(|d| answers::other(&self.all, &answers::text(&d["id"])))
             .map(|it| (it.id, it.name))
             .collect();
-        let (coming, newest) = (answers::coming(&self.all), answers::newest(&self.all));
+        let not_got = answers::not_got(&self.all);
         for (command, answer) in answers {
             let is_old = asked < self.since
                 && ["devices", "kvm", "notifications"].contains(&command)
@@ -519,8 +520,11 @@ impl Desk {
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
         self.sending();
-        if let Some(failed) = answers::not_got(&self.all, &coming, newest) {
-            self.not_got(failed.clone());
+        if let (Some(old), Some(new)) = (not_got, answers::not_got(&self.all)) {
+            let is_new = |t: &Value| old.iter().all(|old| old["id"] != t["id"]);
+            if let Some(failed) = new.into_iter().find(is_new) {
+                self.not_got(failed);
+            }
         }
         // Without the switch the daemon forgets the messages, and so does this window.
         let mut messages = self.all["notifications"]["items"].take();
@@ -587,8 +591,18 @@ impl Desk {
         self.found(|d| d["why"] == "clock")
     }
 
+    /// Something else stands where `bar` would.
+    fn is_covered(&self) -> bool {
+        self.away.is_some() || self.on_top().is_some()
+    }
+
     /// Who comes along does not take a page away where somebody may be typing.
     fn on_top(&self) -> Option<Problem> {
+        // These have a line of their own.
+        let is_forgotten = matches!(self.undo, Some(Undo::Forgot(_)));
+        if self.all["devices"]["paused"] == true || is_forgotten {
+            return None;
+        }
         let of = match &self.open {
             Open::Pair(Step::Stopped(it, .., Some(_))) => Some(&it.id),
             Open::Pair(_) => return None,
@@ -918,9 +932,8 @@ impl Desk {
     // ponytail: while another line is there, this one is lost; a queue if somebody misses it.
     fn not_got(&mut self, failed: Value) {
         let [from, why, said] = ["device", "why", "error"].map(|key| answers::text(&failed[key]));
-        let is_new =
-            |last: &(String, Instant)| last.0 != from || last.1.elapsed() > Duration::from_secs(60);
-        if self.bar.is_some() || !self.failed.as_ref().is_none_or(is_new) {
+        let last = self.failed.get(&from);
+        if self.bar.is_some() || last.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
             return;
         }
         let mut text = w::not_all_from(&answers::other(&self.all, &from).name);
@@ -929,7 +942,7 @@ impl Desk {
             let problem = answers::explain(why, &said);
             text = format!("{text} {}. {}", problem.title, problem.text);
         }
-        self.failed = Some((from, Instant::now()));
+        self.failed.insert(from, Instant::now());
         self.say_for(text.trim_end().into(), Some(WARNED));
     }
 
@@ -940,8 +953,11 @@ impl Desk {
         }
     }
 
-    /// Without a time it stays until it is pressed.
+    /// Without a time it stays until it is pressed, and nothing with a time takes its place.
     fn say_for(&mut self, text: String, time: Option<Duration>) {
+        if time.is_some() && self.bar.is_some() && self.said.is_none() {
+            return;
+        }
         self.bar = Some(Problem {
             press: answers::press(w::OK, Act::None, ""),
             ..bar(text, "", "")
@@ -954,11 +970,11 @@ impl Desk {
 
     fn unsay_after(&self, time: Duration, at: Instant) {
         later(time, move |desk| {
-            if desk.said != Some(at) {
+            if desk.said != Some(at) || desk.bar.is_none() {
                 return;
             }
             // Nobody could read it while something else stood over it.
-            if desk.on_top().is_some() {
+            if desk.is_covered() {
                 desk.unsay_after(time, at);
             } else {
                 desk.bar = None;
@@ -979,8 +995,8 @@ impl Desk {
         if self.turned.elapsed() < wait || !still_asked(&self.open, act, of) {
             return;
         }
-        // Looking at who asks is no answer to what it said before.
-        if (act, of) != (Act::Look, "asks") {
+        // Who has not seen it has not answered it.
+        if !self.is_covered() {
             self.bar = None;
         }
         match act {
@@ -1639,9 +1655,8 @@ impl Desk {
         known.away = !matches!(self.away, None | Some(Away::Starting));
         let version = &self.all["status"]["version"];
         let is_pairing = matches!(self.open, Open::Pair(_));
-        // This has a line of its own.
         let is_alone = known.paused || matches!(known.undo, Some(Undo::Forgot(_)));
-        let on_top = self.on_top().filter(|_| !is_alone);
+        let on_top = self.on_top();
         known.bar = match &self.away {
             Some(Away::Starting) => (!self.opens).then(|| bar(w::STARTING.into(), "", "")),
             Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
@@ -2371,7 +2386,7 @@ mod tests {
         let mut desk = beside();
         assert!(!hear(&mut desk, &[7]), "it was so before the window opened");
         assert!(hear(&mut desk, &[8, 7]), "it never was seen on its way");
-        desk.failed = None;
+        desk.failed.clear();
         assert!(!hear(&mut desk, &[8, 7]), "only once");
         let mut desk = beside();
         assert!(!hear(&mut desk, &[]) && hear(&mut desk, &[1]), "the first");
@@ -2440,6 +2455,9 @@ mod tests {
             with(|desk| desk.lose(Away::Stopped));
             assert_eq!(says().expect("another line").text, w::NOT_RUNNING);
             with(|desk| {
+                desk.act(Act::Resume, "start");
+                assert_eq!(desk.known().bar.expect("a line").text, w::STARTING);
+                desk.say(w::DONE_BUT.into());
                 desk.away = None;
                 desk.unsay();
             });
