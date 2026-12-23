@@ -523,6 +523,8 @@ mod tests {
             (184, FLAG_FN),     // F15
             (186, FLAG_FN),     // F16
             (187, FLAG_FN),     // F17
+            (188, FLAG_FN),     // F18
+            (189, FLAG_FN),     // F19
             (78, FLAG_KEYPAD),  // +
             (74, FLAG_KEYPAD),  // -
             (55, FLAG_KEYPAD),  // *
@@ -676,6 +678,12 @@ mod tests {
         // The display ends before its width: at the edge itself the way back must open.
         let edge = moved(&mut hand, (99.0, 99.0), 1.0, 1.0).1;
         assert_eq!(edge, (99.99, 99.99));
+        for (from, dx, dy, to) in [
+            ((99.0, 50.0), 1.0, 0.0, (99.99, 50.0)),
+            ((50.0, 99.0), 0.0, 1.0, (50.0, 99.99)),
+        ] {
+            assert_eq!(moved(&mut hand, from, dx, dy).1, to);
+        }
         hand.clear_rests();
         assert_eq!(moved(&mut hand, (50.0, 50.0), 0.95, 0.0).2, (0, 0));
     }

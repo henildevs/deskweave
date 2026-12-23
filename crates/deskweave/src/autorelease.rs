@@ -18,7 +18,8 @@ unsafe extern "C" {
 thread_local!(static POOL: Cell<*mut c_void> = const { Cell::new(null_mut()) });
 
 /// Ends the pool of this thread and begins the next one. Not for use inside another pool, and nothing
-/// may keep an object that it does not own: all our bindings take a share of what they return.
+/// may keep an object that it does not own: all our bindings take a share of what they return. It
+/// must not run inside a call that uses such an object.
 pub fn drain() {
     let pool = POOL.replace(null_mut());
     // SAFETY: the pool was begun by this function on this thread and is ended once. Whoever began one
