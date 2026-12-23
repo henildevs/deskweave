@@ -13,8 +13,9 @@ on:
 permissions:
   contents: read
 
+# A new push replaces the run of a pull request. On main each commit keeps its own run, and so does one started by hand.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -34,14 +35,16 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       todo: ${{ steps.plan.outputs.todo }}
+      stored: ${{ steps.plan.outputs.stored }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/ci_plan.py --self-test
       - run: python3 scripts/release.py --self-test
       - id: plan
-        run: python3 scripts/ci_plan.py | sed 's/^/todo=/' | tee -a "$GITHUB_OUTPUT"
+        run: python3 scripts/ci_plan.py | tee -a "$GITHUB_OUTPUT"
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -418,7 +421,48 @@ jobs:
             target/release/deskweave
           retention-days: 30
           if-no-files-found: error
-      - run: cargo build -p deskweave-ui --bins --example look --profile window --locked
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['macos-intel'] }}
+
+  # What people install on a Mac: the window as in a release, its limits, and the disk image, tried whole. On a pull
+  # request only when the change can make a difference there, see scripts/ci_plan.py.
+  mac-image:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['mac-image']
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/[0-9]*
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-about@0.9.3
+      # Three things that do not wait for each other. The window is never built in one command with the daemon.
+      - name: Build the daemon and the window, collect the licences of the libraries
+        run: |
+          mkdir -p target/window
+          cargo fetch --locked
+          cargo build --release --locked > "$RUNNER_TEMP/daemon.out" 2>&1 & daemon=$!
+          cargo about generate -c packaging/about.toml --workspace --locked --offline --fail \
+            --target x86_64-apple-darwin --target aarch64-apple-darwin -o target/window/licences.txt packaging/licences.hbs \
+            > "$RUNNER_TEMP/licences.out" 2>&1 & licences=$!
+          failed=0
+          cargo build -p deskweave-ui --bins --example look --profile window --locked || failed=1
+          wait "$daemon" || failed=1
+          wait "$licences" || failed=1
+          cat "$RUNNER_TEMP/daemon.out" "$RUNNER_TEMP/licences.out"
+          exit "$failed"
       - run: cp target/release/deskweave target/release/deskweaved target/window/
       - run: scripts/budget.sh target/window window
       - run: tar -czf deskweave.tar.gz -C target/window deskweave deskweaved deskweave-ui
@@ -428,15 +472,7 @@ jobs:
           path: deskweave.tar.gz
           retention-days: 30
           if-no-files-found: error
-      # The disk image, for this kind of processor only. A release makes and tries the one for both.
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: cargo-about@0.9.3
-      - name: Collect the licences of the libraries
-        run: |
-          cargo fetch --locked
-          cargo about generate -c packaging/about.toml --workspace --locked --offline --fail \
-            --target x86_64-apple-darwin --target aarch64-apple-darwin -o target/window/licences.txt packaging/licences.hbs
+      # For this kind of processor only. A release makes and tries the one for both.
       - run: scripts/mac-app.sh image target/image target/window
         timeout-minutes: 5
       - run: scripts/try-mac-image.sh target/image/deskweave-mac-x86_64.dmg x86_64
@@ -444,7 +480,7 @@ jobs:
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
-          key: ${{ fromJSON(needs.plan.outputs.todo)['macos-intel'] }}
+          key: ${{ fromJSON(needs.plan.outputs.todo)['mac-image'] }}
 
   macos-tests:
     needs: plan
@@ -484,10 +520,10 @@ jobs:
           path: rust-toolchain.toml
           key: ${{ fromJSON(needs.plan.outputs.todo)['macos-tests'] }}
 
-  # The machines with Apple silicon are often busy: this runs after a merge and does not hold up a pull
-  # request. A release waits for it, see scripts/release.py.
+  # The machines with Apple silicon are often busy: this runs only when somebody starts all jobs by hand,
+  # after each merge in a fork, and before a release. See docs/review.md and scripts/release.py.
   macos-arm-tests:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -609,7 +645,7 @@ jobs:
   # `main` must require this check: `plan`, `features`, `minimal` and `window` count only through it. A new job
   # goes into this list, and into scripts/ci_plan.py.
   all-checks:
-    needs: [plan, deny, lint, features, minimal, window, linux, linux-tests, macos-intel, macos-tests, interop, android]
+    needs: [plan, deny, lint, features, minimal, window, linux, linux-tests, macos-intel, mac-image, macos-tests, interop, android]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -621,3 +657,11 @@ jobs:
               and ($job | IN("plan", "deny") | not) and ($todo | has($job) | not)))' <<< "$NEEDS"
         env:
           NEEDS: ${{ toJSON(needs) }}
+      # Now pull requests can load what they need. Without this entry the next push to main builds everything again.
+      - if: github.ref == 'refs/heads/main'
+        run: touch stored
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: stored
+          key: ${{ needs.plan.outputs.stored }}
