@@ -284,7 +284,10 @@ fn default_device_name() -> String {
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    let raw = std::env::var("COMPUTERNAME").unwrap_or_default();
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let raw = String::new();
 
     let clean = packet::sanitize_name(&raw);
@@ -522,6 +525,7 @@ pub fn load_or_create(data_dir: &Path, config_dir: &Path) -> Result<Identity, Id
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -545,30 +549,33 @@ mod tests {
             Some(id1.device_id.clone())
         );
 
-        let key_mode = fs::metadata(data.join("identity/key.pem"))
-            .expect("stat key")
-            .permissions()
-            .mode()
-            & 0o777;
-        let cert_mode = fs::metadata(data.join("identity/cert.pem"))
-            .expect("stat cert")
-            .permissions()
-            .mode()
-            & 0o777;
-        let dir_mode = fs::metadata(data.join("identity"))
-            .expect("stat dir")
-            .permissions()
-            .mode()
-            & 0o777;
-        let cfg_mode = fs::metadata(cfg.join("config.json"))
-            .expect("stat config")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(key_mode, 0o600);
-        assert_eq!(cert_mode, 0o600);
-        assert_eq!(dir_mode, 0o700);
-        assert_eq!(cfg_mode, 0o600);
+        #[cfg(unix)]
+        {
+            let key_mode = fs::metadata(data.join("identity/key.pem"))
+                .expect("stat key")
+                .permissions()
+                .mode()
+                & 0o777;
+            let cert_mode = fs::metadata(data.join("identity/cert.pem"))
+                .expect("stat cert")
+                .permissions()
+                .mode()
+                & 0o777;
+            let dir_mode = fs::metadata(data.join("identity"))
+                .expect("stat dir")
+                .permissions()
+                .mode()
+                & 0o777;
+            let cfg_mode = fs::metadata(cfg.join("config.json"))
+                .expect("stat config")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(key_mode, 0o600);
+            assert_eq!(cert_mode, 0o600);
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(cfg_mode, 0o600);
+        }
 
         let id2 = load_or_create(&data, &cfg).expect("reload identity");
         assert_eq!(id1.device_id, id2.device_id);
@@ -734,11 +741,13 @@ mod tests {
         };
         save_section(&cfg, &config, "clipboard").expect("save clipboard");
 
+        #[cfg(unix)]
         let mode = fs::metadata(cfg.join("config.json"))
             .expect("stat")
             .permissions()
             .mode()
             & 0o777;
+        #[cfg(unix)]
         assert_eq!(mode, 0o600);
 
         let raw: serde_json::Value =

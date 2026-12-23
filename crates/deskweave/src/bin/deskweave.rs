@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,6 +11,8 @@ use std::time::{Duration, Instant};
 use deskweave::features::{self, PHONES, WORDS, Word};
 use deskweave::packet::sanitize_name;
 use deskweave_core::ipc::{self, ErrorCode, Request, Response};
+#[cfg(windows)]
+use deskweave_core::pipe::Pipe as UnixStream;
 use deskweave_core::{name, paths};
 use serde_json::{Map, Value, json};
 

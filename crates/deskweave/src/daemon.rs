@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::RefCell;
+#[cfg(unix)]
 use std::fs::{self, Permissions};
 use std::io::ErrorKind;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::SocketAddr;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -11,9 +13,16 @@ use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use deskweave_core::paths;
-use log::{debug, error, info, warn};
-use tokio::net::{TcpListener, UnixListener, UnixStream};
+#[cfg(unix)]
+use log::warn;
+use log::{debug, error, info};
+use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
+#[cfg(windows)]
+use tokio::signal::windows::{CtrlBreak, CtrlC, ctrl_break, ctrl_c};
 use tokio::task::LocalSet;
 
 #[cfg(all(feature = "icon", target_os = "linux"))]
@@ -56,7 +65,10 @@ use crate::payload::PayloadLimits;
 use crate::policy;
 use crate::tls;
 use crate::trust::TrustStore;
+#[cfg(windows)]
+use crate::windows_pipe::{UnixListener, clear_existing_socket};
 
+#[cfg(unix)]
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const DEFAULT_PAIR_TIMEOUT_MS: u64 = 30_000;
 
@@ -145,14 +157,14 @@ fn parse_env_config() -> Result<DaemonConfig, String> {
 
 fn bind_tcp_listener(port_override: Option<u16>) -> Result<(TcpListener, u16), std::io::Error> {
     let std_listener = if let Some(port) = port_override {
-        let l = std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))?;
+        let l = netif::listen(port)?;
         l.set_nonblocking(true)?;
         l
     } else {
         let mut last_err = None;
         let mut bound = None;
         for port in packet::TCP_PORT_MIN..=packet::TCP_PORT_MAX {
-            match std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)) {
+            match netif::listen(port) {
                 Ok(l) => {
                     l.set_nonblocking(true)?;
                     bound = Some(l);
@@ -209,6 +221,7 @@ impl ShutdownSignal {
 
 /// Checks for an existing `ctl.sock`. Returns `Ok(())` if the path is free to
 /// bind, or `Err(exit_code)` if another daemon is already running or removal failed.
+#[cfg(unix)]
 async fn clear_existing_socket(sock_path: &Path) -> Result<(), i32> {
     let meta = match fs::symlink_metadata(sock_path) {
         Ok(m) => m,
@@ -473,12 +486,24 @@ async fn serve(
         }
     };
 
+    #[cfg(unix)]
     if let Err(e) = fs::set_permissions(sock_path, Permissions::from_mode(0o600)) {
         error!("failed to set permissions on {}: {e}", sock_path.display());
         let _ = fs::remove_file(sock_path);
         return 1;
     }
 
+    #[cfg(windows)]
+    let mut listener = listener;
+    #[cfg(windows)]
+    let (mut sigterm, mut sigint) = match windows_signals() {
+        Ok(both) => both,
+        Err(e) => {
+            error!("cannot hear Ctrl+C: {e}");
+            return 1;
+        }
+    };
+    #[cfg(unix)]
     let mut sigterm = match signal(SignalKind::terminate()) {
         Ok(s) => s,
         Err(e) => {
@@ -487,6 +512,7 @@ async fn serve(
             return 1;
         }
     };
+    #[cfg(unix)]
     let mut sigint = match signal(SignalKind::interrupt()) {
         Ok(s) => s,
         Err(e) => {
@@ -738,6 +764,7 @@ async fn serve(
     app.link_ctx.registry.borrow_mut().save_last_seen();
 
     drop(listener);
+    #[cfg(unix)]
     if let Err(e) = fs::remove_file(sock_path)
         && e.kind() != ErrorKind::NotFound
     {
@@ -755,6 +782,11 @@ impl CertClone for rustls::pki_types::CertificateDer<'static> {
     fn clone_key(&self) -> Self {
         self.clone().into_owned()
     }
+}
+
+#[cfg(windows)]
+fn windows_signals() -> std::io::Result<(CtrlBreak, CtrlC)> {
+    Ok((ctrl_break()?, ctrl_c()?))
 }
 
 /// The loop of the daemon.
@@ -825,7 +857,7 @@ pub fn run() -> i32 {
         }
     };
 
-    let sock_path = runtime_dir.join("ctl.sock");
+    let sock_path = paths::socket_in(&runtime_dir);
 
     let rt = match runtime() {
         Ok(rt) => rt,

@@ -12,11 +12,12 @@ pub mod watcher;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, UdpSocket};
+#[cfg(unix)]
 use std::os::unix::{fs::FileExt, net::UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,9 @@ use deskweave::features;
 use deskweave::packet::Capabilities;
 use deskweave::trust::TrustedDevice;
 use deskweave_core::ipc::{self, Request, Response};
+use deskweave_core::paths;
+#[cfg(windows)]
+use deskweave_core::pipe::Pipe as UnixStream;
 use serde_json::{Map, Value};
 use tempfile::TempDir;
 
@@ -32,6 +36,12 @@ pub const CLI_BIN: &str = env!("CARGO_BIN_EXE_deskweave");
 pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Long, because it only matters when a test fails, or on a slow computer.
 pub const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Short on a Mac, too, where the path of a socket has room for 103 characters.
+pub static TMP: LazyLock<PathBuf> = LazyLock::new(|| match cfg!(windows) {
+    true => std::env::temp_dir(),
+    false => "/tmp".into(),
+});
 
 /// How much of a daemon's log a failed test shows.
 const LOG_LINES: usize = 60;
@@ -112,7 +122,7 @@ impl DaemonGuard {
     pub fn new_temp() -> TempDir {
         tempfile::Builder::new()
             .prefix("dw")
-            .tempdir_in("/tmp")
+            .tempdir_in(TMP.as_path())
             .expect("create temp dir")
     }
 
@@ -145,7 +155,7 @@ impl DaemonGuard {
             fs::write(file, body).expect("write config.json");
         }
 
-        let log = tempfile::tempfile().expect("a file for the log");
+        let log = log_file(&tmp);
         let log_filter = opts.log_filter.as_deref().unwrap_or("debug");
         let mut cmd = Command::new(opts.program.unwrap_or_else(|| DAEMON_BIN.into()));
         cmd.env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
@@ -258,7 +268,7 @@ impl DaemonGuard {
     }
 
     pub fn socket_path(&self) -> PathBuf {
-        self.runtime_dir.join("ctl.sock")
+        paths::socket_in(&self.runtime_dir)
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -429,10 +439,25 @@ pub fn ready_line(daemon: &mut Child, log: &fs::File) -> String {
     }
 }
 
+/// Reading moves the place in the file on Windows. There the daemon always writes at the end.
+pub fn log_file(tmp: &TempDir) -> fs::File {
+    let mut options = fs::OpenOptions::new();
+    let file = options.create_new(true).read(true).append(true);
+    let log = |n| tmp.path().join(format!("log{n}"));
+    let mut logs = (0..).map(|n| file.open(log(n)));
+    match cfg!(windows) {
+        true => logs.find_map(Result::ok).expect("a file for the log"),
+        false => tempfile::tempfile().expect("a file for the log"),
+    }
+}
+
 /// The daemon writes on at the place of this file, so it is read without moving that.
 pub fn whole_log(log: &fs::File) -> String {
     let mut text = vec![0; usize::try_from(log.metadata().expect("size").len()).expect("small")];
+    #[cfg(unix)]
     log.read_exact_at(&mut text, 0).expect("read the log");
+    #[cfg(windows)]
+    let _ = std::os::windows::fs::FileExt::seek_read(log, &mut text, 0).expect("read the log");
     String::from_utf8_lossy(&text).into_owned()
 }
 
@@ -500,9 +525,29 @@ pub fn free_udp_port() -> u16 {
     free_ports(1)
 }
 
+#[cfg(unix)]
 pub fn read_mode(path: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).expect("stat path").permissions().mode() & 0o777
+}
+
+/// As the numbers of Unix: whether anybody but this user, the system and administrators has a right.
+#[cfg(windows)]
+pub fn read_mode(path: &Path) -> u32 {
+    let out = output(Command::new("icacls").arg(path));
+    let text = String::from_utf8_lossy(&out.stdout).replace(&path.display().to_string(), "");
+    let user = format!(r"\{}", std::env::var("USERNAME").expect("a user"));
+    let rights = text.lines().filter_map(|line| line.trim().split_once(":("));
+    let names: Vec<&str> = rights.map(|(name, _)| name).collect();
+    let ours = |name: &&str| {
+        name.ends_with(&user) || [r"NT AUTHORITY\SYSTEM", r"BUILTIN\Administrators"].contains(name)
+    };
+    let private = names.len() == 3 && names.iter().all(ours);
+    match (private, path.is_dir()) {
+        (true, true) => 0o700,
+        (true, false) => 0o600,
+        (false, _) => panic!("others may open {}: {text}", path.display()),
+    }
 }
 
 /// What a daemon with every feature of this build lists for a device that may use them all.

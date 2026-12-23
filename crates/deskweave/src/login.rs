@@ -303,7 +303,7 @@ mod tests {
 
     /// From linux-autostart.js: the line is read as the specification says.
     #[test]
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     fn every_path_is_started() {
         use std::os::unix::fs::PermissionsExt;
 

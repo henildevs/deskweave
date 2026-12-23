@@ -37,6 +37,12 @@ pub mod packet;
 pub mod pairing;
 #[cfg(any(feature = "clipboard", feature = "files", feature = "notifications"))]
 pub mod payload;
+#[cfg(not(windows))]
+pub mod policy;
+#[cfg(windows)]
+#[path = "windows_policy.rs"]
 pub mod policy;
 pub mod tls;
 pub mod trust;
+#[cfg(windows)]
+mod windows_pipe;

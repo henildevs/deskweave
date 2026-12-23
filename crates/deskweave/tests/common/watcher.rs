@@ -3,10 +3,13 @@
 //! A program that watches the daemon, as the window does.
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use deskweave_core::ipc::{self, ErrorBody, Request};
+#[cfg(windows)]
+use deskweave_core::pipe::Pipe as UnixStream;
 use serde_json::{Value, json};
 
 use super::{DaemonGuard, WAIT_TIMEOUT};
