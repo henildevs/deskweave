@@ -605,15 +605,29 @@ mod dragged {
         say(peer, packet::TYPE_SHARE, body);
     }
 
+    /// Without those that ask about pairing: on a slow computer the icon sees that, too.
+    fn about_files(desktop: &Desktop) -> Vec<Shown> {
+        let mut shown = desktop.shown();
+        shown.retain(|s| !s.title.ends_with("wants to connect"));
+        shown
+    }
+
+    fn closed(desktop: &Desktop) -> Vec<u32> {
+        let shown = about_files(desktop);
+        let mut closed = desktop.closed();
+        closed.retain(|id| shown.iter().any(|s| s.id == *id));
+        closed
+    }
+
     /// Waits until this is the newest that is shown.
     fn wait_for(desktop: &Desktop, title: &str, body: &str) -> Shown {
         wait_until(&format!("{title}: {body}"), || {
-            let shown = desktop.shown();
+            let shown = about_files(desktop);
             shown
                 .last()
                 .is_some_and(|s| s.title == title && s.body == body)
         });
-        desktop.shown().pop().expect("one")
+        about_files(desktop).pop().expect("one")
     }
 
     /// The file manager of the test: the files that it is to show, and what lets it come to the front.
@@ -659,7 +673,7 @@ mod dragged {
         }
         let end = wait_for(&desktop, "3 files are in Downloads", "From Stbudio.");
         assert_eq!(end.actions, ["show", "Show in folder"]);
-        let shown = desktop.shown();
+        let shown = about_files(&desktop);
         assert_eq!(shown.len(), 3, "{shown:?}");
         assert!(shown.iter().all(|s| s.id == hover.id), "{shown:?}");
         // Going home changes nothing any more.
@@ -669,7 +683,7 @@ mod dragged {
             wait_until("the press counts", || {
                 desktop.token(end.id, "front");
                 desktop.press(end.id, "show");
-                desktop.closed() == [end.id]
+                closed(&desktop) == [end.id]
             });
         });
         let folder = daemon.tmp.path().join("Downloads");
@@ -692,14 +706,14 @@ mod dragged {
         let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
         let icon = |on: bool| call(&daemon, "settings", json!({ "icon": on }));
         icon(false);
-        wait_until("it goes with the icon", || desktop.closed() == [end.id]);
+        wait_until("it goes with the icon", || closed(&desktop) == [end.id]);
         wait_until("the icon has left", || desktop.connections() == 1);
-        let before = desktop.shown().len();
+        let before = about_files(&desktop).len();
         icon(true);
         wait_until("the icon is back", || desktop.connections() == 2);
         enter(&peer, 2, 2);
         wait_for(&desktop, "2 files from Stbudio", HOVER);
-        assert_eq!(desktop.shown().len(), before + 1);
+        assert_eq!(about_files(&desktop).len(), before + 1);
     }
 
     #[test]
@@ -712,14 +726,14 @@ mod dragged {
         options.allow = &["files", "be-controlled"];
         options
             .env
-            .push(("DESKWEAVE_DISK_DELAY_MS", "1000".to_owned()));
+            .push(("DESKWEAVE_DISK_DELAY_MS", "3000".to_owned()));
         let daemon = DaemonGuard::start(options);
         let peer = pair(&daemon, "a");
         enter(&peer, 1, 2);
         thread::sleep(A_MOMENT);
         enter(&peer, 2, 3);
         wait_for(&desktop, "3 files from Stbudio", HOVER);
-        assert_eq!(desktop.shown().len(), 1, "the first one was over");
+        assert_eq!(about_files(&desktop).len(), 1, "the first one was over");
     }
 
     #[test]
@@ -757,7 +771,7 @@ mod dragged {
         let body = "Let go to put it into Downloads.";
         let next = wait_for(&desktop, "1 file from Stbudio", body);
         assert_eq!(next.id, hover.id);
-        assert!(desktop.closed().is_empty());
+        assert!(closed(&desktop).is_empty());
     }
 
     #[test]
@@ -795,7 +809,7 @@ mod dragged {
                 _ => peer.hang_up(),
             }
             let begin = Instant::now();
-            while !desktop.closed().contains(&shown.id) {
+            while !closed(&desktop).contains(&shown.id) {
                 assert!(begin.elapsed() < Duration::from_secs(30), "{case} stays");
                 thread::sleep(Duration::from_millis(20));
             }
@@ -833,7 +847,7 @@ mod dragged {
         no_mouse.choose(&daemon, "allow", &["be-controlled"]);
         enter(&no_mouse, 1, 7);
         wait_for(&desktop, "7 files from Stbudio", HOVER);
-        let shown = desktop.shown();
+        let shown = about_files(&desktop);
         assert_eq!(shown.len(), 1, "{shown:?}");
     }
 
@@ -861,12 +875,12 @@ mod dragged {
         enter(&peer, 107, 7);
         wait_for(&desktop, "7 files from Stbudio", HOVER);
         let drags = 1 + begin.elapsed().as_millis() / 3000;
-        let shown = desktop.shown();
+        let shown = about_files(&desktop);
         let titles = shown.iter().filter(|s| s.body == HOVER).map(|s| &s.title);
         let titles: std::collections::HashSet<_> = titles.collect();
         assert!(shown.len() as u128 <= 3 * drags, "{shown:?}");
         assert!(titles.len() as u128 <= drags, "{titles:?} of {drags}");
-        let ids = shown.iter().map(|s| s.id).max();
-        assert!(u128::from(ids.expect("one")) <= drags, "one for each");
+        let ids: std::collections::HashSet<_> = shown.iter().map(|s| s.id).collect();
+        assert!(ids.len() as u128 <= drags, "one for each");
     }
 }
