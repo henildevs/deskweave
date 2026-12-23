@@ -165,6 +165,36 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn one_folder_and_a_pipe_for_each_user() {
+        let names = ["DESKWEAVE_RUNTIME_DIR", "LOCALAPPDATA"];
+        let before = names.map(std::env::var_os);
+        let pipe = format!(r"\\.\pipe\deskweave-{}", crate::pipe::user().expect("user"));
+        // SAFETY: On Windows no other unit test in deskweave-core reads or changes these.
+        unsafe {
+            std::env::remove_var(names[0]);
+            std::env::set_var(names[1], r"C:\Local");
+            let folder = Ok(PathBuf::from(r"C:\Local\deskweave"));
+            assert_eq!(runtime_dir(), folder);
+            assert_eq!((config_dir(), data_dir()), (folder.clone(), folder));
+            assert_eq!(socket_path(), Ok(PathBuf::from(&pipe)));
+
+            std::env::set_var(names[0], r"C:\one test");
+            let own = PathBuf::from(format!("{pipe}-C__one_test"));
+            assert_eq!(socket_path(), Ok(own));
+
+            std::env::remove_var(names[0]);
+            std::env::set_var(names[1], "");
+            let error = socket_path().expect_err("no folder").to_string();
+            assert!(error.contains("LOCALAPPDATA"), "{error}");
+        }
+        for (name, value) in names.into_iter().zip(before) {
+            restore_env(name, value);
+        }
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn runtime_dir_respects_env() {
         let orig_dw = std::env::var_os("DESKWEAVE_RUNTIME_DIR");
