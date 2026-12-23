@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::app::AppState;
 use crate::changes;
 use crate::features::{self, Reason};
-use crate::files::{DROP_WAIT, Dropped, Progress};
+use crate::files::{Dropped, Progress};
 use crate::icon::{Note, Stage};
 use crate::kvm::news::Coming;
 use crate::packet::is_harmful;
@@ -35,8 +35,13 @@ pub fn note(app: &AppState) -> (Option<Note>, Option<Instant>) {
     if !registry.allows(device, features::FILES_RECEIVE) {
         return (None, None);
     }
-    let dropped = coming.let_go.and_then(|at| files.dropped(device, at));
-    let (stage, again) = stage(coming.let_go, dropped.as_ref(), Instant::now());
+    let dropped = coming.let_go.map(|at| (at, files.dropped(device, at)));
+    let progress = dropped.as_ref().map(|(at, dropped)| {
+        let dropped = dropped.as_ref();
+        (*at, dropped.map(|d| d.progress).map_err(|until| *until))
+    });
+    let (stage, again) = stage(progress, Instant::now());
+    let dropped = dropped.and_then(|(_, dropped)| dropped.ok());
     let from = registry.shown_name(device).unwrap_or("?");
     let note = match (stage, &coming.folder, dropped) {
         (Some(Stage::End), _, Some(dropped)) => Some(ended(number, from, &dropped)),
@@ -64,25 +69,25 @@ pub fn note(app: &AppState) -> (Option<Note>, Option<Instant>) {
 }
 
 /// `None`: nothing comes any more, or it was stopped here.
+///
+/// `let_go`: when they were let go, and what `Files::dropped` says to that.
 fn stage(
-    let_go: Option<Instant>,
-    dropped: Option<&Dropped>,
+    let_go: Option<(Instant, Result<Progress, Option<Instant>>)>,
     now: Instant,
 ) -> (Option<Stage>, Option<Instant>) {
-    let Some(let_go) = let_go else {
+    let Some((let_go, progress)) = let_go else {
         return (Some(Stage::Held), None);
     };
-    match dropped.map(|d| d.progress) {
-        Some(Progress::Done | Progress::Failed) => return (Some(Stage::End), None),
-        Some(Progress::Cancelled) => return (None, None),
-        Some(Progress::Waiting | Progress::Running) | None => {}
-    }
+    let until = match progress {
+        Ok(Progress::Done | Progress::Failed) => return (Some(Stage::End), None),
+        Ok(Progress::Cancelled) => return (None, None),
+        Ok(Progress::Waiting | Progress::Running) => None,
+        Err(until) => until,
+    };
     if now < let_go + AT_ONCE {
         (Some(Stage::Held), Some(let_go + AT_ONCE))
-    } else if dropped.is_some() {
-        (Some(Stage::OnTheWay), None)
-    } else if now < let_go + DROP_WAIT {
-        (Some(Stage::OnTheWay), Some(let_go + DROP_WAIT))
+    } else if until.is_none_or(|until| now < until) {
+        (Some(Stage::OnTheWay), until)
     } else {
         (None, None)
     }
@@ -206,28 +211,29 @@ mod tests {
         use Stage::{End, Held, OnTheWay};
         let begin = Instant::now();
         let at = |ms| begin + Duration::from_millis(ms);
-        let state = |let_go: bool, progress: Option<Progress>, ms| {
-            let dropped = progress.map(|progress| dropped(1, 0, progress));
-            let (stage, again) = stage(let_go.then_some(begin), dropped.as_ref(), at(ms));
+        let state = |let_go: Option<Result<Progress, Option<u64>>>, ms| {
+            let let_go = let_go.map(|progress| (begin, progress.map_err(|until| until.map(at))));
+            let (stage, again) = stage(let_go, at(ms));
             // Each time to look again is still to come, or the icon would never rest.
             assert!(again.is_none_or(|again| again > at(ms)), "{ms}");
             (stage, again.map(|at| (at - begin).as_millis()))
         };
         // Somebody can hold the button for long.
-        assert_eq!(state(false, None, 100_000), (Some(Held), None));
-        assert_eq!(state(true, None, 0), (Some(Held), Some(1000)));
-        assert_eq!(state(true, None, 1000), (Some(OnTheWay), Some(10_000)));
-        assert_eq!(state(true, None, 9999), (Some(OnTheWay), Some(10_000)));
-        assert_eq!(state(true, None, 10_000), (None, None));
-        for progress in [Progress::Waiting, Progress::Running] {
-            let progress = Some(progress);
-            assert_eq!(state(true, progress, 999), (Some(Held), Some(1000)));
-            assert_eq!(state(true, progress, 100_000), (Some(OnTheWay), None));
+        assert_eq!(state(None, 100_000), (Some(Held), None));
+        let nothing = Some(Err(Some(10_000)));
+        assert_eq!(state(nothing, 0), (Some(Held), Some(1000)));
+        assert_eq!(state(nothing, 1000), (Some(OnTheWay), Some(10_000)));
+        assert_eq!(state(nothing, 9999), (Some(OnTheWay), Some(10_000)));
+        assert_eq!(state(nothing, 10_000), (None, None));
+        // They are here, or behind something else.
+        for waits in [Ok(Progress::Waiting), Ok(Progress::Running), Err(None)] {
+            assert_eq!(state(Some(waits), 999), (Some(Held), Some(1000)));
+            assert_eq!(state(Some(waits), 100_000), (Some(OnTheWay), None));
         }
         for progress in [Progress::Done, Progress::Failed] {
-            assert_eq!(state(true, Some(progress), 5), (Some(End), None));
+            assert_eq!(state(Some(Ok(progress)), 5), (Some(End), None));
         }
-        assert_eq!(state(true, Some(Progress::Cancelled), 5), (None, None));
+        assert_eq!(state(Some(Ok(Progress::Cancelled)), 5), (None, None));
     }
 
     #[test]

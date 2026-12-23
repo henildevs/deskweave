@@ -199,7 +199,7 @@ struct Batch {
     folders: Vec<u64>,
     /// All of a folder is on the way, and the other side still saves it.
     is_saving: bool,
-    /// When the last file ended, or the batch began.
+    /// When the last file ended, or the batch itself, or when it began.
     last_end: Instant,
 }
 
@@ -229,7 +229,7 @@ struct Transfer {
     direction: Direction,
     /// Unix time in ms.
     at: i64,
-    /// The same moment, for a clock that nobody sets.
+    /// The same moment, for a clock that nobody sets. What is left of a job that failed has that of the job.
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
     begin: Instant,
     progress: Progress,
@@ -317,6 +317,7 @@ impl State {
             if let What::Files(batch) = &mut t.what {
                 batch.name = None;
                 batch.waiting = 0;
+                batch.last_end = Instant::now();
                 (batch.folders, batch.is_saving) = (Vec::new(), false);
             }
             // The last one that ended is the last one that is forgotten.
@@ -369,26 +370,39 @@ impl State {
 
     /// See [`Files::dropped`].
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
-    fn dropped(&self, device: &str, let_go: Instant) -> Option<Dropped> {
-        let is_it = |t: &&Transfer| {
-            let is_from = t.direction == In && t.device == device;
-            is_from && t.begin >= let_go && t.begin < let_go + DROP_WAIT
-        };
+    fn dropped(&self, device: &str, let_go: Instant) -> Result<Dropped, Option<Instant>> {
+        let from = |t: &&Transfer| t.direction == In && t.device == device;
+        let from = self.transfers.iter().filter(from);
+        let mut batches: Vec<_> = from
+            .filter_map(|t| match &t.what {
+                What::Files(batch) => Some((t, batch)),
+                _ => None,
+            })
+            .collect();
         // Those that have ended are behind the others.
-        let found = self.transfers.iter().filter(is_it);
-        let found = found.filter_map(|t| match &t.what {
-            What::Files(batch) => Some((t, batch)),
-            _ => None,
-        });
-        let (t, batch) = found.min_by_key(|(t, _)| t.id)?;
-        Some(Dropped {
-            progress: t.progress,
-            error: t.error.clone(),
-            files: batch.files,
-            done: batch.files_done,
-            paths: batch.received.iter().map(|r| r.path.clone()).collect(),
-            has_folder: batch.received.iter().any(|r| r.is_folder),
-        })
+        batches.sort_by_key(|(t, _)| t.id);
+        // The device sends one job after the other: the time runs only while no other one goes on.
+        let mut until = Some(let_go + DROP_WAIT);
+        for (t, batch) in batches {
+            if t.begin >= let_go {
+                if until.is_some_and(|until| t.begin >= until) {
+                    break;
+                }
+                return Ok(Dropped {
+                    progress: t.progress,
+                    error: t.error.clone(),
+                    files: batch.files,
+                    done: batch.files_done,
+                    paths: batch.received.iter().map(|r| r.path.clone()).collect(),
+                    has_folder: batch.received.iter().any(|r| r.is_folder),
+                });
+            }
+            until = match t.progress.is_active() {
+                true => None,
+                false => until.map(|until| until.max(batch.last_end + DROP_WAIT)),
+            };
+        }
+        Err(until)
     }
 
     /// One file of a batch has ended.
@@ -413,13 +427,19 @@ impl State {
                 // Its files that already wait go on in a batch of their own.
                 let missing = (batch.files - batch.files_done).saturating_sub(1);
                 let waiting = batch.waiting;
-                let device = self.transfers.iter().find(|t| t.id == id);
-                let device = device.map(|t| t.device.clone()).unwrap_or_default();
+                let failed = self.transfers.iter().find(|t| t.id == id);
+                let device = failed.map(|t| t.device.clone()).unwrap_or_default();
+                #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+                let begin = failed.map_or_else(Instant::now, |t| t.begin);
                 self.end(id, Progress::Failed, Some(error));
                 if waiting > 0 {
                     let mut rest = new_batch(missing, None);
                     rest.waiting = waiting;
                     let rest = self.add(&device, In, Progress::Waiting, What::Files(rest));
+                    #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+                    if let Some(t) = self.transfers.back_mut() {
+                        t.begin = begin;
+                    }
                     let entries = self.devices.get_mut(&device);
                     for entry in entries.into_iter().flat_map(|d| &mut d.waiting) {
                         if entry.transfer == id {
@@ -1031,8 +1051,10 @@ impl Files {
     }
 
     /// The files that were let go here at `let_go`: what this device began to send first after that.
+    /// `Err`: nothing yet, and until when it can still come. `None`: that is open, because the device still sends
+    /// something else.
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
-    pub fn dropped(&self, device: &str, let_go: Instant) -> Option<Dropped> {
+    pub fn dropped(&self, device: &str, let_go: Instant) -> Result<Dropped, Option<Instant>> {
         let mut state = self.state.borrow_mut();
         state.end_overdue(self.batch_gap);
         state.dropped(device, let_go)
