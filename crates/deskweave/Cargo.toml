@@ -21,7 +21,7 @@ kvm = [
     "dep:x11rb", "x11rb/xtest", "x11rb/randr", "x11rb/xfixes", "x11rb/xinput",
     "dep:wayland-client", "dep:input-event", "dep:input-emulation", "input-emulation/wlroots",
     "dep:input-capture", "input-capture/layer_shell", "dep:futures-core", "dep:core-graphics",
-    "dep:core-foundation",
+    "dep:core-foundation", "dep:objc2",
 ]
 # GNOME and KDE on Wayland. Does nothing on macOS.
 kvm-portal = ["kvm", "input-emulation/libei", "input-capture/libei"]

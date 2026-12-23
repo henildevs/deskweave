@@ -9,15 +9,19 @@ use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
 use core_graphics::event::{
-    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
+    CGEvent, CGEventFlags, CGEventRef, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
     ScrollEventUnit,
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
+use core_graphics::sys;
 use log::debug;
+use objc2::encode::{Encode, Encoding, RefEncode};
+use objc2::msg_send;
+use objc2::runtime::{AnyClass, AnyObject};
 
 use super::crossing::{at_outer_edge, landing_point};
-use super::mac_events::{Hand, Mouse, Post};
+use super::mac_events::{Hand, MediaKey, Mouse, Post};
 use super::receiver::{Edge, InjectOp, ScreenRect};
 use crate::features::Reason;
 
@@ -43,6 +47,61 @@ unsafe extern "C" {
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
     fn IOPMAssertionDeclareUserActivity(name: CFStringRef, user: u32, id: *mut u32) -> i32;
+}
+
+// Only AppKit reads and makes the events of media keys. The clipboard links it, too.
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {}
+
+/// `CGEvent` and `CGPoint`, as AppKit names them.
+#[repr(C)]
+struct Event([u8; 0]);
+#[repr(C)]
+struct Point(f64, f64);
+// SAFETY: only ever behind a pointer that the system gave.
+unsafe impl RefEncode for Event {
+    const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CGEvent", &[]));
+}
+// SAFETY: two numbers in this order.
+unsafe impl Encode for Point {
+    const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+}
+
+/// The media key of a system-defined event, if it is one. Inside a pool of objects.
+///
+/// # Safety
+/// `event` is valid.
+pub(super) unsafe fn media_key(event: sys::CGEventRef) -> Option<MediaKey> {
+    let class = AnyClass::get(c"NSEvent")?;
+    // SAFETY: the event is valid, and system-defined events have both numbers.
+    unsafe {
+        let event: Option<&AnyObject> = msg_send![class, eventWithCGEvent: event.cast::<Event>()];
+        let event = event?;
+        MediaKey::read(msg_send![event, subtype], msg_send![event, data1])
+    }
+}
+
+/// From TwinDesk `Inject.swift`, `systemKey`.
+pub(super) fn media_event(key: MediaKey, flags: u64) -> Option<CGEvent> {
+    let class = AnyClass::get(c"NSEvent")?;
+    // SAFETY: the types are those of the method. What it returns lives until the pool of this thread
+    // ends, and `to_owned` takes a share of it. The cast is what the crate itself does.
+    unsafe {
+        let event: Option<&AnyObject> = msg_send![
+            class,
+            otherEventWithType: 14usize,
+            location: Point(0.0, 0.0),
+            modifierFlags: flags as usize,
+            timestamp: 0.0f64,
+            windowNumber: 0isize,
+            context: None::<&AnyObject>,
+            subtype: MediaKey::SUBTYPE,
+            data1: key.data(),
+            data2: -1isize,
+        ];
+        let event: *mut Event = msg_send![event?, CGEvent];
+        Some(event.cast::<CGEventRef>().as_ref()?.to_owned())
+    }
 }
 
 /// If macOS does not let this program control the computer yet, it asks the user, with a button
@@ -203,6 +262,7 @@ impl MacosBackend {
                 event.set_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT, repeat);
                 event
             }
+            Post::Media(key) => media_event(key, self.hand.flags(post)).ok_or(())?,
             Post::Flags { key, down } => {
                 let event = CGEvent::new_keyboard_event(source, key, down)?;
                 event.set_type(CGEventType::FlagsChanged);
@@ -282,5 +342,17 @@ mod tests {
     fn there_is_a_display_with_a_size() {
         let displays = displays();
         assert!(displays.iter().any(|d| d.width > 0 && d.height > 0));
+    }
+
+    #[test]
+    fn a_media_key_is_read_as_it_was_made() {
+        for (what, down, repeat) in [(0, true, false), (16, true, true), (18, false, false)] {
+            let key = MediaKey { what, down, repeat };
+            let event = media_event(key, 0x2_0A02).expect("an event");
+            assert_eq!(event.get_flags().bits() & 0x2_0002, 0x2_0002);
+            let raw = std::ptr::from_ref(&*event).cast_mut().cast();
+            // SAFETY: the event lives.
+            assert_eq!(unsafe { media_key(raw) }, Some(key));
+        }
     }
 }

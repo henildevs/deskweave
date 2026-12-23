@@ -31,8 +31,8 @@ use tokio::sync::Notify;
 
 use super::capture::{Captured, Watch};
 use super::crossing::landing_point;
-use super::mac_core::{Core, Input, RELEASE_WAIT, Tap};
-use super::macos::{MARK, displays, no_permission, pointer};
+use super::mac_core::{Core, Input, MEDIA, RELEASE_WAIT, Tap};
+use super::macos::{MARK, displays, media_key, no_permission, pointer};
 use super::receiver::Edge;
 use super::service::wait_deadline;
 use crate::autorelease;
@@ -267,6 +267,7 @@ unsafe fn read(kind: u32, event: CGEventRef) -> Input {
             flags: CGEventGetFlags(event),
             key: whole(9) as u16,
             repeat: whole(8) != 0,
+            media: (kind == MEDIA).then(|| media_key(event)).flatten(),
             button: whole(3),
             scroll,
             smooth,
@@ -550,6 +551,9 @@ mod tests {
 
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use super::super::lane::EventKind;
+    use super::super::mac_events::MediaKey;
+    use super::super::macos::media_event;
     use super::*;
 
     unsafe extern "C" {
@@ -669,6 +673,28 @@ mod tests {
         assert!(works, "the keys are back");
         let next = rt.block_on(capture.next());
         assert!(matches!(next, Captured::Lost(_)), "{next:?}");
+    }
+
+    #[test]
+    fn a_media_key_goes_to_the_other_computer() {
+        let Some((mut capture, rt)) = open() else {
+            return;
+        };
+        capture.start().map_err(|e| e.text).expect("start");
+        for down in [true, false] {
+            let volume_up = MediaKey {
+                what: 0,
+                down,
+                repeat: false,
+            };
+            let event = media_event(volume_up, 0).expect("event");
+            event.post(CGEventTapLocation::HID);
+            let wait = Duration::from_secs(1);
+            let next = rt.block_on(async { tokio::time::timeout(wait, capture.next()).await });
+            let (code, pressed) = (115, down);
+            let key = Captured::Event(EventKind::Key { code, pressed });
+            assert_eq!(next.expect("in time"), key);
+        }
     }
 
     #[test]
