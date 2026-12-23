@@ -8,6 +8,7 @@
 use deskweave_core::name;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use log::info;
@@ -81,8 +82,8 @@ pub struct Note {
     pub stage: Stage,
     pub title: String,
     pub body: String,
-    /// The files that "Show in folder" shows, as addresses.
-    pub files: Vec<String>,
+    /// What "Show in folder" shows.
+    pub files: Vec<PathBuf>,
 }
 
 /// A pop-up goes only on from one to the next, so each drag changes it twice at most.
@@ -411,7 +412,7 @@ struct PopUp {
     /// It is closed as soon as we know its number.
     is_over: bool,
     /// What its button shows, and what lets the file manager come to the front.
-    files: Vec<String>,
+    files: Vec<PathBuf>,
     token: String,
 }
 
@@ -565,7 +566,8 @@ impl Icon {
     }
 
     /// The file manager comes by itself if it does not run yet. Nobody waits for it.
-    fn show_files(&mut self, files: Vec<String>, token: String) {
+    fn show_files(&mut self, files: &[PathBuf], token: String) {
+        let files: Vec<String> = files.iter().map(|path| uri(path)).collect();
         let call = call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, "ShowItems");
         self.send(build(call, vec![files.into(), token.into()]));
     }
@@ -663,7 +665,7 @@ impl Icon {
                         let (files, token) = (std::mem::take(files), std::mem::take(token));
                         if !files.is_empty() {
                             self.close_pop_up(kind);
-                            self.show_files(files, token);
+                            self.show_files(&files, token);
                         }
                     }
                     // It comes before the press.
@@ -826,6 +828,19 @@ impl Icon {
         }
         Some(all)
     }
+}
+
+fn uri(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = "file://".to_owned();
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            uri.push(char::from(b));
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
 }
 
 /// A call that nobody answers.
@@ -1100,5 +1115,11 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), view.menu().len());
+    }
+
+    #[test]
+    fn a_strange_name_is_still_one_address() {
+        let strange = uri(Path::new("/a b/\u{e4}#?%.txt"));
+        assert_eq!(strange, "file:///a%20b/%C3%A4%23%3F%25.txt");
     }
 }

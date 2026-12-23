@@ -44,7 +44,7 @@ pub fn note(app: &AppState) -> (Option<Note>, Option<Instant>) {
     let dropped = dropped.and_then(|(_, dropped)| dropped.ok());
     let from = registry.shown_name(device).unwrap_or("?");
     let note = match (stage, &coming.folder, dropped) {
-        (Some(Stage::End), _, Some(dropped)) => Some(ended(number, from, &dropped)),
+        (Some(Stage::End), _, Some(dropped)) => Some(ended(number, from, dropped)),
         (Some(stage), Some(folder), _) => Some(under_way(number, stage, from, coming, folder)),
         (Some(_), None, _) => {
             if !std::mem::replace(&mut news.asks, true) {
@@ -107,14 +107,14 @@ fn under_way(number: u64, stage: Stage, from: &str, coming: &Coming, folder: &st
     }
 }
 
-fn ended(number: u64, from: &str, dropped: &Dropped) -> Note {
+fn ended(number: u64, from: &str, dropped: Dropped) -> Note {
     let (files, done) = (dropped.files, dropped.done);
     let all = count(files, dropped.has_folder);
     if done >= files && dropped.error.is_none() {
         let folder = dropped.paths.last().and_then(|path| path.parent());
         let are = if files == 1 { "is" } else { "are" };
         let title = format!("{all} {are} in {}", name_of(folder));
-        return end(number, title, format!("From {from}."), &dropped.paths);
+        return end(number, title, format!("From {from}."), dropped.paths);
     }
     // After a file that fails, the others go on in a transfer of their own: nobody knows yet how many come.
     let title = match files {
@@ -122,16 +122,16 @@ fn ended(number: u64, from: &str, dropped: &Dropped) -> Note {
         _ => format!("Not all of the {all} arrived"),
     };
     let why = why(dropped.error.as_ref());
-    end(number, title, format!("From {from}. {why}"), &dropped.paths)
+    end(number, title, format!("From {from}. {why}"), dropped.paths)
 }
 
-fn end(number: u64, title: String, body: String, paths: &[PathBuf]) -> Note {
+fn end(number: u64, title: String, body: String, files: Vec<PathBuf>) -> Note {
     Note {
         number,
         stage: Stage::End,
         title,
         body,
-        files: paths.iter().map(|path| uri(path)).collect(),
+        files,
     }
 }
 
@@ -176,19 +176,6 @@ fn name_of(folder: Option<&Path>) -> String {
     let name = name.map(|name| harmless(&name.to_string_lossy()));
     let name = name.filter(|name| !name.trim().is_empty());
     name.unwrap_or_else(|| "the folder for received files".to_owned())
-}
-
-fn uri(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
-    let mut uri = "file://".to_owned();
-    for &b in path.as_os_str().as_bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
-            uri.push(char::from(b));
-        } else {
-            uri.push_str(&format!("%{b:02X}"));
-        }
-    }
-    uri
 }
 
 #[cfg(test)]
@@ -258,7 +245,7 @@ mod tests {
         assert_eq!(say(3, Stage::OnTheWay), way);
 
         let say = |dropped: &Dropped| {
-            let note = ended(1, "Studio", dropped);
+            let note = ended(1, "Studio", dropped.clone());
             (note.title, note.body)
         };
         let done = Progress::Done;
@@ -285,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn names_and_addresses_do_no_harm() {
+    fn names_do_no_harm() {
         let name = |path: &str| name_of(Some(Path::new(path)));
         assert_eq!(
             name("/home/me/T\u{e9}l\u{e9}chargements"),
@@ -295,9 +282,5 @@ mod tests {
         for none in ["/", "/a/\u{202e}", ""] {
             assert_eq!(name(none), "the folder for received files", "{none:?}");
         }
-        let ended = ended(1, "Studio", &dropped(1, 1, Progress::Done));
-        assert_eq!(ended.files, ["file:///home/me/Down%20loads/0"]);
-        let strange = uri(Path::new("/a/\u{e4}#?%.txt"));
-        assert_eq!(strange, "file:///a/%C3%A4%23%3F%25.txt");
     }
 }

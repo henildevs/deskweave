@@ -163,6 +163,7 @@ struct Received {
 
 /// What became of files that were dragged over the edge.
 #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+#[cfg_attr(test, derive(Clone))]
 pub struct Dropped {
     pub progress: Progress,
     pub error: Option<Reason>,
