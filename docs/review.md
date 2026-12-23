@@ -96,6 +96,22 @@ A pull request from a stranger: after reading all of it, push its final commit t
 own and let CI pass there, in a new PR. Runs of a fork can leave prepared files in the cache of
 their own PR.
 
+**After the merge** `main` repeats nothing: its files have just passed in the pull request. Only when the
+stored builds became old (libraries, the version of Rust, `ci.yml`) do all jobs run there, because pull
+requests load those builds from `main`. The full run, with everything that a pull request left out, and with
+Apple silicon, is started by hand for each new state of `main`, in a fork, so that it takes no machine
+away from a pull request:
+
+```sh
+gh repo sync <fork> -b main
+gh workflow enable ci.yml -R <fork>
+gh workflow run ci.yml -R <fork> --ref main
+gh workflow disable ci.yml -R <fork>   # else the next sync starts a run of its own
+```
+
+If it is red, that is repaired before anything else merges. A release needs a full run here, on its own
+commit: `gh workflow run ci.yml --ref main`.
+
 ## 6. Hands-on checkpoints
 
 CI cannot test real hardware. The owner tests on real devices at the checkpoints in the wiki

@@ -44,7 +44,7 @@ jobs:
           cd "$RUNNER_TEMP/wiki"
           git add -A
           git diff --cached --quiet && exit 0
-          git -c user.name="github-actions[bot]" \
-            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "Progress: update"
-          git push
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Progress: update"
+          git push || { git pull --rebase && git push; } # somebody else may have changed the wiki meanwhile

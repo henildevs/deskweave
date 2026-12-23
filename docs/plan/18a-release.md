@@ -96,7 +96,7 @@ published by itself:** a person presses "Publish release", after the owner's yes
 
 | Job | What it does | May |
 |---|---|---|
-| `check` | `scripts/release.py`: stops, with a test for each case, unless the version has no tag yet and `CHANGELOG.md` has a section for it; for a draft also unless this is `main` and `ci.yml` has passed there for exactly this commit, on Apple silicon too | `contents: read`, `actions: read` |
+| `check` | `scripts/release.py`: stops, with a test for each case, unless the version has no tag yet and `CHANGELOG.md` has a section for it; for a draft also unless this is `main` and the full `ci.yml`, started by hand, has passed there for exactly this commit, on Apple silicon too | `contents: read`, `actions: read` |
 | `linux` | builds without a cache, packs, and does the same once more with a higher version, for trying the update | `contents: read` |
 | `linux-try` | tries the packages in seven systems, at the same time | `contents: read` |
 | `mac-half` | builds without a cache, for each kind of Mac on an Intel Mac of its own, at the same time | `contents: read` |
