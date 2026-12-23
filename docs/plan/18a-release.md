@@ -116,12 +116,18 @@ published by itself:** a person presses "Publish release", after the owner's yes
 - **No secret exists at all.** And `draft` does not check out the repository, compiles nothing and runs no code of our dependencies: it only takes the
   finished files. So what is compiled never holds the right to write. A pull request can start none of this, and in a fork it does nothing.
 
-**A setting on GitHub, once, by the owner:** "immutable releases" on. Then nobody can swap a file or move a tag later. A mistake is repaired by a new
-version. (An environment that waits for an "Approve" is not needed: publishing the draft is that approval.)
+**Three settings on GitHub, once, by the owner, before the first draft:**
+- "Immutable releases" on. Then nobody can swap a file or move a tag of a release that is out.
+- A ruleset for tags `v*`: only the owner makes, moves or deletes one. Else somebody with write access could put `v0.1.0` on another commit
+  first, and publishing would take that tag.
+- "Require approval of the most recent reviewable push" for `main`. Else the one who approves could push the last commit, too.
+
+Just before "Publish release", the owner looks whether the draft names the commit of the green run, and checks its files with the command
+below. A mistake is repaired by a new version. (An environment that waits for an "Approve" is not needed: publishing the draft is that approval.)
 
 **What can be checked.** `actions/attest` states for each file: built by this workflow, from this commit. GitHub adds a statement for the whole
 release and shows the SHA-256 of each file. This says where a file comes from, not that it is good. Somebody with write access could still make a
-release by hand, and publish a draft without asking; and a workflow on a branch of his can make such a statement, too. So the command on the page asks for this workflow **and** for
+release by hand, and publish a draft without asking; and a workflow on a branch of theirs can make such a statement, too. So the command on the page asks for this workflow **and** for
 `main`, where only the owner gets anything in without a review:
 `gh attestation verify <file> --repo henildevs/deskweave --signer-workflow henildevs/deskweave/.github/workflows/release.yml --source-ref refs/heads/main`
 

@@ -119,7 +119,8 @@ where a file comes from, not that the program is good.
 
 This finds a damaged download. It does not help against somebody who can change the release itself.
 
-**The thorough way:** GitHub has signed how each file was built. With its program [`gh`](https://cli.github.com):
+**The thorough way:** GitHub has signed how each file was built. With its program [`gh`](https://cli.github.com), after `gh auth login`, which needs an account
+at GitHub:
 
 ```sh
 gh attestation verify deskweave-mac-universal.dmg --repo henildevs/deskweave \

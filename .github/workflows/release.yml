@@ -41,6 +41,8 @@ jobs:
       title: ${{ steps.check.outputs.title }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: python3 scripts/release.py --self-test
       - id: check
         run: python3 scripts/release.py notes.md | tee -a "$GITHUB_OUTPUT"
@@ -64,6 +66,8 @@ jobs:
       sums: ${{ steps.sums.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup show active-toolchain
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
@@ -118,6 +122,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-linux
@@ -148,6 +154,8 @@ jobs:
       CARGO_BUILD_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup show active-toolchain
       - run: rustup target add aarch64-apple-darwin
         if: matrix.target == 'aarch64-apple-darwin'
@@ -184,14 +192,17 @@ jobs:
       sums: ${{ steps.sums.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: programs-*
       - run: scripts/mac-app.sh image image programs-x86_64-apple-darwin programs-aarch64-apple-darwin
-      - run: scripts/try-mac-image.sh image/deskweave-mac-universal.dmg x86_64 arm64
+      # Before the first start: what is tried cannot change what is released.
       - id: sums
         run: (cd image; echo 'sums<<END'; shasum -a 256 -- *; echo END) | tee -a "$GITHUB_OUTPUT"
         shell: bash
+      - run: scripts/try-mac-image.sh image/deskweave-mac-universal.dmg x86_64 arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-mac
@@ -210,6 +221,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-mac
@@ -278,9 +291,13 @@ jobs:
             exit 1
           fi
           remove_drafts
-          trap 'remove_drafts' ERR
+          trap 'remove_drafts; exit 1' ERR INT TERM
           gh release create "$TAG" files/* --draft --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md
-          id=$(drafts)
+          for _ in 1 2 3 4 5 6; do # it may not be in the list at once
+            id=$(drafts)
+            [ -z "$id" ] || break
+            sleep 5
+          done
           gh api "repos/$GH_REPO/releases/$id/assets" --jq '.[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' |
             LC_ALL=C sort > there
           (cd files; sha256sum -- *) | LC_ALL=C sort | diff - there
