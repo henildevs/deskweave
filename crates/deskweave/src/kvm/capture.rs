@@ -48,6 +48,8 @@ pub struct Watch {
     pub placed: Vec<Edge>,
     /// Those that the pointer may leave through now.
     pub open: Vec<Edge>,
+    /// Those of them that dragged files may cross, too.
+    pub drags: Vec<Edge>,
     /// The edge that leads back to the computer that drives this one, or did last.
     pub back: Option<Edge>,
     pub driven: bool,
@@ -216,6 +218,18 @@ impl Capture {
         }
     }
 
+    /// Whom to ask about a drag. `None`: here none may cross.
+    #[cfg(feature = "drag")]
+    pub fn drags(&self) -> Option<std::sync::Arc<dyn super::carry::System>> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::MacOs(c) => Some(c.drags()),
+            #[cfg(test)]
+            Self::Recording(r) => r.system.borrow().clone(),
+            _ => None,
+        }
+    }
+
     /// Waits for the next report. Dropping the future loses nothing.
     pub async fn next(&mut self) -> Captured {
         match self {
@@ -258,6 +272,8 @@ pub mod tests {
         pub watched: Rc<RefCell<Watch>>,
         /// Why it does not begin.
         pub refuses: Rc<RefCell<Option<Reason>>>,
+        #[cfg(feature = "drag")]
+        pub system: Rc<RefCell<Option<std::sync::Arc<dyn super::super::carry::System>>>>,
     }
 
     impl Recorder {

@@ -111,6 +111,17 @@ impl Drive {
         }
     }
 
+    #[cfg(feature = "drag")]
+    pub fn is_accepted(&self) -> bool {
+        self.accepted
+    }
+
+    /// See [`Keys::keep_escape`].
+    #[cfg(feature = "drag")]
+    pub fn keep_escape(&mut self) -> bool {
+        self.keys.keep_escape()
+    }
+
     /// A packet of the other computer came over TLS.
     pub fn heard(&mut self, now: Instant) {
         self.last_heard = now;

@@ -376,6 +376,15 @@ pub fn check_files(
     Ok((items, bytes))
 }
 
+/// Whether a file or folder can be read.
+pub fn try_open(path: &Path) -> io::Result<()> {
+    enter();
+    // Does not wait, should there be a named pipe by now.
+    let mut options = OpenOptions::new();
+    options.read(true).custom_flags(libc::O_NONBLOCK);
+    options.open(path).map(drop)
+}
+
 /// A file that is being sent.
 pub struct Source {
     file: Option<File>,

@@ -37,6 +37,8 @@ use super::mac_events::by_place;
 use super::macos::{MARK, displays, is_iso, media_key, no_permission, pointer};
 use super::receiver::Edge;
 use super::service::wait_deadline;
+#[cfg(feature = "drag")]
+use super::{carry, mac_core::LEFT_DOWN, mac_drag};
 use crate::autorelease;
 use crate::features::Reason;
 
@@ -79,7 +81,7 @@ unsafe extern "C" {
 }
 
 /// What the daemon and the thread of the tap both use.
-struct Shared {
+pub(super) struct Shared {
     core: Mutex<Core>,
     wake: Notify,
     /// The system counts hiding and showing. Held while the pointer is hidden or shown.
@@ -88,7 +90,7 @@ struct Shared {
 
 impl Shared {
     /// Nobody holds it across a call into the system.
-    fn core(&self) -> MutexGuard<'_, Core> {
+    pub(super) fn core(&self) -> MutexGuard<'_, Core> {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -238,7 +240,13 @@ unsafe extern "C" fn on_event(
     let pass = autorelease::within(|| {
         let now = Instant::now();
         // SAFETY: an event of the system, valid until this returns.
-        let input = unsafe { read(kind, event) };
+        #[cfg_attr(not(feature = "drag"), allow(unused_mut))]
+        let mut input = unsafe { read(kind, event) };
+        // Not later: the count can change right after the first motion.
+        #[cfg(feature = "drag")]
+        if kind == LEFT_DOWN && shared.core().tap() == Some(Tap::Drags) {
+            input.count = mac_drag::count_at_press();
+        }
         let wants_displays = shared.core().wants_displays(&input, now);
         if wants_displays {
             let displays = displays();
@@ -297,6 +305,7 @@ unsafe fn read(kind: u32, event: CGEventRef) -> Input {
             scroll,
             smooth,
             runs_out: whole(123) != 0,
+            count: None,
         }
     }
 }
@@ -426,6 +435,8 @@ impl MacCapture {
         let has = self.tap.as_ref().filter(|tap| tap.is_on());
         if has.map(|tap| tap.kind) != wanted {
             self.tap = None;
+            // Between two taps nobody looks.
+            self.shared.core().count = None;
             if let Some(kind) = wanted {
                 self.tap = Some(EventTap::open(kind, &self.shared)?);
             }
@@ -454,6 +465,11 @@ impl MacCapture {
         let now = Instant::now();
         (self.look_at, self.place_at) = (now + LOOK_EVERY, now + PLACE_EVERY);
         Ok(())
+    }
+
+    #[cfg(feature = "drag")]
+    pub fn drags(&self) -> Arc<dyn carry::System> {
+        Arc::clone(&self.shared) as _
     }
 
     /// The mouse does not move the pointer any more, and nobody sees it.

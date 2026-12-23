@@ -24,8 +24,8 @@ pub const RELEASE_WAIT: Duration = Duration::from_secs(3);
 const DISPLAYS_AGE: Duration = Duration::from_millis(500);
 
 /// `CGEventType`. The numbers above these say that the system has turned the tap off.
-const LEFT_DOWN: u32 = 1;
-const LEFT_UP: u32 = 2;
+pub const LEFT_DOWN: u32 = 1;
+pub const LEFT_UP: u32 = 2;
 const RIGHT_DOWN: u32 = 3;
 const RIGHT_UP: u32 = 4;
 pub const MOVED: u32 = 5;
@@ -59,6 +59,8 @@ pub struct Input {
     pub smooth: bool,
     /// The fingers are off, and the scrolling runs out.
     pub runs_out: bool,
+    /// For a press at home: how often the pasteboard of drags has changed until now.
+    pub count: Option<i64>,
 }
 
 /// What to do now. Nothing of it may happen while the lock is held.
@@ -87,6 +89,8 @@ enum State {
 pub enum Tap {
     /// Motion without a button, only to look.
     Moves,
+    /// The same, and the left button and motion with it: files may be dragged over an edge.
+    Drags,
     /// Everything, only to look.
     Look,
     /// Everything, and it can be kept.
@@ -99,6 +103,7 @@ impl Tap {
         match self {
             // At home no key and no click is seen.
             Self::Moves => 1 << MOVED,
+            Self::Drags => 1 << MOVED | 1 << LEFT_DOWN | 1 << LEFT_UP | 1 << LEFT_DRAGGED,
             // Without gestures and media keys: nobody asks for them.
             Self::Look => 0x0E40_1CFE,
             Self::Keep => u64::MAX,
@@ -144,6 +149,10 @@ pub struct Core {
     queue: VecDeque<(Instant, Captured)>,
     /// The system has turned off a tap that only looks.
     pub is_dead: bool,
+    /// How often the left button was pressed and let go.
+    pub clicks: u64,
+    /// [`Input::count`] of the press that is still held. It is worth nothing if anything after it was missed.
+    pub count: Option<i64>,
 }
 
 impl Default for Core {
@@ -158,6 +167,8 @@ impl Default for Core {
             pressed: BTreeSet::new(),
             queue: VecDeque::new(),
             is_dead: false,
+            clicks: 0,
+            count: None,
         }
     }
 }
@@ -177,6 +188,7 @@ impl Core {
     pub fn tap(&self) -> Option<Tap> {
         match self.state {
             State::Free if self.watch.driven => Some(Tap::Look),
+            State::Free if !self.watch.drags.is_empty() => Some(Tap::Drags),
             State::Free => (!self.watch.open.is_empty()).then_some(Tap::Moves),
             _ => Some(Tap::Keep),
         }
@@ -241,7 +253,12 @@ impl Core {
     /// Whether the displays must be read before this event.
     pub fn wants_displays(&self, input: &Input, now: Instant) -> bool {
         let is_old = |at| now.saturating_duration_since(at) > DISPLAYS_AGE;
-        input.kind == MOVED && self.tap() == Some(Tap::Moves) && self.read_at.is_none_or(is_old)
+        let looks = match input.kind {
+            MOVED => matches!(self.tap(), Some(Tap::Moves | Tap::Drags)),
+            LEFT_DRAGGED => self.tap() == Some(Tap::Drags),
+            _ => false,
+        };
+        looks && self.read_at.is_none_or(is_old)
     }
 
     pub fn set_displays(&mut self, displays: Vec<ScreenRect>, now: Instant) {
@@ -268,9 +285,15 @@ impl Core {
             self.lose(concat!(deskweave_core::name!(), " did not keep up"), now);
             answer.home = Some(self.left);
         }
+        if input.kind == LEFT_DOWN || input.kind == LEFT_UP {
+            self.clicks += 1;
+            self.count = input.count;
+        }
         match self.state {
             State::Free if self.watch.driven => self.look(input, now),
-            State::Free if input.kind == MOVED => self.at_edges(input, now),
+            State::Free if [MOVED, LEFT_DRAGGED].contains(&input.kind) => {
+                self.at_edges(input, now);
+            }
             State::Free | State::Starting => {}
             State::Driving => answer.pass = self.keep(input, now),
             State::Leaving(_) => {
@@ -333,7 +356,7 @@ impl Core {
         let has = |flag: u64| input.flags & flag != 0;
         let held = Held {
             // With a button it is no `MOVED`.
-            button: false,
+            button: input.kind != MOVED,
             shift: has(0x2_0000),
             control: has(0x4_0000),
             alt: has(0x8_0000),
@@ -341,7 +364,11 @@ impl Core {
             scroll_lock: false,
         };
         let (dx, dy) = (input.delta.0 as f64, input.delta.1 as f64);
-        for edge in self.watch.open.clone() {
+        let edges = match held.button {
+            true => &self.watch.drags,
+            false => &self.watch.open,
+        };
+        for edge in edges.clone() {
             let position = at_outer_edge(&self.displays, edge, input.at.0, input.at.1);
             let was_there = self.touched.contains(&edge);
             let mut outward = outward(edge, dx, dy);

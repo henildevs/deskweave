@@ -12,7 +12,7 @@ use super::crossing::Held;
 /// Two taps of Right Alt this close together bring the pointer home.
 pub const DOUBLE_TAP: Duration = Duration::from_millis(400);
 
-const KEY_ESC: u16 = 1;
+pub(super) const KEY_ESC: u16 = 1;
 pub(super) const KEY_CAPS_LOCK: u16 = 58;
 pub const KEY_SCROLL_LOCK: u16 = 70;
 const KEY_RIGHT_ALT: u16 = 100;
@@ -128,6 +128,17 @@ impl Keys {
         }
         send.push((code, pressed));
         (send, None)
+    }
+
+    /// Escape was pressed for something here: it is not sent, up to its release. `false`: it belongs to
+    /// the emergency keys.
+    #[cfg(feature = "drag")]
+    pub fn keep_escape(&mut self) -> bool {
+        let keeps = self.held_modifiers() != CONTROL | ALT | SUPER;
+        if keeps {
+            self.used.insert(KEY_ESC);
+        }
+        keeps
     }
 
     /// Something else is pressed, a key or a mouse button: Right Alt is part of a shortcut, and

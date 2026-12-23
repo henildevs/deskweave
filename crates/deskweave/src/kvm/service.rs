@@ -35,7 +35,11 @@ pub struct KvmService {
 pub(super) type Pointer = Rc<RefCell<(&'static str, Option<String>)>>;
 
 impl KvmService {
-    pub fn start(registry: &Rc<RefCell<Registry>>, config: KvmConfig) -> Self {
+    pub fn start(
+        registry: &Rc<RefCell<Registry>>,
+        config: KvmConfig,
+        #[cfg(feature = "drag")] files: Option<super::carry::Files>,
+    ) -> Self {
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel();
@@ -43,6 +47,8 @@ impl KvmService {
         let changes = registry.borrow().changes.clone();
         let mut mgr = KvmManager::new(ctl_tx.clone(), changes);
         mgr.driven = registry.borrow().driven.clone();
+        #[cfg(feature = "drag")]
+        (mgr.files = files);
         let emergency = Rc::clone(&mgr.emergency);
         #[cfg(all(feature = "notifications", target_os = "linux"))]
         {

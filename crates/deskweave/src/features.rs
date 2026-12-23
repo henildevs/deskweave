@@ -21,6 +21,7 @@ pub const CLIPBOARD: &str = "clipboard";
 pub const CLIPBOARD_IMAGES: &str = "clipboard-images";
 pub const FILES_RECEIVE: &str = "files-receive";
 pub const FILES_SEND: &str = "files-send";
+pub const FILES_DRAG: &str = "files-drag";
 pub const KVM_RECEIVE: &str = "kvm-receive";
 pub const KVM_SEND: &str = "kvm-send";
 pub const NOTIFICATIONS_RECEIVE: &str = "notifications-receive";
@@ -123,6 +124,16 @@ pub(crate) static FEATURES: &[Feature] = &[
         switch: |c| &mut c.files.send,
     },
     Feature {
+        id: FILES_DRAG,
+        section: "files",
+        built: cfg!(all(feature = "drag", target_os = "macos")),
+        global: false,
+        needs: &[FILES_SEND],
+        incoming: &[],
+        outgoing: &[packet::TYPE_SHARE, packet::TYPE_FOLDER],
+        switch: |c| &mut c.files.drag,
+    },
+    Feature {
         id: KVM_RECEIVE,
         section: "kvm",
         built: cfg!(feature = "kvm"),
@@ -185,6 +196,13 @@ pub const WORDS: &[Word] = &[
         text: "send it files, folders and links, and receive them",
         features: &[FILES_RECEIVE, FILES_SEND],
         not_for: &[],
+    },
+    // It does not bring `control` along: nobody gets more than he allowed.
+    Word {
+        word: "drag",
+        text: "send it files by dragging them over the edge",
+        features: &[FILES_DRAG],
+        not_for: PHONES,
     },
     Word {
         word: "control",
@@ -358,6 +376,8 @@ impl Features {
         }
         let may_control = |id: &str| trust.get(id).is_some_and(|d| self.allows(d, KVM_SEND));
         config.kvm.neighbours.retain(|_, id| may_control(id));
+        let may_drag = trust.iter().filter(|d| self.allows(d, FILES_DRAG));
+        config.kvm.drags = may_drag.map(|d| d.device_id.clone()).collect();
         config
     }
 
@@ -461,8 +481,14 @@ impl Features {
         let is_allowed = |f: &&Feature| device.is_some_and(|device| self.allows(device, f.id));
         let types = |list: fn(&Feature) -> &'static [&'static str]| {
             let allowed = FEATURES.iter().filter(is_allowed);
-            let types = allowed.flat_map(|f| list(f).iter().copied());
-            std::iter::once(packet::TYPE_PING).chain(types).collect()
+            let mut types = vec![packet::TYPE_PING];
+            for new in allowed.flat_map(list) {
+                // Two features may send the same.
+                if !types.contains(new) {
+                    types.push(new);
+                }
+            }
+            types
         };
         packet::Capabilities {
             incoming: types(|f| f.incoming),
