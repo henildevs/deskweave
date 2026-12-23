@@ -204,7 +204,7 @@ if [[ "$KIND" == "window" ]]; then
     # 20 s after it, the window says that it has found nothing: that late picture must be given back, too.
     sleep 23
     for _ in $(seq 10); do
-      look
+      look || true
       if (( ${bytes:-0} <= 18432 * 1024 )); then break; fi
       sleep 1
     done
