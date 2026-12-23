@@ -255,6 +255,8 @@ impl KvmManager {
             self.mark();
         }
         self.sending.watch = Watch::default();
+        #[cfg(feature = "drag")]
+        self.sending.carry.looks_anew();
         capture.close().await;
         self.give_release().await;
     }
@@ -2353,6 +2355,32 @@ mod tests {
                     assert_eq!(drags.home.capture.take(), started, "{case}");
                     assert!(drags.home.sent_types().is_empty(), "{case}");
                     drags.assert_let_go(0, case).await;
+                }
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_drag_that_waits_goes_on_here_when_nothing_is_watched_any_more() {
+            local(async {
+                for case in ["off", "no neighbour", "the capture ended"] {
+                    let mut drags = Drags::new().await;
+                    let (goes_on, hangs) = std::sync::mpsc::channel();
+                    drags.mac.world().hangs = Some(hangs);
+                    drags.push().await;
+                    let mgr = &mut drags.home.rig.mgr;
+                    match case {
+                        "off" => mgr.apply_config(KvmConfig::default()).await,
+                        "no neighbour" => {
+                            let mut config = Drags::settings();
+                            config.neighbours.clear();
+                            mgr.apply_config(config).await;
+                        }
+                        _ => mgr.capture_failed("it ended".into()).await,
+                    }
+                    drop(goes_on);
+                    drags.answered().await;
+                    assert!(drags.mac.world().escapes.is_empty(), "{case}");
                 }
             })
             .await;

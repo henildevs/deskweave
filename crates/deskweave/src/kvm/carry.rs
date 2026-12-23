@@ -198,6 +198,10 @@ pub async fn take(
     let after = || system.now().saturating_duration_since(begin).as_millis();
     let (drag, paths) = run(&system, Box::new(ask)).await?;
     let asked = after();
+    // Else macOS may ask about the folder, long after the drag.
+    if system.now() > by {
+        return Err("the list of files came too late".into());
+    }
     files?(device, paths.clone(), false).await?;
     let checked = after();
     let count = paths.len();
@@ -368,6 +372,8 @@ pub mod tests {
         pub at_press: Option<i64>,
         pub count: i64,
         pub files: Vec<String>,
+        /// How long it takes to list them.
+        pub listing: Duration,
         pub flags: u64,
         pub why_not: Option<Reason>,
         /// The programs that got Escape.
@@ -420,6 +426,7 @@ pub mod tests {
                 at_press: Some(1),
                 count: 4,
                 files: vec!["/a/one.txt".to_owned(), "/a/two".to_owned()],
+                listing: Duration::ZERO,
                 flags: 0,
                 why_not: None,
                 escapes: Vec::new(),
@@ -454,7 +461,10 @@ pub mod tests {
             if let Some(hangs) = hangs {
                 let _ = hangs.recv();
             }
-            self.world().files.clone()
+            let mut world = self.world();
+            let listing = world.listing;
+            world.passes(listing);
+            world.files.clone()
         }
         fn flags(&self) -> u64 {
             self.world().flags
@@ -521,7 +531,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn in_doubt_no_escape_is_sent() {
-        let cases: [(&str, Change); 19] = [
+        let cases: [(&str, Change); 20] = [
             ("the button is not held", World::let_go),
             ("no drag is seen", |w| w.picture = Picture::None),
             // A window or marked text: the picture is missing, and nothing has changed.
@@ -542,6 +552,11 @@ pub mod tests {
             ("drag_keys", |w| w.flags = 0x10_0000),
             ("password_field", |w| {
                 w.why_not = Some(Reason::new("password_field", ""));
+            }),
+            // Nothing is asked about the files any more. That would let go, which is told first.
+            ("the list of files came too late", |w| {
+                w.listing = Duration::from_millis(301);
+                w.when_asked = World::let_go;
             }),
             // Between the questions and Escape.
             ("the button is not held", |w| w.when_asked = World::let_go),

@@ -205,7 +205,11 @@ fn a_file_from_finder_crosses_the_edge() {
             let is_sent = !device.shares().is_empty();
             println!("try {nr}: seen {is_seen}, crossed {is_there}, sent {is_sent}");
             if !is_sent {
-                println!("{}", kvm(json!({}))["lastEnd"]);
+                let last_end = kvm(json!({}))["lastEnd"].clone();
+                println!("{last_end}");
+                // Only a Mac that stood still may need another try.
+                let is_accepted = is_there && route.load(Ordering::Relaxed) != 0;
+                assert!(!is_accepted || last_end["why"] == "lost", "{last_end}");
                 if is_there {
                     go_home();
                 }
@@ -232,6 +236,7 @@ fn a_file_from_finder_crosses_the_edge() {
             keys.iter().any(|key| key == A_KEY)
         });
         assert!(!keys.iter().any(|key| key == ESCAPE), "{keys:?}");
+        assert!(file.exists(), "Finder has moved it later");
         hand.ask(&format!("close {title}"));
     });
     println!("done after {:?}", begin.elapsed());
