@@ -784,9 +784,11 @@ mod dragged {
             let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
             (hover, end)
         };
-        // The user closes it. That counts as soon as the icon knows who shows it.
-        let mut last = end;
+        // The user closes it. That counts as soon as the icon knows who shows it: later in each round.
+        let (mut last, mut pause) = (end, Duration::ZERO);
         wait_until("a new one", || {
+            pause += Duration::from_millis(200);
+            thread::sleep(pause);
             desktop.close(last.id, 2);
             let (hover, end) = next();
             last = end;
