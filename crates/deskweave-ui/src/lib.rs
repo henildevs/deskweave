@@ -24,6 +24,7 @@ pub fn window() -> Result<App, slint::PlatformError> {
     say.set_edit(words::EDIT.into());
     say.set_close(words::CLOSE.into());
     say.set_undo(words::UNDO.into());
+    say.set_let_go(words::LET_GO.into());
     say.set_example(words::EXAMPLE.into());
     say.set_messages(words::MESSAGES.into());
     say.set_copied(words::COPIED.into());
@@ -126,6 +127,9 @@ pub fn show(app: &App, view: state::View) {
     }
     app.global::<Do>().set_can_place(view.can_place);
     app.global::<Do>().set_can_add(view.can_add);
+    let drag = app.global::<Drag>();
+    drag.set_over(view.drag.is_some());
+    drag.set_other(view.drag.unwrap_or_default().into());
     let now = app.global::<Now>();
     now.set_part(view.sent);
     now.set_left(view.remains.into());

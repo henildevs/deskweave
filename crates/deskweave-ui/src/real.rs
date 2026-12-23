@@ -314,11 +314,38 @@ fn one() {
         );
         fs::create_dir_all(home.join("Photos/sub")).expect("created");
         fs::write(home.join("Photos/sub/x"), "hello").expect("written");
+        fs::create_dir_all(home.join("Photos/empty")).expect("created");
+        std::os::unix::fs::symlink("x", home.join("Photos/link")).expect("a link");
+        until("it takes folders", |d| {
+            let part = view(&d.known(), &d.shown()).right;
+            part.said.send_folder.act == Act::SendFolder
+        });
         choose(&["Photos"]);
-        press(Act::Send, "");
+        press(Act::SendFolder, "");
         let arrived = home.with_file_name("b").join("Downloads/Photos/sub/x");
         let arrived: &std::path::Path = Box::leak(arrived.into_boxed_path());
-        until("a folder arrived", |_| arrived.exists());
+        until("a folder arrived", |d| {
+            // The link in it was left out, and it says so.
+            let said = |bar: &Problem| bar.text.contains(". 1 item in it was not sent");
+            arrived.exists() && d.bar.as_ref().is_some_and(said)
+        });
+        tell("send me a folder", "");
+        until("a folder came in", move |d| received(d).len() == 2);
+        let came = look(move |d| received(d).remove(0));
+        assert_eq!(came.name, "from b");
+        // This desktop cannot show it. Then the window says where it is, or that it is gone.
+        tell("shows nothing", "");
+        press(came.press.act, &came.press.of);
+        let downloads = home.join("Downloads").display().to_string();
+        let lies: &str = Box::leak(w::lies_in(&downloads).into_boxed_str());
+        until("it says where it is", move |d| {
+            d.bar.as_ref().is_some_and(|bar| bar.text == lies)
+        });
+        fs::remove_dir_all(home.join("Downloads/from b")).expect("deleted");
+        press(came.press.act, &came.press.of);
+        until("it says that it is gone", |d| {
+            d.bar.as_ref().is_some_and(|bar| bar.text == w::GONE)
+        });
         press(Act::Settings, "");
         choose(&["run"]);
         press(Act::Folder, "");
@@ -540,6 +567,11 @@ fn other() {
         let file = std::env::temp_dir().join("from b.txt");
         fs::write(&file, "hello").expect("written");
         assert!(cli(&["send", &id, &file.display().to_string()]));
+        wait_for("send me a folder");
+        let folder = std::env::temp_dir().join("from b");
+        fs::create_dir(&folder).expect("created");
+        fs::write(folder.join("x"), "hello").expect("written");
+        assert!(cli(&["send", &id, &folder.display().to_string()]));
 
         wait_for("forgot 3");
         until("forgotten over there", |d| {
@@ -596,8 +628,14 @@ impl Portal {
     ) -> zbus::zvariant::OwnedObjectPath {
         let folder = bool::try_from(&options["directory"]).expect("a bool");
         assert_eq!(bool::try_from(&options["multiple"]), Ok(!folder));
-        assert_eq!(title, if folder { w::RECEIVED } else { w::SEND });
         let chosen = fs::read_to_string(&self.0).expect("it was written before");
+        // The folder that is sent, or the one for what comes in.
+        let title_of = |folder| match folder {
+            true if chosen.contains("Photos") => w::SEND_FOLDER,
+            true => w::RECEIVED,
+            false => w::SEND,
+        };
+        assert_eq!(title, title_of(folder));
         let uri = |path: &str| format!("file://{}", path.replace(' ', "%20"));
         let uris: Vec<_> = chosen.lines().map(uri).collect();
         let how = u32::from(uris.is_empty());
@@ -620,8 +658,20 @@ impl Folders {
     ) -> zbus::zvariant::OwnedObjectPath {
         use std::os::fd::AsRawFd;
         let file = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).expect("a file");
-        fs::write(&self.0, file.to_string_lossy().as_bytes()).expect("written");
-        answer(&call, bus, HashMap::<&str, zbus::zvariant::Value>::new(), 0).await
+        let how = match self.0.with_file_name("shows nothing").exists() {
+            true => 2,
+            false => {
+                fs::write(&self.0, file.to_string_lossy().as_bytes()).expect("written");
+                0
+            }
+        };
+        answer(
+            &call,
+            bus,
+            HashMap::<&str, zbus::zvariant::Value>::new(),
+            how,
+        )
+        .await
     }
 }
 

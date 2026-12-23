@@ -128,7 +128,7 @@ fn sync(
             // Without `EscapeSpaces`, old versions of Nemo split a name at its spaces.
             let text = format!(
                 "{MARK}\n[Nemo Action]\nName={}\n{}\nIcon-Name=document-send\n\
-                 Selection=notnone\nExtensions=nodirs;\nEscapeSpaces=true\n",
+                 Selection=notnone\nExtensions=any;\nEscapeSpaces=true\n",
                 label.replace('_', "__"), // a single one marks a key
                 exec(id)
             );
@@ -149,7 +149,7 @@ fn sync(
             );
         }
         let text = format!(
-            "{MARK}\n[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions={names}\n\
+            "{MARK}\n[Desktop Entry]\nType=Service\nMimeType=all/allfiles;inode/directory;\nActions={names}\n\
              X-KDE-Priority=TopLevel\n{actions}"
         );
         wanted.push((dolphin.join("deskweave-send.desktop"), text, 0o755));
@@ -308,6 +308,10 @@ mod tests {
             nemo.contains("Name=Send to x' $(touch pwned) F__Exec="),
             "{nemo}"
         );
+        // Without these the file manager shows it for files only.
+        assert!(nemo.contains("\nExtensions=any;\n"), "{nemo}");
+        let kio = fs::read_to_string(&files[1]).expect("read");
+        assert!(kio.contains(";inode/directory;\n"), "{kio}");
 
         let work = tmp.path().join("work");
         fs::create_dir(&work).expect("mkdir");

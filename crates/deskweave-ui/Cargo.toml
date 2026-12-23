@@ -16,12 +16,15 @@ slint = { version = "=1.19.1", default-features = false, features = ["std", "com
 zeno = "=0.3.3" # what the software renderer draws curves with
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# For files that are dropped on the window. winit has both anyway, and uses them for everything but this.
+wayland-client = "=0.31.15"
+x11rb = { version = "=0.13.2", default-features = false }
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow", "NSWorkspace", "block2"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace", "block2"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
 
 [build-dependencies]

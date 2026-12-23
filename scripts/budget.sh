@@ -219,7 +219,7 @@ if [[ "$KIND" == "window" ]]; then
   closes
   opens look "$LOOK_BIN" device light 1060x640
   sleep 1
-  xdotool mousemove 869 177 click 1  # "Send files": four steps a second, for 11 s
+  xdotool mousemove 785 177 click 1  # "Send files": four steps a second, for 11 s
   sleep 0.5
   before="$(read_cpu_ms "$pid")"
   woken="$(wakeups "$pid")"

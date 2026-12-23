@@ -390,6 +390,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             place: place(all, &id),
             here: device["connected"] == true,
             choices: choices(device),
+            folders: device["takesFolders"] == true,
             added: when(&device["pairedAt"]),
             last: when(&device["lastSeen"]),
             emergency: ended["why"] == "emergency"
@@ -440,23 +441,35 @@ pub fn known(all: &Value, now: u64) -> Known {
         },
         devices: devices.collect(),
         sending: transfer(all).map(|t| {
+            let [bytes, there, files, done] = ["bytes", "bytesDone", "files", "filesDone"]
+                .map(|key| t[key].as_u64().unwrap_or(0));
+            let incoming = t["direction"] == "in";
+            // Of ours all is known, as soon as a folder is counted.
+            let is_counting = !incoming && t["bytes"].is_null();
             // How much comes is not always known: then only how much is there.
-            let (all, done) = (t["bytes"].as_f64(), t["bytesDone"].as_f64());
-            let bytes = t["bytes"].as_u64().or(t["bytesDone"].as_u64());
-            let bytes = bytes.unwrap_or(0);
-            let [files, done_files] =
-                ["files", "filesDone"].map(|key| t[key].as_u64().unwrap_or(0));
+            let size = if bytes > 0 { bytes } else { there };
+            let part = match &t["bytes"] {
+                Value::Null => 0.0,
+                // Only empty files, or folders of them.
+                _ if bytes == 0 => done as f64 / files.max(1) as f64,
+                _ => there as f64 / bytes as f64,
+            };
             Sending {
                 to: text(&t["device"]),
-                files: vec![(w::one_of(&text(&t["name"]), done_files + 1, files), bytes)],
-                incoming: t["direction"] == "in",
-                part: all
-                    .map_or(0.0, |all| done.unwrap_or(0.0) / all.max(1.0))
-                    .min(1.0) as f32,
+                files: vec![(
+                    w::one_of(&text(&t["name"]), done + 1, files),
+                    (!is_counting).then_some(size),
+                )],
+                done: done as usize,
+                incoming,
+                part: part.min(1.0) as f32,
                 how: match t["state"] == "waiting" {
-                    true => w::IS_WAITING.into(),
-                    false => w::IS_MOVING.into(),
-                },
+                    true => w::IS_WAITING,
+                    false if is_counting => w::IS_COUNTING,
+                    false if t["saving"] == true => w::IS_SAVING,
+                    false => w::IS_MOVING,
+                }
+                .into(),
             }
         }),
         ..Known::default()

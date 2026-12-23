@@ -4,7 +4,7 @@
 mod made_up;
 
 use deskweave_ui::state::{COLOURS, Known, Open, Other, Step, Theme, Undo, view};
-use deskweave_ui::{Act, App, Do, Look, Page, Place, Switch, show, window, words};
+use deskweave_ui::{Act, App, Do, Drag, Look, Page, Place, Switch, show, window, words};
 use i_slint_backend_testing::{ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
@@ -622,6 +622,78 @@ fn dragging_a_computer_places_it() {
     assert_eq!(pull(middle(1), middle(1)), ["Open mac"], "a press opens");
 }
 
+/// Files that another program holds over the window: who gets them, and how that is seen.
+#[test]
+fn files_go_to_whom_they_are_held_over() {
+    let c = open("drag", Theme::Light, (1060, 640));
+    let drag = c.app.global::<Drag>();
+    let hints = || {
+        let all = c.texts().into_iter().filter(|t| t.0 == words::LET_GO);
+        all.map(|t| Rect::of(&t.1)).collect::<Vec<_>>()
+    };
+    let over = |e: &ElementHandle| {
+        let r = Rect::of(e);
+        drag.set_x((r.x + r.right) / 2.0);
+        drag.set_y((r.y + r.bottom) / 2.0);
+        mock_elapsed_time(Duration::from_millis(20));
+        (drag.get_on().to_string(), drag.get_to().to_string())
+    };
+    let to = |on: &str, to: &str| (on.to_owned(), to.to_owned());
+    let screens = c.by_id("Standing::glass");
+    // This computer gets nothing: it goes to the one that gets what is let go beside all of them.
+    assert_eq!(over(&screens[0]), to("", "mac"));
+    assert_eq!(over(&screens[2]), to("imac", "imac"));
+    let there = Rect::of(&screens[2]);
+    let hint = hints();
+    assert!(hint.len() == 1 && hint[0].x < there.right && hint[0].right > there.x);
+    assert_eq!(over(&screens[1]), to("mac", "mac"));
+    // One that is not here. Nothing invites to let go, but it is told who it was.
+    let kitchen = &screens[4];
+    assert_eq!(over(kitchen), to("kitchen", "kitchen"));
+    assert!(hints().is_empty());
+    let phones = c.any("Glass").into_iter();
+    let below = |e: &ElementHandle| Rect::of(e).x < c.m + 40.0 && Rect::of(e).y > 500.0;
+    let phone = phones
+        .into_iter()
+        .find(below)
+        .expect("a phone in the shelf");
+    assert_eq!(over(&phone), to("phone", "phone"));
+    assert_eq!(hints().len(), 1);
+    // They are gone, and with them all of it.
+    let (known, on) = made_up::situation("map-5").unwrap();
+    show(&c.app, view(&known, &on));
+    mock_elapsed_time(Duration::from_millis(20));
+    assert_eq!(drag.get_to(), "");
+    assert!(hints().is_empty());
+}
+
+#[test]
+fn both_ways_to_send_are_buttons_of_one_width() {
+    for size in SIZES {
+        let c = open("device", Theme::Light, size);
+        let buttons = c.buttons();
+        let find = |text| &buttons.iter().find(|b| b.0 == text).expect(text).1;
+        let (files, folder) = (find(words::SEND), find(words::SEND_FOLDER));
+        assert!(
+            near(files.x, c.side() + c.m) && near(folder.right, c.w - c.m),
+            "{}",
+            c.what
+        );
+        let wide = |r: &Rect| r.right - r.x;
+        assert!(
+            near(wide(files), wide(folder)) && files.y == folder.y,
+            "{}",
+            c.what
+        );
+        assert!(near(folder.x - files.right, 8.0), "{}", c.what);
+        // Whoever takes no folders has only the one, and says it.
+        let c = open("phone", Theme::Light, size);
+        assert!(c.buttons().iter().all(|b| b.0 != words::SEND_FOLDER));
+        let says = |t: &(String, _)| t.0 == "Send and receive, no folders";
+        assert!(c.texts().iter().any(says), "{}", c.what);
+    }
+}
+
 #[test]
 fn the_keyboard_reaches_everything() {
     let c = open("device", Theme::Light, (1060, 640));
@@ -638,10 +710,10 @@ fn the_keyboard_reaches_everything() {
             .window()
             .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
     };
-    for i in 0..13 + 13 + 6 {
+    for i in 0..13 + 14 + 14 + 6 {
         press(Key::Tab);
-        // "Send" goes away when it is pressed, so the Tab key begins again after it.
-        if !(13..26).contains(&i) {
+        // "Send" goes away when it is pressed, so the Tab key begins again after it. So does the one for a folder.
+        if !(13..26).contains(&i) && !(27..41).contains(&i) {
             press(Key::Return);
         }
     }
@@ -659,6 +731,7 @@ fn the_keyboard_reaches_everything() {
         "Edit ",
         "Close ",
         "Send ",
+        "SendFolder ",
         "Choice control off",
         "Choice clipboard off",
         "Choice files off",

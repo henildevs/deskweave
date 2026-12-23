@@ -4,12 +4,13 @@
 mod answers;
 mod chooser;
 mod daemon;
+mod drag;
 #[cfg(all(test, target_os = "linux"))]
 mod real;
 
 use answers::{EDGES, TONES, entries, entry};
 use daemon::{Answers, Away, News, No, Steps};
-use deskweave_ui::{App, Do, Look, show, state::*, window, words as w};
+use deskweave_ui::{App, Do, Drag, Look, show, state::*, window, words as w};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
@@ -115,6 +116,12 @@ struct Desk {
     speed: Option<(u64, Instant, f64)>,
     /// What this window sends.
     sent: Vec<Sent>,
+    /// Files hang over the window.
+    drags: bool,
+    /// They were let go. A Mac and X11 tell of each by itself.
+    dropped: Vec<PathBuf>,
+    #[cfg(target_os = "linux")]
+    listener: Option<drag::Listener>,
     /// What a press would have sent, where there is no window.
     #[cfg(test)]
     tried: Steps,
@@ -125,14 +132,17 @@ struct Desk {
     #[cfg(test)]
     waits: Vec<Then<Vec<Result<Value, No>>>>,
     #[cfg(test)]
-    chooses: Vec<Then<Vec<(PathBuf, u64)>>>,
+    chooses: Vec<(&'static str, Then<Vec<Chosen>>)>,
 }
+
+/// A file with its size. `None`: a folder. How much is in it, the daemon counts.
+type Chosen = (PathBuf, Option<u64>);
 
 struct Sent {
     /// Of the transfer. `None`: it ended early, and `files` are those that did not arrive.
     number: Option<Value>,
     to: String,
-    files: Vec<(PathBuf, u64)>,
+    files: Vec<Chosen>,
     /// The user stopped it.
     stopped: bool,
 }
@@ -180,7 +190,17 @@ fn open() -> Result<App, slint::PlatformError> {
         .on_act(|act, of| with(|desk| desk.act(act, &of)));
     app.global::<Do>()
         .on_placed(|id, place| with(|desk| desk.put(&id, place)));
-    app.window().on_winit_window_event(|_, event| {
+    #[cfg(target_os = "linux")]
+    let is_first = std::cell::Cell::new(true);
+    app.window().on_winit_window_event(move |_, event| {
+        // From now on it has a connection to the desktop.
+        #[cfg(target_os = "linux")]
+        if is_first.replace(false) || matches!(event, WindowEvent::Focused(_)) {
+            in_window(Desk::listen_to_drags);
+        }
+        if let Some(held) = drag::heard(event) {
+            hear_drag(held);
+        }
         // Whoever looks at another window does not look at the text.
         match event {
             WindowEvent::Focused(false) => in_window(Desk::hide),
@@ -215,6 +235,8 @@ fn close() {
     let Some(mut desk) = DESK.take() else { return };
     // Before the last commands, which may take a while: nobody looks for the daemon any more.
     desk.start = channel().0;
+    #[cfg(target_os = "linux")]
+    drop(desk.listener.take()); // while there is a connection to the desktop
     daemon::leave();
     let was = std::mem::replace(&mut desk.open, Open::Map);
     desk.entered(&was);
@@ -268,19 +290,78 @@ fn in_window(change: impl FnOnce(&mut Desk) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || with(change));
 }
 
+/// From any thread.
+fn hear_drag(held: drag::Held) {
+    use drag::Held::{Dropped, Gone, Over};
+    let _ = slint::invoke_from_event_loop(move || match held {
+        Over(at) => {
+            aim(at);
+            if DESK.with_borrow(|desk| desk.as_ref().is_some_and(|desk| !desk.drags)) {
+                with(|desk| desk.drags = true);
+                if at.is_none() {
+                    follow_drag();
+                }
+            }
+        }
+        Gone => with(|desk| desk.drags = false),
+        Dropped(paths) => {
+            aim(None);
+            with(|desk| {
+                // Soon, when the last one is here, and the window has found out over whom they were.
+                if desk.dropped.is_empty() {
+                    later(Duration::from_millis(50), Desk::let_go);
+                }
+                desk.dropped.extend(paths);
+            });
+        }
+    });
+}
+
+/// Where the files are that hang over the window. This comes with each step of the pointer, so it draws
+/// only what changes by it.
+fn aim(at: Option<(f32, f32)>) {
+    let app = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade());
+    let Some(app) = app else { return };
+    if let Some((x, y)) = at.or_else(|| app.window().with_winit_window(drag::place)?) {
+        app.global::<Drag>().set_x(x);
+        app.global::<Drag>().set_y(y);
+    }
+}
+
+/// winit tells only when they come and go.
+fn follow_drag() {
+    slint::Timer::single_shot(Duration::from_millis(50), || {
+        if DESK.with_borrow(|desk| desk.as_ref().is_some_and(|desk| desk.drags)) {
+            aim(None);
+            follow_drag();
+        }
+    });
+}
+
 fn later(time: Duration, change: impl FnOnce(&mut Desk) + 'static) {
     slint::Timer::single_shot(time, move || with(change));
 }
 
-/// Asks for files, or for one folder. Their sizes are read here and not in the window: the disk may
-/// sleep.
-fn ask_for(folder: bool, then: impl FnOnce(&mut Desk, Vec<(PathBuf, u64)>) + Send + 'static) {
-    chooser::choose(folder, move |chosen| {
-        let sized = |path: PathBuf| {
-            let bytes = path.metadata().map_or(0, |file| file.len());
-            (path, bytes)
+/// Not in the window: the disk may sleep.
+fn sized(paths: Vec<PathBuf>) -> Vec<Chosen> {
+    let sized = |path: PathBuf| {
+        let size = match path.metadata() {
+            Ok(meta) if meta.is_dir() => None,
+            meta => Some(meta.map_or(0, |meta| meta.len())),
         };
-        let chosen = chosen.map(|paths| paths.into_iter().map(sized).collect());
+        (path, size)
+    };
+    paths.into_iter().map(sized).collect()
+}
+
+/// Asks for files, or for one folder.
+fn ask_for(
+    title: &'static str,
+    folder: bool,
+    then: impl FnOnce(&mut Desk, Vec<Chosen>) + Send + 'static,
+) {
+    chooser::choose(title, folder, move |chosen| {
+        let chosen = chosen.map(sized);
         in_window(move |desk| match chosen {
             Ok(chosen) => then(desk, chosen),
             Err(_) => desk.say(w::NO_CHOOSER.into()),
@@ -296,9 +377,13 @@ fn bar(text: String, button: &str, of: &str) -> Problem {
     }
 }
 
-/// Files as they are shown: name and size.
-fn named(files: &[(PathBuf, u64)]) -> Vec<(String, u64)> {
-    let file = |(path, bytes): &(PathBuf, u64)| (w::file(&file_name(path)), *bytes);
+/// Files as they are shown: name and size. `folders`: the bytes of those that are counted, in their order.
+fn named(files: &[Chosen], folders: &Value) -> Vec<(String, Option<u64>)> {
+    let mut folders = folders.as_array().into_iter().flatten();
+    let file = |(path, size): &Chosen| {
+        let size = size.or_else(|| folders.next()?.as_u64());
+        (w::file(&file_name(path)), size)
+    };
     files.iter().map(file).collect()
 }
 
@@ -394,6 +479,10 @@ impl Desk {
             asks_again: false,
             speed: None,
             sent: Vec::new(),
+            drags: false,
+            dropped: Vec::new(),
+            #[cfg(target_os = "linux")]
+            listener: None,
             #[cfg(test)]
             tried: Vec::new(),
             #[cfg(test)]
@@ -571,13 +660,17 @@ impl Desk {
             let it = answers::other(&self.all, &sent.to).name;
             match transfer["state"].as_str() {
                 // Not over something that went wrong.
-                Some("done") if self.bar.is_none() => self.say(w::sent_to(&it)),
+                Some("done") if self.bar.is_none() => {
+                    let skipped = transfer["skipped"].as_u64().unwrap_or(0);
+                    let time = if skipped > 0 { WARNED } else { SAID };
+                    self.say_for(w::sent_to(&it, skipped), Some(time));
+                }
                 Some("done") => {}
                 Some("cancelled") if sent.stopped => {}
                 Some("cancelled") => self.say(w::STOPPED.into()),
                 Some("failed") => {
                     let [why, said] = ["why", "error"].map(|key| answers::text(&transfer[key]));
-                    self.explain_files(&why, &said, &sent.files);
+                    self.explain_files(&why, &said);
                 }
                 _ => {
                     self.sent.push(sent);
@@ -885,14 +978,79 @@ impl Desk {
 
     fn choose(
         &mut self,
+        title: &'static str,
         folder: bool,
-        then: impl FnOnce(&mut Desk, Vec<(PathBuf, u64)>) + Send + 'static,
+        then: impl FnOnce(&mut Desk, Vec<Chosen>) + Send + 'static,
     ) {
         #[cfg(test)]
         if self.app.upgrade().is_none() {
-            return self.chooses.push(Box::new(then));
+            return self.chooses.push((title, Box::new(then)));
         }
-        ask_for(folder, then);
+        ask_for(title, folder, then);
+    }
+
+    /// There is a window now, or its focus came or went.
+    #[cfg(target_os = "linux")]
+    fn listen_to_drags(&mut self) {
+        if let Some(listener) = &self.listener {
+            listener.focus_changed();
+        } else if let Some(app) = self.app.upgrade() {
+            let start = |window: &_| drag::Listener::start(window, hear_drag);
+            self.listener = app.window().with_winit_window(start).flatten();
+        }
+    }
+
+    /// Who gets files that are let go beside all devices: the open one, or the only one that can.
+    fn aimed_at(&self, devices: &[Device]) -> String {
+        let open = opened(&self.open);
+        let mut can = devices.iter().filter(|d| d.gets());
+        match (can.next(), can.next()) {
+            _ if devices.iter().any(|d| d.id == open) => open,
+            (Some(only), None) => only.id.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn let_go(&mut self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let to = app.global::<Drag>().get_to().to_string();
+        let paths = std::mem::take(&mut self.dropped);
+        self.drags = false;
+        std::thread::spawn(move || {
+            let files = sized(paths);
+            in_window(move |desk| desk.give(to, files));
+        });
+    }
+
+    /// Sends what was dropped, or says why not.
+    fn give(&mut self, to: String, files: Vec<Chosen>) {
+        let known = self.known();
+        // The window says that it is off, and how that ends.
+        if known.paused || known.away {
+            return;
+        }
+        let Some(device) = known.device(&to) else {
+            let is_alone = known.devices.is_empty();
+            return self.say(if is_alone { w::NOBODY } else { w::DROP_ON }.into());
+        };
+        if files.is_empty() {
+            self.say(w::NO_FILES.into());
+        } else if !device.here {
+            self.say(w::is_not_here(&device.name));
+        } else if !device.gets() {
+            // There is the switch, and why it waits.
+            self.open = Open::Device(to);
+            self.say(w::gets_none(&device.name));
+        } else if !device.folders && files.iter().any(|file| file.1.is_none()) {
+            self.explain("is_folder", "");
+        } else {
+            if known.sending.is_some() {
+                self.say(w::IS_NEXT.into());
+            }
+            self.send(to, files, false);
+        }
     }
 
     /// One command, and what went wrong.
@@ -922,12 +1080,15 @@ impl Desk {
     }
 
     /// The same for files that were sent.
-    fn explain_files(&mut self, why: &str, said: &str, files: &[(PathBuf, u64)]) {
-        let mut names = files.iter().map(|file| file_name(&file.0));
-        match (why, names.find(|name| said.contains(name))) {
-            ("cannot_read", Some(name)) => {
+    fn explain_files(&mut self, why: &str, said: &str) {
+        // `'photos/secret': Permission denied`. In a folder it can be anything.
+        let name = said
+            .strip_prefix('\'')
+            .and_then(|said| said.rsplit_once('\''));
+        match (why, name) {
+            ("cannot_read", Some((name, _))) => {
                 let text = w::why(why).map_or("", |why| why.1);
-                self.say_for(format!("{}. {text}", w::cannot_read(&name)), Some(WARNED));
+                self.say_for(format!("{}. {text}", w::cannot_read(name)), Some(WARNED));
             }
             ("no_answer", _) => self.explain("not_fetched", said),
             _ => self.explain(why, said),
@@ -1039,8 +1200,13 @@ impl Desk {
             }
             Act::All => self.all_three(id),
             Act::Choice => self.switch(id, of),
-            Act::Send => self.choose(false, |desk, files| desk.send(id, files, false)),
-            Act::Folder => self.choose(true, |desk, folder| {
+            Act::Send => self.choose(w::SEND, false, |desk, files| desk.send(id, files, false)),
+            Act::SendFolder => {
+                self.choose(w::SEND_FOLDER, true, |desk, files| {
+                    desk.send(id, files, false)
+                });
+            }
+            Act::Folder => self.choose(w::RECEIVED, true, |desk, folder| {
                 if let Some((path, _)) = folder.first() {
                     match path.to_str() {
                         Some(path) => desk.set("files", json!({ "folder": path })),
@@ -1512,7 +1678,7 @@ impl Desk {
     }
 
     /// `again`: the rest of an earlier transfer. It stays if it cannot be sent this time either.
-    fn send(&mut self, id: String, files: Vec<(PathBuf, u64)>, again: bool) {
+    fn send(&mut self, id: String, files: Vec<Chosen>, again: bool) {
         if files.is_empty() {
             return;
         }
@@ -1534,7 +1700,7 @@ impl Desk {
                     stopped: false,
                 }),
                 Some(Err(no)) => {
-                    desk.explain_files(&no.why, &no.text, &files);
+                    desk.explain_files(&no.why, &no.text);
                     if again {
                         desk.sent.push(Sent {
                             number: None,
@@ -1645,7 +1811,9 @@ impl Desk {
             let done = number(&transfer["bytesDone"]);
             let rest = (number(&transfer["bytes"]) - done).max(0.0);
             let time = since.elapsed().as_secs_f64();
-            if transfer["bytes"].is_u64() && done > before && time >= 1.0 {
+            // Not while it counts, or while it is saved there.
+            let is_moving = sending.how == w::IS_MOVING && transfer["bytes"].is_u64();
+            if is_moving && done > before && time >= 1.0 {
                 sending.how = w::left((rest / (done - before) * time).round() as u64);
             }
             // Of a transfer that this window did not start, only the sums are known.
@@ -1653,7 +1821,7 @@ impl Desk {
             if let Some(Sent { files, .. }) =
                 sent.find(|sent| sent.number.as_ref() == Some(&transfer["id"]))
             {
-                sending.files = named(files);
+                sending.files = named(files, &transfer["folders"]);
             }
         }
         if self.away.is_some() {
@@ -1662,10 +1830,8 @@ impl Desk {
         let rest = self.sent.iter().filter(|sent| sent.number.is_none());
         let rest = rest.map(|sent| Sending {
             to: sent.to.clone(),
-            files: named(&sent.files),
-            part: 0.0,
-            incoming: false,
-            how: String::new(),
+            files: named(&sent.files, &Value::Null),
+            ..Sending::default()
         });
         known.rest = rest.collect();
         if let Some((text, _)) = &self.copied {
@@ -1674,6 +1840,7 @@ impl Desk {
                 line.press.of = "hide".into();
             }
         }
+        known.drag = self.drags.then(|| self.aimed_at(&known.devices));
         known.undo.clone_from(&self.undo);
         known.away = !matches!(self.away, None | Some(Away::Starting));
         let version = &self.all["status"]["version"];
@@ -1772,6 +1939,15 @@ mod tests {
         device["features"] = json!({ "clipboard": "on", "files-send": "on" });
         let mut desk = desk(Step::Looking, device);
         desk.open = Open::Device("b".into());
+        desk
+    }
+
+    /// The same one, and files can be sent to it.
+    fn beside_with_files() -> Desk {
+        let mut desk = beside();
+        desk.open = Open::Map;
+        desk.all["files"] = json!({ "transfers": [] });
+        desk.all["devices"]["devices"][0]["offers"] = json!(["files"]);
         desk
     }
 
@@ -1874,8 +2050,8 @@ mod tests {
                 { "id": 7, "direction": "out", "state": "running", "kind": "file" }
             ] });
             desk.act(act, of);
-            for then in std::mem::take(&mut desk.chooses) {
-                then(&mut desk, vec![("/a b".into(), 0)]);
+            for (_, then) in std::mem::take(&mut desk.chooses) {
+                then(&mut desk, vec![("/a b".into(), Some(0))]);
             }
             assert_eq!(desk.tried, [(command, args)], "{act:?}");
             assert_eq!(wanted.try_recv().is_ok(), of == "restart");
@@ -1909,7 +2085,7 @@ mod tests {
         let mut desk = beside();
         desk.act(Act::Send, "");
         desk.open = Open::Device("c".into());
-        desk.chooses.remove(0)(&mut desk, vec![("/a".into(), 1)]);
+        desk.chooses.remove(0).1(&mut desk, vec![("/a".into(), Some(1))]);
         let to_b = json!({ "id": "b", "paths": ["/a"] });
         assert_eq!(desk.tried, [("send", to_b)]);
     }
@@ -2358,7 +2534,7 @@ mod tests {
         let sent = |number: u64, stopped| Sent {
             number: Some(json!(number)),
             to: "b".into(),
-            files: vec![("/x/a".into(), 1 << 30)],
+            files: vec![("/x/a".into(), Some(1 << 30))],
             stopped,
         };
         desk.sent = vec![sent(7, false)];
@@ -2371,13 +2547,13 @@ mod tests {
             go(&mut desk, "running", 1 << 29).as_deref(),
             Some("2 seconds left")
         );
-        let unknown = json!({ "transfers": [{ "id": 7, "direction": "out", "device": "b",
+        let unknown = json!({ "transfers": [{ "id": 7, "direction": "in", "device": "b",
             "kind": "file", "state": "running", "name": "a", "bytes": null, "bytesDone": 1 << 30 }] });
         desk.take(Answers(Instant::now(), vec![("files", unknown)]));
         let how = desk.known().sending.expect("it runs").how;
         assert_eq!(how, w::IS_MOVING, "nobody knows how much comes");
         for (state, text) in [
-            ("done", w::sent_to("laptop")),
+            ("done", w::sent_to("laptop", 0)),
             ("cancelled", w::STOPPED.into()),
         ] {
             desk.sent = vec![sent(7, false)];
@@ -2398,6 +2574,145 @@ mod tests {
         let bar = desk.bar.expect("it says so").text;
         assert!(bar.starts_with("It was refused there"));
         assert_eq!(desk.sent.len(), 1, "it can be sent again");
+    }
+
+    /// From the button to its end, with what is in it.
+    #[test]
+    fn a_folder_is_sent_and_a_broken_one_is_offered_again() {
+        let mut desk = beside_with_files();
+        let page = |desk: &Desk| view(&desk.known(), &Open::Device("b".into())).right;
+        let press = |part: &deskweave_ui::state::Part| part.said.send_folder.act;
+        assert_eq!(press(&page(&desk)), Act::None, "it cannot take one");
+        desk.all["devices"]["devices"][0]["takesFolders"] = json!(true);
+        assert_eq!(press(&page(&desk)), Act::SendFolder);
+        desk.open = Open::Device("b".into());
+        desk.act(Act::SendFolder, "");
+        let (title, then) = desk.chooses.remove(0);
+        assert_eq!(title, w::SEND_FOLDER);
+        then(&mut desk, vec![("/x/Photos".into(), None)]);
+        assert_eq!(
+            desk.tried,
+            [("send", json!({ "id": "b", "paths": ["/x/Photos"] }))]
+        );
+        answer(&mut desk, Ok(json!({ "transfer": 7 })));
+
+        let mut transfer = json!({ "id": 7, "direction": "out", "device": "b", "kind": "file",
+            "state": "running", "name": "Photos", "files": 1, "filesDone": 0, "bytes": null,
+            "bytesDone": 0, "folders": [], "saving": false, "skipped": 0 });
+        let hear = |desk: &mut Desk, transfer: &Value| {
+            let files = json!({ "transfers": [transfer] });
+            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            let sending = desk.known().sending?;
+            Some((sending.how, sending.files[0].1, sending.part))
+        };
+        let is = |how: &str, size, part| Some((how.to_owned(), size, part));
+        assert_eq!(hear(&mut desk, &transfer), is(w::IS_COUNTING, None, 0.0));
+        transfer["bytes"] = json!(4000);
+        transfer["folders"] = json!([4000]);
+        assert_eq!(
+            hear(&mut desk, &transfer),
+            is(w::IS_MOVING, Some(4000), 0.0)
+        );
+        // All of it is on the way. No time is left, and still it is not there.
+        desk.speed.as_mut().expect("seen").1 -= Duration::from_secs(2);
+        transfer["bytesDone"] = json!(4000);
+        transfer["saving"] = json!(true);
+        assert_eq!(
+            hear(&mut desk, &transfer),
+            is(w::IS_SAVING, Some(4000), 1.0)
+        );
+
+        // Without a byte the files count.
+        let mut empty = transfer.clone();
+        (empty["bytes"], empty["bytesDone"], empty["folders"]) = (json!(0), json!(0), json!([0]));
+        (empty["files"], empty["filesDone"]) = (json!(4), json!(3));
+        assert_eq!(hear(&mut desk, &empty).expect("sending").2, 0.75);
+
+        // It breaks: all of it is offered again, and nobody knows its size by then.
+        transfer["state"] = json!("failed");
+        transfer["why"] = json!("cannot_read");
+        transfer["error"] = json!("'Photos/2026/secret': Permission denied");
+        transfer["folders"] = json!([]);
+        hear(&mut desk, &transfer);
+        let bar = desk.bar.take().expect("it says so").text;
+        assert!(bar.starts_with("Photos/2026/secret cannot"), "{bar}");
+        let part = page(&desk);
+        assert_eq!(part.said.stop.act, Act::Rest);
+        assert_eq!((&*part.files[0].name, &*part.files[0].size), ("Photos", ""));
+        desk.tried.clear();
+        desk.act(Act::Rest, "");
+        assert_eq!(desk.tried[0].1["paths"], json!(["/x/Photos"]));
+        answer(&mut desk, Ok(json!({ "transfer": 8 })));
+        let done = json!({ "id": 8, "state": "done", "skipped": 3 });
+        hear(&mut desk, &done);
+        let (bar, time) = (
+            desk.bar.expect("it says so").text,
+            desk.said.expect("time").1,
+        );
+        assert_eq!(bar, w::sent_to("laptop", 3));
+        assert_eq!(time, WARNED, "there is more to read");
+    }
+
+    #[test]
+    fn what_is_dropped_is_sent_or_says_why_not() {
+        let file = || vec![("/x/a".into(), Some(1))];
+        let folder = || vec![("/x/Photos".into(), None)];
+        let new = |change: &dyn Fn(&mut Value)| {
+            let mut desk = beside_with_files();
+            change(&mut desk.all["devices"]["devices"][0]);
+            desk
+        };
+        let takes = |device: &mut Value| device["takesFolders"] = json!(true);
+        let give = |mut desk: Desk, to: &str, files| {
+            desk.give(to.into(), files);
+            let said = desk.bar.as_ref().map(|bar| bar.text.to_string());
+            (desk.tried.len(), said.unwrap_or_default(), desk.open)
+        };
+        let (map, side) = (Open::Map, Open::Device("b".into()));
+        let sent = (1, String::new(), map.clone());
+        assert!(give(new(&|_| ()), "b", file()) == sent);
+        assert!(give(new(&takes), "b", folder()) == sent);
+        let (no, said, _) = give(new(&|_| ()), "b", folder());
+        assert_eq!((no, said.contains("cannot take folders")), (0, true));
+        let no = |said: &str, open: &Open| (0, said.to_owned(), open.clone());
+        assert!(give(new(&takes), "", file()) == no(w::DROP_ON, &map));
+        assert!(give(new(&takes), "b", vec![]) == no(w::NO_FILES, &map));
+        let away = |device: &mut Value| device["connected"] = json!(false);
+        assert!(give(new(&away), "b", file()) == no(&w::is_not_here("laptop"), &map));
+        // The page with the switch opens.
+        let off = |device: &mut Value| device["features"]["files-send"] = json!("off");
+        assert!(give(new(&off), "b", file()) == no(&w::gets_none("laptop"), &side));
+        let mut desk = beside_with_files();
+        desk.all["devices"]["devices"] = json!([]);
+        assert!(give(desk, "", file()) == no(w::NOBODY, &map));
+        // Behind another one.
+        let mut desk = new(&takes);
+        desk.all["files"] = json!({ "transfers": [
+            { "id": 7, "direction": "in", "device": "b", "kind": "file", "state": "running" }
+        ] });
+        assert!(give(desk, "b", file()) == (1, w::IS_NEXT.into(), map));
+    }
+
+    #[test]
+    fn files_beside_every_device_go_to_the_open_or_the_only_one() {
+        let device = |id: &str, gets| Device {
+            id: id.into(),
+            here: true,
+            choices: vec![("files", if gets { Switch::On } else { Switch::Off })],
+            ..Device::default()
+        };
+        let mut desk = beside_with_files();
+        let two = [device("a", true), device("b", true)];
+        assert_eq!(desk.aimed_at(&two), "");
+        assert_eq!(desk.aimed_at(&[device("a", false), device("b", true)]), "b");
+        assert_eq!(desk.aimed_at(&[]), "");
+        desk.open = Open::Device("a".into());
+        assert_eq!(desk.aimed_at(&two), "a");
+        desk.open = Open::Settings;
+        assert_eq!(desk.aimed_at(&two), "");
+        assert_eq!(desk.known().drag, None);
+        desk.drags = true;
+        assert_eq!(desk.known().drag.as_deref(), Some("b"));
     }
 
     #[test]
@@ -2595,12 +2910,21 @@ mod tests {
 
     #[test]
     fn what_went_wrong_with_files() {
-        let files = [("a.txt".into(), 1), ("b c.txt".into(), 2)];
         for (why, said, text) in [
             (
                 "cannot_read",
-                "'/x/b c.txt': No such file",
+                "'b c.txt': No such file",
                 "b c.txt cannot be read. Is it ",
+            ),
+            (
+                "cannot_read",
+                "'Asha's photos/secret': Permission denied",
+                "Asha's photos/secret cannot be read. Is it ",
+            ),
+            (
+                "is_folder",
+                "'photos' is a folder, and Phone cannot take folders",
+                "This device cannot take folders. Choose the files in it.",
             ),
             ("cannot_read", "something", "A file cannot be read. Is it "),
             (
@@ -2621,7 +2945,7 @@ mod tests {
             ("policy_locked", "", "Your administrator turned this off."),
         ] {
             let mut desk = desk(Step::Looking, asks(""));
-            desk.explain_files(why, said, &files);
+            desk.explain_files(why, said);
             let bar = desk.bar.expect("it says so").text;
             assert!(bar.starts_with(text), "{bar}");
         }
@@ -3036,7 +3360,9 @@ mod tests {
             desk.sent = vec![Sent {
                 number: Some(json!(7)),
                 to: "b".into(),
-                files: ["/x/a", "/x/b", "/x/c"].map(|path| (path.into(), 5)).into(),
+                files: ["/x/a", "/x/b", "/x/c"]
+                    .map(|path| (path.into(), Some(5)))
+                    .into(),
                 stopped: false,
             }];
             let files = json!({ "transfers": [{ "id": 7, "state": ending, "filesDone": 1 }] });

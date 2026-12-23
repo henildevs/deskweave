@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // One device, this computer, or one half while connecting: always the same order.
-import { Now, Part, Ink, Look, Act, Do, Say } from "tokens.slint";
+import { Now, Drag, Part, Ink, Look, Act, Do, Say } from "tokens.slint";
 import { Words, Button, Back, IconButton, Icons, Lines, FileView, ProblemView } from "parts.slint";
 
 export component PartView inherits VerticalLayout {
@@ -59,7 +59,16 @@ export component PartView inherits VerticalLayout {
         }
     }
     if part.problem.title != "": ProblemView { problem: root.part.problem; ink: root.ink; }
-    if part.send.text != "": Button { icon: Icons.send; once: true; press: root.part.send; ink: root.ink; }
+    if part.send.text != "": VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            // Of one width, and also if there is only one.
+            Button { icon: Icons.send; once: true; pad: 10px; press: root.part.send; ink: root.ink; preferred-width: 0px; horizontal-stretch: 1; }
+            if root.part.send-folder.text != "": Button { icon: Icons.folder; once: true; pad: 10px; press: root.part.send-folder; ink: root.ink; preferred-width: 0px; horizontal-stretch: 1; }
+        }
+        Words { text: Drag.over && Drag.on == "" ? Say.let-go : root.part.drop; ink: root.ink.second; font-size: 13px; }
+    }
     if part.theirs.length > 0: FlexboxLayout {
         spacing: 8px;
         alignment: start;
@@ -104,6 +113,7 @@ export component Side inherits Rectangle {
     property <Ink> ink: Look.ink(part.tone);
     property <string> title: part.title;
     changed title => { scroll.content-y = 0; }
+    if Drag.over && Drag.on == "" && part.drop != "": Rectangle { border-width: 3px; border-color: root.ink.main; }
     Back { x: root.m - 10px; y: 12px; width: self.preferred-width; ink: root.ink; act: Act.map; }
     HorizontalLayout {
         x: parent.width - self.width - root.m + 9px;

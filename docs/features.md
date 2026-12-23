@@ -169,11 +169,13 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
 - "... did not fetch the file": a firewall on this computer may block `deskweaved`, or the
   other device does not allow it.
 
+In the window, open the device and press "Send files" or "Send a folder", or drop files and folders on the device.
+
 ### Whole folders
 
 `deskweave send "My laptop" Photos` sends the folder with all that is in it. That works between computers
 that both have Deskweave, in a version that knows folders. KDE Connect cannot take folders, so for a phone
-the command says so, and nothing is sent. Choose the files in it instead.
+the command says so, and nothing is sent. The window has no "Send a folder" there. Choose the files in it instead.
 
 - It arrives complete or not at all. If something breaks off, nothing of it is left on the other side.
 - **Not sent:** links, pipes and devices in the folder, and what goes away meanwhile. At the end you see
