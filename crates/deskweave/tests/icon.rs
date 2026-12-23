@@ -732,19 +732,20 @@ mod dragged {
         let peer = pair(&daemon, "a");
         // The end comes before the desktop has said the number of the pop-up.
         desktop.during(During::Wait(Duration::from_secs(1)));
-        enter(&peer, 1, 2);
-        let hover = wait_for(&desktop, "2 files from Stbudio", HOVER);
-        let_go(&peer, 1, 2);
-        file(&peer, "a", 2);
-        // The second one cannot be fetched: it has no port.
+        enter(&peer, 1, 3);
+        let hover = wait_for(&desktop, "3 files from Stbudio", HOVER);
+        let_go(&peer, 1, 3);
+        file(&peer, "a", 3);
+        // The second one cannot be fetched: it has no port. The third one comes all the same.
         let mut packet = Packet::ping(None);
         packet.packet_type = packet::TYPE_SHARE.to_owned();
-        let body = json!({ "filename": "b", "numberOfFiles": 2 });
+        let body = json!({ "filename": "b", "numberOfFiles": 3 });
         packet.body = body.as_object().cloned().expect("a map");
         packet.payload_size = Some(5);
         peer.send(&packet);
+        file(&peer, "c", 3);
         let why = "From Stbudio. Something went wrong on the way.";
-        let end = wait_for(&desktop, "Only 1 of 2 files arrived", why);
+        let end = wait_for(&desktop, "Not all of the 3 files arrived", why);
         assert_eq!(end.id, hover.id);
         assert_eq!(
             end.actions,

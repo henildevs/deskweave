@@ -116,9 +116,10 @@ fn ended(number: u64, from: &str, dropped: &Dropped) -> Note {
         let title = format!("{all} {are} in {}", name_of(folder));
         return end(number, title, format!("From {from}."), &dropped.paths);
     }
-    let title = match done {
-        0 => format!("{all} did not arrive"),
-        _ => format!("Only {done} of {all} arrived"),
+    // After a file that fails, the others go on in a transfer of their own: nobody knows yet how many come.
+    let title = match files {
+        1 => format!("{all} did not arrive"),
+        _ => format!("Not all of the {all} arrived"),
     };
     let why = why(dropped.error.as_ref());
     end(number, title, format!("From {from}. {why}"), &dropped.paths)
@@ -269,10 +270,13 @@ mod tests {
         assert_eq!(say(&dropped(3, 3, done)), three);
         let mut some = dropped(3, 2, done);
         let rest = "From Studio. The rest did not come.";
-        assert_eq!(say(&some), pair("Only 2 of 3 files arrived", rest));
+        assert_eq!(say(&some), pair("Not all of the 3 files arrived", rest));
         some.error = Some(Reason::new("disk_full", "not enough free disk space"));
         let full = "From Studio. The disk here is full.";
-        assert_eq!(say(&some), pair("Only 2 of 3 files arrived", full));
+        for done in [0, 2, 3] {
+            some.done = done;
+            assert_eq!(say(&some), pair("Not all of the 3 files arrived", full));
+        }
         (some.files, some.done) = (1, 0);
         assert_eq!(say(&some), pair("1 file did not arrive", full));
         some.error = Some("os error 5".into());
