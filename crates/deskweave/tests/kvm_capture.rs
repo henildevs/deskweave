@@ -1016,3 +1016,173 @@ fn a_window_that_closes_does_not_end_it() {
     sleep(ms(300));
     assert_eq!(desk.state(), "driving");
 }
+
+/// A busy computer may need long for an answer.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+fn held_at_home(display: &str, limit: Duration) -> Result<bool, String> {
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+    rt.block_on(deskweave::kvm::wayland_held::held_at_home(
+        Some(display),
+        limit,
+    ))
+}
+
+/// What GNOME would say about a drag, played by the test.
+#[test]
+fn held_1_a_drag_at_home_is_seen() {
+    if !mode_is("held_1_a_drag_at_home_is_seen", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let conn = &screen.conn;
+    // One for all: a question may go on after `held` has given up.
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+    let within = |limit| {
+        let held = deskweave::kvm::wayland_held::held_at_home(Some(&screen.display), limit);
+        rt.block_on(held)
+    };
+    let held = || within(PATIENCE);
+    let button = |kind| {
+        xtest::fake_input(conn, kind, 1, 0, screen.root, 0, 0, 0).expect("button");
+        conn.sync().expect("sync");
+    };
+    assert_eq!(held(), Ok(false));
+    button(BUTTON_PRESS_EVENT);
+    assert_eq!(held(), Ok(true));
+    sleep(ms(2100));
+    assert_eq!(held(), Ok(false), "an old answer");
+    button(BUTTON_RELEASE_EVENT);
+    assert_eq!(held(), Ok(false));
+
+    let atom = |name: &str| {
+        let cookie = conn.intern_atom(false, name.as_bytes()).expect("atom");
+        cookie.reply().expect("atom").atom
+    };
+    let (dnd, check) = (atom("XdndSelection"), atom("_NET_SUPPORTING_WM_CHECK"));
+    let gnome = conn.generate_id().expect("id");
+    let (class, aux) = (WindowClass::INPUT_ONLY, CreateWindowAux::new());
+    conn.create_window(0, gnome, screen.root, 0, 0, 1, 1, 0, class, 0, &aux)
+        .expect("window");
+    let now = x11rb::CURRENT_TIME;
+    conn.set_selection_owner(gnome, dnd, now).expect("owner");
+    conn.sync().expect("sync");
+    assert_eq!(held(), Ok(false), "a program, not GNOME");
+
+    let (replace, window) = (xproto::PropMode::REPLACE, xproto::AtomEnum::WINDOW);
+    conn.change_property32(replace, screen.root, check, window, &[gnome])
+        .expect("property");
+    conn.sync().expect("sync");
+    for (answer, expected) in [
+        (Some(true), Ok(true)),
+        (Some(false), Ok(false)),
+        (None, Err("no answer in time".to_owned())),
+        (Some(false), Ok(false)),
+    ] {
+        let reply = |request: &xproto::SelectionRequestEvent, dragged| {
+            let property = if dragged {
+                request.property
+            } else {
+                x11rb::NONE
+            };
+            let event = xproto::SelectionNotifyEvent {
+                response_type: xproto::SELECTION_NOTIFY_EVENT,
+                sequence: 0,
+                time: request.time,
+                requestor: request.requestor,
+                selection: request.selection,
+                target: request.target,
+                property,
+            };
+            conn.send_event(false, request.requestor, EventMask::NO_EVENT, event)
+                .expect("answer");
+            conn.sync().expect("sync");
+        };
+        let (was_held, request) = std::thread::scope(|scope| {
+            let gnome = scope.spawn(|| {
+                let request = loop {
+                    if let Event::SelectionRequest(e) = conn.wait_for_event().expect("event") {
+                        break e;
+                    }
+                };
+                if let Some(dragged) = answer {
+                    reply(&request, dragged);
+                }
+                request
+            });
+            let was_held = within(if answer.is_some() { PATIENCE } else { ms(2000) });
+            (was_held, gnome.join().expect("the desktop"))
+        });
+        assert_eq!(was_held, expected, "{answer:?}");
+        let is_there = || {
+            let asker = conn.get_window_attributes(request.requestor);
+            asker.expect("window").reply().is_ok()
+        };
+        let wait = || rt.block_on(async { tokio::time::sleep(ms(200)).await });
+        wait();
+        if answer.is_none() {
+            assert!(
+                is_there(),
+                "GNOME Shell crashes if it answers a window that is gone"
+            );
+            reply(&request, false);
+            wait();
+        }
+        assert!(!is_there(), "{answer:?}");
+    }
+}
+
+#[test]
+fn held_2_an_x_server_that_is_grabbed_is_not_waited_for() {
+    if !mode_is(
+        "held_2_an_x_server_that_is_grabbed_is_not_waited_for",
+        "x11",
+    ) {
+        return;
+    }
+    let screen = Screen::new();
+    screen.conn.grab_server().expect("grab");
+    screen.conn.sync().expect("sync");
+    let start = Instant::now();
+    assert_eq!(
+        held_at_home(&screen.display, deskweave::kvm::wayland_held::LIMIT),
+        Err("no answer in time".to_owned())
+    );
+    let took = start.elapsed();
+    assert!(took < ms(3000), "{took:?}");
+    // Whoever slides along the edge meanwhile leaves no more than a few questions behind.
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+    let display = Some(&*screen.display);
+    let held = |limit| rt.block_on(deskweave::kvm::wayland_held::held_at_home(display, limit));
+    for _ in 0..8 {
+        assert_eq!(held(ms(5)), Err("no answer in time".to_owned()));
+    }
+    assert_eq!(held(PATIENCE), Err("no permits available".to_owned()));
+    screen.conn.ungrab_server().expect("ungrab");
+    screen.conn.sync().expect("sync");
+    wait_until("there is a place again", || {
+        rt.block_on(async { tokio::time::sleep(ms(20)).await });
+        held(PATIENCE) == Ok(false)
+    });
+}
+
+/// GNOME listens for its first X11 program, and starts XWayland for it.
+#[test]
+fn held_3_xwayland_is_not_started() {
+    if !mode_is("held_3_xwayland_is_not_started", "x11") {
+        return;
+    }
+    let number = 900 + std::process::id() % 100;
+    let path = format!("/tmp/.X11-unix/X{number}");
+    let _ = std::fs::remove_file(&path);
+    let listener = std::os::unix::net::UnixListener::bind(&path).expect("listen");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let held = held_at_home(&format!(":{number}"), PATIENCE);
+    let came = listener.accept();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(held, Ok(false));
+    assert!(came.is_err(), "nobody connected");
+}

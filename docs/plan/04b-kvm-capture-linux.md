@@ -111,7 +111,8 @@ plus button and modifier state. These are TwinDesk's rules (`capture.c`):
 - **Resistance:** cross after 120 px of outward motion (60 since plan 04d).
 - **Dwell:** the push must also last 150 ms. With resistance 0 there is no dwell.
 - **Gap reset:** a pause over 300 ms in the push resets it (600 since plan 04d).
-- **Buttons:** never cross with a mouse button held.
+- **Buttons:** never cross with a mouse button held. On Wayland the portal does not tell; see
+  "A button held at home" below.
 - **Cooldown:** 250 ms after any crossing, in either direction.
 - **Arrival guard:** on the side the pointer just arrived on, ignore the edge it came through
   for 500 ms, or until it has moved 8 px inward. This applies at home after a return, and on
@@ -149,6 +150,41 @@ plus button and modifier state. These are TwinDesk's rules (`capture.c`):
   - When it crosses, start driving.
   - When the push stops, with the gap above, an inward move, a button held or the cross modifier
     missing, call `release()`. The pointer goes back 1 px inside.
+
+### A button held at home
+
+Added later. On X11 the held buttons are known. The portal of Wayland reports only what comes after `Begin`, so a window,
+a file or a selection crossed as a bare pointer, and hung on it until the next click. On GNOME:
+
+1. **Asked at each `Begin`** (`kvm/wayland_held.rs`): is a button held in an X11 program (`QueryPointer`)? Is a file or a text
+   dragged out of a Wayland program? GNOME offers it as `XdndSelection`, and refuses when nothing is dragged. Held: the push
+   does not count, and the input is given back at once. So a release nearly always stays at home.
+   - **XWayland is never started for this.** It takes about 95 MB, and GNOME keeps it until logout. It runs if
+     `/proc/net/unix` shows a program that is connected to the socket of `DISPLAY`. If not, nothing is asked. Each question has
+     its own connection, which ends with the answer.
+   - **Nothing blocks.** The input is ours while we ask, and a program can keep the X server for itself (`GrabServer`). To
+     connect, to ask and to get the answers has one limit of 50 ms. After that the push counts as held, and XWayland is not
+     asked again for 5 seconds: the pointer crosses as in 2.
+   - **The window that asks stays until GNOME has answered** (`SetCloseDownMode`). GNOME Shell 46 crashes, and the session
+     ends, if it refuses `XdndSelection` to a window that is gone. That happened in the try, when a push ended just then.
+   - **An old "held" does not count.** After a drag of an X11 program that ended outside of every X11 window, XWayland says
+     "held" until the pointer is over one again. So it counts only with input in the last 2 seconds (`IDLETIME`).
+2. **What was not known before:** a window that is moved, marking text or a scroll bar in a Wayland program, and without
+   XWayland everything. The sign is a release that we never saw pressed. Then the pointer comes home, and home gets the
+   release (`Repair` in `kvm/wayland_capture.rs`):
+   - GNOME takes a release only from a device that has pressed the button. So the button is pressed while we still have the
+     input, where only we see it. We wait up to 1 second for that press: if GNOME stands still for longer, it can come after
+     the input is given back, and then a program sees a click.
+   - The input is given back. When the edge has not taken it again for 30 ms, or after 1 second, the button is let go.
+   - If the release was seen when the input was just given back (1), the pointer is first moved 4 pixels outward, so that we
+     get the input once more. If the edge does not take it, that is done up to three times.
+   - If the capture ends in between, the button is let go after that. A second button that was held has its turn after the first.
+3. This needs what injects input, so a device that may control this computer. Without it the input is only given back:
+   what is let go while the hand still pushes hangs until the next click.
+
+Elsewhere than on GNOME (`XDG_CURRENT_DESKTOP`) nothing of this happens. Measured on GNOME 46 with the branch
+`try/gnome-drag`: seven kinds of drags, with XWayland and without. There is no job for it in CI. **Run that branch by hand when
+these two files, `input-capture` or the version of GNOME change.**
 
 ### Driving
 
