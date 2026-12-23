@@ -303,7 +303,8 @@ Each is a pull request of its own, and useful alone. Lines without tests.
 ## Not proven yet
 
 - GNOME 51: why drags hang there, more with our own capture than with the library.
-- Marking in an X11 program on GNOME 48: 3 of 60 hung with today's code, 1 of 60 with part 1. Not looked into.
+- Marking in an X11 program hangs now and then on GNOME 46 and 48, until the next click: 4 of 220 with today's code, 5 of 180 with part 1.
+  The strip has no part in it, as the first question finds that button. Not looked into.
 - KDE: nothing was tried. KWin can run without a screen, but the question of its portal is a window of KDE, and its input goes over an
   interface of its own, so the tries need a harness of their own: not little work. Until then the library stays there.
 - Real hardware: a mouse, a touchpad, more than 60 Hz, a locked and a suspended computer.
@@ -327,5 +328,6 @@ Each is a pull request of its own, and useful alone. Lines without tests.
 - Read only for the behaviour: Mutter 46 to 51, KWin 6.7, sway 1.11
 - The tries: branch `try/own-capture` of the fork `henilptel/deskweave`, runs 51385893851 (questions, race), 51390528507 and 51391695429
   (the strip on 46, 50 and 51), 51392926706 (what goes wrong), 51400217157 and 51402929517 (the whole program), 51408286012 and 51409833044 (part 1 as it
-  is, scales, unequal screens, unusual places, GNOME 47 to 49), 51412137802 (hot corner), 51416519346 and 51418994728 (letting go and going away, a daemon that stands still), 51396885943 (at rest)
+  is, scales, unequal screens, unusual places, GNOME 47 to 49), 51412137802 (hot corner), 51416519346 and 51418994728 (letting go and going away, a daemon that stands still), 51420810471
+  and 51422114311 (part 1 with the quicker `Repair`: 46 whole, 50 until its time was over, 100 rounds; the short test 10 times each), 51396885943 (at rest)
 - 04b ("A button held at home"), 07c ("GNOME"), issue #59
