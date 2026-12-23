@@ -4,6 +4,7 @@ import sys
 
 import gi
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 role, path = sys.argv[1], sys.argv[2]
@@ -36,17 +37,16 @@ if role != "target":
     drag.connect("drag-end", lambda _s, _d, delete: say("drag-end delete=%s" % delete))
     label.add_controller(drag)
 else:
-    drop = Gtk.DropTarget.new(GObject.TYPE_INVALID, Gdk.DragAction.COPY)
-    drop.set_gtypes([Gdk.FileList, GObject.TYPE_STRING])
-    drop.connect("enter", lambda *_: (say("enter"), Gdk.DragAction.COPY)[1])
-    drop.connect("leave", lambda *_: say("leave"))
-
     def dropped(_target, value, _x, _y):
         say("DROP", value if isinstance(value, str) else ",".join(f.get_basename() for f in value.get_files()))
         return True
 
-    drop.connect("drop", dropped)
-    label.add_controller(drop)
+    for kind in (Gdk.FileList, str):
+        drop = Gtk.DropTarget.new(kind, Gdk.DragAction.COPY)
+        drop.connect("enter", lambda *_: (say("enter"), Gdk.DragAction.COPY)[1])
+        drop.connect("leave", lambda *_: say("leave"))
+        drop.connect("drop", dropped)
+        label.add_controller(drop)
     click = Gtk.GestureClick()
     click.connect("pressed", lambda *_: say("click-pressed"))
     click.connect("released", lambda *_: say("click-released"))
