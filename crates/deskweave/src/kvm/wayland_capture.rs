@@ -21,11 +21,33 @@ use super::crossing::{Held, PUSH_GAP, outward};
 use super::keys::repeats;
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::Edge;
-use super::wayland_held::{LIMIT, held_at_home};
+use super::wayland_held::{Entered, Home, LIMIT, held_at_home};
 use crate::features::Reason;
 
 const TERMINATE_TRY: Duration = Duration::from_millis(100);
 const TERMINATE_TRIES: u32 = 15;
+
+/// Whether the strip can tell something here. If the pointer never gets in, for a reason that we do
+/// not know, every push would count as held, and nothing would cross any more.
+#[derive(Debug, Default)]
+struct Trust {
+    /// The pointer got in once.
+    proven: bool,
+    /// So many strips in a row it did not get into.
+    missed: u8,
+}
+
+impl Trust {
+    /// A window can be dragged to the edge and back a few times in a row, so once it has worked it
+    /// gets more tries.
+    fn is_good(&self) -> bool {
+        self.missed < if self.proven { 10 } else { 3 }
+    }
+
+    fn entered(&mut self) {
+        (self.proven, self.missed) = (true, 0);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Mode {
@@ -42,11 +64,27 @@ enum Mode {
 /// crosses as if nothing was held. What is held then is noticed when it is let go.
 const ASK_PAUSE: Duration = Duration::from_secs(5);
 
-type Answer = Pin<Box<dyn Future<Output = Result<bool, String>>>>;
+type Answer = Pin<Box<dyn Future<Output = Result<Home, String>>>>;
+type Ask = fn(Option<Edge>) -> Answer;
 
-/// How long a [`Repair`] waits for the edge to take the input again, which takes a few milliseconds.
-const TAKE_AGAIN: Duration = Duration::from_millis(100);
-const TAKE_TRIES: u8 = 3;
+/// The strip stays for this long, and once it is proven, for this long after the last push. Until
+/// then further pushes are answered at once, and it tells when the button is let go.
+const STRIP: Duration = Duration::from_secs(1);
+/// The pointer got into the strip late, so nothing is held, and the next push is not asked. On a
+/// slow screen it would get in late again.
+const FREE: Duration = Duration::from_millis(300);
+
+/// How a [`Repair`] gets the input once more: the pointer is moved outward by so many pixels, and so
+/// many milliseconds later once more. It is 1 pixel inside. The first moves come too early if the desktop is still giving
+/// the input back, and the later ones have to catch up with a hand that moves away.
+const TAKES: [(f64, u64); 6] = [
+    (4.0, 10),
+    (4.0, 10),
+    (8.0, 15),
+    (16.0, 20),
+    (32.0, 40),
+    (64.0, 100),
+];
 /// How long it waits for its own press. If that came later, when the input is given back already,
 /// a program at home would see a click, so a desktop that stands still for a moment gets the time.
 const OWN_PRESS: Duration = Duration::from_secs(1);
@@ -68,9 +106,9 @@ struct Repair {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum RepairStep {
-    /// The input was given back before we knew. It must come to us once more. So many tries are
-    /// left: the desktop may still be giving it back, and then nothing touches the edge.
-    TakeAgain(u8),
+    /// The input was given back before we knew. It must come to us once more. So many of [`TAKES`]
+    /// are done.
+    TakeAgain(usize),
     Press,
     /// Until then at the latest.
     GiveBack(Instant),
@@ -88,7 +126,8 @@ enum Seen {
 #[derive(Debug, PartialEq)]
 enum Todo {
     Nothing,
-    TakeAgain,
+    /// By so many pixels.
+    TakeAgain(f64),
     Press,
     GiveBack,
     LetGo,
@@ -99,7 +138,7 @@ impl Repair {
     fn new(button: u16, captured: bool, now: Instant) -> Self {
         let (step, wait) = match captured {
             true => (RepairStep::Press, OWN_PRESS),
-            false => (RepairStep::TakeAgain(TAKE_TRIES - 1), TAKE_AGAIN),
+            false => (RepairStep::TakeAgain(1), Duration::from_millis(TAKES[0].1)),
         };
         Self {
             button,
@@ -114,12 +153,13 @@ impl Repair {
                 *self = Self::new(self.button, true, now);
                 Todo::Press
             }
-            // The pointer is not at the edge any more.
-            (RepairStep::TakeAgain(0), Seen::Time) => Todo::GiveUp,
-            (RepairStep::TakeAgain(tries), Seen::Time) => {
-                self.step = RepairStep::TakeAgain(tries - 1);
-                self.until = now + TAKE_AGAIN;
-                Todo::TakeAgain
+            (RepairStep::TakeAgain(done), Seen::Time) => {
+                let Some((px, wait)) = TAKES.get(done) else {
+                    return Todo::GiveUp; // The pointer is not at the edge any more.
+                };
+                self.step = RepairStep::TakeAgain(done + 1);
+                self.until = now + Duration::from_millis(*wait);
+                Todo::TakeAgain(*px)
             }
             (RepairStep::Press, Seen::Press(button)) if button != self.button => Todo::Nothing,
             (RepairStep::Press, Seen::Press(_) | Seen::Time) => {
@@ -150,9 +190,14 @@ pub struct WaylandCapture {
     held: Held,
     /// Asks whether home holds a button. Only on GNOME: elsewhere a held button is not noticed, and
     /// nothing is repaired.
-    ask: Option<fn() -> Answer>,
+    ask: Option<Ask>,
     /// Asked for this push, and not answered yet.
     asking: Option<Answer>,
+    /// The pointer did not get into it. It goes at this time.
+    strip: Option<(Entered, Instant)>,
+    trust: Trust,
+    /// Nothing is held, so until then nothing is asked.
+    free_until: Option<Instant>,
     /// Not asked before this.
     ask_from: Option<Instant>,
     /// The buttons that were pressed since the input is ours.
@@ -184,11 +229,11 @@ impl WaylandCapture {
         })?;
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         let gnome = desktop.split(':').any(|name| name == "GNOME");
-        let ask: fn() -> Answer = || Box::pin(held_at_home(None, LIMIT));
+        let ask: Ask = |edge| Box::pin(held_at_home(None, edge, LIMIT));
         Ok(Self::with(inner, gnome.then_some(ask)))
     }
 
-    fn with(inner: InputCapture, ask: Option<fn() -> Answer>) -> Self {
+    fn with(inner: InputCapture, ask: Option<Ask>) -> Self {
         Self {
             inner: ManuallyDrop::new(inner),
             ended: false,
@@ -199,6 +244,9 @@ impl WaylandCapture {
             held: Held::default(),
             ask,
             asking: None,
+            strip: None,
+            trust: Trust::default(),
+            free_until: None,
             ask_from: None,
             pressed: Vec::new(),
             missed: Vec::new(),
@@ -294,15 +342,40 @@ impl WaylandCapture {
                 event = std::future::poll_fn(|cx| Pin::new(&mut *inner).poll_next(cx)) => event,
                 held = answer(&mut self.asking) => {
                     self.asking = None;
-                    let held = held.unwrap_or_else(|e| {
-                        debug!("kvm: XWayland: {e}");
-                        self.ask_from = Some(Instant::now() + ASK_PAUSE);
-                        true
-                    });
+                    let held = match held {
+                        Ok(Home::Free) => false,
+                        Ok(Home::Entered) => {
+                            self.trust.entered();
+                            false
+                        }
+                        Ok(Home::Held) => true,
+                        Ok(Home::NotEntered(entered)) => {
+                            self.trust.missed += 1;
+                            if self.trust.is_good() {
+                                self.strip = Some((entered, Instant::now() + STRIP));
+                            } else {
+                                info!("kvm: this desktop does not say whether a window is held");
+                            }
+                            true
+                        }
+                        Err(e) => {
+                            debug!("kvm: XWayland: {e}");
+                            self.ask_from = Some(Instant::now() + ASK_PAUSE);
+                            true
+                        }
+                    };
                     match self.mode {
                         Mode::Pushing(edge, _) if held => return held_push(edge),
                         _ => continue,
                     }
+                }
+                entered = strip(&mut self.strip) => {
+                    self.strip = None;
+                    if entered {
+                        self.trust.entered();
+                        self.free_until = Some(Instant::now() + FREE);
+                    }
+                    continue;
                 }
                 () = super::service::wait_deadline(until) => {
                     match self.repair(Seen::Time).await {
@@ -315,11 +388,11 @@ impl WaylandCapture {
             let (handle, event) = match event {
                 Some(Ok(event)) => event,
                 Some(Err(e)) => {
-                    self.ended = true;
+                    (self.ended, self.strip) = (true, None);
                     return Captured::Closed(e.to_string().into());
                 }
                 None => {
-                    self.ended = true;
+                    (self.ended, self.strip) = (true, None);
                     return Captured::Closed("the desktop ended it".into());
                 }
             };
@@ -356,6 +429,8 @@ impl WaylandCapture {
             return None;
         }
         self.ask?;
+        // So a button was held, as the strip said.
+        self.trust.missed = 0;
         if matches!(self.mode, Mode::Repairing(_)) {
             self.missed.push(button);
             return None;
@@ -364,7 +439,7 @@ impl WaylandCapture {
         self.mode = Mode::Repairing(Repair::new(button, captured, Instant::now()));
         Some(match captured {
             true => Captured::MissedRelease(button),
-            false => Captured::TakeAgain(self.edge),
+            false => Captured::TakeAgain(self.edge, TAKES[0].0),
         })
     }
 
@@ -376,7 +451,7 @@ impl WaylandCapture {
         let button = repair.button;
         match repair.on(seen, Instant::now()) {
             Todo::Nothing => {}
-            Todo::TakeAgain => return Some(Captured::TakeAgain(self.edge)),
+            Todo::TakeAgain(px) => return Some(Captured::TakeAgain(self.edge, px)),
             Todo::Press => return Some(Captured::MissedRelease(button)),
             Todo::GiveBack => {
                 self.pressed.clear();
@@ -415,8 +490,17 @@ impl WaylandCapture {
         }
         if !self.watch.driven && self.watch.open.contains(&edge) {
             self.mode = Mode::Pushing(edge, Instant::now() + PUSH_GAP);
-            let ask = self.ask.filter(|_| self.ask_from <= Some(Instant::now()));
-            self.asking = ask.map(|ask| ask());
+            let now = Instant::now();
+            if let Some((_, until)) = &mut self.strip {
+                if self.trust.proven {
+                    *until = now + STRIP;
+                }
+                return Some(held_push(edge));
+            }
+            let ask = self.ask.filter(|_| self.ask_from <= Some(now));
+            let ask = ask.filter(|_| self.free_until <= Some(now));
+            let strip = self.trust.is_good().then_some(edge);
+            self.asking = ask.map(|ask| ask(strip));
             return None;
         }
         self.release().await;
@@ -456,6 +540,7 @@ impl WaylandCapture {
 
     pub async fn close(mut self) {
         self.mode = Mode::Free;
+        self.strip = None;
         self.give_back().await;
         for _ in 0..TERMINATE_TRIES {
             let ended = self.inner.terminate();
@@ -492,9 +577,20 @@ fn held_push(edge: Edge) -> Captured {
 }
 
 /// Pending while nothing was asked.
-async fn answer(asking: &mut Option<Answer>) -> Result<bool, String> {
+async fn answer(asking: &mut Option<Answer>) -> Result<Home, String> {
     match asking {
         Some(asking) => asking.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Whether the pointer got in, or the strip has to go. Pending while there is none.
+async fn strip(strip: &mut Option<(Entered, Instant)>) -> bool {
+    match strip {
+        Some((entered, until)) => {
+            let entered = tokio::time::timeout_at((*until).into(), entered);
+            entered.await.is_ok()
+        }
         None => std::future::pending().await,
     }
 }
@@ -544,7 +640,7 @@ mod tests {
     const RIGHT: u16 = 0x111;
 
     /// On GNOME, with a library that captures nothing.
-    async fn gnome(ask: fn() -> Answer) -> WaylandCapture {
+    async fn gnome(ask: Ask) -> WaylandCapture {
         let backend = input_capture::Backend::Dummy;
         let inner = InputCapture::new(Some(backend)).await.expect("dummy");
         let mut capture = WaylandCapture::with(inner, Some(ask));
@@ -552,8 +648,22 @@ mod tests {
         capture
     }
 
-    fn free() -> Answer {
-        Box::pin(async { Ok(false) })
+    fn free(_: Option<Edge>) -> Answer {
+        Box::pin(async { Ok(Home::Free) })
+    }
+
+    /// The pointer never gets into a strip.
+    fn never_in(strip: Option<Edge>) -> Answer {
+        Box::pin(async move {
+            Ok(match strip {
+                Some(_) => Home::NotEntered(Box::pin(std::future::pending())),
+                None => Home::Free,
+            })
+        })
+    }
+
+    fn asked_again(_: Option<Edge>) -> Answer {
+        panic!("asked again")
     }
 
     fn button(button: u16, state: u32) -> Event {
@@ -566,6 +676,42 @@ mod tests {
     }
 
     impl WaylandCapture {
+        /// Whether the pointer may cross now, with one touch of the edge.
+        async fn may_cross(&mut self) -> bool {
+            let mut pushed = self.begin(Edge::Right).await;
+            if self.asking.is_some() {
+                let next = self.next();
+                pushed = tokio::time::timeout(Duration::from_millis(5), next)
+                    .await
+                    .ok();
+            }
+            let may = self.start().is_ok() && pushed.is_none();
+            assert!(may || pushed == Some(held_push(Edge::Right)));
+            self.mode = Mode::Free;
+            self.release().await;
+            may
+        }
+
+        /// Polled as in the daemon, until the strip is gone.
+        async fn strip_goes(&mut self) {
+            let gone = async {
+                while self.strip.is_some() {
+                    let next = tokio::time::timeout(Duration::from_millis(1), self.next());
+                    assert!(next.await.is_err(), "nobody is told");
+                }
+            };
+            let gone = tokio::time::timeout(Duration::from_secs(20), gone);
+            gone.await.expect("the strip stays");
+        }
+
+        /// As if the hand had rested for that long.
+        async fn strip_is_over(&mut self) {
+            if let Some((_, until)) = &mut self.strip {
+                *until = Instant::now();
+            }
+            self.strip_goes().await;
+        }
+
         async fn soon(&mut self) -> Captured {
             let next = tokio::time::timeout(Duration::from_secs(20), self.next());
             next.await.expect("nothing came")
@@ -575,7 +721,7 @@ mod tests {
         async fn drive(&mut self) {
             assert_eq!(self.begin(Edge::Right).await, None);
             let held = answer(&mut self.asking).await;
-            assert_eq!(held, Ok(false));
+            assert!(matches!(held, Ok(Home::Free)));
             self.asking = None;
             self.start().expect("start");
         }
@@ -613,7 +759,7 @@ mod tests {
         assert_eq!(c.begin(Edge::Right).await, None);
         c.release().await;
         let again = c.button(&button(LEFT, 0)).await;
-        assert_eq!(again, Some(Captured::TakeAgain(Edge::Right)));
+        assert_eq!(again, Some(Captured::TakeAgain(Edge::Right, 4.0)));
         let missed = c.begin(Edge::Right).await;
         assert_eq!(missed, Some(Captured::MissedRelease(LEFT)));
         c.repaired(LEFT).await;
@@ -627,7 +773,7 @@ mod tests {
         assert_eq!(missed, Some(Captured::MissedRelease(LEFT)));
         assert_eq!(c.button(&button(RIGHT, 0)).await, None, "in its turn");
         c.repaired(LEFT).await;
-        assert_eq!(c.soon().await, Captured::TakeAgain(Edge::Right));
+        assert_eq!(c.soon().await, Captured::TakeAgain(Edge::Right, 4.0));
         let missed = c.begin(Edge::Right).await;
         assert_eq!(missed, Some(Captured::MissedRelease(RIGHT)));
         c.repaired(RIGHT).await;
@@ -636,7 +782,7 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_crosses_before_home_has_answered() {
-        let mut c = gnome(|| Box::pin(async { Ok(true) })).await;
+        let mut c = gnome(|_| Box::pin(async { Ok(Home::Held) })).await;
         assert_eq!(c.begin(Edge::Right).await, None);
         assert!(c.start().is_err());
         assert_eq!(c.soon().await, held_push(Edge::Right));
@@ -652,7 +798,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_x_server_that_does_not_answer_stops_one_push_only() {
-        let mut c = gnome(|| Box::pin(async { Err("no answer".into()) })).await;
+        let mut c = gnome(|_| Box::pin(async { Err("no answer".into()) })).await;
         assert_eq!(c.begin(Edge::Right).await, None);
         assert_eq!(c.soon().await, held_push(Edge::Right));
         c.release().await;
@@ -664,6 +810,80 @@ mod tests {
         c.ask_from = Some(Instant::now());
         assert_eq!(c.begin(Edge::Right).await, None);
         assert!(c.start().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_strip_answers_until_the_button_is_let_go() {
+        let mut c = gnome(never_in).await;
+        assert!(!c.may_cross().await);
+        c.ask = Some(asked_again);
+        assert!(!c.may_cross().await, "the strip is still there");
+        let (let_go, entered) = tokio::sync::oneshot::channel::<()>();
+        let entered = async { drop(entered.await) };
+        c.strip.as_mut().expect("a strip").0 = Box::pin(entered);
+        assert!(!c.may_cross().await);
+        let_go.send(()).expect("it waits for that");
+        c.strip_goes().await;
+        assert!(c.trust.proven);
+        assert!(c.may_cross().await, "nothing is held, and nobody is asked");
+        c.ask = Some(never_in);
+        c.free_until = Some(Instant::now());
+        assert!(!c.may_cross().await, "asked again");
+    }
+
+    #[tokio::test]
+    async fn a_strip_goes_after_the_last_push_and_with_the_capture() {
+        let mut c = gnome(never_in).await;
+        c.trust.entered();
+        assert!(!c.may_cross().await);
+        for _ in 0..20 {
+            let soon = Instant::now() + STRIP / 2;
+            c.strip.as_mut().expect("a strip").1 = soon;
+            assert!(!c.may_cross().await);
+            assert!(c.strip.as_ref().expect("a strip").1 > soon);
+        }
+        assert_eq!(c.trust.missed, 1, "one strip for one push, however long");
+        c.strip_is_over().await;
+        assert!(c.free_until.is_none(), "that says nothing about the button");
+
+        let (there, gone) = tokio::sync::oneshot::channel::<()>();
+        let never = async move {
+            let _there = there;
+            std::future::pending().await
+        };
+        c.strip = Some((Box::pin(never), Instant::now() + STRIP));
+        c.close().await;
+        assert!(gone.await.is_err(), "it is still on the screen");
+    }
+
+    #[tokio::test]
+    async fn a_strip_that_never_works_does_not_close_the_edge_for_ever() {
+        let mut c = gnome(never_in).await;
+        for _ in 0..2 {
+            assert!(!c.may_cross().await);
+            let until = c.strip.as_ref().expect("a strip").1;
+            assert!(!c.may_cross().await);
+            let same = c.strip.as_ref().expect("a strip").1;
+            assert_eq!(until, same, "it goes, even if the hand pushes on");
+            c.strip_is_over().await;
+        }
+        assert!(!c.may_cross().await);
+        assert!(c.may_cross().await);
+
+        // Home held a button after all, so the strip was right.
+        assert_eq!(c.begin(Edge::Right).await, None);
+        let missed = c.button(&button(LEFT, 0)).await;
+        assert_eq!(missed, Some(Captured::MissedRelease(LEFT)));
+        c.cannot_repair().await;
+        assert!(!c.may_cross().await);
+
+        // Where it has worked, a few windows at the edge do not end it.
+        c.trust.entered();
+        for _ in 0..10 {
+            c.strip_is_over().await;
+            assert!(!c.may_cross().await);
+        }
+        assert!(c.may_cross().await);
     }
 
     #[tokio::test]
@@ -695,13 +915,14 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_that_does_not_take_the_input_is_tried_three_times() {
-        let mut now = Instant::now();
-        let mut repair = Repair::new(0x110, false, now);
-        for expected in [Todo::TakeAgain, Todo::TakeAgain, Todo::GiveUp] {
-            now = repair.until;
-            assert_eq!(repair.on(Seen::Time, now), expected);
+    fn an_edge_that_does_not_take_the_input_is_tried_for_a_fifth_of_a_second() {
+        let start = Instant::now();
+        let mut repair = Repair::new(0x110, false, start);
+        for px in [4.0, 8.0, 16.0, 32.0, 64.0] {
+            assert_eq!(repair.on(Seen::Time, repair.until), Todo::TakeAgain(px));
         }
+        assert_eq!(repair.until, start + Duration::from_millis(195));
+        assert_eq!(repair.on(Seen::Time, repair.until), Todo::GiveUp);
     }
 
     #[test]

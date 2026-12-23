@@ -169,6 +169,8 @@ a file or a selection crossed as a bare pointer, and hung on it until the next c
      ends, if it refuses `XdndSelection` to a window that is gone. That happened in the try, when a push ended just then.
    - **An old "held" does not count.** After a drag of an X11 program that ended outside of every X11 window, XWayland says
      "held" until the pointer is over one again. So it counts only with input in the last 2 seconds (`IDLETIME`).
+   - **Since plan 04e, on GNOME 46 to 50**, a see-through X11 window along the edge also tells of a window that is moved, of marking
+     text and of a scroll bar. What follows is for all other cases.
 2. **What was not known before:** a window that is moved, marking text or a scroll bar in a Wayland program, and without
    XWayland everything. The sign is a release that we never saw pressed. Then the pointer comes home, and home gets the
    release (`Repair` in `kvm/wayland_capture.rs`):
@@ -177,7 +179,8 @@ a file or a selection crossed as a bare pointer, and hung on it until the next c
      the input is given back, and then a program sees a click.
    - The input is given back. When the edge has not taken it again for 30 ms, or after 1 second, the button is let go.
    - If the release was seen when the input was just given back (1), the pointer is first moved 4 pixels outward, so that we
-     get the input once more. If the edge does not take it, that is done up to three times.
+     get the input once more. If the edge does not take it, that is done six times in 0.2 s, further each time, up to 64 pixels:
+     GNOME 46 needs some milliseconds to give the input back, and by then a quick hand has left the edge.
    - If the capture ends in between, the button is let go after that. A second button that was held has its turn after the first.
 3. This needs what injects input, so a device that may control this computer. Without it the input is only given back:
    what is let go while the hand still pushes hangs until the next click.

@@ -25,9 +25,6 @@ use crate::packet::{self, Packet};
 /// remembers its own mouse and keys if it comes back by itself.
 const TAKEN_BACK: Duration = Duration::from_secs(1);
 
-/// The pointer is 1 pixel inside the edge after the input was given back.
-const NUDGE_PX: f64 = 4.0;
-
 /// This computer drives `device`.
 pub(super) struct Driving {
     device: String,
@@ -290,12 +287,12 @@ impl KvmManager {
             Captured::Event(kind) => self.on_input(kind, now).await,
             Captured::MissedRelease(code) => self.missed_release(code).await,
             Captured::GiveRelease(_) => self.give_release().await,
-            Captured::TakeAgain(edge) => {
+            Captured::TakeAgain(edge, px) => {
                 let (dx, dy) = match edge {
-                    Edge::Left => (-NUDGE_PX, 0.0),
-                    Edge::Right => (NUDGE_PX, 0.0),
-                    Edge::Top => (0.0, -NUDGE_PX),
-                    Edge::Bottom => (0.0, NUDGE_PX),
+                    Edge::Left => (-px, 0.0),
+                    Edge::Right => (px, 0.0),
+                    Edge::Top => (0.0, -px),
+                    Edge::Bottom => (0.0, px),
                 };
                 self.apply_ops(&[InjectOp::Move { dx, dy }]).await;
             }
@@ -1696,8 +1693,8 @@ mod tests {
         h.push_by(Edge::Right, 50.0).await;
         assert_eq!(h.state(), "home");
 
-        h.captured(Captured::TakeAgain(Edge::Right)).await;
-        let (dx, dy) = (NUDGE_PX, 0.0);
+        h.captured(Captured::TakeAgain(Edge::Right, 8.0)).await;
+        let (dx, dy) = (8.0, 0.0);
         assert_eq!(h.rig.rec.take(), [InjectOp::Move { dx, dy }], "outward");
     }
 
