@@ -834,10 +834,10 @@ index 7719ed7..45e2fdd 100644
          let key = |state| {
 diff --git a/crates/deskweave/src/kvm/wayland_held.rs b/crates/deskweave/src/kvm/wayland_held.rs
 new file mode 100644
-index 0000000..4e073fb
+index 0000000..f8568b5
 --- /dev/null
 +++ b/crates/deskweave/src/kvm/wayland_held.rs
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,245 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +
 +//! Whether something is dragged at home, on GNOME. The portal says nothing about a button that was
@@ -861,7 +861,8 @@ index 0000000..4e073fb
 +use x11rb::protocol::Event;
 +use x11rb::protocol::sync::{self, ConnectionExt as _};
 +use x11rb::protocol::xproto::{
-+    AtomEnum, ConnectionExt, CreateWindowAux, EventMask, KeyButMask, PropMode, Window, WindowClass,
++    AtomEnum, CloseDown, ConnectionExt, CreateWindowAux, EventMask, KeyButMask, PropMode, Window,
++    WindowClass,
 +};
 +use x11rb::reexports::x11rb_protocol::{connect::Connect, parse_display::parse_display, xauth};
 +use x11rb::rust_connection::{DefaultStream, RustConnection};
@@ -993,6 +994,11 @@ index 0000000..4e073fb
 +    if owner == x11rb::NONE || !check.is_some_and(|check| same_client(check, owner, ids)) {
 +        return Ok(false);
 +    }
++    // GNOME Shell 46 ends, and the whole session with it, if it refuses this and our window is gone
++    // by then. So the window stays until there is an answer, even if this program is killed now. It
++    // is left behind in that case: nobody sees it, and it takes next to nothing.
++    conn.set_close_down_mode(CloseDown::RETAIN_TEMPORARY)
++        .map_err(text)?;
 +    conn.convert_selection(window, selection, targets, targets, x11rb::CURRENT_TIME)
 +        .map_err(text)?;
 +    conn.flush().map_err(text)?;
@@ -1001,6 +1007,10 @@ index 0000000..4e073fb
 +            if let Event::SelectionNotify(e) = event
 +                && (e.requestor, e.selection) == (window, selection)
 +            {
++                conn.set_close_down_mode(CloseDown::DESTROY_ALL)
++                    .map_err(text)?;
++                // The server skips what it has not read when the connection ends.
++                answered(&conn, &socket, window).await?;
 +                return Ok(e.property != x11rb::NONE);
 +            }
 +        }
@@ -1074,10 +1084,10 @@ index 0000000..4e073fb
 +    }
 +}
 diff --git a/crates/deskweave/tests/kvm_capture.rs b/crates/deskweave/tests/kvm_capture.rs
-index 2d00c8a..5d0221e 100644
+index 2d00c8a..61c4648 100644
 --- a/crates/deskweave/tests/kvm_capture.rs
 +++ b/crates/deskweave/tests/kvm_capture.rs
-@@ -1016,3 +1016,129 @@ fn a_window_that_closes_does_not_end_it() {
+@@ -1016,3 +1016,137 @@ fn a_window_that_closes_does_not_end_it() {
      sleep(ms(300));
      assert_eq!(desk.state(), "driving");
  }
@@ -1136,14 +1146,16 @@ index 2d00c8a..5d0221e 100644
 +        (None, Err("no answer in time".to_owned())),
 +        (Some(false), Ok(false)),
 +    ] {
-+        let held = std::thread::scope(|scope| {
-+            scope.spawn(|| {
++        let (held, asker) = std::thread::scope(|scope| {
++            let gnome = scope.spawn(|| {
 +                let request = loop {
 +                    if let Event::SelectionRequest(e) = conn.wait_for_event().expect("event") {
 +                        break e;
 +                    }
 +                };
-+                let Some(dragged) = answer else { return };
++                let Some(dragged) = answer else {
++                    return request.requestor;
++                };
 +                let event = xproto::SelectionNotifyEvent {
 +                    response_type: xproto::SELECTION_NOTIFY_EVENT,
 +                    sequence: 0,
@@ -1160,10 +1172,16 @@ index 2d00c8a..5d0221e 100644
 +                conn.send_event(false, request.requestor, EventMask::NO_EVENT, event)
 +                    .expect("answer");
 +                conn.sync().expect("sync");
++                request.requestor
 +            });
-+            held_at_home(&screen.display)
++            let held = held_at_home(&screen.display);
++            (held, gnome.join().expect("the desktop"))
 +        });
 +        assert_eq!(held, expected, "{answer:?}");
++        // GNOME Shell crashes if it answers a window that is gone.
++        sleep(ms(200));
++        let asker = conn.get_window_attributes(asker).expect("window").reply();
++        assert_eq!(asker.is_ok(), answer.is_none(), "{answer:?}");
 +    }
 +}
 +

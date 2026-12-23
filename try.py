@@ -180,8 +180,13 @@ class App:
 # --- the desktop
 
 shell_log = open(OUT + "/shell.log", "w")
+as_unit = []
+if os.environ.get("PART") == "no-xwayland":
+    keep = ["%s=%s" % (k, os.environ[k]) for k in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")]
+    as_unit = ["env", "-u", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR=/run/user/%d" % os.getuid(),
+               "systemd-run", "--user", "--scope", "-q", "--", "env"] + keep
 shell = subprocess.Popen(
-    ["gnome-shell", "--headless", "--wayland", "--unsafe-mode", "--virtual-monitor", "%dx%d" % (W, H),
+    as_unit + ["gnome-shell", "--headless", "--wayland", "--unsafe-mode", "--virtual-monitor", "%dx%d" % (W, H),
      "--wayland-display", "wayland-try"], stdout=shell_log, stderr=subprocess.STDOUT)
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 

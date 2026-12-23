@@ -307,6 +307,33 @@ def measure(version, may_inject, times):
         pump(1)
 
 
+def crash():
+    """Does GNOME Shell live on if the window is gone when it refuses the selection?"""
+    start_drag(source)
+    mouse.to(1150, 650)
+    mouse.button(False)
+    pump(1)
+    log("owner:", who())
+    for keep in (True, False):
+        n = 0
+        try:
+            for n in range(1, 101):
+                d = xdisplay.Display(x11_name)
+                w = d.screen().root.create_window(0, 0, 1, 1, 0, 0, X.InputOnly)
+                if keep:
+                    d.set_close_down_mode(X.RetainTemporary)
+                w.convert_selection(d.intern_atom("XdndSelection"), d.intern_atom("TARGETS"),
+                                    d.intern_atom("TARGETS"), X.CurrentTime)
+                d.flush()
+                d.close()
+                js("1")
+        except Exception as e:
+            log(type(e).__name__, str(e)[:100])
+        pump(0.5)
+        answer("e6", "asked and gone at once, the window %s" % ("stays" if keep else "goes, too"),
+               "GNOME Shell %s after %d times" % ("lives" if shell.poll() is None else "has crashed", n))
+
+
 PART = os.environ["PART"]
 if PART == "before":
     arrange()
@@ -329,6 +356,8 @@ if PART == "before":
     measure("before", True, 3)
 elif PART == "after":
     measure("after", True, 6)
+elif PART == "crash":
+    crash()
 elif PART == "no-xwayland":
     answer("e5", "Xwayland processes at the start", xwaylands())
     measure("after", True, 6)

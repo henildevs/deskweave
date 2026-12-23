@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [before, after, no-right, no-xwayland]
+        part: [before, after, no-right, no-xwayland, crash]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,6 +59,9 @@ jobs:
             python3-gi gir1.2-gtk-4.0 python3-xlib libei1 dconf-gsettings-backend \
             pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome xvfb x11-utils libgl1-mesa-dri adwaita-icon-theme fonts-dejavu-core > apt.log 2>&1 || { tail -30 apt.log; exit 1; }
           dpkg-query -W gnome-shell libmutter-14-0 nautilus libei1 xwayland libgtk-4-1
+      # Only then does GNOME start XWayland for the first program that needs it, as in a real session.
+      - name: A service manager for the user
+        run: sudo loginctl enable-linger "$USER" && sleep 2 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-system-running || true
       - name: Try
         run: exec sh ./run.sh
         env:
