@@ -81,8 +81,13 @@ for program in deskweave deskweaved deskweave-ui; do
   for kind in $kinds; do
     signed=$(codesign -dv --arch "$kind" "$app/Contents/MacOS/$program" 2>&1)
     grep -q '^CodeDirectory .*flags=.*(adhoc,runtime)' <<< "$signed" || no "$program for $kind has no hardened runtime"
+    # No Mac at GitHub is that old, so nobody would notice.
+    oldest=$(vtool -arch "$kind" -show-build "$app/Contents/MacOS/$program" | awk '$1 == "minos" || $1 == "version" { print $2; exit }')
+    if [ -z "$oldest" ] || ! printf '%s\n' "$oldest" 13.0 | sort -V -C; then no "$program for $kind needs macOS \"$oldest\""; fi
   done
 done
+oldest=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")
+[ "$oldest" = 13.0 ] || no "the app asks for macOS \"$oldest\""
 for file in icon.icns copyright.txt licences.txt font-license.txt; do
   [ -s "$app/Contents/Resources/$file" ] || no "$file is not in the app"
 done

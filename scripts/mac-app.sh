@@ -79,6 +79,7 @@ P
 
 if [ -n "$to" ]; then
   scripts/check-licences.sh "${folders[0]}/licences.txt"
+  grep -q '^  objc2-foundation [0-9]' "${folders[0]}/licences.txt" || no "licences.txt is not for a Mac"
   mkdir "$tmp/image"
   make_app "$tmp/image/$name.app" "${folders[@]}"
   for program in deskweave deskweaved; do # the half for this Mac says it; the other one is from the same build
