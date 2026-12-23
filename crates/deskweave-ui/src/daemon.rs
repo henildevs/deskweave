@@ -268,8 +268,8 @@ fn beside() -> io::Result<PathBuf> {
     Ok(me.canonicalize().unwrap_or(me).with_file_name("deskweaved"))
 }
 
-/// Whether an update has put another file where this program was started from, or taken it away. The first
-/// call remembers which file it is.
+/// Whether an update has put another file where this program was started from. The first call remembers
+/// which file it is. Without a file there it was moved or deleted, or the update is not done yet.
 pub fn was_replaced() -> bool {
     static FIRST: OnceLock<(PathBuf, Option<(u64, u64)>)> = OnceLock::new();
     let which = |path: &Path| path.metadata().ok().map(|file| (file.dev(), file.ino()));
@@ -278,12 +278,12 @@ pub fn was_replaced() -> bool {
         let first = which(&me);
         (me, first)
     });
-    first.is_some() && which(me) != *first
+    first.is_some() && which(me).is_some_and(|now| Some(now) != *first)
 }
 
 /// Whether this place on a Mac is a disk image, or the one where macOS runs a program that was only
 /// downloaded. An external disk is neither: it can be written.
-fn must_move(program: &Path) -> bool {
+fn must_move(program: &Path, is_read_only: impl Fn(&Path) -> bool) -> bool {
     paths::mac_place_will_be_gone(&program.to_string_lossy())
         && (!program.starts_with("/Volumes") || is_read_only(program))
 }
@@ -305,7 +305,7 @@ fn is_read_only(path: &Path) -> bool {
 /// Starts that daemon, and waits until it answers.
 fn begin(child: &mut Option<Child>) -> Result<(), Away> {
     let program = beside().map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
-    if cfg!(target_os = "macos") && must_move(&program) {
+    if cfg!(target_os = "macos") && must_move(&program, is_read_only) {
         return Err(Away::NotStarted(w::MOVE_FIRST.into()));
     }
     let mut command = Command::new(&program);
@@ -418,7 +418,7 @@ mod tests {
         if std::env::var_os(AGAIN).is_some() {
             assert!(!was_replaced() && !was_replaced());
             std::fs::remove_file(&me).expect("removed");
-            assert!(was_replaced(), "it is gone");
+            assert!(!was_replaced(), "it is only gone");
             std::fs::write(&me, "the new one").expect("written");
             assert!(was_replaced(), "it is another one");
             assert_eq!(beside().expect("a path"), me.with_file_name("deskweaved"));
@@ -442,9 +442,16 @@ mod tests {
     #[test]
     fn only_a_disk_that_cannot_be_written_is_a_disk_image() {
         let here = std::env::temp_dir();
-        assert!(!is_read_only(&here) && !must_move(&here));
-        assert!(must_move(Path::new("/Volumes/not there/deskweaved")));
-        assert!(must_move(Path::new("/x/AppTranslocation/1/d/deskweaved")));
+        assert!(!is_read_only(&here) && is_read_only(Path::new("/not there")));
+        let on_a_disk = Path::new("/Volumes/x/deskweaved");
+        assert!(must_move(on_a_disk, |_| true) && !must_move(on_a_disk, |_| false));
+        assert!(!must_move(Path::new("/Applications/x/deskweaved"), |_| {
+            true
+        }));
+        assert!(must_move(
+            Path::new("/x/AppTranslocation/1/d/deskweaved"),
+            |_| false
+        ));
         // The system of a Mac is on a disk of its own that nobody can write.
         #[cfg(target_os = "macos")]
         assert!(is_read_only(Path::new("/System/Library")));
