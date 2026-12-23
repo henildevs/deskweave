@@ -905,7 +905,12 @@ fn every_part_is_found() {
         if c.scrolls() {
             assert!(count("LineView") <= lines.sum(), "{}", c.what);
         } else {
-            assert_eq!(count("LineView"), lines.clone().sum(), "{}", c.what);
+            assert_eq!(
+                count("LineView"),
+                lines.clone().sum::<usize>(),
+                "{}",
+                c.what
+            );
             let all = lines.filter(|n| *n > 0).count();
             assert_eq!(count("Lines"), all, "{}", c.what);
         }

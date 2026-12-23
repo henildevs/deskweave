@@ -4,6 +4,7 @@
 //! "Send to <device>" in the menus of the Linux file managers. These files run commands, and the
 //! name of a device comes from the network: it is only a label, and never part of a command.
 
+use deskweave_core::name;
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -214,9 +215,9 @@ fn labels(devices: &[(String, String)]) -> Vec<(&str, String)> {
     let label = |(id, name): &(&String, String)| {
         let same = |(_, other): &&(_, String)| other.to_lowercase() == name.to_lowercase();
         if names.iter().filter(same).count() > 1 {
-            format!("Send to {name} {id} (Deskweave)")
+            format!("Send to {name} {id} ({})", name!())
         } else {
-            format!("Send to {name} (Deskweave)")
+            format!("Send to {name} ({})", name!())
         }
     };
     names.iter().map(|n| (n.0.as_str(), label(n))).collect()
@@ -294,7 +295,7 @@ mod tests {
         let devices = devices(&[(ID, hostile), ("../../bad", "bad")]);
         sync(&entries, &entries, |_| true, program, &devices).expect("sync");
         let files = all_files(&entries);
-        let label = "Send to x' $(touch pwned) F_Exec=touch pwned__.._y (Deskweave)";
+        let label = "Send to x' $(touch pwned) F_Exec=touch pwned__.._y (Weave)";
         let action = format!("nemo/actions/deskweave-send-{ID}.nemo_action");
         let expected = [
             format!("caja/scripts/{label}"),
@@ -334,7 +335,7 @@ mod tests {
         let (data, config) = (tmp.path().join("data"), tmp.path().join("config"));
         let scripts = data.join("nautilus/scripts");
         fs::create_dir_all(&scripts).expect("mkdir");
-        for name in ["mine", "Send to Tablet (Deskweave)"] {
+        for name in ["mine", "Send to Tablet (Weave)"] {
             fs::write(scripts.join(name), "#!/bin/sh\n").expect("write");
         }
         let names = || {
@@ -347,11 +348,11 @@ mod tests {
             sync(&data, &config, installed, program, &devices(list)).expect("sync");
         };
         sync("/bin/old", &[(ID, "Phone"), (OTHER, "phone")]);
-        let phone = "Send to Phone (Deskweave)";
-        let mine = "Send to Tablet (Deskweave)";
+        let phone = "Send to Phone (Weave)";
+        let mine = "Send to Tablet (Weave)";
         let (first, second) = (
-            format!("Send to Phone {ID} (Deskweave)"),
-            format!("Send to phone {OTHER} (Deskweave)"),
+            format!("Send to Phone {ID} (Weave)"),
+            format!("Send to phone {OTHER} (Weave)"),
         );
         assert_eq!(names(), [&first, mine, &second, "mine"]);
 
@@ -363,6 +364,35 @@ mod tests {
 
         sync("/bin/new", &[]);
         assert_eq!(names(), [mine, "mine"]);
+    }
+
+    #[test]
+    fn entries_of_an_older_version_are_replaced() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let sync = |list: &[(&str, &str)]| {
+            let (dir, list) = (tmp.path(), devices(list));
+            super::sync(dir, dir, |_| true, "/bin/x", &list).expect("sync");
+        };
+        sync(&[(ID, "P")]);
+        let new = all_files(tmp.path());
+        assert_eq!(new.len(), 4);
+        for path in &new {
+            let text = fs::read_to_string(path).expect("read");
+            assert!(
+                text.contains("# Made by Deskweave\n"),
+                "else an older version leaves it"
+            );
+            fs::remove_file(path).expect("remove");
+            let old = path.to_string_lossy().replace("(Weave)", "(Deskweave)");
+            fs::write(old, text.replace("(Weave)", "(Deskweave)")).expect("write");
+        }
+        assert_ne!(all_files(tmp.path()), new);
+        sync(&[(ID, "P")]);
+        assert_eq!(all_files(tmp.path()), new);
+        for path in &new {
+            let text = fs::read_to_string(path).expect("read");
+            assert!(!text.contains("(Deskweave)"), "{text}");
+        }
     }
 
     /// TwinDesk: linux/mesh/test/sendto-mesh.test.js, "unchanged, nothing is rewritten".

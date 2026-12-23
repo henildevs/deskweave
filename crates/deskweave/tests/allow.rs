@@ -464,7 +464,8 @@ fn allow_says_if_the_other_side_does_not_allow_it_yet() {
     let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
     lists.incoming.retain(|t| !files.contains(t));
     let mut peer = RawLinkPeer::connect_and_pair_as(&d, ID, "One", lists);
-    let hint = "One does not allow this yet. If it has Deskweave, allow it there too, with the word files.";
+    let hint =
+        "One does not allow this yet. If it has Weave, allow it there too, with the word files.";
     let list = says(&d, &["allow", ID, "clipboard", "files"]);
     let files = "files         send it files, folders and links, and receive them";
     let expected = format!(

@@ -335,7 +335,7 @@ impl Bus {
         if let Some(icon) = pop_up.icon.as_ref().and_then(|i| i.to_str()) {
             hints.insert("image-path", Value::from(icon));
         }
-        let (app, icon, expires) = (super::OWN_APP, "", -1);
+        let (app, icon, expires) = (deskweave_core::name!(), "", -1);
         let arguments = (
             app,
             pop_up.replaces,

@@ -265,7 +265,7 @@ impl Core {
             return answer;
         }
         if self.is_driving() && self.is_stuck(now) {
-            self.lose("Deskweave did not keep up", now);
+            self.lose(concat!(deskweave_core::name!(), " did not keep up"), now);
             answer.home = Some(self.left);
         }
         match self.state {
@@ -805,7 +805,7 @@ mod tests {
         assert!(!core.leave(now), "the mouse is back already");
         assert_eq!(
             said(&mut core),
-            [Captured::Lost("Deskweave did not keep up".into())]
+            [Captured::Lost("Weave did not keep up".into())]
         );
 
         // Or it takes them, but too slowly.

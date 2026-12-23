@@ -1030,7 +1030,11 @@ fn mark_as_received(_file: &File) {}
 fn mark_as_received(file: &File) {
     use std::os::fd::AsRawFd;
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    let value = format!("0081;{:08x};Deskweave;", now.unwrap_or_default().as_secs());
+    let value = format!(
+        "0081;{:08x};{};",
+        now.unwrap_or_default().as_secs(),
+        deskweave_core::name!()
+    );
     // SAFETY: the name ends with a zero byte, and `value` lives and has its length during the call.
     let result = unsafe {
         libc::fsetxattr(

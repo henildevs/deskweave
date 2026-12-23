@@ -5,9 +5,9 @@ use std::process::ExitCode;
 
 use deskweave::packet::is_harmful;
 
-const USAGE: &str = "\
+const USAGE: &str = concat!("\
 Usage: deskweaved [--version] [--help]
-Runs the Deskweave background service. Control it with `deskweave`.
+Runs the ", deskweave_core::name!(), " background service. Control it with `deskweave`.
 Environment:
   DESKWEAVE_LOG                Log filter (default: info)
   DESKWEAVE_RUNTIME_DIR        Override runtime directory (control socket)
@@ -18,7 +18,7 @@ Environment:
   DESKWEAVE_DISCOVERY_TARGETS  Comma-separated ip:port list overriding all announce targets
   DESKWEAVE_MDNS_PORT          mDNS UDP port, or 0 for a free port (default: 5353)
   DESKWEAVE_TEST_MODE          1 = allow loopback UDP, non-1716-1764 TCP ports, and login from /tmp (tests only)
-  DESKWEAVE_PAIR_TIMEOUT_MS    Pairing timeout in ms (default: 30000; test mode only)";
+  DESKWEAVE_PAIR_TIMEOUT_MS    Pairing timeout in ms (default: 30000; test mode only)");
 
 fn logger(level: &str) -> env_logger::Builder {
     let mut builder = env_logger::Builder::new();

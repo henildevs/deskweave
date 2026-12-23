@@ -142,7 +142,7 @@ def chart(panels, start, end, dark):
         return f'<text x="{px:.1f}" y="{py:.1f}" fill="{color}" font-size="{size}" {extra}>{html.escape(s)}</text>'
 
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {total}" role="img" '
-           f'font-family="Helvetica, Arial, sans-serif"><title>Deskweave progress</title>'
+           f'font-family="Helvetica, Arial, sans-serif"><title>Weave progress</title>'
            f'<rect width="{width}" height="{total}" fill="{back}"/>']
     for i, (title, unit, points, limits) in enumerate(panels):
         top = 34 + i * (height + gap)

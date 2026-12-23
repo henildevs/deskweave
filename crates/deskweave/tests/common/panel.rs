@@ -115,7 +115,7 @@ impl Panel {
     pub fn hint(&self) -> String {
         type Tip = (String, Vec<(i32, i32, Vec<u8>)>, String, String);
         let tip = Tip::try_from(self.property("ToolTip")).expect("a hint");
-        assert_eq!((tip.0.as_str(), tip.2.as_str()), ("", "Deskweave"));
+        assert_eq!((tip.0.as_str(), tip.2.as_str()), ("", "Weave"));
         tip.3
     }
 
