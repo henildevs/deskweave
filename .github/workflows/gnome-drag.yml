@@ -1,0 +1,33 @@
+name: try gnome drag
+on:
+  push:
+    branches: [try/gnome-drag]
+permissions:
+  contents: read
+concurrency:
+  group: try-gnome-drag
+  cancel-in-progress: true
+jobs:
+  try:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install GNOME Shell
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnome-shell xwayland nautilus \
+            python3-gi gir1.2-gtk-4.0 python3-xlib libei1 dconf-gsettings-backend \
+            pipewire libgl1-mesa-dri adwaita-icon-theme fonts-dejavu-core > apt.log 2>&1 || { tail -30 apt.log; exit 1; }
+          dpkg-query -W gnome-shell libmutter-14-0 nautilus libei1 xwayland libgtk-4-1
+      - name: Try
+        run: exec ./run.sh
+      - name: Pictures and full logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs
+          path: /tmp/try/out
+          retention-days: 7
