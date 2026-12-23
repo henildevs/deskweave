@@ -1152,9 +1152,21 @@ fn held_2_an_x_server_that_is_grabbed_is_not_waited_for() {
     );
     let took = start.elapsed();
     assert!(took < ms(3000), "{took:?}");
+    // Whoever slides along the edge meanwhile leaves no more than a few questions behind.
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+    let display = Some(&*screen.display);
+    let held = |limit| rt.block_on(deskweave::kvm::wayland_held::held_at_home(display, limit));
+    for _ in 0..8 {
+        assert_eq!(held(ms(5)), Err("no answer in time".to_owned()));
+    }
+    assert_eq!(held(PATIENCE), Err("no permits available".to_owned()));
     screen.conn.ungrab_server().expect("ungrab");
     screen.conn.sync().expect("sync");
-    assert_eq!(held_at_home(&screen.display, PATIENCE), Ok(false));
+    wait_until("there is a place again", || {
+        rt.block_on(async { tokio::time::sleep(ms(20)).await });
+        held(PATIENCE) == Ok(false)
+    });
 }
 
 /// GNOME listens for its first X11 program, and starts XWayland for it.

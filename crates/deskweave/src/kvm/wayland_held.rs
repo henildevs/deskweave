@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
 use tokio::net::UnixStream;
+use tokio::sync::Semaphore;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
 use x11rb::protocol::sync::{self, ConnectionExt as _};
@@ -31,9 +32,12 @@ use x11rb::rust_connection::{DefaultStream, RustConnection};
 /// For all of it: to connect, to ask, and to get the answers. That takes 1 to 2 ms.
 pub const LIMIT: Duration = Duration::from_millis(50);
 
-/// A question that nobody waits for any more goes on for so long, so that its window goes as well. The
-/// X server has room for about 250 of them.
+/// A question that nobody waits for any more goes on for so long, so that its window goes as well.
 const LATE: Duration = Duration::from_secs(60);
+
+/// So many questions at a time. The X server has room for about 250 programs, and sliding along the
+/// edge asks again and again.
+static PLACES: Semaphore = Semaphore::const_new(8);
 
 /// A held button counts only if XWayland got input in this time. After a drag that ended outside of
 /// every X11 window it goes on to say "held", until the pointer is over one again. During a real
@@ -54,8 +58,12 @@ pub async fn held_at_home(display: Option<&str>, limit: Duration) -> Result<bool
     if !runs(&sockets, number) {
         return Ok(false);
     }
+    let place = PLACES.try_acquire().map_err(text)?;
     // On its own: whoever gives up, here or by dropping this, does not end the question.
-    let ask = tokio::spawn(tokio::time::timeout(LATE, ask(number, screen)));
+    let ask = tokio::spawn(async move {
+        let _place = place;
+        tokio::time::timeout(LATE, ask(number, screen)).await
+    });
     match tokio::time::timeout(limit, ask).await {
         Ok(Ok(Ok(held))) => held,
         _ => Err("no answer in time".to_owned()),
