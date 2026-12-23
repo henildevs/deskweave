@@ -1698,7 +1698,8 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
 
     let route = hands.cross(&mut peer, screen);
     let status = get_kvm_status(&daemon);
-    assert_eq!(status["state"], "driving", "{status}");
+    let log = daemon.stderr_text();
+    assert_eq!(status["state"], "driving", "{status}\n{log}");
     // Each event made by a program says where the pointer is, unlike those of a mouse. The daemon
     // looks every 100 ms and puts it back.
     wait_until("the pointer is held in the middle", || {

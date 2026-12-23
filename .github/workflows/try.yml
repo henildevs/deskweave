@@ -1,0 +1,24 @@
+name: try
+on:
+  push:
+    branches: [try/mac-lost]
+permissions:
+  contents: read
+jobs:
+  lost:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show active-toolchain
+      - run: cargo test --test kvm --locked --no-run
+      - name: many times, the second half with a busy processor
+        run: |
+          export DESKWEAVE_TEST_KVM=macos; end=$((SECONDS + 660)); n=0; bad=0
+          while [ $SECONDS -lt $end ]; do
+            n=$((n + 1))
+            if [ $n = 16 ]; then for _ in 1 2 3 4 5 6; do yes > /dev/null & done; fi
+            s=$SECONDS
+            if cargo test -q --test kvm --locked kvm_macos_drives -- --nocapture --test-threads=1 > out.txt 2>&1; then echo "TRY $n ok $((SECONDS - s)) s"
+            else bad=$((bad + 1)); echo "TRY $n BAD $((SECONDS - s)) s"; grep -vE "^$|running|warning" out.txt | cut -c1-400 | sed 's/^/LOG /' | tail -40; fi
+          done; echo "TRY total $n, bad $bad"
