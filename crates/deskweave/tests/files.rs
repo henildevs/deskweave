@@ -2773,3 +2773,7 @@ fn a_folder_needs_little_memory() {
         wait_until("the memory is given back", || memory(&b) <= rest + 200);
     }
 }
+
+#[cfg(target_os = "macos")]
+#[path = "../../../try/drag.rs"]
+mod drag;

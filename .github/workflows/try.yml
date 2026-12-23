@@ -1,0 +1,51 @@
+name: try drag1
+on:
+  push:
+    branches: [try/drag1]
+permissions:
+  contents: read
+concurrency:
+  group: try-drag1
+  cancel-in-progress: true
+jobs:
+  drag:
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: true
+      - run: swiftc -swift-version 5 -O try/hand.swift -o "$RUNNER_TEMP/hand" 2>&1 | grep -E "error" || true
+      - run: cargo test -p deskweave --test files --locked --no-run
+      - timeout-minutes: 12
+        env:
+          DESKWEAVE_TEST_KVM: macos
+        run: |
+          mkdir -p out
+          HAND="$RUNNER_TEMP/hand" OUT="$PWD/out" cargo test -p deskweave --test files --locked dragged_from_finder -- --nocapture
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures
+          path: out
+          if-no-files-found: ignore
+          retention-days: 3
+  size:
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          all=mdns,clipboard,files,kvm,kvm-portal,notifications,icon
+          for f in $all $all,drag; do
+            cargo build --release --locked -p deskweave --no-default-features --features $f 2>&1 | tail -1
+            echo "SIZE $(stat -f %z target/release/deskweaved) $f"
+          done
+      - env:
+          DESKWEAVE_TEST_KVM: macos
+        run: |
+          cargo test -p deskweave --locked --lib -- kvm features 2>&1 | grep -E "FAILED|panicked|test result"
+          cargo test -p deskweave --locked --test allow --test features 2>&1 | grep -E "FAILED|panicked|test result"
+          cargo test -p deskweave --locked --test kvm kvm_macos -- --test-threads=1 2>&1 | grep -E "FAILED|panicked|test result"
