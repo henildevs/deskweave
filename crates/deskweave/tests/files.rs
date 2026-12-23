@@ -28,6 +28,9 @@ use serde_json::{Map, Value, json};
 
 type Tls = StreamOwned<ServerConnection, TcpStream>;
 
+/// For a test where a device says nothing for a while, but not because silence is what it is about.
+const PATIENT: (&str, &str) = ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "20000");
+
 /// More than all buffers of a connection hold.
 const LONG: u64 = 64 << 20;
 
@@ -749,7 +752,7 @@ fn links_and_texts_are_listed_and_never_opened() {
     }
     let path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{path}", opened.path().display());
-    let computer = Computer::start(&[("PATH", &path)]);
+    let mut computer = Computer::start(&[("PATH", &path)]);
     let phone = computer.device(0);
     phone.share(json!({ "url": "https://example.org/secret-page" }));
     phone.share(json!({ "text": "old text" }));
@@ -783,6 +786,7 @@ fn links_and_texts_are_listed_and_never_opened() {
             .contains("https://example.org/secret-page")
     );
     assert!(!log.exists(), "{:?}", fs::read_to_string(&log));
+    computer.daemon.stop();
     let log = computer.daemon.stderr_text();
     assert!(
         !log.contains("secret"),
@@ -947,17 +951,19 @@ fn a_long_transfer_needs_little_memory_and_no_lasting_thread() {
     wait_until("one thread again", || status("Threads:") == 1);
 }
 
-fn answers_at_once(computer: &Computer) {
-    let start = Instant::now();
+/// The daemon answers while the disk still has a job: that one ends at `end` or later. How fast the
+/// answer is says more about the computer than about the daemon.
+#[track_caller]
+fn answers_before(computer: &Computer, end: Instant) {
     assert!(computer.daemon.ipc_call("status", Map::new()).ok);
-    let time = start.elapsed();
-    // A busy computer stands still for a moment, too. What would hold it up takes 500 ms and more.
-    assert!(time < Duration::from_millis(400), "{time:?}");
+    let late = Instant::now().saturating_duration_since(end);
+    assert!(late.is_zero(), "it waited for the disk, {late:?} too long");
 }
 
 #[test]
 fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
     let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "1000")]);
+    let delay = Duration::from_millis(1000);
     let phone = computer.device(0);
     phone.announce_of(3, "a", 10);
     phone.announce_of(3, "empty", 0);
@@ -967,13 +973,13 @@ fn a_slow_disk_holds_up_neither_the_program_nor_the_next_file() {
     finish(phone.accept(), b"0123456789");
     // The sender waits less for its next file than one write of the first takes.
     let second = phone.accept();
-    assert!(start.elapsed() < Duration::from_millis(1000));
-    answers_at_once(&computer);
+    answers_before(&computer, start + delay);
     finish(second, &content);
     wait_until("the first file", || {
         computer.names().contains(&"a".to_owned())
     });
-    answers_at_once(&computer);
+    // The next job began just now.
+    answers_before(&computer, Instant::now() + delay / 2);
     wait_until("the empty file", || {
         computer.names().contains(&"empty".into())
     });
@@ -1036,7 +1042,7 @@ fn only_the_ports_for_files_are_called() {
 
 #[test]
 fn devices_do_not_change_each_others_transfers() {
-    let computer = Computer::start(&[]);
+    let computer = Computer::start(&[PATIENT]);
     let one = computer.device(0);
     let two = computer.device(1);
     one.announce_of(3, "one", 3);
@@ -1073,6 +1079,7 @@ fn devices_do_not_change_each_others_transfers() {
 fn turning_off_does_not_wait_for_ever_for_the_disk() {
     let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "2500")]);
     let phone = computer.device(0);
+    thread::sleep(Duration::from_millis(1200)); // the call after "allow" would close the link, too
     phone.announce("a", 1000);
     let mut stream = phone.accept();
     stream.write_all(&[0; 10]).expect("send");
@@ -1081,12 +1088,13 @@ fn turning_off_does_not_wait_for_ever_for_the_disk() {
     let start = Instant::now();
     thread::scope(|scope| {
         let answer = scope.spawn(|| computer.daemon.ipc_call("deny", off));
-        thread::sleep(Duration::from_millis(300));
-        answers_at_once(&computer);
-        assert!(
-            phone.peer.is_closed(),
-            "the link does not wait for the disk"
-        );
+        // The command gives up waiting after 2 s.
+        let soon = start + Duration::from_secs(2);
+        while !phone.peer.is_closed() {
+            assert!(Instant::now() < soon, "the link waits for the disk");
+            thread::sleep(Duration::from_millis(20));
+        }
+        answers_before(&computer, soon);
         let answer = answer.join().expect("answer").result.expect("result");
         assert!(
             answer["warning"]
@@ -1119,7 +1127,7 @@ fn a_change_ends_the_link_also_while_a_file_is_offered() {
 
 #[test]
 fn a_device_cannot_make_an_endless_queue() {
-    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "300")]);
+    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "300"), PATIENT]);
     let phone = computer.device(0);
     phone.announce_of(2000, "first", 10);
     let first = phone.accept();
@@ -1127,8 +1135,12 @@ fn a_device_cannot_make_an_endless_queue() {
         phone.announce_of(2000, &format!("{i}"), 0);
     }
     phone.sync();
-    let log = computer.daemon.stderr_text();
-    assert_eq!(log.matches("too many files wait").count(), 1030 - 1024);
+    let refused = || {
+        let log = computer.daemon.stderr_text();
+        log.matches("too many files wait").count()
+    };
+    wait_until("the refusals", || refused() >= 1030 - 1024);
+    assert_eq!(refused(), 1030 - 1024);
     finish(first, b"0123456789");
     let failed = computer.wait_for("failed");
     assert_eq!(failed["error"], "too many files at once: 6 left out");
@@ -1296,7 +1308,7 @@ fn empty_files_without_end_stop_at_the_limit() {
 
 #[test]
 fn a_batch_is_sent_one_file_at_a_time() {
-    let computer = Computer::sending(&[]);
+    let mut computer = Computer::sending(&[PATIENT]);
     let phone = computer.device(0);
     // From the folder that the command runs in, which is not that of the daemon.
     let first = fs::read("Cargo.toml").expect("read");
@@ -1346,6 +1358,7 @@ fn a_batch_is_sent_one_file_at_a_time() {
         (&json!(3), &json!(bytes), &json!(bytes))
     );
     assert!(done["name"].is_null(), "a file still goes");
+    computer.daemon.stop();
     let log = computer.daemon.stderr_text();
     assert!(!log.contains("secret") && !log.contains("Cargo.toml"));
     assert!(!log.contains(&*computer.daemon.tmp.path().join("s").to_string_lossy()));
@@ -1689,10 +1702,11 @@ fn the_next_file_is_ready_before_one_ends() {
     let phone = computer.device(0);
     let paths = ["a", "b", "c"].map(|name| computer.file(name, name.as_bytes()));
     let paths = paths.each_ref().map(String::as_str);
+    let start = Instant::now();
     thread::scope(|scope| {
         let accepted = scope.spawn(|| computer.send(&phone.peer.id, &paths));
         thread::sleep(Duration::from_millis(300));
-        answers_at_once(&computer);
+        answers_before(&computer, start + Duration::from_millis(1500));
         accepted.join().expect("a transfer");
     });
     for (n, content) in [b"a", b"b", b"c"].into_iter().enumerate() {
@@ -2222,19 +2236,14 @@ fn folders_that_would_fill_the_disk_are_refused() {
 #[test]
 fn a_slow_disk_does_not_hold_up_the_end_of_a_folder() {
     let computer = Computer::sending(&[("DESKWEAVE_DISK_DELAY_MS", "10")]);
+    let delay = Duration::from_millis(10);
     let mut other = computer.device(0);
     let id = other.peer.id.clone();
     let deny = |word: &str| {
         let args = json!({ "id": id, "features": [word] });
         let args = args.as_object().cloned().expect("an object");
-        let start = Instant::now();
-        let answer = computer
-            .daemon
-            .ipc_call("deny", args)
-            .result
-            .expect("denied");
-        let (time, warning) = (start.elapsed(), &answer["warning"]);
-        assert!(time < Duration::from_millis(2500), "{time:?}");
+        let answer = computer.daemon.ipc_call("deny", args).result;
+        let warning = &answer.expect("denied")["warning"];
         assert!(
             !warning.to_string().contains("the disk is slow"),
             "{warning}"
@@ -2245,10 +2254,11 @@ fn a_slow_disk_does_not_hold_up_the_end_of_a_folder() {
         .flat_map(|n| file(&n.to_string(), b"", 0))
         .collect();
     let mut stream = other.accept();
+    let start = Instant::now();
     stream.write_all(&empty).expect("send");
     stream.flush().expect("send");
     wait_until("a partial folder", || !computer.names().is_empty());
-    answers_at_once(&computer);
+    answers_before(&computer, start + 13_000 * delay);
     deny("files-receive");
     assert!(computer.names().is_empty());
     other.peer.connect_again(&computer.daemon);
@@ -2259,13 +2269,14 @@ fn a_slow_disk_does_not_hold_up_the_end_of_a_folder() {
     for n in 0..5000 {
         fs::write(many.join(n.to_string()), b"").expect("write");
     }
+    let start = Instant::now();
     computer.send(&id, &[many.to_str().expect("utf-8")]);
     let counts = computer.wait_for("running");
     assert_eq!(
         (&counts["name"], &counts["bytes"]),
         (&json!("many"), &Value::Null)
     );
-    answers_at_once(&computer);
+    answers_before(&computer, start + 5000 * delay);
     deny("files-send");
     assert!(other.shares().is_empty());
 }

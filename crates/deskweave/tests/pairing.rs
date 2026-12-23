@@ -159,8 +159,8 @@ fn pair_accept_saves_private_trust_files_and_logs() {
     assert_eq!(b.saved_choice(&a.device_id), serde_json::json!([]));
     assert_eq!(read_mode(&a.data_dir.join("trusted")), 0o700);
     assert_eq!(read_mode(&b.data_dir.join("trusted")), 0o700);
-    assert!(a.stderr_text().contains("paired with"));
-    assert!(b.stderr_text().contains("paired with"));
+    a.wait_for_log("paired with");
+    b.wait_for_log("paired with");
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn ping_requires_pairing_and_increments_counter() {
         b.find_device(&a.device_id)
             .is_some_and(|d| d["pings_received"] == 1)
     });
-    assert!(b.stderr_text().contains("ping from"));
+    b.wait_for_log("ping from");
 }
 
 #[test]

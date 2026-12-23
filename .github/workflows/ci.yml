@@ -75,14 +75,9 @@ jobs:
     if: fromJSON(needs.plan.outputs.todo)['features']
     strategy:
       matrix:
-        target: [x86_64-unknown-linux-gnu, x86_64-apple-darwin]
-    runs-on: ubuntu-24.04
+        os: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    # The code for the Mac is checked on Linux: Clippy links and runs nothing of it, and only five Macs can
-    # work at a time. `ring` has assembler, which nobody looks at here, so `true` stands in for its compiler.
-    env:
-      CC_x86_64_apple_darwin: "true"
-      AR_x86_64_apple_darwin: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -94,18 +89,17 @@ jobs:
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-hack@0.6.48
       - run: >-
           cargo hack --keep-going clippy -p deskweave --locked --feature-powerset --depth 2 --exclude-features default,full
-          --all-targets --target ${{ matrix.target }} -- -D warnings
+          --all-targets -- -D warnings
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
-          key: ${{ fromJSON(needs.plan.outputs.todo)['features'] }}-${{ matrix.target }}
+          key: ${{ fromJSON(needs.plan.outputs.todo)['features'] }}-${{ matrix.os }}
 
   # The smallest program one can build: its tests, its size and its memory.
   minimal:
@@ -184,7 +178,6 @@ jobs:
           sudo dpkg -i --force-unsafe-io /tmp/apt-cache-window/*.deb
       - run: cargo fmt -p deskweave-ui --check
       - run: cargo clippy -p deskweave-ui --all-targets --locked -- -D warnings
-        if: runner.os == 'Linux'
       - run: cargo build --release --locked
         if: runner.os == 'Linux'
       # The pictures are the same on both systems, to the last byte. So only one writes them.
@@ -220,12 +213,6 @@ jobs:
           path: deskweave.tar.gz
           retention-days: 30
           if-no-files-found: error
-      # For the Mac, on Linux: see `features`.
-      - run: cargo clippy -p deskweave-ui --all-targets --locked --target x86_64-apple-darwin -- -D warnings
-        if: runner.os == 'Linux'
-        env:
-          CC_x86_64_apple_darwin: "true"
-          AR_x86_64_apple_darwin: "true"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml

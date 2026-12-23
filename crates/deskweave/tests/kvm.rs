@@ -1656,7 +1656,8 @@ impl Hands {
     fn cross(&self, peer: &mut PairedPeer, (width, height): (f64, f64)) -> u64 {
         let at = (width - 1.0, height / 4.0);
         self.moved((width - 40.0, at.1), (-1, 0));
-        for _ in 0..20 {
+        // Long enough to cross, and not much longer: the peer has one second to answer.
+        for _ in 0..12 {
             self.moved(at, (30, 0));
         }
         let enter = peer.next_kvm();
