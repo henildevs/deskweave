@@ -402,6 +402,10 @@ fn damaged_settings_are_told_and_stay() {
         "{text}"
     );
     let refuses = |daemon: &DaemonGuard, file: &PathBuf, stays: &str| {
+        // The smallest build has nothing to change by a command.
+        if !cfg!(feature = "files") {
+            return;
+        }
         let change = daemon.run_cli(&["files", "folder", "/tmp"]);
         let text = String::from_utf8_lossy(&change.stderr);
         assert!(!change.status.success(), "{change:?}");
