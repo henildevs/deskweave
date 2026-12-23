@@ -124,7 +124,9 @@ impl DaemonGuard {
         data_dir: PathBuf,
         runtime_dir: PathBuf,
     ) -> Self {
-        if opts.device_name.is_some() || !opts.mdns {
+        // A daemon that starts again keeps its settings.
+        let file = config_dir.join("config.json");
+        if (opts.device_name.is_some() || !opts.mdns) && !file.exists() {
             fs::create_dir_all(&config_dir).expect("create config dir");
             let mut body = serde_json::Map::new();
             if let Some(name) = opts.device_name {
@@ -136,11 +138,8 @@ impl DaemonGuard {
             if !opts.icon {
                 body.insert("icon".to_owned(), serde_json::json!(false));
             }
-            fs::write(
-                config_dir.join("config.json"),
-                serde_json::to_vec(&body).expect("serialize config"),
-            )
-            .expect("write config.json");
+            let body = serde_json::to_vec(&body).expect("serialize config");
+            fs::write(file, body).expect("write config.json");
         }
 
         let log_filter = opts.log_filter.as_deref().unwrap_or("debug");

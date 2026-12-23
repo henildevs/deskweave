@@ -861,6 +861,7 @@ impl KvmManager {
                 let reason = Reason { text, why };
                 self.end_sessions();
                 self.close_backend(reason).await;
+                self.check_driven().await;
                 return;
             }
         }
@@ -916,7 +917,7 @@ pub(crate) mod tests {
     #[derive(Clone, Default)]
     pub struct Recorder {
         ops: Rc<RefCell<Vec<InjectOp>>>,
-        broken: Rc<Cell<bool>>,
+        pub broken: Rc<Cell<bool>>,
         hangs: Rc<Cell<bool>>,
         pub place: Rc<RefCell<Option<Place>>>,
     }

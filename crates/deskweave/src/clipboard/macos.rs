@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: mac-helper/Sources/macshare-helper/Pasteboard.swift
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use log::debug;
 use objc2_app_kit::{
@@ -12,8 +12,8 @@ use objc2_foundation::{NSData, NSDictionary, NSString};
 
 use super::{Change, Checks, SharedImageConfig};
 
-/// How long a changed but empty pasteboard may still be filled (see `next_change`).
-const FILL_WAIT: Duration = Duration::from_secs(2);
+/// How long after a change its mark may come (see `next_change`).
+const MARK_WAIT: Duration = Duration::from_millis(20);
 
 const CONCEALED_TYPES: &[&str] = &[
     "org.nspasteboard.ConcealedType",
@@ -80,8 +80,6 @@ pub struct MacosBackend {
     image_cfg: SharedImageConfig,
     last_change_count: isize,
     pub(super) checks: Checks,
-    /// Since when the pasteboard has been changed but still empty.
-    empty_since: Option<Instant>,
 }
 
 impl MacosBackend {
@@ -92,7 +90,6 @@ impl MacosBackend {
             image_cfg,
             last_change_count,
             checks: Checks::default(),
-            empty_since: None,
         })
     }
 
@@ -101,10 +98,13 @@ impl MacosBackend {
             self.checks.next().await;
 
             let pb = NSPasteboard::generalPasteboard();
-            let count = pb.changeCount();
-            if count == self.last_change_count {
+            if pb.changeCount() == self.last_change_count {
+                self.checks.may_fill(false);
                 continue;
             }
+            // Some writers add the mark that a text is secret only after the text, such as `arboard`.
+            tokio::time::sleep(MARK_WAIT).await;
+            let count = pb.changeCount();
 
             let types: Vec<String> = pb
                 .types()
@@ -122,12 +122,9 @@ impl MacosBackend {
             // the clear. A check that lands between the two sees a changed but empty pasteboard;
             // marking that count as handled would lose the text that arrives a moment later
             // (review fix, PR #12). So look again on the next checks, for at most 2 s.
-            if types.is_empty()
-                && self.empty_since.get_or_insert_with(Instant::now).elapsed() < FILL_WAIT
-            {
+            if self.checks.may_fill(types.is_empty()) {
                 continue;
             }
-            self.empty_since = None;
             self.last_change_count = count;
             if types.is_empty() {
                 return Change::empty();

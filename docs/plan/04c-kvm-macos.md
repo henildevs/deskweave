@@ -154,7 +154,8 @@ cannot be made, the capture has failed, and the status says why. A capture at ho
 ## Part 3: keys and clipboard
 
 - **Clipboard:** macOS does not tell that something was copied, so Deskweave looks. While another
-  computer drives this Mac it looks every 100 ms, once at once when that ends, and else every 500 ms. The
+  computer drives this Mac it looks every 100 ms, once more within 100 ms when that ends, and else every
+  500 ms. A changed clipboard is read 20 ms later, because some programs mark a secret text only after writing it. The
   part for mouse and keyboard says "driven" through a value that the daemon owns; the clipboard waits for it
   without a timer of its own. The other systems do not look at all.
 - **Media keys** are no ordinary keys on a Mac, but system-defined events (kind 14, subtype 8) with the key,
@@ -169,7 +170,7 @@ cannot be made, the capture has failed, and the status says why. A capture at ho
     character by it. So the same type decides which number we post, and both always agree.
   - *Tested on GitHub's Mac:* the type in the event decides, and ANSI and ISO are told apart.
   - *Needs a try by hand:* which type macOS assumes when several keyboards are connected or none is, and
-    whether it changes while Deskweave runs.
+    whether it changes while Deskweave runs; and on macOS 13 to 15, as GitHub's Mac has 26.
 - **Control and Command change places** (`kvm.swapControl`, off): left and right each, on Linux Control and
   Super. It counts on the computer that is controlled, for what it receives, on the way to
   whatever injects. So the emergency keys and Right Alt twice, which the other side watches, do not

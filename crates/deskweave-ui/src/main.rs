@@ -1883,6 +1883,15 @@ mod tests {
     }
 
     #[test]
+    fn what_is_on_is_turned_off() {
+        let mut desk = beside();
+        desk.open = Open::Settings;
+        desk.all["kvm"] = json!({ "receive": true, "swapControl": true });
+        desk.act(Act::SwapControl, "");
+        assert_eq!(desk.tried, [("kvm", json!({ "swapControl": false }))]);
+    }
+
+    #[test]
     fn a_refused_switch_says_so() {
         let mut desk = beside();
         desk.act(Act::Choice, "clipboard off");

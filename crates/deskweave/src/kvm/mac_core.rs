@@ -762,6 +762,21 @@ mod tests {
         assert!(core.has_left(now) && !core.has_left(now));
         assert_eq!(core.tap(), Some(Tap::Moves));
         assert_eq!(said(&mut core), []);
+        // Each is known by itself.
+        let mut core = driving();
+        let mute = |down| {
+            let mut input = volume_up(down, false);
+            input.media.as_mut().unwrap().what = 7;
+            input
+        };
+        core.event(&volume_up(true, false), now);
+        core.event(&mute(true), now);
+        core.event(&pressed(LEFT_DOWN, 0), now);
+        core.leave(now);
+        assert_eq!(core.event(&volume_up(false, false), now), kept);
+        assert_eq!(core.event(&pressed(LEFT_UP, 0), now), kept);
+        assert!(!core.has_left(now), "mute is held");
+        assert_eq!(core.event(&mute(false), now), last);
         // Somebody who never lets go.
         let mut core = driving();
         core.event(&pressed(KEY_DOWN, LETTER), now);

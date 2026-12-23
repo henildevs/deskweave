@@ -151,7 +151,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   unless a plan says so. The planned exceptions: macOS has no clipboard-change event, so a
   500 ms pasteboard check runs while clipboard sync is on and a clipboard peer is connected
   (plan 03), as KDE Connect does; while another computer drives this Mac it runs every 100 ms, and
-  once more at the moment when that ends (plan 04c). And after a change, a program that uses `watch` hears of the next
+  once soon after that ends (plan 04c). And after a change, a program that uses `watch` hears of the next
   one 250 ms later at the earliest (plan 06a); without a change or a watcher this timer does not run.
 - **Idle links are quiet.** No application-level pings. TCP keepalive detects dead peers with
   KDE Connect's settings: first probe after 30 s idle, then every 10 s, drop after 3 failed

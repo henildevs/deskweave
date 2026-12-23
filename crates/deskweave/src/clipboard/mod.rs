@@ -526,28 +526,42 @@ pub fn peer_accepts(
 #[derive(Default)]
 struct Checks {
     driven: bool,
-    ticks: Option<tokio::time::Interval>,
+    /// The next check is soon: something has changed.
+    soon: bool,
+    last: Option<tokio::time::Instant>,
+    /// Since when it has been changed but empty.
+    empty_since: Option<tokio::time::Instant>,
 }
 
 #[cfg(any(target_os = "macos", test))]
 impl Checks {
     /// Whoever drives this computer from another one copies here and pastes there a moment later. The
-    /// next check is at once, also when the pointer has just gone back.
+    /// next check is soon, also when the pointer has just gone back.
     fn set_driven(&mut self, driven: bool) {
-        *self = Self {
-            driven,
-            ticks: None,
-        };
+        (self.driven, self.soon) = (driven, true);
     }
 
+    /// Never more often than every 100 ms, however often the other computer comes and goes.
     async fn next(&mut self) {
-        let every = Duration::from_millis(if self.driven { 100 } else { 500 });
-        let ticks = self.ticks.get_or_insert_with(|| {
-            let mut ticks = tokio::time::interval(every);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            ticks
-        });
-        ticks.tick().await;
+        let wait = if self.driven || self.soon { 100 } else { 500 };
+        if let Some(last) = self.last {
+            tokio::time::sleep_until(last + Duration::from_millis(wait)).await;
+        }
+        self.soon = false;
+        self.last = Some(tokio::time::Instant::now());
+    }
+
+    /// Whether the text may still come: some programs clear the clipboard first, and fill it a moment
+    /// later. After 2 s it is just empty.
+    fn may_fill(&mut self, is_empty: bool) -> bool {
+        if !is_empty {
+            self.empty_since = None;
+            return false;
+        }
+        let since = *self
+            .empty_since
+            .get_or_insert_with(tokio::time::Instant::now);
+        since.elapsed() < Duration::from_secs(2)
     }
 }
 
@@ -702,7 +716,7 @@ impl Backend {
     #[cfg(target_os = "macos")]
     pub fn reset_poll_interval(&mut self) {
         if let Self::Macos(b) = self {
-            b.checks.ticks = None;
+            b.checks.soon = true;
         }
     }
 
@@ -1118,23 +1132,34 @@ mod tests {
     }
 
     /// Issue 54. At rest nothing may run more often than every 500 ms.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_mac_is_looked_at_more_often_while_it_is_driven() {
         let mut checks = Checks::default();
-        let mut took = async |driven: Option<bool>, times: u32| {
-            let start = Instant::now();
+        let mut took = async |driven: Option<bool>| {
+            let start = tokio::time::Instant::now();
             driven.into_iter().for_each(|on| checks.set_driven(on));
-            for _ in 0..times {
-                checks.next().await;
-            }
-            start.elapsed()
+            checks.next().await;
+            start.elapsed().as_millis()
         };
-        let ms = Duration::from_millis;
-        assert!(took(None, 1).await < ms(90), "the first one is at once");
-        assert!(took(Some(true), 1).await < ms(90), "driven: at once");
-        let three = took(None, 3).await;
-        assert!((ms(290)..ms(490)).contains(&three), "{three:?}");
-        assert!(took(Some(false), 1).await < ms(90), "back again: at once");
-        assert!(took(None, 1).await > ms(490), "and then as before");
+        assert_eq!(took(None).await, 0, "the first one is at once");
+        assert_eq!(took(None).await, 500);
+        // Also if another computer comes and goes all the time.
+        assert_eq!(took(Some(true)).await, 100, "driven: soon");
+        assert_eq!(took(None).await, 100);
+        assert_eq!(took(Some(false)).await, 100, "back again: soon");
+        assert_eq!(took(None).await, 500, "and then as before");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cleared_clipboard_has_two_seconds_to_be_filled() {
+        let mut checks = Checks::default();
+        for _ in 0..2 {
+            assert!(checks.may_fill(true));
+            tokio::time::advance(Duration::from_millis(1900)).await;
+            assert!(checks.may_fill(true));
+            tokio::time::advance(Duration::from_millis(200)).await;
+            assert!(!checks.may_fill(true), "it is just empty");
+            assert!(!checks.may_fill(false), "the next one starts anew");
+        }
     }
 }

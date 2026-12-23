@@ -48,6 +48,7 @@ libc = "=0.2.192"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
+tokio = { version = "=1.55.0", default-features = false, features = ["test-util"] }  # a clock for tests
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # PLAN-QUESTION: Plan 03 lists x11rb features ["xfixes", "allow-unsafe-code"], but in x11rb 0.14.0

@@ -71,12 +71,11 @@ pub(super) fn is_iso(kind: i64) -> bool {
 /// programs go by that one. So it also decides which key has this place.
 pub(super) fn key_event(source: &CGEventSource, key: u16, down: bool) -> Result<CGEvent, ()> {
     let event = CGEvent::new_keyboard_event(source.clone(), key, down)?;
-    let kind = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYBOARD_TYPE);
-    let there = by_place(key, || is_iso(kind));
-    if there != key {
-        event.set_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE, there.into());
+    let kind = EventField::KEYBOARD_EVENT_KEYBOARD_TYPE;
+    match by_place(key, || is_iso(event.get_integer_value_field(kind))) {
+        there if there == key => Ok(event),
+        there => CGEvent::new_keyboard_event(source.clone(), there, down),
     }
-    Ok(event)
 }
 
 // Only AppKit reads and makes the events of media keys. The clipboard links it, too.
@@ -100,10 +99,11 @@ unsafe impl Encode for Point {
 /// The media key of a system-defined event, if it is one. Inside a pool of objects.
 ///
 /// # Safety
-/// `event` is valid.
+/// `event` is valid and system-defined (type 14): AppKit ends the program if others are asked for the
+/// numbers. It may be asked on any thread, but not for key events, whose text needs the main thread.
 pub(super) unsafe fn media_key(event: sys::CGEventRef) -> Option<MediaKey> {
     let class = AnyClass::get(c"NSEvent")?;
-    // SAFETY: the event is valid, and system-defined events have both numbers.
+    // SAFETY: the caller says so, and system-defined events have both numbers.
     unsafe {
         let event: Option<&AnyObject> = msg_send![class, eventWithCGEvent: event.cast::<Event>()];
         let event = event?;

@@ -864,6 +864,36 @@ mod tests {
         );
     }
 
+    /// Else the clipboard of a Mac would be looked at five times as often for nothing.
+    #[tokio::test]
+    async fn who_drives_another_computer_is_not_driven() {
+        let mut h = Home::new().await;
+        h.push(Edge::Right).await;
+        let driven = h.rig.mgr.driven.subscribe();
+        let (_ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let pointer = service::Pointer::default();
+        let user = async {
+            let packet = Packet::kvm(packet::TYPE_KVM_PING, 1, json!({}));
+            let device_id = PEER.to_owned();
+            assert!(
+                event_tx
+                    .send(KvmEvent::IncomingPacket { device_id, packet })
+                    .is_ok()
+            );
+            while pointer.borrow().0 != "driving" {
+                tokio::task::yield_now().await;
+            }
+            assert!(!*driven.borrow());
+            drop(stop_tx);
+        };
+        tokio::join!(
+            service::run(h.rig.mgr, event_rx, ctl_rx, stop_rx, pointer.clone()),
+            user
+        );
+    }
+
     #[tokio::test]
     async fn a_push_at_the_edge_starts_driving() {
         let mut h = Home::new().await;
@@ -1268,6 +1298,16 @@ mod tests {
         h.rig.mgr.shutdown().await;
         assert_eq!(h.rig.rec.take(), [key(false)], "but it lets the keys go");
         assert_eq!(h.rig.sent(), []);
+    }
+
+    /// Such as when macOS takes the permission away: then nobody drives this computer any more.
+    #[tokio::test]
+    async fn keys_that_cannot_be_let_go_end_the_driving() {
+        let mut h = Home::driven().await;
+        h.rig.rec.broken.set(true);
+        let silent = h.now + Duration::from_secs(4);
+        h.rig.mgr.tick(silent).await;
+        assert_eq!(h.state(), "home");
     }
 
     #[tokio::test]

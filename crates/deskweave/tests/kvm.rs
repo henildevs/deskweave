@@ -895,6 +895,57 @@ fn kvm_x11_a_choice_survives_a_restart() {
     let _ = daemon.stop();
 }
 
+/// The switch must reach what types, at once and after a restart, not only the status.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_swapped_control_types_super() {
+    if !require_specific("kvm_x11_swapped_control", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let tmp = DaemonGuard::new_temp();
+    let [c, d, r] = ["config", "data", "run"].map(|n| tmp.path().join(n));
+    let start = || {
+        let opts = DaemonOptions {
+            allow: &["be-controlled"],
+            ..DaemonOptions::default()
+        };
+        let own = DaemonGuard::new_temp();
+        DaemonGuard::start_with_dirs(own, opts, c.clone(), d.clone(), r.clone())
+    };
+    let types = |daemon: &DaemonGuard, id: &str, there: u16| {
+        let mut peer = PairedPeer::connect_and_pair(daemon, id);
+        let port = peer.enter_and_get_lane_port(1, "left", 0.5);
+        let kind = EventKind::Key {
+            code: 29, // Control
+            pressed: true,
+        };
+        let event = InputEvent {
+            seq: 1,
+            fence_move: 0,
+            fence_dx: 0.0,
+            fence_dy: 0.0,
+            kind,
+        };
+        let events = vec![event];
+        peer.send_lane(port, &LaneBody::Events { route: 1, events });
+        wait_until(&format!("key {there} is held"), || x11_key_pressed(there));
+        drop(peer);
+        wait_until(&format!("key {there} is let go"), || {
+            !x11_key_pressed(there)
+        });
+    };
+    let mut daemon = start();
+    types(&daemon, "6123456789abcdef0123456789abcdef", 29);
+    let on = json!({ "swapControl": true }).as_object().cloned();
+    assert!(daemon.ipc_call("kvm", on.expect("object")).ok);
+    types(&daemon, "6223456789abcdef0123456789abcdef", 125);
+    let _ = daemon.stop();
+    let mut daemon = start();
+    types(&daemon, "6323456789abcdef0123456789abcdef", 125);
+    let _ = daemon.stop();
+}
+
 // A TLS 1.2 link gets no lane: its exporter does not reliably bind to the session. TLS still works.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1817,7 +1868,8 @@ fn macos_text_copied_while_driven_is_sent_sooner() {
     copy(&mut peer, "ready", 1);
     peer.enter_and_get_lane_port(1, "left", 0.5);
     let driven = copy(&mut peer, "driven", 10);
-    assert!(driven < Duration::from_secs(3), "{driven:?}");
+    // At least 4.5 s if it did not look more often.
+    assert!(driven < Duration::from_secs(4), "{driven:?}");
     peer.say(packet::TYPE_KVM_LEAVE, json!({ "route": 1 }));
     wait_until("nobody drives it", || {
         get_kvm_status(&daemon)["state"] == "home"
