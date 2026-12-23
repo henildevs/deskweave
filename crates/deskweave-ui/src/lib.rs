@@ -24,6 +24,8 @@ pub fn window() -> Result<App, slint::PlatformError> {
     say.set_edit(words::EDIT.into());
     say.set_close(words::CLOSE.into());
     say.set_undo(words::UNDO.into());
+    say.set_or_drop(words::OR_DROP.into());
+    say.set_let_go(words::LET_GO.into());
     say.set_example(words::EXAMPLE.into());
     say.set_messages(words::MESSAGES.into());
     say.set_copied(words::COPIED.into());
@@ -115,6 +117,14 @@ fn list(words: &[&str]) -> ModelRc<slint::SharedString> {
     ModelRc::new(words.iter().map(|w| (*w).into()).collect::<VecModel<_>>())
 }
 
+/// Those on the map say it as soon as the loop goes on. Until then: nobody.
+pub fn ask_who_is_under(app: &App) {
+    let drag = app.global::<Drag>();
+    drag.set_on(Default::default());
+    // Never one that they may still have: this may come twice before they answer.
+    drag.set_turn(drag.get_turn().wrapping_add(1) & i32::MAX);
+}
+
 pub fn show(app: &App, view: state::View) {
     let turned = app.get_turn() != view.turn;
     app.set_turn(view.turn.into());
@@ -126,6 +136,10 @@ pub fn show(app: &App, view: state::View) {
     }
     app.global::<Do>().set_can_place(view.can_place);
     app.global::<Do>().set_can_add(view.can_add);
+    let drag = app.global::<Drag>();
+    ask_who_is_under(app);
+    drag.set_over(view.drag.is_some());
+    drag.set_other(view.drag.unwrap_or_default().into());
     let now = app.global::<Now>();
     now.set_part(view.sent);
     now.set_left(view.remains.into());

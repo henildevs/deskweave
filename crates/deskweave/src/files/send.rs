@@ -205,6 +205,9 @@ impl Files {
                 let counted = self.count(id, item, guard).await?;
                 bytes = bytes.saturating_add(counted.1);
                 item.folder = Some(counted);
+                if let Some(batch) = self.state.borrow_mut().batch(id) {
+                    batch.folders.push(counted.1);
+                }
             }
         }
         if let Some(batch) = self.state.borrow_mut().batch(id) {
@@ -256,7 +259,9 @@ impl Files {
                 // A folder is of our own: the other side closes properly when it is saved under its
                 // name. So nothing behind it has to wait for that disk.
                 if item.folder.is_some() {
+                    self.set_saving(id, true);
                     is_saved(&mut stream, wait).await?;
+                    self.set_saving(id, false);
                 }
             }
             if let Some(batch) = self.state.borrow_mut().batch(id) {
@@ -270,6 +275,12 @@ impl Files {
     fn now_at(&self, id: u64, name: String) {
         if let Some(batch) = self.state.borrow_mut().batch(id) {
             batch.name = Some(name);
+        }
+    }
+
+    fn set_saving(&self, id: u64, is_saving: bool) {
+        if let Some(batch) = self.state.borrow_mut().batch(id) {
+            batch.is_saving = is_saving;
         }
     }
 

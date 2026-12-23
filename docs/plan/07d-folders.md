@@ -160,14 +160,44 @@ transfer is one job: nobody waits for it.)
 
 ## Part 2: the window and the menus (about 200 lines)
 
-- "Send a folder" next to "Send files". `chooser.rs` can already ask for one folder, with the portal and on a Mac. It
-  needs a title of its own, today that is the one of the receive folder.
-- `main.rs`: `ask_for` reads the length of each path; for a folder that is no size, so none is shown. The rest of a
-  broken transfer is counted in items, so a folder is offered again as a whole.
-- `files/menus.rs`: Nemo gets `Extensions=any;` in place of `nodirs`, Dolphin `inode/directory` in addition. Nautilus and
-  Caja pass folders already. The menus of an older version are replaced at the start, as today.
-- `words.rs`: `is_folder` keeps its key and says "This device cannot take folders. Choose the files in it." The line for `skipped`:
-  "3 items were not sent". `left_out` stays as it is, it is about a full queue.
+Built as follows.
+
+- **"Send a folder"** stands beside "Send files", equally wide. The dialog for it has this title; the one for the
+  receive folder has its own. On a Mac the title is a line in the dialog, which has no title bar.
+- **A device that takes no folders** has no such button, and its line at the switch says "Send and receive, no folders". For
+  that `devices` has `takesFolders` for each connected device. So the window says it before somebody chooses one. If it
+  happens all the same (dropped, or taken back meanwhile): "This device cannot take folders. Choose the files in it."
+- **While it is sent:** "Counting what is in it", then the time left, then "Being saved there" until the other
+  side has it. For that a transfer that is sent has `folders`, the bytes of each folder as soon as they are counted, and
+  `saving`. The size of a folder is shown when it is known.
+- **At the end:** "Sent to the MacBook. 3 items in it were not sent, such as links." That line stays longer than a plain one.
+  If something in a folder cannot be read, the window names it. A broken folder is offered again as a whole.
+- **Only empty files:** the bar goes by the number of files, there are no bytes to go by.
+- **"Show in folder"** works for a folder as for a file. If it was deleted meanwhile: "It is not there any more."
+- **Dropping.** Files and folders can be dropped on a device on the map, or on its side: "Or drop them here." below the buttons
+  says so. While they hang over the window, the device that would get them has a ring and the words "Let go to send".
+  Beside all devices they go to the open one, or to the only one that can get files. Otherwise the window says what to do.
+  A drop that cannot be sent is never silent.
+  Where the pointer is: Wayland says it, X11 and macOS are asked every 20 ms, only while something hangs over the window.
+  Who gets them is fixed when they are let go, and nothing changes it later: on Wayland before the names are read, which may take the
+  other program 5 s, on X11 at the first look without a held button. After 1 s without a button and without files the drag is
+  over: the other program has died. A page that turns, or a device that goes away, leaves nobody under the pointer until it is looked
+  up again. Nothing on the map moves during a drag, so on the row below the map only the ring shows it.
+  What is not on this computer, such as a picture of a web page, is not sent, and the window says how many. On X11 winit refuses
+  the whole drag if one of them is of that kind; then nothing hangs over the window.
+  winit tells nothing of drags on Wayland. So `drag.rs` listens to `wl_data_device` itself, on the connection of the window, in a thread
+  that sleeps otherwise. For that `wayland-client` and `x11rb` are direct dependencies of the window; winit
+  brings both along in the same versions, so nothing new is built.
+  GNOME tells only one `wl_data_device` of each program: the first in a list that it turns round with each new focus. The clipboard
+  of the window has one in it, too. So two more of ours are made, each when the focus goes away, and then one of ours is at both ends.
+  They are never released: a drag that is on its way to a released one would end the connection, and with it the window. Other
+  desktops tell all of them the same; the first one counts. The yes to a drag is repeated with each step: a late word of the other
+  program about its own window can take it back.
+  On X11 any program can pretend a drag. It could just as well press "Send files" itself, so nothing guards against it.
+- **Menus:** Nemo gets `Extensions=any;` in place of `nodirs`, Dolphin `inode/directory` in addition. Nautilus and Caja pass
+  folders already. The menus of an older version are replaced at the start, as today.
+
+`left_out` stays as it is, it is about a full queue.
 
 ## Limits against a hostile peer
 
@@ -192,7 +222,7 @@ transfer is one job: nobody waits for it.)
 - At rest nothing new: no thread, timer or wake-up.
 - At most 2 MiB more memory for a folder of any size on a local disk: 33 open listings of about 32 KiB, and the buffer. A
   network disk, or a stick with big clusters, may ask for bigger listings. The count gives its memory back at once. At most 35 open files: a Mac allows 256.
-- At most 45 KiB more in `deskweaved`, 10 KiB in the window.
+- At most 45 KiB more in `deskweaved`. In the window 91 KiB, of which 39 KiB are for dropping; it was planned with 10 KiB, without that.
 - For information: 20 000 files of 1 KiB between two daemons on loopback. Aim: under 10 s on an SSD.
 
 ## Tests
@@ -207,6 +237,7 @@ transfer is one job: nobody waits for it.)
 | Another user | played by renames: a link, or a private folder of the user, in the place of the hidden one; an empty folder there, too. `sweep` leaves folders without the marker or with another mode. Not tested: that `sweep` leaves the folder of another user, as that needs a second user |
 | Two daemons | files and folders in one batch, a count of more than 10 s before the first packet; the bar with empty files; cancel on each side, unpairing, feature off, full disk, no inodes: nothing is left. Cancel and feature off at the sender while it waits for "saved", too. After a cancel the memory comes back. What a killed program leaves: `sweep` removes it once the test has set its time back by a day, and leaves a younger one and a locked one alone |
 | Other devices | KDE Connect and a phone: refused, nothing was sent, files still go. The peer stops listing the packet while the folder waits. `-1`, a size and a size over `i64` in the packet |
+| Dropping | tried in containers with real programs: GNOME 46 and Sway on Wayland, and X11. A file, a folder, only text, Escape, leaving again; onto a device, beside all; before and after the window had the focus and the clipboard, and with many changes of the focus. In the tests: who gets it, each answer, and a whole drag on X11 with a program of the test, also one that dies during it |
 | Window | the button, the texts, "Show in folder" for a folder, the rest after a broken folder. Menus: a folder, and both together |
 | Mac on GitHub | names, quarantine on a file deep inside and on the folders, the lock on a folder, `dir.rs` |
 

@@ -281,16 +281,12 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("pointer-there", &[]),
     ("nobody", &[]),
     ("paused", &[("Turn on again", "Resume ")]),
-    ("device", &[ALL, ("Send files", "Send ")]),
-    ("device-left", &[ALL, ("Send files", "Send ")]),
-    ("phone", &[ALL, ("Send files", "Send ")]),
+    ("device", &[ALL, SEND, FOLDER]),
+    ("device-left", &[ALL, SEND, FOLDER]),
+    ("phone", &[ALL, SEND]),
     (
         "messages",
-        &[
-            ALL,
-            ("Send files", "Send "),
-            ("Open", "Message 9f3c2a7b1d5e6f80"),
-        ],
+        &[ALL, SEND, ("Open", "Message 9f3c2a7b1d5e6f80")],
     ),
     (
         "message",
@@ -306,35 +302,38 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Back", "Open phone"),
         ],
     ),
-    ("working", &[ALL, ("Send files", "Send ")]),
-    ("half", &[ALL, ("Send files", "Send ")]),
-    ("over-there", &[ALL, ("Send files", "Send ")]),
+    ("working", &[ALL, SEND, FOLDER]),
+    ("half", &[ALL, SEND, FOLDER]),
+    ("over-there", &[ALL, SEND, FOLDER]),
     ("sending", &[ALL, ("Stop", "Stop ")]),
-    ("coming", &[ALL, ("Stop", "Stop ")]),
+    ("counting", &[ALL, ("Stop", "Stop ")]),
+    ("saving", &[ALL, ("Stop", "Stop ")]),
+    ("empty-files", &[ALL, ("Stop", "Stop ")]),
+    ("left-out", &[ALL, SEND, FOLDER]),
     (
-        "not-sent",
-        &[ALL, ("Send the rest", "Rest "), ("Send files", "Send ")],
+        "folder-not-sent",
+        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER],
     ),
+    ("drag", &[]),
+    ("drag-to-nobody", &[]),
+    ("drag-side", &[ALL, SEND, FOLDER]),
+    ("no-folders", &[ALL, SEND]),
+    ("coming", &[ALL, ("Stop", "Stop ")]),
+    ("not-sent", &[ALL, ("Send the rest", "Rest "), SEND, FOLDER]),
     (
         "received",
         &[
             ALL,
-            ("Send files", "Send "),
+            SEND,
+            FOLDER,
             ("Show", "Reveal Invoice March.pdf"),
             ("Show", "Reveal IMG_2041.jpg"),
         ],
     ),
-    (
-        "copied",
-        &[ALL, ("Send files", "Send "), ("Hide", "Copied ")],
-    ),
+    ("copied", &[ALL, SEND, FOLDER, ("Hide", "Copied ")]),
     (
         "problem",
-        &[
-            ALL,
-            ("Turn on", "Choice control on"),
-            ("Send files", "Send "),
-        ],
+        &[ALL, ("Turn on", "Choice control on"), SEND, FOLDER],
     ),
     ("nothing-on", &[ALL]),
     ("not-here", &[ALL, ("Forget this device", "Forget kitchen")]),
@@ -384,6 +383,8 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         &[ALL, ("Forget", "ForgetNow mac"), ("Keep it", "Open mac")],
     ),
 ];
+const SEND: (&str, &str) = ("Send files", "Send ");
+const FOLDER: (&str, &str) = ("Send a folder", "SendFolder ");
 const ALL: (&str, &str) = ("All devices", "Map ");
 const BACK: (&str, &str) = ("All devices", "Cancel ");
 
@@ -447,7 +448,7 @@ fn every_switch_and_icon_says_what_it_does() {
             .map(|l| l.state)
             .collect();
         let words = match name {
-            "phone" | "messages" => &["notifications", "clipboard", "files"][..],
+            "phone" | "messages" | "no-folders" => &["notifications", "clipboard", "files"][..],
             _ => &["control", "clipboard", "files", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
@@ -1001,8 +1002,9 @@ fn buttons_stand_on_the_margin_too() {
             };
             if !part.said.send.text.is_empty() {
                 let r = of(&part.said.send.text).unwrap();
+                let last = of(&part.said.send_folder.text).unwrap_or(r);
                 assert!(
-                    near(r.x, from + m) && near(r.right, to - m),
+                    near(r.x, from + m) && near(last.right, to - m),
                     "{}: {r:?}",
                     c.what
                 );
