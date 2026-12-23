@@ -249,6 +249,9 @@ impl DaemonGuard {
             Ok(l) => l,
             Err(_) => {
                 let logs = stderr_lines.lock().expect("lock stderr").join("\n");
+                // Seen once on a Mac of GitHub, without a trace of why.
+                #[cfg(target_os = "macos")]
+                let logs = logs + "\n" + &where_it_is(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = stderr_thread.join();
@@ -447,6 +450,16 @@ fn parse_kv(line: &str, key: &str) -> Option<String> {
     let prefix = format!("{key}=");
     line.split_whitespace()
         .find_map(|tok| tok.strip_prefix(&prefix).map(str::to_owned))
+}
+
+/// What each thread of this program does now.
+#[cfg(target_os = "macos")]
+fn where_it_is(pid: u32) -> String {
+    let mut sample = Command::new("/usr/bin/sample");
+    let sample = sample.args([&pid.to_string(), "1", "-file", "/dev/stdout"]);
+    let output = sample.output().map(|output| output.stdout);
+    let text = String::from_utf8_lossy(&output.unwrap_or_default()).into_owned();
+    text.lines().take(150).collect::<Vec<_>>().join("\n")
 }
 
 pub fn wait_until<F: FnMut() -> bool>(desc: &str, mut cond: F) {
