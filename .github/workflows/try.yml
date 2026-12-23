@@ -54,29 +54,6 @@ jobs:
           time scripts/mac-app.sh image out programs/x86_64 programs/arm64
           time scripts/mac-app.sh image out programs/x86_64
           ls -l out
-      - name: Pictures
-        if: success() || failure()
-        timeout-minutes: 5
-        run: |
-          set +e; mkdir -p shots
-          export DESKWEAVE_RUNTIME_DIR=/tmp/shot/run DESKWEAVE_CONFIG_DIR=/tmp/shot/c DESKWEAVE_DATA_DIR=/tmp/shot/d
-          args=(); for n in RUNTIME_DIR CONFIG_DIR DATA_DIR; do args+=(--env "DESKWEAVE_$n=$(printenv DESKWEAVE_$n)"); done
-          hdiutil attach out/deskweave-mac-universal.dmg
-          open /Volumes/Weave; sleep 12; screencapture -x shots/1-image.png
-          mkdir -p ~/Applications; ditto /Volumes/Weave/Weave.app ~/Applications/Weave.app
-          open -n "${args[@]}" ~/Applications/Weave.app; sleep 10; screencapture -x shots/3-copied.png
-          pkill deskweave-ui; pkill deskweaved; sleep 1
-          open -n "${args[@]}" /Volumes/Weave/Weave.app; sleep 5; screencapture -x shots/2-from-the-image.png
-          pkill deskweave-ui; sleep 1
-          pkill deskweave-ui; pkill deskweaved; sleep 1; hdiutil detach -force /Volumes/Weave
-          sleep 1; rm -rf /tmp/shot
-          # As a browser marks what it downloads: what does macOS say?
-          cp out/deskweave-mac-universal.dmg ~/Downloads/w.dmg
-          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" ~/Downloads/w.dmg
-          hdiutil attach ~/Downloads/w.dmg; rm -rf ~/Applications/Weave.app; cp -R /Volumes/Weave/Weave.app ~/Applications/
-          xattr -r ~/Applications/Weave.app | head -3
-          perl -e 'alarm 20; exec @ARGV' open -n ~/Applications/Weave.app || true; sleep 5; screencapture -x shots/4-downloaded.png
-          sips -Z 1400 shots/*.png > /dev/null
       - run: time scripts/try-mac-image.sh out/deskweave-mac-universal.dmg x86_64 arm64
       - run: time scripts/try-mac-image.sh out/deskweave-mac-x86_64.dmg x86_64
       - name: Planted faults
@@ -110,6 +87,29 @@ jobs:
           red 'lipo\|No such file' scripts/mac-app.sh image out2 programs/x86_64 programs/fault
           ls out2; pgrep -fl deskweave; hdiutil info | grep /Volumes
           exit $bad
+      - name: Pictures
+        if: success() || failure()
+        timeout-minutes: 5
+        run: |
+          set +e; mkdir -p shots
+          export DESKWEAVE_RUNTIME_DIR=/tmp/shot/run DESKWEAVE_CONFIG_DIR=/tmp/shot/c DESKWEAVE_DATA_DIR=/tmp/shot/d
+          args=(); for n in RUNTIME_DIR CONFIG_DIR DATA_DIR; do args+=(--env "DESKWEAVE_$n=$(printenv DESKWEAVE_$n)"); done
+          hdiutil attach out/deskweave-mac-universal.dmg
+          open /Volumes/Weave; sleep 12; screencapture -x shots/1-image.png
+          mkdir -p ~/Applications; ditto /Volumes/Weave/Weave.app ~/Applications/Weave.app
+          open -n "${args[@]}" ~/Applications/Weave.app; sleep 10; screencapture -x shots/3-copied.png
+          pkill deskweave-ui; pkill deskweaved; sleep 1
+          open -n "${args[@]}" /Volumes/Weave/Weave.app; sleep 5; screencapture -x shots/2-from-the-image.png
+          pkill deskweave-ui; sleep 1
+          pkill deskweave-ui; pkill deskweaved; sleep 1; hdiutil detach -force /Volumes/Weave
+          sleep 1; rm -rf /tmp/shot
+          # As a browser marks what it downloads: what does macOS say?
+          cp out/deskweave-mac-universal.dmg ~/Downloads/w.dmg
+          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" ~/Downloads/w.dmg
+          hdiutil attach ~/Downloads/w.dmg; rm -rf ~/Applications/Weave.app; cp -R /Volumes/Weave/Weave.app ~/Applications/
+          xattr -r ~/Applications/Weave.app | head -3
+          perl -e 'alarm 20; exec @ARGV' open -n ~/Applications/Weave.app || true; sleep 5; screencapture -x shots/4-downloaded.png
+          sips -Z 1400 shots/*.png > /dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:
