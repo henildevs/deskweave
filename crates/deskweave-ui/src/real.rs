@@ -255,7 +255,7 @@ fn one() {
             d.busy.is_empty() && d.it().is_some_and(|it| it.here)
         });
 
-        // Files: two that are stopped on their way, one that arrives, and a folder, which cannot.
+        // Files: two that are stopped on their way, one that arrives, and a folder.
         let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("set"));
         fs::write(home.join("a b.txt"), "hello").expect("written");
         let big = fs::File::create(home.join("big.bin")).expect("created");
@@ -312,13 +312,14 @@ fn one() {
             wait_for("shown"),
             home.join("Downloads/from b.txt").display().to_string()
         );
-        choose(&["."]);
+        fs::create_dir_all(home.join("Photos/sub")).expect("created");
+        fs::write(home.join("Photos/sub/x"), "hello").expect("written");
+        choose(&["Photos"]);
         press(Act::Send, "");
-        let title = w::why("is_folder").expect("a known word").0;
-        until("a folder cannot be sent", move |d| {
-            d.bar
-                .as_ref()
-                .is_some_and(|bar| bar.text.starts_with(title))
+        let arrived = home.with_file_name("b").join("Downloads/Photos/sub/x");
+        until("a folder arrived", move |d| {
+            let is_done = d.all["files"]["transfers"][0]["state"] == "done";
+            is_done && arrived.exists()
         });
         press(Act::Settings, "");
         choose(&["run"]);
