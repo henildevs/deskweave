@@ -194,7 +194,7 @@ fn why(error: &str) -> Option<&'static str> {
     let words = [
         ("may block deskweaved", "no_answer"),
         ("does not answer", "timeout"),
-        ("the device stopped it", "broken_off"),
+        ("). Look there for the reason.", "broken_off"),
         ("device is not connected", "broken_off"),
         ("incomplete after", "broken_off"),
         ("no longer allowed", "broken_off"),
@@ -745,10 +745,15 @@ fn a_chosen_folder_is_used_while_it_exists() {
     } else {
         "/sys"
     };
-    let args = Map::from_iter([("folder".to_owned(), json!(locked))]);
-    let error = computer.daemon.ipc_call("files", args).error;
-    let error = error.expect("an error");
-    assert_eq!(error.why.as_deref(), Some("cannot_write"), "{error:?}");
+    for locked in [locked, "/proc"] {
+        if !Path::new(locked).exists() {
+            continue; // a Mac has no /proc
+        }
+        let args = Map::from_iter([("folder".to_owned(), json!(locked))]);
+        let error = computer.daemon.ipc_call("files", args).error;
+        let error = error.expect("an error");
+        assert_eq!(error.why.as_deref(), Some("cannot_write"), "{error:?}");
+    }
     fs::create_dir(&chosen).expect("mkdir");
     let shown = computer.cli(&["files", "folder", &chosen.to_string_lossy()]);
     assert!(shown.contains(&*chosen.to_string_lossy()));

@@ -38,7 +38,7 @@ pub async fn change_folder(app: &AppState, folder: &Value) -> Result<(), Refusal
     if !folder.is_empty()
         && let Err(e) = Files::check_folder(folder).await
     {
-        let is_missing = e.kind() == ErrorKind::NotFound;
+        let is_missing = matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
         let Reason { text, why } = e.into();
         let why = is_missing.then_some("folder_missing").or(why);
         let msg = format!("files cannot be saved there: {text}");

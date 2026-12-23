@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -365,6 +366,14 @@ pub fn save_section(
     config: &Config,
     section: &str,
 ) -> Result<(), IdentityError> {
+    // Also when it can be read by now: we do not know what is in it, and would write our defaults
+    // over it.
+    if let Some(file) = &config.unread {
+        return Err(IdentityError(format!(
+            "{} could not be read when Deskweave started. Repair or delete it, then start Deskweave again",
+            file.display()
+        )));
+    }
     let value = match section {
         "deviceName" => serde_json::json!(config.name),
         "look" => serde_json::json!(config.look),
@@ -415,7 +424,7 @@ fn damaged(file: &Path, what: &str) -> IdentityError {
     let (file, dir) = (file.display(), file.parent().unwrap_or(file).display());
     IdentityError(format!(
         "{file} is damaged: {what}. Put it back from a backup. Or delete the folder {dir}: then \
-         this computer gets a new identity, and every device has to be connected again."
+         this computer gets a new identity, and every device has to be unpaired and paired again."
     ))
 }
 
@@ -434,13 +443,13 @@ pub fn load_or_create_with_config(
 
     let (key_pem, cert_pem) = match (key_exists, cert_exists) {
         (true, true) => {
-            let key_pem = fs::read_to_string(&key_path).map_err(|e| {
-                IdentityError(format!("failed to read {}: {e}", key_path.display()))
-            })?;
-            let cert_pem = fs::read_to_string(&cert_path).map_err(|e| {
-                IdentityError(format!("failed to read {}: {e}", cert_path.display()))
-            })?;
-            (key_pem, cert_pem)
+            let read = |path: &Path| {
+                fs::read_to_string(path).map_err(|e| match e.kind() {
+                    ErrorKind::InvalidData => damaged(path, "it is not text"),
+                    _ => IdentityError(format!("failed to read {}: {e}", path.display())),
+                })
+            };
+            (read(&key_path)?, read(&cert_path)?)
         }
         (false, false) => {
             let (_id, key_pem, cert_pem, _spki) = generate_self_signed()?;
@@ -459,7 +468,9 @@ pub fn load_or_create_with_config(
     };
 
     let cert_der = parse_cert_pem(&cert_pem).map_err(|e| damaged(&cert_path, &e.0))?;
-    let key_der = parse_key_pem(&key_pem).map_err(|e| damaged(&key_path, &e.0))?;
+    // Not the error of the library: it can have lines of the key in it, and this goes to the log.
+    let key_der =
+        parse_key_pem(&key_pem).map_err(|_| damaged(&key_path, "it is not a private key"))?;
     let device_id = tls::cert_device_id(cert_der.as_ref())
         .ok_or_else(|| damaged(&cert_path, "no valid subject CN"))?;
     if !packet::is_valid_device_id(&device_id) {
@@ -468,6 +479,10 @@ pub fn load_or_create_with_config(
     let spki_der = tls::cert_spki_der(cert_der.as_ref());
     if spki_der.is_empty() {
         return Err(damaged(&cert_path, "no public key"));
+    }
+    // The connections would find out too, but without the file and a way out.
+    if tls::build_server_config(cert_der.clone(), key_der.clone_key()).is_err() {
+        return Err(damaged(&key_path, "it is not the key of cert.pem"));
     }
     let config = load_or_create_config(config_dir)?;
 
@@ -553,18 +568,41 @@ mod tests {
         for name in ["cert.pem", "key.pem"] {
             let path = data.join("identity").join(name);
             let good = fs::read(&path).expect("read");
-            for bad in ["", "partial"] {
-                fs::write(&path, bad).expect("write");
+            let text = String::from_utf8(good.clone()).expect("text");
+            let without_a_line: Vec<_> = text.lines().take(2).chain(text.lines().skip(3)).collect();
+            // In the last one, the error of the library would show the line.
+            for bad in [
+                b"".to_vec(),
+                b"partial".to_vec(),
+                b"\xff\xfe\x00".to_vec(),
+                without_a_line.join("\n").into_bytes(),
+                b"-----BEGIN SECRET\n".to_vec(),
+            ] {
+                fs::write(&path, &bad).expect("write");
                 let error = load_or_create(&data, &cfg)
                     .map(|_| ())
                     .expect_err("damaged")
                     .0;
                 assert!(error.contains(&*path.to_string_lossy()), "{error}");
-                assert!(error.contains("connected again"), "{error}");
-                assert_eq!(fs::read_to_string(&path).expect("read"), bad);
+                assert!(error.contains("paired again"), "{error}");
+                // As the library writes bytes: S, E, C.
+                let shows = error.contains("SECRET") || error.contains("83, 69, 67");
+                assert!(name != "key.pem" || !shows, "{error}");
+                assert_eq!(fs::read(&path).expect("read"), bad);
             }
             fs::write(&path, good).expect("write");
         }
+        // The key of another computer.
+        let path = data.join("identity/key.pem");
+        let good = fs::read(&path).expect("read");
+        let (_, other, _, _) = generate_self_signed().expect("another");
+        fs::write(&path, other).expect("write");
+        let error = load_or_create(&data, &cfg)
+            .map(|_| ())
+            .expect_err("damaged")
+            .0;
+        assert!(error.contains("not the key of cert.pem"), "{error}");
+        fs::write(&path, good).expect("write");
         load_or_create(&data, &cfg).expect("whole again");
     }
 
@@ -580,11 +618,12 @@ mod tests {
         fs::create_dir_all(&id_dir).expect("mkdir");
         fs::write(id_dir.join("cert.pem"), "partial").expect("write cert");
 
-        assert!(load_or_create(&data, &cfg).is_err());
+        let error = || load_or_create(&data, &cfg).map(|_| ()).expect_err("half").0;
+        assert!(error().contains("key.pem is damaged: it is missing"));
 
         fs::remove_file(id_dir.join("cert.pem")).expect("rm cert");
         fs::write(id_dir.join("key.pem"), "partial").expect("write key");
-        assert!(load_or_create(&data, &cfg).is_err());
+        assert!(error().contains("cert.pem is damaged: it is missing"));
     }
 
     #[test]

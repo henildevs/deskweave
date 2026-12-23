@@ -112,13 +112,14 @@ pub fn folder(chosen: &str) -> io::Result<PathBuf> {
 /// Whether files can be received into `path`: makes one and takes it away again.
 pub fn check_folder(path: &Path) -> io::Result<()> {
     enter();
-    if !path.is_dir() {
-        return Err(io::Error::new(
-            ErrorKind::NotFound,
-            "there is no such folder",
-        ));
+    if !fs::metadata(path)?.is_dir() {
+        return Err(ErrorKind::NotADirectory.into());
     }
-    let (_file, part) = create_part(path)?;
+    let (_file, part) = create_part(path).map_err(|e| match e.kind() {
+        // The folder is there, but takes no files: `/proc`.
+        ErrorKind::NotFound => ErrorKind::PermissionDenied.into(),
+        _ => e,
+    })?;
     fs::remove_file(part)
 }
 
@@ -446,7 +447,12 @@ pub fn sweep(folder: &Path) -> io::Result<()> {
             let age = SystemTime::now().duration_since(meta.modified().ok()?);
             // An empty one may have been made just now, and is not locked yet.
             let is_free = || {
-                let file = File::open(entry.path());
+                // Others may write into the folder too: no link by now, and no waiting for a pipe.
+                let mut options = OpenOptions::new();
+                let options = options
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+                let file = options.open(entry.path());
                 meta.len() > 0 && file.is_ok_and(|file| file.try_lock().is_ok())
             };
             let is_old = age.unwrap_or_default() >= PART_MAX_AGE;
@@ -473,6 +479,18 @@ fn is_part_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_arriving_file_is_not_swept() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (mut file, path) = create_part(tmp.path()).expect("create");
+        file.write_all(b"a part").expect("write");
+        sweep(tmp.path()).expect("sweep");
+        assert!(path.exists());
+        drop(file);
+        sweep(tmp.path()).expect("sweep");
+        assert!(!path.exists());
+    }
 
     #[test]
     fn the_reserve_stays_free() {

@@ -51,11 +51,12 @@ impl DaemonGuard {
             .env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &config_dir)
             .env("DESKWEAVE_DATA_DIR", &data_dir)
+            // For a config.json that does not count: no real mDNS, and no icon on a real desktop.
+            .env("DESKWEAVE_MDNS_PORT", "0")
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
             .env("DESKWEAVE_TCP_PORT", "0")
             .env("DESKWEAVE_UDP_PORT", "0")
             .env("DESKWEAVE_DISCOVERY_TARGETS", "")
-            // For a config.json that does not count.
-            .env("DESKWEAVE_MDNS_PORT", "0")
             .env("DESKWEAVE_LOG", "info")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -399,9 +400,31 @@ fn damaged_settings_are_told_and_stay() {
         text.contains(&format!("saved: {}\n", file.display())),
         "{text}"
     );
-    let change = daemon.run_cli(&["files", "folder", "/tmp"]);
-    assert!(!change.status.success(), "{change:?}");
-    assert_eq!(fs::read_to_string(&file).expect("read"), bad);
+    let refuses = |daemon: &DaemonGuard, file: &PathBuf, stays: &str| {
+        let change = daemon.run_cli(&["files", "folder", "/tmp"]);
+        let text = String::from_utf8_lossy(&change.stderr);
+        assert!(!change.status.success(), "{change:?}");
+        assert!(text.contains("then start Deskweave again"), "{text}");
+        assert_eq!(fs::read_to_string(file).expect("read"), stays);
+    };
+    refuses(&daemon, &file, bad);
+    // Repaired meanwhile: this daemon still does not know what is in it.
+    let good = r#"{"files": {"receive": true, "folder": "/chosen"}}"#;
+    fs::write(&file, good).expect("write");
+    refuses(&daemon, &file, good);
+    // Turning everything off must always work, with a warning.
+    let pause = daemon.run_cli(&["pause", "on"]);
+    assert!(pause.status.success(), "{pause:?}");
+    let text = [pause.stdout, pause.stderr].concat();
+    let text = String::from_utf8_lossy(&text);
+    assert!(text.contains("could not be read when"), "{text}");
+    assert_eq!(fs::read_to_string(&file).expect("read"), good);
+
+    // Whole JSON, but one value of the wrong kind.
+    let odd = r#"{"mdns": "no", "files": {"receive": true, "folder": "/chosen"}}"#;
+    let daemon = DaemonGuard::start_with(DaemonGuard::new_temp(), odd);
+    let file = daemon._tmp.path().join("config/config.json");
+    refuses(&daemon, &file, odd);
 
     let whole = DaemonGuard::start();
     let text = whole.run_cli(&["status"]).stdout;
@@ -460,6 +483,13 @@ fn cli_and_daemon_version_and_bad_args() {
             text.contains(says) && usage && !text.contains("\n  accept"),
             "{text}"
         );
+    }
+
+    for args in [&["pai", "x"][..], &[""]] {
+        let out = Command::new(CLI_BIN).args(args).output().expect("run");
+        assert_eq!(out.status.code(), Some(2));
+        let says = format!("unknown command '{}'", args[0]);
+        assert!(String::from_utf8_lossy(&out.stderr).contains(&says));
     }
 
     let out = Command::new(CLI_BIN).output().expect("deskweave no args");

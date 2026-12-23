@@ -2892,6 +2892,11 @@ mod tests {
         desk.all["status"]["settings_unread"] = json!("/home/ann/config.json");
         let bar = desk.known().bar.expect("a line");
         assert!(bar.text.ends_with(": /home/ann/config.json") && bar.press.of == "restart");
+        desk.open = Open::Pair(Step::Looking);
+        assert!(
+            desk.known().bar.is_none(),
+            "not in the middle of connecting"
+        );
     }
 
     #[test]
