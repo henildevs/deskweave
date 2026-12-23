@@ -204,6 +204,11 @@ impl Desktop {
         self.signal(signal("ActionInvoked", None, &(id, key)));
     }
 
+    /// What lets another program come to the front. It comes before the press.
+    pub fn token(&self, id: u32, token: &str) {
+        self.signal(signal("ActivationToken", None, &(id, token)));
+    }
+
     pub fn reply(&self, id: u32, text: &str) {
         self.signal(signal("NotificationReplied", None, &(id, text)));
     }
