@@ -158,6 +158,8 @@ pub fn show(app: &App, view: state::View) {
     app.set_page(view.page);
     app.set_devices(filled(app.get_devices(), view.devices));
     app.set_shelf(filled(app.get_shelf(), view.shelf));
+    app.set_leans_x(view.leans.0);
+    app.set_leans_y(view.leans.1);
     app.set_said(view.said.into());
     app.set_bar(view.bar);
     app.set_can_edit(view.can_edit);

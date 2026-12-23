@@ -205,7 +205,7 @@ and button starts on the left margin of its area and ends on its right margin. N
 |---|---|
 | Window | 1060 by 640 at first, at least 380 by 480. The size is not remembered. |
 | Header | 56 high. Left the title, right the buttons 32 by 32, the last one with its drawn edge on the margin. |
-| Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. |
+| Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. What is there stands in the middle, also two computers; while one is held, the map makes room for all five places. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. |
 | Shelf | Under a line at the bottom of the map: phones and computers without a place. |
 | Side | 380 wide (340 under 860), in the colour of the open device, grey if it is not here. |
 | Under 640 | One thing at a time: the map, or the side over the whole window, with "All devices" to go back. |

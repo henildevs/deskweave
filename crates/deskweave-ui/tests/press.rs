@@ -719,8 +719,8 @@ fn where_no_place_can_be_given_nothing_is_pulled_and_there_is_no_plus() {
         show(&c.app, view);
         let screens: Vec<_> = c.by_id("Standing::glass").iter().map(Rect::of).collect();
         let (me, other) = (screens[0].middle(), screens[1].middle());
-        // To the other side of this computer.
-        let to = LogicalPosition::new(2.0 * me.x - other.x, 2.0 * me.y - other.y);
+        // To the other side of this computer, which goes back to the middle of the window meanwhile.
+        let to = LogicalPosition::new(me.x - (other.x - me.x) / 2.0, me.y);
         let button = Left;
         c.point(other);
         c.send(WindowEvent::PointerPressed {

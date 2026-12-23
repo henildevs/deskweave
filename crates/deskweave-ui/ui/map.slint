@@ -195,6 +195,9 @@ component Toast inherits Rectangle {
 export component Map inherits Rectangle {
     in property <[Device]> devices;
     in property <[Device]> shelf;
+    // Where only one side has a computer: 1 right or below, -1 left or above.
+    in property <int> leans-x;
+    in property <int> leans-y;
     in property <string> said;
     in property <length> m;
     in property <bool> narrow;
@@ -218,11 +221,15 @@ export component Map inherits Rectangle {
     property <bool> holds: Do.held != "";
     property <Place> aim: holds ? place-at(held-x + screen / 2, held-y + screen * 0.3) : Place.nowhere;
 
+    // So what is there stands in the middle, two computers too. While one is held, all five places need room.
+    property <length> off-x: holds ? 0px : leans-x * (screen + gap) / 2;
+    property <length> off-y: holds ? 0px : leans-y * (tall + gap-y) / 2;
+
     pure function x-of(place: Place) -> length {
-        return (root.width - 3 * screen - 2 * gap) / 2 + (place == Place.left ? 0 : place == Place.right ? 2 : 1) * (screen + gap);
+        return (root.width - 3 * screen - 2 * gap) / 2 - off-x + (place == Place.left ? 0 : place == Place.right ? 2 : 1) * (screen + gap);
     }
     pure function y-of(place: Place) -> length {
-        return gap-y + (place == Place.above ? 0 : place == Place.below ? 2 : 1) * (tall + gap-y);
+        return gap-y - off-y + (place == Place.above ? 0 : place == Place.below ? 2 : 1) * (tall + gap-y);
     }
     pure function on(place: Place, x: length, y: length) -> bool {
         return x > x-of(place) && x < x-of(place) + screen && y > y-of(place) && y < y-of(place) + tall;
@@ -286,7 +293,7 @@ export component Map inherits Rectangle {
         device: device;
         pull(first, x, y) => { root.grab(first, device, self.x + x, self.y + y); }
         let-go(aimed) => { root.drop(aimed); }
-        Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; aimed: grab.aimed; free: root.x-of(Place.left) - root.m; narrow: root.narrow; gap: root.gap; }
+        Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; aimed: grab.aimed; free: Math.max(root.x-of(Place.left), root.width - root.x-of(Place.right) - root.screen) - root.m; narrow: root.narrow; gap: root.gap; }
     }
 
     below := Rectangle {

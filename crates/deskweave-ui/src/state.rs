@@ -211,6 +211,8 @@ pub struct View {
     pub said: String,
     pub bar: Problem,
     pub can_edit: bool,
+    /// To which side of this computer the map is heavier: 1 is right or down, -1 left or up.
+    pub leans: (i32, i32),
     /// Computers can be pulled to a place.
     pub can_place: bool,
     /// Another device can be connected.
@@ -302,6 +304,11 @@ fn page(known: &Known, open: &Open) -> View {
         .push(screen);
     }
     view.shelf.sort_by_key(|s| !s.here);
+    let at = |place| i32::from(view.devices.iter().any(|d| d.place == place));
+    view.leans = (
+        at(Place::Right) - at(Place::Left),
+        at(Place::Below) - at(Place::Above),
+    );
     view.said = known.moved();
     if let Some(sending) = &known.sending {
         view.sent = sending.part;
