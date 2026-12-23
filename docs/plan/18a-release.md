@@ -114,7 +114,7 @@ published by itself:** a person presses "Publish release", after the owner's yes
   draft is left. The rehearsal ends before it, so `scripts/release.py --self-test` runs its two scripts against a made-up GitHub, on each PR. Not tried
   yet with the real one.
 - **No secret exists at all.** And `draft` does not check out the repository, compiles nothing and runs no code of our dependencies: it only takes the
-  finished files. So what is compiled never holds the right to write. A pull request can start none of this.
+  finished files. So what is compiled never holds the right to write. A pull request can start none of this, and in a fork it does nothing.
 
 **A setting on GitHub, once, by the owner:** "immutable releases" on. Then nobody can swap a file or move a tag later. A mistake is repaired by a new
 version. (An environment that waits for an "Approve" is not needed: publishing the draft is that approval.)
