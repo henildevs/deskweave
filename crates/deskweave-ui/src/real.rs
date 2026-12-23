@@ -678,8 +678,20 @@ fn one_again() {
         until("nothing goes on without it", |d| {
             d.open == Open::Map && d.known().bar.is_some_and(|bar| bar.press.of == "start")
         });
+        // An update puts another file where this program was started from. No daemon tells anything now: the
+        // window sees it when somebody turns to it.
+        let me = std::env::current_exe().expect("a path");
+        fs::remove_file(&me).expect("removed");
+        fs::write(&me, "the new one").expect("written");
+        xdotool(&["windowfocus", &window]);
+        until("it has looked", |d| d.updated);
+        in_window(|desk| desk.updated = false);
         press(Act::Resume, "start");
         until("it runs once more", |d| d.away.is_none());
+        // And when it hears from the daemon.
+        until("it says that it is the old one", |d| {
+            d.known().bar.is_some_and(|bar| bar.text == w::UPDATED)
+        });
         wait_for("gone 4");
         tell("code 5", &ask());
         wait_for("seen 5");

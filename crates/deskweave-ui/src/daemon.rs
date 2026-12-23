@@ -5,11 +5,11 @@ use deskweave_ui::words as w;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::{net::UnixStream, process::CommandExt};
+use std::os::unix::{fs::MetadataExt, net::UnixStream, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -267,6 +267,19 @@ fn beside() -> io::Result<PathBuf> {
     Ok(me.canonicalize().unwrap_or(me).with_file_name("deskweaved"))
 }
 
+/// Whether an update has put another file where this program was started from, or taken it away. The first
+/// call remembers which file it is.
+pub fn was_replaced() -> bool {
+    static FIRST: OnceLock<(PathBuf, Option<(u64, u64)>)> = OnceLock::new();
+    let which = |path: &Path| path.metadata().ok().map(|file| (file.dev(), file.ino()));
+    let (me, first) = FIRST.get_or_init(|| {
+        let me = std::env::current_exe().unwrap_or_default();
+        let first = which(&me);
+        (me, first)
+    });
+    first.is_some() && which(me) != *first
+}
+
 /// Starts that daemon, and waits until it answers.
 fn begin(child: &mut Option<Child>) -> Result<(), Away> {
     let program = beside().map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
@@ -381,8 +394,11 @@ mod tests {
         const AGAIN: &str = "DESKWEAVE_TEST_REPLACED";
         let me = std::env::current_exe().expect("a path");
         if std::env::var_os(AGAIN).is_some() {
+            assert!(!was_replaced() && !was_replaced());
             std::fs::remove_file(&me).expect("removed");
+            assert!(was_replaced(), "it is gone");
             std::fs::write(&me, "the new one").expect("written");
+            assert!(was_replaced(), "it is another one");
             assert_eq!(beside().expect("a path"), me.with_file_name("deskweaved"));
             return;
         }

@@ -38,7 +38,8 @@ Three downloads. Their names are the same in every release, so a link to the new
   such a package, and that 22.04 may open it as an archive.
 - **After an update on Linux the old daemon goes on running,** so no transfer breaks off. The new window says "Another version of Weave still runs",
   with the button "Start again". That exists already. If the old window is still open, the new one only brings that one to the front, so it has to be
-  closed first.
+  closed first. It says so itself: "Weave was updated. Close this window and open it again." It looks whether its file is another one when it hears
+  from the daemon or gets the focus.
 - **What stays after removing:** settings, keys and paired devices; a package must not touch anybody's home folder. The page names the folders. It
   also says: first turn off "When you log in" and forget the devices, which takes the entries out of the file manager's menu.
 
