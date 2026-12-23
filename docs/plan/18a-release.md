@@ -235,7 +235,8 @@ that belongs to the owner of the computer. The window already names the firewall
   "Start again"; after a press on it the daemon answers with the new version. (Changing the number in a finished program does not work: tried.)
   `try-package.sh` does it by itself when the higher version is another build.
 - **`scripts/try-mac-image.sh <image> <processors>`, on each Mac:** open the image, copy the app; the signature is whole, with the hardened runtime;
-  both kinds of processor are in each program; it starts, the daemon answers, and it ends. From the image itself it starts no daemon. The press on
+  both kinds of processor are in each program; it starts, the daemon answers, and it ends. From the image itself it starts no daemon. No program
+  may contain the path of a home folder other than GitHub's. The press on
   "Quit Weave" is tried on Linux, with a real window and a real daemon.
 - **Not possible on GitHub:** the last step after the warning of macOS, which needs a password; macOS 13, 14 and 27, which GitHub does not offer. All
   before that was seen there, on 15.8 and 26.7, and stands in `docs/install.md`.
