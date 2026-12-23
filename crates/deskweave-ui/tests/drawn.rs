@@ -1247,6 +1247,11 @@ fn a_field_hands_over_its_text_before_the_press() {
             .dispatch_event(WindowEvent::KeyReleased { text });
         assert!(heard.borrow()[0].contains("xy"), "{}", c.what);
         assert_eq!(heard.take()[1..], ["Close "]);
+        // The desktop closes it, for example with Alt+F4.
+        let c = half("edit");
+        let heard = c.heard();
+        deskweave_ui::end_typing(&c.app);
+        assert!(heard.take()[0].contains("xy"), "{}", c.what);
         let c = half("not-found");
         let heard = elsewhere(&c);
         let again = c.buttons().into_iter().find(|b| b.0 == "Try again");

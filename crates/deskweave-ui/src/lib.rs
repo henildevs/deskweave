@@ -130,6 +130,13 @@ pub fn ask_who_is_under(app: &App) {
     drag.set_turn(drag.get_turn().wrapping_add(1) & i32::MAX);
 }
 
+/// The window is about to close: a name that is still being typed counts, as after a press on Close.
+pub fn end_typing(app: &App) {
+    let window = app.global::<Do>();
+    window.set_downs(window.get_downs().wrapping_add(1));
+    slint::platform::update_timers_and_animations(); // lets the field hear of it
+}
+
 pub fn show(app: &App, view: state::View) {
     let turned = app.get_turn() != view.turn;
     app.set_turn(view.turn.into());

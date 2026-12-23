@@ -10,7 +10,8 @@ mod real;
 
 use answers::{EDGES, TONES, entries, entry};
 use daemon::{Answers, Away, News, No, Steps};
-use deskweave_ui::{App, Do, Drag, Look, ask_who_is_under, show, state::*, window, words as w};
+use deskweave_ui::{App, Do, Drag, Look, ask_who_is_under, end_typing, show};
+use deskweave_ui::{state::*, window, words as w};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
@@ -279,7 +280,12 @@ fn open() -> Result<App, slint::PlatformError> {
         }
         EventResult::Propagate
     });
-    app.window().on_close_requested(|| {
+    let weak = app.as_weak();
+    // Alt+F4, or the menu of the desktop.
+    app.window().on_close_requested(move || {
+        if let Some(app) = weak.upgrade() {
+            end_typing(&app);
+        }
         quit();
         slint::CloseRequestResponse::HideWindow
     });
