@@ -23,7 +23,7 @@ jobs:
             pipewire libgl1-mesa-dri adwaita-icon-theme fonts-dejavu-core > apt.log 2>&1 || { tail -30 apt.log; exit 1; }
           dpkg-query -W gnome-shell libmutter-14-0 nautilus libei1 xwayland libgtk-4-1
       - name: Try
-        run: exec ./run.sh
+        run: exec sh ./run.sh
       - name: Pictures and full logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

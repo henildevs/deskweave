@@ -7,4 +7,4 @@ mkdir -m 700 /tmp/try/run
 echo one > /tmp/try/from/drag-me.txt
 export HOME=/tmp/try/home XDG_RUNTIME_DIR=/tmp/try/run XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME
 unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XAUTHORITY || true
-exec timeout 420 dbus-run-session -- /usr/bin/python3 -u "$(dirname "$0")/try.py"
+exec timeout 690 dbus-run-session -- /usr/bin/python3 -u "$(dirname "$0")/try.py"

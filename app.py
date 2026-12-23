@@ -19,10 +19,13 @@ win.set_titlebar(Gtk.HeaderBar())
 label = Gtk.Label(label=role, hexpand=True, vexpand=True)
 win.set_child(label)
 
-if role == "source":
-    files = Gdk.FileList.new_from_list([Gio.File.new_for_path(path)])
+if role != "target":
+    if role == "text":
+        content = GObject.Value(str, "only words")
+    else:
+        content = GObject.Value(Gdk.FileList, Gdk.FileList.new_from_list([Gio.File.new_for_path(path)]))
     drag = Gtk.DragSource(actions=Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
-    drag.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(GObject.Value(Gdk.FileList, files)))
+    drag.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(content))
     drag.connect("drag-begin", lambda *_: say("drag-begin"))
 
     def cancelled(_source, _drag, reason):
@@ -33,12 +36,13 @@ if role == "source":
     drag.connect("drag-end", lambda _s, _d, delete: say("drag-end delete=%s" % delete))
     label.add_controller(drag)
 else:
-    drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+    drop = Gtk.DropTarget.new(GObject.TYPE_INVALID, Gdk.DragAction.COPY)
+    drop.set_gtypes([Gdk.FileList, GObject.TYPE_STRING])
     drop.connect("enter", lambda *_: (say("enter"), Gdk.DragAction.COPY)[1])
     drop.connect("leave", lambda *_: say("leave"))
 
     def dropped(_target, value, _x, _y):
-        say("DROP", ",".join(f.get_basename() for f in value.get_files()))
+        say("DROP", value if isinstance(value, str) else ",".join(f.get_basename() for f in value.get_files()))
         return True
 
     drop.connect("drop", dropped)
@@ -50,5 +54,9 @@ else:
 
 win.connect("close-request", lambda *_: loop.quit())
 win.present()
+if role == "x11":
+    gi.require_version("GdkX11", "4.0")
+    from gi.repository import GdkX11  # noqa: F401
+    say("xid %#x" % win.get_surface().get_xid())
 say("shown")
 loop.run()

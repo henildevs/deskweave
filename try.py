@@ -7,8 +7,10 @@ interface behind the portal. Escape comes from a second RemoteDesktop session, t
 import ctypes as C
 import json
 import os
+import statistics
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -58,6 +60,7 @@ ei.ei_device_has_capability.argtypes = [C.c_void_p, C.c_int]
 ei.ei_device_has_capability.restype = C.c_bool
 ei.ei_device_start_emulating.argtypes = [C.c_void_p, C.c_uint32]
 ei.ei_device_keyboard_key.argtypes = [C.c_void_p, C.c_uint32, C.c_bool]
+ei.ei_device_pointer_motion.argtypes = [C.c_void_p, C.c_double, C.c_double]
 ei.ei_device_frame.argtypes = [C.c_void_p, C.c_uint64]
 POINTER, KEYBOARD, BUTTON = 1, 4, 32
 
@@ -68,7 +71,7 @@ class Ei:
         self.ctx = (ei.ei_new_sender if sender else ei.ei_new_receiver)(None)
         ei.ei_configure_name(self.ctx, b"try")
         assert ei.ei_setup_backend_fd(self.ctx, fd) == 0
-        self.keyboard = None
+        self.keyboard = self.pointer = None
         self.seen = []
 
     def dispatch(self):
@@ -76,13 +79,16 @@ class Ei:
         while ev := ei.ei_get_event(self.ctx):
             kind = ei.ei_event_get_type(ev)
             if kind == 3:  # seat added
-                caps = [KEYBOARD] if self.sender else [KEYBOARD, POINTER, BUTTON]
+                caps = [KEYBOARD, POINTER] if self.sender else [KEYBOARD, POINTER, BUTTON]
                 ei.ei_seat_bind_capabilities(ei.ei_event_get_seat(ev), *[C.c_int(c) for c in caps], C.c_void_p(None))
             elif kind == 8 and self.sender:  # device resumed
                 device = ei.ei_event_get_device(ev)
                 if ei.ei_device_has_capability(device, KEYBOARD):
                     self.keyboard = ei.ei_device_ref(device)
                     ei.ei_device_start_emulating(self.keyboard, 1)
+                elif ei.ei_device_has_capability(device, POINTER):
+                    self.pointer = ei.ei_device_ref(device)
+                    ei.ei_device_start_emulating(self.pointer, 1)
             elif kind == 300:
                 self.seen.append("motion")
             elif kind == 500:
@@ -96,6 +102,10 @@ class Ei:
             elif kind == 2:
                 log("  libei: disconnected")
             ei.ei_event_unref(ev)
+
+    def step(self, dx):
+        ei.ei_device_pointer_motion(self.pointer, dx, 0.0)
+        ei.ei_device_frame(self.pointer, ei.ei_now(self.ctx))
 
     def escape(self):
         for down in (True, False):
@@ -169,12 +179,12 @@ shell = subprocess.Popen(
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 
 
-def call(name, path, iface, method, sig=None, args=(), fds=False):
+def call(name, path, iface, method, sig=None, args=(), fds=False, on=None):
     v = GLib.Variant(sig, args) if sig else None
     if fds:
-        res, fdl = bus.call_with_unix_fd_list_sync(name, path, iface, method, v, None, 0, 10000, None, None)
+        res, fdl = (on or bus).call_with_unix_fd_list_sync(name, path, iface, method, v, None, 0, 10000, None, None)
         return fdl.get(res.unpack()[0])
-    return bus.call_sync(name, path, iface, method, v, None, 0, 10000, None).unpack()
+    return (on or bus).call_sync(name, path, iface, method, v, None, 0, 10000, None).unpack()
 
 
 def js(code):
@@ -213,15 +223,43 @@ class Mouse:
     IFACE = "org.gnome.Mutter.RemoteDesktop.Session"
 
     def __init__(self):
+        flags = Gio.DBusConnectionFlags
+        self.bus = Gio.DBusConnection.new_for_address_sync(
+            os.environ["DBUS_SESSION_BUS_ADDRESS"],
+            flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None)
+        self.pushing, self.sent = False, 0
         self.path = call("org.gnome.Mutter.RemoteDesktop", "/org/gnome/Mutter/RemoteDesktop",
-                         "org.gnome.Mutter.RemoteDesktop", "CreateSession")[0]
+                         "org.gnome.Mutter.RemoteDesktop", "CreateSession", on=self.bus)[0]
         self.do("Start")
 
     def do(self, method, sig=None, args=(), fds=False):
-        return call("org.gnome.Mutter.RemoteDesktop", self.path, self.IFACE, method, sig, args, fds)
+        return call("org.gnome.Mutter.RemoteDesktop", self.path, self.IFACE, method, sig, args, fds, self.bus)
 
     def by(self, dx, dy):
         self.do("NotifyPointerMotionRelative", "(dd)", (dx, dy))
+
+    def keep_pushing(self):
+        """From a thread of its own: outward, 4 px every 2 ms, until stop()."""
+        def work():
+            due = time.monotonic()
+            while self.pushing:
+                self.by(4, 0)
+                self.sent += 1
+                due = max(due + 0.002, time.monotonic() - 0.002)
+                time.sleep(max(0, due - time.monotonic()))
+        self.pushing = True
+        self.thread = threading.Thread(target=work, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        if self.pushing:
+            self.pushing = False
+            self.thread.join()
+
+    def alt(self, down):
+        log("hand: Alt", "down" if down else "up")
+        self.do("NotifyKeyboardKeycode", "(ub)", (56, down))
+        pump(0.05)
 
     def where(self):
         return js("global.get_pointer()")
@@ -271,11 +309,12 @@ class Edge:
     def do(self, method, sig=None, args=(), fds=False):
         return call("org.gnome.Mutter.InputCapture", self.path, self.IFACE, method, sig, args, fds)
 
-    def release(self):
+    def release(self, inside=1, quiet=False):
         x, y = self.at
-        self.do("Release", "(a{sv})", ({"cursor_position": GLib.Variant("(dd)", (x - 1, y))},))
-        self.active = False
-        log("capture: Release, the pointer is at", mouse.where())
+        self.active = False  # before the call: an Activated may come with its answer
+        self.do("Release", "(a{sv})", ({"cursor_position": GLib.Variant("(dd)", (x - inside, y))},))
+        if not quiet:
+            log("capture: Release, the pointer is at", mouse.where())
 
     def push(self, must=True):
         """Moves outward until the capture starts."""
@@ -338,20 +377,23 @@ def middle(title):
     return x + w // 2, y + 30 + h // 2
 
 
-def start_drag():
-    mouse.to(*middle("source"))
-    n = source.count("drag-begin")
+def start_drag(app=None, ready=has_file):
+    app = app or source
+    mouse.to(*middle(app.name))
+    n = app.count("drag-begin")
     mouse.button(True)
     for _ in range(6):
         mouse.by(8, 0)
         pump(0.02)
-    wait("drag-begin", lambda: source.count("drag-begin") > n)
-    wait("the list", lambda: has_file(lister.ask(quiet=True)), 2, must=False)
+    wait("drag-begin", lambda: app.count("drag-begin") > n)
+    wait("the list", lambda: ready(lister.ask(quiet=True)), 2, must=False)
 
 
-def escape_and_wait(limit=1.0):
+def escape_and_wait(limit=1.0, step=0):
     """Sends Escape; milliseconds until the list is refused, or None."""
     start = time.monotonic()
+    if step:
+        hand.step(step)
     hand.escape()
     log("Escape sent through libei")
     while time.monotonic() < start + limit:
@@ -370,12 +412,14 @@ def scene(name):
 
 def clean():
     """Nothing held, no capture, no drag."""
+    mouse.stop()
+    pump(0.05)
     if edge.active:
         edge.release()
     if mouse.where()[2] & 256:
         mouse.button(False)
     hand.escape()
-    pump(0.3)
+    pump(0.15)
 
 
 def run(name, what):
@@ -414,67 +458,131 @@ def s1():
     answer("2d", "after the drop the list is refused", lister.ask() is None)
 
 
-def s2():
+def hang(app, word, times):
+    """Today's program: let go during the push, nothing else. 0.6 s later it gives the input back."""
+    seen = dict.fromkeys(("activated", "release to capture", "source not told", "still offered", "over target",
+                          "dropped by next click"), 0)
+    for _ in range(times):
+        start_drag(app, lambda r: r != "timeout")
+        ends, n = app.count("drag-end"), edge.activated
+        edge.ei.seen.clear()
+        seen["activated"] += edge.push(must=False)
+        pump(0.05)
+        if word == "file":
+            has = has_file(lister.ask())
+        mouse.button(False)
+        seen["release to capture"] += "release" in edge.ei.seen
+        pump(0.6)
+        seen["source not told"] += app.count("drag-end") == ends
+        edge.release()
+        pump(0.1)
+        seen["still offered"] += lister.ask("TARGETS") is not None
+        enters, drops = target.count("enter"), target.count("DROP")
+        mouse.to(*middle("target"))
+        pump(0.1)
+        seen["over target"] += target.count("enter") > enters
+        mouse.button(True)
+        mouse.button(False)
+        seen["dropped by next click"] += wait("drop", lambda: target.count("DROP") > drops, 1, must=False)
+        clean()
+    if word == "file":
+        answer("2b", "list readable while the capture is active", has)
+    answer("4" + word[0], "let go during the push, %s drag, %d times" % (word, times), seen)
+
+
+def s2x():
+    """The times of an answer; what a text and a program under XWayland answer."""
     start_drag()
-    edge.ei.seen.clear()
-    ok = edge.push(must=False)
-    answer("1a", "Activated comes during the drag of a file", ok)
-    pump(0.1)
-    answer("2b", "list readable while the capture is active", has_file(lister.ask()))
-    ends = source.count("drag-end")
-    mouse.button(False)
-    got = wait("release", lambda: "release" in edge.ei.seen, 1, must=False)
-    answer("1b", "the release of the button comes to the capture", got)
-    pump(0.3)
-    answer("1c", "the drag at home does not see that release (it hangs)", source.count("drag-end") == ends)
-    edge.release()
-    pump(0.2)
-    answer("K2", "without Escape: list still readable with no button held", has_file(lister.ask()))
+    for where in ("at home", "while captured"):
+        ms = []
+        for _ in range(50):
+            begin = time.monotonic()
+            assert has_file(lister.ask(quiet=True))
+            ms.append((time.monotonic() - begin) * 1000)
+        answer("2t", "answer time %s, 50 times" % where,
+               "median %.1f max %.1f ms" % (statistics.median(ms), max(ms)))
+        if where == "at home":
+            edge.push()
+    clean()
+    start_drag(text, lambda r: r != "timeout")
+    answer("2w", "a text drag: TARGETS", lister.ask("TARGETS"))
+    answer("2u", "a text drag: text/uri-list is refused", lister.ask() is None)
+    clean()
+
+
+def who():
+    owner = lister.d.get_selection_owner(lister.xdnd)
+    if owner == X.NONE:
+        return "nobody"
+    xid = int(next(line for line in x11.lines if line.startswith("xid")).split()[1], 16)
+    return "the program" if owner.id >> 21 == xid >> 21 else "not the program (%#x)" % owner.id
+
+
+def s2y():
+    place("x11", 60, 420)
+    start_drag(x11)
+    answer("2x", "program under XWayland, during its drag: owner", who())
+    lister.ask()
     mouse.to(*middle("target"))
+    pump(0.2)
     n = target.count("DROP")
-    mouse.button(True)
     mouse.button(False)
-    ok = wait("drop", lambda: target.count("DROP") > n, 1.5, must=False)
-    answer("K3", "without Escape: the next click at home drops the file", ok)
+    answer("2X", "  dropped on the Wayland window", wait("drop", lambda: target.count("DROP") > n, 2, must=False))
+    pump(1)
+    answer("2y", "  1 s after the drop: owner", who())
+    answer("2Y", "  1 s after the drop: the old list is still answered", has_file(lister.ask()))
+    start_drag(x11)
+    hand.escape()
+    pump(1)
+    answer("2z", "  1 s after Escape: owner", who())
+    answer("2Z", "  1 s after Escape: the old list is still answered", has_file(lister.ask()))
+    mouse.button(False)
+    clean()
+    start_drag()
+    answer("2v", "  then a drag of a Wayland program: owner", who())
+    lister.ask()
+    clean()
+    answer("2V", "  and after that: owner", who())
 
 
-def crossing(pushing, disable):
-    """The order of the plan. `pushing`: the hand goes on moving outward meanwhile."""
+def s9():
+    """Escape while Alt is held."""
+    focus = "global.display.focus_window && global.display.focus_window.title"
+    for at_edge in (False, True):
+        start_drag()
+        if at_edge:
+            edge.push()
+            pump(0.1)
+            edge.release()
+        mouse.alt(True)
+        before = js(focus)
+        ms = escape_and_wait(0.5)
+        pump(0.2)
+        after = js(focus)
+        shot("alt-%s" % at_edge)
+        mouse.alt(False)
+        answer("5" + "ab"[at_edge], "Alt held%s, then Escape" % (", after Release" if at_edge else ""),
+               "drag ended: %s; focus %s -> %s" % (ms is not None, before, after))
+        clean()
+
+
+def s3():
+    """The order of the plan, the hand rests between Release and Escape."""
     start_drag()
     edge.push()
     pump(0.1)
-    lister.ask()
     cancels, drops, n = source.count("drag-cancel"), target.count("DROP"), edge.activated
-    edge.ei.seen.clear()
     edge.release()
-    if disable:
-        edge.do("Disable")
-        log("capture: Disable")
-    if pushing:
-        for _ in range(3):
-            mouse.by(20, 0)
-        pump(0.02)
     ms = escape_and_wait()
     pump(0.1)
-    key = ("d" if disable else "") + ("p" if pushing else "")
-    answer("3a" + key, "Escape%s%s: the list is refused after" % (
-        " while the hand pushes on" if pushing else "", ", capture disabled" if disable else ""),
-        "%.1f ms" % ms if ms is not None else "NEVER")
-    answer("3b" + key, "the source is told that the drag was cancelled", source.count("drag-cancel") > cancels)
-    if pushing and not disable:
-        answer("3e", "the capture came back before Escape, and got the Escape",
-               edge.activated > n and "key press" in edge.ei.seen)
-        return
-    if disable:
-        edge.do("Enable")
-        log("capture: Enable")
+    answer("3a", "hand at rest: Escape after Release, the list is refused after", "%.1f ms" % ms if ms else "NEVER")
+    answer("3b", "the source is told that the drag was cancelled", source.count("drag-cancel") > cancels)
     edge.ei.seen.clear()
-    again = edge.push(must=False)
-    answer("3c" + key, "the next motion outward activates again, button still held", again)
+    answer("3c", "the next motion outward activates again, button still held", edge.push(must=False))
     pump(0.05)
     mouse.button(False)
     got = wait("release", lambda: "release" in edge.ei.seen, 1, must=False)
-    answer("3d" + key, "the release comes to the capture then", got)
+    answer("3d", "the release comes to the capture then", got)
     edge.release()
     pump(0.1)
     clicks = target.count("click-released")
@@ -483,8 +591,79 @@ def crossing(pushing, disable):
     mouse.button(True)
     mouse.button(False)
     ok = wait("click", lambda: target.count("click-released") > clicks, 1, must=False)
-    answer("3f" + key, "back home: no drop, and the first click works",
+    answer("3f", "back home: no drop, and the first click works",
            "drops=%d click=%s" % (target.count("DROP") - drops, ok))
+
+
+def rate(key, what, times, order):
+    """The hand pushes outward every 2 ms all the time, also between Release and Escape."""
+    ended, to_capture, again, let_go, cancelled = [], 0, 0, 0, 0
+    speed = []
+    for i in range(times):
+        log("-- %s, %d of %d" % (key, i + 1, times))
+        start_drag()
+        cancels, n, sent, begun = source.count("drag-cancel"), edge.activated, mouse.sent, time.monotonic()
+        mouse.keep_pushing()
+        wait("Activated", lambda: edge.activated > n)
+        pump(0.15)  # the push has to last that long
+        edge.ei.seen.clear()
+        ms = order()
+        speed.append((mouse.sent - sent) / (time.monotonic() - begun))
+        to_capture += "key press" in edge.ei.seen
+        if ms is not None:
+            ended.append(ms)
+            pump(0.02)
+            cancelled += source.count("drag-cancel") > cancels
+            again += wait("Activated again", lambda: edge.active, 1.5, must=False)
+        edge.ei.seen.clear()
+        mouse.stop()
+        mouse.button(False)
+        let_go += ms is not None and wait("release", lambda: "release" in edge.ei.seen, 1, must=False)
+        clean()
+        if lister.ask(quiet=True) is not None:
+            log("the drag is still there after cleaning up")
+    times_ms = "median %.1f max %.1f ms" % (statistics.median(ended), max(ended)) if ended else "-"
+    answer(key, what, "ended %d/%d (%s), Escape went to the capture %d/%d, source cancelled %d, crossed again %d, "
+           "release came %d; %d motions/s" % (len(ended), times, times_ms, to_capture, times, cancelled, again, let_go,
+                                              statistics.mean(speed)))
+
+
+def plain_order(inside=1, step=0):
+    def order():
+        edge.release(inside, quiet=True)
+        return escape_and_wait(0.3, step)
+    return order
+
+
+def no_escape():
+    edge.release(quiet=True)
+    end = time.monotonic() + 0.3
+    start = time.monotonic()
+    while time.monotonic() < end:
+        if lister.ask(quiet=True) is None:
+            return (time.monotonic() - start) * 1000
+    return None
+
+
+def disabled():
+    edge.active = False
+    edge.do("Disable")
+    ms = escape_and_wait(0.3)
+    edge.do("Enable")
+    return ms
+
+
+def three_tries():
+    """The plan: at most three Escapes in 300 ms, each after a Release."""
+    start = time.monotonic()
+    for _ in range(3):
+        edge.release(quiet=True)
+        if escape_and_wait(0.1) is not None:
+            return (time.monotonic() - start) * 1000
+        wait("Activated", lambda: edge.active, 0.05, must=False)
+        if not edge.active:
+            break
+    return None
 
 
 def s4():
@@ -527,8 +706,7 @@ def window_drag(at_edge, end):
     if at_edge:
         edge.ei.seen.clear()
         edge.push()
-        answer("4a", "a window: Activated comes during its drag", True)
-        answer("4b", "a window: XdndSelection is refused", lister.ask() is None)
+        answer("4b", "a window: Activated comes, XdndSelection is refused", lister.ask() is None)
         mouse.button(False)
         got = wait("release", lambda: "release" in edge.ei.seen, 1, must=False)
         answer("4c", "a window: the release goes to the capture", got)
@@ -588,14 +766,19 @@ try:
     call("org.gnome.Shell", "/org/gnome/Shell", "org.freedesktop.DBus.Properties", "Set", "(ssv)",
          ("org.gnome.Shell", "OverviewActive", GLib.Variant("b", False)))
     env = dict(os.environ, WAYLAND_DISPLAY="wayland-try", GDK_BACKEND="wayland", GSK_RENDERER="cairo")
-    x11 = js("imports.gi.GLib.getenv('DISPLAY')")
+    x11_name = js("imports.gi.GLib.getenv('DISPLAY')")
     os.environ["XAUTHORITY"] = js("imports.gi.GLib.getenv('XAUTHORITY')") or ""
-    log("XWayland is", x11)
-    lister = List(x11)
+    log("XWayland is", x11_name)
+    lister = List(x11_name)
     source = App("source", ["/usr/bin/python3", HERE + "/app.py", "source", FILE], env)
     target = App("target", ["/usr/bin/python3", HERE + "/app.py", "target", FILE], env)
-    wait("the windows", lambda: frame("source") and frame("target"), 40)
+    text = App("text", ["/usr/bin/python3", HERE + "/app.py", "text", FILE], env)
+    x11 = App("x11", ["/usr/bin/python3", HERE + "/app.py", "x11", FILE],
+              dict(env, GDK_BACKEND="x11", DISPLAY=x11_name, XAUTHORITY=os.environ["XAUTHORITY"]))
+    wait("the windows", lambda: all(frame(app.name) for app in apps), 40)
     pump(1)
+    place("text", 440, 20)
+    place("x11", 60, 420)
     place("source", 60, 60)
     place("target", 640, 300)
     log("frames:", frame("source"), frame("target"))
@@ -603,23 +786,34 @@ try:
     second = Mouse()
     hand = Ei(second.do("ConnectToEIS", "(a{sv})", ({},), fds=True), sender=True)
     eis.append(hand)
-    wait("a keyboard to send Escape with", lambda: hand.keyboard)
+    wait("a keyboard to send Escape with", lambda: hand.keyboard and hand.pointer)
     edge = Edge()
     shot("start")
 
     run("s0 nothing is dragged", s0)
     run("s1 an ordinary drag and drop", s1)
-    run("s2 let go at the edge, no Escape", s2)
-    run("s3 the order of the plan", lambda: crossing(False, False))
-    run("s4 the same without Escape", s4)
-    run("s5 Escape while captured", s5)
-    run("s3p the hand pushes on", lambda: crossing(True, False))
-    run("s3dp pushes on, capture disabled meanwhile", lambda: crossing(True, True))
     run("s6 a window at the edge", s6)
-    place("target", 640, 300)
+    run("s6 again", s6)
+    run("s6 again", s6)
     run("s7 a window, let go elsewhere", s7)
     run("s8 a window at the edge, then Escape", s8)
     place("target", 640, 300)
+    run("s2f a file, let go at the edge", lambda: hang(source, "file", 5))
+    run("s2t a text, let go at the edge", lambda: hang(text, "text", 5))
+    run("s3 the order of the plan", s3)
+    run("s4 the same without Escape", s4)
+    run("s5 Escape while captured", s5)
+    run("r1 Release, Escape", lambda: rate("3r1", "pushing on: Release, Escape", 20, plain_order()))
+    run("r0 Release, no Escape", lambda: rate("3r0", "pushing on: Release, no Escape (counter-check)", 5, no_escape))
+    run("r2 Release, step, Escape", lambda: rate("3r2", "pushing on: Release, 100 px inward + Escape on one socket",
+                                                 20, plain_order(step=-100.0)))
+    run("r3 Release far inside, Escape", lambda: rate("3r3", "pushing on: Release 200 px inside, Escape", 20,
+                                                      plain_order(inside=200)))
+    run("r4 Disable, Escape, Enable", lambda: rate("3r4", "pushing on: Disable, Escape, Enable", 20, disabled))
+    run("r5 three tries", lambda: rate("3r5", "pushing on: Release and Escape, up to 3 times", 20, three_tries))
+    run("s2x answers", s2x)
+    run("s2y XWayland", s2y)
+    run("s9 Alt", s9)
 
     scene("Nautilus")
     env2 = {k: v for k, v in env.items() if k != "GSK_RENDERER"}
