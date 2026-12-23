@@ -22,7 +22,8 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
 | 2 (later) | Apple-silicon macOS, Linux arm64 | Should mostly just build |
 | 2 (later) | Browser page for iPhone and others | Late milestone |
-| Not planned | Windows, native iOS app | |
+| 3 (later) | Windows 10 and 11 (`x86_64-pc-windows-msvc`) | Roadmap 19 |
+| Not planned | Native iOS app | |
 
 Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
 
@@ -296,7 +297,8 @@ unless the plan says so.
 
 ## 11. Licence
 
-GPL-3.0-only, because we may copy from TwinDesk (GPL-3.0-only). Every source file starts with
+GPL-3.0-only, because parts still derive from TwinDesk (GPL-3.0-only) and we link the Lan Mouse
+libraries. New code is our own (`AGENTS.md`, issue #59). Every source file starts with
 `// SPDX-License-Identifier: GPL-3.0-only`. `deny.toml` keeps every dependency on a licence
 compatible with that. The window's font is under the SIL Open Font License; its source and licence
 stand in `crates/deskweave-ui/ui/font-license.txt`, which must go along with every package. `vendor/`
