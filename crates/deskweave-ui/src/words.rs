@@ -154,15 +154,25 @@ pub fn phone_steps(me: &str) -> [(&'static str, String); 3] {
 /// A name as it is shown. The daemon has cleaned it already; what turns the direction of a text and
 /// what breaks a line does no harm here either.
 pub fn shown(name: &str) -> String {
-    let name: String = name
+    let name = clean(name);
+    if name.is_empty() {
+        NO_NAME.into()
+    } else {
+        name
+    }
+}
+
+/// One line of another device's text, made safe as above. Empty if nobody would see anything of it.
+pub fn clean(line: &str) -> String {
+    let line: String = line
         .chars()
         .filter(|c| !matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
         .map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c })
         .collect();
-    if name.chars().all(draws_nothing) {
-        NO_NAME.into()
+    if line.chars().all(draws_nothing) {
+        String::new()
     } else {
-        name
+        line
     }
 }
 
@@ -180,14 +190,16 @@ fn apart(name: &str) -> String {
     format!("\u{2068}{}\u{2069}", shown(name))
 }
 
-/// The name of a device that nobody has checked yet. The quotes show where it ends, so that it cannot
-/// say something in our place.
-fn stranger(name: &str) -> String {
-    let name: String = name
-        .chars()
+/// The name of a device that nobody has checked yet, or a button of a message. The quotes show where
+/// it ends, so that it cannot say something in our place.
+pub fn stranger(name: &str) -> String {
+    format!("“{}”", apart(&unquoted(name)))
+}
+
+pub fn unquoted(name: &str) -> String {
+    name.chars()
         .filter(|c| !matches!(c, '“'..='‟' | '❝' | '❞' | '＂'))
-        .collect();
-    format!("“{}”", apart(&name))
+        .collect()
 }
 
 /// A name that is a thing gets its article: "the MacBook", but "Asha’s laptop" and "The old one".
@@ -452,6 +464,26 @@ pub fn size(bytes: u64) -> String {
 // This computer
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
+/// Who a message is from, in our words: its title and text can pretend to be anybody.
+pub fn from(app: &str, device: &str) -> String {
+    let app = if app.is_empty() {
+        A_MESSAGE.into()
+    } else {
+        apart(&file(app))
+    };
+    format!("{app} on {}", apart(device))
+}
+pub const MESSAGES: &str = "Last notification";
+pub const A_MESSAGE: &str = "A notification";
+pub const OPEN: &str = "Open";
+pub const YOUR_ANSWER: &str = "Your answer";
+pub const SEND_IT: &str = "Send";
+pub const REMOVE: &str = "Remove";
+pub const ANSWERED: &str = "Your answer is on its way.";
+pub const CHANGED: &str = "Too late: this has changed meanwhile. Nothing was done.";
+pub const DONE_BUT: &str = "Done. Your answer is still here.";
+pub const NOT_NOW: &str = "The other device does not take this right now. Nothing was done.";
+pub const IS_GONE: &str = "This message is gone";
 pub const COPIED: &str = "Last copied";
 pub const TEXT: &str = "Text";
 pub const HIDDEN: &str = "Something secret";

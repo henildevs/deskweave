@@ -64,6 +64,20 @@ pub fn other() -> Other {
     }
 }
 
+fn message(from: &str) -> Message {
+    Message {
+        device: "phone".into(),
+        n: 1,
+        version: "9f3c2a7b1d5e6f80".into(),
+        app: "Messages".into(),
+        title: from.into(),
+        text: "Do we still meet tomorrow at eight? I would like to bring somebody along.".into(),
+        buttons: vec!["Mark as read".into(), "Mute".into()],
+        can_reply: true,
+        ..Message::default()
+    }
+}
+
 pub fn sending(part: f32) -> Sending {
     let files = [
         ("Holiday photos.zip", 48_000_000),
@@ -112,6 +126,8 @@ pub const NAMES: &[&str] = &[
     "device",
     "device-left",
     "phone",
+    "messages",
+    "message",
     "not-here",
     "working",
     "half",
@@ -247,6 +263,15 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         "device" => mac(),
         "device-left" => Open::Device("imac".into()),
         "phone" => Open::Device("phone".into()),
+        "messages" => {
+            let phone = known.devices.iter_mut().find(|d| d.id == "phone")?;
+            phone.message = Some(message(it));
+            Open::Device("phone".into())
+        }
+        "message" => Open::Message(Message {
+            typed: "Yes, at eight. I bring the cake, you bring the coffee, as we said.".into(),
+            ..message(it)
+        }),
         "not-here" => Open::Device("kitchen".into()),
         "working" => {
             known.devices[0].choices[0].1 = Switch::Working;

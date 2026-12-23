@@ -11,11 +11,16 @@ export component PartView inherits VerticalLayout {
     in property <length> title-size: narrow ? 23px : part.title.character-count > 34 ? 25px : 28px;
     // While connecting the buttons stand at the bottom, at the same height in both halves.
     in property <bool> pinned;
+    // Set here too: else Slint copies all of this to each place that sets them.
+    padding: 0px;
+    padding-top: self.padding;
     spacing: gap;
     alignment: pinned && part.presses.length == 0 ? start : stretch;
     VerticalLayout {
         alignment: start;
         spacing: 7px;
+        // Above the title: nothing that somebody else wrote stands before it.
+        if root.part.from != "": Words { text: root.part.from; ink: root.ink.second; font-weight: 600; wrap: word-wrap; }
         title := Words {
             text: root.part.title;
             ink: root.ink.text;
@@ -28,7 +33,14 @@ export component PartView inherits VerticalLayout {
             // Five lines, and six below: some signs are so wide that a name of 32 would push the buttons out.
             height: Math.min(self.preferred-height, 5.4 * self.font-size); low: self.preferred-height > self.height + 0.5px;
         }
-        if root.part.text != "": Words { text: root.part.text; ink: root.ink.second; wrap: word-wrap; height: Math.min(self.preferred-height, 120px); low: self.preferred-height > self.height + 0.5px; }
+        if root.part.text != "": Words {
+            text: root.part.text;
+            ink: root.ink.second;
+            wrap: word-wrap;
+            // Only the side of a device scrolls.
+            height: root.pinned ? Math.min(self.preferred-height, 120px) : self.preferred-height;
+            low: self.preferred-height > self.height + 0.5px;
+        }
     }
     if part.time > 0: Rectangle {
         height: 6px;
@@ -48,7 +60,17 @@ export component PartView inherits VerticalLayout {
     }
     if part.problem.title != "": ProblemView { problem: root.part.problem; ink: root.ink; }
     if part.send.text != "": Button { icon: Icons.send; once: true; press: root.part.send; ink: root.ink; }
+    if part.theirs.length > 0: FlexboxLayout {
+        spacing: 8px;
+        alignment: start;
+        for press in root.part.theirs: Button { press: press; ink: root.ink; }
+    }
     if part.lines.length > 0: Lines { lines: root.part.lines; ink: root.ink; }
+    if part.messages.length > 0: VerticalLayout {
+        spacing: 8px;
+        Words { text: Say.messages; ink: root.ink.text; font-weight: 650; }
+        Lines { lines: root.part.messages; ink: root.ink; }
+    }
     if part.copied.length > 0: VerticalLayout {
         spacing: 8px;
         Words { text: Say.copied; ink: root.ink.text; font-weight: 650; }
@@ -96,7 +118,8 @@ export component Side inherits Rectangle {
         y: root.below;
         height: parent.height - self.y;
         mouse-drag-pan-enabled: false;
-        PartView {
+        content-height: view.height;
+        view := PartView {
             width: scroll.width;
             // Else its rows would be squeezed before anything scrolls.
             y: 0;

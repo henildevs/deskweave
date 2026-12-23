@@ -284,6 +284,28 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("device", &[ALL, ("Send files", "Send ")]),
     ("device-left", &[ALL, ("Send files", "Send ")]),
     ("phone", &[ALL, ("Send files", "Send ")]),
+    (
+        "messages",
+        &[
+            ALL,
+            ("Send files", "Send "),
+            ("Open", "Message 9f3c2a7b1d5e6f80"),
+        ],
+    ),
+    (
+        "message",
+        &[
+            ALL,
+            ("Send", "Answer 9f3c2a7b1d5e6f80 reply"),
+            (
+                "“\u{2068}Mark as read\u{2069}”",
+                "Answer 9f3c2a7b1d5e6f80 1",
+            ),
+            ("“\u{2068}Mute\u{2069}”", "Answer 9f3c2a7b1d5e6f80 2"),
+            ("Remove", "Answer 9f3c2a7b1d5e6f80 dismiss"),
+            ("Back", "Open phone"),
+        ],
+    ),
     ("working", &[ALL, ("Send files", "Send ")]),
     ("half", &[ALL, ("Send files", "Send ")]),
     ("over-there", &[ALL, ("Send files", "Send ")]),
@@ -425,7 +447,7 @@ fn every_switch_and_icon_says_what_it_does() {
             .map(|l| l.state)
             .collect();
         let words = match name {
-            "phone" => &["notifications", "clipboard", "files"][..],
+            "phone" | "messages" => &["notifications", "clipboard", "files"][..],
             _ => &["control", "clipboard", "files", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
@@ -837,8 +859,9 @@ fn every_part_is_found() {
         let v = &c.view;
         let count = |kind: &str| c.any(kind).len();
         let both = |has: fn(&deskweave_ui::state::Part) -> usize| has(&v.left) + has(&v.right);
-        let groups =
-            |p: &deskweave_ui::state::Part| [p.lines.len(), p.received.len(), p.copied.len()];
+        let groups = |p: &deskweave_ui::state::Part| {
+            [&p.lines, &p.received, &p.copied, &p.messages].map(Vec::len)
+        };
         let lines = groups(&v.left).into_iter().chain(groups(&v.right));
         if c.scrolls() {
             assert!(count("LineView") <= lines.sum(), "{}", c.what);
@@ -860,7 +883,10 @@ fn every_part_is_found() {
         assert_eq!(count("Glass"), screens + shelf, "{}", c.what);
         let bar = usize::from(!v.bar.text.is_empty() || !v.bar.title.is_empty());
         assert_eq!(c.by_id("App::says").len(), bar, "{}", c.what);
-        let is_copied = |text: &str| v.right.copied.iter().any(|l| l.text == text);
+        let is_copied = |text: &str| {
+            let (copied, messages) = (&v.right.copied, &v.right.messages);
+            copied.iter().chain(messages).any(|l| l.text == text)
+        };
         // Everything that is said is drawn, whole.
         let texts: HashSet<String> = c
             .any("Words")
@@ -869,7 +895,7 @@ fn every_part_is_found() {
                 let text = e.accessible_label()?.to_string();
                 let about = e.accessible_description()?;
                 assert!(
-                    // Of a copied text the first lines are enough.
+                    // Of a copied text and of a message the first lines are enough.
                     text.is_empty() || !about.contains("low") || is_copied(&text),
                     "{}: “{text}” has no room for its lines",
                     c.what
@@ -902,6 +928,7 @@ fn every_part_is_found() {
             };
             let own = [
                 title,
+                &s.from,
                 &s.text,
                 &s.code,
                 left,

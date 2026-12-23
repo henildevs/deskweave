@@ -25,6 +25,7 @@ pub fn window() -> Result<App, slint::PlatformError> {
     say.set_close(words::CLOSE.into());
     say.set_undo(words::UNDO.into());
     say.set_example(words::EXAMPLE.into());
+    say.set_messages(words::MESSAGES.into());
     say.set_copied(words::COPIED.into());
     say.set_received(words::RECEIVED.into());
     say.set_places(list(words::PLACES));
@@ -142,9 +143,11 @@ pub fn show(app: &App, view: state::View) {
 fn part(old: Part, new: state::Part) -> Part {
     Part {
         lines: filled(old.lines, new.lines),
+        messages: filled(old.messages, new.messages),
         copied: filled(old.copied, new.copied),
         received: filled(old.received, new.received),
         files: filled(old.files, new.files),
+        theirs: filled(old.theirs, new.theirs),
         presses: filled(old.presses, new.presses),
         ..new.said
     }

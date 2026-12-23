@@ -324,22 +324,25 @@ component Choice inherits Pressable {
 }
 
 component Field inherits Rectangle {
+    in property <LineKind> kind: LineKind.name;
     in property <string> value;
+    // Of an answer: what sends it.
+    in property <Press> press;
     in property <Ink> ink;
-    // The address: as wide as its row, and Return looks again also when nothing was typed.
-    in property <bool> wide;
     in property <int> wanted;
     changed wanted => { input.focus(); }
+    // As wide as its row.
+    property <bool> wide: kind != LineKind.name;
     height: wide ? 28px : 25px;
     border-radius: 7px;
     background: ink.button;
     border-width: input.has-focus ? 2px : wide ? 1px : 0px;
     border-color: input.has-focus ? ink.main : ink.second;
-    if root.wide && input.text == "": Words { x: 11px; text: Say.example; ink: root.ink.second; vertical-alignment: center; }
-    changed value => { input.text = value; if (wide) { Do.typed = false; } }
+    if root.kind == LineKind.address && input.text == "": Words { x: 11px; text: Say.example; ink: root.ink.second; vertical-alignment: center; }
+    changed value => { input.text = value; if (kind == LineKind.address) { Do.typed = false; } }
     // A press elsewhere ends the typing, and so do the keys below. Another window does not: half a name is none.
     property <int> downs: Do.downs;
-    changed downs => { if (!wide) { done(); } }
+    changed downs => { if (kind == LineKind.name) { done(); } }
     // If the name is not taken, the field shows the old one again.
     function done() { if (input.text != value) { Do.act(Act.name, input.text); input.text = value; } }
     HorizontalLayout {
@@ -354,11 +357,19 @@ component Field inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
             min-width: 60px;
-            edited => { if (root.wide) { Do.address = self.text; Do.typed = true; } }
-            accepted => { if (root.wide) { Do.go(Act.look, ""); } else { root.done(); } }
-            // These keys lead away. An address is called only when somebody asks for it.
+            edited => {
+                if (root.kind == LineKind.address) { Do.address = self.text; Do.typed = true; }
+                // The window keeps an answer with each sign, so that nothing can lose it.
+                if (root.kind == LineKind.answer) { Do.act(Act.name, self.text); }
+            }
+            accepted => {
+                if (root.kind == LineKind.address) { Do.go(Act.look, ""); }
+                else if (root.kind == LineKind.answer) { Do.act(root.press.act, root.press.of); }
+                else { root.done(); }
+            }
+            // These keys lead away. An address is called, and an answer sent, only when somebody asks for it.
             key-pressed(event) => {
-                if (!root.wide && (event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Escape
+                if (root.kind == LineKind.name && (event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Escape
                     || (event.modifiers.control && event.text == "q"))) { root.done(); }
                 reject
             }
@@ -374,7 +385,8 @@ component LineView inherits Rectangle {
     min-height: Math.max(all.min-height, first ? 52px : 53px);
     if !first: Rectangle { y: 0; height: 1px; background: root.ink.line; }
     property <int> wanted;
-    if line.kind == LineKind.address: TouchArea { mouse-cursor: text; clicked => { root.wanted += 1; } }
+    property <bool> wide: line.kind == LineKind.address || line.kind == LineKind.answer;
+    if wide: TouchArea { mouse-cursor: text; clicked => { root.wanted += 1; } }
     all := HorizontalLayout {
         padding: 8px;
         padding-top: root.first ? 8px : 9px;
@@ -388,17 +400,17 @@ component LineView inherits Rectangle {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            name := Words { text: root.line.name; ink: root.ink.text; font-weight: 550; line-height-factor: 0.96; wrap: word-wrap; }
+            name := Words { text: root.line.name; ink: root.ink.text; font-weight: 550; line-height-factor: 0.96; wrap: word-wrap; height: Math.min(self.preferred-height, 40px); low: self.preferred-height > self.height + 0.5px; }
             if root.line.kind == LineKind.name: chip := HorizontalLayout {
                 alignment: start;
                 padding-top: 2px;
                 padding-bottom: 2px;
                 Field { value: root.line.value; ink: root.ink; }
             }
-            if root.line.kind == LineKind.address: VerticalLayout {
+            if root.wide: VerticalLayout {
                 padding-top: 3px;
                 padding-bottom: 3px;
-                Field { value: root.line.value; ink: root.ink; wide: true; wanted: root.wanted; }
+                Field { value: root.line.value; ink: root.ink; kind: root.line.kind; press: root.line.press; wanted: root.wanted; }
             }
             if root.line.kind == LineKind.place || root.line.kind == LineKind.look: HorizontalLayout {
                 alignment: start;
