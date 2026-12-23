@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [before, after, no-right]
+        part: [probe]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,7 +62,7 @@ jobs:
       - name: Try
         run: exec sh ./run.sh
         env:
-          ONLY: e2e  # empty: all
+          ONLY: ${{ matrix.part == 'probe' && 'm4' || 'e2e' }}  # empty: all
           PART: ${{ matrix.part }}
       - name: Pictures and full logs
         if: always()

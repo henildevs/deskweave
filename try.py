@@ -795,6 +795,53 @@ def m3():
     answer("8i", "  pointer on an X11 window again", mask())
 
 
+def xstate():
+    idle = {}
+    try:
+        idle["saver"] = lister.d.screen().root.screensaver_query_info().idle
+    except Exception as e:
+        idle["saver"] = "none: %s" % type(e).__name__
+    return "%s, owner %s, idle %s ms" % (mask(), who(), idle["saver"])
+
+
+def m4():
+    """Is an old answer of XWayland about a held button known by its idle time?"""
+    log("extensions:", lister.d.list_extensions())
+    for name, start, app in (("file", lambda: start_drag(x11), x11), ("marking", lambda: mark_text(x11marks), x11marks),
+                             ("scroll bar", lambda: scroll_bar(x11marks), x11marks)):
+        for _ in range(3):
+            start()
+            answer("9a", name + ": held", xstate())
+            edge.push()
+            answer("9b", name + ": at the edge", xstate())
+            for _ in range(5):
+                edge.release()
+                edge.push()
+            answer("9c", name + ": pushed five times more", xstate())
+            edge.release()
+            mouse.to(1150, 650)
+            answer("9d", name + ": back on the desktop, still held", xstate())
+            mouse.button(False)
+            pump(0.5)
+            answer("9e", name + ": let go on the desktop", xstate())
+            mouse.to(1000, 600)
+            mouse.to(1150, 650)
+            edge.push()
+            answer("9f", name + ": a bare push then", xstate())
+            edge.release()
+            mouse.to(*middle("target"))
+            mouse.button(True)
+            mouse.button(False)
+            pump(0.3)
+            edge.push()
+            answer("9g", name + ": a click on a Wayland window, a bare push", xstate())
+            edge.release()
+            mouse.to(*middle(app.name))
+            pump(0.2)
+            answer("9h", name + ": over the X11 window again", xstate())
+            clean()
+
+
 def s9():
     """Escape while a key is held that changes its meaning."""
     for name, code, at_edge in (("Alt", 56, False), ("Alt", 56, True), ("Ctrl", 29, True), ("Shift", 42, True)):
@@ -1149,6 +1196,7 @@ try:
     place("source", 60, 60)
     run("m2 the repair", m2)
     run("m3 XWayland and buttons", m3)
+    run("m4 old answers", m4)
 
     if "e2e" in ONLY:
         exec(compile(open(HERE + "/real.py").read(), "real.py", "exec"), globals())
