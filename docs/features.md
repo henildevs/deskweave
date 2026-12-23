@@ -14,7 +14,7 @@ deskweave feature off files                     # no device may use it any more
 |---|---|---|
 | `clipboard` | share copied text and images, both ways | all |
 | `files` | send it files, folders and links, and receive them | all |
-| `control` | use this mouse and keyboard on it (Linux) | computers |
+| `control` | use this mouse and keyboard on it | computers |
 | `be-controlled` | let it control the mouse and keyboard **here** | computers |
 | `notifications` | show its notifications here | phones |
 

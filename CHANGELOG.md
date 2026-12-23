@@ -35,7 +35,7 @@ own network: there is no account and no server.
   update.
 - With Wayland, sharing the mouse and keyboard needs GNOME 45, KDE Plasma 6.1, sway or Hyprland, or something newer.
   Ubuntu 22.04 and Debian 12 are older: there it works only in a session with X11 ("Ubuntu on Xorg").
-- On KDE and sway, let go of the mouse button before you go over the edge. Else what you hold may hang on the pointer
-  until the next click.
+- With Wayland on KDE, sway or Hyprland, let go of the mouse button before you go over the edge. Otherwise what you hold
+  may hang on the pointer until the next click.
 - While a password is typed on a Mac, macOS keeps the keyboard for it.
 - Both devices have to be in the same network. A guest network often keeps them apart, and a firewall may be in the way.

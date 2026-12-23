@@ -144,6 +144,7 @@ jobs:
   mac-half:
     needs: check
     strategy:
+      fail-fast: false # else the other one starts from nothing
       matrix:
         target: [x86_64-apple-darwin, aarch64-apple-darwin]
     runs-on: macos-26-intel
@@ -298,6 +299,7 @@ jobs:
             [ -z "$id" ] || break
             sleep 5
           done
+          [ -n "$id" ] || { echo "::error::GitHub does not show the draft. Look under \"Releases\", and delete it."; exit 1; }
           gh api "repos/$GH_REPO/releases/$id/assets" --jq '.[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' |
             LC_ALL=C sort > there
           (cd files; sha256sum -- *) | LC_ALL=C sort | diff - there

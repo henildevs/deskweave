@@ -146,6 +146,16 @@ def self_test():
         assert job == "check" or re.search(r"^    needs: \S", text, re.M) and "always()" not in text, f"{job} runs without `check`"
     for uses in re.findall(r"uses: (.*)", workflow):
         assert re.fullmatch(r"[\w/-]+@[0-9a-f]{40} # v[\d.]+", uses), uses
+    # What would let a red step or a missing system pass.
+    assert "continue-on-error" not in workflow and "|| true" not in workflow
+    assert re.search(r"^concurrency:$", workflow, re.M)
+    for piece in re.split(r"(?m)^      - ", workflow):
+        assert "| tee " not in piece or re.search(r"^        shell: bash$", piece, re.M), "without `shell: bash` a pipe hides an error"
+        assert "actions/upload-artifact@" not in piece or "if-no-files-found: error" in piece, piece
+    systems = "['ubuntu:22.04', 'ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:45', 'opensuse/leap:16.0']"
+    assert f"        system: {systems}\n" in jobs["linux-try"] and "        os: [macos-15-intel, macos-26]\n" in jobs["mac-try"]
+    assert "sha256sum --check --strict" in jobs["linux-try"] and "shasum -a 256 -c" in jobs["mac-try"]
+    assert re.search(r"uses: actions/attest@.*\n        with:\n          subject-path: files/\*\n", jobs["draft"])
     for script in re.findall(r"^( +)run: \|\n((?:\1  .*\n|\n)+)", workflow, re.M):
         assert "${{" not in script[1], "values go into a script by `env`"
 

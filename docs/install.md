@@ -2,7 +2,7 @@
 
 Install it on both computers. Then open Weave on both, and it leads you through the rest.
 
-**[The newest release](https://github.com/henildevs/deskweave/releases/latest)** has three files:
+**[The newest release](https://github.com/henildevs/deskweave/releases/latest)** has a file for each system:
 
 | You have | Take |
 |---|---|
@@ -38,8 +38,10 @@ nothing on its way breaks off. When you open Weave again, it says "Another versi
 **Remove:** first the two steps under [Before you remove it](#before-you-remove-it). Then remove it where you see what is
 installed, or with the command above. Weave ends by itself.
 
-**Firewall:** Ubuntu and Fedora Workstation need nothing. If you turned on `ufw`, add the ready rule "KDE Connect" in "Firewall
-Configuration". With `firewalld`, turn on the service `kdeconnect`. Weave uses the same ports: 1716 to 1764, TCP and UDP.
+**Firewall:** Ubuntu and Fedora Workstation need nothing. Weave uses the ports of KDE Connect: 1716 to 1764, TCP and UDP. *(not tried)*
+
+- openSUSE, or if you use `firewalld`: `sudo firewall-cmd --permanent --add-service=kdeconnect`, then `sudo firewall-cmd --reload`
+- If you turned on `ufw`: `sudo ufw allow 1716:1764/tcp`, then `sudo ufw allow 1716:1764/udp`
 
 ## Mac
 

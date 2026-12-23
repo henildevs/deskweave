@@ -157,12 +157,13 @@ if [ "$newer" != "$says" ]; then
   as_root bash -c 'kill "$1"' - "$(programs | sed -n 's, 1000 /usr/bin/deskweave-ui .*,,p')"
   closed() { ! window; }
   wait_for "end of the old window" closed
-  runs_newer() { [ "deskweave $(answers 1000 --json | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p')" = "$newer" ]; }
-  ! runs_newer || no "the daemon has the new version before the press"
+  answers_as() { [ "deskweave $(answers 1000 --json | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p')" = "$1" ]; }
+  answers_as "$says" || no "the old daemon did not stay when its window closed"
   start 1000 "$(entry Exec)"
   wait_for "new window" window
+  answers_as "$says" || no "it is not the old daemon that runs before the press"
   # The button is there because the window lies in the corner of this display, which has no window manager.
-  press() { as 1000 xdotool mousemove 0 0 mousemove 966 86 click 1; sleep 1; runs_newer; }
+  press() { as 1000 xdotool mousemove 0 0 mousemove 966 86 click 1; sleep 1; answers_as "$newer"; }
   wait_for "daemon of the new version" press
 fi
 
