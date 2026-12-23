@@ -34,7 +34,7 @@ fn handle_device_cmd(
     req: &ipc::Request,
     app: &AppState,
     require_connected: bool,
-) -> Result<(String, bool), Response> {
+) -> Result<String, Response> {
     let dev_id = require_id_arg(req.id, &req.args)?;
     let reg = app.link_ctx.registry.borrow();
     let Some(entry) = reg.devices.get(&dev_id) else {
@@ -57,27 +57,24 @@ fn handle_device_cmd(
         let message = "the pairing request has changed; look at: deskweave devices";
         return Err(ipc::err(req.id, ErrorCode::BadState, message));
     }
-    Ok((dev_id, connected))
+    Ok(dev_id)
 }
 
 /// The `pair` command: asks a device to pair.
-pub fn pair_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
-    let (dev_id, _) = match handle_device_cmd(req, app, true) {
+pub fn pair_command(req: &ipc::Request, app: &AppState) -> Response {
+    let dev_id = match handle_device_cmd(req, app, true) {
         Ok(v) => v,
-        Err(r) => return (r, false),
+        Err(r) => return r,
     };
     let confirm = req.args.get("confirm").unwrap_or(&Value::Bool(false));
     let Some(confirm) = confirm.as_bool() else {
         let message = missing("confirm");
-        return (ipc::err(req.id, ErrorCode::BadArgs, message), false);
+        return ipc::err(req.id, ErrorCode::BadArgs, message);
     };
     let mut reg = app.link_ctx.registry.borrow_mut();
     let our_spki = reg.our_spki().to_vec();
     let Some(entry) = reg.devices.get_mut(&dev_id) else {
-        return (
-            ipc::err(req.id, ErrorCode::NotFound, "device not found"),
-            false,
-        );
+        return ipc::err(req.id, ErrorCode::NotFound, "device not found");
     };
     let peer_spki = tls::cert_spki_der(&entry.cert_der);
     let name = entry.name.clone();
@@ -94,109 +91,94 @@ pub fn pair_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
             let code = entry.pairing.pending_code().map(str::to_owned);
             reg.apply_effects(&dev_id, effects);
             let result = json!({ "pair_state": state, "verification": code });
-            (ipc::ok(req.id, result), false)
+            ipc::ok(req.id, result)
         }
-        Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+        Err(e) => ipc::err(req.id, ErrorCode::BadState, e.0),
     }
 }
 
 /// The `accept` command: says yes to the pairing request of a device.
-pub fn accept_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
-    let (dev_id, _) = match handle_device_cmd(req, app, true) {
+pub fn accept_command(req: &ipc::Request, app: &AppState) -> Response {
+    let dev_id = match handle_device_cmd(req, app, true) {
         Ok(v) => v,
-        Err(r) => return (r, false),
+        Err(r) => return r,
     };
     let mut reg = app.link_ctx.registry.borrow_mut();
     let Some(entry) = reg.devices.get_mut(&dev_id) else {
-        return (
-            ipc::err(req.id, ErrorCode::NotFound, "device not found"),
-            false,
-        );
+        return ipc::err(req.id, ErrorCode::NotFound, "device not found");
     };
     let name = entry.name.clone();
     match entry.pairing.cmd_accept(&name, &dev_id) {
         Ok(effects) => {
             let state = entry.pairing.state().as_str();
             reg.apply_effects(&dev_id, effects);
-            (ipc::ok(req.id, json!({ "pair_state": state })), false)
+            ipc::ok(req.id, json!({ "pair_state": state }))
         }
-        Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+        Err(e) => ipc::err(req.id, ErrorCode::BadState, e.0),
     }
 }
 
 /// The `reject` command: says no to the pairing request of a device.
-pub fn reject_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
-    let (dev_id, _) = match handle_device_cmd(req, app, true) {
+pub fn reject_command(req: &ipc::Request, app: &AppState) -> Response {
+    let dev_id = match handle_device_cmd(req, app, true) {
         Ok(v) => v,
-        Err(r) => return (r, false),
+        Err(r) => return r,
     };
     let mut reg = app.link_ctx.registry.borrow_mut();
     let Some(entry) = reg.devices.get_mut(&dev_id) else {
-        return (
-            ipc::err(req.id, ErrorCode::NotFound, "device not found"),
-            false,
-        );
+        return ipc::err(req.id, ErrorCode::NotFound, "device not found");
     };
     match entry.pairing.cmd_reject() {
         Ok(effects) => {
             let state = entry.pairing.state().as_str();
             reg.apply_effects(&dev_id, effects);
-            (ipc::ok(req.id, json!({ "pair_state": state })), false)
+            ipc::ok(req.id, json!({ "pair_state": state }))
         }
-        Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+        Err(e) => ipc::err(req.id, ErrorCode::BadState, e.0),
     }
 }
 
 /// The `unpair` command.
-pub fn unpair_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
-    let (dev_id, _) = match handle_device_cmd(req, app, false) {
+pub fn unpair_command(req: &ipc::Request, app: &AppState) -> Response {
+    let dev_id = match handle_device_cmd(req, app, false) {
         Ok(v) => v,
-        Err(r) => return (r, false),
+        Err(r) => return r,
     };
     let mut reg = app.link_ctx.registry.borrow_mut();
     let Some(entry) = reg.devices.get_mut(&dev_id) else {
-        return (
-            ipc::err(req.id, ErrorCode::NotFound, "device not found"),
-            false,
-        );
+        return ipc::err(req.id, ErrorCode::NotFound, "device not found");
     };
     let name = entry.name.clone();
     match entry.pairing.cmd_unpair(&name, &dev_id) {
         Ok(effects) => {
             let state = entry.pairing.state().as_str();
             reg.apply_effects(&dev_id, effects);
-            (ipc::ok(req.id, json!({ "pair_state": state })), false)
+            ipc::ok(req.id, json!({ "pair_state": state }))
         }
-        Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+        Err(e) => ipc::err(req.id, ErrorCode::BadState, e.0),
     }
 }
 
 /// The `ping` command.
-pub fn ping_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
-    let (dev_id, _) = match handle_device_cmd(req, app, true) {
+pub fn ping_command(req: &ipc::Request, app: &AppState) -> Response {
+    let dev_id = match handle_device_cmd(req, app, true) {
         Ok(v) => v,
-        Err(r) => return (r, false),
+        Err(r) => return r,
     };
     let reg = app.link_ctx.registry.borrow();
     let Some(entry) = reg.devices.get(&dev_id) else {
-        return (
-            ipc::err(req.id, ErrorCode::NotFound, "device not found"),
-            false,
-        );
+        return ipc::err(req.id, ErrorCode::NotFound, "device not found");
     };
     if entry.pairing.state() != PairState::Paired {
-        return (ipc::err(req.id, ErrorCode::BadState, "not paired"), false);
+        return ipc::err(req.id, ErrorCode::BadState, "not paired");
     }
     if let Some(ref link) = entry.link {
         let pkt = Packet::ping(None);
         let _ = link.tx.send(LinkMsg::Send(pkt));
     } else {
-        return (
-            ipc::err(req.id, ErrorCode::NotConnected, "device is not connected"),
-            false,
-        );
+        return ipc::err(req.id, ErrorCode::NotConnected, "device is not connected");
     }
-    (ipc::ok(req.id, json!({ "sent": true })), false)
+    ipc::ok(req.id, json!({ "sent": true }))
 }
 
 /// The commands `allow` and `deny`: change what one paired device may use, and return its entry.

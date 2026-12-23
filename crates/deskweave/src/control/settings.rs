@@ -16,7 +16,7 @@ use crate::netif;
 use crate::packet;
 
 /// The `status` command: this computer, its addresses, and what runs.
-pub fn status_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
+pub fn status_command(req: &ipc::Request, app: &AppState) -> Response {
     let uptime_ms = u64::try_from(app.started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let ranked = netif::rank(
         app.adapters.borrow().clone(),
@@ -50,7 +50,7 @@ pub fn status_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
         },
     };
     let result = serde_json::to_value(status).expect("Status serialization cannot fail");
-    (ipc::ok(req.id, result), false)
+    ipc::ok(req.id, result)
 }
 
 /// The `feature` command: takes a feature from all devices, or turns a global one on or off.
