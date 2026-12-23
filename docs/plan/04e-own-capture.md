@@ -73,8 +73,9 @@ in the middle of the desktop. So if that old place is within 40 pixels of any st
 - Else XWayland is told another place, the middle of a screen. This moves nothing on the screen.
 - That place is counted from our own window, which is never shown. Counted from the whole desktop, a program that hides the
   cursor, a film or a game over the whole screen, made XWayland hold on to the real pointer, and it could not leave the edge any
-  more: seen on GNOME 46 and 50. Counted from our window, it crossed 40 of 40 times on each, also after 2.6 s at rest. Such a
-  program is told once that the pointer is in the middle, just before it crosses.
+  more: seen on GNOME 46 and 50. Counted from our window, it crossed 40 of 40 times on each, also after 2.6 s at rest. An X11
+  program under the pointer may see it jump to the middle at any push at the edge: a hover or the controls of a film may flash,
+  nothing is clicked. If somebody counts from the whole desktop again, only the tries on GNOME notice it, not the test on Xvfb.
 - An X11 window at the old place says nothing about what is held: a Wayland window may lie over it. With "no strip there",
   marked text in such a window crossed 12 of 12 times after the pointer had crossed once and come home. Now 0 of 12, on GNOME 46 and 50.
 
@@ -163,17 +164,19 @@ sway, and Hyprland, which goes through its own portal or the layer shell, as the
 **So part 2 does not fit any more, by a little,** until KDE goes the same way or something else gets smaller: the rest of Weave has grown since
 the tries. That is the first thing to look at in part 2. Our own portal part takes 140 KB while both are there, the library's 331 KB.
 
-`ashpd` and `reis` become direct dependencies in part 2. They are in the tree already, through `input-emulation`. No new package.
+`zbus`, which the daemon has for its notifications, talks to the portal, and `reis` reads the input. That is half the size
+that was calculated with `ashpd`. Both are in the tree already, through `input-emulation`. No new package.
 
-- **Portal, on GNOME**: one session. `CreateSession2` and `Start` with `persist_mode` if the portal has version 2, else
-  `CreateSession`. Barriers from the zones of the portal and `outer_edges` in `crossing.rs`, which also finds the edges of
-  unequal screens. `reis` reads the input. `Release` always carries a place: 1 pixel inside, as today, or what the caller wants.
+- **Portal, on GNOME 46 to 50**: one session. Barriers from the zones of the portal and `outer_edges` in `crossing.rs`, which also
+  finds the edges of unequal screens. `Release` always carries a place: 1 pixel inside, as today, or what the caller wants.
 - **Nothing gets cut off.** The daemon asks for the next event in a `select!`, and each packet, command or tick drops that question
-  half way. So whatever talks to the portal (zones, barriers, `Enable`, `Release`) is one boxed future that lies in the struct, with its
-  own limit. `next()` only polls it, and the next call goes on where it was. One at a time, in order; a `Release` goes before all
-  others. What has to begin anew, a new session, ends the capture and goes the existing way through `CaptureOpened`.
-- **`Release` that fails** must never leave the pointer away. After `RELEASE` (500 ms), or an error, the socket of the input is dropped and
-  the session closed at the part of GNOME, as if the portal were dead (see below), and the capture is opened again.
+  half way. So the step that is not answered yet, its limit and the message that is not sent yet lie in the struct. `next()` only
+  reads and goes on where it was.
+- **New edges or screens**: on GNOME 50 the edges are set again on the same session. On 46 to 49 no motion comes after that, so the
+  capture is opened anew, as today. An edge that is not wanted any more stays until then and gives back what it takes.
+- **`Release` that fails** must never leave the pointer away. After `RELEASE`, or an error, the socket of the input is dropped and
+  the session closed at the part of GNOME, as if the portal were dead (see below). The capture is off then, with its reason. It is
+  not opened again by itself, as that would ask.
 - **What stays**: `sending.rs`, `crossing.rs`, and `Repair` in `wayland_capture.rs`, for GNOME without XWayland. On KDE a held button is not
   noticed today, and this plan does not change that.
 - Everything runs in the task that polls the capture today. No thread, no task at rest, no timer.
@@ -213,7 +216,7 @@ With the library (all of part 1, and later all but GNOME) it stays as today.
 |---|---|
 | The desktop ends or restarts | the input socket ends: home. The capture stops with its reason. Starting it again asks, except with a token |
 | The portal dies while driving | **the input does not come home by itself.** Its name goes from the bus: we drop the socket (home after 35 ms on 50, 51 ms on 51). GNOME 46 needs more: we end the session at the part of GNOME (`org.freedesktop.impl.portal.Session.Close`), then it is home at once |
-| **The portal hangs while driving** | nothing tells us, and it does not matter until we need it. `Release` then has no answer after 500 ms: the same as a dead portal, socket dropped and session ended. The input is home, late by half a second |
+| **The portal hangs while driving** | nothing tells us, and it does not matter until we need it. `Release` then has no answer after 1 s: the same as a dead portal, socket dropped and session ended. The input is home, late by a second |
 | The part of GNOME dies while driving | home after 50 to 57 ms, by the desktop |
 | The part of GNOME hangs, too | dropping the socket ends the input on GNOME 50 and 51. On 46 to 49 it may stay: GNOME's own keys (Super+Shift+Escape) |
 | Weave dies while driving | home after 22 to 45 ms, by the desktop |
@@ -225,12 +228,12 @@ With the library (all of part 1, and later all but GNOME) it stays as today.
 | The daemon does something else in the middle of a call to the portal | the call lies in the struct and goes on with the next question |
 | The question is not answered | it waits as long as it is on the screen, without work, as today. Switching off ends it |
 | The user says no, or closes the session | off, with the reason. Not asked again until it is switched on |
-| `Deactivated` that we did not cause (GNOME's emergency keys, lock, a screen that goes) | home, and the next push works |
-| A screen comes, goes or moves (`ZonesChanged`) | the old edges are dead. `Disable`, new zones, new barriers, `Enable`: works on GNOME 50 and 51 without a question. On 46 the input is then taken, but no motion comes: if no new input device came within `DEVICE_WAIT`, a new session is made, which asks |
+| `Deactivated` that we did not cause (GNOME's emergency keys, a screen that goes) | home at once, and the next push works |
+| A screen comes, goes or moves (`ZonesChanged`) | the old edges are dead. New zones, new barriers, `Enable`: works on GNOME 50 without a question. On 46 to 49 the input is then taken, but no motion comes, so a new session is made, which asks, as today. GNOME 46 does not say `ZonesChanged` at all: there the input device that goes is the sign |
 | A screen goes while driving | home, by the desktop, and then as above |
 | Locked | `Deactivated`, as above. The strip is gone after 1 s and takes no key |
 | Suspended | as a lost link: home. The limits count from the next event on |
-| Two edges at once, in a corner | the barrier that the portal names. If it names none, the nearest edge that leads somewhere. Pushes to the other edge do not count until the pointer was given back |
+| Two edges at once, in a corner | the barrier that the portal names. It always did, 73 of 73 times. Pushes to the other edge do not count until the pointer was given back |
 | XWayland does not run | no strip, and we never start XWayland (95 MB). Today's `Repair` stays: the button that home still holds is let go there |
 | XWayland is stuck | no answer in 50 ms: "held", give back, and it is not asked again for 5 s, as today |
 | XWayland is slow and shows the strip late | nobody waits for it any more: it goes as soon as it is there |
@@ -266,11 +269,9 @@ Nothing in part 1 stands in the way: files and texts are known from today's ques
 | `TRIED` | 46 to 50 | the versions with a strip |
 | 3 and 10, `STEADY` | 5 s | misses in a row, before and after it has worked once. A push that goes on counts every 5 s |
 | `TAKES` | 4 to 64 px, in 195 ms | how far and how often `Repair` reaches for the edge |
-| Part 2: `INSIDE`, `INSIDE_DRAG` | 1 px, 200 px | giving back, as today, and for 07c |
-| Part 2: `CALL` | 5 s | each call to the portal but the question and `Release` |
-| Part 2: `RELEASE` | 500 ms | then the socket is dropped |
-| Part 2: `DEVICE_WAIT` | 500 ms | a new input device after new edges, else a new session |
-| Part 2: `EARLY` | 256 | events that came before the portal said "activated". More of them: give back |
+| Part 2: `INSIDE` | 1 px | giving back, as today. 07c will want 200 |
+| Part 2: `CALL` | 10 s | each call to the portal but the question and `Release`. The first one may have to start the portal |
+| Part 2: `RELEASE` | 1 s | then the socket is dropped. A busy computer gets the time: too early costs the permission. Also how long input may come before the portal says "activated" |
 
 A 60 Hz screen draws every 17 ms, but a screen at 30 Hz or a busy computer can take longer than `ENTER`. Then a bare push
 is answered with "held", the pointer gets in later, and the next touch crosses, about 0.04 s later.
@@ -293,8 +294,7 @@ At rest there is no strip and no connection to the X server. Switched off: no se
 | Part 1, pure: the strips of two unequal screens at each edge, and that the old place of the pointer is near none of them; the versions; the strip answers until the button is let go; it goes after the last push and with the capture; a strip that never works does not close the edge for ever, and one release brings it back, once; it answers only for its own edge, and goes with XWayland | `cargo test`, every pull request |
 | Part 1, on a private X server (Xvfb): at each edge the pointer gets in without a button, not with one, and does when it is let go. "Not" is known after two round trips to the server, not after a time. An unknown and an untried desktop get no strip. Whoever gives up takes it away. After GNOME refuses `XdndSelection` there is a strip. What an X11 program holds at the edge does not move. An X11 window at the old place of the pointer changes nothing | every pull request that touches the daemon |
 | **A real GNOME Shell**, `scripts/gnome-desktop-test.sh`: the bare pointer crosses; a window, marked text, a scroll bar and dragged text stay at home and are let go | a CI job, if `kvm` or the script changes: GNOME 46, about 2 minutes, of them 30 s for the test itself. With today's code it fails, as it should |
-| Part 2, a **pretended portal** on a bus of its own, with a pair of sockets as the input, and a clock that is set by the test: late, hung, dead, refused, closed, `Deactivated`, `ZonesChanged`, each before, during and after `Release`. And `next()` dropped at every step, by polling it once and dropping it: the same calls reach the portal in the same order, and none twice | `cargo test`, every pull request |
-| Part 2, pure: which barrier is which edge; the place to give back at, at each edge and corner; "activated" and events in both orders; a release that is read with the giving back; the token file: missing, broken, 0600, replaced | `cargo test`, every pull request |
+| Part 2, a **pretended portal**: the test plays the bus, GNOME Shell and the portal, with a pair of sockets as the input. Late, hung, dead, refused, closed; `Deactivated` and new screens before and after `Release`; `next()` polled once and dropped at every step: the same calls in the same order, none twice; which barrier is which edge; the place in `Release`; "activated" and events in both orders; a release that is read with the giving back; a stranger on the bus. 22 planted faults, all noticed | `cargo test`, every pull request |
 | All kinds of drags, scales, two screens, top bar, dock, GNOME 46 to 51, 10 rounds each | by hand, on the branch `try/own-capture` of the fork, about 15 minutes for each version side by side. For every part of this plan |
 | A real mouse, a touchpad, a locked and a suspended computer | by hand, from the window |
 
@@ -320,8 +320,6 @@ Each is a pull request of its own, and useful alone. Lines without tests.
   interface of its own, so the tries need a harness of their own: not little work. Until then the library stays there.
 - A screen at 30 Hz, or a busy computer: the pointer may get into the strip later than `ENTER`. Then the first touch is lost, and the next one crosses.
 - Real hardware: a mouse, a touchpad, more than 60 Hz, a locked and a suspended computer.
-- The rule with `DEVICE_WAIT`: the events behind it were seen (a new device on 50 and 51, none on 46), the rule itself did not run.
-- A portal that hangs: `Release` with a limit and what comes after it did not run, only the same steps with a dead one.
 - The session that is ended at the part of GNOME is not in the specification for programs. In a Flatpak it would be refused. Weave is no Flatpak.
 
 ## Left out, and why
