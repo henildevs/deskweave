@@ -1,7 +1,7 @@
 # 07c: Dragging files over the edge
 
-Revision 2, after a review. Folders are now a plan of their own, `07d-folders.md`, and are built first. Two tries come
-before any code, see "Step 0". Try B, on GNOME, has answered: drags from GNOME are possible. Try A, on a Mac, is open.
+Revision 2, after a review. Folders are now a plan of their own, `07d-folders.md`, and are built first. Two tries came
+before any code, see "Step 0". Both have answered: drags from a Mac and from GNOME are possible.
 
 ## Goal
 
@@ -25,7 +25,7 @@ window under the pointer. Until the button is let go on the other side nothing i
 
 | What happens | Result |
 |---|---|
-| The button is let go before it crossed | an ordinary drop at home |
+| The button is let go before it crossed | an ordinary drop at home. On a Mac, in the last 0.6 s before it crosses: the file stays in its place, and nothing is sent |
 | Escape on the other side | nothing is sent, the pointer stays there. The other computer does not get the Escape |
 | Back home with the button held: edge, keys, emergency keys, lost link | nothing is sent. The drag does not go on at home: start again |
 | Scroll Lock while carrying | the pointer stays on that computer, as always. Letting go sends |
@@ -67,14 +67,49 @@ only that brings the question of the system) and "send them".
 ## macOS
 
 Any program can read the drag pasteboard, and the event tap of 04c is there. A held button is known, so whatever is not
-a file stays at home as today. Two things are open: whether Escape ends a drag of Finder, and **what tells us that it has
-ended**. The pointer is moved to the middle of the screen when it crosses, and the release is passed on to the Mac. So
-if Escape did nothing, Finder would drop the files there. Best guess for the sign: during a drag the window server
-shows its picture in a window at the level `kCGDraggingWindow`, and the list of windows gives the level without any
-permission. Try A5.
+a file stays at home as today. Try A showed the rest on macOS 26.7.3, on GitHub's Intel Mac, with simulated input: 805 drags
+from Finder and from a program of our own (runs 51319273153, 51322199027, 51325795503, 51330547561, 51336386022,
+51341317641 and 51343552838 of `try/mac-drag`; A2, A3 and A4 also in 51339246616):
 
-If there is no sign: a transparent window of our own takes the drop at the edge, as any program may. Then no Escape is
-needed, and the end is certain. It runs in a helper for that moment only, as the daemon has no AppKit loop.
+| Question | Seen |
+|---|---|
+| Without Escape (counter-check) | the file was moved or copied in 130 of 130 |
+| A1: Who gets the Escape? | the program that has the keyboard. During a drag that is its source, even if another program is in front (menu bar). But a Finder window under the pointer can take the keyboard after a moment, and before the picture of the drag is there the program in front has it |
+| Does it end the drag? | with the keyboard at the source: 180 of 180. With the keyboard at another program: 0 of 30, and the file was dropped |
+| **Escape sent only to the owner of the picture** (`CGEventPostToPid`), without modifier flags | **161 of 161**, also with the keyboard elsewhere, and with Option or Cmd held |
+| Escape with the flag of Option or Cmd | 0 of 49. The drag went on |
+| A2: `changeCount` | changes with each file and each text, at the first motion. Not with a window, a frame in Finder, a click, or a click on a file (10 of each). Finder counts 3 for one drag, in up to two steps within 30 ms |
+| A3: The held button | read as held right before and after Escape in all 785, and never wrong in between. A release is known after 0.2 ms, 3 ms at most (20) |
+| A4: Reading the list | in 3 ms (once 14), 20 of 20, by a program started by itself, no question on the picture of the screen. Also with the stricter setting of macOS that is to come. With it the general pasteboard gave no answer within 12 s, but showed no question either, so here the answers count and not the pictures |
+| A5: The sign of the end | **the window at `kCGDraggingWindow` level is gone.** It is there for files and texts, not for a dragged window. At the edge it went 0.60 s after Escape (0.56 to 0.70), as the picture first slides back. After a drop: 0.05 s |
+| Is the sign true? | at the edge, then the pointer in the middle over a Finder window, then let go: with the sign the file stayed in 147 of 147. Escape without effect: no sign within 1 s in 63 of 63, and the file was moved |
+| Let go 0 or 5 ms after an Escape to the owner | 6 of 40 were dropped all the same. So never cross on the Escape alone |
+
+Run 51325795503 is left out of the counts for Escape. There most Escapes had no effect, 54 of 60 at the edge: Cmd and Tab of the
+try had most likely left the flag of Cmd set, which was not logged. A later run logged it: 0 of 9 ended with the flag, 10 of 10
+without it.
+
+Three things for the code:
+- **Twice the picture was gone for a moment, about 10 ms,** right after Escape and came back. So the sign counts only if several looks in a
+  row, over 50 ms, find no picture. One look costs 1.3 ms.
+- **The picture can be late:** 0.1 s after the press, but about 2.1 s in half of the drags on that Mac. So at the edge: a
+  picture means a drag, ask for the list. No picture, but the count has changed: a doubt, it does not cross.
+- **The count can change within 2 ms of the first motion.** The daemon may read it too late to see a difference, and then a drag
+  looks like "nothing". So the picture is asked first, and the count is read at the press, not at the first motion.
+
+**The order:**
+1. Is the button held, and is there a picture of a drag? Its owner is the program that gets the Escape.
+2. The list, and all that can say no.
+3. Escape to that owner, without flags. The pointer stays at the edge.
+4. Wait for the sign, 1 s at most. Is the button still held? Only then it crosses. Else it stays at home and nothing is sent.
+
+**The other way, not needed now:** a nearly transparent window of our own at the edge takes the drop. It worked in 50 of 50, and
+the drag was over 0.17 s after showing it (0.12 to 0.42) instead of 0.60 s. But it needs a helper with AppKit, and we must post a
+release that the hand did not make, so the button then reads as up. Only if the 0.6 s feel too long by hand.
+
+**Still open, for a try by hand:** a real mouse and a trackpad, also dragging with three fingers; how long the picture takes on a real
+Mac, at the start and when it slides back; whether the 0.6 s at the edge feel right; Desktop, Documents and Downloads, where macOS
+may ask for the files themselves; the installed daemon instead of a program of the try; browsers and Photos; two screens.
 
 ## GNOME
 
@@ -136,26 +171,19 @@ capture (#59). **From** X11: later, when somebody asks.
 
 ## Step 0: two tries, before any code
 
-On branches that are not merged. The answers go into this plan, and then it is reviewed again.
+On branches that are not merged. Both are done, and the answers are in this plan. Now it is reviewed again.
 
-**A. GitHub's Mac** with simulated input, then once by hand on the owner's Mac. The drags come from Finder and from a small
-Swift program that prints how its drag ended. A second one prints each key that it gets.
-1. Post Escape during a drag, then let go over another Finder window. Is the file still in its place? **Who got the
-   Escape?** With the source in front, with another program in front, and with Option and with Cmd held.
-2. Does `changeCount` of the drag pasteboard change with each drag of a file, and not with a drag of a window?
-3. Is the held button read correctly right before and right after Escape, also if it is let go between?
-4. Does reading the drag pasteboard bring a question of the system? Apple speaks only of the general one.
-5. **What tells that the drag has ended?** Log every 5 ms, with Escape, a drop, and Escape ignored: windows at the level of
-   drags, the pasteboard, the button. How long after Escape does the sign come?
+**A. GitHub's Mac** with simulated input (branch `try/mac-drag`): **done**, the answers are under "macOS". Once by hand on the
+owner's Mac is left for the test of part 1, from the window.
 
 **B. GNOME Shell 46 without a screen** on GitHub's Ubuntu (branch `try/gnome-drag`): **done**, the answers are under "GNOME".
 
 | Answer | What follows |
 |---|---|
-| A1: Escape goes to the program in front, not to the drag | the drag crosses only if its source is in front, or our own window takes the drop |
-| A1 no, or A5 without a sign | our own window. One PR more, before part 1 |
-| A2 no | the daemon reads the count with each press of the button at home, one wake-up for each click |
-| A4 yes | it reads the list only when the push is complete, and the documentation says what is asked |
+| A1: Escape goes to the program with the keyboard | we send it to the owner of the picture, without flags. The source need not be in front |
+| A5: there is a sign | no window of our own, and no PR more before part 1 |
+| A2: yes, but the count changes too soon | the picture is asked first. The count is read at the press of the button |
+| A4: no question | the list is still read only when the push is complete |
 | B: one order is sound, and the list can be read | part 2 stays, with our own capture (#59) |
 | B: a held window, text or file crosses and hangs | the repair in plain `kvm` first |
 
@@ -167,11 +195,11 @@ Each is one PR and usable by itself. The numbers are changed lines without tests
 - `kvm/carry.rs` (new), `kvm/mod.rs`, `kvm/sending.rs`: as above. `files/send.rs`: `Files::check`. `daemon.rs`, `features.rs`,
   `Cargo.toml` (`drag`, and the pasteboard feature of `objc2-app-kit`, which is there).
 - `kvm/capture.rs`, `kvm/macos_capture.rs`: "a drag pushes", "end it", "it has ended". `why_not` is asked before Escape.
-- `kvm/mac_core.rs`: at home the tap also gets `leftMouseDragged`, only while a neighbour takes files. Still no click and no
-  key is seen at home. The first event of a drag is reported once, and the daemon reads `changeCount`. If it is
-  still the same at the edge, no files are dragged.
+- `kvm/mac_core.rs`: at home the tap also gets the press of the left button, only while a neighbour takes files. Still no key is
+  seen at home, and what was clicked is not known. The thread of the tap reads `changeCount` at the press, in place, without waking the daemon.
+  No picture and the same count at the edge: nothing is dragged.
 - `kvm/mac_drag.rs` (new): the count, the file URLs (Finder's `/.file/id=` form becomes a path), Escape without modifier
-  flags and with our mark, the button, the sign of A5.
+  flags and with our mark, only to the owner of the picture; the button; the sign of A5, which must hold for 50 ms.
 - Why a drag did not cross, or was refused at the drop: in `lastEnd`, which the window shows already. New words in
   `words.rs`, the test list in `answers.rs` and `06-window.md`: `too_many`, `drag_keys`, `drag_no_end`, `drag_no_file`. The
   others are there (`is_folder`, `cannot_read`, `peer_refused`). The switch in the window.
@@ -211,13 +239,12 @@ computer, or within 10 s after, counts as the drop.
   drag either. The answer of `allow <device> drag` says that `control` is missing, and the window shows the same.
 - So the rule "what a feature needs is in the same section" stays, and its test, too.
 - Devices with `files` and `control` do not get it by themselves. The window offers it once.
-- The administrator can lock it. Off: the tap at home sees no drags, and there is no X11 connection.
-- Documents: `docs/protocol.md`, `docs/architecture.md` (what the tap sees, the X11 connection), `docs/features.md`, wiki.
+- The administrator can lock it. Off: the tap at home sees no presses, and there is no X11 connection.
+- Documents: `docs/protocol.md`, `docs/architecture.md` (the tap sees that the button is pressed, the X11 connection), `docs/features.md`, wiki.
 
 ## Budgets
 
-- At rest: no thread, timer or wake-up more. During a drag away from the edge: on a Mac the thread of the tap, and the
-  daemon once for each drag. Elsewhere nothing.
+- At rest: no thread, timer or wake-up more. On a Mac the thread of the tap wakes once for each press of the button. Elsewhere nothing.
 - GNOME: a push without files costs one question, and the bare pointer crosses no later: the push takes longer.
 - Looking for the end of a drag: only after Escape, for 1 s at most.
 - At most 2 MiB for 10 000 paths, given back at the drop. `deskweaved`: at most 25 KiB more for each part.
@@ -226,7 +253,7 @@ computer, or within 10 s after, counts as the drop.
 
 | Part | By automation |
 |---|---|
-| 1, pure | Every row of the table of obstacles. A press before the release sends nothing; one drop sends once; the release of another button is no drop. The held button and Escape never reach the other side. An answer that comes after the drag. The button let go before, during and after Escape. No sign of the end. Each modifier. Emergency keys, Scroll Lock and a lost link while carrying. A second drop while 16 transfers wait. The 250 ms after `Cross` |
+| 1, pure | Every row of the table of obstacles. A press before the release sends nothing; one drop sends once; the release of another button is no drop. The held button and Escape never reach the other side. An answer that comes after the drag. The button let go before, during and after Escape. No sign of the end. A picture that is gone for 10 ms and comes back. A changed count without a picture. Each modifier. Emergency keys, Scroll Lock and a lost link while carrying. A second drop while 16 transfers wait. The 250 ms after `Cross` |
 | 1, switch | `allow files` grants neither `files-drag` nor `kvm-send`; `allow drag` grants no `kvm-send`, and nothing to a phone |
 | 1, GitHub's Mac | The Swift program drags a file and a folder to a test peer: the bytes arrive, the original stays, its drag ended without a drop, no other program got the Escape. Coming home, and `kill -9` while carrying: nothing is moved |
 | 2, pure | The order, Escape that comes back to us, no answer, a list over 4 MiB |
