@@ -216,7 +216,12 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     let (title, text) = match end["why"].as_str()? {
         "lost" => (w::LOST, w::LOST_WHY),
         // It did not even begin, or the files stayed here.
-        why => w::why(why)?,
+        why @ ("password_field" | "too_many" | "is_folder" | "cannot_read" | "peer_refused"
+        | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end" | "drag_off") => {
+            w::why(why)?
+        }
+        // Such as a locked screen, which everybody knows.
+        _ => return None,
     };
     Some(Problem {
         press: press(w::OK, Act::None, "lost"),
@@ -874,10 +879,19 @@ mod tests {
             all["kvm"]["lastEnd"] = json!({ "why": "lost", "device": "mac", "at": NOW - ago });
             assert_eq!(wrong(&all).0, title);
         }
-        all["kvm"]["lastEnd"] = json!({ "why": "password_field", "device": "mac", "at": NOW });
-        assert_eq!(wrong(&all).0, w::why("password_field").expect("known").0);
+        for why in [
+            "password_field",
+            "peer_refused",
+            "drag_no_file",
+            "drag_cross_key",
+        ] {
+            all["kvm"]["lastEnd"] = json!({ "why": why, "device": "mac", "at": NOW });
+            assert_eq!(wrong(&all).0, w::why(why).expect("known").0);
+        }
+        // The screen was locked while this computer drove.
+        all["kvm"]["lastEnd"]["why"] = json!("not_possible");
+        assert_eq!(wrong(&all).0, "");
         all["kvm"]["lastEnd"]["why"] = json!("drag_no_file");
-        assert_eq!(wrong(&all).0, w::why("drag_no_file").expect("known").0);
         all["kvm"]["lastEnd"]["device"] = json!("another");
         assert_eq!(wrong(&all).0, "");
     }
