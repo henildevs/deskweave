@@ -1440,6 +1440,37 @@ mod tests {
             ended.expect_err("it may cross").why
         }
 
+        #[cfg(feature = "kvm-portal")]
+        #[test]
+        fn escape_goes_out_only_when_gnome_has_the_input_again() {
+            use crate::kvm::edge_portal::tests::{ready, soon, try_all};
+            try_all(async {
+                let (desk, portal) = ready("50.1").await;
+                let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), Some(files));
+                assert!(c.drag.is_possible, "it can give back far enough inside");
+                c.watch.open.push(Edge::Right);
+                c.watch.drags.push(Edge::Right);
+                desk.says("Activated", 1, (1920.0, 300.0)).await;
+                desk.sends(Some(1), &[]);
+                let asked = async {
+                    while !c.held.button {
+                        c.settles().await;
+                    }
+                };
+                soon(asked).await;
+                desk.stuck(true);
+                let (_, ended) = c.end().await;
+                assert_eq!(
+                    c.settles().await,
+                    None,
+                    "the answer of the portal is not enough"
+                );
+                desk.stops();
+                assert_eq!(soon(c.next()).await, Captured::Escape);
+                drop(ended);
+            });
+        }
+
         #[tokio::test]
         async fn files_push_like_the_bare_pointer_and_cross_without_their_drag() {
             let mut c = WaylandCapture::at_edge().await;
