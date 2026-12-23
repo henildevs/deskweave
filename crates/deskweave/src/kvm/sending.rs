@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::capture::{Capture, Captured, Watch};
 use super::crossing::{ARRIVAL_INWARD_PX, CrossModifier, Crossing, Held, Step, outward};
 use super::drive::{Drive, Out};
-use super::keys::{Hotkey, Keys, LocalMouse};
+use super::keys::{Hotkey, KEY_SCROLL_LOCK, Keys, LocalMouse};
 use super::lane::{EventKind, LaneBody};
 use super::receiver::{EDGES, Edge, InjectOp};
 use super::{KvmCtl, KvmManager, bind_lane_socket, body_u32};
@@ -56,6 +56,9 @@ pub(super) struct Sending {
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
     pub(super) failed: bool,
+    /// On a Mac nobody is asked, so it tries again by itself, but not before this.
+    #[cfg(target_os = "macos")]
+    pub(super) try_at: Option<Instant>,
     watch: Watch,
     crossing: Crossing,
     locked: bool,
@@ -77,6 +80,8 @@ impl Sending {
             capture: Capture::none("send off"),
             opening: false,
             failed: false,
+            #[cfg(target_os = "macos")]
+            try_at: None,
             watch: Watch::default(),
             crossing: Crossing::new(CrossModifier::None),
             locked: false,
@@ -232,9 +237,9 @@ impl KvmManager {
     pub async fn on_captured(&mut self, captured: Captured, now: Instant) {
         match captured {
             Captured::Closed(reason) => self.capture_failed(reason).await,
-            Captured::Lost(why) => {
-                self.remember_end("lost");
-                self.go_home(why, None).await;
+            Captured::Lost(reason) => {
+                self.remember_end(reason.why.unwrap_or("lost"));
+                self.go_home(&reason.text, None).await;
             }
             Captured::Push {
                 edge,
@@ -291,8 +296,8 @@ impl KvmManager {
                 self.take_back("the mouse here was used", now).await;
             }
             return;
-        } else if matches!(kind, EventKind::Key { .. }) {
-            // The only key that is reported at home.
+        } else if matches!(kind, EventKind::Key { code, .. } if code == KEY_SCROLL_LOCK) {
+            // Another one was typed here while this computer was controlled.
             hotkey = Some(Hotkey::Lock);
         }
 
@@ -879,11 +884,30 @@ mod tests {
     #[tokio::test]
     async fn without_the_grab_nothing_crosses() {
         let mut h = Home::new().await;
-        h.capture.busy.set(true);
+        for (reason, why) in [
+            ("busy".into(), Value::Null),
+            (
+                Reason::new("password_field", "typed"),
+                json!("password_field"),
+            ),
+        ] {
+            *h.capture.refuses.borrow_mut() = Some(reason);
+            h.push(Edge::Right).await;
+            assert_eq!(h.state(), "home");
+            assert_eq!(h.rig.sent(), []);
+            assert_eq!(h.capture.take()[0], "let go");
+            assert_eq!(h.last_end(), why, "only what the user can understand");
+        }
+        assert_eq!(h.rig.mgr.status_json()["lastEnd"]["device"], PEER);
+    }
+
+    // It was typed here while another computer controlled this one, and comes late.
+    #[tokio::test]
+    async fn at_home_only_scroll_lock_holds_the_pointer() {
+        let mut h = Home::new().await;
+        h.key(30, true).await;
         h.push(Edge::Right).await;
-        assert_eq!(h.state(), "home");
-        assert_eq!(h.rig.sent(), []);
-        assert_eq!(h.capture.take()[0], "let go");
+        assert_eq!(h.state(), "driving");
     }
 
     // Every reason in the plan's list, and `go_home()` runs once for each.
@@ -969,15 +993,23 @@ mod tests {
 
         let mut h = Home::driving().await;
         for _ in 0..2 {
-            h.captured(Captured::Lost("another program took the input"))
+            h.captured(Captured::Lost("another program took the input".into()))
                 .await;
         }
         h.assert_home_once("input lost", true, right);
         assert_eq!(h.last_end(), "lost");
 
+        let mut h = Home::driving().await;
+        let typed = Reason::new("password_field", "typed");
+        h.captured(Captured::Lost(typed)).await;
+        h.assert_home_once("a password", true, right);
+        assert_eq!(h.last_end(), "password_field");
+
         // These also close the capture.
         let mut h = Home::driving().await;
-        h.captured(Captured::Closed("gone".into())).await;
+        let gone = Reason::new("no_permission", "gone");
+        h.captured(Captured::Closed(gone)).await;
+        assert_eq!(h.rig.mgr.status_json()["captureWhy"], "no_permission");
         assert_eq!(h.capture.take(), [right, "close"], "capture ended");
         assert_eq!(h.sent_types(), ["leave"]);
         assert_eq!(h.rig.mgr.status_json()["captureReason"], "gone");
