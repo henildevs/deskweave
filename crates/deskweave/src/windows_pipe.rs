@@ -23,8 +23,9 @@ impl UnixListener {
     /// Fails if anybody has this name already.
     pub fn bind(path: &Path) -> io::Result<Self> {
         let user = user()?;
-        // It belongs to this user, who may do all; nobody else may do anything.
-        let rights = Rights::new(&format!("O:{user}D:P(A;;GA;;;{user})"))?;
+        // It belongs to this user, who may do all; nobody else may do anything, and neither may his
+        // programs with "low integrity".
+        let rights = Rights::new(&format!("O:{user}D:P(A;;GA;;;{user})S:(ML;;NWNR;;;ME)"))?;
         Ok(Self {
             waiting: end(path, &rights, true)?,
             path: path.to_owned(),
