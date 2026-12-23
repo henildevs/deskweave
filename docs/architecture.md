@@ -23,7 +23,7 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 1 | macOS 13+ on Apple silicon (`aarch64-apple-darwin`) | In the same disk image as Intel. Only a release builds that half, and starts it on such a Mac; the tests run there after a merge. |
 | 2 (later) | Linux arm64 | Should mostly just build |
 | 2 (later) | Browser page for iPhone and others | Late milestone |
-| 3 (later) | Windows 10 and 11 (`x86_64-pc-windows-msvc`) | Roadmap 19 |
+| 3 (later) | Windows 11 (`x86_64-pc-windows-msvc`). Windows 10 should work, but nothing tests it | Roadmap 19 |
 | Not planned | Native iOS app | |
 
 Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
@@ -145,7 +145,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
      blocking pool: at most one job at a time per transfer, two when sending.
      Besides transfers of files and folders that is the clean-up when it is turned on, the check of a
-     chosen folder or of files to send, the entries for the Linux file managers, and `deskweave files`. A slow disk
+     chosen folder or of files to send, the entries for the Linux file managers, `deskweave files`, and the name of the receive folder for
+     the pop-up about dragged files (one such question at a time). A slow disk
      must not freeze the pointer (plan 07).
   4. macOS, while a drag pushes at an edge that files may cross: one job in the same pool asks what
      is dragged and ends the drag, for 1.3 s at most, unless macOS itself does not answer. Then no other
@@ -197,7 +198,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   commands of the control socket. `app.rs` holds the state that both use, and changes it. These three
   import the feature modules. A feature module (`clipboard`, `files`, `kvm`, `mdns`, `notify`,
   `icon`) never imports `daemon`, `app` or `control`. What both sides need is in a small file of its
-  own, like `memory.rs`.
+  own, like `memory.rs`. `dropped.rs` only makes the text of a pop-up for `daemon.rs`, out of what `files` and
+  `kvm` know.
 - **Command-line parsing** by hand over `std::env::args`. No `clap`.
 - **Logging:** `log` plus `env_logger` (no default features), filter from the environment
   variable `DESKWEAVE_LOG`, default `info`, to stderr.
