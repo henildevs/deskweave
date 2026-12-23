@@ -564,6 +564,7 @@ pub fn size(bytes: u64) -> String {
 }
 
 // This computer
+pub const THIS_COMPUTER: &str = "This computer";
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
 /// Who a message is from, in our words: its title and text can pretend to be anybody.

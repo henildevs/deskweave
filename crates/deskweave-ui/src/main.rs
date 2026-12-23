@@ -3294,8 +3294,9 @@ mod tests {
 
     #[test]
     fn in_a_disk_image_it_says_only_what_to_do() {
-        let mut desk = beside();
+        let mut desk = Desk::new(slint::Weak::default(), channel().0);
         desk.lose(Away::NotStarted(w::MOVE_FIRST.into()));
+        assert_eq!(desk.known().name, w::THIS_COMPUTER);
         let bar = desk.known().bar.expect("a bar");
         assert_eq!((&*bar.text, &*bar.press.text), (w::MOVE_FIRST, ""));
     }
