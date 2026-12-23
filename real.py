@@ -63,10 +63,12 @@ def answer_portal(name, known):
     log("portal:", name, new())
     shot("portal-" + name)
     _t, _c, x, y, w, _h = new()[-1]
-    # "Allow" and "Share" are at the right end of the title bar.
-    mouse.to(x + w - 40, y + 24)
-    mouse.button(True)
-    mouse.button(False)
+    # The switch, then "Share" at the right end of the title bar.
+    for at in ((x + w - 80, y + (157 if "Remote" in _t else 123)), (x + w - 40, y + 24)):
+        mouse.to(*at)
+        mouse.button(True)
+        mouse.button(False)
+        pump(0.5)
     pump(1)
     shot("portal-%s-after" % name)
     log("windows left:", len(new()))
@@ -109,12 +111,151 @@ def pair(version, may_inject):
     return a, b
 
 
-a, b = pair("after", True)
-pump(0.5)
-mouse.to(600, 650)
-mouse.keep_pushing()
-ok = wait("driving", lambda: a.count("kvm: driving") > 0, 3, must=False)
-mouse.stop()
-answer("e0", "the real program crosses with a bare push", ok)
-for line in [l for l in a.lines() if "kvm" in l][-30:]:
-    log("  A:", line[:200])
+def drag_window():
+    place("target", 500, 300)
+    x, y, w, _h = frame("target")
+    mouse.to(x + w // 2 - 60, y + 20)
+    mouse.button(True)
+    for _ in range(6):
+        mouse.by(10, 5)
+        pump(0.02)
+
+
+KINDS = {
+    "file": lambda: start_drag(source),
+    "text": lambda: start_drag(text, lambda r: r != "timeout"),
+    "file of an X11 program": lambda: start_drag(x11),
+    "window": drag_window,
+    "marking": lambda: mark_text(marks),
+    "scroll bar": lambda: scroll_bar(marks),
+    "marking in an X11 program": lambda: mark_text(x11marks),
+}
+
+
+def hangs(kind):
+    """No button is held. Does the pointer still hold something?"""
+    if kind == "window":
+        mouse.to(1000, 500)
+        at = frame("target")
+        mouse.to(900, 400)
+        return frame("target") != at
+    if "marking" in kind:
+        return still(x11marks if "X11" in kind else marks, "marked")
+    if kind == "scroll bar":
+        return still(marks, "scrolled")
+    mouse.to(1000, 650)
+    return lister.ask("TARGETS", quiet=True) is not None or bool(lister.d.screen().root.query_pointer().mask & 0x700)
+
+
+def arrange():
+    place("source", 60, 60)
+    place("text", 440, 20)
+    place("x11", 60, 420)
+    place("marks", 440, 330)
+    place("x11marks", 60, 60)
+    js("(() => { for (const t of ['x11marks', 'marks', 'source']) global.get_window_actors().map(a => a.meta_window)"
+       ".find(w => w.title === t).raise(); return 1; })()")
+    place("target", 820, 40)
+
+
+def at_edge():
+    wait("the edge", lambda: mouse.where()[0] >= 1277, 4)
+
+
+def go_home(a):
+    if a.count("kvm: driving") > a.count("the pointer is back"):
+        for down in (True, False, True, False):
+            mouse.do("NotifyKeyboardKeycode", "(ub)", (100, down))
+            pump(0.03)
+        wait("home", lambda: a.count("kvm: driving") == a.count("the pointer is back"), 3)
+
+
+def one(a, kind, late):
+    if kind in ("file", "text", "window"):
+        place("x11marks", 60, 700) if kind == "file" else None
+    app = marks if kind in ("marking", "scroll bar") else x11marks
+    KINDS[kind]()
+    crossed, drops, presses = a.count("kvm: driving"), target.count("DROP"), app.count("raw-press")
+    keys = [x.count("raw-key") for x in apps]
+    mouse.keep_pushing()
+    at_edge()
+    pump(0.6 if late else 0.08)
+    out = a.count("kvm: driving") > crossed
+    mouse.button(False)
+    pump(0.1)
+    mouse.stop()
+    pump(0.4)
+    home = a.count("kvm: driving") == a.count("the pointer is back")
+    go_home(a)
+    pump(0.4)
+    dropped = target.count("DROP") > drops
+    hung = hangs(kind)
+    pressed = app.count("raw-press") > presses
+    mouse.to(*middle("target"))
+    drops = target.count("DROP")
+    mouse.button(True)
+    mouse.button(False)
+    pump(0.15)
+    later = target.count("DROP") > drops
+    hand.escape()
+    pump(0.1)
+    return {"crossed": out, "home by itself": home, "HANGS": hung, "dropped at once": dropped,
+            "DROPPED BY THE NEXT CLICK": later, "a press reached the program": pressed}
+
+
+def bare(a, times):
+    ms = []
+    for _ in range(times):
+        mouse.to(1200, 650)
+        pump(0.6)
+        n, start = a.count("kvm: driving"), time.monotonic()
+        mouse.keep_pushing()
+        if wait("driving", lambda: a.count("kvm: driving") > n, 3, must=False):
+            ms.append((time.monotonic() - start) * 1000)
+        mouse.stop()
+        go_home(a)
+    return "%d of %d, median %.0f ms, max %.0f ms" % (len(ms), times, statistics.median(ms or [0]), max(ms or [0]))
+
+
+def measure(version, may_inject, times):
+    name = version + ("" if may_inject else ", may not inject")
+    a, b = pair(version, may_inject)
+    try:
+        arrange()
+        answer("e0", name + ": a bare push crosses", bare(a, 10))
+        for kind in KINDS:
+            for late in (False, True):
+                total, broken = {}, 0
+                for _ in range(times):
+                    log("--", name, "|", kind, "| late" if late else "| early")
+                    try:
+                        for k, v in one(a, kind, late).items():
+                            total[k] = total.get(k, 0) + v
+                    except Exception as e:
+                        broken += 1
+                        log("BROKEN", kind, e)
+                        shot("broken-%s-%s" % (version, kind.replace(" ", "-")))
+                        mouse.stop()
+                        mouse.button(False)
+                        go_home(a)
+                    clean()
+                    arrange()
+                seen = ", ".join("%s %d" % (k, v) for k, v in total.items() if v) or "nothing"
+                answer("e1", "%s | %s, let go %s" % (name, kind, "late" if late else "early"),
+                       "of %d: %s" % (times - broken, seen))
+        answer("e2", name + ": a bare push crosses after all that", bare(a, 5))
+    finally:
+        for line in [l for l in a.lines() if "kvm" in l and "DEBUG" not in l][:12]:
+            log("  A:", line[:160])
+        for d in (a, b):
+            d.p.terminate()
+            d.p.wait(10)
+        pump(1)
+
+
+measure("before", True, 4)
+measure("after", True, 8)
+import shutil
+shutil.rmtree("/tmp/try/after-A")
+shutil.rmtree("/tmp/try/after-B")
+measure("after", False, 4)
