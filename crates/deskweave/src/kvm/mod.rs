@@ -672,7 +672,13 @@ impl KvmManager {
         self.update_capture().await;
     }
 
-    pub async fn handle_packet(&mut self, device_id: &str, pkt: Packet) {
+    /// `at`: when it came.
+    pub async fn handle_packet(
+        &mut self,
+        device_id: &str,
+        pkt: Packet,
+        #[cfg_attr(not(feature = "drag"), expect(unused_variables))] at: Instant,
+    ) {
         if self.on_driven_packet(device_id, &pkt).await {
             return;
         }
@@ -783,7 +789,7 @@ impl KvmManager {
             packet::TYPE_KVM_PING if peer.receiver.active_route() == Some(route) => {
                 #[cfg(feature = "drag")]
                 if let Some(files) = pkt.body.get("files").and_then(Value::as_u64) {
-                    self.news.borrow_mut().let_go(device_id, files, now);
+                    self.news.borrow_mut().let_go(device_id, files, at);
                     self.mark();
                 }
                 let pong = Packet::kvm(packet::TYPE_KVM_PONG, route, json!({}));
@@ -1055,7 +1061,7 @@ pub(crate) mod tests {
                 panic!("object")
             };
             let pkt = Packet::new(packet_type, body);
-            self.mgr.handle_packet(PEER, pkt).await;
+            self.mgr.handle_packet(PEER, pkt, Instant::now()).await;
         }
 
         pub async fn hold_key(&mut self, route: u32) {

@@ -1097,6 +1097,7 @@ mod tests {
         let device_id = PEER.to_owned();
         let user = async {
             tell(KvmEvent::IncomingPacket {
+                at: Instant::now(),
                 device_id: device_id.clone(),
                 packet: ping,
             });
@@ -1132,7 +1133,11 @@ mod tests {
             let device_id = PEER.to_owned();
             assert!(
                 event_tx
-                    .send(KvmEvent::IncomingPacket { device_id, packet })
+                    .send(KvmEvent::IncomingPacket {
+                        device_id,
+                        packet,
+                        at: Instant::now()
+                    })
                     .is_ok()
             );
             while pointer.borrow().0 != "driving" {
@@ -1925,7 +1930,10 @@ mod tests {
         let enter = json!({"route": 1, "edge": "top", "position": 0.5});
         let body = enter.as_object().expect("object").clone();
         let enter = Packet::new(packet::TYPE_KVM_ENTER, body);
-        h.rig.mgr.handle_packet("other", enter).await;
+        h.rig
+            .mgr
+            .handle_packet("other", enter, Instant::now())
+            .await;
         assert_eq!(h.rig.rec.take()[0], key(false), "released first");
         assert_eq!(h.sent_types(), ["lane", "return"]);
         let status = h.rig.mgr.status_json();

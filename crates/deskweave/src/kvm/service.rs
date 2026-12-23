@@ -171,8 +171,12 @@ pub(super) async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
             }
             mgr.on_link_lost(&device_id).await;
         }
-        KvmEvent::IncomingPacket { device_id, packet } => {
-            mgr.handle_packet(&device_id, packet).await;
+        KvmEvent::IncomingPacket {
+            device_id,
+            packet,
+            at,
+        } => {
+            mgr.handle_packet(&device_id, packet, at).await;
         }
     }
 }

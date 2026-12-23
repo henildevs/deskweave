@@ -144,7 +144,7 @@ mod tests {
                         let body = json!({ "route": 1, "edge": "left" });
                         let body = body.as_object().cloned().expect("a map");
                         let packet = packet::Packet::new(packet::TYPE_KVM_ENTER, body);
-                        rig.mgr.handle_packet("other", packet).await;
+                        rig.mgr.handle_packet("other", packet, Instant::now()).await;
                     }
                     _ => says(&mut rig, 1, json!(0)).await,
                 }
@@ -165,10 +165,15 @@ mod tests {
         let now = Instant::now();
         rig.mgr.news.borrow_mut().let_go("other", 0, now);
         assert_eq!(coming(&rig), Some((3, false)));
-        // The first time counts.
-        let mut news = rig.mgr.news.borrow_mut();
-        news.let_go(PEER, 3, now);
-        news.let_go(PEER, 3, now + Duration::from_secs(5));
-        assert_eq!(news.coming.as_ref().and_then(|c| c.let_go), Some(now));
+        // The first time counts, and when it came: the files may be handled before it.
+        for later in [0, 5] {
+            let body = json!({ "route": 5, "files": 3 });
+            let body = body.as_object().cloned().expect("a map");
+            let packet = packet::Packet::new(packet::TYPE_KVM_PING, body);
+            let at = now - Duration::from_secs(9) + Duration::from_secs(later);
+            rig.mgr.handle_packet(PEER, packet, at).await;
+        }
+        let let_go = rig.mgr.news.borrow().coming.as_ref().and_then(|c| c.let_go);
+        assert_eq!(let_go, Some(now - Duration::from_secs(9)));
     }
 }

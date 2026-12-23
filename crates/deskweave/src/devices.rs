@@ -95,6 +95,8 @@ pub enum KvmEvent {
     IncomingPacket {
         device_id: String,
         packet: Packet,
+        /// When it came. Files that come right after it may be handled earlier.
+        at: Instant,
     },
 }
 
@@ -923,6 +925,7 @@ impl Registry {
                     let _ = tx.send(KvmEvent::IncomingPacket {
                         device_id: device_id.to_owned(),
                         packet: pkt,
+                        at: Instant::now(),
                     });
                 }
             }
