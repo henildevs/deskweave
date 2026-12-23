@@ -312,7 +312,8 @@ impl State {
         let active = |t: &&Transfer| t.is_active(device, direction);
         let ids: Vec<u64> = self.transfers.iter().filter(active).map(|t| t.id).collect();
         for id in ids {
-            self.end(id, progress, error.map(Reason::from));
+            let error = error.map(|text| Reason::new("broken_off", text));
+            self.end(id, progress, error);
         }
     }
 
@@ -788,7 +789,7 @@ impl Files {
                            may block deskweaved.";
                 return Err(Reason::new("no_answer", msg));
             }
-            Err(e) => return Err(e.to_string().into()),
+            Err(e) => return Err(Reason::new("broken_off", e.to_string())),
         };
         // Only now: a sender whose connection closes stops at once, one without waits.
         if entry.size.is_some_and(|size| size > MAX_FILE_BYTES) {

@@ -77,6 +77,9 @@ export global Do {
     in-out property <int> downs;
     // The computer that is pulled over the map. It is let go when the devices change meanwhile.
     in-out property <string> held;
+    // This computer can control others. If not, a place would mean nothing.
+    in property <bool> can-place: true;
+    in property <bool> can-add: true;
     callback act(act: Act, of: string);
     // An address that was typed, and that nobody has called yet. "Try again" and Return call it.
     in-out property <string> address;

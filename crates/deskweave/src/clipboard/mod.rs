@@ -139,6 +139,8 @@ pub struct Sync {
     /// Size in pixels of the image that last came from a device, and when.
     remote_image: Option<([u8; 8], Instant)>,
     last_change_ms: i64,
+    /// Counts what was copied here and what came from a device.
+    copies: u32,
     current: Current,
     /// Why the last image from or to a device did not arrive, for `deskweave clipboard`.
     pub notes: BTreeMap<String, String>,
@@ -171,6 +173,7 @@ impl Sync {
             last_image: None,
             remote_image: None,
             last_change_ms: 0,
+            copies: 0,
             current: NOTHING,
             notes: BTreeMap::new(),
             changes: Changes::default(),
@@ -187,6 +190,13 @@ impl Sync {
             self.notes.insert(device.to_owned(), note);
         }
         old.is_some()
+    }
+
+    /// Something new was copied here, so nobody waits for the old image any more.
+    pub fn forget_notes(&mut self) {
+        if !std::mem::take(&mut self.notes).is_empty() {
+            self.changes.mark(changes::CLIPBOARD);
+        }
     }
 
     pub fn sync_enabled(&self) -> bool {
@@ -311,6 +321,11 @@ impl Sync {
         self.max_image_bytes = max_bytes;
     }
 
+    /// While it stays the same, nothing newer was copied, here or there.
+    pub fn copies(&self) -> u32 {
+        self.copies
+    }
+
     pub fn last_change_ms(&self) -> i64 {
         self.last_change_ms
     }
@@ -341,6 +356,7 @@ impl Sync {
             return None;
         }
         self.last = Some(text.to_owned());
+        self.copies = self.copies.wrapping_add(1);
         self.last_change_ms = now_ms;
         Some(Packet::clipboard(text))
     }
@@ -385,6 +401,7 @@ impl Sync {
             return None;
         }
         self.last_image = Some(hash);
+        self.copies = self.copies.wrapping_add(1);
         self.last_change_ms = now_ms;
         Some((
             Packet::clipboard_file(&image_filename(now_ms)),
@@ -447,6 +464,7 @@ impl Sync {
             return None;
         }
         self.last_image = Some(hash);
+        self.copies = self.copies.wrapping_add(1);
         self.remote_image = image_pixels(&bytes).map(|pixels| (pixels, Instant::now()));
         Some(bytes)
     }
@@ -463,6 +481,7 @@ impl Sync {
             return None;
         }
         self.last = Some(content.to_owned());
+        self.copies = self.copies.wrapping_add(1);
         Some(content.to_owned())
     }
 
@@ -526,6 +545,11 @@ impl Backend {
     pub fn open(image_cfg: SharedImageConfig, writes: Tasks) -> Self {
         #[cfg(target_os = "macos")]
         {
+            // Elsewhere the tests take away the display. A Mac has only one clipboard, and it belongs
+            // to whoever runs them.
+            if std::env::var_os("DESKWEAVE_TEST_NO_CLIPBOARD").is_some() {
+                return Self::none("in a test");
+            }
             match macos::MacosBackend::open(image_cfg) {
                 Ok(b) => Self::Macos(b),
                 Err(reason) => {
