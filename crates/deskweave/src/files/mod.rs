@@ -1250,9 +1250,11 @@ mod tests {
         // The number of files of the drop, or until when it can still come.
         let drop = |jobs: &[Job]| {
             let mut state = State::default();
-            for &(device, direction, began, ended, files) in jobs {
+            for &(device, direction, .., files) in jobs {
                 let batch = What::Files(new_batch(files, None));
-                let id = state.add(device, direction, Progress::Waiting, batch);
+                state.add(device, direction, Progress::Waiting, batch);
+            }
+            for (id, &(_, _, began, ended, _)) in (1..).zip(jobs) {
                 if ended.is_some() {
                     state.end(id, Progress::Done, None);
                 }
