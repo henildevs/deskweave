@@ -1,0 +1,250 @@
+# 18a: The first release, for Linux and Mac
+
+Revision 1, before gate 0. Needs 06 (window, starting at login). Windows (19) comes next; nothing is built for it here.
+
+## Goal
+
+Somebody finds **Weave** on GitHub, downloads one file, installs it with a double click and starts it like every other program. Two computers are
+connected without a terminal, except where the table below says so. Every file of a release is built by GitHub from a commit on `main`, and anybody
+can check that.
+
+**Decided by the owner:** the name is "Weave". There will be no paid Apple account, so Apple does not check the app and macOS warns about it. No
+automatic updates (20). GPL-3.0-only for now. What is published stays under it for everybody who has it (#59). The icon is chosen later.
+
+**Our own code** (issue #59): nothing is ported. TwinDesk's `packaging.js`, `firewall-utf8.js` and `linux-firewalld-zones.js` are n/a: we have no such
+lists and read no firewall.
+
+## What people see
+
+Three downloads. Their names are the same in every release, so a link to the newest one never changes.
+
+| File | For | Size |
+|---|---|---|
+| `deskweave-linux-x86_64.deb` | Ubuntu 22.04 and newer, Debian 12 and newer, and what builds on them | 4.7 MB (measured) |
+| `deskweave-linux-x86_64.tar.xz` | other Linux systems with glibc 2.35 or newer, such as Fedora | 4.7 MB (measured) |
+| `deskweave-mac-universal.dmg` | macOS 13 and newer, Intel and Apple silicon in one file | about 9 MB (Intel half: 4.5, measured) |
+
+| | Ubuntu, Debian | Other Linux | Mac |
+|---|---|---|---|
+| Install | double click, "Install", password | unpack into a folder that stays | double click, drag Weave to Applications |
+| First start | "Weave" in the list of programs | `deskweave-ui` in that folder, in a terminal: GNOME starts no program by a double click on its file | see below |
+| Update | install the new file over the old one | "Quit Weave", then put the new files over the old ones | close the window, drag the new one to Applications, "Replace" |
+| Remove | in the program that lists what is installed, or `sudo apt remove deskweave` | "Quit Weave", delete the folder | "Quit Weave", move it to the Trash |
+
+- Opening the window starts Weave, as today. "When you log in" in its settings starts it with the computer. Nothing tells of a new version (20); the
+  page says how to follow the releases.
+- **After an update the old one goes on running,** so no transfer breaks off. The next time the window opens it says "Another version of Weave still
+  runs", with the button "Start again". That exists already.
+- **Ubuntu 24.04:** its App Center installs such a file but does not remove it. There the command is needed. We say so.
+- **What stays after removing:** settings, keys and paired devices; a package must not touch anybody's home folder. The page for installing names the
+  folders. It also says: first turn off "When you log in" and forget the devices, which takes the entries out of the file manager's menu.
+
+### The first start on a Mac
+
+A downloaded app that Apple has not checked is stopped once. These are the steps that Apple itself describes:
+
+| macOS | What happens | What to do |
+|---|---|---|
+| 13, 14 | A message that Apple cannot check the app | In Finder, Control-click the app, "Open", then "Open" again |
+| 15, 26 (27 the same, as far as Apple's page says) | A message that Apple could not verify it, with "Done" and "Move to Trash" | "Done". Then System Settings, Privacy & Security, scroll down to Security, "Open Anyway". The button is there for about an hour. Then two more questions: confirm, and the password |
+
+After that it opens like every other app, **until the next update: then the same steps again.** On 15 and newer macOS also asks whether Weave may find
+devices in the local network. Without "Allow" it finds nobody.
+
+- Apple writes on the same page that opening unchecked apps is the most common way for a Mac to get infected. We say that, too, link the page, and
+  explain how to check where the file comes from. Nobody should do this out of habit.
+- **On a Mac that an organisation manages, this can be forbidden.** Then the organisation decides, and we offer no way around it. We never remove the
+  mark of a download, and never advise turning a protection off.
+
+**The second way: build it on that Mac** with `scripts/mac-app.sh`. What a Mac compiles itself has no mark of a download, so there is no warning.
+
+| | The disk image | `mac-app.sh` |
+|---|---|---|
+| For | everybody. **It stands first on the page** | people who work with a terminal anyway, or want to read the code before it runs |
+| Needs | nothing | Apple's command line tools, Rust, a terminal, several minutes for each version |
+| Warning, and *Accessibility* after an update | yes; to be given again | no warning; to be given again, too |
+
+### The permission *Accessibility* after an update
+
+It is needed only on a Mac that shares its mouse and keyboard or is controlled. macOS remembers an app by a sentence in its signature, the "designated
+requirement". Without a certificate ("ad hoc") that sentence fits only this one version, says Apple. So **the permission does not survive an update,**
+even if the switch may still look on. The page says: take Weave out of the list, then turn the feature on again.
+
+**A free certificate made by ourselves** should keep it: the sentence is then "this ID, signed with this certificate". Apple's notes say that such
+checks accept home-made certificates, and other projects use one for exactly this. What it would mean:
+- The warning at the first start stays, with each update. Apple writes "Do not ship apps signed by self-signed certificates".
+- The key would be a secret of the environment `release`: only a job on `main` that the owner has approved gets it, never a pull request. A copy stays
+  offline with the owner.
+- Key lost: everybody gives the permission once more. Key stolen: a false Weave gets the permission without a question on every Mac that gave it to
+  the real one, and such a certificate cannot be revoked.
+
+**Not for the first release.** The bigger nuisance stays, and it would be the only secret of the project. If updates turn out to annoy people, it is
+one more job of about 40 lines, after a trial on a Mac.
+
+## The name
+
+People see **Weave** everywhere: window, menus, pop-ups, `Weave.app`, the entry in the list of programs, texts of the packages, README, wiki, release
+page. **The technical names stay `deskweave`:** command, daemon, crates, `.deb`, downloads, folders for settings and data, the ID of the app,
+variables, the `deskweave.*` packets, the repository. Why: `texlive-binaries` in Ubuntu and Debian contains `/usr/bin/weave` (looked up in the
+package), and a package of ours with that file could not be installed beside it; Homebrew has another `weave`, too; and pairings, settings and
+permissions depend on the technical names.
+
+The name that people see stands in one place, `crates/deskweave-core/src/name.rs`, as a macro, so that `concat!` can build the sentences. The scripts
+for the packages read it there. A test fails if "Deskweave" or "Weave" is typed elsewhere in the program. What must not change although it looks like
+text: `# Made by Deskweave` in the entries of the file managers (we find our own by it), the folder `/Library/Application Support/Deskweave` of the
+policy, the names of the fonts inside the program. What changes for those who test today: `mac-app.sh` also ends and removes an older `Deskweave.app`,
+and "When you log in" has to be turned on once more on a Mac, because the path is another one.
+
+## How it is built and signed
+
+**Who starts it.** Somebody with write access presses "Run workflow" on GitHub. **Only the owner can publish:** the last job waits for his "Approve".
+Not approving is the rehearsal: everything is built and tested, and nothing is public. The new `.github/workflows/release.yml`:
+
+| Job | What it does | May |
+|---|---|---|
+| `check` | stops, with a test for each case, unless this is `main`, the version has no tag yet, and `CHANGELOG.md` has a section for it | read |
+| `ci` | all jobs of `ci.yml` for exactly this commit, those on Apple silicon too | read |
+| `linux` | builds without a cache, packs, tries the packages in six systems | read |
+| `mac` | builds for both kinds of Mac on one Intel Mac, without a cache; makes the disk image and tries it | read |
+| `mac-try` | tries the same image on macOS 15 (Intel) and on Apple silicon | read |
+| `publish` | environment `release`: states the origin of the files, makes a draft, adds all files, publishes it | write |
+
+- **What stops it:** any red job, a file over its limit, or no approval. A job that found no free Mac is started again alone. Windows adds a job later.
+- **No secret exists at all.** And `publish` compiles nothing and runs no code of our dependencies: it only takes the finished files. So what is
+  compiled never holds the right to write. A pull request can start none of this.
+- `ci.yml` gets `workflow_call`, and `github.workflow` in the name of its concurrency group. Else a merge to `main` would cancel a release.
+
+**Settings on GitHub, once, by the owner:** the environment `release` (reviewer: the owner; only the branch `main`; administrators may not skip it),
+and "immutable releases" on. Then nobody can swap a file or move a tag later. A mistake is repaired by a new version.
+
+**What can be checked.** `actions/attest` states for each file: built by this workflow, from this commit. GitHub adds a statement for the whole
+release and shows the SHA-256 of each file. The page has the command for checking (`gh attestation verify`). This says where a file comes from, not
+that it is good. Somebody with write access could still make another release by hand; its files would have no such statement.
+
+**Versions and changelog.** The one place is `version` in `Cargo.toml`. The first release is 0.1.0. After each release a PR raises it, so a build of
+`main` never looks like a release. It is not marked as "pre-release", because then the links to the newest file do not work; the text says that things
+may still change. `CHANGELOG.md` is written by hand in the words of the window, a few lines for each version. Its section becomes the text of the
+release, followed by the three files, the steps for the Mac and the known limits.
+
+**Signature on the Mac:** "ad hoc" with the hardened runtime, as `mac-app.sh` does today; Apple silicon starts nothing without one. **Nothing
+nightly:** no nightly compiler, and no builds of `main` among the releases.
+
+## Files, and where they go
+
+| In the Linux package | |
+|---|---|
+| `/usr/bin/deskweave`, `deskweaved`, `deskweave-ui` | in one folder, because each looks for the others beside itself |
+| `/usr/share/applications/deskweave.desktop` | "Weave" in the list of programs. The file has the technical name of the window, or Wayland shows no icon |
+| `/usr/share/icons/hicolor/512x512/apps/deskweave.png` | the icon |
+| `/usr/share/metainfo/io.github.henildevs.deskweave.metainfo.xml` | AppStream: name, text and licence for programs that list software |
+| `/usr/share/doc/deskweave/` | `copyright`, licences of all libraries, licence of the font |
+
+- **The tarball** is one folder with the three programs, the licences and a `README` of ten lines. No script for installing. **On a Mac** everything
+  is in `Weave.app`.
+- **The icon:** the two small computers that the panel shows already, on a rounded square in the colours of the window (without one macOS 26 puts it
+  on a grey one). One file for all systems, `packaging/icon.png`, 512 pixels; `sips` and `iconutil` of the Mac make its format from it. A new icon is
+  a change of this file.
+- **Licences.** Most libraries ask for their text to go along. `cargo-about` (pinned, only in the workflow) collects them. GitHub offers the source
+  beside the files, as the GPL asks, and `Cargo.lock` names the exact version of each library.
+- **Made with `dpkg-deb`,** which is there anyway, from a folder and a text of ten lines. `cargo-deb` would be one more tool to build and trust.
+- **One script in the package,** three lines before removing (not before an update): end `deskweaved`. A program that can use the mouse must not go on
+  after somebody removed it. Tried.
+- **It asks for** `libc6 (>= 2.35)`, `libgcc-s1`, `libfontconfig1`, `libx11-6`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libxkbcommon0`,
+  `libxkbcommon-x11-0`, `libwayland-client0`. By hand, because the window loads most of them only while it runs, and no tool sees that. Recommended:
+  `xdg-desktop-portal`, for choosing files.
+- **No older system is needed for building.** What is built on Ubuntu 24.04 runs on 22.04: two functions of glibc 2.39 are used only where they exist.
+  Tried. If a new compiler changes that, the test on 22.04 fails.
+- **Starting at login stays as it is,** one file in the home folder. A systemd service would be a second way for the same.
+
+## Changes in the program
+
+- **"Quit Weave"** in the settings of the window, on both systems. A Mac has no icon in its menu bar yet, and GNOME often shows none, so today nobody
+  can end the daemon there without a terminal. It sends `shutdown` and closes the window.
+- **Not from the disk image.** If the window lies in `/Volumes/` or where macOS puts an app that was not moved (`AppTranslocation`), it starts no
+  daemon and says "Move Weave to Applications, and open it there". The check exists in `login.rs` and moves to `deskweave-core`.
+- **One line in the entry for the login** of a Mac, `AssociatedBundleIdentifiers`. Apple asks for it, so that macOS counts the daemon to the app for
+  the permission of the local network.
+
+## Firewall
+
+Weave needs the ports of KDE Connect, and the usual programs have a ready rule for that. So we ship none and open nothing.
+
+| Where | At first | What to do |
+|---|---|---|
+| Ubuntu | firewall off | nothing |
+| Fedora Workstation | open from port 1025 up | nothing |
+| `ufw` turned on | closed | in "Firewall Configuration" (`gufw`) add the ready rule "KDE Connect" |
+| `firewalld`, other zones | mostly closed | in its program turn on the ready service `kdeconnect` |
+| Mac with the firewall turned on | asks for `deskweaved` | "Allow". An organisation may forbid it |
+
+The rules open 1714 to 1764, TCP and UDP. Weave uses 1716 UDP and 1716 to 1764 TCP. A package that opens ports without asking would decide something
+that belongs to the owner of the computer. The window already names the firewall when something does not arrive.
+
+## Sizes and limits
+
+| | Now | Limit, checked in the workflow |
+|---|---|---|
+| `.deb`, `.tar.xz` | 4.7 MB each (`.tar.gz` would be 6.9) | 5.5 MB each |
+| `.dmg` for both kinds of Mac | about 9 MB | what is measured + 15 %, at most 11 MB |
+| On the disk | Linux 15.5 MB, Mac about 18 MB | by the limits of `budget.sh` for each program |
+
+## Tests
+
+| When | What |
+|---|---|
+| Each PR that builds the window | the package is made in the job `window` and tried in a container of Ubuntu 22.04, the oldest: about one minute more. On the Intel Mac a disk image is made from the programs that are built anyway, and its signature is checked |
+| Only for a release | the package in Ubuntu 22.04, 24.04, 26.04, Debian 12 and 13; the tarball in Fedora; the image on macOS 15 and 26 with Intel, and on Apple silicon |
+
+- **`scripts/try-package.sh`, in each container:** install with `apt`; start `deskweave-ui` as an ordinary user under Xvfb: its window is there and
+  `deskweaved` answers. Install again while it runs: it still answers. Remove: no program, no process and no file of the package is left, and the
+  settings in the home folder are still there. Also `desktop-file-validate`, `appstreamcli validate`, and one version everywhere.
+- **On each Mac:** open the image, copy the app; the signature is whole; both kinds of processor are in each program; it starts, the daemon answers,
+  it quits. From the image itself it starts no daemon.
+- **Not possible on GitHub:** the warning of macOS, which needs a hand; macOS 13, 14 and 27, which GitHub does not offer.
+- **By hand, before the owner approves:** the `.deb` with a double click on Ubuntu 24.04 and 26.04; the image on a Mac, downloaded with a browser;
+  connect two computers; update over a running Weave; remove. On the Mac also: are the permissions the same if the window or the login started the
+  daemon, and can the app be replaced while the daemon runs?
+
+## Small PRs
+
+| PR | Content | Lines, about |
+|---|---|---|
+| **18a1** | the name: texts, `name.rs`, `Weave.app` in `mac-app.sh`, tests, README, wiki. Nothing else | 200 |
+| **18a2** | the Linux packages: `packaging/`, `scripts/package-linux.sh`, `scripts/try-package.sh`, icon, licences, `ci.yml` | 260 |
+| **18a3** | the Mac: image for both kinds from `mac-app.sh`, icon, "Quit Weave", not from the image, the line for the login | 230 |
+| **18a4** | `release.yml`, `CHANGELOG.md`, `docs/install.md` (word for word what a Mac shows, with pictures), `ci_plan.py`, `architecture.md` (Apple silicon is supported) | 280 |
+
+18a2 and 18a3 can be written side by side. Then a rehearsal, the tests by hand, and 0.1.0.
+
+## Left out, and why
+
+| | Why |
+|---|---|
+| A new icon | the owner decides later. One file |
+| Icon in the menu bar of a Mac | needs another main loop in the daemon, so a plan of its own: 18b. Until then "Quit Weave" is in the window |
+| `.rpm` for Fedora and openSUSE | 18b, first of all there (question 3). Our own `apt` source: with 20 |
+| Flatpak, Snap, AppImage | a sandbox is in the way of mouse, clipboard and starting at login; an AppImage carries libraries along and is bigger |
+
+## Questions for the owner
+
+1. **Also Homebrew?** Recommendation: no, only GitHub. Homebrew's own list takes no app that Apple has not checked. A list of our own (a "tap") would
+   work, but people have to type commands and trust it first, macOS warns all the same, and Homebrew ends on Intel Macs from September 2027.
+2. **One download for both kinds of Mac?** Recommendation: yes. It is about 4.5 MB bigger, and nobody has to know their processor.
+3. **`.rpm` already now?** Recommendation: no, in 18b, about 80 lines. Until then Fedora needs a terminal for the first start.
+4. **The icon in the menu bar of a Mac only in 18b?** So far planned "when the `.app` exists". Recommendation: yes, 18b.
+
+## Tried, and only read
+
+**Tried on 2026-12-23** with the programs that CI built from `main` and a package made by hand, in clean containers: Ubuntu 22.04 and 26.04, Debian 12
+and 13; in Fedora 45 the plain programs. The window opened and the daemon answered in all five. Removing ended the daemon. The firewall rules were
+read in the packages `ufw`, `gufw` and `firewalld`.
+
+**Only read:** all that a Mac shows; that a certificate of our own keeps *Accessibility*; that Ubuntu 26.04 opens a `.deb` with a double click
+(reports differ). **Not looked at:** whether "Weave" is somebody's trademark.
+
+**Sources**
+- Opening an app, by Apple: [macOS 13](https://support.apple.com/guide/mac-help/mh40616/13.0/mac/13.0), [15](https://support.apple.com/guide/mac-help/mh40616/15.0/mac/15.0), [26](https://support.apple.com/guide/mac-help/mh40616/26/mac/26), [the messages](https://support.apple.com/en-us/102445), [the change with 15](https://developer.apple.com/news/?id=saqachfa), [managed Macs](https://support.apple.com/guide/deployment/dep61dc030/web). By others: [the questions, and building it yourself](https://eclecticlight.co/2024/10/01/living-without-notarization/)
+- Signature: [TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements), [TN2206](https://developer.apple.com/library/archive/technotes/tn2206/_index.html), ["Do not ship"](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html), [a project that does it](https://github.com/jackielii/skhd.zig/blob/main/docs/CODE_SIGNING.md), [local network, TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy), [icons on macOS 26](https://9to5mac.com/2025/08/08/macos-tahoe-fix-gray-box-icons/)
+- GitHub: [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases), [environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments), [`actions/attest`](https://github.com/actions/attest)
+- Homebrew: [what it accepts](https://docs.brew.sh/Acceptable-Casks), [taps](https://docs.brew.sh/Tap-Trust), [Intel](https://docs.brew.sh/Support-Tiers), [its `weave`](https://formulae.brew.sh/formula/weave)
+- Linux: [App Center and `.deb`](https://www.omgubuntu.co.uk/2024/07/app-center-update-adds-deb-install-support), [GNOME and programs](https://gitlab.gnome.org/GNOME/nautilus/issues/437)
