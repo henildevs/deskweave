@@ -641,12 +641,20 @@ mod tests {
                 }),
                 is_over: AtomicBool::new(is_over),
             };
-            listener.shared.core().begin();
             let user = (&raw const listener).cast_mut().cast();
-            // 0xFFFF_FFFF: turned off, which comes without an event.
+            // 0xFFFF_FFFF: turned off, which comes without an event. Not while driving: it would move the
+            // pointer of whoever runs this.
             // SAFETY: `listener` lives until the end of the block.
             unsafe { on_event(null_mut(), u32::MAX, null_mut(), user) };
-            assert_eq!(listener.shared.core().is_driving(), is_over);
+            assert_eq!(listener.shared.core().is_dead, !is_over);
+
+            listener.shared.core().begin();
+            let source = CGEventSource::new(CGEventSourceStateID::Private).expect("source");
+            let key = CGEvent::new_keyboard_event(source, 0, true).expect("event");
+            let event = std::ptr::from_ref(&*key).cast_mut().cast();
+            // SAFETY: the same, and `key` lives as long. 10 is a pressed key; nobody posts it.
+            let passed = unsafe { on_event(null_mut(), 10, event, user) };
+            assert_eq!(passed.is_null(), !is_over);
         }
     }
 
@@ -681,8 +689,11 @@ mod tests {
         is_over.store(true, Ordering::Relaxed);
         mover.join().expect("mover");
         assert!(moves > 140, "{moves}");
+        let listener = Arc::clone(&capture.tap.as_ref().expect("tap").listener);
         // Each thread keeps a share until its loop has ended.
         capture.tap = None;
+        assert!(listener.is_over.load(Ordering::Relaxed));
+        drop(listener);
         let end = Instant::now() + Duration::from_secs(5);
         while Arc::strong_count(&capture.shared) > 1 {
             assert!(Instant::now() < end, "a thread of a tap goes on");
