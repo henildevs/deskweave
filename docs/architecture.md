@@ -23,7 +23,7 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 1 | macOS 13+ on Apple silicon (`aarch64-apple-darwin`) | In the same disk image as Intel. Only a release builds that half, and starts it on such a Mac; the tests run there after a merge. |
 | 2 (later) | Linux arm64 | Should mostly just build |
 | 2 (later) | Browser page for iPhone and others | Late milestone |
-| 3 (later) | Windows 10 and 11 (`x86_64-pc-windows-msvc`) | Roadmap 19 |
+| 3 (later) | Windows 11 (`x86_64-pc-windows-msvc`). Windows 10 should work, but nothing tests it | Roadmap 19 |
 | Not planned | Native iOS app | |
 
 Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
