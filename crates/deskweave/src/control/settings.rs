@@ -147,11 +147,14 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
         "look": config.look,
         "folder": config.files.folder,
         "startAtLogin": app.login.is_on(),
-        "icon": config.icon,
         "paused": config.paused,
     });
     if config.name != *name {
         settings["newName"] = json!(config.name);
+    }
+    // Without it there is nothing to turn on: another system, a smaller build, or a rule against it.
+    if app.features.usable(features::ICON).is_ok() {
+        settings["icon"] = json!(config.icon);
     }
     #[cfg(all(feature = "icon", target_os = "linux"))]
     if let Some(shown) = app.icon_shown.get().filter(|_| app.applied.borrow().icon) {

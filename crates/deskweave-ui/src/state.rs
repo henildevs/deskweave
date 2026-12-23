@@ -192,6 +192,8 @@ pub struct View {
     pub said: String,
     pub bar: Problem,
     pub can_edit: bool,
+    /// Computers can be pulled to a place.
+    pub can_place: bool,
     /// How much of the files is sent, from 0 to 1, and how long the rest takes.
     pub sent: f32,
     pub remains: String,
@@ -202,6 +204,7 @@ pub struct View {
 
 pub fn view(known: &Known, open: &Open) -> View {
     let mut view = page(known, open);
+    view.can_place = known.controls;
     let at = match open {
         Open::Pair(step) => format!("{:?}", discriminant(step)),
         Open::Device(id)
@@ -427,7 +430,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         // On the map the dot says it.
         None if place != Place::Nowhere => String::new(),
         None if !here => w::NOT_HERE.into(),
-        None if device.kind == Kind::Phone => w::CONNECTED.into(),
+        None if device.kind == Kind::Phone || !known.controls => w::CONNECTED.into(),
         None => w::NO_PLACE.into(),
     };
     Screen {
@@ -506,6 +509,7 @@ fn one(known: &Known, device: &Device) -> Part {
         }
         Some(edge) if is("control") == Some(Switch::On) => w::go_past(edge),
         None if is("control") == Some(Switch::On) => w::DRAG_IT.into(),
+        _ if !known.controls && is("be-controlled") == Some(Switch::On) => w::PLACE_THERE.into(),
         _ => w::JUST_CONNECTED.into(),
     };
     let mut part = said(name, text);
@@ -590,7 +594,7 @@ fn edit(known: &Known, device: &Device) -> Part {
             ..line(w::COLOUR, "", LineKind::Colour)
         },
     ];
-    if device.kind != Kind::Phone {
+    if device.kind != Kind::Phone && known.controls {
         lines.push(Line {
             index: index(&PLACES, known.place(device)),
             ..line(w::STANDS, "", LineKind::Place)
@@ -927,6 +931,33 @@ mod tests {
         assert_eq!(view.devices.len(), 2);
         let shelf: Vec<_> = view.shelf.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(shelf, ["phone", "old"], "who is here comes first");
+    }
+
+    #[test]
+    fn who_cannot_control_others_gives_no_places() {
+        let mut known = known();
+        known.devices[1].here = true;
+        known.devices[0].place = Place::Nowhere;
+        for device in &mut known.devices {
+            device.choices = vec![("be-controlled", Switch::On)];
+        }
+        let seen = |known: &Known| {
+            let map = view(known, &Open::Map);
+            let edit = view(known, &Open::Edit("mac".into())).right.lines;
+            let text = view(known, &Open::Device("mac".into())).right.said.text;
+            let places = edit.iter().filter(|l| l.kind == LineKind::Place).count();
+            (
+                map.can_place,
+                map.shelf[0].line.to_string(),
+                places,
+                text.to_string(),
+            )
+        };
+        let there = (false, w::CONNECTED.into(), 0, w::PLACE_THERE.into());
+        assert_eq!(seen(&known), there);
+        known.controls = true;
+        let here = (true, w::NO_PLACE.into(), 1, w::JUST_CONNECTED.into());
+        assert_eq!(seen(&known), here);
     }
 
     #[test]

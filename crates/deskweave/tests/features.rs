@@ -288,6 +288,9 @@ fn a_policy_locks_features_off() {
     }
     let (_, list) = cli(&d, "features");
     assert!(list.starts_with("clipboard     (locked off)\n"), "{list}");
+    // No switch for what cannot be turned on.
+    let settings = d.ipc_call("settings", Map::new()).result.expect("settings");
+    assert_eq!(settings["icon"], Value::Null, "{settings}");
     let refusal = d.ipc_call("files", Map::new()).error.expect("an error");
     assert_eq!(refusal.why.as_deref(), Some("policy_locked"));
     let (_, list) = cli(&d, &format!("allow {ID}"));

@@ -32,6 +32,7 @@ pub const FOUND: &str = "Found in your network.";
 pub const CONNECT: &str = "Connect";
 pub const SEE_IT: &str = "Look";
 pub const LOOK_AGAIN: &str = "Look again";
+pub const NO_OTHER: &str = "No other computer found. Is Deskweave open there?";
 pub const SAME_CODE: &str = "Do both show this code?";
 pub const YES_SAME: &str = "Yes, the same";
 pub const NO: &str = "No";
@@ -220,6 +221,8 @@ pub fn the(name: &str) -> String {
 pub const JUST_CONNECTED: &str = "Connected.";
 pub const NOTHING_ON: &str = "Connected. Turn on what you want to use.";
 pub const DRAG_IT: &str = "Connected. Drag it to its place to use your mouse on it.";
+/// This computer cannot control others, so places are given over there.
+pub const PLACE_THERE: &str = "Connected. To use its mouse here, give this computer a place there.";
 pub const OFF_THERE: &str = "Waits until you turn Deskweave on again.";
 pub const GETS: &str = "Gets your files.";
 pub const GIVES: &str = "Sends you files.";
@@ -243,7 +246,7 @@ pub fn come_back(edge: &str) -> String {
     format!("Go {edge} to come back")
 }
 pub fn on_there(it: &str) -> String {
-    format!("Now turn it on at {}", the(it))
+    format!("Waits until {} allows it, too", the(it))
 }
 pub fn not_here(last: &str) -> String {
     let when = if last.is_empty() {
@@ -394,8 +397,8 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "no_permission" => (
             "macOS has to allow it",
-            "In the System Settings, under Privacy and Security, Accessibility, turn on deskweaved. \
-             If you started Deskweave in the Terminal, turn on the Terminal. Then press Try again.",
+            "In the System Settings, under Privacy and Security, Accessibility, turn on Deskweave. \
+             If you started it in the Terminal, turn on the Terminal.",
         ),
         "not_possible" => ("Not possible on this desktop", ""),
         "policy_locked" => ("Your administrator turned this off", ""),

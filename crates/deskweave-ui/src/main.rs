@@ -30,6 +30,11 @@ const READ: Duration = Duration::from_secs(1);
 const SEEN: Duration = Duration::from_millis(500);
 /// How long "Forget" can be taken back.
 const TAKE_BACK: Duration = Duration::from_secs(6);
+/// How long it looks for another computer than the one that it shows. All that are there answer in
+/// this time.
+const LOOKS: Duration = Duration::from_secs(4);
+/// How often it asks whether macOS allows it by now, while the window says that it does not.
+const ASK_AGAIN: Duration = Duration::from_secs(2);
 /// How long the text of another device is shown.
 const READABLE: Duration = Duration::from_secs(20);
 /// After a change a link starts again, which takes one to two seconds.
@@ -75,6 +80,8 @@ struct Desk {
     lost: Value,
     /// When the last one was forgotten.
     forgot: Instant,
+    /// When something got another place.
+    moved: Instant,
     /// Forgotten here, but the daemon may not know it yet.
     hidden: Vec<String>,
     bar: Option<Problem>,
@@ -88,6 +95,10 @@ struct Desk {
     ends: Option<Instant>,
     /// Found, but not the one that was looked for.
     skip: Vec<String>,
+    /// It was found, but the user looks for another one.
+    other_than: Option<String>,
+    /// It asks soon whether macOS allows it by now.
+    asks_again: bool,
     /// The transfer that runs, when we first saw it, and how much of it was there then.
     speed: Option<(u64, Instant, f64)>,
     /// What this window sends.
@@ -343,6 +354,7 @@ impl Desk {
             hidden_texts: 0,
             lost: Value::Null,
             forgot: Instant::now(),
+            moved: Instant::now(),
             hidden: Vec::new(),
             bar: None,
             asked: false,
@@ -350,6 +362,8 @@ impl Desk {
             turned: Instant::now(),
             ends: None,
             skip: Vec::new(),
+            other_than: None,
+            asks_again: false,
             speed: None,
             sent: Vec::new(),
             #[cfg(test)]
@@ -438,6 +452,14 @@ impl Desk {
             if let Some((_, name)) = paired.iter().find(is_gone) {
                 self.say(w::forgot_us(name));
             }
+        }
+        // The switch is in the settings of macOS, and nobody tells when it is turned.
+        if self.all["kvm"]["why"] == "no_permission" && !self.asks_again {
+            self.asks_again = true;
+            later(ASK_AGAIN, |desk| {
+                desk.asks_again = false;
+                desk.press(vec![("kvm", json!({}))], |_, _| {});
+            });
         }
         let running = answers::transfer(&self.all).filter(|t| t["state"] == "running");
         self.speed = running.and_then(|t| {
@@ -729,6 +751,13 @@ impl Desk {
         match &self.open {
             Open::Pair(Looking) => {
                 self.press(vec![("refresh", json!({}))], |_, _| {});
+                if let Some(id) = self.other_than.take() {
+                    later(LOOKS, move |desk| {
+                        if desk.turned == turn {
+                            desk.no_other(&id);
+                        }
+                    });
+                }
                 later(Duration::from_secs(20), move |desk| {
                     if desk.turned == turn {
                         let (it, what, why) = (Other::default(), w::NOTHING, w::NOTHING_WHY);
@@ -1125,13 +1154,29 @@ impl Desk {
             self.open = Open::Pair(Step::Found(it.clone()));
             return;
         }
-        if matches!(self.open, Open::Pair(Step::Found(_) | Step::Differs(..))) {
-            self.skip.push(found);
+        let shown = matches!(self.open, Open::Pair(Step::Found(_)));
+        if shown || matches!(self.open, Open::Pair(Step::Differs(..))) {
+            self.skip.push(found.clone());
         }
-        if self.found(|d| !answers::is_phone(d)).is_none() {
-            self.skip.clear();
+        let is_none = |desk: &Desk| desk.found(|d| !answers::is_phone(d)).is_none();
+        if is_none(self) {
+            self.skip.retain(|id| shown && *id == found);
+        }
+        if shown && is_none(self) {
+            // It would be back at once, as if the press had done nothing.
+            self.other_than = Some(found);
         }
         self.open = Open::Pair(Step::Looking);
+    }
+
+    /// Nobody else is there: back to the one that was shown.
+    fn no_other(&mut self, id: &str) {
+        self.skip.clear();
+        let device = entry(&self.all, id);
+        if device["connected"] == true && device["paired"] == false {
+            self.open = Open::Pair(Step::Found(answers::other(&self.all, id)));
+            self.say(w::NO_OTHER.into());
+        }
     }
 
     /// Calls an address.
@@ -1372,6 +1417,13 @@ impl Desk {
             if worked {
                 desk.forget();
                 (desk.undo, desk.map) = (Some(Undo::Moved(what, was)), map);
+                desk.moved = Instant::now();
+                let at = desk.moved;
+                later(TAKE_BACK, move |desk| {
+                    if desk.moved == at {
+                        desk.undo.take_if(|undo| matches!(undo, Undo::Moved(..)));
+                    }
+                });
             }
         });
     }
@@ -2653,6 +2705,20 @@ mod tests {
             desk.follow();
             assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == id));
         }
+        // One goes. The other one does not come back at once: it was not the right one.
+        let devices = desk.all["devices"]["devices"].as_array_mut();
+        devices.expect("a list").retain(|d| d["id"] != "a");
+        desk.look("b".into(), "");
+        desk.follow();
+        assert!(desk.open == Open::Pair(Step::Looking));
+        assert_eq!(desk.other_than.as_deref(), Some("b"));
+        desk.no_other("b");
+        assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == "b"));
+        assert_eq!(desk.known().bar.expect("a word").text, w::NO_OTHER);
+        // It went meanwhile: nothing is shown that is not there.
+        desk.open = Open::Pair(Step::Looking);
+        desk.no_other("a");
+        assert!(desk.open == Open::Pair(Step::Looking));
     }
 
     /// The link starts again after a change; until then nothing flickers.
