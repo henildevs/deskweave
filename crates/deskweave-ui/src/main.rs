@@ -2287,7 +2287,9 @@ mod tests {
         assert_eq!(desk.tried, [], "nothing was typed");
         // It changes while somebody types.
         desk.act(Act::Name, "yes");
-        news(&mut desk, vec![of_c(), item("v3", "At nine?")]);
+        let mut late = item("v3", "At nine?");
+        late["canReply"] = json!(false);
+        news(&mut desk, vec![of_c(), late]);
         let page = seen(&desk);
         assert_eq!(page.said.text, "At eight?");
         assert_eq!(page.lines[0].value, "yes");
@@ -2313,6 +2315,8 @@ mod tests {
         let page = seen(&desk);
         assert_eq!((&*page.said.text, says(&desk)), ("At nine?", w::CHANGED));
         assert_eq!(page.lines[0].value, "yes");
+        // Even if it takes no answer yet: else nothing could send what was typed.
+        assert_eq!(page.presses[0].of, "v3 reply");
         desk.act(Act::Answer, "v3 reply");
         answer(&mut desk, Ok(json!({})));
         assert!(desk.open == Open::Device("b".into()));

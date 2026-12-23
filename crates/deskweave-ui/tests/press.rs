@@ -928,6 +928,7 @@ fn every_part_is_found() {
             };
             let own = [
                 title,
+                &s.from,
                 &s.text,
                 &s.code,
                 left,
