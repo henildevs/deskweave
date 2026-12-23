@@ -1,0 +1,22 @@
+name: try
+on:
+  push:
+    branches: [try/mac-capture]
+permissions:
+  contents: read
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show active-toolchain
+      - run: cargo test --lib --locked --no-run && cargo test --test kvm --locked --no-run
+      - run: DESKWEAVE_TEST_KVM=macos cargo test --lib --locked -- --nocapture --test-threads=1 daemon::tests kvm::macos_capture
+        if: ${{ !cancelled() }}
+      - run: DESKWEAVE_TEST_KVM=macos cargo test --test kvm --locked kvm_macos -- --nocapture --test-threads=1
+        if: ${{ !cancelled() }}
