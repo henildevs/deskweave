@@ -783,7 +783,10 @@ pub fn run() -> i32 {
 
     let sock_path = runtime_dir.join("ctl.sock");
 
-    let rt = match tokio::runtime::Builder::new_current_thread()
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    #[cfg(target_os = "macos")]
+    rt.on_thread_park(crate::autorelease::drain);
+    let rt = match rt
         .enable_io()
         .enable_time()
         .thread_keep_alive(Duration::from_secs(1))
