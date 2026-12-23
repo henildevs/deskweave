@@ -50,10 +50,10 @@ def problems(version, changelog, tags, draft, ref, runs):
         wrong.append(f"CHANGELOG.md says nothing below a line \"## {version}\"")
     if draft and ref != "refs/heads/main":
         wrong.append(f"only main can be released, and this is {ref}")
-    # The run of a pull request does not count: it can come from a stranger.
-    ours = [r for r in runs if r["event"] in ("push", "workflow_dispatch") and r["head_branch"] == "main"]
+    # Only the run that somebody starts by hand does every job, Apple silicon too.
+    ours = [r for r in runs if r["event"] == "workflow_dispatch" and r["head_branch"] == "main"]
     if draft and not any(r["conclusion"] == "success" for r in ours):
-        wrong.append("CI has not passed for this commit on main. Wait for it, start what failed again, or start it "
+        wrong.append("the full CI has not passed for this commit on main. Start what failed again, or all of it "
                      "with: gh workflow run ci.yml --ref main")
     return wrong
 
@@ -113,7 +113,7 @@ else: sys.exit("what is " + path)
 def self_test():
     good = {"version": "1.2.3", "changelog": "# Changes\n\n## 1.2.4\nlater\n\n## 1.2.3 (today)\n\nNew.\n\n## 1.2.30\nx",
             "tags": ["refs/tags/v1.2.30", "refs/tags/v1.2.2"], "draft": True, "ref": "refs/heads/main",
-            "runs": [{"event": "push", "head_branch": "main", "conclusion": "success"}]}
+            "runs": [{"event": "workflow_dispatch", "head_branch": "main", "conclusion": "success"}]}
     assert problems(**good) == [] and section(good["changelog"], "1.2.3") == "New."
     run = good["runs"][0]
     for change, says in [
@@ -123,6 +123,7 @@ def self_test():
         ({"ref": "refs/heads/other"}, "only main"), ({"ref": "refs/tags/main"}, "only main"),
         ({"runs": []}, "CI has not"), ({"runs": [run | {"conclusion": "failure"}]}, "CI has not"),
         ({"runs": [run | {"conclusion": None}]}, "CI has not"), ({"runs": [run | {"event": "pull_request"}]}, "CI has not"),
+        ({"runs": [run | {"event": "push"}]}, "CI has not"),
         ({"runs": [run | {"head_branch": "other"}]}, "CI has not"),
     ]:
         found = problems(**good | change)

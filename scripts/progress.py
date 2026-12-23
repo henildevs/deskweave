@@ -17,6 +17,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
+from urllib.parse import quote
 
 REPO = "henildevs/deskweave"
 KIB_PER_MB = 1e6 / 1024
@@ -60,18 +61,25 @@ def result(conclusion, jobs):
     return "replaced" if "cancelled" in jobs and "failure" not in jobs else "failed"
 
 
-def ci_on_main(commit):
+def measured(runs):
+    """The budget rows of the newest of these runs that measured the daemon."""
+    for each in runs:
+        for job in json.loads(run("gh", "api", f"repos/{REPO}/actions/runs/{each['id']}/jobs"))["jobs"]:
+            if job["name"] == "linux" and job["conclusion"] == "success":
+                return budget(run("gh", "run", "view", "-R", REPO, "--job", str(job["id"]), "--log", check=False))
+    return {}
+
+
+def ci_on_main(commit, branch):
     """(result of the first try of the first CI run of this commit on main, budget rows)"""
     path = f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&head_sha={commit}"
     runs = json.loads(run("gh", "api", path))["workflow_runs"]
     runs = [r for r in runs if r["status"] == "completed"]
     if not runs:
         return None, {}
-    jobs = json.loads(run("gh", "api", f"repos/{REPO}/actions/runs/{runs[0]['id']}/jobs"))["jobs"]
-    rows = {}
-    for job in jobs:
-        if job["name"] == "linux":
-            rows = budget(run("gh", "run", "view", "-R", REPO, "--job", str(job["id"]), "--log", check=False))
+    # After a merge main does not repeat what passed in the pull request, so the numbers may be there.
+    asked = f"repos/{REPO}/actions/workflows/ci.yml/runs?event=pull_request&per_page=10&branch={quote(branch)}"
+    rows = measured(runs[:1]) or measured(json.loads(run("gh", "api", asked))["workflow_runs"])
     # A failure that a second try hides is still a failure.
     path = f"repos/{REPO}/actions/runs/{runs[-1]['id']}/attempts/1"
     first = json.loads(run("gh", "api", path))["conclusion"]
@@ -90,7 +98,7 @@ def checks(results):
 
 
 def merged_steps(saved):
-    fields = "number,title,createdAt,mergedAt,mergeCommit,isCrossRepository"
+    fields = "number,title,createdAt,mergedAt,mergeCommit,isCrossRepository,headRefName"
     prs = json.loads(run("gh", "pr", "list", "-R", REPO, "--state", "merged", "--base", "main",
                          "-L", "500", "--json", fields))
     steps = []
@@ -102,7 +110,7 @@ def merged_steps(saved):
         if step.get("main") not in ("passed", "failed", "replaced"):
             step["main"] = None
         if not step["main"] or not step.get("budget"):
-            main, rows = ci_on_main(commit)
+            main, rows = ci_on_main(commit, pr["headRefName"])
             # GitHub forgets old runs; what was saved stays.
             step["main"] = step["main"] or main
             step["budget"] = rows or step.get("budget", {})

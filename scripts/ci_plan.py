@@ -3,9 +3,10 @@
 
 A job that passed leaves an empty cache entry named after the job and a hash of every file it
 depends on. If that entry exists, the job already passed with exactly these files and is skipped.
-Everything runs on main, for pull requests from forks (a stranger could save the entry of a job that
-never passed), and after "Re-run all jobs". Known limit: an entry stays valid when only the runner
-or a package on it changes; main finds that after the merge.
+Everything runs when somebody starts it by hand, for pull requests from forks, after "Re-run all jobs",
+and on main when a change made the stored builds old that pull requests load from there. Else a
+merge repeats nothing: its files have just passed. Known limit: an entry stays valid when only the
+runner or a package on it changes. The full run after each merge finds that, see docs/review.md.
 
 Prints {"job": "name of its entry"} for the jobs to run. Test: ci_plan.py --self-test
 """
@@ -26,22 +27,23 @@ JOBS = {
     "linux": [""],
     "linux-tests": [""],
     "macos-intel": [""],
+    "mac-image": [""],
     "macos-tests": [""],
     "interop": [""],
     "android": [""],
 }
 ALL = set(JOBS)
-DAEMON = ALL - {"window"}  # the window needs only the program itself
+DAEMON = ALL - {"window", "mac-image"}  # they need only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
     (r"docs/.*\.md$|[^/]*\.md$|\.gitignore$|\.github/pull_request_template\.md$", set()),
-    (r"packaging/(about\.toml|copyright|icon\.png|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"window", "macos-intel"}),
+    (r"packaging/(about\.toml|copyright|icon\.png|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"window", "mac-image"}),
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"window"}),
-    (r"scripts/(mac-app|try-mac-image)\.sh$", {"macos-intel"}),
+    (r"scripts/(mac-app|try-mac-image)\.sh$", {"mac-image"}),
     (r"scripts/progress\.py$|\.github/workflows/progress\.yml$", set()),
     (r"scripts/release\.py$|\.github/workflows/release\.yml$", set()),  # `plan` always runs their test
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
-    (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "window"}),
+    (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "mac-image", "window"}),
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),
     (r"scripts/desktop-tests\.sh$", {"linux-tests"}),
     (r"scripts/run-tests\.sh$", {"linux-tests", "macos-tests"}),
@@ -49,9 +51,11 @@ RULES = [
     (r"scripts/interop-android\.sh$", {"android"}),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
-    (r"crates/deskweave/src/((clipboard|kvm)/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "macos-tests"}),
-    (r"crates/deskweave-ui/|vendor/", {"window", "macos-intel"}),  # that job builds it for the Mac
-    (r"crates/deskweave/src/", ALL),
+    (r"crates/deskweave/src/((clipboard|kvm)/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests"}),
+    (r"crates/deskweave-ui/|vendor/", {"window", "mac-image"}),
+    (r"crates/deskweave/src/(bin/|login\.rs$)", ALL),
+    # What else changes in the daemon cannot break the image: the full run after the merge tries it.
+    (r"crates/deskweave/src/", ALL - {"mac-image"}),
     (r"crates/deskweave/", DAEMON),
 ]
 
@@ -71,17 +75,38 @@ def plan(files, passed):
     return todo
 
 
-def everything(env):
-    """Whether to run all jobs, whatever passed before."""
-    return (env["GITHUB_EVENT_NAME"], env["GITHUB_RUN_ATTEMPT"], env["SAME_REPO"]) != ("pull_request", "1", "true")
+# The names of the stored builds depend on these. Pull requests can load only what main has stored.
+STORED = r"(.*/)?Cargo\.(toml|lock)$|\.cargo/|rust-toolchain\.toml$|\.github/workflows/ci\.yml$|scripts/ci_plan\.py$"
 
 
-def entries(ref):
-    url = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/caches?key=passed-&ref={ref}&per_page=100"
-    out = subprocess.run(["gh", "api", url, "--jq", ".actions_caches[].key"], capture_output=True, text=True)
+def everything(env, changed):
+    """Whether to run all jobs, whatever passed before. `changed`: the files that a push to main changed."""
+    if env["GITHUB_RUN_ATTEMPT"] != "1":
+        return True
+    if env["GITHUB_EVENT_NAME"] == "pull_request":
+        return env["SAME_REPO"] != "true"
+    return env["GITHUB_EVENT_NAME"] != "push" or not changed or any(re.match(STORED, path) for path in changed)
+
+
+def lines(*command):
+    out = subprocess.run(command, capture_output=True, text=True)
     if out.returncode:  # not knowing means running everything
-        print(f"cannot list the entries: {out.stderr}", file=sys.stderr)
-    return out.stdout.split() if out.returncode == 0 else []
+        print(f"{command}: {out.stderr}", file=sys.stderr)
+    return out.stdout.splitlines() if out.returncode == 0 else []
+
+
+def trusted(entries, ours):
+    """The names of entries that main or a pull request from a branch of our own has saved. A stranger
+    could save the entry of a job that never passed. `entries`: ref, tab, name."""
+    return [name for ref, name in (entry.split("\t") for entry in entries) if ref in {"refs/heads/main", *ours}]
+
+
+def passed_before():
+    repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
+    ours = lines("gh", "api", f"{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100", "--jq",
+                 r'.[] | select(.head.repo.full_name == env.GITHUB_REPOSITORY) | "refs/pull/\(.number)/merge"')
+    return trusted(lines("gh", "api", "--paginate", f"{repo}/actions/caches?key=passed-&per_page=100", "--jq",
+                         r'.actions_caches[] | "\(.ref)\t\(.key)"'), ours)
 
 
 def self_test():
@@ -93,13 +118,13 @@ def self_test():
         "docs/a.md": set(), "README.md": set(), "deny.toml": set(),
         "scripts/progress.py": set(), ".github/workflows/progress.yml": set(),
         "scripts/release.py": set(), ".github/workflows/release.yml": set(),
-        "packaging/control": {"window"}, "LICENSE": {"window", "macos-intel"},  # they are in what people install
-        "packaging/icon.png": {"window", "macos-intel"}, "packaging/copyright": {"window", "macos-intel"},
-        "packaging/about.toml": {"window", "macos-intel"}, "packaging/licences.hbs": {"window", "macos-intel"},
-        "scripts/check-licences.sh": {"window", "macos-intel"},
-        "scripts/mac-app.sh": {"macos-intel"}, "scripts/try-mac-image.sh": {"macos-intel"},
+        "packaging/control": {"window"}, "LICENSE": {"window", "mac-image"},  # they are in what people install
+        "packaging/icon.png": {"window", "mac-image"}, "packaging/copyright": {"window", "mac-image"},
+        "packaging/about.toml": {"window", "mac-image"}, "packaging/licences.hbs": {"window", "mac-image"},
+        "scripts/check-licences.sh": {"window", "mac-image"},
+        "scripts/mac-app.sh": {"mac-image"}, "scripts/try-mac-image.sh": {"mac-image"},
         "scripts/package-linux.sh": {"window"}, "scripts/try-package.sh": {"window"},
-        "scripts/budget.sh": {"minimal", "linux", "macos-intel", "window"},
+        "scripts/budget.sh": {"minimal", "linux", "macos-intel", "mac-image", "window"},
         "scripts/clipboard-desktop-test.sh": {"linux"},
         "scripts/desktop-tests.sh": {"linux-tests"},
         "scripts/run-tests.sh": {"linux-tests", "macos-tests"},
@@ -110,13 +135,13 @@ def self_test():
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
         "crates/deskweave/src/kvm/x11.rs": on_linux | {"window"},
         "crates/deskweave/src/clipboard/wayland.rs": on_linux | {"window"},
-        "crates/deskweave/src/notify/linux.rs": on_linux | {"window"}, "crates/deskweave/src/notify/mod.rs": ALL,
+        "crates/deskweave/src/notify/linux.rs": on_linux | {"window"}, "crates/deskweave/src/notify/mod.rs": ALL - {"mac-image"},
         "crates/deskweave/src/icon.rs": on_linux | {"window"}, "crates/deskweave/src/dbus.rs": on_linux | {"window"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
-        "crates/deskweave/src/daemon.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
-        "crates/deskweave-ui/src/lib.rs": {"window", "macos-intel"}, "crates/deskweave-ui/ui/app.slint": {"window", "macos-intel"},
-        "vendor/icu_segmenter_data/Cargo.toml": {"window", "macos-intel"},
-        "crates/deskweave/src/README.md": ALL, "docs/x.rs": ALL, "something/new": ALL,
+        "crates/deskweave/src/daemon.rs": ALL - {"mac-image"}, "crates/deskweave/src/login.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
+        "crates/deskweave-ui/src/lib.rs": {"window", "mac-image"}, "crates/deskweave-ui/ui/app.slint": {"window", "mac-image"},
+        "vendor/icu_segmenter_data/Cargo.toml": {"window", "mac-image"},
+        "crates/deskweave/src/README.md": ALL - {"mac-image"}, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
     }
@@ -141,9 +166,17 @@ def self_test():
             assert set(plan(tree(), half)) == {job}, "both systems must have passed"
 
     usual = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_RUN_ATTEMPT": "1", "SAME_REPO": "true"}
-    assert not everything(usual)
-    for other in [{"GITHUB_EVENT_NAME": "push"}, {"GITHUB_RUN_ATTEMPT": "2"}, {"SAME_REPO": "false"}]:
-        assert everything(usual | other), other
+    assert not everything(usual, []) and not everything(usual, ["Cargo.lock"])
+    for other in [{"GITHUB_EVENT_NAME": "workflow_dispatch"}, {"GITHUB_RUN_ATTEMPT": "2"}, {"SAME_REPO": "false"}]:
+        assert everything(usual | other, ["docs/a.md"]), other
+    push = usual | {"GITHUB_EVENT_NAME": "push", "SAME_REPO": "false"}
+    assert not everything(push, ["crates/deskweave/src/daemon.rs", "docs/a.md"])
+    for changed in ["Cargo.lock", "crates/deskweave-ui/Cargo.toml", "rust-toolchain.toml", ".github/workflows/ci.yml"]:
+        assert everything(push, ["docs/a.md", changed]), changed
+    assert everything(push, []), "not knowing what changed means running everything"
+    assert everything(push | {"GITHUB_RUN_ATTEMPT": "2"}, ["docs/a.md"])
+    known = ["refs/heads/main\ta", "refs/pull/1/merge\tb", "refs/pull/2/merge\tc", "refs/heads/other\td"]
+    assert trusted(known, ["refs/pull/1/merge"]) == ["a", "b"], "2 comes from a stranger"
 
     # The workflow and this file must name the same jobs, or one would be skipped for ever.
     root = pathlib.Path(__file__).parent.parent
@@ -174,5 +207,5 @@ if __name__ == "__main__":
         self_test()
         sys.exit()
     tree = subprocess.run(["git", "ls-tree", "-r", "HEAD"], check=True, capture_output=True, text=True)
-    known = [] if everything(os.environ) else entries(os.environ["GITHUB_REF"]) + entries("refs/heads/main")
+    known = [] if everything(os.environ, lines("git", "diff", "--name-only", "HEAD^", "HEAD")) else passed_before()
     print(json.dumps(plan(tree.stdout.splitlines(), known)))
