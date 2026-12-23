@@ -283,6 +283,9 @@ All of these are drawn and have a test in `state.rs`. The words are in `words.rs
   found", not a state.
 - **After a no to the desktop** nothing asks again by itself. "Ask again" sends `deny` and `allow`.
 - **"Try it"** ends by itself when `kvm` says `driving`.
+- **Files over the edge** (07c) are offered on the page "What should work between them?", only by a computer that can
+  do it. They have a switch there, and "Turn on all three" does not turn it on. The page comes once for each device, so
+  nothing has to remember a no. Who was connected before this has the switch on the page of the device.
 - **The code** is shown in large signs through both halves and is never cut or wrapped.
 - **Why there is no answer** is said only as far as we know it. "No yes from the MacBook" covers a refusal and a
   time-out.

@@ -617,29 +617,46 @@ fn one(known: &Known, device: &Device) -> Part {
                 "drag" if on && is("control") == Some(Switch::Off) => "drag without control",
                 _ => word,
             };
-            let (name, line) = w::choice(shown, on, device.kind == Kind::Phone, edge)
-                .unwrap_or_else(|| (word, String::new()));
-            Line {
-                icon: word.into(),
-                state,
-                press: Press {
-                    act: Act::Choice,
-                    // What the press is for, and not just the opposite of what is by then.
-                    of: format!("{word} {}", if state == Switch::Off { "on" } else { "off" })
-                        .into(),
-                    ..Press::default()
-                },
-                text: match state {
-                    Switch::Working => w::TURNING_ON.into(),
-                    Switch::Stopping => w::TURNING_OFF.into(),
-                    Switch::Half => w::on_there(&device.name).into(),
-                    _ => line.into(),
-                },
-                ..self::line(name, "", LineKind::Switch)
-            }
+            switch(device, word, state, shown, edge)
         })
         .collect();
     part
+}
+
+/// The row of a choice. `shown`: which words of ours it has.
+fn switch(device: &Device, word: &str, state: Switch, shown: &str, edge: Option<&str>) -> Line {
+    let (name, line) = w::choice(shown, state == Switch::On, device.kind == Kind::Phone, edge)
+        .unwrap_or((word, String::new()));
+    Line {
+        icon: word.into(),
+        state,
+        press: Press {
+            act: Act::Choice,
+            // What the press is for, and not just the opposite of what is by then.
+            of: format!("{word} {}", if state == Switch::Off { "on" } else { "off" }).into(),
+            ..Press::default()
+        },
+        text: match state {
+            Switch::Working => w::TURNING_ON.into(),
+            Switch::Stopping => w::TURNING_OFF.into(),
+            Switch::Half => w::on_there(&device.name).into(),
+            _ => line.into(),
+        },
+        ..self::line(name, "", LineKind::Switch)
+    }
+}
+
+/// Files over the edge, for who gets the mouse with the same page. It has a switch of its own: the one
+/// press for all does not turn it on. This page comes once, after connecting, so nobody is asked twice.
+fn also(known: &Known, id: &str) -> Vec<Line> {
+    let device = known
+        .device(id)
+        .filter(|_| together(known, id).contains(&"control"));
+    let rows = device.into_iter().flat_map(|device| {
+        let drags = device.choices.iter().filter(|choice| choice.0 == "drag");
+        drags.map(|&(word, state)| switch(device, word, state, word, None))
+    });
+    rows.collect()
 }
 
 fn edit(known: &Known, device: &Device) -> Part {
@@ -898,6 +915,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             (
                 said(w::WHAT_WORKS, text),
                 Part {
+                    lines: also(known, &it.id),
                     presses,
                     ..said(names, mouse)
                 },
@@ -1104,6 +1122,37 @@ mod tests {
         assert_eq!((&*title, &*button), ("Mouse", "Turn it on"));
         assert_eq!(text, "Its mouse and keyboard work here too.");
         assert_eq!(page(&["notifications"]).0, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn files_over_the_edge_are_offered_once_with_a_switch_of_their_own() {
+        let mut known = known();
+        let mut rows = |choices: &[(&'static str, Switch)]| -> Vec<(String, String)> {
+            known.devices[0].choices = choices.to_vec();
+            let what = Step::What(Other {
+                id: "mac".into(),
+                ..Other::default()
+            });
+            let part = view(&known, &Open::Pair(what)).right;
+            assert_eq!(part.presses.len(), 2);
+            assert!(!together(&known, "mac").contains(&"drag"));
+            let row = |line: &Line| (line.press.of.to_string(), line.text.to_string());
+            part.lines.iter().map(row).collect()
+        };
+        let (off, on) = (Switch::Off, Switch::On);
+        let says = "Drag them there and let go".to_owned();
+        assert_eq!(
+            rows(&[("control", off), ("files", off), ("drag", off)]),
+            [("drag on".into(), says.clone())]
+        );
+        // The mouse is still off, but the button below turns it on.
+        assert_eq!(
+            rows(&[("control", off), ("drag", on)]),
+            [("drag off".into(), says)]
+        );
+        // Not built in, or no pointer can go there.
+        assert_eq!(rows(&[("control", off), ("files", off)]), []);
+        assert_eq!(rows(&[("files", off), ("drag", off)]), []);
     }
 
     #[test]

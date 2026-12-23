@@ -465,6 +465,7 @@ fn every_switch_and_icon_says_what_it_does() {
             .collect();
         let words = match name {
             "phone" | "messages" | "no-folders" => &["notifications", "clipboard", "files"][..],
+            "what" => &["drag"],
             _ => &["control", "clipboard", "files", "drag", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };

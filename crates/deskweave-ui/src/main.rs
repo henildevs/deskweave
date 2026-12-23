@@ -2266,6 +2266,17 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_works_also_while_connecting() {
+        let mut desk = beside();
+        desk.open = Open::Pair(Step::What(other_one()));
+        desk.act(Act::Choice, "drag on");
+        let args = json!({ "id": "b", "features": ["drag"] });
+        assert_eq!(desk.tried, [("allow", args)]);
+        answer(&mut desk, Ok(json!({})));
+        assert!(matches!(desk.open, Open::Pair(Step::What(_))));
+    }
+
+    #[test]
     fn a_refused_switch_says_so() {
         let mut desk = beside();
         desk.act(Act::Choice, "clipboard off");
