@@ -47,7 +47,7 @@ RULES = [
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
     (r"crates/deskweave/src/((clipboard|kvm)/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "macos-tests"}),
-    (r"crates/deskweave-ui/|vendor/", {"window"}),
+    (r"crates/deskweave-ui/|vendor/", {"window", "macos-intel"}),  # that job builds it for the Mac
     (r"crates/deskweave/src/", ALL),
     (r"crates/deskweave/", DAEMON),
 ]
@@ -104,8 +104,8 @@ def self_test():
         "crates/deskweave/src/icon.rs": on_linux | {"window"}, "crates/deskweave/src/dbus.rs": on_linux | {"window"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
-        "crates/deskweave-ui/src/lib.rs": {"window"}, "crates/deskweave-ui/ui/app.slint": {"window"},
-        "vendor/icu_segmenter_data/Cargo.toml": {"window"},
+        "crates/deskweave-ui/src/lib.rs": {"window", "macos-intel"}, "crates/deskweave-ui/ui/app.slint": {"window", "macos-intel"},
+        "vendor/icu_segmenter_data/Cargo.toml": {"window", "macos-intel"},
         "crates/deskweave/src/README.md": ALL, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
