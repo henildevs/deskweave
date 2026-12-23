@@ -66,8 +66,9 @@ not depend on that one: it looks where the pointer really is. The owner's try by
 ### Who does what
 
 - **There is one tap at a time, and each has a thread of its own**, which only runs a run loop with this
-  tap in it. It has no commands and no state of its own. To end both: invalidate the tap, then
-  `CFRunLoopWakeUp`. A loop without a source ends by itself, so nothing has to keep it alive.
+  tap in it. It has no commands and no state of its own. To end both: turn the tap off,
+  invalidate its source and wake the loop. A loop without a source ends by itself, and then its thread
+  invalidates the tap, when no callback can run any more.
 - **The daemon's thread does everything else, in order:** creating and destroying taps, disconnecting,
   warping, hiding, showing, connecting. No request between threads, so no late start and no answer to
   wait for.
@@ -112,9 +113,8 @@ the pointer is not hidden, and everything else works.
 
 1. Refuse with a reason: permission, no desktop session on the console, screen locked, secure input (the
    keys would go into a password field here). The window tells it (`lastEnd`).
-2. Create the swallowing tap at the HID level. Refused: do not cross. It passes everything for now, and
-   from here on the callback knows what goes down and up.
-3. Note the keys and buttons that are down.
+2. Create the swallowing tap at the HID level. Refused: do not cross. It passes everything for now.
+3. Nothing is asked about the keys that are down: a release without a press while driving passes.
 4. Under the mutex: empty the queue, the state becomes *driving*. From here on the dead-man counts.
 5. **Hold the pointer:** disconnect, hide, warp to the middle of the display. Then look at the state again:
    if it is not *driving* any more, do step 2 of `stop`. The daemon may have been slow, and the callback
@@ -185,7 +185,7 @@ cannot be made, the capture has failed, and the status says why. A capture at ho
 | Where | What |
 |---|---|
 | Linux and Mac, unit | key table, flags left and right, repeats, Caps Lock, clicks, scrolling, walking over displays (1); the pure part of the capture: each state with each kind of event, keys held at the crossing and at coming home, full and old queue, home once only (2) |
-| GitHub's Mac, real | our events as a tap in another program sees them (1); a push at the edge crosses, motion and keys arrive at a test peer, coming home puts the pointer at the edge, visible, and the next move goes only its own distance; `kill -9` while driving and a daemon thread that hangs give the mouse back; 150 crossings under steady motion, the pointer hidden and visible again each time; what the other computer moves here is no use of the mouse here, and the mouse here takes it back; a tap that is turned off, and a key held when the capture closes; how a listening tap behaves whose loop stands still (2) |
+| GitHub's Mac, real | our events as a tap in another program sees them (1); a push at the edge crosses, motion and keys arrive at a test peer, coming home puts the pointer at the edge, visible; `kill -9` while driving and a daemon thread that hangs give the mouse back; 150 crossings under steady motion, the pointer hidden and visible again each time; what the other computer moves here is no use of the mouse here, and the mouse here takes it back; a tap that is turned off, and a key held when the capture closes; how a listening tap behaves whose loop stands still (2) |
 | the owner's Mac, by hand, from the window | a real mouse and trackpad: does the pointer stand still, is it hidden, does scrolling feel right, does it move again after coming home, do lock and password fields bring the control home, and does it work again after the permission was taken away and given back or the screen was locked. Only after all that works: the daemon killed while driving, and its thread made to hang. The way out if anything goes wrong: stop Deskweave on the other computer, and the Mac has its mouse back after 2 s |
 
 A test that fails drops its daemon or its capture, and with it the taps, so the runner has its mouse back.

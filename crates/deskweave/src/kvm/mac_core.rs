@@ -894,6 +894,18 @@ mod tests {
         let mut core = core(&[Edge::Left], false);
         assert_eq!(core.tap(), Some(Tap::Moves));
         assert_eq!(Tap::Moves.events(), 1 << 5, "at home no keys and no clicks");
+        let look = Tap::Look.events();
+        for kind in [
+            LEFT_DOWN,
+            OTHER_DOWN,
+            KEY_DOWN,
+            KEY_UP,
+            FLAGS_CHANGED,
+            SCROLL,
+        ] {
+            assert!(look & (1 << kind) != 0, "{kind}");
+        }
+        assert_eq!(Tap::Keep.events(), u64::MAX);
         core.prepare();
         assert_eq!(core.tap(), Some(Tap::Keep));
         core.give_up();
@@ -901,8 +913,11 @@ mod tests {
         core.prepare();
         core.begin();
         // Nothing is open while it drives, and yet the tap stays.
+        core.event(&pressed(KEY_DOWN, LETTER), Instant::now());
         core.watch(&Watch::default());
         assert!(core.is_driving() && core.tap() == Some(Tap::Keep));
+        assert_eq!(said(&mut core), [typed(30, true)], "nothing gets lost");
+        core.event(&pressed(KEY_UP, LETTER), Instant::now());
         core.leave(Instant::now());
         assert!(core.has_left(Instant::now()));
         assert_eq!(core.tap(), None);
