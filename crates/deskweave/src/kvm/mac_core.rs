@@ -628,6 +628,63 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_is_told_only_where_files_may_cross() {
+        let now = Instant::now();
+        let mut core = core(&[Edge::Left, Edge::Right], false);
+        assert_eq!(core.tap(), Some(Tap::Moves), "the left button is not seen");
+        let watch = |drags: &[Edge], driven| Watch {
+            open: vec![Edge::Left, Edge::Right],
+            drags: drags.to_vec(),
+            driven,
+            ..Watch::default()
+        };
+        core.watch(&watch(&[Edge::Right], false));
+        assert_eq!(core.tap(), Some(Tap::Drags));
+        let keys = 1 << KEY_DOWN | 1 << KEY_UP | 1 << FLAGS_CHANGED | 1 << SCROLL;
+        assert_eq!(Tap::Drags.events() & keys, 0, "still no key");
+
+        let press = Input {
+            count: Some(7),
+            ..pressed(LEFT_DOWN, 0)
+        };
+        let drag = |x, dx| Input {
+            kind: LEFT_DRAGGED,
+            ..moved(x, 250.0, (dx, 0))
+        };
+        let go = |core: &mut Core, input: Input| {
+            assert!(core.event(&input, now).pass, "{input:?}");
+            said(core)
+        };
+        assert_eq!(go(&mut core, press), []);
+        assert_eq!((core.clicks, core.count), (1, Some(7)));
+        let push = Captured::Push {
+            edge: Edge::Right,
+            outward: 30.0,
+            position: Some(0.5),
+            held: Held {
+                button: true,
+                ..Held::default()
+            },
+        };
+        assert_eq!(go(&mut core, drag(999.0, 30)), [push]);
+        // It leaves the edge, and at the other one no files may cross.
+        assert_eq!(go(&mut core, drag(500.0, -30)).len(), 1);
+        assert_eq!(go(&mut core, drag(0.0, -30)), []);
+        // The count belongs to one press only.
+        assert_eq!(go(&mut core, pressed(LEFT_UP, 0)), []);
+        assert_eq!((core.clicks, core.count), (2, None));
+
+        // They are counted in each state, also while the capture starts.
+        core.prepare();
+        core.event(&pressed(LEFT_DOWN, 0), now);
+        core.begin();
+        core.event(&pressed(LEFT_UP, 0), now);
+        assert_eq!((core.clicks, core.count), (4, None));
+        core.watch(&watch(&[], true));
+        assert_ne!(core.tap(), Some(Tap::Drags));
+    }
+
+    #[test]
     fn displays_are_read_again_only_for_a_motion_at_home() {
         let mut core = core(&[Edge::Right], false);
         let now = Instant::now();

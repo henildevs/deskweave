@@ -1136,4 +1136,21 @@ mod tests {
         let total = |bytes: i64| total_bytes(&packet(None, json!({ "totalPayloadSize": bytes })));
         assert_eq!((total(5), total(-1)), (Some(5), None));
     }
+
+    #[test]
+    #[cfg(feature = "drag")]
+    fn a_look_whether_it_can_be_read_waits_for_nobody() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let at = |name| tmp.path().join(name);
+        std::fs::write(at("file"), "a").expect("write");
+        let pipe = std::process::Command::new("mkfifo")
+            .arg(at("pipe"))
+            .status();
+        assert!(pipe.expect("mkfifo").success());
+        // Nobody writes into the pipe.
+        for path in [at("file"), at("pipe"), tmp.path().to_owned()] {
+            assert!(disk::try_open(&path).is_ok(), "{path:?}");
+        }
+        assert!(disk::try_open(&at("gone")).is_err());
+    }
 }

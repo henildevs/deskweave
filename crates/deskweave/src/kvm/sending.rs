@@ -553,7 +553,7 @@ impl KvmManager {
         edge: Edge,
         position: Option<f64>,
         held: Held,
-        clicks: Option<u64>,
+        #[cfg_attr(not(feature = "drag"), expect(unused_variables))] clicks: Option<u64>,
         now: Instant,
     ) -> Result<(), Reason> {
         let device = self.sending.neighbour(edge).ok_or("no neighbour there")?;
