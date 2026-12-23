@@ -2,6 +2,7 @@
 import json, os, random, signal, socket, subprocess, sys, time
 from gi.repository import Gio, GLib
 from Xlib import X, display as xdisplay
+from Xlib.protocol import request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = "/tmp/try/out"
@@ -234,7 +235,6 @@ def clear(shell):
 
 
 def none_owner(shell, a):
-    from Xlib.protocol import request
     request.SetSelectionOwner(display=shell.d.display, window=X.NONE, selection=a, time=X.CurrentTime)
 
 
@@ -280,6 +280,11 @@ def refusals():
                 p.wait()
                 s = p.stdout.read().replace("\n", "; ")
                 said[s] = said.get(s, 0) + 1
+                if sum(said.values()) % 50 == 0:
+                    # What ended in the middle of a read stays in the X server, which has room for 256.
+                    time.sleep(0.05)
+                    request.KillClient(display=shell.d.display, resource=0)
+                    shell.d.sync()
 
             if name.startswith("a source"):
                 change()

@@ -10,9 +10,9 @@ use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
 use x11rb::protocol::xfixes::{self, SelectionEventMask};
 use x11rb::protocol::xproto::{
-    self, Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux,
-    EventMask, PropMode, Property, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, Window,
-    WindowClass,
+    self, Atom, AtomEnum, ChangeWindowAttributesAux, CloseDown, ConnectionExt as _,
+    CreateWindowAux, EventMask, PropMode, Property, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
+    Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -377,6 +377,10 @@ impl X11Backend {
         let _ = self.conn.delete_property(self.window, self.atoms.prop_hint);
 
         self.incoming = Some(IncomingRead::new());
+        // GNOME Shell before 49.3 crashes, and the session ends, if it refuses what we ask for and
+        // our window is gone by then. So until the read is done the X server keeps the window, even
+        // if this program is killed. Nobody sees what is left then.
+        let _ = self.conn.set_close_down_mode(CloseDown::RETAIN_TEMPORARY);
         let _ = self.conn.convert_selection(
             self.window,
             self.atoms.clipboard,
@@ -655,6 +659,8 @@ impl X11Backend {
             .is_some_and(|r| r.data_done && !r.hint_pending);
         if ready {
             let read = self.incoming.take()?;
+            let _ = self.conn.set_close_down_mode(CloseDown::DESTROY_ALL);
+            let _ = self.conn.flush();
             Some(read.into_change())
         } else {
             None
