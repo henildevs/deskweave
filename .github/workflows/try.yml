@@ -1,0 +1,52 @@
+name: try
+on:
+  push:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  unpack:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          sw_vers -productVersion; mkdir -p pictures t; cd t
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17617241463/zip" > Deskweave-try-mac.zip
+          unzip -q Deskweave-try-mac.zip; ls -l
+          unzip -Zv Deskweave-mac.zip | grep -iE "^Central|^  (compression method|general purpose|extended local|compressed size|uncompressed size|Unix file attributes|minimum software)" | cut -c1-110
+          au() { # <name> <zip>: what Archive Utility makes of it, as after a double click
+            rm -rf "$1"; mkdir "$1"; cp "$2" "$1/"; f="$1/$(basename "$2")"
+            xattr -w com.apple.quarantine "0281;$(printf %x "$(date +%s)");Browser;" "$f"
+            open -g -a "Archive Utility" "$f"; sleep 9
+            echo "== $1: $(ls "$1" | tr '\n' ' ')"; screencapture -x "../pictures/$1.png" || true
+            pkill -x "Archive Utility" || true; sleep 1
+          }
+          au outer Deskweave-try-mac.zip
+          au inner Deskweave-mac.zip
+          ditto -x -k Deskweave-mac.zip app
+          (cd app && zip -q -r -y ../plain.zip Deskweave.app); au plain plain.zip
+          (cd app && ditto -c -k --norsrc --noextattr --keepParent Deskweave.app ../bare.zip); au bare bare.zip
+          log show --last 4m --style compact --predicate 'process CONTAINS "Archive"' 2>/dev/null | grep -iE "unsupp|error|fail|malform|expand" | grep -v CFPasteboard | cut -c1-230 | tail -30
+      - name: A disk image instead
+        run: |
+          mkdir image; ditto t/app/Deskweave.app image/Deskweave.app; ln -s /Applications image/Applications
+          for i in 1 2 3; do hdiutil create -volname Deskweave -srcfolder image -fs HFS+ -format UDZO -ov Deskweave.dmg && break; sleep 5; done
+          ls -l Deskweave.dmg; hdiutil verify -quiet Deskweave.dmg && echo "image whole"
+          xattr -w com.apple.quarantine "0281;$(printf %x "$(date +%s)");Browser;" Deskweave.dmg
+          open Deskweave.dmg; sleep 12; screencapture -x pictures/dmg.png || true; ls -la /Volumes/Deskweave
+          ditto /Volumes/Deskweave/Deskweave.app /Applications/Deskweave.app
+          codesign --verify --deep --strict /Applications/Deskweave.app && echo "app whole"
+          xattr -p com.apple.quarantine /Applications/Deskweave.app || echo "no mark on the copy"
+          spctl --assess -vv /Applications/Deskweave.app || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures-${{ matrix.os }}
+          path: pictures
+          retention-days: 3
