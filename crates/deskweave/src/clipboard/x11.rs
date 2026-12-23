@@ -317,6 +317,7 @@ impl X11Backend {
                 }
                 // Who wants what we own does not have to wait for this.
                 Ok(Some(Event::SelectionRequest(ev))) => self.handle_selection_request(ev),
+                Ok(Some(Event::PropertyNotify(ev))) => drop(self.handle_property_notify(ev)),
                 Ok(Some(_)) => {}
                 Ok(None) if self.readable().await => {}
                 _ => return,

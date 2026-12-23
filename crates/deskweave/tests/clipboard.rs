@@ -2610,7 +2610,7 @@ fn what_was_copied_stays_in_no_window() {
 #[cfg(target_os = "linux")]
 fn a_text_that_lost_a_piece_is_not_taken_for_all_of_it() {
     use deskweave::clipboard::{Backend, Tasks};
-    use x11rb::protocol::xproto::{ConnectionExt as _, PropMode};
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
     use x11rb::wrapper::ConnectionExt as _;
 
     let name = "a_text_that_lost_a_piece_is_not_taken_for_all_of_it";
@@ -2635,36 +2635,54 @@ fn a_text_that_lost_a_piece_is_not_taken_for_all_of_it() {
 
     let incr = owner.conn.intern_atom(false, b"INCR").expect("atom");
     let incr = incr.reply().expect("atom").atom;
-    let e = owner.copy(|| assert!(read(soon).is_none()));
-    owner
-        .conn
-        .change_property32(PropMode::REPLACE, e.requestor, owner.data, incr, &[9])
-        .expect("pieces");
-    owner.answer(e, owner.data);
-    let mut taken = |what: &str| {
-        common::wait_until(what, || {
-            assert!(read(soon).is_none(), "{what}");
-            let property = owner
+    for lost in [true, false] {
+        let e = owner.copy(|| assert!(read(soon).is_none()));
+        owner
+            .conn
+            .change_property32(PropMode::REPLACE, e.requestor, owner.data, incr, &[9])
+            .expect("pieces");
+        owner.answer(e, owner.data);
+        let mut taken = |what: &str| {
+            common::wait_until(what, || {
+                assert!(read(soon).is_none(), "{what}");
+                let property = owner
+                    .conn
+                    .get_property(false, e.requestor, owner.data, 0_u32, 0, 9)
+                    .expect("property");
+                property.reply().expect("property").type_ == x11rb::NONE
+            });
+        };
+        taken("it knows that there are pieces");
+        owner.write(e.requestor);
+        taken("it has the first piece");
+        if lost {
+            // The second one is gone before it can read it.
+            owner.conn.grab_server().expect("grab");
+            owner.write(e.requestor);
+            owner
                 .conn
-                .get_property(false, e.requestor, owner.data, 0_u32, 0, 9)
-                .expect("property");
-            property.reply().expect("property").type_ == x11rb::NONE
-        });
-    };
-    taken("it knows that there are pieces");
-    owner.write(e.requestor);
-    taken("it has the first piece");
-    // The second one is gone before it can read it.
-    owner.conn.grab_server().expect("grab");
-    owner.write(e.requestor);
-    owner
-        .conn
-        .delete_property(e.requestor, owner.data)
-        .expect("delete");
-    owner.conn.ungrab_server().expect("ungrab");
-    owner.conn.sync().expect("sync");
-    let change = read(common::WAIT_TIMEOUT).expect("the end of the text");
-    assert_eq!(change.text, None);
+                .delete_property(e.requestor, owner.data)
+                .expect("delete");
+            owner.conn.ungrab_server().expect("ungrab");
+        } else {
+            owner.write(e.requestor);
+            taken("it has the second piece");
+            // An empty one is the end.
+            owner
+                .conn
+                .change_property8(
+                    PropMode::REPLACE,
+                    e.requestor,
+                    owner.data,
+                    AtomEnum::STRING,
+                    b"",
+                )
+                .expect("end");
+        }
+        owner.conn.sync().expect("sync");
+        let change = read(common::WAIT_TIMEOUT).expect("the end of the text");
+        assert_eq!(change.text.as_deref(), (!lost).then_some("secretsecret"));
+    }
 }
 
 #[test]
