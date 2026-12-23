@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
 use std::time::Duration;
 
 use deskweave_core::ipc::{self, ErrorCode};
@@ -16,12 +16,10 @@ use tempfile::TempDir;
 
 const DAEMON_BIN: &str = env!("CARGO_BIN_EXE_deskweaved");
 const CLI_BIN: &str = env!("CARGO_BIN_EXE_deskweave");
-const READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct DaemonGuard {
     child: Option<Child>,
-    stderr_lines: Arc<Mutex<Vec<String>>>,
-    stderr_thread: Option<thread::JoinHandle<()>>,
+    log: fs::File,
     _tmp: TempDir,
     runtime_dir: PathBuf,
 }
@@ -47,6 +45,7 @@ impl DaemonGuard {
         // so budget.sh can run in parallel. Disable mDNS in lifecycle tests via config.json.
         fs::create_dir_all(&config_dir).expect("create config dir");
         fs::write(config_dir.join("config.json"), config).expect("write config.json");
+        let log = tempfile::tempfile().expect("a file for the log");
         let mut child = Command::new(DAEMON_BIN)
             .env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &config_dir)
@@ -60,45 +59,17 @@ impl DaemonGuard {
             .env("DESKWEAVE_LOG", "info")
             .env("DESKWEAVE_TEST_NO_CLIPBOARD", "1")
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(log.try_clone().expect("the log twice"))
             .spawn()
             .expect("spawn deskweaved");
 
-        let stderr = child.stderr.take().expect("capture stderr");
-        let stderr_lines = Arc::new(Mutex::new(Vec::new()));
-        let lines_clone = Arc::clone(&stderr_lines);
-        let (tx, rx) = mpsc::channel();
-
-        let stderr_thread = thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines() {
-                match line {
-                    Ok(l) => {
-                        let is_ready = l.contains("ready socket=");
-                        lines_clone.lock().expect("lock stderr").push(l);
-                        if is_ready {
-                            let _ = tx.send(());
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
-        let guard = Self {
+        common::ready_line(&mut child, &log);
+        Self {
             child: Some(child),
-            stderr_lines,
-            stderr_thread: Some(stderr_thread),
+            log,
             _tmp: tmp,
             runtime_dir,
-        };
-
-        if rx.recv_timeout(READY_TIMEOUT).is_err() {
-            let logs = guard.stderr_text();
-            panic!("deskweaved did not log ready within 5 s. stderr:\n{logs}");
         }
-
-        guard
     }
 
     fn start() -> Self {
@@ -114,16 +85,12 @@ impl DaemonGuard {
     }
 
     fn stderr_text(&self) -> String {
-        self.stderr_lines.lock().expect("lock stderr").join("\n")
+        common::whole_log(&self.log)
     }
 
     fn wait_exit(&mut self) -> ExitStatus {
         let mut child = self.child.take().expect("child still owned");
-        let status = child.wait().expect("wait for deskweaved");
-        if let Some(handle) = self.stderr_thread.take() {
-            let _ = handle.join();
-        }
-        status
+        child.wait().expect("wait for deskweaved")
     }
 
     fn run_cli(&self, args: &[&str]) -> std::process::Output {
@@ -140,9 +107,6 @@ impl Drop for DaemonGuard {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
-        }
-        if let Some(handle) = self.stderr_thread.take() {
-            let _ = handle.join();
         }
     }
 }
