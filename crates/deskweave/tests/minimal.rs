@@ -16,7 +16,7 @@ use std::fs;
 
 use common::peer::write_trusted;
 use common::{DaemonGuard, DaemonOptions};
-use deskweave_core::ipc::ErrorCode;
+use deskweave_core::ipc::{self, ErrorCode};
 use serde_json::{Map, Value, json};
 
 #[test]
@@ -101,5 +101,23 @@ fn missing_features_say_so_and_keep_their_settings() {
         ("notifications", "receive"),
     ] {
         assert_eq!(saved[section][switch], false, "{section} {switch}");
+    }
+}
+
+/// The whole answer: the window and the command line show the code and the text.
+#[test]
+fn each_command_that_is_left_out_names_its_feature() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    for (cmd, id) in [
+        ("send", "files-send"),
+        ("files", "files-receive"),
+        ("files-text", "files-receive"),
+        ("clipboard", "clipboard"),
+        ("kvm", "kvm-receive"),
+        ("notifications", "notifications-receive"),
+    ] {
+        let message = format!("feature '{id}' is not built into this program");
+        let expected = ipc::err(1, ErrorCode::BadState, message);
+        assert_eq!(d.ipc_call(cmd, Map::new()), expected, "{cmd}");
     }
 }

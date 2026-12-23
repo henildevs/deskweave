@@ -25,14 +25,7 @@ use crate::app::{AppState, current_targets};
 use crate::changes;
 use crate::daemon::ShutdownSignal;
 use crate::discovery;
-#[cfg(not(all(
-    feature = "clipboard",
-    feature = "files",
-    feature = "kvm",
-    feature = "notifications"
-)))]
-use crate::features;
-use crate::features::{Reason, Refusal};
+use crate::features::{self, Reason, Refusal};
 use crate::link::{ReadLine, read_line_limited};
 use crate::memory::release_memory;
 #[cfg(feature = "clipboard")]
@@ -52,6 +45,16 @@ use settings::{feature_command, pause_command, settings_command, status_command}
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const UNKNOWN_CMD_LIMIT: usize = 64;
 const MAX_WATCHERS: usize = 4;
+/// The commands of the features that can be left out of a build, each with the feature that the answer
+/// names then. In a build with the feature its own arm in `handle_command` comes first.
+const LEFT_OUT: [(&str, &str); 6] = [
+    ("send", features::FILES_SEND),
+    ("files", features::FILES_RECEIVE),
+    ("files-text", features::FILES_RECEIVE),
+    ("clipboard", features::CLIPBOARD),
+    ("kvm", features::KVM_RECEIVE),
+    ("notifications", features::NOTIFICATIONS_RECEIVE),
+];
 
 fn answer(id: u64, result: Result<Value, Refusal>) -> Response {
     match result {
@@ -159,37 +162,16 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
         }
         #[cfg(feature = "files")]
         "send" => (answer(req.id, send_command(req, &app).await), false),
-        #[cfg(not(feature = "files"))]
-        "send" => {
-            let missing = app.features.check(features::FILES_SEND);
-            (answer(req.id, missing.map(|_| Value::Null)), false)
-        }
         #[cfg(feature = "notifications")]
         "notifications" => (
             answer(req.id, notifications_command(req, &app).await),
             false,
         ),
-        #[cfg(not(feature = "notifications"))]
-        "notifications" => {
-            let missing = app.features.check(features::NOTIFICATIONS_RECEIVE);
-            (answer(req.id, missing.map(|_| Value::Null)), false)
-        }
-        #[cfg(not(feature = "files"))]
-        "files" | "files-text" => {
-            let missing = app.features.check(features::FILES_RECEIVE);
-            (answer(req.id, missing.map(|_| Value::Null)), false)
-        }
-        #[cfg(not(feature = "clipboard"))]
-        "clipboard" => {
-            let missing = app.features.check(features::CLIPBOARD);
-            (answer(req.id, missing.map(|_| Value::Null)), false)
-        }
-        #[cfg(not(feature = "kvm"))]
-        "kvm" => {
-            let missing = app.features.check(features::KVM_RECEIVE);
-            (answer(req.id, missing.map(|_| Value::Null)), false)
-        }
         other => {
+            if let Some((_, id)) = LEFT_OUT.iter().find(|(cmd, _)| *cmd == other) {
+                let missing = app.features.check(id);
+                return (answer(req.id, missing.map(|_| Value::Null)), false);
+            }
             let truncated: String = other.chars().take(UNKNOWN_CMD_LIMIT).collect();
             (
                 ipc::err(
