@@ -521,6 +521,36 @@ pub fn peer_accepts(
     paired && connected && incoming_capabilities.contains(pkt_type)
 }
 
+/// When to look at the clipboard of a Mac, which does not say that something was copied.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct Checks {
+    driven: bool,
+    ticks: Option<tokio::time::Interval>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Checks {
+    /// Whoever drives this computer from another one copies here and pastes there a moment later. The
+    /// next check is at once, also when the pointer has just gone back.
+    fn set_driven(&mut self, driven: bool) {
+        *self = Self {
+            driven,
+            ticks: None,
+        };
+    }
+
+    async fn next(&mut self) {
+        let every = Duration::from_millis(if self.driven { 100 } else { 500 });
+        let ticks = self.ticks.get_or_insert_with(|| {
+            let mut ticks = tokio::time::interval(every);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticks
+        });
+        ticks.tick().await;
+    }
+}
+
 /// Trait-free platform clipboard backend.
 pub enum Backend {
     #[cfg(target_os = "linux")]
@@ -672,7 +702,14 @@ impl Backend {
     #[cfg(target_os = "macos")]
     pub fn reset_poll_interval(&mut self) {
         if let Self::Macos(b) = self {
-            b.reset_poll_interval();
+            b.checks.ticks = None;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_driven(&mut self, driven: bool) {
+        if let Self::Macos(b) = self {
+            b.checks.set_driven(driven);
         }
     }
 }
@@ -1078,5 +1115,26 @@ mod tests {
         sync.set_sync(false);
         assert_eq!(kind(&sync), ("none".to_owned(), false));
         assert_eq!(sync.text_from_device(|_| true), None);
+    }
+
+    /// Issue 54. At rest nothing may run more often than every 500 ms.
+    #[tokio::test]
+    async fn a_mac_is_looked_at_more_often_while_it_is_driven() {
+        let mut checks = Checks::default();
+        let mut took = async |driven: Option<bool>, times: u32| {
+            let start = Instant::now();
+            driven.into_iter().for_each(|on| checks.set_driven(on));
+            for _ in 0..times {
+                checks.next().await;
+            }
+            start.elapsed()
+        };
+        let ms = Duration::from_millis;
+        assert!(took(None, 1).await < ms(90), "the first one is at once");
+        assert!(took(Some(true), 1).await < ms(90), "driven: at once");
+        let three = took(None, 3).await;
+        assert!((ms(290)..ms(490)).contains(&three), "{three:?}");
+        assert!(took(Some(false), 1).await < ms(90), "back again: at once");
+        assert!(took(None, 1).await > ms(490), "and then as before");
     }
 }

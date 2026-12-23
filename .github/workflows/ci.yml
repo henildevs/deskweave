@@ -390,6 +390,7 @@ jobs:
           failed=0
           DESKWEAVE_TEST_CLIPBOARD=macos cargo test --test clipboard --locked -- --nocapture --test-threads=1 || failed=1
           wait $! || failed=1
+          DESKWEAVE_TEST_KVM=macos cargo test --test kvm --locked macos_text_copied -- --nocapture || failed=1
           DESKWEAVE_TEST_KVM=macos cargo test --lib --locked -- --nocapture --test-threads=1 daemon::tests kvm::macos_capture || failed=1
           exit "$failed"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: mac-helper/Sources/macshare-helper/Pasteboard.swift
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::debug;
 use objc2_app_kit::{
@@ -9,11 +9,11 @@ use objc2_app_kit::{
     NSPasteboardTypeString, NSPasteboardTypeTIFF,
 };
 use objc2_foundation::{NSData, NSDictionary, NSString};
-use tokio::time::{Interval, MissedTickBehavior};
 
-use super::{Change, SharedImageConfig};
+use super::{Change, Checks, SharedImageConfig};
 
-pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// How long a changed but empty pasteboard may still be filled (see `next_change`).
+const FILL_WAIT: Duration = Duration::from_secs(2);
 
 const CONCEALED_TYPES: &[&str] = &[
     "org.nspasteboard.ConcealedType",
@@ -79,9 +79,9 @@ fn tiff_to_png(tiff: &NSData) -> Option<Vec<u8>> {
 pub struct MacosBackend {
     image_cfg: SharedImageConfig,
     last_change_count: isize,
-    interval: Option<Interval>,
-    /// Checks in a row that found the pasteboard changed but still empty (see `next_change`).
-    empty_reads: u8,
+    pub(super) checks: Checks,
+    /// Since when the pasteboard has been changed but still empty.
+    empty_since: Option<Instant>,
 }
 
 impl MacosBackend {
@@ -91,23 +91,14 @@ impl MacosBackend {
         Ok(Self {
             image_cfg,
             last_change_count,
-            interval: None,
-            empty_reads: 0,
+            checks: Checks::default(),
+            empty_since: None,
         })
-    }
-
-    pub fn reset_poll_interval(&mut self) {
-        self.interval = None;
     }
 
     pub async fn next_change(&mut self) -> Change {
         loop {
-            let interval = self.interval.get_or_insert_with(|| {
-                let mut iv = tokio::time::interval(POLL_INTERVAL);
-                iv.set_missed_tick_behavior(MissedTickBehavior::Delay);
-                iv
-            });
-            interval.tick().await;
+            self.checks.next().await;
 
             let pb = NSPasteboard::generalPasteboard();
             let count = pb.changeCount();
@@ -130,12 +121,13 @@ impl MacosBackend {
             // A writer that calls `clearContents` and then `setString` bumps `changeCount` only on
             // the clear. A check that lands between the two sees a changed but empty pasteboard;
             // marking that count as handled would lose the text that arrives a moment later
-            // (review fix, PR #12). So look again on the next checks, at most 4 times (2 s).
-            if types.is_empty() && self.empty_reads < 4 {
-                self.empty_reads += 1;
+            // (review fix, PR #12). So look again on the next checks, for at most 2 s.
+            if types.is_empty()
+                && self.empty_since.get_or_insert_with(Instant::now).elapsed() < FILL_WAIT
+            {
                 continue;
             }
-            self.empty_reads = 0;
+            self.empty_since = None;
             self.last_change_count = count;
             if types.is_empty() {
                 return Change::empty();

@@ -36,7 +36,7 @@ use log::{debug, warn};
 use serde_json::{Value, json};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, oneshot, watch};
 
 use crate::changes::{self, Changes};
 use crate::devices::LinkMsg;
@@ -392,6 +392,8 @@ pub struct KvmManager {
     peers: HashMap<String, PeerState>,
     sending: Sending,
     changes: Changes,
+    /// Told whether another computer drives this one.
+    pub driven: watch::Sender<bool>,
     /// Told when the emergency keys have turned sending off, so that this can be saved.
     pub emergency: Rc<Notify>,
     /// Called once, with the ID of the first device that lets this computer drive it.
@@ -411,6 +413,7 @@ impl KvmManager {
             peers: HashMap::new(),
             sending: Sending::new(),
             changes,
+            driven: watch::Sender::default(),
             emergency: Rc::new(Notify::new()),
             on_first_crossing: None,
         }

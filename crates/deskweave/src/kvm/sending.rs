@@ -830,6 +830,40 @@ mod tests {
         tokio::join!(service::run(rig.mgr, event_rx, ctl_rx, stop_rx, show), user);
     }
 
+    /// The clipboard of a Mac goes by this.
+    #[tokio::test]
+    async fn it_is_told_whether_this_computer_is_driven() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        let (_ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let mut driven = rig.mgr.driven.subscribe();
+        let tell = |event| assert!(event_tx.send(event).is_ok());
+        let ping = Packet::kvm(packet::TYPE_KVM_PING, 1, json!({}));
+        let device_id = PEER.to_owned();
+        let user = async {
+            tell(KvmEvent::IncomingPacket {
+                device_id: device_id.clone(),
+                packet: ping,
+            });
+            driven.changed().await.expect("open");
+            assert!(*driven.borrow_and_update());
+            tell(KvmEvent::LinkLost {
+                device_id,
+                may_control: false,
+            });
+            driven.changed().await.expect("open");
+            assert!(!*driven.borrow());
+            drop(stop_tx);
+        };
+        let pointer = service::Pointer::default();
+        tokio::join!(
+            service::run(rig.mgr, event_rx, ctl_rx, stop_rx, pointer),
+            user
+        );
+    }
+
     #[tokio::test]
     async fn a_push_at_the_edge_starts_driving() {
         let mut h = Home::new().await;

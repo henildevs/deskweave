@@ -1781,3 +1781,48 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
     });
     drop(daemon);
 }
+
+// Issue 54. It uses the pointer and the only clipboard of the Mac, so CI runs it on its own.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_text_copied_while_driven_is_sent_sooner() {
+    use std::io::Write as _;
+
+    if !require_specific("macos_text_copied_while_driven", "macos") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions {
+        allow: &["be-controlled", "clipboard"],
+        ..DaemonOptions::default()
+    });
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "7123456789abcdef0123456789abcdef");
+    // One after the other, so each has to wait for the next look at the clipboard.
+    let copy = |peer: &mut PairedPeer, name: &str, times: usize| {
+        let start = Instant::now();
+        for i in 0..times {
+            let text = format!("{name} {i}");
+            let pbcopy = Command::new("pbcopy")
+                .stdin(std::process::Stdio::piped())
+                .spawn();
+            let mut pbcopy = pbcopy.expect("pbcopy");
+            let mut stdin = pbcopy.stdin.take().expect("piped");
+            stdin.write_all(text.as_bytes()).expect("written");
+            drop(stdin);
+            assert!(pbcopy.wait().expect("pbcopy").success());
+            while peer.read_packet().body_str("content") != Some(&text) {}
+        }
+        start.elapsed()
+    };
+    copy(&mut peer, "ready", 1);
+    peer.enter_and_get_lane_port(1, "left", 0.5);
+    let driven = copy(&mut peer, "driven", 10);
+    assert!(driven < Duration::from_secs(3), "{driven:?}");
+    peer.say(packet::TYPE_KVM_LEAVE, json!({ "route": 1 }));
+    wait_until("nobody drives it", || {
+        get_kvm_status(&daemon)["state"] == "home"
+    });
+    let at_rest = copy(&mut peer, "at rest", 4);
+    assert!(at_rest > Duration::from_millis(1200), "{at_rest:?}");
+    let _ = daemon.stop();
+}

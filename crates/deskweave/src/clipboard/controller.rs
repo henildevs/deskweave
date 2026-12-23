@@ -496,6 +496,10 @@ async fn run_clipboard_backend(
     #[cfg(target_os = "macos")] mut peer_active_rx: watch::Receiver<bool>,
 ) {
     #[cfg(target_os = "macos")]
+    let mut driven = link_ctx.registry.borrow().driven.subscribe();
+    #[cfg(target_os = "macos")]
+    backend.set_driven(*driven.borrow());
+    #[cfg(target_os = "macos")]
     loop {
         let active = *peer_active_rx.borrow();
         if !active {
@@ -518,6 +522,7 @@ async fn run_clipboard_backend(
                     break;
                 }
             }
+            Ok(()) = driven.changed() => backend.set_driven(*driven.borrow()),
         }
     }
 
