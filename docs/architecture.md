@@ -323,6 +323,16 @@ holds changed copies of other people's packages, each with its licence and the r
   - On Wayland, losing the capture to the compositor (a lock screen, for example) is not reported
     by `input-capture`. The mouse and keyboard work here again, but Deskweave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.
+  - On Wayland the desktop does not say that a mouse button is held when the pointer comes to the
+    edge. On GNOME, Deskweave asks through XWayland: with a file or a text that is dragged, or with
+    anything held in an X11 program, the pointer does not cross. Two things cannot be seen before:
+    a window that is moved, and marking text or a scroll bar in a Wayland program. There the pointer
+    crosses, and comes back when the button is let go. Home has missed that release, and gets it
+    again through what injects input. **So this needs a device that may control this computer**
+    (`be-controlled`). Without one, what is let go at the edge can hang on the pointer until the
+    next click, a file too. The connection to XWayland keeps it running while `control` is allowed.
+  - On KDE and sway a held button is not noticed at all: what is held may hang until the next click.
+    This was not tried there.
   - On X11 a pointer that reports places instead of motion (a tablet, the mouse of a virtual
     machine) never crosses.
   - On X11 the screen cannot lock while the computer drives another one, because it has the grab

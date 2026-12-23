@@ -247,6 +247,10 @@ Touchpad gestures with three or four fingers always act on the computer with the
 desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:
 when the first device gets it, and when Deskweave starts.
 
+On GNOME, a file, a text or a window that you drag against the edge stays on this computer. For that,
+allow `be-controlled` too, for at least one device: without it, what you let go at the edge can hang on
+the pointer until the next click. On other Wayland desktops this can happen in any case.
+
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
 `control`, `alt`, `shift` or `super`, and restart Deskweave.
 

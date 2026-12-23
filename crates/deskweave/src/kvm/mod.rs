@@ -21,6 +21,8 @@ pub mod wayland;
 #[cfg(target_os = "linux")]
 pub mod wayland_capture;
 #[cfg(target_os = "linux")]
+mod wayland_held;
+#[cfg(target_os = "linux")]
 pub mod x11;
 #[cfg(target_os = "linux")]
 pub mod x11_capture;
