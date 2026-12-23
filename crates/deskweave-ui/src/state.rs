@@ -599,6 +599,7 @@ fn one(known: &Known, device: &Device) -> Part {
             // Before somebody looks for the button, or drops one.
             let shown = match word {
                 "files" if on && !device.folders => "files without folders",
+                "drag" if on && is("control") == Some(Switch::Off) => "drag without control",
                 _ => word,
             };
             let (name, line) = w::choice(shown, on, device.kind == Kind::Phone, edge)

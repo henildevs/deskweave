@@ -617,6 +617,9 @@ fn cmd_choice(
                 what_to_do_there(&entry, w.word)
             );
         }
+        if w.word == "drag" && !allowed(&entry).any(|(w, _)| w.word == "control") {
+            println!("    Only a pointer can take them there. Allow control, too.");
+        }
         if w.word == "control" {
             let kvm = call_daemon(sock_path, "kvm", Map::new()).unwrap_or_default();
             let mut places = kvm["neighbours"].as_object().into_iter().flatten();
@@ -644,6 +647,7 @@ fn what_to_do_there(dev: &Value, word: &str) -> String {
         _ if PHONES.contains(&text(dev, "type")) => return "Allow it there too.".to_owned(),
         "control" => "be-controlled",
         "be-controlled" => "control",
+        "drag" => "files",
         same => same,
     };
     format!(

@@ -7,11 +7,12 @@ use serde_json::Value;
 use std::path::Path;
 
 /// The words of `offers` in the order of the window, and the features that each stands for.
-const WORDS: [(&str, &[&str]); 5] = [
+const WORDS: [(&str, &[&str]); 6] = [
     ("control", &["kvm-send"]),
     ("notifications", &["notifications-receive"]),
     ("clipboard", &["clipboard", "clipboard-images"]),
     ("files", &["files-send", "files-receive"]),
+    ("drag", &["files-drag"]),
     ("be-controlled", &["kvm-receive"]),
 ];
 /// The words of the daemon for the edges.
@@ -214,9 +215,8 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     }
     let (title, text) = match end["why"].as_str()? {
         "lost" => (w::LOST, w::LOST_WHY),
-        // It did not even begin.
-        why @ "password_field" => w::why(why)?,
-        _ => return None,
+        // It did not even begin, or the files stayed here.
+        why => w::why(why)?,
     };
     Some(Problem {
         press: press(w::OK, Act::None, "lost"),
@@ -629,6 +629,29 @@ mod tests {
         assert_eq!(mac.choices[1], ("clipboard", Switch::Half));
         assert_eq!(mac.choices[2], ("files", Switch::On));
         assert_eq!(mac.choices[3], ("be-controlled", Switch::Off));
+
+        // Dragged files need `files` over there, and no word of their own.
+        self::mac(&mut all)["offers"] = json!(["files", "drag"]);
+        self::mac(&mut all)["features"]["files-drag"] = json!("on");
+        self::mac(&mut all)["theyAllow"] = json!(["files-receive"]);
+        let half = known(&all, NOW).devices.swap_remove(0).choices;
+        assert_eq!(half[1], ("drag", Switch::Half));
+        self::mac(&mut all)["theyAllow"] = json!(["files-send", "files-drag"]);
+        let whole = known(&all, NOW).devices.swap_remove(0).choices;
+        assert_eq!(whole[1], ("drag", Switch::On));
+        let line = |all: &Value| side(all, "mac").lines[1].text.to_string();
+        assert_eq!(
+            line(&all),
+            w::choice("drag", true, false, None).expect("known").1
+        );
+        self::mac(&mut all)["offers"] = json!(["files", "drag", "control"]);
+        self::mac(&mut all)["features"]["kvm-send"] = json!("off");
+        let lines = side(&all, "mac").lines;
+        assert!(
+            lines[2].text.contains("Mouse and keyboard"),
+            "{}",
+            lines[2].text
+        );
     }
 
     #[test]
@@ -850,6 +873,8 @@ mod tests {
         }
         all["kvm"]["lastEnd"] = json!({ "why": "password_field", "device": "mac", "at": NOW });
         assert_eq!(wrong(&all).0, w::why("password_field").expect("known").0);
+        all["kvm"]["lastEnd"]["why"] = json!("drag_no_file");
+        assert_eq!(wrong(&all).0, w::why("drag_no_file").expect("known").0);
         all["kvm"]["lastEnd"]["device"] = json!("another");
         assert_eq!(wrong(&all).0, "");
     }
@@ -947,6 +972,7 @@ mod tests {
         for why in
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
             not_possible bad_name bad_place not_got policy_locked policy_unreadable paused disk_full folder_missing cannot_write is_folder folder_too_big \
+            too_many drag_keys drag_no_file drag_no_end drag_off \
             cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()
         {
