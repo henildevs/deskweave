@@ -45,6 +45,14 @@ impl Tasks {
         set.spawn_local(task)
     }
 
+    /// Waits until all of them have ended by themselves. Dropping the future loses nothing.
+    pub async fn done(&self) {
+        while std::future::poll_fn(|cx| self.0.borrow_mut().poll_join_next(cx))
+            .await
+            .is_some()
+        {}
+    }
+
     /// Ends all of them, and returns when their memory and files are free.
     pub async fn stop(&self) {
         let mut set = std::mem::take(&mut *self.0.borrow_mut());
@@ -642,6 +650,13 @@ impl Backend {
             let reason = "no display".to_owned();
             warn!("clipboard: {reason}");
             Self::None { reason }
+        }
+    }
+
+    pub async fn close(self) {
+        #[cfg(target_os = "linux")]
+        if let Self::X11(backend) = self {
+            backend.close().await;
         }
     }
 
