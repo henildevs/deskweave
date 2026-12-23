@@ -190,7 +190,7 @@ app: the three programs in `Contents/MacOS`, each for both kinds of processor, a
   receives, and the window closes when the daemon has ended. A transfer is not asked about, but the line says "Also stops files on their way". What
   was forgotten just before is forgotten first. If the daemon hangs, the window stays and says so. For this line the window is 672 high at first, not
   640, and "Turn off for now" says it shorter.
-- **Not from the disk image.** If the window lies in `/Volumes/` or where macOS puts an app that was not moved (`AppTranslocation`), it starts no
+- **Not from the disk image.** If the window lies on a disk in `/Volumes/` that cannot be written, or where macOS puts an app that was not moved (`AppTranslocation`), it starts no
   daemon and says "Move Weave to Applications, and open it there." If the installed one runs already, it shows that one. The check exists in `login.rs` and moves to `deskweave-core`.
 - **One line in the entry for the login** of a Mac, `AssociatedBundleIdentifiers`. Apple asks for it, so that macOS counts the daemon to the app for
   the permission of the local network.

@@ -3,9 +3,10 @@
 use deskweave_core::paths;
 use deskweave_ui::words as w;
 use serde_json::{Value, json};
+use std::ffi::CString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::{fs::MetadataExt, net::UnixStream, process::CommandExt};
+use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -280,10 +281,31 @@ pub fn was_replaced() -> bool {
     first.is_some() && which(me) != *first
 }
 
+/// Whether this place on a Mac is a disk image, or the one where macOS runs a program that was only
+/// downloaded. An external disk is neither: it can be written.
+fn must_move(program: &Path) -> bool {
+    paths::mac_place_will_be_gone(&program.to_string_lossy())
+        && (!program.starts_with("/Volumes") || is_read_only(program))
+}
+
+/// Also if nobody can tell.
+fn is_read_only(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return true;
+    };
+    let mut disk = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` ends with a zero byte, and `disk` has room for the result.
+    if unsafe { libc::statvfs(path.as_ptr(), disk.as_mut_ptr()) } != 0 {
+        return true;
+    }
+    // SAFETY: `statvfs` returned 0, so it filled `disk`.
+    unsafe { disk.assume_init() }.f_flag & libc::ST_RDONLY != 0
+}
+
 /// Starts that daemon, and waits until it answers.
 fn begin(child: &mut Option<Child>) -> Result<(), Away> {
     let program = beside().map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
-    if cfg!(target_os = "macos") && paths::mac_place_will_be_gone(&program.to_string_lossy()) {
+    if cfg!(target_os = "macos") && must_move(&program) {
         return Err(Away::NotStarted(w::MOVE_FIRST.into()));
     }
     let mut command = Command::new(&program);
@@ -414,6 +436,18 @@ mod tests {
         let said = said.expect("started");
         let text = String::from_utf8_lossy(&said.stdout);
         assert!(said.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    /// The image itself is tried by `scripts/try-mac-image.sh`.
+    #[test]
+    fn only_a_disk_that_cannot_be_written_is_a_disk_image() {
+        let here = std::env::temp_dir();
+        assert!(!is_read_only(&here) && !must_move(&here));
+        assert!(must_move(Path::new("/Volumes/not there/deskweaved")));
+        assert!(must_move(Path::new("/x/AppTranslocation/1/d/deskweaved")));
+        // The system of a Mac is on a disk of its own that nobody can write.
+        #[cfg(target_os = "macos")]
+        assert!(is_read_only(Path::new("/System/Library")));
     }
 
     #[test]
