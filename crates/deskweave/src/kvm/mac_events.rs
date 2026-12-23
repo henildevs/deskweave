@@ -256,6 +256,8 @@ pub struct Hand {
     caps_lock: bool,
     /// The last one of each button.
     clicks: [Option<Click>; 5],
+    /// The button that was pressed last.
+    last: i64,
     /// Parts of a point that no event has told yet.
     motion: (f64, f64),
     /// The same for scrolling: down, right.
@@ -343,7 +345,8 @@ impl Hand {
         };
         if pressed {
             let near = |click: &Click| {
-                now.saturating_duration_since(click.when) < DOUBLE_CLICK
+                self.last == button
+                    && now.saturating_duration_since(click.when) < DOUBLE_CLICK
                     && (click.at.0 - at.0).abs() <= DOUBLE_CLICK_REACH
                     && (click.at.1 - at.1).abs() <= DOUBLE_CLICK_REACH
             };
@@ -355,6 +358,7 @@ impl Hand {
                 at,
                 count,
             });
+            self.last = button;
             self.buttons.insert(button);
         } else if !self.buttons.remove(&button) {
             return None;
@@ -638,7 +642,7 @@ mod tests {
         assert_eq!(click(LEFT, (12.0, 7.0), 1300), 1, "too late");
         assert_eq!(click(LEFT, (17.0, 7.0), 1400), 1, "too far");
         assert_eq!(click(273, (17.0, 7.0), 1500), 1, "another button");
-        assert_eq!(click(LEFT, (17.0, 7.0), 1600), 2, "each on its own");
+        assert_eq!(click(LEFT, (17.0, 7.0), 1600), 1, "one in between");
     }
 
     #[test]
