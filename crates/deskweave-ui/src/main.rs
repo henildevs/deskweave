@@ -195,6 +195,37 @@ fn without_menu() -> Result<(), slint::PlatformError> {
     backend.select()
 }
 
+/// Each frame is a new picture of the whole window, and macOS keeps the memory of the old ones for the
+/// next. That is a third of all memory of this program.
+#[cfg(target_os = "macos")]
+fn release_frames() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    // SAFETY: null means all zones, and 0 as much as possible. It only gives free memory back.
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
+/// Call it when something is about to be drawn: macOS draws without an event that we could see. The
+/// memory goes back a second later, and once more after the last call: that frame may have come just after.
+#[cfg(target_os = "macos")]
+fn release_later() {
+    thread_local!(static FRAMES: (slint::Timer, std::cell::Cell<bool>) = Default::default());
+    FRAMES.with(|(timer, drew)| {
+        drew.set(true);
+        if !timer.running() {
+            timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+                release_frames();
+                FRAMES.with(|(timer, drew)| {
+                    if !drew.replace(false) {
+                        timer.stop();
+                    }
+                });
+            });
+        }
+    });
+}
+
 /// The window stays hidden until it is clear that there is no other one.
 fn open() -> Result<App, slint::PlatformError> {
     let app = window()?;
@@ -215,6 +246,9 @@ fn open() -> Result<App, slint::PlatformError> {
         if let Some(held) = drag::heard(event) {
             hear_drag(held);
         }
+        // A pointer over a button draws, too.
+        #[cfg(target_os = "macos")]
+        release_later();
         // Whoever looks at another window does not look at the text.
         match event {
             WindowEvent::Focused(false) => in_window(|desk| {
@@ -294,6 +328,8 @@ fn with(change: impl FnOnce(&mut Desk)) {
     if let Some((app, theme, view)) = drawn {
         app.global::<Look>().set_theme(theme);
         show(&app, view);
+        #[cfg(target_os = "macos")]
+        release_later();
     }
 }
 
@@ -368,6 +404,8 @@ fn aim(x: f32, y: f32) {
     if let Some(app) = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade()) {
         app.global::<Drag>().set_x(x);
         app.global::<Drag>().set_y(y);
+        #[cfg(target_os = "macos")]
+        release_later();
     }
 }
 
