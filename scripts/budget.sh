@@ -197,16 +197,19 @@ if [[ "$KIND" == "window" ]]; then
       "$WINDOW_BIN" > "${TMP}/window/log" 2>&1 &
     echo $! > "${TMP}/window/pid"
     DAEMONS="${DAEMONS} window"
-    # After 20 s it says that it has found nothing: a late picture must be given back like the first ones.
-    sleep 25
+    look() { bytes="$(footprint -f bytes "$(pid_of window)" | sed -n 's/.*Footprint: \([0-9]*\) B.*/\1/p')"; }
+    # Without any picture it would need about 6 MB, and look wonderfully light.
+    drawn() { look; (( ${bytes:-0} >= 10485760 )); }
+    wait_for "the first picture of the window" drawn
+    # 20 s after it, the window says that it has found nothing: that late picture must be given back, too.
+    sleep 23
     for _ in $(seq 10); do
-      bytes="$(footprint -f bytes "$(pid_of window)" | sed -n 's/.*Footprint: \([0-9]*\) B.*/\1/p')"
-      if (( ${bytes:-0} >= 10485760 && ${bytes:-0} <= 18432 * 1024 )); then break; fi  # at rest
+      look
+      if (( ${bytes:-0} <= 18432 * 1024 )); then break; fi
       sleep 1
     done
     check "Window: memory (footprint)" "$((${bytes:-0} / 1024))" "<=" 18432 KiB
-    # Without any picture it would need about 6 MB, and look wonderfully light.
-    if (( ${bytes:-0} < 10485760 )); then echo "error: no window was measured" >&2; exit 1; fi
+    if (( ${bytes:-0} < 10485760 )); then echo "error: the window is gone" >&2; exit 1; fi
     report
   fi
   # opens <name> <program> [argument...]
