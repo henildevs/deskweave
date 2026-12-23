@@ -48,6 +48,11 @@ pub fn status_command(req: &ipc::Request, app: &AppState) -> Response {
             images: false,
             backend: "none".to_owned(),
         },
+        settings_unread: app
+            .features
+            .stored()
+            .unread
+            .map(|file| file.display().to_string()),
     };
     let result = serde_json::to_value(status).expect("Status serialization cannot fail");
     ipc::ok(req.id, result)

@@ -1696,6 +1696,11 @@ impl Desk {
             None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
                 Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
             }
+            None if !is_pairing && self.all["status"]["settings_unread"].is_string() => {
+                let file = answers::text(&self.all["status"]["settings_unread"]);
+                let text = format!("{} {file}", w::SETTINGS_UNREAD);
+                Some(bar(text, w::START_AGAIN, "restart"))
+            }
             None if is_alone || is_pairing || known.new_name.is_none() => None,
             None => Some(bar(w::NEW_NAME.into(), w::START_AGAIN, "restart")),
         };
@@ -2933,6 +2938,21 @@ mod tests {
         desk.act(Act::Choice, "clipboard off");
         desk.busy.remove(0);
         assert!(desk.known().devices[0].here, "nothing flickers");
+    }
+
+    #[test]
+    fn damaged_settings_name_their_file() {
+        let mut desk = desk(Step::Looking, json!({}));
+        desk.open = Open::Settings;
+        assert!(desk.known().bar.is_none());
+        desk.all["status"]["settings_unread"] = json!("/home/ann/config.json");
+        let bar = desk.known().bar.expect("a line");
+        assert!(bar.text.ends_with(": /home/ann/config.json") && bar.press.of == "restart");
+        desk.open = Open::Pair(Step::Looking);
+        assert!(
+            desk.known().bar.is_none(),
+            "not in the middle of connecting"
+        );
     }
 
     #[test]

@@ -921,7 +921,7 @@ mod tests {
     fn every_why() {
         for why in
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
-            not_possible bad_name bad_place not_got policy_locked policy_unreadable paused disk_full folder_missing is_folder \
+            not_possible bad_name bad_place not_got policy_locked policy_unreadable paused disk_full folder_missing cannot_write is_folder \
             cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()
         {

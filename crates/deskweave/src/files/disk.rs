@@ -109,10 +109,18 @@ pub fn folder(chosen: &str) -> io::Result<PathBuf> {
     Ok(downloads(&home))
 }
 
-/// Whether files can be received into `path`.
-pub fn is_folder(path: &Path) -> io::Result<bool> {
+/// Whether files can be received into `path`: makes one and takes it away again.
+pub fn check_folder(path: &Path) -> io::Result<()> {
     enter();
-    Ok(path.is_dir())
+    if !fs::metadata(path)?.is_dir() {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    let (_file, part) = create_part(path).map_err(|e| match e.kind() {
+        // The folder is there, but takes no files: `/proc`.
+        ErrorKind::NotFound => ErrorKind::PermissionDenied.into(),
+        _ => e,
+    })?;
+    fs::remove_file(part)
 }
 
 #[cfg(target_os = "linux")]
@@ -185,6 +193,23 @@ fn has_room(free: u64, free_files: Option<u64>, size: u64) -> bool {
         && free_files.is_none_or(|files| files >= RESERVE_FILES)
 }
 
+/// Makes a file with our hidden name. It is locked as long as it is open, so that [`sweep`] knows a
+/// running transfer from what a crash left behind.
+fn create_part(folder: &Path) -> io::Result<(File, PathBuf)> {
+    let mut random = [0u8; PART_RANDOM_BYTES];
+    let failed = |_| io::Error::other("no random numbers");
+    SystemRandom::new().fill(&mut random).map_err(failed)?;
+    let random = u64::from_ne_bytes(random);
+    let path = folder.join(format!("{PART_PREFIX}{random:016x}{PART_SUFFIX}"));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    // Not every file system can. There only the age counts.
+    let _ = file.try_lock();
+    Ok((file, path))
+}
+
 /// A file that is still arriving, under a hidden name. Unless it is finished, it is deleted when
 /// dropped, by whichever thread that happens on.
 pub struct Partial {
@@ -202,15 +227,7 @@ impl Partial {
         enter();
         fs::create_dir_all(&folder)?; // Downloads may not be there yet
         check_space(&folder, size)?;
-        let mut random = [0u8; PART_RANDOM_BYTES];
-        let failed = |_| io::Error::other("no random numbers");
-        SystemRandom::new().fill(&mut random).map_err(failed)?;
-        let random = u64::from_ne_bytes(random);
-        let path = folder.join(format!("{PART_PREFIX}{random:016x}{PART_SUFFIX}"));
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
+        let (file, path) = create_part(&folder)?;
         mark_as_received(&file);
         Ok(Self {
             file: Some(file),
@@ -419,19 +436,29 @@ fn mark_as_received(file: &File) {
     }
 }
 
-/// Deletes partial files that a crash left behind: our own names only, a day old, no links.
+/// Deletes partial files that a crash left behind: our own names only, no links, and nobody has them
+/// open, or they are a day old.
 pub fn sweep(folder: &Path) -> io::Result<()> {
     enter();
     for entry in fs::read_dir(folder)?.flatten() {
         let is_part = entry.file_name().to_str().is_some_and(is_part_name);
-        let old = |entry: &fs::DirEntry| {
+        let is_left = |entry: &fs::DirEntry| {
             let meta = entry.metadata().ok()?; // of a link, not of its target
-            let age = SystemTime::now()
-                .duration_since(meta.modified().ok()?)
-                .ok()?;
-            Some(meta.is_file() && age >= PART_MAX_AGE)
+            let age = SystemTime::now().duration_since(meta.modified().ok()?);
+            // An empty one may have been made just now, and is not locked yet.
+            let is_free = || {
+                // Others may write into the folder too: no link by now, and no waiting for a pipe.
+                let mut options = OpenOptions::new();
+                let options = options
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+                let file = options.open(entry.path());
+                meta.len() > 0 && file.is_ok_and(|file| file.try_lock().is_ok())
+            };
+            let is_old = age.unwrap_or_default() >= PART_MAX_AGE;
+            Some(meta.is_file() && (is_old || is_free()))
         };
-        if is_part && old(&entry) == Some(true) {
+        if is_part && is_left(&entry) == Some(true) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -452,6 +479,18 @@ fn is_part_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_arriving_file_is_not_swept() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (mut file, path) = create_part(tmp.path()).expect("create");
+        file.write_all(b"a part").expect("write");
+        sweep(tmp.path()).expect("sweep");
+        assert!(path.exists());
+        drop(file);
+        sweep(tmp.path()).expect("sweep");
+        assert!(!path.exists());
+    }
 
     #[test]
     fn the_reserve_stays_free() {
