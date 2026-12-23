@@ -50,8 +50,9 @@ func program() {
     app.setActivationPolicy(catches ? .accessory : .regular)
     let n = args[3...6].map { Double($0)! }
     let top = NSScreen.screens[0].frame.height
-    let window = (catches ? NSPanel.self : NSWindow.self).init(contentRect: NSRect(x: n[0], y: top - n[1] - n[3], width: n[2], height: n[3] - 28),
-                          styleMask: catches ? [.borderless, .nonactivatingPanel] : [.titled], backing: .buffered, defer: false)
+    let area = NSRect(x: n[0], y: top - n[1] - n[3], width: n[2], height: n[3] - 28)
+    let window = catches ? NSPanel(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        : NSWindow(contentRect: area, styleMask: [.titled], backing: .buffered, defer: false)
     window.title = args[2]
     let pad = Pad()
     window.contentView = pad
@@ -480,7 +481,7 @@ func running() {
     func many(_ c: Case, _ n: Int, shot: String? = nil) { for i in 1...n { trial(c, i, shot: i == 1 ? shot : nil) } }
 
     let only = args.count > 3 ? args[3] : "all"
-    let n = only == "short" ? 2 : 10
+    let n = only == "short" ? 1 : 10
     let groups = Set(args.dropFirst(4))
     func want(_ g: String) -> Bool { groups.isEmpty || groups.contains(g) }
     let option: (UInt16, CGEventFlags) = (58, .maskAlternate), command: (UInt16, CGEventFlags) = (55, .maskCommand)
@@ -503,7 +504,7 @@ func running() {
         many(Case(name: p + "-wander", own: own, escape: false, wander: true), n)
         // The same with eyes that look only ten times a second: do the eyes themselves slow it down?
         pause = 100_000
-        many(Case(name: p + "-esc-slow-eyes", own: own), n / 2)
+        many(Case(name: p + "-esc-slow-eyes", own: own), max(1, n / 2))
         pause = 5000
         }
         if want("b") {
@@ -562,7 +563,7 @@ func running() {
     for own in [false, true] where want("keys") {
         let p = own ? "own" : "finder"
         for (m, what) in [(option, "option"), (command, "command")] {
-            many(Case(name: p + "-none-" + what, own: own, escape: false, modifier: m), n / 2)
+            many(Case(name: p + "-none-" + what, own: own, escape: false, modifier: m), max(1, n / 2))
             many(Case(name: p + "-esc-" + what, own: own, modifier: m), n, shot: p + "-" + what)
             many(Case(name: p + "-esc-" + what + "-bare", own: own, modifier: m, bare: true), n)
             many(Case(name: p + "-third-pid-" + what, own: own, other: true, force: true, toPid: true, modifier: m), n)
@@ -572,7 +573,7 @@ func running() {
     // Reading the board of drags while something is dragged, by a program that was started by itself.
     for (k, extra) in ["", "-EnablePasteboardPrivacyDeveloperPreview YES"].enumerated() where want("read") {
         for own in [false, true] {
-            for i in 1...(n / 2) {
+            for i in 1...max(1, n / 2) {
                 reset(); rest(300)
                 guard let start = own ? ownPad : icon() else { continue }
                 click(own ? ownTitle : finderEmpty)
