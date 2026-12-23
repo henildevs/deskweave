@@ -368,6 +368,8 @@ fn held_now(held: drag::Held) {
             if DESK.with_borrow(|desk| desk.as_ref().is_some_and(|desk| !desk.drags)) {
                 with(|desk| (desk.drags, desk.looks) = (true, 0));
                 if at.is_none() {
+                    // Not where the drag before was, if this one is let go before we look.
+                    aim(-1.0, -1.0);
                     look_at_hand();
                     follow_drag();
                 }
@@ -2976,6 +2978,11 @@ mod tests {
         saw_hand(Holds(c.0, c.1));
         held_now(File("/c".into()));
         assert_eq!(goes_to(), Some(("c".into(), 1)));
+        // One that is let go before we look: nobody knows over whom.
+        held_now(Over(None));
+        saw_hand(Up);
+        held_now(File("/d".into()));
+        assert_eq!(goes_to(), Some((String::new(), 1)));
     }
 
     /// The other program has died: nobody says that the drag is over.
