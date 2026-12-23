@@ -1,0 +1,79 @@
+# Only on the branch try/window, never on main: builds everything for a try by hand, and starts it once.
+name: try
+on:
+  push:
+    branches: [try/window]
+permissions:
+  contents: read
+concurrency:
+  group: try-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_WINDOW_STRIP: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo build -p deskweave --release --locked
+      - run: cargo build -p deskweave-ui --profile window --locked
+      - name: Put it together as an app
+        run: |
+          app=Deskweave.app/Contents
+          mkdir -p "$app/MacOS" pictures
+          cp target/release/deskweave target/release/deskweaved target/window/deskweave-ui "$app/MacOS/"
+          strip -x "$app/MacOS/deskweave-ui"
+          cat > "$app/Info.plist" <<'P'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleName</key><string>Deskweave</string>
+          <key>CFBundleIdentifier</key><string>io.github.henildevs.deskweave</string>
+          <key>CFBundleExecutable</key><string>deskweave-ui</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>0.1.0</string>
+          <key>CFBundleVersion</key><string>1</string>
+          <key>NSHighResolutionCapable</key><true/>
+          <key>NSLocalNetworkUsageDescription</key><string>Deskweave finds and connects your other computers in your network.</string>
+          </dict></plist>
+          P
+          plutil -lint "$app/Info.plist"
+          codesign --force --deep -s - Deskweave.app
+          codesign --verify --deep --strict -v Deskweave.app
+          ditto -c -k --keepParent Deskweave.app Deskweave-mac.zip
+      - name: What the start costs
+        run: |
+          mkdir -p start && cp target/release/deskweaved target/window/deskweave-ui start/
+          for i in 1 2; do
+            sample deskweave-ui 6 1 -wait -mayDie -file "$PWD/pictures/start-$i.txt" > /dev/null 2>&1 & s=$!
+            sleep 2; ./start/deskweave-ui & w=$!
+            wait "$s" || true; ps -o time= -p "$w" | tee -a pictures/start-time.txt; kill "$w"; sleep 1
+          done
+          target/release/deskweave stop || true
+      - name: Start it as a person does, take pictures, and measure it at rest
+        run: |
+          look() { ps -axo pid,ppid,rss,time,comm | grep -i '[d]eskweave' | tee -a pictures/processes.txt; }
+          open Deskweave.app
+          sleep 10; look; screencapture -x pictures/start.png
+          for i in 1 2 3; do sleep 10; look; done
+          screencapture -x pictures/later.png
+          window=$(pgrep -x deskweave-ui)
+          sample "$window" 3 -file pictures/sample.txt > /dev/null 2>&1 || true
+          ./Deskweave.app/Contents/MacOS/deskweave status > pictures/status.txt 2>&1 || true
+          ls -l Deskweave.app/Contents/MacOS | tee pictures/sizes.txt
+          kill "$window"; sleep 1
+          ./Deskweave.app/Contents/MacOS/deskweave stop || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: try-pictures
+          path: pictures
+          retention-days: 7
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Deskweave-try-mac
+          path: Deskweave-mac.zip
+          retention-days: 7
