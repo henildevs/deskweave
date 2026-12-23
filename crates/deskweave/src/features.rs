@@ -237,7 +237,13 @@ impl From<&str> for Reason {
 
 impl From<io::Error> for Reason {
     fn from(e: io::Error) -> Self {
-        let why = (e.kind() == io::ErrorKind::StorageFull).then_some("disk_full");
+        let why = match e.kind() {
+            io::ErrorKind::StorageFull => Some("disk_full"),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                Some("cannot_write")
+            }
+            _ => None,
+        };
         let text = e.to_string();
         Self { text, why }
     }

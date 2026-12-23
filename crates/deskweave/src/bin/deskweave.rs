@@ -391,6 +391,12 @@ fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
             if result["paused"] == true {
                 println!("{PAUSED}");
             }
+            if let Some(file) = result["settings_unread"].as_str() {
+                println!(
+                    "the settings cannot be read, so the defaults are used and no change can be saved: {file}"
+                );
+                println!("repair or delete that file, then start deskweaved again");
+            }
             println!("device {name} ({id}), tcp {tcp}, udp {udp_str}, mdns {mdns_str}");
             let addr_list: Vec<&str> = addrs.iter().filter_map(Value::as_str).collect();
             if addr_list.is_empty() {
@@ -1162,6 +1168,15 @@ fn cmd_feature(sock_path: &Path, id: &str, on: bool) -> ExitCode {
     }
 }
 
+/// The lines of the usage text about one command.
+fn usage_of(cmd: &str) -> impl Iterator<Item = &'static str> {
+    let is_its = move |line: &&str| {
+        let line = line.strip_prefix("  ").unwrap_or_default();
+        !cmd.is_empty() && line.split(' ').next() == Some(cmd)
+    };
+    USAGE.lines().filter(is_its)
+}
+
 fn missing_arg() -> ExitCode {
     eprintln!("deskweave: missing argument\n{USAGE}");
     ExitCode::from(2)
@@ -1371,6 +1386,14 @@ fn main() -> ExitCode {
             Ok(p) => cmd_feature(&p, id, *switch == "on"),
             Err(code) => code,
         },
+        [cmd, rest @ ..] if usage_of(cmd).next().is_some() => {
+            eprintln!(
+                "deskweave: '{cmd}' does not take '{}'. It is:",
+                rest.join(" ")
+            );
+            usage_of(cmd).for_each(|line| eprintln!("{line}"));
+            ExitCode::from(2)
+        }
         [unknown, ..] => {
             eprintln!("deskweave: unknown command '{unknown}'\n{USAGE}");
             ExitCode::from(2)
