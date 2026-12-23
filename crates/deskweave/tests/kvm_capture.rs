@@ -10,6 +10,7 @@ mod common;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -68,7 +69,9 @@ impl Screen {
             let number = 600 + std::process::id() % 200 + NEXT.fetch_add(1, Ordering::Relaxed);
             let display = format!(":{number}");
             let size = format!("{WIDTH}x{HEIGHT}x24");
-            let mut server = Command::new("Xvfb")
+            // It ends with the test, however that ends.
+            let mut server = Command::new("setpriv")
+                .args(["--pdeathsig", "KILL", "Xvfb"])
                 .args([&display, "-displayfd", "1", "-screen", "0", &size])
                 .args(["-noreset", "-nolisten", "tcp"])
                 .stdout(Stdio::piped())
@@ -1022,6 +1025,13 @@ fn a_window_that_closes_does_not_end_it() {
 /// A busy computer may need long for an answer.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// One of these tests at a time: there are only a few places for questions.
+static ASKING: Mutex<()> = Mutex::new(());
+
+fn alone() -> MutexGuard<'static, ()> {
+    ASKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Without a strip.
 async fn is_held(display: &str, limit: Duration) -> Result<bool, String> {
     match wayland_held::held_at_home(Some(display), None, limit).await? {
@@ -1043,6 +1053,7 @@ fn held_1_a_drag_at_home_is_seen() {
     if !mode_is("held_1_a_drag_at_home_is_seen", "x11") {
         return;
     }
+    let _alone = alone();
     let screen = Screen::new();
     let conn = &screen.conn;
     // One for all: a question may go on after `held` has given up.
@@ -1080,6 +1091,17 @@ fn held_1_a_drag_at_home_is_seen() {
     conn.change_property32(replace, screen.root, check, window, &[gnome])
         .expect("property");
     conn.sync().expect("sync");
+    let version = atom("_MUTTER_VERSION");
+    conn.change_property8(replace, gnome, version, xproto::AtomEnum::STRING, b"50.1")
+        .expect("property");
+    let with_strip = || {
+        let held = wayland_held::held_at_home(Some(&screen.display), Some(Edge::Right), PATIENCE);
+        rt.block_on(held).map(|home| match home {
+            Home::Held => true,
+            Home::NotEntered(_) => false,
+            Home::Free | Home::Entered => panic!("no strip, or the pointer is in it"),
+        })
+    };
     for (answer, expected) in [
         (Some(true), Ok(true)),
         (Some(false), Ok(false)),
@@ -1117,7 +1139,10 @@ fn held_1_a_drag_at_home_is_seen() {
                 }
                 request
             });
-            let was_held = within(if answer.is_some() { PATIENCE } else { ms(2000) });
+            let was_held = match answer {
+                Some(_) => with_strip(),
+                None => within(ms(2000)),
+            };
             (was_held, gnome.join().expect("the desktop"))
         });
         assert_eq!(was_held, expected, "{answer:?}");
@@ -1147,6 +1172,7 @@ fn held_2_an_x_server_that_is_grabbed_is_not_waited_for() {
     ) {
         return;
     }
+    let _alone = alone();
     let screen = Screen::new();
     screen.conn.grab_server().expect("grab");
     screen.conn.sync().expect("sync");
@@ -1179,6 +1205,7 @@ fn held_3_xwayland_is_not_started() {
     if !mode_is("held_3_xwayland_is_not_started", "x11") {
         return;
     }
+    let _alone = alone();
     let number = 900 + std::process::id() % 100;
     let path = format!("/tmp/.X11-unix/X{number}");
     let _ = std::fs::remove_file(&path);
@@ -1199,6 +1226,7 @@ fn held_4_the_pointer_gets_into_the_strip_only_without_a_button() {
     if !mode_is(name, "x11") {
         return;
     }
+    let _alone = alone();
     let screen = Screen::new();
     let conn = &screen.conn;
     let mut rt = tokio::runtime::Builder::new_current_thread();
@@ -1226,7 +1254,7 @@ fn held_4_the_pointer_gets_into_the_strip_only_without_a_button() {
         for _ in 0..2 {
             conn.sync().expect("sync");
         }
-        rt.block_on(async { tokio::time::timeout(limit, entered).await.is_ok() })
+        rt.block_on(async { tokio::time::timeout(limit, entered).await == Ok(true) })
     };
 
     // A desktop that is not known gets no strip.
@@ -1249,6 +1277,10 @@ fn held_4_the_pointer_gets_into_the_strip_only_without_a_button() {
     assert!(matches!(ask(Edge::Right), Home::Free));
     gnome(b"50.1");
 
+    // Whoever takes a press keeps the pointer until the button is let go.
+    let presses = xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::BUTTON_PRESS);
+    conn.change_window_attributes(screen.root, &presses)
+        .expect("attributes");
     let (w, h) = (WIDTH - 1, HEIGHT - 1);
     for (edge, x, y) in [
         (Edge::Left, 0, h),
@@ -1273,4 +1305,12 @@ fn held_4_the_pointer_gets_into_the_strip_only_without_a_button() {
         drop(ask(edge));
         gone(before);
     }
+
+    // What is held in an X11 program, and rests at the edge, does not move.
+    screen.put_pointer(w, 0);
+    screen.button(true);
+    sleep(ms(2100));
+    let home = ask(Edge::Right);
+    assert!(matches!(home, Home::NotEntered(_)), "the program has it");
+    assert_eq!(screen.at(), (w, 0));
 }

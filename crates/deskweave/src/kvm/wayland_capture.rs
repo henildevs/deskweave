@@ -35,7 +35,14 @@ struct Trust {
     proven: bool,
     /// So many strips in a row it did not get into.
     missed: u8,
+    /// The last of them, while one and the same push goes on.
+    counted: Option<Instant>,
+    /// The count began again before the pointer ever got in.
+    forgiven: bool,
 }
+
+/// Once the strip has worked, a push that goes on counts as one more miss after this time.
+const STEADY: Duration = Duration::from_secs(5);
 
 impl Trust {
     /// A window can be dragged to the edge and back a few times in a row, so once it has worked it
@@ -46,6 +53,20 @@ impl Trust {
 
     fn entered(&mut self) {
         (self.proven, self.missed) = (true, 0);
+    }
+
+    fn missed(&mut self, now: Instant) {
+        if !self.proven || self.counted.is_none_or(|at| now >= at + STEADY) {
+            (self.counted, self.missed) = (Some(now), self.missed + 1);
+        }
+    }
+
+    /// A button was held, as the strip said. That may also be by chance, so where the pointer never
+    /// got in, it counts only once.
+    fn was_right(&mut self) {
+        if self.proven || !self.forgiven {
+            (self.missed, self.forgiven) = (0, true);
+        }
     }
 }
 
@@ -75,8 +96,9 @@ const STRIP: Duration = Duration::from_secs(1);
 const FREE: Duration = Duration::from_millis(300);
 
 /// How a [`Repair`] gets the input once more: the pointer is moved outward by so many pixels, and so
-/// many milliseconds later once more. It is 1 pixel inside. The first moves come too early if the desktop is still giving
-/// the input back, and the later ones have to catch up with a hand that moves away.
+/// many milliseconds later once more. It is 1 pixel inside. The first moves come too early if the
+/// desktop is still giving the input back, and the later ones have to catch up with a hand that
+/// moves away.
 const TAKES: [(f64, u64); 6] = [
     (4.0, 10),
     (4.0, 10),
@@ -193,8 +215,8 @@ pub struct WaylandCapture {
     ask: Option<Ask>,
     /// Asked for this push, and not answered yet.
     asking: Option<Answer>,
-    /// The pointer did not get into it. It goes at this time.
-    strip: Option<(Entered, Instant)>,
+    /// The pointer did not get into the one at this edge. It goes at this time.
+    strip: Option<(Edge, Entered, Instant)>,
     trust: Trust,
     /// Nothing is held, so until then nothing is asked.
     free_until: Option<Instant>,
@@ -350,9 +372,10 @@ impl WaylandCapture {
                         }
                         Ok(Home::Held) => true,
                         Ok(Home::NotEntered(entered)) => {
-                            self.trust.missed += 1;
+                            let now = Instant::now();
+                            self.trust.missed(now);
                             if self.trust.is_good() {
-                                self.strip = Some((entered, Instant::now() + STRIP));
+                                self.strip = Some((self.edge, entered, now + STRIP));
                             } else {
                                 info!("kvm: this desktop does not say whether a window is held");
                             }
@@ -429,8 +452,7 @@ impl WaylandCapture {
             return None;
         }
         self.ask?;
-        // So a button was held, as the strip said.
-        self.trust.missed = 0;
+        self.trust.was_right();
         if matches!(self.mode, Mode::Repairing(_)) {
             self.missed.push(button);
             return None;
@@ -491,11 +513,19 @@ impl WaylandCapture {
         if !self.watch.driven && self.watch.open.contains(&edge) {
             self.mode = Mode::Pushing(edge, Instant::now() + PUSH_GAP);
             let now = Instant::now();
-            if let Some((_, until)) = &mut self.strip {
-                if self.trust.proven {
-                    *until = now + STRIP;
+            match &mut self.strip {
+                Some((at, _, until)) if *at == edge => {
+                    if self.trust.proven {
+                        *until = now + STRIP;
+                        self.trust.missed(now);
+                    }
+                    if !self.trust.is_good() {
+                        self.strip = None;
+                    }
+                    return Some(held_push(edge));
                 }
-                return Some(held_push(edge));
+                Some(_) => self.strip = None,
+                None => self.trust.counted = None,
             }
             let ask = self.ask.filter(|_| self.ask_from <= Some(now));
             let ask = ask.filter(|_| self.free_until <= Some(now));
@@ -585,11 +615,11 @@ async fn answer(asking: &mut Option<Answer>) -> Result<Home, String> {
 }
 
 /// Whether the pointer got in, or the strip has to go. Pending while there is none.
-async fn strip(strip: &mut Option<(Entered, Instant)>) -> bool {
+async fn strip(strip: &mut Option<(Edge, Entered, Instant)>) -> bool {
     match strip {
-        Some((entered, until)) => {
+        Some((_, entered, until)) => {
             let entered = tokio::time::timeout_at((*until).into(), entered);
-            entered.await.is_ok()
+            entered.await.unwrap_or(false)
         }
         None => std::future::pending().await,
     }
@@ -706,7 +736,7 @@ mod tests {
 
         /// As if the hand had rested for that long.
         async fn strip_is_over(&mut self) {
-            if let Some((_, until)) = &mut self.strip {
+            if let Some((.., until)) = &mut self.strip {
                 *until = Instant::now();
             }
             self.strip_goes().await;
@@ -819,8 +849,8 @@ mod tests {
         c.ask = Some(asked_again);
         assert!(!c.may_cross().await, "the strip is still there");
         let (let_go, entered) = tokio::sync::oneshot::channel::<()>();
-        let entered = async { drop(entered.await) };
-        c.strip.as_mut().expect("a strip").0 = Box::pin(entered);
+        let entered = async { entered.await.is_ok() };
+        c.strip.as_mut().expect("a strip").1 = Box::pin(entered);
         assert!(!c.may_cross().await);
         let_go.send(()).expect("it waits for that");
         c.strip_goes().await;
@@ -838,11 +868,11 @@ mod tests {
         assert!(!c.may_cross().await);
         for _ in 0..20 {
             let soon = Instant::now() + STRIP / 2;
-            c.strip.as_mut().expect("a strip").1 = soon;
+            c.strip.as_mut().expect("a strip").2 = soon;
             assert!(!c.may_cross().await);
-            assert!(c.strip.as_ref().expect("a strip").1 > soon);
+            assert!(c.strip.as_ref().expect("a strip").2 > soon);
         }
-        assert_eq!(c.trust.missed, 1, "one strip for one push, however long");
+        assert_eq!(c.trust.missed, 1, "one for one push");
         c.strip_is_over().await;
         assert!(c.free_until.is_none(), "that says nothing about the button");
 
@@ -851,7 +881,7 @@ mod tests {
             let _there = there;
             std::future::pending().await
         };
-        c.strip = Some((Box::pin(never), Instant::now() + STRIP));
+        c.strip = Some((Edge::Right, Box::pin(never), Instant::now() + STRIP));
         c.close().await;
         assert!(gone.await.is_err(), "it is still on the screen");
     }
@@ -861,21 +891,27 @@ mod tests {
         let mut c = gnome(never_in).await;
         for _ in 0..2 {
             assert!(!c.may_cross().await);
-            let until = c.strip.as_ref().expect("a strip").1;
+            let until = c.strip.as_ref().expect("a strip").2;
             assert!(!c.may_cross().await);
-            let same = c.strip.as_ref().expect("a strip").1;
+            let same = c.strip.as_ref().expect("a strip").2;
             assert_eq!(until, same, "it goes, even if the hand pushes on");
             c.strip_is_over().await;
         }
         assert!(!c.may_cross().await);
         assert!(c.may_cross().await);
 
-        // Home held a button after all, so the strip was right.
-        assert_eq!(c.begin(Edge::Right).await, None);
-        let missed = c.button(&button(LEFT, 0)).await;
-        assert_eq!(missed, Some(Captured::MissedRelease(LEFT)));
-        c.cannot_repair().await;
-        assert!(!c.may_cross().await);
+        // Home held a button after all, so the strip was right. That counts once.
+        for closed in [3, 0] {
+            assert_eq!(c.begin(Edge::Right).await, None);
+            let missed = c.button(&button(LEFT, 0)).await;
+            assert_eq!(missed, Some(Captured::MissedRelease(LEFT)));
+            c.cannot_repair().await;
+            for _ in 0..closed {
+                assert!(!c.may_cross().await);
+                c.strip_is_over().await;
+            }
+            assert!(c.may_cross().await);
+        }
 
         // Where it has worked, a few windows at the edge do not end it.
         c.trust.entered();
@@ -883,6 +919,49 @@ mod tests {
             c.strip_is_over().await;
             assert!(!c.may_cross().await);
         }
+        assert!(c.may_cross().await);
+
+        // A push that never ends counts as well.
+        c.trust.entered();
+        for _ in 0..9 {
+            for _ in 0..3 {
+                assert!(!c.may_cross().await);
+            }
+            c.trust.counted = Some(Instant::now() - STEADY);
+        }
+        assert!(!c.may_cross().await);
+        assert!(c.may_cross().await);
+    }
+
+    #[tokio::test]
+    async fn a_pointer_that_gets_into_the_strip_at_once_crosses() {
+        let mut c = gnome(|_| Box::pin(async { Ok(Home::Entered) })).await;
+        assert!(c.may_cross().await);
+        assert!(c.trust.proven);
+    }
+
+    #[tokio::test]
+    async fn a_strip_answers_only_for_its_own_edge() {
+        let mut c = gnome(never_in).await;
+        c.watch.open.push(Edge::Bottom);
+        c.trust.entered();
+        assert!(!c.may_cross().await);
+        c.ask = Some(free);
+        assert_eq!(c.begin(Edge::Bottom).await, None, "asked");
+        assert!(c.strip.is_none());
+        c.release().await;
+        assert!(c.may_cross().await);
+    }
+
+    #[tokio::test]
+    async fn a_strip_goes_with_xwayland() {
+        let mut c = gnome(never_in).await;
+        c.trust.entered();
+        assert!(!c.may_cross().await);
+        c.strip.as_mut().expect("a strip").1 = Box::pin(async { false });
+        c.strip_goes().await;
+        assert!(c.free_until.is_none(), "that says nothing about the button");
+        c.ask = Some(free);
         assert!(c.may_cross().await);
     }
 

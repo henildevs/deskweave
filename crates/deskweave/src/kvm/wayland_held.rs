@@ -28,7 +28,7 @@ use x11rb::protocol::randr::{ConnectionExt as _, MonitorInfo};
 use x11rb::protocol::sync::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     AtomEnum, CloseDown, ColormapAlloc, ConnectionExt, CreateWindowAux, EventMask, KeyButMask,
-    PropMode, Screen, VisualClass, Window, WindowClass,
+    PropMode, QueryPointerReply, Screen, VisualClass, Window, WindowClass,
 };
 use x11rb::reexports::x11rb_protocol::{connect::Connect, parse_display::parse_display, xauth};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
@@ -63,9 +63,9 @@ const AWAY: i32 = 40;
 /// input was given back, and some drags of a window hang then.
 const TRIED: [&str; 5] = ["46", "47", "48", "49", "50"];
 
-/// Ends when the pointer got into the strip: from then on no button is held. The strip is there
-/// for as long as this is.
-pub type Entered = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// Ends with `true` when the pointer got into the strip: from then on no button is held. With
+/// `false` when XWayland has ended. The strip is there for as long as this is.
+pub type Entered = Pin<Box<dyn Future<Output = bool> + Send>>;
 
 /// Whether something is held at home.
 pub enum Home {
@@ -110,7 +110,8 @@ pub async fn held_at_home(
         return Ok(home);
     };
     Ok(match tokio::time::timeout(ENTER, &mut entered).await {
-        Ok(()) => Home::Entered,
+        Ok(true) => Home::Entered,
+        Ok(false) => return Err("it has ended".to_owned()),
         Err(_) => Home::NotEntered(entered),
     })
 }
@@ -226,9 +227,17 @@ async fn ask(number: u16, screen: usize, edge: Option<Edge>) -> Result<Home, Str
     let Some(check) = check.filter(|check| *check != x11rb::NONE) else {
         return Ok(Home::Free);
     };
-    let old = (pointer.root_x.into(), pointer.root_y.into());
     if !same_client(check, owner, ids) {
-        return strip(conn, socket, &screen, window, (check, version), edge, old).await;
+        return strip(
+            conn,
+            socket,
+            &screen,
+            window,
+            (check, version),
+            edge,
+            &pointer,
+        )
+        .await;
     }
     // GNOME Shell 46 ends, and the whole session with it, if it refuses this and our window is gone
     // by then. So the window stays until there is an answer, even if this program is killed now. It
@@ -250,7 +259,8 @@ async fn ask(number: u16, screen: usize, edge: Option<Edge>) -> Result<Home, Str
                 if e.property != x11rb::NONE {
                     return Ok(Home::Held);
                 }
-                return strip(conn, socket, &screen, window, (check, version), edge, old).await;
+                let check = (check, version);
+                return strip(conn, socket, &screen, window, check, edge, &pointer).await;
             }
         }
         more(&socket).await?;
@@ -265,7 +275,7 @@ async fn strip(
     window: Window,
     (check, version): (Window, u32),
     edge: Option<Edge>,
-    old: (i32, i32),
+    pointer: &QueryPointerReply,
 ) -> Result<Home, String> {
     let Some(edge) = edge else {
         return Ok(Home::Free);
@@ -286,6 +296,10 @@ async fn strip(
     let monitors = monitors.reply().map_err(text)?.monitors;
     let monitors: Vec<_> = monitors.into_iter().map(rect).collect();
     let strips = strips(&monitors, edge);
+    let old = (pointer.root_x.into(), pointer.root_y.into());
+    // Not with a button held in an X11 program: that would see the pointer move. Nor does it matter
+    // then, as the program keeps the pointer.
+    let aside = aside(old, &strips, &monitors).filter(|_| u16::from(pointer.mask) & buttons() == 0);
 
     let mut depths = screen.allowed_depths.iter().filter(|d| d.depth == 32);
     let visual = depths.next().and_then(|d| {
@@ -296,41 +310,56 @@ async fn strip(
     let colors = conn.generate_id().map_err(text)?;
     conn.create_colormap(ColormapAlloc::NONE, colors, screen.root, visual)
         .map_err(text)?;
-    if let Some((x, y)) = aside(old, &strips, &monitors) {
-        let (x, y) = (x.try_into().map_err(text)?, y.try_into().map_err(text)?);
-        conn.warp_pointer(x11rb::NONE, screen.root, 0, 0, 0, 0, x, y)
-            .map_err(text)?;
-    }
     let aux = CreateWindowAux::new()
         .override_redirect(1)
         .background_pixel(0)
         .border_pixel(0)
-        .colormap(colors)
-        .event_mask(EventMask::ENTER_WINDOW);
+        .colormap(colors);
     let (class, root) = (WindowClass::INPUT_OUTPUT, screen.root);
-    for s in &strips {
+    let show = |s: &ScreenRect, aux: &CreateWindowAux| {
         let id = conn.generate_id().map_err(text)?;
         let (x, y) = (s.x.try_into().map_err(text)?, s.y.try_into().map_err(text)?);
         let (w, h) = (s.width.try_into(), s.height.try_into());
         let (w, h) = (w.map_err(text)?, h.map_err(text)?);
-        conn.create_window(32, id, root, x, y, w, h, 0, class, visual, &aux)
+        conn.create_window(32, id, root, x, y, w, h, 0, class, visual, aux)
             .map_err(text)?;
         conn.map_window(id).map_err(text)?;
+        Ok::<_, String>((x, y))
+    };
+    if let Some((x, y)) = aside {
+        // A window of ours is there first. In a program that hides the cursor XWayland would hold
+        // on to the real pointer, and it could not leave the edge any more.
+        let (width, height) = (1, 1);
+        let (x, y) = show(
+            &ScreenRect {
+                x,
+                y,
+                width,
+                height,
+            },
+            &aux,
+        )?;
+        conn.warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, x, y)
+            .map_err(text)?;
+    }
+    let aux = aux.event_mask(EventMask::ENTER_WINDOW);
+    for s in &strips {
+        show(s, &aux)?;
     }
     conn.flush().map_err(text)?;
     Ok(Home::NotEntered(Box::pin(async move {
-        if let Err(e) = entered(&conn, &socket).await {
-            log::debug!("kvm: XWayland: {e}");
-            // Without the X server there is nothing to get into.
-            std::future::pending().await
-        }
+        let entered = entered(&conn, &socket).await;
+        entered
+            .inspect_err(|e| log::debug!("kvm: XWayland: {e}"))
+            .is_ok()
     })))
 }
 
 async fn entered(conn: &RustConnection, socket: &UnixStream) -> Result<(), String> {
     loop {
         while let Some(event) = conn.poll_for_event().map_err(text)? {
-            if matches!(event, Event::EnterNotify(_)) {
+            // Any program can send one, and that has this bit.
+            if matches!(event, Event::EnterNotify(e) if e.response_type & 0x80 == 0) {
                 return Ok(());
             }
         }
