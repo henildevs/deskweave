@@ -35,6 +35,8 @@ const CALL: Duration = Duration::from_secs(10);
 /// For all that the pointer waits for: giving the input back, and what the portal says about a
 /// capture that has begun already. After that the socket is dropped, and home has the input again.
 const RELEASE: Duration = Duration::from_secs(1);
+/// So long GNOME's part of the portal may take to start. If it has not, the portal says why.
+const START: Duration = Duration::from_secs(2);
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const CAPTURE: &str = "org.freedesktop.portal.InputCapture";
@@ -42,6 +44,8 @@ const CAPTURE: &str = "org.freedesktop.portal.InputCapture";
 const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
 
 const SILENT: &str = "the desktop does not answer";
+/// On GNOME 46 to 48 the input does not come back if GNOME's part of the portal hangs.
+pub const STUCK: &str = "the desktop does not take the mouse back; if it does not come back by itself, press Super+Shift+Escape";
 
 type Options<'a> = HashMap<&'a str, Value<'a>>;
 type Results = HashMap<String, OwnedValue>;
@@ -84,8 +88,9 @@ pub struct Portal {
     /// The input is ours: the number of this capture, and where it began.
     active: Option<(u32, Edge, (f64, f64))>,
     given_back: u32,
-    /// The call that gives it back, and until when the input must have stopped.
-    release: Option<(u32, Instant)>,
+    /// It was given back: until when GNOME must have stopped sending it. The answer to the call says
+    /// nothing about that, as the portal does not wait for GNOME.
+    release: Option<Instant>,
     /// The capture that the input belongs to.
     sending: u32,
     /// The portal must have said by then that this one began.
@@ -207,7 +212,8 @@ impl Portal {
             return Ok(None);
         };
         let major = version.split('.').next().and_then(|v| v.parse().ok());
-        let Some(major @ 46..=50) = major else {
+        // GNOME Shell 47 stands still when a second session begins; with the library it does not.
+        let Some(major @ (46 | 48..=50)) = major else {
             return Ok(None);
         };
 
@@ -220,6 +226,18 @@ impl Portal {
         let owner = dbus::to_bus("GetNameOwner", &PORTAL).map_err(text)?;
         let owner = ask(&mut bus, &owner, CALL).await?.body();
         let portal: String = owner.deserialize().map_err(text)?;
+        // GNOME's part, if it has only just been started, has its name before it can do anything.
+        let get = &(
+            "org.freedesktop.impl.portal.InputCapture",
+            "SupportedCapabilities",
+        );
+        let get = call(GNOME, PATH, "org.freedesktop.DBus.Properties", "Get", get);
+        let is_there = async {
+            while ask(&mut bus, &get, CALL).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let _ = timeout(START, is_there).await;
         let options = Options::from([
             ("handle_token", "weave".into()),
             ("session_handle_token", "weave".into()),
@@ -351,8 +369,8 @@ impl Portal {
             Edge::Bottom => (x, y - inside),
         };
         let options = Options::from([("activation_id", id.into()), ("cursor_position", at.into())]);
-        let serial = self.call("Release", &(self.session.clone(), options));
-        self.release = Some((serial, Instant::now() + RELEASE));
+        self.call("Release", &(self.session.clone(), options));
+        self.release = Some(Instant::now() + RELEASE);
     }
 
     /// The input is home again. A button that was let go before is not forgotten: home may still hold it.
@@ -380,7 +398,7 @@ impl Portal {
             }
             let limits = [
                 self.step.as_ref().map(|step| step.3),
-                self.release.map(|release| release.1),
+                self.release,
                 self.silent,
             ];
             let limit = limits.into_iter().flatten().min();
@@ -407,7 +425,10 @@ impl Portal {
                         _ => return Ok(Told::Anew),
                     }
                 }
-                () = wait_deadline(limit) => return Err(SILENT.into()),
+                () = wait_deadline(limit) => {
+                    let stuck = self.release.is_some_and(|limit| limit <= Instant::now());
+                    return Err(if stuck { STUCK } else { SILENT }.into());
+                }
             }
         }
     }
@@ -420,10 +441,6 @@ impl Portal {
         let failed = message.message_type() == Type::Error;
         if let Some(to) = header.reply_serial() {
             let to = to.get();
-            // A good answer says nothing: the portal gives it before GNOME has done it.
-            if failed && self.release.is_some_and(|(serial, _)| serial == to) {
-                return Err("the desktop does not take the input back".into());
-            }
             return match &self.step {
                 Some((_, serial, ..)) if failed && *serial == to => self.no_edges(),
                 Some((Step::Enable, serial, ..)) if *serial == to => {
@@ -470,8 +487,8 @@ impl Portal {
                     self.active = None;
                     self.given_back = id;
                     self.ready.push_back(Told::Lost);
-                    // After the keys that end each capture, GNOME 50 has no barriers any more.
-                    self.stale |= self.again;
+                    // After the keys that end each capture, GNOME has no barriers any more.
+                    self.set(false);
                 } else if id == self.given_back {
                     self.is_home(); // Whatever becomes of our call.
                 }
@@ -780,7 +797,12 @@ pub(super) mod tests {
                     let zones = world.zones.clone();
                     results = [("zones", zones.into()), ("zone_set", 5_u32.into())].into();
                 }
-                (world.silent == name, world.refuses == name, world.code)
+                // GNOME's part has just been started.
+                let early = world.asked.iter().filter(|a| *a == "GNOME: Get").count() < 3;
+                let refuses = world.refuses == name
+                    || early
+                        && [("GNOME: ", "Get"), ("", "CreateSession")].contains(&(gnome, &name));
+                (world.silent == name, refuses, world.code)
             };
             if silent {
                 return;
@@ -1082,7 +1104,7 @@ pub(super) mod tests {
     #[test]
     fn only_versions_that_were_tried_are_asked() {
         try_all(async {
-            for version in ["45.9", "51.0", "nonsense"] {
+            for version in ["45.9", "47.0", "51.0", "nonsense"] {
                 let (desk, portal) = desk(version, |_| ()).await;
                 assert!(matches!(portal, Ok(None)), "{version}");
                 assert!(!desk.world.borrow().asked.contains(&"CreateSession".into()));
@@ -1189,11 +1211,7 @@ pub(super) mod tests {
     fn a_portal_that_does_not_give_back_is_left_and_gnome_ends_the_session() {
         try_all(async {
             // The last one: GNOME's part stands still, and the portal says that all is well.
-            for (silent, refuses, why) in [
-                ("Release", "", SILENT),
-                ("", "Release", "the desktop does not take the input back"),
-                ("", "", SILENT),
-            ] {
+            for (silent, refuses) in [("Release", ""), ("", "Release"), ("", "")] {
                 let (desk, mut portal) = ready("46.0").await;
                 takes(&desk, &mut portal, 1).await;
                 {
@@ -1201,7 +1219,7 @@ pub(super) mod tests {
                     (world.silent, world.refuses, world.stuck) = (silent, refuses, true);
                 }
                 portal.release(1.0);
-                assert_eq!(soon(portal.next()).await, Err(why.into()));
+                assert_eq!(soon(portal.next()).await, Err(STUCK.into()));
                 {
                     let mut world = desk.world.borrow_mut();
                     (world.silent, world.refuses) = ("", "Close");
@@ -1281,6 +1299,25 @@ pub(super) mod tests {
             // It is home, so it does not matter that the call is never answered.
             assert_eq!(desk.settles(&mut portal).await, 1);
             takes(&desk, &mut portal, 3).await;
+        });
+    }
+
+    #[test]
+    fn the_end_of_an_older_capture_is_not_the_end_of_this_one() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            takes(&desk, &mut portal, 1).await;
+            desk.says("Deactivated", 1, (0.0, 0.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
+            desk.says("Activated", 2, (1920.0, 300.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Begin(Edge::Right)));
+            desk.stuck(true);
+            portal.release(1.0);
+            desk.stops();
+            desk.sends(Some(2), &[button(0)]);
+            assert_eq!(soon(portal.next()).await, Ok(Told::Input(button(0))));
+            desk.stops();
+            assert_eq!(soon(portal.next()).await, Ok(Told::Home));
         });
     }
 
@@ -1488,6 +1525,11 @@ pub(super) mod tests {
             portal.watch(vec![Edge::Right, Edge::Left]);
             assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
             desk.says("ZonesChanged", 0, (0.0, 0.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
+            // The emergency keys, which leave no barriers.
+            takes(&desk, &mut portal, 1).await;
+            desk.says("Deactivated", 1, (0.0, 0.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
             assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
             {
                 let world = desk.world.borrow();

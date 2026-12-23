@@ -84,7 +84,22 @@ pub async fn say_where(name: String) {
         device_name: name,
         ..PopUp::default()
     };
-    let show = async { show(&mut None, &bus_path()?, &pop_up, &|| true, &mut |_| ()).await };
+    show_once(&pop_up).await;
+}
+
+/// The desktop has the pointer, and does not give it back by itself.
+#[cfg(feature = "kvm-portal")]
+pub async fn say_stuck() {
+    let pop_up = PopUp {
+        title: "The desktop does not answer".to_owned(),
+        from: "If the mouse does not come back by itself, press Super+Shift+Escape.".to_owned(),
+        ..PopUp::default()
+    };
+    show_once(&pop_up).await;
+}
+
+async fn show_once(pop_up: &PopUp) {
+    let show = async { show(&mut None, &bus_path()?, pop_up, &|| true, &mut |_| ()).await };
     if let Err(problem) = show.await {
         debug!("kvm: no pop-up: {problem}");
     }
