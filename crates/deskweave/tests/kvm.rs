@@ -1514,6 +1514,30 @@ fn kvm_macos_programs_see_input_like_that_of_a_mac() {
         [way(11, 12), way(11, 13), way(13, 14)],
         [(0.0, 0.0), (20.0, -1.0), (0.0, 0.0)]
     );
+
+    // Somebody here has moved the pointer since: the next click is there.
+    std::thread::sleep(Duration::from_millis(150));
+    let there = core_graphics::geometry::CGPoint::new(222.0, 111.0);
+    core_graphics::display::CGDisplay::warp_mouse_cursor_position(there).expect("warp");
+    std::thread::sleep(Duration::from_millis(50));
+    let click = InputEvent {
+        seq: 14,
+        fence_move: 2,
+        fence_dx: 30.0,
+        fence_dy: 4.0,
+        kind: button(true),
+    };
+    let release = InputEvent {
+        seq: 15,
+        kind: button(false),
+        ..click
+    };
+    let seen = posted_while(2, || {
+        let events = vec![click, release];
+        peer.send_lane(port, &LaneBody::Events { route: 1, events });
+    });
+    let places: Vec<_> = seen.iter().map(|s| (s.kind, s.at)).collect();
+    assert_eq!(places, [(1, (222.0, 111.0)), (2, (222.0, 111.0))]);
     let _ = daemon.stop();
 }
 
