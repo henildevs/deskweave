@@ -305,10 +305,7 @@ fn a_policy_locks_features_off() {
         let expected = format!("error: feature 'icon' {locked}");
         assert_eq!(cli(&d, "feature on icon"), (false, expected));
     }
-    assert!(
-        d.stderr_text()
-            .contains("unknown feature: \"from-the-future\"")
-    );
+    d.wait_for_log("unknown feature: \"from-the-future\"");
 
     // What is locked can be taken away.
     let (ok, text) = cli(&d, &format!("deny {ID} be-controlled"));
@@ -421,7 +418,7 @@ fn a_policy_that_cannot_be_trusted_locks_everything() {
         let why = (state == "locked").then_some("policy_unreadable");
         assert_eq!(entry["why"], json!(why));
     }
-    assert!(d.stderr_text().contains("every feature is off: the policy"));
+    d.wait_for_log("every feature is off: the policy");
 }
 
 /// Only a file changes: nothing is started or ended.

@@ -962,12 +962,11 @@ fn incoming_and_no_echo() {
             pkt.packet_type
         );
     }
+    d.stop();
     assert!(
         !d.stderr_text().contains(sample),
         "daemon logged clipboard text"
     );
-
-    d.stop();
 }
 
 /// `show` gives a text only if it is still what was copied last, and a device sent it.
@@ -1076,8 +1075,8 @@ fn what_was_copied_last_is_known_and_a_text_of_a_device_can_be_shown() {
     phone_sends();
     d.choose("deny", id, &["clipboard"]);
     is_now("none");
-    assert!(!d.stderr_text().contains("héllo"), "the log has it");
     d.stop();
+    assert!(!d.stderr_text().contains("héllo"), "the log has it");
 }
 
 /// A sway of its own, which a test can end.
@@ -1227,11 +1226,11 @@ fn outgoing_sends_clipboard_once() {
         .is_none(),
         "expected clipboard text to be sent exactly once"
     );
+    d.stop();
     assert!(
         !d.stderr_text().contains(sample),
         "daemon logged clipboard text"
     );
-    d.stop();
 }
 
 #[test]
@@ -1452,9 +1451,9 @@ fn concealed_skipped_then_allowed() {
         })
         .expect("concealed item sent once sendConcealed is true");
     assert_eq!(pkt.body_str("content"), Some(secret2));
+    d.stop();
     assert!(!d.stderr_text().contains(secret1));
     assert!(!d.stderr_text().contains(secret2));
-    d.stop();
 }
 
 #[test]
@@ -1832,11 +1831,11 @@ fn outgoing_image_sends_payload_and_matches_fixture() {
     };
     let got = peer.fetch_payload(&pkt, &limits);
     assert_eq!(got, TINY_PNG);
+    d.stop();
     assert!(
         !d.stderr_text().contains(fname),
         "daemon must not log image filename"
     );
-    d.stop();
 }
 
 /// Another device keeps images, so turning them off is not what ends it.
@@ -2091,8 +2090,8 @@ fn incoming_image_applies_and_does_not_echo() {
         .is_none(),
         "incoming image must not echo back"
     );
-    assert!(!d.stderr_text().contains("998877.PNG"));
     d.stop();
+    assert!(!d.stderr_text().contains("998877.PNG"));
 }
 
 #[test]
@@ -2182,11 +2181,11 @@ fn non_png_incoming_filename_ignored_without_fetch() {
         listener.accept().is_err(),
         "daemon must not fetch non-PNG clipboard file"
     );
+    d.stop();
     assert!(
         !d.stderr_text().contains("private-notes.txt"),
         "daemon must never log filename"
     );
-    d.stop();
 }
 
 #[test]

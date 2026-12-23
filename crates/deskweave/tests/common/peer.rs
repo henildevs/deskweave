@@ -281,11 +281,7 @@ impl RawLinkPeer {
         name: &str,
         capabilities: Capabilities,
     ) -> Self {
-        let cert = make_cert_with_cn(id);
-        let mut peer = super::until_some("a link", || {
-            let cert = (cert.0.clone(), cert.1.clone_key());
-            Self::try_connect(daemon, id, name, capabilities.clone(), cert)
-        });
+        let mut peer = Self::connect(daemon, id, name, capabilities, make_cert_with_cn(id));
         peer.pair(daemon);
         if !daemon.allow.is_empty() {
             peer.choose(daemon, "allow", daemon.allow);
@@ -317,10 +313,13 @@ impl RawLinkPeer {
         capabilities: Capabilities,
         cert: (CertificateDer<'static>, PrivateKeyDer<'static>),
     ) -> Self {
-        Self::try_connect(daemon, id, name, capabilities, cert).expect("peer handshake ready")
+        super::until_some("a link", || {
+            let cert = (cert.0.clone(), cert.1.clone_key());
+            Self::try_connect(daemon, id, name, capabilities.clone(), cert)
+        })
     }
 
-    /// None if the daemon does not take the call.
+    /// None if the daemon does not take the call. Otherwise it has the link when this returns.
     pub fn try_connect(
         daemon: &DaemonGuard,
         id: &str,
@@ -338,7 +337,7 @@ impl RawLinkPeer {
         let key_ret = key.clone_key();
 
         let (send_tx, mut send_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Packet>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<(SocketAddr, Packet)>();
         let packets = Arc::new(Mutex::new(Vec::new()));
         let received = Arc::clone(&packets);
 
@@ -351,6 +350,7 @@ impl RawLinkPeer {
             rt.block_on(async move {
                 let server_cfg = raw_server_cfg(cert, key);
                 let mut tcp = TcpStream::connect(addr).await.expect("tcp connect");
+                let from = tcp.local_addr().expect("address");
                 let plain = Packet::connection_identity(&id_owned, &name_owned, None);
                 tcp.write_all(&packet::encode(&plain))
                     .await
@@ -373,7 +373,7 @@ impl RawLinkPeer {
                 if !matches!(reader.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
                     return;
                 }
-                let _ = ready_tx.send(packet::decode(&line).expect("an identity"));
+                let _ = ready_tx.send((from, packet::decode(&line).expect("an identity")));
                 line.clear();
 
                 loop {
@@ -403,9 +403,10 @@ impl RawLinkPeer {
             });
         });
 
-        let listed = ready_rx.recv_timeout(Duration::from_secs(5)).ok()?;
+        let (from, listed) = ready_rx.recv_timeout(Duration::from_secs(5)).ok()?;
 
-        Some(Self {
+        let is_taken = daemon.takes_link(id, from, || send_tx.is_closed());
+        is_taken.then(|| Self {
             id: id.to_owned(),
             cert_der: cert_ret,
             key_der: key_ret,
