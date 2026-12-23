@@ -14,6 +14,7 @@ deskweave feature off files                     # no device may use it any more
 |---|---|---|
 | `clipboard` | share copied text and images, both ways | all |
 | `files` | send it files, folders and links, and receive them | all |
+| `drag` | send it files by dragging them over the edge (from a Mac, so far) | computers |
 | `control` | use this mouse and keyboard on it | computers |
 | `be-controlled` | let it control the mouse and keyboard **here** | computers |
 | `notifications` | show its notifications here | phones |
@@ -45,6 +46,7 @@ example `deskweave deny "My phone" clipboard-images`:
 | `clipboard-images` | shares copied images; needs `clipboard` | `clipboard` |
 | `files-receive` | receives files, folders, links and texts that the device shares with this computer | `files` |
 | `files-send` | sends files, folders and links that you choose to the device | `files` |
+| `files-drag` | takes files that you drag over the edge to the device; needs `files-send`, and `control` for the way there | `drag` |
 | `kvm-send` | moves the mouse and keyboard here over to the device | `control` |
 | `kvm-receive` | lets the device control the mouse and keyboard here | `be-controlled` |
 | `notifications-receive` | receives the notifications of the device | `notifications` |
@@ -245,6 +247,24 @@ made the connection. Weave does not change firewall settings and does not go aro
 the owner or administrator of the computer can allow `deskweaved`. After that, type
 `deskweave refresh` there: the computers then look for each other again.
 
+## Dragging files over the edge
+
+So far only from a Mac, to any computer with Weave. On the Mac: `deskweave allow <device> control drag`, and
+give the other computer its place. On the other one, the Mac needs `be-controlled` and `files`.
+
+Take files or folders in Finder, push them against the edge, and let go on the other computer: they are
+sent to its folder for received files. It is always a copy, and the originals stay where they are. At the
+edge it takes a bit more than half a second, because the drag has to end on the Mac first.
+
+- Let go before the pointer is over there: that is an ordinary drop on the Mac, or nothing happens.
+- Esc on the other computer, or coming back with the button held: nothing is sent.
+- With Shift, Control, Option or Command held, files stay on the Mac. So they never cross if you have
+  set `"crossModifier"`.
+- Only files cross. A text, a window, or a picture out of a web page stays.
+- If macOS asks whether Weave may read a folder, answer it and push once more.
+- At most 10 000 files at once. A folder counts as one.
+- Why something did not cross stands in the window for ten minutes.
+
 ## Using one mouse and keyboard for two computers
 
 1. Pair the two computers.
@@ -327,6 +347,7 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 | `clipboard` | `clipboard`, `clipboard-images` |
 | `files` | `files-receive`, `files-send` |
 | `kvm` | `kvm-receive`, `kvm-send` |
+| `drag` | `files-drag`; needs `files` and `kvm`, and does nothing on Linux yet |
 | `kvm-portal` | control of GNOME and KDE on Wayland; needs `kvm` |
 | `notifications` | `notifications-receive` |
 | `icon` | `icon`; does nothing on macOS |

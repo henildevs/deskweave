@@ -95,7 +95,7 @@ to notice its end. Topics: `devices`, `files`, `clipboard`, `kvm`, `notification
 | Connecting | `connect` answers when it knows the result, after 5 s at the latest: connected, or a `why` from the list below. An attempt that takes longer is given up, so that the next one does not open a second link beside it. `connect` and `pause` join the slow commands of the CLI, which else gives up after 5 s itself. `devices` has `expiresIn` for a pairing request. The window always sends the code that it showed with `accept`, so that a second request in the same moment is not accepted by mistake. |
 | What was copied last | `clipboard` status gets `"last": {"kind": "text" / "image" / "hidden" / "other" / "none", "device": "<id>" or null, "at": …, "width", "height"}`. Never the text. |
 | Showing it | `{"cmd": "clipboard", "args": {"show": true}}`: at most 500 characters of the text that came from a device, while it is still the last thing copied. |
-| How the mouse is | `kvm` status gets `"locked": true` (Scroll Lock) and `"lastEnd": {"why": "lost" / "emergency" / "password_field", "device", "at"}`. |
+| How the mouse is | `kvm` status gets `"locked": true` (Scroll Lock) and `"lastEnd": {"why": "lost" / "emergency" / "password_field" / why dragged files stayed here (07c), "device", "at"}`. |
 | Pause | `{"cmd": "pause", "args": {"on": true}}`, in the CLI `deskweave pause on` and `off`. See below. |
 | This computer | `settings` answers and takes `name`, `look` (`system`, `light`, `dark`), `folder`, and from 06d on `startAtLogin` and `icon`. Where there is no icon to turn on (on a Mac, in a build without it, or when the administrator forbids it), the answer leaves `icon` out. While the icon is on, the answer on Linux has `iconShown`: `false` if this desktop has no panel that shows icons, or no session bus. A change of it is told as `settings`. A new `name` is saved and counts from the next start of Deskweave; the answer has both names while they differ. |
 | Messages | `notifications` takes `"peek": true`: the list without moving the mark "since your last list", and with a `version` for each message. `reply`, `action` and `dismiss` take this `version` and are refused if the message has changed since. The window always does it this way; the rule for the CLI stays. |
@@ -133,7 +133,8 @@ shows gets an optional string `why` beside the text. `error.code` stays as it is
 there would make the whole answer unreadable for an older CLI. The words: `no_answer`, `clock`, `bad_address`,
 `no_network`, `portal_asks`, `portal_refused`, `no_permission`, `password_field`, `not_possible`, `policy_locked`, `policy_unreadable`,
 `paused`, `disk_full`, `folder_missing`, `cannot_write`, `is_folder`, `folder_too_big`, `cannot_read`, `left_out`, `peer_refused`, `broken_off`,
-`timeout`, `image_failed`, `not_saved`, `window_open`, `bad_name`, `bad_place`. An unknown one is shown with the text of the daemon. A test
+`timeout`, `image_failed`, `not_saved`, `window_open`, `bad_name`, `bad_place`, `too_many`, `drag_keys`, `drag_no_file`,
+`drag_no_end`, `drag_off`. An unknown one is shown with the text of the daemon. A test
 goes through all.
 
 ### Security of 06a
