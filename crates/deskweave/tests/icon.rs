@@ -751,6 +751,12 @@ mod dragged {
             ["show", "Show in folder"],
             "the one that is here"
         );
+        // The next drag takes the same one.
+        enter(&peer, 2, 1);
+        let body = "Let go to put it into Downloads.";
+        let next = wait_for(&desktop, "1 file from Stbudio", body);
+        assert_eq!(next.id, hover.id);
+        assert!(desktop.closed().is_empty());
     }
 
     #[test]
@@ -846,16 +852,20 @@ mod dragged {
             say(&peer, packet::TYPE_KVM_LEAVE, json!({ "route": route }));
             thread::sleep(Duration::from_millis(10));
         }
-        enter(&peer, 101, 7);
+        // Slowly enough that the icon sees each of them.
+        for route in 101..=106 {
+            enter(&peer, route, route);
+            thread::sleep(Duration::from_millis(600));
+        }
+        enter(&peer, 107, 7);
         wait_for(&desktop, "7 files from Stbudio", HOVER);
         let drags = 1 + begin.elapsed().as_millis() / 3000;
-        let shown = desktop.shown().len();
-        assert!(
-            shown as u128 <= 3 * drags,
-            "{shown} in {:?}",
-            begin.elapsed()
-        );
-        let ids = desktop.shown().iter().map(|s| s.id).max();
+        let shown = desktop.shown();
+        let titles = shown.iter().filter(|s| s.body == HOVER).map(|s| &s.title);
+        let titles: std::collections::HashSet<_> = titles.collect();
+        assert!(shown.len() as u128 <= 3 * drags, "{shown:?}");
+        assert!(titles.len() as u128 <= drags, "{titles:?} of {drags}");
+        let ids = shown.iter().map(|s| s.id).max();
         assert!(u128::from(ids.expect("one")) <= drags, "one for each");
     }
 }

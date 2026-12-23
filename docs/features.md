@@ -256,6 +256,13 @@ Take files or folders in Finder, push them against the edge, and let go on the o
 sent to its folder for received files. It is always a copy, and the originals stay where they are. At the
 edge it takes about a second, because the drag has to end on the Mac first.
 
+If the other computer has Linux, a pop-up there says what happens, as long as the [icon](#the-icon-in-the-panel-linux)
+is on: "3 files from Studio. Let go to put them into Downloads." The same one then says "3 files are in
+Downloads", and "Show in folder" opens the file manager with them. If they do not arrive, it says why. When you change
+your mind, it goes away. Several drags in a short time share one pop-up, which tells of the newest and changes to another drag
+at most every 10 seconds. The list of all is in the window and in `deskweave files`. On a Mac, only the window shows
+what arrives.
+
 - Let go before the pointer is over there: that is an ordinary drop on the Mac, or nothing happens.
 - Esc on the other computer, or coming back with the button held: nothing is sent.
 - With Shift, Control, Option or Command held, files stay on the Mac. So they never cross if you have
