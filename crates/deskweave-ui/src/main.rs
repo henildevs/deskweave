@@ -14,8 +14,6 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
-#[cfg(target_os = "macos")]
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -188,7 +186,7 @@ fn release_frames() {
 /// memory goes back a second later, and once more after the last call: that frame may have come just after.
 #[cfg(target_os = "macos")]
 fn release_later() {
-    thread_local!(static FRAMES: (slint::Timer, Cell<bool>) = Default::default());
+    thread_local!(static FRAMES: (slint::Timer, std::cell::Cell<bool>) = Default::default());
     FRAMES.with(|(timer, drew)| {
         drew.set(true);
         if !timer.running() {
@@ -213,7 +211,7 @@ fn open() -> Result<App, slint::PlatformError> {
         .on_act(|act, of| with(|desk| desk.act(act, &of)));
     app.global::<Do>()
         .on_placed(|id, place| with(|desk| desk.put(&id, place)));
-    app.window().on_winit_window_event(move |_, event| {
+    app.window().on_winit_window_event(|_, event| {
         // A pointer over a button draws, too.
         #[cfg(target_os = "macos")]
         release_later();
