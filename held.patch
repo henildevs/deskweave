@@ -1,0 +1,666 @@
+diff --git a/crates/deskweave/src/kvm/capture.rs b/crates/deskweave/src/kvm/capture.rs
+index 6719764..10c8990 100644
+--- a/crates/deskweave/src/kvm/capture.rs
++++ b/crates/deskweave/src/kvm/capture.rs
+@@ -26,6 +26,15 @@ pub enum Captured {
+     Event(EventKind),
+     /// The pointer touched the edge that leads back (Wayland).
+     AtBackEdge,
++    /// A button was let go while the input was ours, but it was pressed before: home believes that
++    /// it is held. If it can be injected, press it now, and only we see it; see
++    /// [`Capture::cannot_repair`]. The next three come only from GNOME.
++    MissedRelease(u16),
++    /// The input is home again. The button of [`Self::MissedRelease`] may be let go there.
++    GiveRelease(u16),
++    /// The same as [`Self::MissedRelease`], but the input was given back a moment ago. The pointer
++    /// must be moved out through this edge once more.
++    TakeAgain(Edge),
+     /// The input is no longer ours, for this reason.
+     Lost(Reason),
+     /// The capture ended, and cannot be used any more.
+@@ -181,6 +190,17 @@ impl Capture {
+         }
+     }
+ 
++    /// The answer to [`Captured::MissedRelease`] if nothing can be injected.
++    pub async fn cannot_repair(&mut self) {
++        match self {
++            #[cfg(target_os = "linux")]
++            Self::Wayland(c) => c.cannot_repair().await,
++            #[cfg(test)]
++            Self::Recording(r) => r.log("cannot repair"),
++            _ => {}
++        }
++    }
++
+     /// Gives all input back, with the pointer at `position` of `edge` where the system allows it.
+     pub async fn stop(&mut self, edge: Edge, position: f64) {
+         match self {
+diff --git a/crates/deskweave/src/kvm/mod.rs b/crates/deskweave/src/kvm/mod.rs
+index f3fdd38..807880f 100644
+--- a/crates/deskweave/src/kvm/mod.rs
++++ b/crates/deskweave/src/kvm/mod.rs
+@@ -21,6 +21,8 @@ pub mod wayland;
+ #[cfg(target_os = "linux")]
+ pub mod wayland_capture;
+ #[cfg(target_os = "linux")]
++mod wayland_held;
++#[cfg(target_os = "linux")]
+ pub mod x11;
+ #[cfg(target_os = "linux")]
+ pub mod x11_capture;
+diff --git a/crates/deskweave/src/kvm/sending.rs b/crates/deskweave/src/kvm/sending.rs
+index 3fbc819..60fdee3 100644
+--- a/crates/deskweave/src/kvm/sending.rs
++++ b/crates/deskweave/src/kvm/sending.rs
+@@ -25,6 +25,9 @@ use crate::packet::{self, Packet};
+ /// remembers its own mouse and keys if it comes back by itself.
+ const TAKEN_BACK: Duration = Duration::from_secs(1);
+ 
++/// The pointer is 1 pixel inside the edge after the input was given back.
++const NUDGE_PX: f64 = 4.0;
++
+ /// This computer drives `device`.
+ pub(super) struct Driving {
+     device: String,
+@@ -281,7 +284,36 @@ impl KvmManager {
+                 }
+             }
+             Captured::Event(kind) => self.on_input(kind, now).await,
++            Captured::MissedRelease(code) => self.missed_release(code).await,
++            Captured::GiveRelease(code) => {
++                let pressed = false;
++                self.apply_ops(&[InjectOp::Button { code, pressed }]).await;
++            }
++            Captured::TakeAgain(edge) => {
++                let (dx, dy) = match edge {
++                    Edge::Left => (-NUDGE_PX, 0.0),
++                    Edge::Right => (NUDGE_PX, 0.0),
++                    Edge::Top => (0.0, -NUDGE_PX),
++                    Edge::Bottom => (0.0, NUDGE_PX),
++                };
++                self.apply_ops(&[InjectOp::Move { dx, dy }]).await;
++            }
++        }
++    }
++
++    /// The user held something at home, a window or a selection, and has let it go now. So the
++    /// pointer goes back to it. Without the right to inject, it hangs there until the next click.
++    async fn missed_release(&mut self, code: u16) {
++        let pressed = true;
++        self.apply_ops(&[InjectOp::Button { code, pressed }]).await;
++        if self.backend.reason().is_some() {
++            debug!("kvm: a button was let go, and home cannot be told");
++            self.sending.capture.cannot_repair().await;
+         }
++        for edge in EDGES {
++            self.sending.crossing.left(edge);
++        }
++        self.go_home("a button was held", None).await;
+     }
+ 
+     async fn on_input(&mut self, kind: EventKind, now: Instant) {
+@@ -1576,6 +1608,46 @@ mod tests {
+         assert!(!h.rig.mgr.sending.opening, "nor when it is entered again");
+     }
+ 
++    fn button(pressed: bool) -> InjectOp {
++        let code = 0x110;
++        InjectOp::Button { code, pressed }
++    }
++
++    #[tokio::test]
++    async fn a_button_that_was_held_at_home_brings_the_pointer_back_and_is_let_go_there() {
++        let mut h = Home::driving().await;
++        h.captured(Captured::MissedRelease(0x110)).await;
++        assert_eq!(h.rig.rec.take(), [button(true)], "only the capture sees it");
++        h.assert_home_once("held", true, "stop Right 0.25");
++        assert_eq!(h.last_end(), Value::Null, "the user did it");
++        h.captured(Captured::GiveRelease(0x110)).await;
++        assert_eq!(h.rig.rec.take(), [button(false)]);
++    }
++
++    #[tokio::test]
++    async fn a_button_let_go_during_the_push_ends_the_push() {
++        let mut h = Home::new().await;
++        h.push_by(Edge::Right, 50.0).await;
++        h.captured(Captured::MissedRelease(0x110)).await;
++        assert_eq!(h.rig.rec.take(), [button(true)]);
++        h.now += Duration::from_millis(200);
++        h.push_by(Edge::Right, 50.0).await;
++        assert_eq!(h.state(), "home", "the push starts again");
++
++        h.captured(Captured::TakeAgain(Edge::Right)).await;
++        let (dx, dy) = (NUDGE_PX, 0.0);
++        assert_eq!(h.rig.rec.take(), [InjectOp::Move { dx, dy }], "outward");
++    }
++
++    #[tokio::test]
++    async fn without_the_right_to_inject_the_input_is_only_given_back() {
++        let mut h = Home::driving().await;
++        h.rig.mgr.backend = super::super::Backend::none("receive off");
++        h.captured(Captured::MissedRelease(0x110)).await;
++        assert_eq!(h.capture.take(), ["cannot repair", "stop Right 0.25"]);
++        assert_eq!(h.state(), "home");
++    }
++
+     #[tokio::test]
+     async fn receiving_off_or_broken_gives_back() {
+         let mut h = Home::driven().await;
+diff --git a/crates/deskweave/src/kvm/wayland_capture.rs b/crates/deskweave/src/kvm/wayland_capture.rs
+index 7719ed7..419b8fc 100644
+--- a/crates/deskweave/src/kvm/wayland_capture.rs
++++ b/crates/deskweave/src/kvm/wayland_capture.rs
+@@ -21,6 +21,7 @@ use super::crossing::{Held, PUSH_GAP, outward};
+ use super::keys::repeats;
+ use super::lane::{EventKind, ScrollAxis};
+ use super::receiver::Edge;
++use super::wayland_held::HeldAtHome;
+ use crate::features::Reason;
+ 
+ const TERMINATE_TRY: Duration = Duration::from_millis(100);
+@@ -33,6 +34,84 @@ enum Mode {
+     /// It is at the edge, and is let go if nothing comes until then.
+     Pushing(Edge, Instant),
+     Driving,
++    /// A button was let go while we had the input, and home still believes that it is held.
++    Repairing(Repair),
++}
++
++/// How long one step of a [`Repair`] waits for what it needs. All of it comes in a few milliseconds.
++const REPAIR_STEP: Duration = Duration::from_millis(100);
++/// The input counts as given back when the edge has not taken it again for this long. The library
++/// does not say when the desktop has done it, and the hand may still push.
++const QUIET: Duration = Duration::from_millis(30);
++
++/// Home gets the release that it missed, or a window, a file or a selection hangs on the pointer
++/// until the next click. GNOME takes a release only from a device that has pressed the button. So
++/// it is pressed while we have the input, where only we see it, and let go when home has it again.
++#[derive(Debug, Clone, Copy, PartialEq)]
++struct Repair {
++    button: u16,
++    step: RepairStep,
++    until: Instant,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++enum RepairStep {
++    /// The input was given back before we knew. It must come to us once more.
++    TakeAgain,
++    Press,
++    GiveBack,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++enum Seen {
++    /// The input is ours.
++    Begin,
++    Press(u16),
++    /// `until` is over.
++    Time,
++}
++
++#[derive(Debug, PartialEq)]
++enum Todo {
++    Nothing,
++    Press,
++    GiveBack,
++    LetGo,
++    GiveUp,
++}
++
++impl Repair {
++    fn new(button: u16, captured: bool, now: Instant) -> Self {
++        let step = match captured {
++            true => RepairStep::Press,
++            false => RepairStep::TakeAgain,
++        };
++        Self {
++            button,
++            step,
++            until: now + REPAIR_STEP,
++        }
++    }
++
++    fn on(&mut self, seen: Seen, now: Instant) -> Todo {
++        match (self.step, seen) {
++            (RepairStep::TakeAgain, Seen::Begin) => {
++                *self = Self::new(self.button, true, now);
++                Todo::Press
++            }
++            // The pointer is not at the edge any more.
++            (RepairStep::TakeAgain, Seen::Time) => Todo::GiveUp,
++            (RepairStep::Press, Seen::Press(button)) if button != self.button => Todo::Nothing,
++            (RepairStep::Press, Seen::Press(_) | Seen::Time)
++            | (RepairStep::GiveBack, Seen::Begin) => {
++                self.step = RepairStep::GiveBack;
++                self.until = now + QUIET;
++                Todo::GiveBack
++            }
++            (RepairStep::GiveBack, Seen::Time) => Todo::LetGo,
++            _ => Todo::Nothing,
++        }
++    }
+ }
+ 
+ pub struct WaylandCapture {
+@@ -46,6 +125,14 @@ pub struct WaylandCapture {
+     watch: Watch,
+     mode: Mode,
+     held: Held,
++    /// Only on GNOME. Without it a held button is not noticed, as the desktop does not tell.
++    home: Option<HeldAtHome>,
++    /// It was asked, and has not answered yet.
++    asking: bool,
++    /// The buttons that were pressed since the input is ours.
++    pressed: Vec<u16>,
++    /// The edge that took the input last.
++    edge: Edge,
+ }
+ 
+ type Next = Option<Result<(CaptureHandle, CaptureEvent), CaptureError>>;
+@@ -75,6 +162,10 @@ impl WaylandCapture {
+             watch: Watch::default(),
+             mode: Mode::Free,
+             held: Held::default(),
++            home: HeldAtHome::open(),
++            asking: false,
++            pressed: Vec::new(),
++            edge: Edge::Left,
+         })
+     }
+ 
+@@ -112,13 +203,31 @@ impl WaylandCapture {
+         if !matches!(self.mode, Mode::Pushing(..)) {
+             return Err("the pointer is not at the edge".to_owned());
+         }
++        if self.asking {
++            return Err("the desktop has not said whether something is dragged".to_owned());
++        }
+         self.mode = Mode::Driving;
+         Ok(())
+     }
+ 
+-    /// Gives the pointer and the keyboard back; the pointer is just inside the edge then.
++    /// Gives the pointer and the keyboard back; the pointer is just inside the edge then. During a
++    /// repair that happens by itself, in its turn.
+     pub async fn release(&mut self) {
++        if !matches!(self.mode, Mode::Repairing(_)) {
++            self.give_back().await;
++        }
++    }
++
++    /// Nobody can repair it: this program may not inject input.
++    pub async fn cannot_repair(&mut self) {
+         self.mode = Mode::Free;
++        self.give_back().await;
++    }
++
++    async fn give_back(&mut self) {
++        if !matches!(self.mode, Mode::Repairing(_)) {
++            self.mode = Mode::Free;
++        }
+         self.held = Held::default();
+         self.inner.take_pressed_keys();
+         if let Err(e) = self.inner.release().await {
+@@ -136,14 +245,26 @@ impl WaylandCapture {
+             return std::future::pending().await;
+         }
+         loop {
+-            let let_go_at = match self.mode {
++            let until = match self.mode {
+                 Mode::Pushing(_, until) => Some(until),
++                Mode::Repairing(repair) => Some(repair.until),
+                 _ => None,
+             };
++            let inner = &mut *self.inner;
+             let event = tokio::select! {
+-                event = self.poll() => event,
+-                () = super::service::wait_deadline(let_go_at) => {
+-                    self.release().await;
++                event = std::future::poll_fn(|cx| Pin::new(&mut *inner).poll_next(cx)) => event,
++                held = answer(&mut self.home, self.asking) => {
++                    self.asking = false;
++                    if self.held_at_home(held) {
++                        self.release().await;
++                    }
++                    continue;
++                }
++                () = super::service::wait_deadline(until) => {
++                    match self.repair(Seen::Time).await {
++                        Some(captured) => return captured,
++                        None => self.release().await,
++                    }
+                     continue;
+                 }
+             };
+@@ -163,10 +284,11 @@ impl WaylandCapture {
+             // Nothing below waits: release() only tells the backend.
+             let captured = match event {
+                 CaptureEvent::Begin => self.begin(edge).await,
+-                CaptureEvent::Input(event) => match self.mode {
+-                    Mode::Free => None,
+-                    Mode::Pushing(edge, _) => self.push(edge, event).await,
+-                    Mode::Driving => captured(event),
++                CaptureEvent::Input(event) => match (self.button(&event).await, self.mode) {
++                    (Some(captured), _) => Some(captured),
++                    (_, Mode::Free | Mode::Repairing(_)) => None,
++                    (_, Mode::Pushing(edge, _)) => self.push(edge, event).await,
++                    (_, Mode::Driving) => captured(event),
+                 },
+             };
+             if let Some(captured) = captured {
+@@ -175,13 +297,79 @@ impl WaylandCapture {
+         }
+     }
+ 
++    /// Whether home holds a button. If nobody can say it any more, it counts as held this time.
++    fn held_at_home(&mut self, answer: Result<bool, String>) -> bool {
++        answer.unwrap_or_else(|e| {
++            debug!("kvm: XWayland: {e}");
++            self.home = HeldAtHome::open();
++            true
++        })
++    }
++
++    /// Looks for a button that is let go here, but was pressed at home.
++    async fn button(&mut self, event: &Event) -> Option<Captured> {
++        let Event::Pointer(PointerEvent::Button { button, state, .. }) = event else {
++            return None;
++        };
++        let button = u16::try_from(*button).ok()?;
++        if *state != 0 {
++            self.pressed.push(button);
++            return self.repair(Seen::Press(button)).await;
++        }
++        let was_ours = self.pressed.contains(&button);
++        self.pressed.retain(|b| *b != button);
++        if was_ours || self.home.is_none() || matches!(self.mode, Mode::Repairing(_)) {
++            return None;
++        }
++        let captured = self.mode != Mode::Free;
++        self.mode = Mode::Repairing(Repair::new(button, captured, Instant::now()));
++        Some(match captured {
++            true => Captured::MissedRelease(button),
++            false => Captured::TakeAgain(self.edge),
++        })
++    }
++
++    /// The next step of a repair, if there is one.
++    async fn repair(&mut self, seen: Seen) -> Option<Captured> {
++        let Mode::Repairing(repair) = &mut self.mode else {
++            return None;
++        };
++        let button = repair.button;
++        match repair.on(seen, Instant::now()) {
++            Todo::Nothing => {}
++            Todo::Press => return Some(Captured::MissedRelease(button)),
++            Todo::GiveBack => {
++                self.pressed.clear();
++                self.give_back().await;
++            }
++            Todo::LetGo => {
++                self.mode = Mode::Free;
++                return Some(Captured::GiveRelease(button));
++            }
++            Todo::GiveUp => self.mode = Mode::Free,
++        }
++        None
++    }
++
+     async fn begin(&mut self, edge: Edge) -> Option<Captured> {
++        self.edge = edge;
++        self.pressed.clear();
++        if matches!(self.mode, Mode::Repairing(_)) {
++            return self.repair(Seen::Begin).await;
++        }
+         if self.mode == Mode::Driving {
+             // It starts only once, so the desktop has taken the input in between.
+             return Some(Captured::Lost("the desktop took the input".into()));
+         }
+         if !self.watch.driven && self.watch.open.contains(&edge) {
+             self.mode = Mode::Pushing(edge, Instant::now() + PUSH_GAP);
++            let asked = self.home.as_mut().map(HeldAtHome::ask);
++            self.asking = matches!(asked, Some(Ok(None)));
++            if let Some(Some(answer)) = asked.map(Result::transpose)
++                && self.held_at_home(answer)
++            {
++                self.release().await;
++            }
+             return None;
+         }
+         self.release().await;
+@@ -220,7 +408,8 @@ impl WaylandCapture {
+     }
+ 
+     pub async fn close(mut self) {
+-        self.release().await;
++        self.mode = Mode::Free;
++        self.give_back().await;
+         for _ in 0..TERMINATE_TRIES {
+             let ended = self.inner.terminate();
+             if let Ok(result) = tokio::time::timeout(TERMINATE_TRY, ended).await {
+@@ -241,6 +430,14 @@ impl WaylandCapture {
+     }
+ }
+ 
++/// Pending while nothing was asked.
++async fn answer(home: &mut Option<HeldAtHome>, asking: bool) -> Result<bool, String> {
++    match home {
++        Some(home) if asking => home.answer().await,
++        _ => std::future::pending().await,
++    }
++}
++
+ /// The modifier bits of xkb's usual keymaps.
+ fn held_modifiers(bits: u32) -> Held {
+     Held {
+@@ -282,6 +479,39 @@ fn captured(event: Event) -> Option<Captured> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn the_press_of_a_repair_stays_ours_and_only_the_release_goes_home() {
++        let now = Instant::now();
++        let mut repair = Repair::new(0x110, true, now);
++        assert_eq!(repair.on(Seen::Press(0x111), now), Todo::Nothing);
++        assert_eq!(repair.on(Seen::Press(0x110), now), Todo::GiveBack);
++        assert_eq!(repair.on(Seen::Time, now), Todo::LetGo);
++    }
++
++    #[test]
++    fn a_hand_that_pushes_on_delays_the_release_until_home_has_the_input() {
++        let mut now = Instant::now();
++        let mut repair = Repair::new(0x110, true, now);
++        repair.on(Seen::Press(0x110), now);
++        for _ in 0..5 {
++            now += Duration::from_millis(8);
++            assert_eq!(repair.on(Seen::Begin, now), Todo::GiveBack);
++            assert_eq!(repair.until, now + QUIET);
++        }
++        assert_eq!(repair.on(Seen::Time, now + QUIET), Todo::LetGo);
++    }
++
++    #[test]
++    fn nothing_is_pressed_unless_the_input_is_ours() {
++        let now = Instant::now();
++        let mut repair = Repair::new(0x110, false, now);
++        assert_eq!(repair.on(Seen::Press(0x110), now), Todo::Nothing);
++        assert_eq!(repair.on(Seen::Begin, now), Todo::Press);
++        assert_eq!(repair.on(Seen::Press(0x110), now), Todo::GiveBack);
++        let mut away = Repair::new(0x110, false, now);
++        assert_eq!(away.on(Seen::Time, now), Todo::GiveUp);
++    }
++
+     #[test]
+     fn a_release_stays_a_release() {
+         let key = |state| {
+diff --git a/crates/deskweave/src/kvm/wayland_held.rs b/crates/deskweave/src/kvm/wayland_held.rs
+new file mode 100644
+index 0000000..a59b33f
+--- /dev/null
++++ b/crates/deskweave/src/kvm/wayland_held.rs
+@@ -0,0 +1,163 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Whether something is dragged at home, on GNOME. The portal says nothing about a button that was
++//! pressed before the pointer came to the edge. Two things can be asked through XWayland:
++//! it knows the buttons that are held in X11 programs, and GNOME offers what is dragged out of any
++//! other program as `XdndSelection`, and refuses it when nothing is dragged.
++//! What stays unknown: a window that is moved, and marking text, in Wayland programs.
++
++use std::os::fd::{AsRawFd, RawFd};
++
++use tokio::io::unix::AsyncFd;
++use x11rb::connection::Connection;
++use x11rb::protocol::Event;
++use x11rb::protocol::xproto::{
++    Atom, AtomEnum, ConnectionExt, CreateWindowAux, KeyButMask, Window, WindowClass,
++};
++use x11rb::rust_connection::RustConnection;
++
++fn text(e: impl std::fmt::Display) -> String {
++    e.to_string()
++}
++
++pub struct HeldAtHome {
++    async_fd: AsyncFd<RawFd>,
++    conn: RustConnection,
++    root: Window,
++    /// Never shown. Answers come to it.
++    window: Window,
++    selection: Atom,
++    targets: Atom,
++    wm_check: Atom,
++    /// Questions without an answer. Only the answer to the last one counts.
++    open: u32,
++}
++
++impl HeldAtHome {
++    /// `None` where nobody can be asked.
++    pub fn open() -> Option<Self> {
++        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
++        if !desktop.split(':').any(|name| name == "GNOME") {
++            return None;
++        }
++        Self::connect()
++            .inspect_err(|e| log::warn!("kvm: a drag at the edge cannot be seen: {e}"))
++            .ok()
++    }
++
++    fn connect() -> Result<Self, String> {
++        let (conn, screen) = RustConnection::connect(None).map_err(text)?;
++        let root = conn.setup().roots.get(screen).ok_or("no screen")?.root;
++        let atom = |name: &str| -> Result<Atom, String> {
++            let cookie = conn.intern_atom(false, name.as_bytes()).map_err(text)?;
++            Ok(cookie.reply().map_err(text)?.atom)
++        };
++        let (selection, targets) = (atom("XdndSelection")?, atom("TARGETS")?);
++        let wm_check = atom("_NET_SUPPORTING_WM_CHECK")?;
++        let window = conn.generate_id().map_err(text)?;
++        let (class, aux) = (WindowClass::INPUT_ONLY, CreateWindowAux::new());
++        conn.create_window(0, window, root, 0, 0, 1, 1, 0, class, 0, &aux)
++            .map_err(text)?;
++        conn.flush().map_err(text)?;
++        // SAFETY: `conn` owns the descriptor and outlives `async_fd`, which is declared first in
++        // the struct.
++        let async_fd = unsafe { AsyncFd::register(conn.stream().as_raw_fd()) }.map_err(text)?;
++        Ok(Self {
++            async_fd,
++            conn,
++            root,
++            window,
++            selection,
++            targets,
++            wm_check,
++            open: 0,
++        })
++    }
++
++    /// `None`: the answer comes from [`Self::answer`].
++    pub fn ask(&mut self) -> Result<Option<bool>, String> {
++        let pointer = self.conn.query_pointer(self.root).map_err(text)?;
++        let owner = self.conn.get_selection_owner(self.selection);
++        let owner = owner.map_err(text)?;
++        // These two come from XWayland itself, in well under a millisecond.
++        if u16::from(pointer.reply().map_err(text)?.mask) & buttons() != 0 {
++            return Ok(Some(true));
++        }
++        let owner = owner.reply().map_err(text)?.owner;
++        // A program that owns it has the button, if it drags: that was the first question. Some may
++        // keep it for long after.
++        if owner == x11rb::NONE || !self.is_desktop(owner)? {
++            return Ok(Some(false));
++        }
++        let (window, target) = (self.window, self.targets);
++        self.conn
++            .convert_selection(window, self.selection, target, target, x11rb::CURRENT_TIME)
++            .map_err(text)?;
++        self.conn.flush().map_err(text)?;
++        self.open += 1;
++        Ok(None)
++    }
++
++    /// Whether the desktop itself made this window.
++    fn is_desktop(&self, window: Window) -> Result<bool, String> {
++        let check = self
++            .conn
++            .get_property(false, self.root, self.wm_check, AtomEnum::WINDOW, 0, 1)
++            .map_err(text)?
++            .reply()
++            .map_err(text)?;
++        let check = check.value32().and_then(|mut v| v.next());
++        let mask = self.conn.setup().resource_id_mask;
++        Ok(check.is_some_and(|check| same_client(check, window, mask)))
++    }
++
++    /// Waits for the answer to the last question. Dropping the future loses nothing.
++    pub async fn answer(&mut self) -> Result<bool, String> {
++        loop {
++            while let Some(event) = self.conn.poll_for_event().map_err(text)? {
++                if let Event::SelectionNotify(e) = event {
++                    self.open = self.open.saturating_sub(1);
++                    if self.open == 0 {
++                        return Ok(e.property != x11rb::NONE);
++                    }
++                }
++            }
++            self.async_fd.readable().await.map_err(text)?.clear_ready();
++        }
++    }
++}
++
++fn buttons() -> u16 {
++    [
++        KeyButMask::BUTTON1,
++        KeyButMask::BUTTON2,
++        KeyButMask::BUTTON3,
++    ]
++    .into_iter()
++    .fold(0, |all, one| all | u16::from(one))
++}
++
++/// The upper bits of an ID name the program that made it.
++fn same_client(a: Window, b: Window, mask: u32) -> bool {
++    a & !mask == b & !mask
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn windows_of_one_program_are_known_by_their_ids() {
++        let mask = 0x1f_ffff;
++        assert!(same_client(0x20_0004, 0x20_0011, mask));
++        assert!(!same_client(0x20_0004, 0x80_0004, mask));
++    }
++
++    #[test]
++    fn the_wheel_and_the_modifiers_are_no_held_button() {
++        let wheel = u16::from(KeyButMask::BUTTON4) | u16::from(KeyButMask::BUTTON5);
++        let keys = u16::from(KeyButMask::SHIFT) | u16::from(KeyButMask::LOCK);
++        assert_eq!(buttons() & (wheel | keys), 0);
++        assert_eq!(buttons(), 0x700);
++    }
++}

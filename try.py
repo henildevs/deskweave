@@ -1150,6 +1150,9 @@ try:
     run("m2 the repair", m2)
     run("m3 XWayland and buttons", m3)
 
+    if "e2e" in ONLY:
+        exec(compile(open(HERE + "/real.py").read(), "real.py", "exec"), globals())
+        raise SystemExit
     scene("Nautilus")
     place("target", 900, 420)
     env2 = {k: v for k, v in env.items() if k != "GSK_RENDERER"}
@@ -1165,6 +1168,8 @@ try:
     run("n3 Nautilus let go at the edge", n3)
     place("source", 60, 60)
     run("r4 Disable, Escape, Enable", lambda: rate("3r4", "pushing on: Disable, Escape, Enable", 10, disabled))
+except SystemExit:
+    pass
 except Exception:
     traceback.print_exc()
     answers.append("BROKEN before the end")
