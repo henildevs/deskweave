@@ -169,12 +169,6 @@ fn take<T: TryFrom<Value<'static>>>(results: &mut Results, name: &str) -> Option
     T::try_from(results.remove(name)?.into()).ok()
 }
 
-fn distance((x, y): (f64, f64), line: Line) -> f64 {
-    let (x1, y1, x2, y2) = line;
-    let beside = |v: f64, from: i32, to: i32| (f64::from(from) - v).max(v - f64::from(to)).max(0.0);
-    beside(x, x1, x2) + beside(y, y1, y2)
-}
-
 impl Portal {
     /// Waits as long as the user takes to answer. `None`: not a desktop for this.
     pub async fn open(bus: &Path) -> Result<Option<Self>, Reason> {
@@ -217,11 +211,11 @@ impl Portal {
             let message = read(&mut bus).await?;
             if let Some(answer) = response(&message, "/weave") {
                 let refused = |()| Reason::new("portal_refused", "the desktop or the user said no");
-                break take::<String>(&mut answer.map_err(refused)?, "session_handle");
+                // A text by the specification, but every portal sends a path.
+                break take::<OwnedObjectPath>(&mut answer.map_err(refused)?, "session_handle");
             }
         };
         let session = session.ok_or("the desktop gave no session")?;
-        let session = OwnedObjectPath::try_from(session).map_err(text)?;
         let connect = call(
             PORTAL,
             PATH,
@@ -346,6 +340,10 @@ impl Portal {
             }
             if self.stale && self.step.is_none() && self.active.is_none() {
                 self.stale = false;
+                if !self.barriers.is_empty() {
+                    // Else GNOME takes the new ones, and they do nothing.
+                    self.call("Disable", &(self.session.clone(), Options::new()));
+                }
                 self.begin(Step::Zones);
             }
             let limits = [
@@ -372,8 +370,10 @@ impl Portal {
                 }
                 message = read(bus) => self.message(&message?)?,
                 event = std::future::poll_fn(|cx| Pin::new(&mut *input).poll_next(cx)) => {
-                    let event = event.and_then(Result::ok);
-                    self.event(event.ok_or("the desktop closed the input")?)?;
+                    match event {
+                        Some(Ok(event)) => self.event(event)?,
+                        _ => return Ok(Told::Anew),
+                    }
                 }
                 () = wait_deadline(limit) => return Err(SILENT.into()),
             }
@@ -427,15 +427,9 @@ impl Portal {
                 let (Some(id), Some(at)) = (id, at) else {
                     return Err("the desktop does not say where the pointer is".into());
                 };
-                let named = take::<u32>(&mut more, "barrier_id").and_then(|b| b.checked_sub(1));
-                let named = named.and_then(|b| self.barriers.get(usize::try_from(b).ok()?));
-                let near = |b: &&(Edge, Line)| distance(at, b.1);
-                let nearest = || {
-                    self.barriers
-                        .iter()
-                        .min_by(|a, b| near(a).total_cmp(&near(b)))
-                };
-                let edge = named.or_else(nearest).ok_or("the desktop names no edge")?.0;
+                let barrier = take::<u32>(&mut more, "barrier_id").and_then(|b| b.checked_sub(1));
+                let barrier = barrier.and_then(|b| self.barriers.get(usize::try_from(b).ok()?));
+                let edge = barrier.ok_or("the desktop names no edge")?.0;
                 self.active = Some((id, edge, at));
                 if id >= self.sending {
                     self.silent = None;
@@ -456,8 +450,11 @@ impl Portal {
                     }
                 }
             }
-            "ZonesChanged" | "Disabled" => self.set(false),
-            "Closed" => return Err("the desktop ended it".into()),
+            "ZonesChanged" => self.set(false),
+            // We may have caused it ourselves, in the first step.
+            "Disabled" if self.step.is_none() => self.set(false),
+            // The screen was locked, or the user ended it. As with the library, the desktop asks again.
+            "Closed" => self.ready.push_back(Told::Anew),
             _ => {}
         }
         Ok(())
@@ -560,7 +557,15 @@ impl Portal {
                 };
                 [Some(Event::Keyboard(modifiers)), None]
             }
-            EiEvent::Disconnected(_) => return Err("the desktop closed the input".into()),
+            // GNOME 46 says nothing else when a screen comes or goes. On 50 new barriers do it, too.
+            EiEvent::DeviceRemoved(_) if !self.again => {
+                self.set(false);
+                return Ok(());
+            }
+            EiEvent::Disconnected(_) => {
+                self.ready.push_back(Told::Anew);
+                return Ok(());
+            }
             _ => return Ok(()),
         };
         for event in events.into_iter().flatten() {
@@ -770,7 +775,8 @@ mod tests {
                     reply(&|m| m.build(&Value::from(version)))
                 }
                 "CreateSession" => {
-                    results = [("session_handle", SESSION.into())].into();
+                    let session = ObjectPath::try_from(SESSION).expect("path");
+                    results = [("session_handle", session.into())].into();
                     done = Some(request("weave"));
                     reply(&|m| m.build(&ObjectPath::try_from(request("weave")).expect("path")))
                 }
@@ -812,6 +818,9 @@ mod tests {
                 _ => reply(&|m| m.build(&())),
             };
             self.bus.send(&reply).await.expect("send");
+            if name == "Disable" {
+                self.says("Disabled", 0, (0.0, 0.0)).await;
+            }
             if let Some(path) = done {
                 let interface = "org.freedesktop.portal.Request";
                 let signal = Message::signal(path, interface, "Response").expect("signal");
@@ -824,7 +833,7 @@ mod tests {
             let context = eis::Context::new(socket).expect("context");
             let mut greet = Some(EisHandshaker::new(&context, 1));
             let mut talk: Option<EisRequestConverter> = None;
-            while context.read().is_ok() {
+            while !self.world.borrow().let_go && context.read().is_ok() {
                 while let Some(Request(request)) = context.pending_request() {
                     if let Some(talk) = &mut talk {
                         talk.handle_request(request).expect("a request");
@@ -1089,10 +1098,10 @@ mod tests {
                 }
                 portal.release(1.0);
                 assert!(soon(portal.next()).await.is_err());
-                let world = desk.world.clone();
-                let mut world = world.borrow_mut();
-                (world.silent, world.refuses) = ("", "Close");
-                drop(world);
+                {
+                    let mut world = desk.world.borrow_mut();
+                    (world.silent, world.refuses) = ("", "Close");
+                }
                 soon(portal.close()).await;
                 until("the input is let go", || desk.world.borrow().let_go).await;
                 desk.asked("Close", 1).await;
@@ -1138,10 +1147,14 @@ mod tests {
             let (desk, mut portal) = ready("50.1").await;
             let session = "org.freedesktop.portal.Session";
             desk.signal(session, "Closed", &()).await;
-            assert_eq!(
-                soon(portal.next()).await,
-                Err("the desktop ended it".into())
-            );
+            assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
+
+            let (desk, mut portal) = ready("50.1").await;
+            {
+                let mut world = desk.world.borrow_mut();
+                (world.let_go, world.pointer) = (true, None);
+            }
+            assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
         });
     }
 
@@ -1188,6 +1201,13 @@ mod tests {
             let barriers: Vec<_> = (1..).zip(lines).collect();
             assert_eq!(desk.world.borrow().barriers, barriers);
             desk.asked("CreateSession", 1).await;
+            let steps = ["Disable", "GetZones", "SetPointerBarriers", "Enable"];
+            assert!(
+                desk.world
+                    .borrow()
+                    .asked
+                    .ends_with(&steps.map(String::from))
+            );
         });
     }
 
@@ -1224,6 +1244,13 @@ mod tests {
             portal.watch(vec![Edge::Right, Edge::Left]);
             assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
             desk.says("ZonesChanged", 0, (0.0, 0.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
+            {
+                let world = desk.world.borrow();
+                let (context, device) = world.pointer.as_ref().expect("a pointer");
+                device.remove();
+                context.flush().expect("flush");
+            }
             assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
             desk.asked("GetZones", 1).await;
         });
