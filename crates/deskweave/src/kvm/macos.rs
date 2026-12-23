@@ -21,7 +21,7 @@ use objc2::msg_send;
 use objc2::runtime::{AnyClass, AnyObject};
 
 use super::crossing::{at_outer_edge, landing_point};
-use super::mac_events::{Hand, MediaKey, Mouse, Post};
+use super::mac_events::{Hand, MediaKey, Mouse, Post, by_place};
 use super::receiver::{Edge, InjectOp, ScreenRect};
 use crate::features::Reason;
 
@@ -47,6 +47,36 @@ unsafe extern "C" {
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
     fn IOPMAssertionDeclareUserActivity(name: CFStringRef, user: u32, id: *mut u32) -> i32;
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn LMGetKbdType() -> u8;
+    fn KBGetLayoutType(kind: i16) -> u32;
+}
+
+/// `kind`: the type of the keyboard that an event names. If it names none, the last one used counts.
+pub(super) fn is_iso(kind: i64) -> bool {
+    // SAFETY: both take numbers at most, and only answer.
+    unsafe {
+        let kind = match kind {
+            1..256 => kind as i16,
+            _ => LMGetKbdType().into(),
+        };
+        KBGetLayoutType(kind) == u32::from_be_bytes(*b"ISO ")
+    }
+}
+
+/// `key` by its place on an ANSI keyboard. The event names a keyboard, the one that macOS assumes, and
+/// programs go by that one. So it also decides which key has this place.
+pub(super) fn key_event(source: &CGEventSource, key: u16, down: bool) -> Result<CGEvent, ()> {
+    let event = CGEvent::new_keyboard_event(source.clone(), key, down)?;
+    let kind = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYBOARD_TYPE);
+    let there = by_place(key, || is_iso(kind));
+    if there != key {
+        event.set_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE, there.into());
+    }
+    Ok(event)
 }
 
 // Only AppKit reads and makes the events of media keys. The clipboard links it, too.
@@ -257,7 +287,7 @@ impl MacosBackend {
                 event
             }
             Post::Key { key, down, repeat } => {
-                let event = CGEvent::new_keyboard_event(source, key, down)?;
+                let event = key_event(&source, key, down)?;
                 let repeat = i64::from(repeat);
                 event.set_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT, repeat);
                 event

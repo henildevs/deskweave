@@ -23,7 +23,7 @@ const KEYS: [(u16, u16); 122] = [
     (45, 0x07),
     (46, 0x08),
     (47, 0x09),
-    (86, 0x0A), // the key left of Z on ISO keyboards
+    (86, 0x0A), // the key left of Z on ISO keyboards, see `by_place`
     (48, 0x0B),
     (16, 0x0C),
     (17, 0x0D),
@@ -234,6 +234,15 @@ pub fn key_from_mac(key: u16) -> Option<u16> {
 /// Whether this modifier is down, by the bit of its side. `None`: it is no modifier.
 pub fn is_down(code: u16, flags: u64) -> Option<bool> {
     Some(flags & modifier_flags(code)? & 0xFFFF != 0)
+}
+
+/// `KEYS` has the places of an ANSI keyboard. On an ISO keyboard the key left of 1 and the one left of Z
+/// have each other's number. It is its own opposite: from a key of the Mac to its place, and back.
+pub fn by_place(key: u16, is_iso: impl FnOnce() -> bool) -> u16 {
+    if matches!(key, 0x0A | 0x32) && is_iso() {
+        return 0x0A + 0x32 - key;
+    }
+    key
 }
 
 /// What the keyboard of a Mac adds for some keys. Without it, shortcuts with arrows do not match.
@@ -579,6 +588,18 @@ mod tests {
         for (codes, keys) in rows {
             let found: Vec<_> = codes.iter().filter_map(|code| key_to_mac(*code)).collect();
             assert_eq!(found, keys);
+        }
+    }
+
+    // TwinDesk KeyCodes.swift `isoSwap`.
+    #[test]
+    fn iso_keyboards_have_two_keys_the_other_way_round() {
+        // Left of 1, left of Z, and one that is the same everywhere.
+        for (code, ansi, iso) in [(41, 0x32, 0x0A), (86, 0x0A, 0x32), (30, 0x00, 0x00)] {
+            for (is_iso, key) in [(false, ansi), (true, iso)] {
+                assert_eq!(by_place(key_to_mac(code).unwrap(), || is_iso), key);
+                assert_eq!(key_from_mac(by_place(key, || is_iso)), Some(code));
+            }
         }
     }
 

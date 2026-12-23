@@ -32,7 +32,8 @@ use tokio::sync::Notify;
 use super::capture::{Captured, Watch};
 use super::crossing::landing_point;
 use super::mac_core::{Core, Input, MEDIA, RELEASE_WAIT, Tap};
-use super::macos::{MARK, displays, media_key, no_permission, pointer};
+use super::mac_events::by_place;
+use super::macos::{MARK, displays, is_iso, media_key, no_permission, pointer};
 use super::receiver::Edge;
 use super::service::wait_deadline;
 use crate::autorelease;
@@ -265,7 +266,8 @@ unsafe fn read(kind: u32, event: CGEventRef) -> Input {
             at: (at.x, at.y),
             delta: (whole(4), whole(5)),
             flags: CGEventGetFlags(event),
-            key: whole(9) as u16,
+            // Of the keyboard that it came from.
+            key: by_place(whole(9) as u16, || is_iso(whole(10))),
             repeat: whole(8) != 0,
             media: (kind == MEDIA).then(|| media_key(event)).flatten(),
             button: whole(3),
@@ -553,7 +555,7 @@ mod tests {
 
     use super::super::lane::EventKind;
     use super::super::mac_events::MediaKey;
-    use super::super::macos::media_event;
+    use super::super::macos::{key_event, media_event};
     use super::*;
 
     unsafe extern "C" {
@@ -673,6 +675,34 @@ mod tests {
         assert!(works, "the keys are back");
         let next = rt.block_on(capture.next());
         assert!(matches!(next, Captured::Lost(_)), "{next:?}");
+    }
+
+    /// Needs no permission, so it runs on every Mac.
+    #[test]
+    fn a_key_is_read_by_its_place_on_the_keyboard() {
+        unsafe extern "C" {
+            fn CGEventSourceSetKeyboardType(source: *mut c_void, kind: u32);
+        }
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).expect("source");
+        // `gestaltThirdPartyANSIKbd` and `gestaltThirdPartyISOKbd`.
+        for (kind, left_of_1) in [(40, 0x32), (41, 0x0A)] {
+            // SAFETY: the source lives, and the call keeps nothing.
+            unsafe {
+                CGEventSourceSetKeyboardType(std::ptr::from_ref(&*source).cast_mut().cast(), kind)
+            };
+            let event = key_event(&source, 0x32, true).expect("event");
+            let field = |field| event.get_integer_value_field(field);
+            assert_eq!(
+                (
+                    field(EventField::KEYBOARD_EVENT_KEYBOARD_TYPE),
+                    field(EventField::KEYBOARD_EVENT_KEYCODE)
+                ),
+                (kind.into(), left_of_1)
+            );
+            // SAFETY: the event lives.
+            let input = unsafe { read(10, std::ptr::from_ref(&*event).cast_mut().cast()) };
+            assert_eq!(input.key, 0x32);
+        }
     }
 
     #[test]
