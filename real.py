@@ -29,7 +29,6 @@ class Daemon:
         self.path = "%s/%s-%s.log" % (OUT, version, name)
         self.p = subprocess.Popen([self.bin + "deskweaved"], env=self.env, stdout=open(self.path, "w"),
                                   stderr=subprocess.STDOUT)
-        self.id = self.at = None
 
     def cli(self, *args, must=True):
         r = subprocess.run([self.bin + "deskweave", *args], env=self.env, capture_output=True, text=True, timeout=30)
@@ -81,19 +80,20 @@ def pair(version, may_inject):
     pump(1)
     a.cli("connect", "127.0.0.1:%d" % b.port)
     wait("a link", lambda: a.device("connected") and b.device("connected"), 10)
-    a.cli("pair", "B")
+    ida, idb = b.device("device_id") or b.device("id"), a.device("device_id") or a.device("id")
+    a.cli("pair", idb)
     wait("the question", lambda: b.device("pair_state") == "requested_by_peer", 10)
-    b.cli("accept", "A")
+    b.cli("accept", ida)
     wait("paired", lambda: a.device("paired") and b.device("paired"), 10)
     known = [w[:2] for w in windows()]
-    b.cli("allow", "A", "be-controlled")
-    a.cli("kvm", "place", "B", "right", must=False)
+    b.cli("allow", ida, "be-controlled")
+    a.cli("kvm", "place", idb, "right", must=False)
     if may_inject:
-        p = subprocess.Popen([a.bin + "deskweave", "allow", "B", "be-controlled"], env=a.env,
+        p = subprocess.Popen([a.bin + "deskweave", "allow", idb, "be-controlled"], env=a.env,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         answer_portal(version + "-inject", known)
         p.wait(30)
-    p = subprocess.Popen([a.bin + "deskweave", "allow", "B", "control"], env=a.env,
+    p = subprocess.Popen([a.bin + "deskweave", "allow", idb, "control"], env=a.env,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     answer_portal(version + "-capture", known)
     p.wait(30)
@@ -103,7 +103,7 @@ def pair(version, may_inject):
             break
         a.cli("connect", "127.0.0.1:%d" % b.port, must=False)
         pump(1)
-    a.cli("kvm", "place", "B", "right")
+    a.cli("kvm", "place", idb, "right")
     pump(0.5)
     log(version, "status:", " | ".join(a.cli("kvm").split("\n")))
     return a, b
