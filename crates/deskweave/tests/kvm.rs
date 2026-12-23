@@ -1699,7 +1699,13 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
     let route = hands.cross(&mut peer, screen);
     let status = get_kvm_status(&daemon);
     assert_eq!(status["state"], "driving", "{status}");
-    assert!(is_near(hands.pointer(), middle), "{:?}", hands.pointer());
+    // Each event made by a program says where the pointer is, unlike those of a mouse. The daemon
+    // looks every 100 ms and puts it back.
+    std::thread::sleep(Duration::from_millis(150));
+    hands.moved((500.0, 400.0), (1, 0));
+    wait_until("the pointer is held in the middle", || {
+        is_near(hands.pointer(), middle)
+    });
 
     // The rest of the push counts, so only the difference is known.
     hands.key(0x00, true);
