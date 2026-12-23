@@ -1113,7 +1113,8 @@ mod tests {
     }
 
     /// Every type of every feature, both ways: with all other features it does not pass, and with
-    /// only its own one it does. A new feature is in here by itself.
+    /// only its own one it does. A new feature is in here by itself. Only `drag` sends what one that it
+    /// needs may send as well, so it looks at its own right in `Files::send_dragged`.
     #[tokio::test(flavor = "current_thread")]
     async fn nothing_passes_that_is_not_allowed() {
         // Notifications ask the phone again from a task.
@@ -1135,6 +1136,9 @@ mod tests {
                     assert_eq!(hears, passes, "{packet_type} in, with {allow:?}");
                 }
                 for packet_type in feature.outgoing {
+                    let is_shared =
+                        id == features::FILES_DRAG && allow.contains(&features::FILES_SEND);
+                    let passes = passes || is_shared;
                     let may = probe.registry.may_send(ID, packet_type);
                     assert_eq!(may, passes, "{packet_type} out, with {allow:?}");
                     // Nobody hears "sent" for what the link would drop.
