@@ -290,6 +290,7 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
 | Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless` | Linux |
 | KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session` | Linux (`ubuntu-26.04`), from milestone 2 |
+| Linux packages | `scripts/try-package.sh`: install, start, update while it runs and remove, in clean containers. Only installing uses the internet, for the libraries of the system | Ubuntu 22.04 and Fedora; more systems for a release (plan 18a) |
 | Real hardware (two machines, Wayland prompts, phone) | manual checklist per milestone | later, by the owner |
 
 Tests never use the internet, never need hardware, and never sleep more than 2 s in total
