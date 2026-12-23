@@ -913,8 +913,7 @@ fn kvm_x11_swapped_control_types_super() {
         let own = DaemonGuard::new_temp();
         DaemonGuard::start_with_dirs(own, opts, c.clone(), d.clone(), r.clone())
     };
-    let types = |daemon: &DaemonGuard, id: &str, there: u16| {
-        let mut peer = PairedPeer::connect_and_pair(daemon, id);
+    let types = |peer: &mut PairedPeer, there: u16| {
         let port = peer.enter_and_get_lane_port(1, "left", 0.5);
         let kind = EventKind::Key {
             code: 29, // Control
@@ -930,19 +929,24 @@ fn kvm_x11_swapped_control_types_super() {
         let events = vec![event];
         peer.send_lane(port, &LaneBody::Events { route: 1, events });
         wait_until(&format!("key {there} is held"), || x11_key_pressed(there));
-        drop(peer);
+        let leave = json!({ "route": 1 }).as_object().cloned();
+        peer.send_packet(&Packet::new(packet::TYPE_KVM_LEAVE, leave.expect("object")));
         wait_until(&format!("key {there} is let go"), || {
             !x11_key_pressed(there)
         });
     };
     let mut daemon = start();
-    types(&daemon, "6123456789abcdef0123456789abcdef", 29);
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "6123456789abcdef0123456789abcdef");
+    types(&mut peer, 29);
     let on = json!({ "swapControl": true }).as_object().cloned();
     assert!(daemon.ipc_call("kvm", on.expect("object")).ok);
-    types(&daemon, "6223456789abcdef0123456789abcdef", 125);
+    peer.connect_again(&daemon);
+    types(&mut peer, 125);
     let _ = daemon.stop();
     let mut daemon = start();
-    types(&daemon, "6323456789abcdef0123456789abcdef", 125);
+    // The same device: to pair a new one would apply the settings once more.
+    peer.connect_again(&daemon);
+    types(&mut peer, 125);
     let _ = daemon.stop();
 }
 

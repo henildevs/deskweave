@@ -55,9 +55,6 @@ use self::sending::Sending;
 /// Most events in one `deskweave.kvm.events` packet. A TLS line has room for many thousands, and
 /// injecting them all would hold up everything else the daemon does.
 const MAX_EVENTS_PER_TLS_PACKET: usize = 256;
-/// After a capture of a Mac failed.
-#[cfg(target_os = "macos")]
-const TRY_AGAIN: Duration = Duration::from_secs(2);
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
@@ -443,13 +440,10 @@ impl KvmManager {
         }
         // The screen is unlocked, or the permission is there. The window asks again after each
         // change, also after a try that failed.
-        let now = Instant::now();
         if self.sending.failed
-            && self.sending.try_at.is_none_or(|at| now >= at)
             && macos_capture::why_not().is_none()
+            && self.sending.may_try(Instant::now())
         {
-            self.sending.try_at = Some(now + TRY_AGAIN);
-            self.sending.failed = false;
             self.update_capture().await;
         }
     }

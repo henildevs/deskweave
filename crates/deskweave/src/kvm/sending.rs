@@ -57,8 +57,8 @@ pub(super) struct Sending {
     /// each try asks the user.
     pub(super) failed: bool,
     /// On a Mac nobody is asked, so it tries again by itself, but not before this.
-    #[cfg(target_os = "macos")]
-    pub(super) try_at: Option<Instant>,
+    #[cfg(any(target_os = "macos", test))]
+    try_at: Option<Instant>,
     watch: Watch,
     crossing: Crossing,
     locked: bool,
@@ -80,7 +80,7 @@ impl Sending {
             capture: Capture::none("send off"),
             opening: false,
             failed: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", test))]
             try_at: None,
             watch: Watch::default(),
             crossing: Crossing::new(CrossModifier::None),
@@ -92,6 +92,18 @@ impl Sending {
             last_end: Value::Null,
             taken_back: None,
         }
+    }
+
+    /// A capture that failed is tried again, at most once in this time.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn may_try(&mut self, now: Instant) -> bool {
+        const TRY_AGAIN: Duration = Duration::from_secs(2);
+        let may = self.failed && self.try_at.is_none_or(|at| now >= at);
+        if may {
+            self.failed = false;
+            self.try_at = Some(now + TRY_AGAIN);
+        }
+        may
     }
 
     pub fn is_driving(&self) -> bool {
@@ -1285,10 +1297,7 @@ mod tests {
 
         /// A Mac asks nobody and tries again by itself, but not again at once.
         fn tried_just_now(&mut self) {
-            #[cfg(target_os = "macos")]
-            {
-                self.rig.mgr.sending.try_at = Some(Instant::now() + Duration::from_secs(60));
-            }
+            self.rig.mgr.sending.try_at = Some(Instant::now() + Duration::from_secs(60));
         }
 
         fn assert_given_back(&mut self, case: &str, body: Value) {
@@ -1533,6 +1542,29 @@ mod tests {
     }
 
     // Each try can be a question to the user, who has just said no.
+    #[tokio::test]
+    async fn a_mac_tries_a_failed_capture_again_every_two_seconds() {
+        let mut h = Home::driven().await;
+        let sending = &mut h.rig.mgr.sending;
+        let start = Instant::now();
+        assert!(!sending.may_try(start), "nothing failed");
+        for (after, may) in [
+            (0, true),
+            (1900, false),
+            (2000, true),
+            (3900, false),
+            (4000, true),
+        ] {
+            sending.failed = true;
+            assert_eq!(
+                sending.may_try(start + Duration::from_millis(after)),
+                may,
+                "{after} ms"
+            );
+            assert_eq!(sending.failed, !may);
+        }
+    }
+
     #[tokio::test]
     async fn a_refused_capture_is_not_asked_for_again() {
         let mut h = Home::driven().await;
