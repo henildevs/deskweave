@@ -2158,6 +2158,7 @@ dependencies = [
 [[package]]
 name = "icu_segmenter_data"
 version = "2.4.0"
+source = "git+https://github.com/henildevs/deskweave?rev=f153d52ea6b26c847a3c6b4b19b730900a198bc2#f153d52ea6b26c847a3c6b4b19b730900a198bc2"
 
 [[package]]
 name = "idna"

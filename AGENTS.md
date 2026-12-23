@@ -43,7 +43,8 @@ something") instead of deciding.
 - `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass locally
   and in CI. No `#[allow(...)]` without a comment saying why.
 - The window is always a command of its own: the same with `-p deskweave-ui`. Never `--workspace`:
-  built together, the daemon would get libraries of the window and grow.
+  built together, the daemon would get libraries of the window and grow. Its tests draw much, so add
+  `--profile drawn` to `cargo test`: they need 40 % of the time.
 - Every `.rs` file starts with `// SPDX-License-Identifier: GPL-3.0-only`.
 - No `unwrap()` outside tests. Use `expect("<why this cannot fail>")` only for true invariants.
 - No `unsafe` unless the plan allows it. Every `unsafe` block gets a `// SAFETY:` comment.

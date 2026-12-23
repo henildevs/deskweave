@@ -151,9 +151,9 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -185,6 +185,14 @@ jobs:
       - run: cargo fmt -p deskweave-ui --check
       - run: cargo clippy -p deskweave-ui --all-targets --locked -- -D warnings
         if: runner.os == 'Linux'
+      # Cargo takes the library from the commit that `Cargo.toml` names. Else a change of vendor/ would count for nothing here.
+      - name: Is vendor/ what is built?
+        if: runner.os == 'Linux'
+        run: |
+          set -o pipefail
+          built=$(cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu |
+            jq -er '.packages[] | select(.name == "icu_segmenter_data") | .manifest_path')
+          diff -r -x README.md vendor/icu_segmenter_data "$(dirname "$built")"
       - run: cargo build --release --locked
         if: runner.os == 'Linux'
       # The pictures are the same on both systems, to the last byte. So only one writes them.
@@ -193,7 +201,7 @@ jobs:
             export PICTURES="$PWD/target/pictures"
             mkdir -p "$PICTURES"
           fi
-          cargo test -p deskweave-ui --locked
+          cargo test -p deskweave-ui --profile drawn --locked
         env:
           # On Linux two windows with a daemon each connect, and use everything.
           DESKWEAVED: ${{ github.workspace }}/target/release/deskweaved
