@@ -230,7 +230,8 @@ that belongs to the owner of the computer. The window already names the firewall
 - **`scripts/try-mac-image.sh <image> <processors>`, on each Mac:** open the image, copy the app; the signature is whole, with the hardened runtime;
   both kinds of processor are in each program; it starts, the daemon answers, and it ends. From the image itself it starts no daemon. The press on
   "Quit Weave" is tried on Linux, with a real window and a real daemon.
-- **Not possible on GitHub:** the warning of macOS, which needs a hand; macOS 13, 14 and 27, which GitHub does not offer.
+- **Not possible on GitHub:** the last step after the warning of macOS, which needs a password; macOS 13, 14 and 27, which GitHub does not offer. All
+  before that was seen there, on 15.8 and 26.7, and stands in `docs/install.md`.
 - **By hand, before the owner says yes:** install, update and remove with a double click on Ubuntu 22.04, 24.04 and 26.04, Debian and Fedora
   (there above all: does it take a package without a signature?), and write down where a command is needed; the image on a Mac, downloaded with a browser; connect two computers. On the Mac also: does it ask for the
   local network and *Accessibility* again after an update, and are the permissions the same if the window or the login started the daemon?
@@ -264,7 +265,7 @@ and 13, Fedora 45, openSUSE Leap 16 and Tumbleweed. In all of them it installed 
 daemon and the old window survive an update, a second window does not open beside the old one, and removing ends both. The firewall rules were read in
 the packages `ufw`, `gufw` and `firewalld`.
 
-**Only read:** all that a Mac shows; that a certificate of our own keeps *Accessibility*; what a double click on a package does on each system. **Not
+**Only read:** what a Mac shows on 13 and 14, and after the password; that a certificate of our own keeps *Accessibility*; what a double click on a package does on each system. **Not
 looked at:** whether "Weave" is somebody's trademark.
 
 **Sources**

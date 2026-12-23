@@ -1,0 +1,140 @@
+# Installing Weave
+
+Install it on both computers. Then open Weave on both, and it leads you through the rest.
+
+**[The newest release](https://github.com/henildevs/deskweave/releases/latest)** has three files:
+
+| You have | Take |
+|---|---|
+| Ubuntu 22.04 or newer, Debian 12 or newer, or a system that builds on them, like Linux Mint | [`deskweave-linux-x86_64.deb`](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-linux-x86_64.deb) |
+| Fedora, openSUSE Leap 16 or Tumbleweed | [`deskweave-linux-x86_64.rpm`](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-linux-x86_64.rpm) |
+| A Mac with macOS 13 or newer, with Intel or Apple silicon | [`deskweave-mac-universal.dmg`](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-mac-universal.dmg) |
+
+There is nothing for Windows and for Linux on ARM yet. An Android phone needs only the free app
+[KDE Connect](https://f-droid.org/packages/org.kde.kdeconnect_tp/).
+
+What nobody has tried by hand yet says so: *(not tried)*. If something is different for you, please
+[tell us](https://github.com/henildevs/deskweave/issues).
+
+## Linux
+
+**Install:** double click the file, then "Install", and your password. *(not tried)* Or in a terminal, in the folder with the file:
+
+| System | Install or update | Remove |
+|---|---|---|
+| Ubuntu, Debian, Mint | `sudo apt install ./deskweave-linux-x86_64.deb` | `sudo apt remove deskweave` |
+| Fedora | `sudo dnf install ./deskweave-linux-x86_64.rpm` | `sudo dnf remove deskweave` |
+| openSUSE | `sudo zypper install ./deskweave-linux-x86_64.rpm` | `sudo zypper remove deskweave` |
+
+- The packages have no signature of their own, so your system may say that it does not know where they come from.
+  openSUSE asks "Abort, retry, ignore?": "i" goes on. [How to check a file yourself](#is-the-file-the-right-one)
+- On Ubuntu some programs open a `.deb` as an archive, or do not replace or remove it. Then use the command.
+
+**Start:** "Weave" is in your list of programs. For a start with the computer, turn on "When you log in" in its settings.
+
+**Update:** close the window, and install the new file over the old one. The part without a window goes on meanwhile, so that
+nothing on its way breaks off. When you open Weave again, it says "Another version of Weave still runs." Press "Start again".
+
+**Remove:** first the two steps under [Before you remove it](#before-you-remove-it). Then remove it where you see what is
+installed, or with the command above. Weave ends by itself.
+
+**Firewall:** Ubuntu and Fedora Workstation need nothing. If you turned on `ufw`, add the ready rule "KDE Connect" in "Firewall
+Configuration". With `firewalld`, turn on the service `kdeconnect`. Weave uses the same ports: 1716 to 1764, TCP and UDP.
+
+## Mac
+
+1. Open the file. In its window, drag Weave to Applications.
+2. Open Applications, and Weave in it. macOS stops it this one time.
+
+### macOS stops it at the first start
+
+Apple has not checked this app: that needs a paid account at Apple, which this project does not have. So macOS cannot tell you
+whether it is good, and Apple writes that opening such an app all the same is
+[the most common way for a Mac to get infected](https://support.apple.com/guide/mac-help/mh40616/mac). Do it only if you know
+where the file comes from: [check it first](#is-the-file-the-right-one), and do not make it a habit.
+
+**macOS 15, 26 and newer**
+
+1. The message: *"Weave" Not Opened. Apple could not verify "Weave" is free of malware that may harm your Mac or compromise your
+   privacy.* Press "Done".
+2. Open System Settings, "Privacy & Security", and scroll down to "Security". There stands: *"Weave" was blocked to protect your
+   Mac.* Press "Open Anyway" beside it. The button is there for about an hour after the message.
+3. The question: *Open "Weave"? Apple is not able to verify that it is free from malware that could harm your Mac or compromise your
+   privacy. Don't open this unless you are certain it is from a trustworthy source.* Press "Open Anyway".
+4. *You are attempting to open an app that may cause harm to your Mac or compromise your privacy.* This needs the name and password of
+   somebody who may administer this Mac. Then press "OK".
+
+![The four steps on macOS 15: the message, the button in the settings, the question, and the password](images/mac-first-start.png)
+
+This was looked up on macOS 15.8 and 26.7, up to the password (on 26 up to step 3).
+
+**macOS 13 and 14** *(not tried)*
+
+1. macOS says that it cannot check the app, or its developer. Close the message.
+2. In Finder, open Applications. Hold Control, click Weave, and choose "Open".
+3. Press "Open".
+
+After that, Weave opens like every other app, until the next update.
+
+**If the button is not there,** your Mac may belong to an organisation that does not allow this. Then it is their decision: ask
+them. We know no other way, and advise against any that turns a protection of your Mac off.
+
+### What macOS asks you to allow
+
+| It asks for | When | Why |
+|---|---|---|
+| **Local Network** *(not tried)* | on macOS 15 and newer, at the first start | to find your other devices. Without "Allow" it finds nobody. Later: System Settings, "Privacy & Security", "Local Network" |
+| **Accessibility** | when you turn on sharing the mouse and keyboard | to move the pointer and to type. Nothing else needs it. System Settings, "Privacy & Security", "Accessibility", turn on Weave |
+
+If the firewall of your Mac is on, it asks about `deskweaved`, the part of Weave without a window: "Allow".
+
+### Updating and removing
+
+**Update:** in Weave, open the settings and press "Quit Weave". Then drag the new one to Applications and choose "Replace". macOS stops
+it once more, as at the first start. *(not tried)* Without a certificate from Apple, macOS takes the new version for another app. So if
+you share the mouse and keyboard: in System Settings, "Privacy & Security", "Accessibility", take Weave out of the list with "-",
+then turn sharing on again in Weave. The switch in that list can look on and still do nothing.
+
+**Remove:** first the two steps below. Then press "Quit Weave" in the settings, and move Weave from Applications to the Trash.
+
+## Before you remove it
+
+1. In the settings, turn off "When you log in".
+2. Forget each device. That also takes it out of the menu of your file manager.
+
+What stays are your settings and the key of this computer. To remove them, too, delete these folders:
+
+- Linux: `.config/deskweave` and `.local/share/deskweave` in your home folder
+- Mac: `Library/Application Support/deskweave` in your home folder
+
+## Is the file the right one?
+
+GitHub builds every file of a release from the public source, and nobody's own computer is involved. You can check that. It tells you
+where a file comes from, not that the program is good.
+
+**The quick way:** compare its sum with the one in `SHA256SUMS`, which lies beside the files of the release.
+
+- Linux: `sha256sum deskweave-linux-x86_64.deb`
+- Mac: `shasum -a 256 deskweave-mac-universal.dmg`
+
+This finds a damaged download. It does not help against somebody who can change the release itself.
+
+**The thorough way:** GitHub has signed how each file was built. With its program [`gh`](https://cli.github.com):
+
+```sh
+gh attestation verify deskweave-mac-universal.dmg --repo henildevs/deskweave \
+  --signer-workflow henildevs/deskweave/.github/workflows/release.yml --source-ref refs/heads/main
+```
+
+It must say that the verification succeeded. Then this file was built by our
+[release workflow](https://github.com/henildevs/deskweave/blob/main/.github/workflows/release.yml), from our branch `main`.
+
+## New versions
+
+Weave does not look for new versions, and tells you nothing about them. On the
+[page of the project](https://github.com/henildevs/deskweave), "Watch", "Custom", "Releases" lets GitHub write to you.
+
+## Build it yourself
+
+On a Mac with Apple's command line tools: `git clone https://github.com/henildevs/deskweave`, then
+`deskweave/scripts/mac-app.sh`. It builds Weave and puts it into Applications. macOS does not stop what this Mac has built itself.
