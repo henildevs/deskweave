@@ -88,7 +88,7 @@ def self_test():
     on_linux = {"lint", "features", "minimal", "linux", "linux-tests", "interop", "android"}
     expected = {
         "docs/a.md": set(), "README.md": set(), "LICENSE": set(), "deny.toml": set(),
-        "scripts/progress.py": set(), ".github/workflows/progress.yml": set(),
+        "scripts/progress.py": set(), "scripts/mac-app.sh": set(), ".github/workflows/progress.yml": set(),
         "scripts/budget.sh": {"minimal", "linux", "macos-intel", "window"},
         "scripts/clipboard-desktop-test.sh": {"linux"},
         "scripts/desktop-tests.sh": {"linux-tests"},

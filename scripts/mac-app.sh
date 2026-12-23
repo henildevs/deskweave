@@ -3,6 +3,7 @@
 # Needs Apple's command line tools (`xcode-select --install`). Gets Rust from rustup.rs if it is missing.
 # The signature is made on this Mac, without an Apple account: such an app is for this Mac only.
 set -euo pipefail
+unset CDPATH
 cd "$(dirname "$0")/.."
 
 export PATH="$PATH:$HOME/.cargo/bin"
@@ -11,6 +12,12 @@ if ! command -v cargo > /dev/null; then
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
     sh -s -- -y -q --no-modify-path --profile minimal --default-toolchain none
 fi
+
+# Whatever cargo's settings on this Mac say: the programs land here, they are the ones just built, and
+# they do not carry the name of this home folder.
+export CARGO_TARGET_DIR="$PWD/target" CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/home"
+unset CARGO_BUILD_TARGET
+rm -f target/release/deskweave target/release/deskweaved target/window/deskweave-ui
 
 echo "Building Deskweave. The first time takes several minutes."
 cargo build -p deskweave --release --locked
@@ -39,14 +46,27 @@ cat > "$app/Contents/Info.plist" <<P
 </dict></plist>
 P
 plutil -lint -s "$app/Contents/Info.plist"
-codesign --force --deep -s - "$app"
+# The hardened runtime keeps other programs from putting their code into this one, which may get the
+# permission to control the Mac.
+codesign --force --deep --options runtime -s - "$app"
 codesign --verify --deep --strict "$app"
 
 to=/Applications
 [ -w "$to" ] || to="$HOME/Applications"
 mkdir -p "$to"
-pkill -f "^$to/Deskweave.app/Contents/MacOS/" && sleep 1 || true  # an older one that still runs
+new="$to/.Deskweave-new.app"  # a copy that breaks off leaves the old app as it is
+rm -rf "$new"
+ditto "$app" "$new"
+pkill -x -U "$UID" 'deskweave-ui|deskweaved' || true  # wherever it was started from
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  pgrep -x -U "$UID" 'deskweave-ui|deskweaved' > /dev/null || break
+  sleep 0.5
+done
+if pgrep -x -U "$UID" 'deskweave-ui|deskweaved'; then
+  echo "An older Deskweave does not end (its number is above). Quit it, then run this again." >&2
+  exit 1
+fi
 rm -rf "$to/Deskweave.app"
-ditto "$app" "$to/Deskweave.app"
+mv "$new" "$to/Deskweave.app"
 echo "Done: $to/Deskweave.app"
 [ -n "${CI:-}" ] || open "$to/Deskweave.app"
