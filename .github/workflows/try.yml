@@ -21,8 +21,9 @@ jobs:
           path: programs
           key: try-programs-${{ hashFiles('crates/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
       - if: steps.programs.outputs.cache-hit != 'true'
+        name: Build all programs, half an hour
         run: |
-          rustup show active-toolchain
+          rustup target add aarch64-apple-darwin
           mkdir -p programs/x86_64 programs/arm64 programs/fault
           cargo build --release --locked
           cargo build -p deskweave-ui --bins --profile window --locked
@@ -93,15 +94,19 @@ jobs:
           red 'is for "x86_64", not for' scripts/try-mac-image.sh out/deskweave-mac-x86_64.dmg x86_64 arm64
           fresh; echo x >> f/Weave.app/Contents/Resources/copyright.txt; again; red 'signature is broken' try
           fresh; codesign --force --deep -s - f/Weave.app; again; red 'no hardened runtime' try
-          fresh; lipo /usr/bin/true -thin x86_64 -output f/Weave.app/Contents/MacOS/deskweaved; codesign --force --deep --options runtime -s - f/Weave.app; again; red 'an answer of the daemon' try
+          fresh; lipo /usr/bin/true -thin x86_64 -output t; vtool -set-build-version macos 12.0 26.0 -replace -output f/Weave.app/Contents/MacOS/deskweaved t; chmod 755 f/Weave.app/Contents/MacOS/deskweaved; codesign --force --deep --options runtime -s - f/Weave.app; again; red 'an answer of the daemon' try
           fresh; cp programs/fault/deskweave-ui f/Weave.app/Contents/MacOS/; codesign --force --deep --options runtime -s - f/Weave.app; again; red 'from the image' try
           fresh; cp /usr/bin/true f/Weave.app/Contents/MacOS/deskweave-ui; codesign --force --deep --options runtime -s - f/Weave.app; again; red 'window from the image' try
           fresh; rm f/Weave.app/Contents/Resources/licences.txt; codesign --force --deep --options runtime -s - f/Weave.app; again; red 'licences.txt is not' try
           cp out/deskweave-mac-x86_64.dmg f.dmg; printf 'xxxxxxxx' | dd of=f.dmg bs=1 seek=2000000 conv=notrunc 2> /dev/null; red 'the image' try
+          fresh; vtool -set-build-version macos 14.0 26.0 -replace -output new f/Weave.app/Contents/MacOS/deskweaved; mv new f/Weave.app/Contents/MacOS/deskweaved; chmod 755 f/Weave.app/Contents/MacOS/deskweaved; codesign --force --deep --options runtime -s - f/Weave.app; again; red 'needs macOS "14.0"' try
+          fresh; plutil -replace LSMinimumSystemVersion -string 14.0 f/Weave.app/Contents/Info.plist; codesign --force --deep --options runtime -s - f/Weave.app; again; red 'asks for macOS "14.0"' try
           sed 's/^MAX_BYTES=[0-9]*/MAX_BYTES=3000000/' scripts/mac-app.sh > scripts/f.sh; chmod +x scripts/f.sh
           red 'over its limit' scripts/f.sh image out2 programs/x86_64
           sed '/^siphasher/d; s/by Steven Sheldon$//' programs/x86_64/licences.txt > l; cp programs/x86_64/licences.txt keep; cp l programs/x86_64/licences.txt
           red 'does not name the authors' scripts/mac-app.sh image out2 programs/x86_64; cp keep programs/x86_64/licences.txt
+          sed '/^  objc2-foundation /d' programs/x86_64/licences.txt > l; cp l programs/x86_64/licences.txt
+          red 'not for a Mac' scripts/mac-app.sh image out2 programs/x86_64; cp keep programs/x86_64/licences.txt
           red 'lipo\|No such file' scripts/mac-app.sh image out2 programs/x86_64 programs/fault
           ls out2; pgrep -fl deskweave; hdiutil info | grep /Volumes
           exit $bad
