@@ -144,6 +144,7 @@ pub const NAMES: &[&str] = &[
     "phone",
     "messages",
     "message",
+    "message-away",
     "not-here",
     "working",
     "half",
@@ -297,6 +298,13 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             typed: "Yes, at eight. I bring the cake, you bring the coffee, as we said.".into(),
             ..message(it)
         }),
+        "message-away" => {
+            known.devices.iter_mut().find(|d| d.id == "phone")?.here = false;
+            Open::Message(Message {
+                can_reply: false,
+                ..message(it)
+            })
+        }
         "not-here" => Open::Device("kitchen".into()),
         "working" => {
             known.devices[0].choices[0].1 = Switch::Working;

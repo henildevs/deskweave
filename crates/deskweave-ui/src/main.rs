@@ -792,6 +792,14 @@ impl Desk {
             self.say(w::CHANGED.into());
         }
         self.all["notifications"]["items"] = messages;
+        // It was opened while its phone was away, or before the phone took an answer. Now it does.
+        if let Open::Message(open) = &mut self.open
+            && !open.can_reply
+            && answers::message(&self.all, |m| m["version"] == open.version)
+                .is_some_and(|now| now.can_reply)
+        {
+            open.can_reply = true;
+        }
         if self.known().devices.iter().all(|d| d.copied.is_empty()) {
             self.hide();
         }
@@ -3425,6 +3433,33 @@ mod tests {
         open_the_message(&mut desk);
         desk.act(Act::Name, typed);
         desk
+    }
+    #[test]
+    fn a_message_can_be_answered_when_its_phone_is_back() {
+        let mut desk = with_a_message("");
+        let phone = |desk: &mut Desk, here: bool| {
+            desk.all["devices"]["devices"][1]["connected"] = json!(here);
+            let mut same = item("v2", "At eight?");
+            same["canReply"] = json!(here);
+            news(desk, vec![same]);
+        };
+        phone(&mut desk, false);
+        let message = desk.known().devices[1].message.clone();
+        desk.open = Open::Message(message.expect("it is still there"));
+        let page = seen(&desk);
+        assert!(page.lines.is_empty() && page.said.problem.title == w::NOT_HERE);
+        phone(&mut desk, true);
+        let page = seen(&desk);
+        assert_eq!(page.lines[0].name, w::YOUR_ANSWER);
+        assert!(page.presses[0].text == w::SEND_IT && page.said.problem.title.is_empty());
+        // Another text is another message: it says so when something is pressed.
+        let mut desk = with_a_message("");
+        let Open::Message(open) = &mut desk.open else {
+            panic!("no message");
+        };
+        open.can_reply = false;
+        news(&mut desk, vec![item("v3", "At nine?")]);
+        assert!(seen(&desk).lines.is_empty());
     }
     fn open_the_message(desk: &mut Desk) {
         let press = &seen(desk).messages[0].press;

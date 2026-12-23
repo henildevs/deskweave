@@ -478,6 +478,14 @@ fn answer(message: &Message, device: &Device) -> Part {
     let on = |what: &str, press| on(&format!("{} {what}", message.version), press);
     let mut part = said(message.title.as_str(), message.text.as_str());
     part.said.from = w::from(&message.app, &device.name).into();
+    // With a field it is not said: it would take the keyboard away from who is typing.
+    if !device.here && !message.can_reply && !message.version.is_empty() {
+        part.said.problem = Problem {
+            title: w::NOT_HERE.into(),
+            text: w::WHEN_BACK.into(),
+            ..Problem::default()
+        };
+    }
     let mut answer = line(w::YOUR_ANSWER, "", LineKind::Answer);
     answer.value = message.typed.as_str().into();
     if message.can_reply {
