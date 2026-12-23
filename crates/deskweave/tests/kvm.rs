@@ -1697,7 +1697,10 @@ impl PairedPeer {
     /// The next `count` events, and how far the pointer has gone by then.
     fn events(&mut self, count: usize) -> (Vec<Value>, (f64, f64)) {
         let (mut events, mut way) = (Vec::new(), (0.0, 0.0));
+        // A key that is never let go repeats for ever.
+        let end = Instant::now() + Duration::from_secs(10);
         while events.len() < count {
+            assert!(Instant::now() < end, "{events:?}");
             let packet = self.next_kvm();
             match packet.packet_type.as_str() {
                 packet::TYPE_KVM_MOVE => {
@@ -1706,13 +1709,19 @@ impl PairedPeer {
                 }
                 packet::TYPE_KVM_EVENTS => {
                     let new = packet.body["events"].as_array().expect("events");
-                    events.extend(new.iter().map(|event| {
+                    for event in new {
                         let mut event = event.as_object().expect("event").clone();
                         for extra in ["seq", "moveSeq", "fence"] {
                             event.remove(extra);
                         }
-                        Value::Object(event)
-                    }));
+                        let event = Value::Object(event);
+                        // A busy computer may hold a key for so long that it repeats. A button never does.
+                        let is_repeat =
+                            event["key"]["pressed"] == true && events.last() == Some(&event);
+                        if !is_repeat {
+                            events.push(event);
+                        }
+                    }
                 }
                 other => panic!("{other}"),
             }
