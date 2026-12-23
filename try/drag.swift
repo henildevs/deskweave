@@ -1,0 +1,520 @@
+// A try, not a part of Deskweave: what macOS does with a drag when Escape is posted.
+//   drag app <name> <x> <y> <w> <h>    a program with a window: a source and a target of drags
+//   drag read <drag|general> <file>    reads a pasteboard and writes down what it got
+//   drag run <folder>                  the hand and the eyes
+import AppKit
+import ApplicationServices
+
+setvbuf(stdout, nil, _IOLBF, 0)
+let args = CommandLine.arguments
+func ms() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e6 }
+func f(_ x: Double) -> String { String(format: "%.1f", x) }
+
+// ---------------------------------------------------------------- the program
+
+final class Pad: NSView, NSDraggingSource {
+    var mode = "file", path = "", began = false
+    func tell(_ s: String) { print("\(ms()) \(s)") }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    // As file managers do: a press on something that can be dragged does not bring the window up.
+    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { NSApp.preventWindowOrdering(); began = false }
+    override func mouseDragged(with event: NSEvent) {
+        if began { return }
+        began = true
+        let what: NSPasteboardWriting = mode == "text" ? "some words" as NSString : URL(fileURLWithPath: path) as NSURL
+        let item = NSDraggingItem(pasteboardWriter: what)
+        let picture = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { NSColor.red.setFill(); $0.fill(); return true }
+        let at = convert(event.locationInWindow, from: nil)
+        item.setDraggingFrame(NSRect(x: at.x - 16, y: at.y - 16, width: 32, height: 32), contents: picture)
+        beginDraggingSession(with: [item], event: event, source: self)
+        tell("began")
+    }
+    func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor c: NSDraggingContext) -> NSDragOperation { .copy }
+    func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation: NSDragOperation) {
+        tell("ended:\(operation.rawValue)")
+    }
+    override func draggingEntered(_ i: NSDraggingInfo) -> NSDragOperation { tell("entered"); return .copy }
+    override func draggingExited(_ i: NSDraggingInfo?) { tell("exited") }
+    override func performDragOperation(_ i: NSDraggingInfo) -> Bool { tell("dropped"); return true }
+    override func keyDown(with event: NSEvent) {}
+    override func draw(_ r: NSRect) { NSColor.lightGray.setFill(); r.fill() }
+}
+
+func program() {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let n = args[3...6].map { Double($0)! }
+    let top = NSScreen.screens[0].frame.height
+    let window = NSWindow(contentRect: NSRect(x: n[0], y: top - n[1] - n[3], width: n[2], height: n[3] - 28),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.title = args[2]
+    let pad = Pad()
+    window.contentView = pad
+    pad.registerForDraggedTypes([.fileURL])
+    window.makeKeyAndOrderFront(nil)
+    window.makeFirstResponder(pad)
+    NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) {
+        pad.tell(($0.type == .keyDown ? "down" : "up") + ":\($0.keyCode)")
+        return $0
+    }
+    Thread.detachNewThread {
+        while let line = readLine() {
+            let w = line.split(separator: " ", maxSplits: 1).map(String.init)
+            DispatchQueue.main.async { pad.mode = w[0]; pad.path = w.count > 1 ? w[1] : "" }
+        }
+        exit(0)
+    }
+    app.run()
+}
+
+func reading() {
+    let board = args[2] == "drag" ? NSPasteboard(name: .drag) : .general
+    var out = ""
+    if #available(macOS 15.4, *) { out += "behaviour=\(board.accessBehavior.rawValue) " }
+    let a = ms()
+    let types = board.types ?? []
+    let b = ms()
+    let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    let c = ms()
+    let raw = board.pasteboardItems?.first?.string(forType: .fileURL) ?? "-"
+    let text = board.string(forType: .string) ?? "-"
+    out += "count=\(board.changeCount) types=\(types.count) in \(f(b - a)) ms, urls=\(urls.count) in \(f(c - b)) ms, "
+    out += "file=\(urls.first?.lastPathComponent ?? "-") raw=\(raw.hasPrefix("file:///.file/id=") ? "id" : raw.prefix(8) + "...") text=\(text.prefix(12))\n"
+    try! out.write(toFile: args[3], atomically: true, encoding: .utf8)
+}
+
+// ---------------------------------------------------------------- the hand
+
+let hidSource = CGEventSource(stateID: .hidSystemState)!
+let leftDown = { CGEventSource.buttonState(.hidSystemState, button: .left) }
+let leftDownAll = { CGEventSource.buttonState(.combinedSessionState, button: .left) }
+var hand = CGPoint(x: 5, y: 5)
+
+func mouse(_ kind: CGEventType, _ to: CGPoint) {
+    let e = CGEvent(mouseEventSource: hidSource, mouseType: kind, mouseCursorPosition: to, mouseButton: .left)!
+    e.setIntegerValueField(.mouseEventDeltaX, value: Int64(to.x - hand.x))
+    e.setIntegerValueField(.mouseEventDeltaY, value: Int64(to.y - hand.y))
+    if kind == .leftMouseDown || kind == .leftMouseUp { e.setIntegerValueField(.mouseEventClickState, value: 1) }
+    hand = to
+    e.post(tap: .cghidEventTap)
+}
+func rest(_ t: Double) { if t > 0 { usleep(UInt32(t * 1000)) } }
+func glide(_ kind: CGEventType, _ to: CGPoint) {
+    let from = hand
+    let n = max(1, Int(hypot(to.x - from.x, to.y - from.y) / 14))
+    for i in 1...n {
+        let k = Double(i) / Double(n)
+        mouse(kind, CGPoint(x: (from.x + (to.x - from.x) * k).rounded(), y: (from.y + (to.y - from.y) * k).rounded()))
+        rest(8)
+    }
+}
+func click(_ at: CGPoint) {
+    mouse(.mouseMoved, at); rest(30); mouse(.leftMouseDown, at); rest(40); mouse(.leftMouseUp, at); rest(250)
+}
+func key(_ code: UInt16, _ down: Bool, flags: CGEventFlags? = nil) {
+    let e = CGEvent(keyboardEventSource: hidSource, virtualKey: code, keyDown: down)!
+    if let flags { e.flags = flags }
+    e.post(tap: .cghidEventTap)
+}
+
+// ---------------------------------------------------------------- the eyes
+
+let dragLevel = Int(CGWindowLevelForKey(.draggingWindow))
+struct Seen: Equatable { var level = 0, count = 0, hid = false, all = false, others = "" }
+
+final class Eyes {
+    private let lock = NSLock()
+    private var log: [(Double, Seen)] = []
+    private var costs: [Double] = []
+    func start() {
+        Thread.detachNewThread { [self] in
+            let board = NSPasteboard(name: .drag)
+            while true {
+                autoreleasepool {
+                    let t = ms()
+                    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+                    let cost = ms() - t
+                    var now = Seen()
+                    var others: [String] = []
+                    for w in list {
+                        let layer = w[kCGWindowLayer as String] as? Int ?? 0
+                        if layer == dragLevel { now.level += 1 }
+                        if layer > 0 { others.append("\(layer)/\(w[kCGWindowOwnerName as String] as? String ?? "?")") }
+                    }
+                    now.others = Dictionary(grouping: others) { $0 }.map { "\($0.key)x\($0.value.count)" }.sorted().joined(separator: ",").replacingOccurrences(of: " ", with: "_")
+                    now.count = board.changeCount
+                    now.hid = leftDown(); now.all = leftDownAll()
+                    lock.lock()
+                    costs.append(cost)
+                    if log.last?.1 != now { log.append((ms(), now)) }
+                    lock.unlock()
+                }
+                usleep(5000)
+            }
+        }
+    }
+    func clear() { lock.lock(); log = log.suffix(1); costs = []; lock.unlock() }
+    func get() -> [(Double, Seen)] { lock.lock(); defer { lock.unlock() }; return log }
+    func now() -> Seen { get().last?.1 ?? Seen() }
+    func cost() -> (Double, Double) {
+        lock.lock(); defer { lock.unlock() }
+        let s = costs.sorted()
+        return s.isEmpty ? (0, 0) : (s[s.count / 2], s.last!)
+    }
+}
+let eyes = Eyes()
+
+final class Child {
+    let process = Process(), input = Pipe(), name: String
+    private let lock = NSLock()
+    private var lines: [(Double, String)] = []
+    init(_ name: String, _ frame: CGRect) {
+        self.name = name
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: args[0])
+        process.arguments = ["app", name] + [frame.minX, frame.minY, frame.width, frame.height].map { "\(Int($0))" }
+        process.standardInput = input
+        process.standardOutput = output
+        try! process.run()
+        Thread.detachNewThread { [self] in
+            var rest = ""
+            while true {
+                let data = output.fileHandleForReading.availableData
+                if data.isEmpty { return }
+                rest += String(decoding: data, as: UTF8.self)
+                while let end = rest.firstIndex(of: "\n") {
+                    let w = rest[..<end].split(separator: " ", maxSplits: 1)
+                    rest = String(rest[rest.index(after: end)...])
+                    if w.count == 2, let t = Double(w[0]) { lock.lock(); lines.append((t, String(w[1]))); lock.unlock() }
+                }
+            }
+        }
+    }
+    func set(_ s: String) { input.fileHandleForWriting.write(Data((s + "\n").utf8)); rest(60) }
+    func said(since t: Double) -> [(Double, String)] { lock.lock(); defer { lock.unlock() }; return lines.filter { $0.0 >= t } }
+}
+
+func attribute(_ e: AXUIElement, _ name: String) -> AnyObject? {
+    var v: AnyObject?
+    return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+}
+func frame(_ e: AXUIElement) -> CGRect? {
+    guard let p = attribute(e, "AXPosition"), let s = attribute(e, "AXSize") else { return nil }
+    var at = CGPoint.zero, size = CGSize.zero
+    AXValueGetValue(p as! AXValue, .cgPoint, &at); AXValueGetValue(s as! AXValue, .cgSize, &size)
+    return CGRect(origin: at, size: size)
+}
+func finder() -> AXUIElement? {
+    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first.map { AXUIElementCreateApplication($0.processIdentifier) }
+}
+func finderWindow(_ title: String) -> AXUIElement? {
+    guard let finder = finder() else { return nil }
+    return (attribute(finder, "AXWindows") as? [AXUIElement] ?? []).first { attribute($0, "AXTitle") as? String == title }
+}
+func find(_ e: AXUIElement, _ name: String, _ depth: Int = 0) -> CGRect? {
+    let role = attribute(e, "AXRole") as? String ?? ""
+    let names = ["AXFilename", "AXTitle", "AXValue", "AXDescription"].compactMap { attribute(e, $0) as? String }
+    if ["AXImage", "AXTextField", "AXStaticText"].contains(role), names.contains(name) { return frame(e) }
+    if depth > 14 { return nil }
+    for child in attribute(e, "AXChildren") as? [AXUIElement] ?? [] { if let r = find(child, name, depth + 1) { return r } }
+    return nil
+}
+func tree(_ e: AXUIElement, _ depth: Int = 0) {
+    let role = attribute(e, "AXRole") as? String ?? "?"
+    let names = ["AXFilename", "AXTitle", "AXValue", "AXDescription"].compactMap { attribute(e, $0) as? String }
+    print("TREE \(String(repeating: " ", count: depth))\(role) \(names) \(frame(e) ?? .zero)")
+    if depth < 12 { for child in attribute(e, "AXChildren") as? [AXUIElement] ?? [] { tree(child, depth + 1) } }
+}
+func front() -> String {
+    guard let app = attribute(AXUIElementCreateSystemWide(), "AXFocusedApplication") else { return "?" }
+    return (attribute(app as! AXUIElement, "AXTitle") as? String) ?? "?"
+}
+@discardableResult func shell(_ s: String) -> String {
+    let p = Process(), o = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/bin/bash"); p.arguments = ["-c", s]
+    p.standardOutput = o; p.standardError = o
+    try! p.run()
+    let d = o.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+// ---------------------------------------------------------------- the cases
+
+struct Case {
+    var name: String
+    var own = false            // the drag comes from our program, else from Finder
+    var other = false          // a third program is in front
+    var escape = true
+    var modifier: (UInt16, CGEventFlags)? = nil
+    var bare = false           // Escape without the flags of the held modifier
+    var hold = 600.0           // ms from Escape to the release
+    var early = false          // the button goes up right before Escape
+    var overThird = false      // the pointer stands on the third program, not on the Finder window
+    var edge = false           // as Deskweave would: push at the edge, Escape, wait for the sign, then go to the middle
+    var wander = false         // the drag goes on for a while, all over the screen
+}
+
+func running() {
+    let root = args[2], fm = FileManager.default
+    let from = root + "/from-here", to = root + "/to-there", ours = root + "/ours"
+    for d in [from, to, ours] { try! fm.createDirectory(atPath: d, withIntermediateDirectories: true) }
+    fm.createFile(atPath: from + "/one.txt", contents: Data("one".utf8))
+    fm.createFile(atPath: ours + "/two.txt", contents: Data("two".utf8))
+    let screen = CGDisplayBounds(CGMainDisplayID())
+    let (w, h) = (screen.width, screen.height)
+    print("INFO screen \(Int(w))x\(Int(h)) level \(dragLevel) trusted \(AXIsProcessTrusted()) post \(CGPreflightPostEventAccess()) macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+    let middle = CGPoint(x: (w / 2).rounded(), y: (h / 2).rounded())
+    // The target is in the middle of the screen: there the pointer waits after a crossing.
+    let a = CGRect(x: 10, y: 50, width: 370, height: 300)
+    let b = CGRect(x: middle.x - 120, y: middle.y - 130, width: 330, height: 290)
+    shell("open -a Finder"); rest(1500)
+    for (dir, r) in [(from, a), (to, b)] {
+        print("INFO osascript", shell("""
+        osascript <<E 2>&1
+        with timeout of 20 seconds
+        tell application "Finder"
+        set w to make new Finder window to (POSIX file "\(dir)" as alias)
+        set toolbar visible of w to false
+        set current view of w to icon view
+        set bounds of w to {\(Int(r.minX)), \(Int(r.minY)), \(Int(r.maxX)), \(Int(r.maxY))}
+        get bounds of w
+        end tell
+        end timeout
+        E
+        """))
+    }
+    rest(1500)
+    let own = Child("Source", CGRect(x: 10, y: 400, width: 300, height: 250))
+    let third = Child("Third", CGRect(x: w - 260, y: 50, width: 200, height: 180))
+    rest(2500)
+    eyes.start()
+    rest(300)
+    let ownPad = CGPoint(x: 150, y: 560), ownTitle = CGPoint(x: 100, y: 412)
+    let thirdPad = CGPoint(x: w - 160, y: 160), finderEmpty = CGPoint(x: 330, y: 320)
+    own.set("file \(ours)/two.txt")
+    shell("screencapture -x \(root)/shot-start.png")
+    guard let window = finderWindow("from-here"), find(window, "one.txt") != nil else {
+        print("FAIL no icon in the Finder window"); if let x = finder() { tree(x) }; exit(1)
+    }
+    print("INFO icon \(find(window, "one.txt")!) windows \(frame(window)!) \(frame(finderWindow("to-there")!)!) middle \(middle)")
+
+    func reset() {
+        for name in try! fm.contentsOfDirectory(atPath: to) {
+            if name == "one.txt", !fm.fileExists(atPath: from + "/one.txt") { try! fm.moveItem(atPath: to + "/one.txt", toPath: from + "/one.txt") }
+            else { try! fm.removeItem(atPath: to + "/" + name) }
+        }
+    }
+    func icon() -> CGPoint? {
+        for _ in 0..<60 {
+            if let w = finderWindow("from-here"), let r = find(w, "one.txt") { return CGPoint(x: r.midX.rounded(), y: min(r.midY, r.minY + 30).rounded()) }
+            rest(100)
+        }
+        return nil
+    }
+    func bring(_ c: Case) {
+        click(c.other ? thirdPad : c.own ? ownTitle : finderEmpty)
+    }
+
+    func trial(_ c: Case, _ i: Int, shot: String? = nil) {
+        reset(); rest(350)
+        guard let start = c.own ? ownPad : icon() else { print("R \(c.name) \(i) NO ICON"); return }
+        bring(c)
+        let ahead = front()
+        eyes.clear()
+        let before = eyes.now()
+        let t = ms()
+        mouse(.mouseMoved, start); rest(40)
+        let tDown = ms()
+        mouse(.leftMouseDown, start); rest(80)
+        let goal = c.edge ? CGPoint(x: w - 1, y: middle.y) : c.overThird ? thirdPad : CGPoint(x: middle.x + 40, y: middle.y + 60)
+        glide(.leftMouseDragged, goal)
+        func jiggle(_ n: Int) {
+            // Whole steps of 20 ms, like a hand that is never quite still.
+            let d: CGFloat = c.edge ? 0 : CGFloat(n % 2)
+            mouse(.leftMouseDragged, CGPoint(x: goal.x - d, y: goal.y + CGFloat(n % 2)))
+        }
+        for n in 0..<12 { jiggle(n); rest(20) }
+        if c.wander {
+            for p in [thirdPad, CGPoint(x: w - 1, y: 300), CGPoint(x: w - 1, y: h - 90), CGPoint(x: 400, y: h - 90), ownPad, goal] { glide(.leftMouseDragged, p); rest(60) }
+        }
+        if let m = c.modifier { key(m.0, true); rest(60) }
+        let dragging = eyes.now()
+        if let shot { shell("screencapture -x \(root)/\(shot)-before.png") }
+        let ahead2 = front()
+
+        // Escape
+        var tUp = 0.0
+        if c.early { tUp = ms(); mouse(.leftMouseUp, goal) }
+        let held0 = leftDown()
+        let t0 = ms()
+        if c.escape {
+            let flags = c.bare ? CGEventFlags() : nil
+            key(53, true, flags: flags)
+        }
+        let held1 = leftDown()
+        if c.escape { key(53, false, flags: c.bare ? CGEventFlags() : nil) }
+        var sign = -1.0
+        if c.edge {
+            // Until no window is at the level of drags, one second at most. Without Escape it never comes.
+            let end = t0 + (c.escape ? 1000 : 300)
+            while ms() < end {
+                let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+                if !list.contains(where: { $0[kCGWindowLayer as String] as? Int == dragLevel }) { sign = ms() - t0; break }
+                mouse(.leftMouseDragged, goal)
+                rest(5)
+            }
+            CGAssociateMouseAndMouseCursorPosition(0)
+            CGWarpMouseCursorPosition(middle)
+            hand = middle
+            for n in 0..<10 { mouse(.leftMouseDragged, CGPoint(x: middle.x + CGFloat(n % 2), y: middle.y)); rest(10) }
+            tUp = ms()
+            mouse(.leftMouseUp, middle)
+            CGAssociateMouseAndMouseCursorPosition(1)
+        } else if !c.early {
+            if c.hold >= 100 {
+                var n = 0
+                while ms() < t0 + c.hold { jiggle(n); n += 1; rest(20) }
+            } else { while ms() < t0 + c.hold {} }
+            tUp = ms()
+            mouse(.leftMouseUp, goal)
+        }
+        if let shot { shell("screencapture -x \(root)/\(shot)-after.png") }
+        if let m = c.modifier { rest(60); key(m.0, false) }
+        rest(900)
+
+        // What came of it.
+        let name = c.own ? "two.txt" : "one.txt"
+        let there = fm.fileExists(atPath: to + "/" + name)
+        let here = fm.fileExists(atPath: (c.own ? ours : from) + "/" + name)
+        let log = eyes.get()
+        let zero = c.escape ? t0 : tUp
+        let on = log.first { $0.0 > tDown && $0.1.level > 0 }.map { $0.0 - tDown }
+        var off: Double? = nil
+        if on != nil { for (k, x) in log.enumerated() where k > 0 && x.1.level == 0 && log[k - 1].1.level > 0 { off = x.0 - zero } }
+        let gaps = zip(log, log.dropFirst()).filter { $0.1.level > 0 && $1.1.level == 0 }.count
+        let counts = zip(log, log.dropFirst()).filter { $0.1.count != $1.1.count }.map { "\($1.1.count - $0.1.count)@\(f($1.0 - tDown))" }
+        let bad = log.filter { $0.0 > tDown + 20 && $0.0 < tUp && !($0.1.hid && $0.1.all) }.count
+        func words(_ x: Child) -> String { x.said(since: t).map { "\($0.1)@\(f($0.0 - zero))" }.joined(separator: ",") }
+        let cost = eyes.cost()
+        print("R \(c.name) \(i) file=\(there ? (here && !c.own ? "copied" : "moved") : "home") front=\(ahead)/\(ahead2) dragged=\(dragging.level)/\(dragging.count - before.count)"
+            + " level=\(on.map(f) ?? "-")..\(off.map(f) ?? "never") ends=\(gaps) board=[\(counts.joined(separator: " "))] held=\(held0)/\(held1) wrong=\(bad) up=\(f(tUp - zero))"
+            + (c.edge ? " sign=\(f(sign))" : "") + " cost=\(f(cost.0))/\(f(cost.1)) source=[\(words(own))] third=[\(words(third))]")
+        if i == 1 {
+            var last = ""
+            for x in log { if x.1.others != last { print("RAW \(c.name) \(f(x.0 - zero)) \(x.1.others)"); last = x.1.others } }
+        }
+    }
+    func many(_ c: Case, _ n: Int, shot: String? = nil) { for i in 1...n { trial(c, i, shot: i == 1 ? shot : nil) } }
+
+    let only = args.count > 3 ? args[3] : "all"
+    let n = only == "short" ? 2 : 10
+    let option: (UInt16, CGEventFlags) = (58, .maskAlternate), command: (UInt16, CGEventFlags) = (55, .maskCommand)
+
+    // Does the third program tell each key that it gets?
+    for i in 1...n { click(thirdPad); let t = ms(); key(53, true); key(53, false); rest(120); print("KEYS \(i) front=\(front()) third=\(third.said(since: t).map { $0.1 }) source=\(own.said(since: t).map { $0.1 })") }
+
+    for own in [false, true] {
+        let p = own ? "own" : "finder"
+        many(Case(name: p + "-drop", own: own, escape: false), n, shot: p + "-drop")
+        many(Case(name: p + "-esc", own: own), n, shot: p + "-esc")
+        many(Case(name: p + "-drop-other", own: own, other: true, escape: false), n)
+        many(Case(name: p + "-esc-other", own: own, other: true), n)
+        many(Case(name: p + "-esc-over-third", own: own, overThird: true), n)
+        many(Case(name: p + "-wander", own: own, escape: false, wander: true), n)
+        many(Case(name: p + "-edge-none", own: own, escape: false, edge: true), n)
+        many(Case(name: p + "-edge", own: own, edge: true), 2 * n)
+        many(Case(name: p + "-edge-other", own: own, other: true, edge: true), n)
+        for d in [0.0, 1, 2, 5, 10, 20, 50] { many(Case(name: p + "-up-after-\(Int(d))", own: own, other: d == 1, hold: d), n / 2) }
+        many(Case(name: p + "-up-first", own: own, other: true, early: true), n)
+    }
+
+    // The board and the level for what is no file.
+    func other(_ name: String, _ n: Int, front: CGPoint, _ at: CGPoint, _ goal: CGPoint, back: Bool = false) {
+        for i in 1...n {
+            reset(); click(front); eyes.clear()
+            let c0 = eyes.now().count, t = ms()
+            mouse(.mouseMoved, at); rest(40); mouse(.leftMouseDown, at); rest(80)
+            if at != goal { glide(.leftMouseDragged, goal); rest(150) }
+            let mid = eyes.now()
+            if back { glide(.leftMouseDragged, at) }
+            mouse(.leftMouseUp, hand); rest(500)
+            print("B \(name) \(i) board=\(eyes.now().count - c0) dragged=\(mid.level) max=\(eyes.get().map { $0.1.level }.max()!) source=\(own.said(since: t).map { $0.1 })")
+        }
+    }
+    other("window", n, front: ownTitle, ownTitle, CGPoint(x: 220, y: 470), back: true)
+    other("finder-window", n, front: finderEmpty, CGPoint(x: 200, y: 62), CGPoint(x: 290, y: 100), back: true)
+    other("frame-in-finder", n, front: finderEmpty, CGPoint(x: 340, y: 330), CGPoint(x: 260, y: 250))
+    other("click", n, front: ownTitle, finderEmpty, finderEmpty)
+    if let i = icon() { other("click-on-file", n, front: finderEmpty, i, i) }
+    own.set("text")
+    other("text", n, front: ownTitle, ownPad, thirdPad)
+    own.set("file \(ours)/two.txt")
+    other("file", n, front: ownTitle, ownPad, CGPoint(x: 400, y: h - 90))
+
+    // How fast is a release known?
+    for i in 1...(2 * n) {
+        click(ownTitle)
+        mouse(.leftMouseDown, ownPad); rest(80); glide(.leftMouseDragged, thirdPad); rest(100)
+        let was = leftDown() && leftDownAll(), t = ms()
+        mouse(.leftMouseUp, thirdPad)
+        var a = -1.0, b = -1.0
+        while ms() < t + 200, a < 0 || b < 0 { if a < 0, !leftDown() { a = ms() - t }; if b < 0, !leftDownAll() { b = ms() - t } }
+        print("U \(i) was=\(was) known=\(String(format: "%.3f", a)) all=\(String(format: "%.3f", b))")
+        rest(500)
+    }
+
+    // With a key held, last: these may open something of the system.
+    for own in [false, true] {
+        let p = own ? "own" : "finder"
+        for (m, what) in [(option, "option"), (command, "command")] {
+            many(Case(name: p + "-none-" + what, own: own, escape: false, modifier: m), n / 2)
+            many(Case(name: p + "-esc-" + what, own: own, modifier: m), n, shot: p + "-" + what)
+            many(Case(name: p + "-esc-" + what + "-bare", own: own, modifier: m, bare: true), n)
+            many(Case(name: p + "-esc-other-" + what, own: own, other: true, modifier: m), n)
+        }
+    }
+
+    // Reading the board of drags while something is dragged, by a program that was started by itself.
+    for (k, extra) in ["", "-EnablePasteboardPrivacyDeveloperPreview YES"].enumerated() {
+        for own in [false, true] {
+            for i in 1...(n / 2) {
+                reset(); rest(300)
+                guard let start = own ? ownPad : icon() else { continue }
+                click(own ? ownTitle : finderEmpty)
+                mouse(.mouseMoved, start); rest(40); mouse(.leftMouseDown, start); rest(80)
+                glide(.leftMouseDragged, CGPoint(x: 420, y: h - 90)); rest(100)
+                let file = "\(root)/read-\(k)-\(own)-\(i).txt"
+                let t = ms()
+                shell("open -g -n \(root)/Reader.app --args read drag \(file) \(extra)")
+                while ms() < t + 4000, !fm.fileExists(atPath: file) { mouse(.leftMouseDragged, hand); rest(20) }
+                rest(300)
+                if i == 1 { shell("screencapture -x \(root)/shot-read-\(k)-\(own).png") }
+                print("READ preview=\(k) own=\(own) \(i) after \(Int(ms() - t)) ms:", (try? String(contentsOfFile: file, encoding: .utf8))?.trimmingCharacters(in: .newlines) ?? "NO ANSWER", "layers", eyes.now().others)
+                key(53, true); key(53, false); rest(300)
+                mouse(.leftMouseUp, hand); rest(300)
+            }
+        }
+    }
+    // The counter-check: the general board, where macOS is known to ask.
+    shell("printf words | pbcopy")
+    for (k, extra) in ["", "-EnablePasteboardPrivacyDeveloperPreview YES"].enumerated() {
+        let file = "\(root)/general-\(k).txt"
+        shell("open -g -n \(root)/Reader.app --args read general \(file) \(extra)")
+        rest(3000)
+        shell("screencapture -x \(root)/shot-general-\(k).png")
+        print("GENERAL preview=\(k):", (try? String(contentsOfFile: file, encoding: .utf8))?.trimmingCharacters(in: .newlines) ?? "NO ANSWER", "layers", eyes.now().others)
+    }
+    print("DONE")
+    own.process.terminate(); third.process.terminate()
+}
+
+switch args.count > 1 ? args[1] : "" {
+case "app": program()
+case "read": _ = NSApplication.shared; reading()
+case "run": running()
+default: print("drag app|read|run")
+}
