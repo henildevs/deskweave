@@ -1066,7 +1066,7 @@ fn how_things_are_is_said() {
         (
             "half",
             "Connected.",
-            "Now turn it on at the \u{2068}MacBook\u{2069}",
+            "Waits until the \u{2068}MacBook\u{2069} allows it, too",
         ),
         (
             "nothing-on",

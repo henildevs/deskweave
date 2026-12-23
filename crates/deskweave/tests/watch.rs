@@ -452,10 +452,14 @@ fn the_settings_of_this_computer() {
         ..DaemonOptions::default()
     });
     let set = |daemon: &DaemonGuard, args: Value| call(daemon, "settings", args);
-    let first = json!({
+    let mut first = json!({
         "name": "Desk", "look": "system", "folder": "", "paused": false,
-        "startAtLogin": false, "icon": false,
+        "startAtLogin": false,
     });
+    // Only where there is an icon.
+    if cfg!(all(feature = "icon", target_os = "linux")) {
+        first["icon"] = json!(false);
+    }
     assert_eq!(set(&daemon, json!({})), Ok(first.clone()));
     for wrong in [
         json!({ "name": "" }),
@@ -498,10 +502,13 @@ fn the_settings_of_this_computer() {
     daemon.stop();
     let tmp = std::mem::replace(&mut daemon.tmp, DaemonGuard::new_temp());
     let daemon = DaemonGuard::start_in(tmp, as_it_was());
-    let expected = json!({
+    let mut expected = json!({
         "name": "Küche 2", "look": "dark", "folder": "", "paused": false,
-        "startAtLogin": false, "icon": false,
+        "startAtLogin": false,
     });
+    if cfg!(all(feature = "icon", target_os = "linux")) {
+        expected["icon"] = json!(false);
+    }
     assert_eq!(set(&daemon, json!({})), Ok(expected.clone()));
     break_config(&daemon);
     let error = set(&daemon, json!({ "look": "light" })).expect_err("not saved");

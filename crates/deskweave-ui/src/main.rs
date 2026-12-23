@@ -15,6 +15,7 @@ use slint::ComponentHandle;
 use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
@@ -30,10 +31,19 @@ const READ: Duration = Duration::from_secs(1);
 const SEEN: Duration = Duration::from_millis(500);
 /// How long "Forget" can be taken back.
 const TAKE_BACK: Duration = Duration::from_secs(6);
+/// How long it looks for another computer than the one that it shows. All that are there answer in
+/// this time.
+const LOOKS: Duration = Duration::from_secs(4);
+/// How often it asks whether macOS allows it by now, while the window says that it does not.
+const ASK_AGAIN: Duration = Duration::from_secs(2);
 /// How long the text of another device is shown.
 const READABLE: Duration = Duration::from_secs(20);
 /// After a change a link starts again, which takes one to two seconds.
 const LINK_AGAIN: Duration = Duration::from_secs(3);
+
+/// How long a word stands there, and one about something that went wrong.
+const SAID: Duration = Duration::from_secs(10);
+const WARNED: Duration = Duration::from_secs(30);
 
 /// A switch that was pressed.
 struct Busy {
@@ -75,9 +85,18 @@ struct Desk {
     lost: Value,
     /// When the last one was forgotten.
     forgot: Instant,
+    /// When something got another place.
+    moved: Instant,
     /// Forgotten here, but the daemon may not know it yet.
     hidden: Vec<String>,
     bar: Option<Problem>,
+    /// The window has just been opened. That takes a moment, and nobody has pressed anything.
+    opens: bool,
+    /// When it was said. `None`: it stays until somebody has read it.
+    said: Option<(Instant, Duration)>,
+    covered: bool,
+    /// Whose files did not arrive, and when that was said last.
+    failed: HashMap<String, Instant>,
     /// We asked the other computer, not it us.
     asked: bool,
     /// The code that the user said yes to.
@@ -88,6 +107,10 @@ struct Desk {
     ends: Option<Instant>,
     /// Found, but not the one that was looked for.
     skip: Vec<String>,
+    /// It was found, but the user looks for another one.
+    other_than: Option<String>,
+    /// It asks soon whether macOS allows it by now.
+    asks_again: bool,
     /// The transfer that runs, when we first saw it, and how much of it was there then.
     speed: Option<(u64, Instant, f64)>,
     /// What this window sends.
@@ -159,7 +182,15 @@ fn open() -> Result<App, slint::PlatformError> {
         match event {
             WindowEvent::Focused(false) => in_window(Desk::hide),
             // Draws again: "2 minutes ago" may be an hour ago by now.
-            WindowEvent::Focused(true) => in_window(|_| {}),
+            WindowEvent::Focused(true) => in_window(|desk| {
+                // The disk with the folder may be there again.
+                if desk.all["files"]["why"] == "folder_missing" {
+                    desk.look_at("files");
+                }
+                if desk.all["kvm"]["why"] == "no_permission" {
+                    desk.look_at("kvm");
+                }
+            }),
             _ => {}
         }
         EventResult::Propagate
@@ -204,6 +235,7 @@ fn with(change: impl FnOnce(&mut Desk)) {
         if desk.open != was {
             desk.entered(&was);
         }
+        desk.uncover();
         let known = desk.known();
         let view = view(&known, &desk.shown());
         let app = desk.app.upgrade()?;
@@ -330,6 +362,7 @@ impl Desk {
             start,
             all: json!({}),
             away: Some(Away::Starting),
+            opens: true,
             open: Open::Map,
             pending: 0,
             since: Instant::now(),
@@ -343,13 +376,19 @@ impl Desk {
             hidden_texts: 0,
             lost: Value::Null,
             forgot: Instant::now(),
+            moved: Instant::now(),
             hidden: Vec::new(),
             bar: None,
+            said: None,
+            covered: false,
+            failed: HashMap::new(),
             asked: false,
             yes: String::new(),
             turned: Instant::now(),
             ends: None,
             skip: Vec::new(),
+            other_than: None,
+            asks_again: false,
             speed: None,
             sent: Vec::new(),
             #[cfg(test)]
@@ -377,7 +416,12 @@ impl Desk {
             }
             News::Away(away) => self.lose(away),
             News::Answers(answers) => {
-                self.away = None;
+                self.opens = false;
+                if self.away.take().is_some() {
+                    self.unsay();
+                    // The numbers of the transfers may begin again.
+                    self.all["files"] = Value::Null;
+                }
                 let is_first = self.all["devices"].is_null();
                 self.take(answers);
                 // Who has nothing connected yet starts with that.
@@ -401,9 +445,32 @@ impl Desk {
             let rest = sent.rest(transfer.unwrap_or(&Value::Null));
             self.sent.extend(rest);
         }
+        if away != Away::Starting {
+            self.opens = false;
+            self.unsay();
+        }
         self.away = Some(away);
         self.hide();
         self.all["notifications"] = Value::Null;
+    }
+
+    fn starts(&mut self) {
+        self.away = Some(Away::Starting);
+        self.opens = false;
+    }
+
+    /// Asks again, but not for the user: no press waits for it.
+    fn look_at(&self, command: &'static str) {
+        // Nobody waits for it at a window that is put away; it asks when it comes back.
+        let app = self.app.upgrade();
+        if app.is_some_and(|app| !app.window().is_minimized()) {
+            daemon::look(command, |answers| {
+                in_window(|desk| {
+                    desk.take(answers);
+                    desk.follow();
+                });
+            });
+        }
     }
 
     fn take(&mut self, Answers(asked, answers): Answers) {
@@ -415,6 +482,7 @@ impl Desk {
             .map(|d| answers::other(&self.all, &answers::text(&d["id"])))
             .map(|it| (it.id, it.name))
             .collect();
+        let not_got = answers::not_got(&self.all);
         for (command, answer) in answers {
             let is_old = asked < self.since
                 && ["devices", "kvm", "notifications"].contains(&command)
@@ -429,15 +497,24 @@ impl Desk {
         }
         if !id.is_empty() && side(&self.open) && entry(&self.all, &id)["paired"] != true {
             self.open = Open::Map;
-            self.say(w::forgot_us(&was));
+            self.say_for(w::forgot_us(&was), Some(WARNED));
         } else if self.open == Open::Map {
             // Nobody has its page open, but it does not go without a word.
             let is_gone = |(id, _): &&(String, String)| {
                 entry(&self.all, id)["paired"] != true && !self.hidden.contains(id)
             };
             if let Some((_, name)) = paired.iter().find(is_gone) {
-                self.say(w::forgot_us(name));
+                let says = w::forgot_us(name);
+                self.say_for(says, Some(WARNED));
             }
+        }
+        // The switch is in the settings of macOS, and nobody tells when it is turned.
+        if self.all["kvm"]["why"] == "no_permission" && !self.asks_again {
+            self.asks_again = true;
+            later(ASK_AGAIN, |desk| {
+                desk.asks_again = false;
+                desk.look_at("kvm");
+            });
         }
         let running = answers::transfer(&self.all).filter(|t| t["state"] == "running");
         self.speed = running.and_then(|t| {
@@ -446,6 +523,12 @@ impl Desk {
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
         self.sending();
+        if let (Some(old), Some(new)) = (not_got, answers::not_got(&self.all)) {
+            let is_new = |t: &Value| old.iter().all(|old| old["id"] != t["id"]);
+            if let Some(failed) = new.into_iter().find(is_new) {
+                self.not_got(failed);
+            }
+        }
         // Without the switch the daemon forgets the messages, and so does this window.
         let mut messages = self.all["notifications"]["items"].take();
         let is_on = |device: &str| {
@@ -484,7 +567,7 @@ impl Desk {
                 Some("done") if self.bar.is_none() => self.say(w::sent_to(&it)),
                 Some("done") => {}
                 Some("cancelled") if sent.stopped => {}
-                Some("cancelled") => self.say(w::stopped_by(&it)),
+                Some("cancelled") => self.say(w::STOPPED.into()),
                 Some("failed") => {
                     let [why, said] = ["why", "error"].map(|key| answers::text(&transfer[key]));
                     self.explain_files(&why, &said, &sent.files);
@@ -511,8 +594,18 @@ impl Desk {
         self.found(|d| d["why"] == "clock")
     }
 
+    /// Something else stands where `bar` would.
+    fn is_covered(&self) -> bool {
+        self.away.is_some() || self.on_top().is_some()
+    }
+
     /// Who comes along does not take a page away where somebody may be typing.
     fn on_top(&self) -> Option<Problem> {
+        // These have a line of their own.
+        let is_forgotten = matches!(self.undo, Some(Undo::Forgot(_)));
+        if self.all["devices"]["paused"] == true || is_forgotten {
+            return None;
+        }
         let of = match &self.open {
             Open::Pair(Step::Stopped(it, .., Some(_))) => Some(&it.id),
             Open::Pair(_) => return None,
@@ -718,7 +811,7 @@ impl Desk {
                 if desk.since > before && entry(&desk.all, &it.id)["paired"] != true {
                     desk.open = Open::Pair(Differs(it, true));
                 } else {
-                    desk.say(w::DIFFER_UNKNOWN.into());
+                    desk.say_for(w::DIFFER_UNKNOWN.into(), None);
                     desk.open = Open::Map;
                 }
             });
@@ -729,6 +822,13 @@ impl Desk {
         match &self.open {
             Open::Pair(Looking) => {
                 self.press(vec![("refresh", json!({}))], |_, _| {});
+                if let Some(id) = self.other_than.take() {
+                    later(LOOKS, move |desk| {
+                        if desk.turned == turn {
+                            desk.no_other(&id);
+                        }
+                    });
+                }
                 later(Duration::from_secs(20), move |desk| {
                     if desk.turned == turn {
                         let (it, what, why) = (Other::default(), w::NOTHING, w::NOTHING_WHY);
@@ -809,7 +909,9 @@ impl Desk {
     fn explain(&mut self, why: &str, said: &str) {
         let problem = answers::explain(why, said);
         let text = format!("{}. {}", problem.title, problem.text);
-        self.say(text.trim_end().into());
+        // A right that was taken away may come back.
+        let time = (why != "not_saved").then_some(WARNED);
+        self.say_for(text.trim_end().into(), time);
     }
 
     /// The same for files that were sent.
@@ -818,7 +920,7 @@ impl Desk {
         match (why, names.find(|name| said.contains(name))) {
             ("cannot_read", Some(name)) => {
                 let text = w::why(why).map_or("", |why| why.1);
-                self.say(format!("{}. {text}", w::cannot_read(&name)));
+                self.say_for(format!("{}. {text}", w::cannot_read(&name)), Some(WARNED));
             }
             ("no_answer", _) => self.explain("not_fetched", said),
             _ => self.explain(why, said),
@@ -826,10 +928,70 @@ impl Desk {
     }
 
     fn say(&mut self, text: String) {
+        self.say_for(text, Some(SAID));
+    }
+
+    /// Another device can cause this at any time. So it takes no place away from something that went
+    /// wrong, and is not said again while it would still stand there.
+    // ponytail: then it is lost; a queue if somebody misses it.
+    fn not_got(&mut self, failed: Value) {
+        let [from, why, said] = ["device", "why", "error"].map(|key| answers::text(&failed[key]));
+        let last = self.failed.get(&from);
+        let is_wrong = self.bar.is_some() && self.said.is_none_or(|said| said.1 != SAID);
+        // A device that was just forgotten has "Undo" there.
+        let is_forgotten = self.hidden.contains(&from);
+        if is_wrong || is_forgotten || last.is_some_and(|at| at.elapsed() < WARNED) {
+            return;
+        }
+        let mut text = w::not_all_from(&answers::other(&self.all, &from).name);
+        if why != "broken_off" {
+            let why = if why == "no_answer" { "not_got" } else { &why };
+            let problem = answers::explain(why, &said);
+            text = format!("{text} {}. {}", problem.title, problem.text);
+        }
+        self.failed.insert(from, Instant::now());
+        self.say_for(text.trim_end().into(), Some(WARNED));
+    }
+
+    /// What is over with a new state of Deskweave. A warning is not.
+    fn unsay(&mut self) {
+        if self.said.is_some() {
+            self.bar = None;
+        }
+    }
+
+    /// Without a time it stays until it is pressed, and nothing with a time takes its place.
+    fn say_for(&mut self, text: String, time: Option<Duration>) {
+        if time.is_some() && self.bar.is_some() && self.said.is_none() {
+            return;
+        }
         self.bar = Some(Problem {
             press: answers::press(w::OK, Act::None, ""),
             ..bar(text, "", "")
         });
+        self.said = None;
+        if let Some(time) = time {
+            self.unsay_after(time);
+        }
+    }
+
+    fn unsay_after(&mut self, time: Duration) {
+        let said = Some((Instant::now(), time));
+        self.said = said;
+        later(time, move |desk| {
+            if desk.said == said && !desk.is_covered() {
+                desk.bar = None;
+            }
+        });
+    }
+
+    /// Nobody can read a line while something else stands over it: then its time begins again.
+    fn uncover(&mut self) {
+        let covered = self.is_covered();
+        let was = std::mem::replace(&mut self.covered, covered);
+        if let Some((_, time)) = self.said.filter(|_| was && !covered && self.bar.is_some()) {
+            self.unsay_after(time);
+        }
     }
 
     fn act(&mut self, act: Act, of: &str) {
@@ -845,7 +1007,10 @@ impl Desk {
         if self.turned.elapsed() < wait || !still_asked(&self.open, act, of) {
             return;
         }
-        self.bar = None;
+        // Who has not seen it has not answered it.
+        if !self.is_covered() {
+            self.bar = None;
+        }
         match act {
             Act::None if of == "lost" => self.lost = self.all["kvm"]["lastEnd"].clone(),
             Act::None => {}
@@ -928,7 +1093,12 @@ impl Desk {
                     {
                         sent.stopped = true;
                     }
-                    self.set("files", json!({ "cancel": number }));
+                    let steps = vec![("files", json!({ "cancel": number }))];
+                    self.press(steps, |desk, mut said| {
+                        // It ended by itself just before.
+                        said.retain(|said| !matches!(said, Err(no) if no.why == "not_found"));
+                        desk.complain(said);
+                    });
                 }
             }
             Act::Message => {
@@ -975,9 +1145,20 @@ impl Desk {
                 None => {}
             },
             Act::Resume => match of {
-                "start" => drop(self.start.send(())),
+                "start" => {
+                    self.starts();
+                    let _ = self.start.send(());
+                }
                 "restart" => {
-                    self.press(vec![("shutdown", json!({}))], |_, _| {});
+                    self.starts();
+                    self.press(vec![("shutdown", json!({}))], |desk, said| {
+                        // It hangs, so nothing starts either.
+                        if matches!(said.first(), Some(Err(no)) if no.why == "silent") {
+                            // The listener hangs with it otherwise, and never looks again.
+                            daemon::leave();
+                            desk.lose(Away::Silent);
+                        }
+                    });
                     let _ = self.start.send(());
                 }
                 _ => self.set("pause", json!({ "on": false })),
@@ -1125,13 +1306,29 @@ impl Desk {
             self.open = Open::Pair(Step::Found(it.clone()));
             return;
         }
-        if matches!(self.open, Open::Pair(Step::Found(_) | Step::Differs(..))) {
-            self.skip.push(found);
+        let shown = matches!(self.open, Open::Pair(Step::Found(_)));
+        if shown || matches!(self.open, Open::Pair(Step::Differs(..))) {
+            self.skip.push(found.clone());
         }
-        if self.found(|d| !answers::is_phone(d)).is_none() {
-            self.skip.clear();
+        let is_none = |desk: &Desk| desk.found(|d| !answers::is_phone(d)).is_none();
+        if is_none(self) {
+            self.skip.retain(|id| shown && *id == found);
+        }
+        if shown && is_none(self) {
+            // It would be back at once, as if the press had done nothing.
+            self.other_than = Some(found);
         }
         self.open = Open::Pair(Step::Looking);
+    }
+
+    /// Nobody else is there: back to the one that was shown.
+    fn no_other(&mut self, id: &str) {
+        self.skip.clear();
+        let device = entry(&self.all, id);
+        if device["connected"] == true && device["paired"] == false {
+            self.open = Open::Pair(Step::Found(answers::other(&self.all, id)));
+            self.say(w::NO_OTHER.into());
+        }
     }
 
     /// Calls an address.
@@ -1372,6 +1569,13 @@ impl Desk {
             if worked {
                 desk.forget();
                 (desk.undo, desk.map) = (Some(Undo::Moved(what, was)), map);
+                desk.moved = Instant::now();
+                let at = desk.moved;
+                later(TAKE_BACK, move |desk| {
+                    if desk.moved == at {
+                        desk.undo.take_if(|undo| matches!(undo, Undo::Moved(..)));
+                    }
+                });
             }
         });
     }
@@ -1430,7 +1634,7 @@ impl Desk {
             let done = number(&transfer["bytesDone"]);
             let rest = (number(&transfer["bytes"]) - done).max(0.0);
             let time = since.elapsed().as_secs_f64();
-            if done > before && time >= 1.0 {
+            if transfer["bytes"].is_u64() && done > before && time >= 1.0 {
                 sending.how = w::left((rest / (done - before) * time).round() as u64);
             }
             // Of a transfer that this window did not start, only the sums are known.
@@ -1460,27 +1664,29 @@ impl Desk {
             }
         }
         known.undo.clone_from(&self.undo);
+        known.away = !matches!(self.away, None | Some(Away::Starting));
         let version = &self.all["status"]["version"];
         let is_pairing = matches!(self.open, Open::Pair(_));
+        let is_alone = known.paused || matches!(known.undo, Some(Undo::Forgot(_)));
+        let on_top = self.on_top();
         known.bar = match &self.away {
-            Some(Away::Starting) => None,
+            Some(Away::Starting) => (!self.opens).then(|| bar(w::STARTING.into(), "", "")),
             Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
             Some(Away::NotStarted(why)) => {
+                let why = why.split(" (os error").next().unwrap_or_default();
                 let text = format!("{} {why}", w::NOT_STARTED);
                 Some(bar(text.trim_end().into(), w::TRY_AGAIN, "start"))
             }
             Some(Away::Silent) => Some(bar(format!("{}.", w::SILENT), w::TRY_AGAIN, "start")),
             Some(Away::Old) => Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart")),
+            // Somebody waits there. What was said waits under it.
+            None if on_top.is_some() => on_top,
             None if self.bar.is_some() => self.bar.clone(),
             None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
                 Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
             }
-            // These have a line of their own.
-            None if known.paused || matches!(known.undo, Some(Undo::Forgot(_))) => None,
-            None => self.on_top().or_else(|| {
-                known.new_name.as_ref().filter(|_| !is_pairing)?;
-                Some(bar(w::NEW_NAME.into(), w::START_AGAIN, "restart"))
-            }),
+            None if is_alone || is_pairing || known.new_name.is_none() => None,
+            None => Some(bar(w::NEW_NAME.into(), w::START_AGAIN, "restart")),
         };
         // It would break them off.
         if let Some(bar) = known.bar.as_mut().filter(|bar| bar.press.of == "restart")
@@ -2024,6 +2230,8 @@ mod tests {
         ];
         for page in pages {
             desk.open = page.clone();
+            // What was said before does not hide it.
+            desk.say(w::DONE_BUT.into());
             desk.follow();
             assert!(desk.open == page);
             let bar = desk.known().bar.expect("a line on top");
@@ -2133,7 +2341,7 @@ mod tests {
         );
         for (state, text) in [
             ("done", w::sent_to("laptop")),
-            ("cancelled", w::stopped_by("laptop")),
+            ("cancelled", w::STOPPED.into()),
         ] {
             desk.sent = vec![sent(7, false)];
             go(&mut desk, state, 1 << 30);
@@ -2153,6 +2361,166 @@ mod tests {
         let bar = desk.bar.expect("it says so").text;
         assert!(bar.starts_with("It was refused there"));
         assert_eq!(desk.sent.len(), 1, "it can be sent again");
+    }
+
+    #[test]
+    fn files_that_come_in_do_not_fail_without_a_word() {
+        let mut desk = beside();
+        let mut go = |state: &str, why: &str| {
+            let transfer = json!({ "id": 7, "direction": "in", "device": "b", "kind": "file",
+                "state": state, "why": why, "error": "" });
+            let files = json!({ "transfers": [transfer] });
+            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            desk.bar.take().map(|bar| bar.text.to_string())
+        };
+        assert!(go("running", "").is_none() && go("cancelled", "").is_none());
+        assert!(go("running", "").is_none());
+        let says = go("failed", "disk_full").expect("it says so");
+        assert!(says.contains("laptop") && says.contains("The disk is full"));
+        // It may be a device that wants to be a nuisance.
+        for _ in 0..2 {
+            assert!(go("failed", "disk_full").is_none() && go("running", "").is_none());
+        }
+    }
+
+    #[test]
+    fn files_that_fail_at_once_do_not_fail_without_a_word() {
+        let failed = |id: u64| {
+            json!({ "id": id, "direction": "in", "device": "b", "kind": "file",
+                "state": "failed", "why": "disk_full" })
+        };
+        let hear = |desk: &mut Desk, ids: &[u64]| {
+            let transfers: Vec<_> = ids.iter().map(|id| failed(*id)).collect();
+            let files = json!({ "transfers": transfers });
+            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            desk.bar.take().is_some()
+        };
+        let mut desk = beside();
+        assert!(!hear(&mut desk, &[7]), "it was so before the window opened");
+        assert!(hear(&mut desk, &[8, 7]), "it never was seen on its way");
+        desk.failed.clear();
+        assert!(!hear(&mut desk, &[8, 7]), "only once");
+        // What went well gives way, what went wrong does not.
+        desk.say(w::DONE_BUT.into());
+        assert!(hear(&mut desk, &[9]));
+        for (wrong, number) in [("disk_full", 10), ("not_saved", 11)] {
+            desk.failed.clear();
+            desk.explain(wrong, "");
+            hear(&mut desk, &[number]);
+            assert!(desk.failed.is_empty(), "{wrong}");
+        }
+        desk.hidden.push("b".into());
+        assert!(!hear(&mut desk, &[12]), "\"Undo\" stands there");
+        let mut desk = beside();
+        assert!(!hear(&mut desk, &[]) && hear(&mut desk, &[1]), "the first");
+    }
+
+    #[test]
+    fn a_stop_that_comes_too_late_is_no_mistake() {
+        for (why, says) in [("not_found", false), ("silent", true)] {
+            let mut desk = beside();
+            desk.all["files"] = json!({ "transfers": [
+                { "id": 7, "direction": "out", "state": "running", "kind": "file" }
+            ] });
+            desk.act(Act::Stop, "");
+            let (why, text) = (why.into(), String::new());
+            answer(&mut desk, Err(No { why, text }));
+            assert_eq!(desk.bar.is_some(), says);
+        }
+    }
+
+    #[test]
+    fn what_it_says_goes_by_itself() {
+        on_the_clock(beside());
+        let is_there = || DESK.with_borrow(|desk| desk.as_ref().is_some_and(|d| d.bar.is_some()));
+        with(|desk| desk.say(w::DONE_BUT.into()));
+        after(9);
+        assert!(is_there());
+        // The clock of the first one does not end the second.
+        with(|desk| desk.explain("disk_full", ""));
+        after(20);
+        assert!(is_there());
+        after(11);
+        assert!(!is_there());
+        // While somebody asks nobody can read it, so it waits.
+        with(|desk| {
+            desk.explain("disk_full", "");
+            desk.all["devices"]["devices"] = json!([asks("9B4F21C7")]);
+        });
+        after(29);
+        with(|desk| desk.all["devices"]["devices"] = json!([]));
+        after(29);
+        assert!(is_there(), "the whole time begins when it can be read");
+        with(|desk| desk.all["devices"]["devices"] = json!([asks("9B4F21C7")]));
+        after(31);
+        assert!(is_there());
+        with(|desk| desk.act(Act::Look, "asks"));
+        assert!(is_there(), "looking at who asks does not answer it");
+        with(|desk| {
+            desk.open = Open::Map;
+            desk.all["devices"]["devices"] = json!([]);
+        });
+        after(31);
+        assert!(!is_there());
+    }
+
+    #[test]
+    fn a_warning_stays_until_it_is_read() {
+        on_the_clock(beside());
+        let says = || DESK.with_borrow(|desk| desk.as_ref().and_then(|d| d.known().bar));
+        let unknown = |desk: &mut Desk| {
+            // They differ, and the daemon ends before it has said that it refused.
+            desk.open = Open::Pair(Step::Differs(other_one(), false));
+            let was = Open::Pair(Step::Code(other_one(), "9B4F".into(), "21C7".into()));
+            desk.entered(&was);
+            let (why, text) = ("gone".into(), String::new());
+            answer(desk, Err(No { why, text }));
+        };
+        let not_saved = |desk: &mut Desk| desk.explain("not_saved", "");
+        for warn in [unknown as fn(&mut Desk), not_saved] {
+            with(warn);
+            let warning = says().expect("a warning").text;
+            with(|desk| desk.lose(Away::Stopped));
+            assert_eq!(says().expect("another line").text, w::NOT_RUNNING);
+            with(|desk| {
+                desk.act(Act::Resume, "start");
+                assert_eq!(desk.known().bar.expect("a line").text, w::STARTING);
+                desk.say(w::DONE_BUT.into());
+                desk.away = None;
+                desk.unsay();
+            });
+            after(60);
+            assert_eq!(says().expect("still there").text, warning);
+            with(|desk| desk.act(Act::None, ""));
+            assert!(says().is_none());
+        }
+    }
+
+    #[test]
+    fn a_press_that_starts_it_is_seen() {
+        let says = |desk: &Desk| desk.known().bar.map(|bar| bar.text.to_string());
+        let mut desk = Desk::new(slint::Weak::default(), channel().0);
+        desk.lose(Away::Starting);
+        assert_eq!(says(&desk), None, "the window has just been opened");
+        for away in [Away::Stopped, Away::Silent, Away::NotStarted(String::new())] {
+            desk.lose(away.clone());
+            let was = says(&desk);
+            desk.act(Act::Resume, "start");
+            assert_eq!(says(&desk).as_deref(), Some(w::STARTING));
+            desk.lose(away);
+            assert_eq!(says(&desk), was);
+        }
+        // The old one ends, and another one starts.
+        desk.act(Act::Resume, "restart");
+        assert_eq!(says(&desk).as_deref(), Some(w::STARTING));
+        desk.lose(Away::Stopped);
+        desk.lose(Away::Starting);
+        assert_eq!(says(&desk).as_deref(), Some(w::STARTING));
+        desk.act(Act::Settings, "");
+        assert_eq!(says(&desk).as_deref(), Some(w::STARTING), "it still does");
+        let (why, text) = ("silent".into(), String::new());
+        answer(&mut desk, Err(No { why, text }));
+        assert!(desk.away == Some(Away::Silent));
     }
 
     #[test]
@@ -2546,12 +2914,13 @@ mod tests {
         let mut desk = desk(Step::Looking, device);
         desk.open = Open::Device("b".into());
         let end = |at: u64| json!({ "lastEnd": { "why": "lost", "device": "b", "at": at } });
-        desk.all["kvm"] = end(1);
+        let now = UNIX_EPOCH.elapsed().expect("a clock").as_secs();
+        desk.all["kvm"] = end(now - 1);
         let problem = |desk: &Desk| desk.known().devices[0].problem.clone();
         let press = problem(&desk).expect("it was lost").press;
         desk.act(press.act, &press.of);
         assert!(problem(&desk).is_none());
-        desk.all["kvm"] = end(2);
+        desk.all["kvm"] = end(now);
         assert!(problem(&desk).is_some());
     }
 
@@ -2653,6 +3022,20 @@ mod tests {
             desk.follow();
             assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == id));
         }
+        // One goes. The other one does not come back at once: it was not the right one.
+        let devices = desk.all["devices"]["devices"].as_array_mut();
+        devices.expect("a list").retain(|d| d["id"] != "a");
+        desk.look("b".into(), "");
+        desk.follow();
+        assert!(desk.open == Open::Pair(Step::Looking));
+        assert_eq!(desk.other_than.as_deref(), Some("b"));
+        desk.no_other("b");
+        assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == "b"));
+        assert_eq!(desk.known().bar.expect("a word").text, w::NO_OTHER);
+        // It went meanwhile: nothing is shown that is not there.
+        desk.open = Open::Pair(Step::Looking);
+        desk.no_other("a");
+        assert!(desk.open == Open::Pair(Step::Looking));
     }
 
     /// The link starts again after a change; until then nothing flickers.

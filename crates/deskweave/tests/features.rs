@@ -288,6 +288,9 @@ fn a_policy_locks_features_off() {
     }
     let (_, list) = cli(&d, "features");
     assert!(list.starts_with("clipboard     (locked off)\n"), "{list}");
+    // No switch for what cannot be turned on.
+    let settings = d.ipc_call("settings", Map::new()).result.expect("settings");
+    assert_eq!(settings["icon"], Value::Null, "{settings}");
     let refusal = d.ipc_call("files", Map::new()).error.expect("an error");
     assert_eq!(refusal.why.as_deref(), Some("policy_locked"));
     let (_, list) = cli(&d, &format!("allow {ID}"));
@@ -441,7 +444,12 @@ fn starting_at_login_is_one_file_that_the_command_reads_back() {
     };
     let answer = set("startAtLogin", json!(true)).result.expect("settings");
     assert_eq!(answer["startAtLogin"], true);
-    assert_eq!(answer["icon"], false, "as the test's daemon has it");
+    // A switch only where there is an icon; the test's daemon has it off.
+    let has_icon = cfg!(all(feature = "icon", target_os = "linux"));
+    assert_eq!(
+        answer["icon"],
+        if has_icon { json!(false) } else { Value::Null }
+    );
     assert!(file.exists());
     let icon = set("icon", json!(true));
     if cfg!(all(feature = "icon", target_os = "linux")) {

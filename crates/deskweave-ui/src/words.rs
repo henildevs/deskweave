@@ -32,6 +32,7 @@ pub const FOUND: &str = "Found in your network.";
 pub const CONNECT: &str = "Connect";
 pub const SEE_IT: &str = "Look";
 pub const LOOK_AGAIN: &str = "Look again";
+pub const NO_OTHER: &str = "No other computer found. Is Deskweave open there?";
 pub const SAME_CODE: &str = "Do both show this code?";
 pub const YES_SAME: &str = "Yes, the same";
 pub const NO: &str = "No";
@@ -220,6 +221,8 @@ pub fn the(name: &str) -> String {
 pub const JUST_CONNECTED: &str = "Connected.";
 pub const NOTHING_ON: &str = "Connected. Turn on what you want to use.";
 pub const DRAG_IT: &str = "Connected. Drag it to its place to use your mouse on it.";
+/// This computer cannot control others, so places are given over there.
+pub const PLACE_THERE: &str = "Connected. To use its mouse here, give this computer a place there.";
 pub const OFF_THERE: &str = "Waits until you turn Deskweave on again.";
 pub const GETS: &str = "Gets your files.";
 pub const GIVES: &str = "Sends you files.";
@@ -243,7 +246,7 @@ pub fn come_back(edge: &str) -> String {
     format!("Go {edge} to come back")
 }
 pub fn on_there(it: &str) -> String {
-    format!("Now turn it on at {}", the(it))
+    format!("Waits until {} allows it, too", the(it))
 }
 pub fn not_here(last: &str) -> String {
     let when = if last.is_empty() {
@@ -307,12 +310,10 @@ pub fn cannot_read(name: &str) -> String {
 pub fn sent_to(it: &str) -> String {
     format!("Sent to {}.", the(it))
 }
-pub fn stopped_by(it: &str) -> String {
-    format!(
-        "{} stopped it. Not everything has arrived.",
-        start(&the(it))
-    )
+pub fn not_all_from(it: &str) -> String {
+    format!("Not everything from {} has arrived.", the(it))
 }
+pub const STOPPED: &str = "Stopped. Not everything has arrived.";
 
 /// Name and line of a choice. `None`: this version does not know the word.
 pub fn choice(
@@ -353,6 +354,7 @@ pub const NOT_RUNNING: &str = "Deskweave does not run. Nothing is shared.";
 pub const START: &str = "Start it";
 pub const SILENT: &str = "Deskweave does not answer";
 pub const NOT_BESIDE: &str = "The program deskweaved does not lie beside this one.";
+pub const STARTING: &str = "Deskweave is starting.";
 pub const NOT_STARTED: &str = "Deskweave could not be started.";
 pub const OTHER_VERSION: &str = "Another version of Deskweave still runs.";
 pub const START_AGAIN: &str = "Start again";
@@ -365,7 +367,12 @@ pub const LOCKED_WHY: &str = "Scroll Lock is on. Press it again to go on.";
 pub const LOST: &str = "The connection was lost";
 pub const LOST_WHY: &str = "Your pointer was there. It is back here.";
 pub const DRIVEN: &str = "It uses this computer now";
-pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
+// ponytail: a Mac cannot see its own mouse yet; one text again when it can (04c, part 2).
+pub const DRIVEN_WHY: &str = if cfg!(target_os = "macos") {
+    "It goes back where it came in, with the mouse of the other computer."
+} else {
+    "Move your own mouse to take it back."
+};
 pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";
 
 pub fn forgot_us(it: &str) -> String {
@@ -394,10 +401,26 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "no_permission" => (
             "macOS has to allow it",
-            "In the System Settings, under Privacy and Security, Accessibility, turn on deskweaved. \
-             If you started Deskweave in the Terminal, turn on the Terminal. Then press Try again.",
+            "In the System Settings, under Privacy and Security, Accessibility, turn on Deskweave. \
+             If you started it in the Terminal, turn on the Terminal.",
         ),
-        "not_possible" => ("Not possible on this desktop", ""),
+        "not_possible" => (
+            "Not possible on this desktop",
+            "It does not offer what Deskweave needs, or it was not ready yet.",
+        ),
+        "bad_name" => (
+            "This name does not work",
+            "It has 1 to 32 letters or digits, and none of \" ' , ; : . ! ? ( ) [ ] < >",
+        ),
+        "bad_place" => (
+            "It cannot start by itself from where it is",
+            if cfg!(target_os = "macos") {
+                "Move Deskweave to Applications, and open it there."
+            } else {
+                "Move the folder of Deskweave to a place that stays, without special characters \
+                 in its path, and open it there."
+            },
+        ),
         "policy_locked" => ("Your administrator turned this off", ""),
         "policy_unreadable" => (
             "Everything is off",
@@ -418,6 +441,11 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "not_fetched" => (
             "The files were not fetched",
             "A firewall on this computer may block Deskweave.",
+        ),
+        // The same for files that come in.
+        "not_got" => (
+            "The files could not be fetched",
+            "A firewall on the other computer may block Deskweave.",
         ),
         "left_out" => ("Some files were left out", ""),
         "peer_refused" => ("It was refused there", "Allow it there too."),

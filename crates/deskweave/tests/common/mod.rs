@@ -167,6 +167,7 @@ impl DaemonGuard {
             .all(|test| std::env::var_os(test).is_none())
         {
             cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+            cmd.env("DESKWEAVE_TEST_NO_CLIPBOARD", "1");
         }
 
         if opts.discovery_targets_unset {

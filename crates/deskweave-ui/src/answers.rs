@@ -156,7 +156,7 @@ pub fn place(all: &Value, id: &str) -> Place {
 }
 
 /// The one thing to say about a device, the most important first.
-fn problem(all: &Value, device: &Value) -> Option<Problem> {
+fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     let (kvm, id) = (&all["kvm"], &device["id"]);
     let say = |title: &str, text: &str| Problem {
         title: title.into(),
@@ -168,8 +168,8 @@ fn problem(all: &Value, device: &Value) -> Option<Problem> {
         let mut problem = explain(&text(reason), &text(text_of));
         let button = match reason.as_str() {
             Some("portal_refused") => w::ASK_AGAIN,
-            Some("no_permission") => w::TRY_AGAIN,
-            _ => return problem,
+            Some("portal_asks") => return problem,
+            _ => w::TRY_AGAIN,
         };
         problem.press = press(button, Act::Choice, &format!("{word} again"));
         problem
@@ -197,14 +197,19 @@ fn problem(all: &Value, device: &Value) -> Option<Problem> {
     if is_on(device, "be-controlled") && (is_text(&kvm["why"]) || is_text(&kvm["reason"])) {
         return Some(ask("be-controlled", &kvm["why"], &kvm["reason"]));
     }
-    if is_on(device, "clipboard") && is_text(&all["clipboard"]["why"]) {
-        return Some(explain(&text(&all["clipboard"]["why"]), ""));
+    let copies = &all["clipboard"];
+    // An image that did not arrive is said only of the device where it was lost.
+    let is_its = copies["why"] != "image_failed" || list(&copies["notesOf"]).any(|of| of == id);
+    if is_on(device, "clipboard") && is_text(&copies["why"]) && is_its {
+        return Some(explain(&text(&copies["why"]), ""));
     }
     if is_on(device, "files") && is_text(&all["files"]["why"]) {
         return Some(explain(&text(&all["files"]["why"]), ""));
     }
     // Nothing has to be done about this one, so it comes last and can be put away.
-    let lost = kvm["lastEnd"]["why"] == "lost" && kvm["lastEnd"]["device"] == *id;
+    let (end, a_while) = (&kvm["lastEnd"], 10 * 60);
+    let is_new = end["at"].as_u64().is_some_and(|at| at + a_while > now);
+    let lost = end["why"] == "lost" && end["device"] == *id && is_new;
     (lost && is_on(device, "control")).then(|| Problem {
         press: press(w::OK, Act::None, "lost"),
         ..say(w::LOST, w::LOST_WHY)
@@ -215,7 +220,10 @@ fn problem(all: &Value, device: &Value) -> Option<Problem> {
 pub fn explain(why: &str, said: &str) -> Problem {
     let (title, text) = w::why(why).unwrap_or((w::DID_NOT_WORK, said));
     // Some sentences of the daemon are for a terminal, and some come from the system.
-    let is_plain = !said.contains("deskweave ") && !said.contains("os error");
+    // In quotes stands what only a program needs, or the name of a file.
+    let is_plain = !["deskweave ", "os error", "'"]
+        .iter()
+        .any(|no| said.contains(no));
     let text = match text {
         "" if is_plain => said,
         _ if text == said && !is_plain => "",
@@ -261,6 +269,14 @@ pub fn transfer_of<'a>(all: &'a Value, number: &Value) -> Option<&'a Value> {
 pub fn is_moving(all: &Value) -> bool {
     let moves = |t: &Value| t["state"] == "running" || t["state"] == "waiting";
     list(&all["files"]["transfers"]).any(moves)
+}
+
+/// The files that did not arrive. `None`: nothing is known of any yet.
+pub fn not_got(all: &Value) -> Option<Vec<Value>> {
+    let failed =
+        |t: &&Value| t["direction"] == "in" && t["kind"] == "file" && t["state"] == "failed";
+    let transfers = all["files"]["transfers"].as_array()?;
+    Some(transfers.iter().filter(failed).cloned().collect())
 }
 
 /// The last files that came from a device, the newest first.
@@ -364,7 +380,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             emergency: ended["why"] == "emergency"
                 && ended["device"] == id
                 && !is_on(device, "control"),
-            problem: problem(all, device),
+            problem: problem(all, device, now),
             message: message(all, |m| m["device"] == id),
             // Without the switch the daemon does not say it either.
             copied: if is_paused || !is_on(device, "clipboard") {
@@ -392,6 +408,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             Some(port) if !address.is_empty() => format!("{address}:{port}"),
             _ => address,
         },
+        no_files: !all["files"].is_object(),
         folder: first_of([&settings["folder"], &all["files"]["folder"]]),
         theme: LOOKS
             .iter()
@@ -407,15 +424,19 @@ pub fn known(all: &Value, now: u64) -> Known {
         },
         devices: devices.collect(),
         sending: transfer(all).map(|t| {
+            // How much comes is not always known: then only how much is there.
             let (all, done) = (t["bytes"].as_f64(), t["bytesDone"].as_f64());
-            let bytes = t["bytes"].as_u64().unwrap_or(0);
+            let bytes = t["bytes"].as_u64().or(t["bytesDone"].as_u64());
+            let bytes = bytes.unwrap_or(0);
             let [files, done_files] =
                 ["files", "filesDone"].map(|key| t[key].as_u64().unwrap_or(0));
             Sending {
                 to: text(&t["device"]),
                 files: vec![(w::one_of(&text(&t["name"]), done_files + 1, files), bytes)],
                 incoming: t["direction"] == "in",
-                part: (done.unwrap_or(0.0) / all.unwrap_or(0.0).max(1.0)) as f32,
+                part: all
+                    .map_or(0.0, |all| done.unwrap_or(0.0) / all.max(1.0))
+                    .min(1.0) as f32,
                 how: match t["state"] == "waiting" {
                     true => w::IS_WAITING.into(),
                     false => w::IS_MOVING.into(),
@@ -663,9 +684,10 @@ mod tests {
             ("portal_asks", ""),
             ("portal_refused", w::ASK_AGAIN),
             ("no_permission", w::TRY_AGAIN),
-            ("not_possible", ""),
+            ("not_possible", w::TRY_AGAIN),
+            ("something_new", w::TRY_AGAIN),
         ] {
-            let title = w::why(why).expect("a known word").0;
+            let title = w::why(why).map_or(w::DID_NOT_WORK, |why| why.0);
             let mut capture = all();
             capture["kvm"]["captureWhy"] = json!(why);
             capture["kvm"]["captureReason"] = json!("a sentence for the terminal");
@@ -766,7 +788,34 @@ mod tests {
         all["files"]["why"] = json!("folder_missing");
         assert_eq!(wrong(&all).0, w::why("folder_missing").expect("known").0);
         all["clipboard"]["why"] = json!("image_failed");
-        assert_eq!(wrong(&all).0, w::why("image_failed").expect("known").0);
+        for (of, why) in [("phone", "folder_missing"), ("mac", "image_failed")] {
+            all["clipboard"]["notesOf"] = json!([of]);
+            assert_eq!(wrong(&all).0, w::why(why).expect("known").0);
+        }
+        all["clipboard"] = json!({ "why": "not_possible" });
+        assert_eq!(wrong(&all).0, w::why("not_possible").expect("known").0);
+    }
+
+    #[test]
+    fn a_connection_that_was_lost_long_ago_is_no_news() {
+        let mut all = all();
+        for (ago, title) in [(60, w::LOST), (3600, "")] {
+            all["kvm"]["lastEnd"] = json!({ "why": "lost", "device": "mac", "at": NOW - ago });
+            assert_eq!(wrong(&all).0, title);
+        }
+    }
+
+    #[test]
+    fn how_much_comes_is_not_always_known() {
+        let mut all = all();
+        all["files"]["transfers"] = json!([
+            { "id": 4, "direction": "in", "state": "running", "kind": "file", "device": "mac",
+              "name": "a", "bytes": null, "bytesDone": 5000 },
+        ]);
+        let file = &side(&all, "mac").files[0];
+        assert_eq!((&*file.size, file.part), ("5 KB", 0.0));
+        all["files"]["transfers"][0]["bytes"] = json!(4000);
+        assert_eq!(side(&all, "mac").files[0].part, 1.0);
     }
 
     #[test]
@@ -832,7 +881,7 @@ mod tests {
     fn every_why() {
         for why in
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
-            not_possible policy_locked policy_unreadable paused disk_full folder_missing is_folder \
+            not_possible bad_name bad_place not_got policy_locked policy_unreadable paused disk_full folder_missing is_folder \
             cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()
         {
@@ -843,13 +892,14 @@ mod tests {
             (&*problem.title, &*problem.text),
             (w::DID_NOT_WORK, "a sentence")
         );
-        assert_eq!(explain("not_possible", "a sentence").text, "a sentence");
+        assert_eq!(explain("left_out", "a sentence").text, "a sentence");
         for said in [
             "it works after:  deskweave pause off",
             "Broken pipe (os error 32)",
+            "'a.zip': control link closed",
         ] {
             assert_eq!(explain("something_new", said).text, "");
-            assert_eq!(explain("not_possible", said).text, "");
+            assert_eq!(explain("left_out", said).text, "");
         }
     }
 

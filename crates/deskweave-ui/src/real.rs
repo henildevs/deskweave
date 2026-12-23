@@ -176,6 +176,14 @@ fn one() {
         press(Act::Look, "");
         until("found", |d| matches!(step(&d.open), Step::Found(_)));
 
+        // It is the only one, so looking for another one takes its time, and then says so.
+        press(Act::Look, "");
+        until("it looks", |d| matches!(step(&d.open), Step::Looking));
+        until("no other one", |d| {
+            matches!(step(&d.open), Step::Found(_))
+                && d.known().bar.is_some_and(|bar| bar.text == w::NO_OTHER)
+        });
+
         // The other one says yes first, but here the codes differ.
         press(Act::Connect, "");
         tell("code 1", &code());
@@ -384,8 +392,13 @@ fn one() {
         until("forgotten", |d| d.it().is_none() && d.open == Open::Map);
         press(Act::Undo, "");
         until("taken back", |d| d.it().is_some());
+        press(Act::Open, &id);
+        press(Act::Edit, "");
+        press(Act::Place, "2");
+        until("moved once more", |d| d.undo.is_some());
         sleep(TAKE_BACK + Duration::from_millis(500));
         assert!(look(|d| d.it().is_some()), "it is still there");
+        assert!(look(|d| d.undo.is_none()), "the word about the move went");
         press(Act::Open, &id);
         press(Act::Forget, "");
         press(Act::ForgetNow, "");
