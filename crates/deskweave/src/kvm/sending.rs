@@ -129,6 +129,10 @@ impl KvmManager {
             log::warn!("kvm: unknown crossModifier {:?}", config.cross_modifier);
             CrossModifier::None
         });
+        // Turned on again: that the keys once ended it is over.
+        if config.send && !self.sending.config.send && self.sending.last_end["why"] == "emergency" {
+            self.sending.last_end = Value::Null;
+        }
         if config != self.sending.config {
             self.sending.crossing = Crossing::new(modifier);
         }
@@ -1003,6 +1007,11 @@ mod tests {
         let told = Rc::clone(&h.rig.mgr.emergency);
         let told = tokio::time::timeout(Duration::from_secs(1), told.notified());
         told.await.expect("the daemon is told, to save it");
+        // Turned on again, it is over.
+        let mut config = h.rig.mgr.sending.config.clone();
+        config.send = true;
+        h.rig.mgr.configure_sending(config).await;
+        assert_eq!(h.last_end(), Value::Null);
     }
 
     #[tokio::test]

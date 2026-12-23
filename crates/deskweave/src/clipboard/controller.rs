@@ -168,6 +168,7 @@ impl ClipboardController {
         self.drop_notes(registry);
         let sync = self.sync.borrow();
         obj["notes"] = json!(sync.notes.values().collect::<Vec<_>>());
+        obj["notesOf"] = json!(sync.notes.keys().collect::<Vec<_>>());
         if cfg.sync && backend == "none" {
             obj["why"] = json!("not_possible");
         } else if !sync.notes.is_empty() {
@@ -297,7 +298,11 @@ impl ClipboardController {
     fn handle_event(&self, ev: ClipboardEvent, link_ctx: &Rc<LinkContext>) {
         match ev {
             ClipboardEvent::Incoming { device_id, content } => {
-                let to_set = self.sync.borrow_mut().on_remote(&content);
+                let mut sync = self.sync.borrow_mut();
+                // It works again, and the image that did not arrive is no longer the last copy.
+                sync.note(&device_id, None);
+                let to_set = sync.on_remote(&content);
+                drop(sync);
                 if let Some(text) = to_set {
                     self.send_to_backend(device_id, text);
                 }
@@ -338,6 +343,7 @@ impl ClipboardController {
                 let cmd_tx = self.cmd_tx.borrow().clone();
                 let name = device_name(link_ctx, &device_id);
                 let id = device_id.clone();
+                let copies = self.sync.borrow().copies();
                 let fetch = self.transfers.spawn(async move {
                     let bytes = match payload::fetch(
                         client_cfg, peer_ip, &cert_der, &packet, max_bytes, &limits,
@@ -347,7 +353,8 @@ impl ClipboardController {
                         Ok(b) => b,
                         Err(e) => {
                             debug!("clipboard: image fetch from {device_id} failed: {e}");
-                            if matches!(e, PayloadError::NoAnswer) {
+                            let is_last = sync.borrow().copies() == copies;
+                            if matches!(e, PayloadError::NoAnswer) && is_last {
                                 let note = format!(
                                     "{name} sent an image, but this computer could not get it. A \
                                      firewall on {name} may block deskweaved."
@@ -411,6 +418,7 @@ fn handle_local_change(
             .borrow_mut()
             .on_local_change(&text, change.concealed, packet::now_millis());
         if let Some(pkt) = pkt {
+            sync.borrow_mut().forget_notes();
             let sent = link_ctx.registry.borrow().send_to_capable_peers(&pkt);
             clipboard::log_sent(text.len(), &sent);
         }
@@ -419,6 +427,8 @@ fn handle_local_change(
             sync.borrow_mut()
                 .on_local_image(&png, change.concealed, packet::now_millis());
         if let Some((pkt, bytes)) = offered {
+            sync.borrow_mut().forget_notes();
+            let copies = sync.borrow().copies();
             let peers = link_ctx
                 .registry
                 .borrow()
@@ -428,7 +438,6 @@ fn handle_local_change(
                 let ps = Rc::clone(payload_state);
                 let pkt_clone = pkt.clone();
                 let bytes_clone = Rc::clone(&bytes);
-                let offered = Rc::clone(&bytes);
                 let byte_len = bytes.len();
                 let (sync, name) = (Rc::clone(sync), device_name(link_ctx, &peer_id));
                 transfers.spawn(async move {
@@ -442,8 +451,8 @@ fn handle_local_change(
                             sync.borrow_mut().note(&peer_id, None);
                             clipboard::log_sent_image(byte_len, &[peer_id]);
                         }
-                        // A newer image may have arrived meanwhile.
-                        Err(PayloadError::Timeout) if sync.borrow().is_last_image(&offered) => {
+                        // Something newer may have been copied or arrived meanwhile.
+                        Err(PayloadError::Timeout) if sync.borrow().copies() == copies => {
                             info!("clipboard: {peer_id} did not fetch an image");
                             let note = format!(
                                 "{name} did not fetch the last image. A firewall on this computer \

@@ -689,6 +689,42 @@ fn everything_stands_where_it_says() {
     }
 }
 
+/// A Mac cannot control others yet, and without Deskweave nothing can be saved.
+#[test]
+fn where_no_place_can_be_given_nothing_is_pulled_and_there_is_no_plus() {
+    let (known, open) = made_up::situation("map-2").unwrap();
+    let icons = [true, false].map(|can| {
+        let c = open_this("map-2", &known, &open, Theme::Light, (1060, 640));
+        let mut view = view(&known, &open);
+        (view.can_place, view.can_add) = (can, can);
+        show(&c.app, view);
+        let screens: Vec<_> = c.by_id("Standing::glass").iter().map(Rect::of).collect();
+        let (me, other) = (screens[0].middle(), screens[1].middle());
+        // To the other side of this computer.
+        let to = LogicalPosition::new(2.0 * me.x - other.x, 2.0 * me.y - other.y);
+        let button = Left;
+        c.point(other);
+        c.send(WindowEvent::PointerPressed {
+            position: other,
+            button,
+        });
+        for step in 1..=10u8 {
+            let part = f32::from(step) / 10.0;
+            let (x, y) = (to.x - other.x, to.y - other.y);
+            c.point(LogicalPosition::new(other.x + x * part, other.y + y * part));
+        }
+        c.send(WindowEvent::PointerReleased {
+            position: to,
+            button,
+        });
+        let sides = ["Left", "Right", "Above", "Below"];
+        let is_place = |heard: &String| sides.iter().any(|side| heard.ends_with(side));
+        assert_eq!(c.heard.take().iter().any(is_place), can);
+        c.any("IconButton").len()
+    });
+    assert_eq!(icons[0], icons[1] + 1);
+}
+
 #[test]
 fn a_dot_says_who_is_here() {
     for theme in [Theme::Light, Theme::Dark] {
@@ -1066,7 +1102,7 @@ fn how_things_are_is_said() {
         (
             "half",
             "Connected.",
-            "Now turn it on at the \u{2068}MacBook\u{2069}",
+            "Waits until the \u{2068}MacBook\u{2069} allows it, too",
         ),
         (
             "nothing-on",
