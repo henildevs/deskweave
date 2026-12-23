@@ -21,9 +21,15 @@ something") instead of deciding.
 - **Port the tests.** Each plan lists TwinDesk test files. For every test case in them (every
   `assert`, block or `test(...)`), either write an equivalent Rust test, or mark it not
   applicable with a one-line reason. Put the full mapping in the PR body (see the template).
-- You may copy or translate TwinDesk code (GPL-3.0-only, same as ours). When you do, put this
-  line under the SPDX header of the file:
+- **Write your own code.** Take from TwinDesk what a feature does: behaviour, edge cases, limits. Do
+  not copy, translate or reword its code, comments or tables, and design the structure yourself.
+  Take key codes, formats and protocols from their official documents. The project must become free
+  of the GPL (issue #59).
+- If a part still follows TwinDesk's code closely, say so in the PR, and put this line under the
+  SPDX header of the file:
   `// Derived from TwinDesk (GPL-3.0-only) @ <short sha>: <path>[, <path>]`
+  Never remove such a line without a rewrite.
+- Copy no code from other GPL projects, and add no dependency under the GPL.
 - TwinDesk features the plan does not ask for are out of scope, however easy they look.
 
 ## Hard rules
