@@ -104,7 +104,11 @@ pub(crate) static FEATURES: &[Feature] = &[
         built: cfg!(feature = "files"),
         global: false,
         needs: &[],
-        incoming: &[packet::TYPE_SHARE, packet::TYPE_SHARE_UPDATE],
+        incoming: &[
+            packet::TYPE_SHARE,
+            packet::TYPE_SHARE_UPDATE,
+            packet::TYPE_FOLDER,
+        ],
         outgoing: &[],
         switch: |c| &mut c.files.receive,
     },
@@ -115,7 +119,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         global: false,
         needs: &[],
         incoming: &[],
-        outgoing: &[packet::TYPE_SHARE],
+        outgoing: &[packet::TYPE_SHARE, packet::TYPE_FOLDER],
         switch: |c| &mut c.files.send,
     },
     Feature {
@@ -178,7 +182,7 @@ pub const WORDS: &[Word] = &[
     },
     Word {
         word: "files",
-        text: "send it files and links, and receive them",
+        text: "send it files, folders and links, and receive them",
         features: &[FILES_RECEIVE, FILES_SEND],
         not_for: &[],
     },
@@ -701,7 +705,12 @@ mod tests {
         assert!(!f.may_receive(b, "kdeconnect.runcommand") && !f.may_send(b, "kdeconnect.sms"));
         assert_eq!(
             f.capabilities(Some(a)).incoming,
-            [packet::TYPE_PING, share, packet::TYPE_SHARE_UPDATE]
+            [
+                packet::TYPE_PING,
+                share,
+                packet::TYPE_SHARE_UPDATE,
+                packet::TYPE_FOLDER
+            ]
         );
         assert_eq!(f.capabilities(Some(a)).outgoing, [packet::TYPE_PING]);
         let nobody = f.capabilities(None);
@@ -855,8 +864,9 @@ mod tests {
         let mut outgoing = incoming.clone();
         if cfg!(feature = "files") {
             let share = "kdeconnect.share.request";
-            outgoing.push(share);
-            incoming.extend([share, "kdeconnect.share.request.update"]);
+            let folder = "deskweave.files.folder";
+            outgoing.extend([share, folder]);
+            incoming.extend([share, "kdeconnect.share.request.update", folder]);
         }
         let drive = [
             "deskweave.kvm.enter",

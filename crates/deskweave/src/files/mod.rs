@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Files, links and texts from and to paired devices (`kdeconnect.share.request`). Nothing that
-//! arrives is ever opened. This is the list of transfers, and receiving; `send.rs` is sending.
+//! Files, links and texts from and to paired devices (`kdeconnect.share.request`), and whole folders
+//! (`deskweave.files.folder`). Nothing that arrives is ever opened. This is the list of transfers, and
+//! receiving; `send.rs` is sending.
 
+mod dir;
 pub mod disk;
+mod folder;
 #[cfg(target_os = "linux")]
 mod menus;
 pub mod name;
@@ -22,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 use deskweave_core::ipc::ErrorCode;
 use log::{debug, info, warn};
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -39,7 +42,8 @@ use crate::packet::{self, Packet};
 use crate::payload::{self, PayloadError, PayloadLimits};
 #[cfg(target_os = "linux")]
 use crate::trust::TrustedDevice;
-use disk::Partial;
+use disk::{Partial, Tree};
+use folder::is_too_big;
 
 const BUFFER_BYTES: usize = 256 * 1024;
 /// TwinDesk's `FILE_MAX_BYTES`.
@@ -53,6 +57,11 @@ const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_URL_BYTES: usize = 8 * 1024;
 /// A batch ends when its next file does not come for this long.
 const BATCH_GAP: Duration = Duration::from_secs(10);
+/// How long a device may take nothing while a folder is sent, and until it has saved it. A slow stick
+/// there needs long for many small files, and until then nothing more fits into the connection.
+const FOLDER_WAIT: Duration = Duration::from_secs(5 * 60);
+/// While a device works on a folder, it says so this many times in that time: every 10 s.
+const BUSY_PER_WAIT: u32 = 30;
 /// How long turning off, or the end of the program, waits for the disk.
 const OFF_WAIT: Duration = Duration::from_secs(2);
 const EXIT_WAIT: Duration = Duration::from_secs(1);
@@ -85,12 +94,14 @@ impl<T> Drop for Task<T> {
 
 type Connection = Task<Result<TlsStream<TcpStream>, PayloadError>>;
 
-/// An announced file that waits for its turn.
+/// An announced file or folder that waits for its turn.
 struct Entry {
     transfer: u64,
     name: String,
-    /// `None`: unknown.
+    /// `None`: unknown, always so for a folder.
     size: Option<u64>,
+    /// It is a folder. How many files and folders are in it, and their bytes, says the sender.
+    folder: Option<(u64, u64)>,
     port: Option<u16>,
     peer_ip: IpAddr,
     modified: Option<SystemTime>,
@@ -129,6 +140,12 @@ impl Progress {
     }
 }
 
+/// A file or folder that is written to the disk.
+enum Arriving {
+    File(Partial),
+    Folder(Tree),
+}
+
 struct Received {
     path: PathBuf,
     bytes: u64,
@@ -155,6 +172,8 @@ struct Batch {
     received: VecDeque<Received>,
     /// Files that found no room in the queue.
     left_out: u64,
+    /// What is in a sent folder, but cannot be sent: links, pipes, what went away meanwhile.
+    skipped: u64,
     /// When the last file ended, or the batch began.
     last_end: Instant,
 }
@@ -368,6 +387,7 @@ fn new_batch(files: u64, bytes: Option<u64>) -> Batch {
         name: None,
         received: VecDeque::new(),
         left_out: 0,
+        skipped: 0,
         last_end: Instant::now(),
     }
 }
@@ -383,6 +403,7 @@ pub struct Files {
     ctx: Rc<LinkContext>,
     limits: PayloadLimits,
     batch_gap: Duration,
+    folder_wait: Duration,
     folder: RefCell<String>,
     state: RefCell<State>,
     /// So that a watcher hears of a batch that ends because its next file does not come.
@@ -397,18 +418,22 @@ pub struct Files {
 
 impl Files {
     pub fn start(cfg: FilesConfig, limits: PayloadLimits, ctx: &Rc<LinkContext>) -> Rc<Self> {
-        let mut batch_gap = BATCH_GAP;
+        let (mut batch_gap, mut folder_wait) = (BATCH_GAP, FOLDER_WAIT);
         if ctx.test_mode {
             disk::Fake::install_from_env();
-            let ms = std::env::var("DESKWEAVE_FILES_BATCH_GAP_MS");
-            if let Some(ms) = ms.ok().and_then(|ms| ms.parse().ok()) {
-                batch_gap = Duration::from_millis(ms);
+            for (name, time) in [
+                ("DESKWEAVE_FILES_BATCH_GAP_MS", &mut batch_gap),
+                ("DESKWEAVE_FILES_FOLDER_WAIT_MS", &mut folder_wait),
+            ] {
+                let ms = std::env::var(name).ok().and_then(|ms| ms.parse().ok());
+                *time = ms.map_or(*time, Duration::from_millis);
             }
         }
         let files = Rc::new(Self {
             ctx: Rc::clone(ctx),
             limits,
             batch_gap,
+            folder_wait,
             folder: RefCell::new(cfg.folder),
             state: RefCell::new(State {
                 changes: ctx.registry.borrow().changes.clone(),
@@ -564,7 +589,8 @@ impl Files {
                 let body = &packet.body;
                 if packet.packet_type == packet::TYPE_SHARE_UPDATE {
                     self.update_batch(&device_id, &packet);
-                } else if packet.payload_size.is_some()
+                } else if packet.packet_type == packet::TYPE_FOLDER
+                    || packet.payload_size.is_some()
                     || packet.payload_transfer_info.is_some()
                     || body.contains_key("filename")
                 {
@@ -660,7 +686,10 @@ impl Files {
             }
             return;
         }
-        let size = announced_size(packet);
+        let number = |key| u64::try_from(packet.body_i64(key).unwrap_or(0)).unwrap_or(0);
+        let is_folder = packet.packet_type == packet::TYPE_FOLDER;
+        let folder = is_folder.then(|| (number("entries"), number("bytes")));
+        let size = announced_size(packet).filter(|_| !is_folder);
         let transfer = match state.open_batch(device) {
             Some((id, _)) => id,
             None => {
@@ -673,11 +702,13 @@ impl Files {
         if let Some(batch) = state.batch(transfer) {
             batch.waiting += 1;
         }
-        let name = packet.body_str("filename").map(name::clean_name);
+        let name = packet.body_str(if is_folder { "name" } else { "filename" });
+        let name = name.map(|name| name::clean_name(name, false));
         let entry = Entry {
             transfer,
             name: name.unwrap_or_else(|| packet::now_millis().to_string()),
             size,
+            folder,
             port: payload::port_in_range(packet, &self.limits).ok(),
             peer_ip,
             modified: modified_time(packet),
@@ -724,7 +755,7 @@ impl Files {
             let result = self.receive(&device, entry, &guard).await;
             match &result {
                 Ok(file) => info!("files: received {} bytes from {device}", file.bytes),
-                Err(e) => warn!("files: a file from {device} failed: {}", e.text),
+                Err(e) => warn!("files: a file or folder from {device} failed: {}", e.text),
             }
             let mut state = self.state.borrow_mut();
             state.file_ended(id, result);
@@ -795,67 +826,120 @@ impl Files {
             return Err("the file is too big".into());
         }
         let (size, pool, held) = (entry.size.unwrap_or(0), Handle::current(), guard.clone());
-        let create = move || Partial::create(disk::folder(&chosen)?, size, pool, held);
+        let (is_folder, title) = (entry.folder.is_some(), name.clone());
+        let create = move || {
+            let to = disk::folder(&chosen)?;
+            Ok(match entry.folder {
+                None => Arriving::File(Partial::create(to, size, pool, held)?),
+                Some(size) => Arriving::Folder(Tree::create(to, title, size, pool, held)?),
+            })
+        };
         let created = disk::run(Some(guard.clone()), create).await;
-        let (partial, bytes, closed) = self
-            .copy(entry.transfer, &mut stream, created?, guard)
-            .await?;
-        let complete = match entry.size {
+        let created = created.map_err(why_not_saved)?;
+        let copied = self.copy(entry.transfer, &mut stream, created, guard);
+        let (arrived, bytes, closed) = copied.await.map_err(why_not_saved)?;
+        let complete = match (entry.size, &arrived) {
             // More is kept: a phone announces what its media library says, and sends the real file.
-            Some(size) => bytes >= size,
-            None => closed,
+            (Some(size), _) => bytes >= size,
+            (None, Arriving::File(_)) => closed,
+            (None, Arriving::Folder(tree)) => closed && tree.is_complete() && !is_reset(&stream),
         };
         if !complete {
-            let text = format!("the file is incomplete after {bytes} bytes");
+            let what = if is_folder { "folder" } else { "file" };
+            let text = format!("the {what} is incomplete after {bytes} bytes");
             return Err(Reason::new("broken_off", text));
         }
-        let finish = move || partial.finish(&name, modified);
-        let path = disk::run(Some(guard.clone()), finish).await;
+        let finish = move || match arrived {
+            Arriving::File(partial) => partial.finish(&name, modified),
+            Arriving::Folder(tree) => tree.finish(),
+        };
+        let path = disk::run(Some(guard.clone()), finish).await?;
+        if is_folder {
+            // The sender waits for this. Without it, it hears that something went wrong here.
+            let _ = tokio::time::timeout(self.limits.timeout, stream.shutdown()).await;
+        }
         Ok(Received {
-            path: path?,
+            path,
             bytes,
-            size_unknown: entry.size.is_none(),
+            size_unknown: entry.size.is_none() && !is_folder,
         })
     }
 
-    /// Copies until the stream ends. Returns the file, its bytes, and whether the end was proper.
+    /// Copies until the stream ends. Returns the file or folder, how many bytes its files have, and
+    /// whether the end was proper.
     async fn copy(
         &self,
         transfer: u64,
         stream: &mut TlsStream<TcpStream>,
-        mut partial: Partial,
+        mut arriving: Arriving,
         guard: &mpsc::Sender<()>,
-    ) -> io::Result<(Partial, u64, bool)> {
+    ) -> io::Result<(Arriving, u64, bool)> {
         let mut buffer: Vec<u8> = Vec::with_capacity(BUFFER_BYTES);
-        let mut bytes = 0;
+        let (mut bytes, mut end) = (0, None);
+        let is_file = matches!(arriving, Arriving::File(_));
+        let mut said_busy = Instant::now();
+        let mut arrived = |n: u64| {
+            bytes += n;
+            if let Some(batch) = self.state.borrow_mut().batch(transfer) {
+                batch.bytes_done += n;
+            }
+        };
         loop {
-            let mut end = None;
             while end.is_none() && buffer.len() < buffer.capacity() {
                 let read = stream.read_buf(&mut buffer);
                 match tokio::time::timeout(self.limits.timeout, read).await {
                     Ok(Ok(0)) => end = Some(true),
-                    Ok(Ok(n)) => {
-                        bytes += n as u64;
-                        if let Some(batch) = self.state.borrow_mut().batch(transfer) {
-                            batch.bytes_done += n as u64;
-                        }
-                    }
+                    Ok(Ok(n)) if is_file => arrived(n as u64),
+                    Ok(Ok(_)) => {}
                     // An error, or silence.
                     Ok(Err(_)) | Err(_) => end = Some(false),
                 }
             }
             if !buffer.is_empty() {
+                let content;
                 let write = move || {
-                    partial.write(&buffer)?;
-                    buffer.clear();
-                    Ok((partial, buffer))
+                    let content = match &mut arriving {
+                        Arriving::File(partial) => {
+                            partial.write(&buffer)?;
+                            buffer.clear();
+                            0 // counted already
+                        }
+                        // It may leave something for the next time.
+                        Arriving::Folder(tree) => tree.write(&mut buffer)?,
+                    };
+                    // If nobody waits for it any more, the buffer goes first: the other one gives the
+                    // freed memory back.
+                    Ok((buffer, arriving, content))
                 };
-                (partial, buffer) = disk::run(Some(guard.clone()), write).await?;
+                (buffer, arriving, content) = disk::run(Some(guard.clone()), write).await?;
+                arrived(content);
+                if !is_file {
+                    // The end may be here already, and the sender has stopped it after that.
+                    if is_reset(stream) || !self.say_busy(stream, &mut said_busy).await {
+                        return Ok((arriving, bytes, false));
+                    }
+                }
             }
-            if let Some(closed) = end {
-                return Ok((partial, bytes, closed));
+            if let (Some(closed), true) = (end, buffer.is_empty()) {
+                return Ok((arriving, bytes, closed));
             }
         }
+    }
+
+    /// Every trip to the disk was some progress. The sender hears of it now and then, because it waits
+    /// until the folder is saved, and a slow disk can need long for what is on the way. `false`: it has
+    /// gone.
+    async fn say_busy(&self, stream: &mut TlsStream<TcpStream>, last: &mut Instant) -> bool {
+        if last.elapsed() < self.folder_wait / BUSY_PER_WAIT {
+            return true;
+        }
+        *last = Instant::now();
+        let say = async {
+            stream.write_all(&[0]).await?;
+            stream.flush().await
+        };
+        let said = tokio::time::timeout(self.limits.timeout, say).await;
+        matches!(said, Ok(Ok(())))
     }
 
     /// Stops a transfer that has not ended. If it comes from a device, all else that the device
@@ -946,12 +1030,26 @@ fn to_json(t: &Transfer) -> Value {
             entry["filesDone"] = json!(batch.files_done);
             entry["bytes"] = json!(batch.bytes);
             entry["bytesDone"] = json!(batch.bytes_done);
+            entry["skipped"] = json!(batch.skipped);
             entry["received"] = received.collect();
             entry["error"] = json!(t.error.as_ref().map(|e| &e.text));
             entry["why"] = json!(t.error.as_ref().and_then(|e| e.why));
         }
     }
     entry
+}
+
+/// The sender stopped a folder. After its end nothing else tells: what came before can still be read.
+fn is_reset(stream: &TlsStream<TcpStream>) -> bool {
+    !matches!(stream.get_ref().0.take_error(), Ok(None))
+}
+
+fn why_not_saved(e: io::Error) -> Reason {
+    match e.kind() {
+        _ if is_too_big(&e) => Reason::new("folder_too_big", e.to_string()),
+        io::ErrorKind::InvalidData => Reason::new("broken_off", e.to_string()),
+        _ => e.into(),
+    }
 }
 
 fn is_link(url: &str) -> bool {

@@ -209,7 +209,7 @@ fn write_new(path: &Path, text: &str, mode: u32) -> io::Result<()> {
 fn labels(devices: &[(String, String)]) -> Vec<(&str, String)> {
     let valid = devices.iter().filter(|(id, _)| is_valid_device_id(id));
     // In an entry for Nemo, `%F` would be the selected files.
-    let clean = |name: &str| clean_name(&name.replace('/', "_").replace('%', ""));
+    let clean = |name: &str| clean_name(&name.replace('/', "_").replace('%', ""), false);
     let names: Vec<_> = valid.map(|(id, name)| (id, clean(name))).collect();
     let label = |(id, name): &(&String, String)| {
         let same = |(_, other): &&(_, String)| other.to_lowercase() == name.to_lowercase();

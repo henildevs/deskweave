@@ -750,8 +750,9 @@ mod tests {
             let [incoming, outgoing] = ["incomingCapabilities", "outgoingCapabilities"]
                 .map(|list| identity.body_string_list(list));
             assert_eq!(incoming, [packet::TYPE_PING]);
-            let files = usize::from(cfg!(feature = "files"));
-            assert_eq!(outgoing, [packet::TYPE_PING, packet::TYPE_SHARE][..=files]);
+            let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
+            let files = &files[..if cfg!(feature = "files") { 2 } else { 0 }];
+            assert_eq!(outgoing, [&[packet::TYPE_PING], files].concat());
 
             let lists = crate::packet::Capabilities {
                 incoming: Vec::new(),
@@ -769,14 +770,14 @@ mod tests {
                 .as_ref()
                 .map(|l| l.tx.clone());
             let link = link.expect("a link");
-            for shares in [files, 0] {
+            for expected in [files, &[]] {
                 let types = FEATURES.iter().flat_map(|f| f.outgoing);
                 for packet_type in types.chain(&["something.new", packet::TYPE_PING]) {
                     let packet = Packet::new(*packet_type, serde_json::Map::new());
                     assert!(link.send(LinkMsg::Send(packet)).is_ok());
                 }
-                for _ in 0..shares {
-                    assert_eq!(next().await.packet_type, packet::TYPE_SHARE);
+                for packet_type in expected {
+                    assert_eq!(next().await.packet_type, *packet_type);
                 }
                 assert_eq!(next().await.packet_type, packet::TYPE_PING);
                 let trust = &mut ctx.registry.borrow_mut().trust;
