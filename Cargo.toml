@@ -22,17 +22,10 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
-# The libraries: fast, because they encrypt and copy. Those for the desktop's portals and for Wayland
-# input are small, which saves 300 KB. They carry at most some hundred small messages in a second.
+# The libraries: small, too, which saves 650 KB. Only the one that encrypts is fast. Measured: files, pictures and
+# the mouse need no more processor time than with all of them fast.
 [profile.release.package]
-"*".opt-level = 3
-ashpd.opt-level = "s"
-input-capture.opt-level = "s"
-input-emulation.opt-level = "s"
-reis.opt-level = "s"
-zbus.opt-level = "s"
-zbus_names.opt-level = "s"
-zvariant.opt-level = "s"
+ring.opt-level = 3
 
 # The window: all small, which saves 1.6 MB. Sending files still takes about 100 ms of processor time in 10 s.
 [profile.window]

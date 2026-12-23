@@ -240,8 +240,8 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("try", &[BACK, ("Skip", "Done ")]),
     ("worked", &[BACK, ("Done", "Done ")]),
     ("back", &[BACK, ("Done", "Done ")]),
-    ("not-found", &[BACK, ("Try again", "Look ")]),
-    ("typed", &[BACK, ("Try again", "Look ")]),
+    ("not-found", &[BACK, ("Try again", "Look "), A_PHONE]),
+    ("typed", &[BACK, ("Try again", "Look "), A_PHONE]),
     ("no-answer", &[BACK, ("Try again", "Look ")]),
     ("clocks", &[BACK, ("Try again", "Look ")]),
     (
@@ -250,15 +250,15 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "asked-typing",
-        &[BACK, ("Look", "Look "), ("Try again", "Look ")],
+        &[BACK, ("Look", "Look "), ("Try again", "Look "), A_PHONE],
     ),
     (
         "another-there",
-        &[BACK, ("Look", "Look "), ("Try again", "Look ")],
+        &[BACK, ("Look", "Look "), ("Try again", "Look "), A_PHONE],
     ),
     (
         "another-clock",
-        &[BACK, ("Look", "Look "), ("Try again", "Look ")],
+        &[BACK, ("Look", "Look "), ("Try again", "Look "), A_PHONE],
     ),
     ("old-version", &[("Start again", "Resume ")]),
     ("differs", &[BACK, ("Try again", "Look ")]),
@@ -272,7 +272,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("phone-steps", &[BACK, ("Back", "Add ")]),
-    ("map-1", &[]),
+    ("map-1", &[("Add a device", "Add ")]),
     ("map-2", &[]),
     ("map-3", &[]),
     ("map-5", &[]),
@@ -298,6 +298,14 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
                 "Answer 9f3c2a7b1d5e6f80 1",
             ),
             ("“\u{2068}Mute\u{2069}”", "Answer 9f3c2a7b1d5e6f80 2"),
+            ("Remove", "Answer 9f3c2a7b1d5e6f80 dismiss"),
+            ("Back", "Open phone"),
+        ],
+    ),
+    (
+        "message-away",
+        &[
+            ALL,
             ("Remove", "Answer 9f3c2a7b1d5e6f80 dismiss"),
             ("Back", "Open phone"),
         ],
@@ -386,6 +394,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         &[ALL, ("Forget", "ForgetNow mac"), ("Keep it", "Open mac")],
     ),
 ];
+const A_PHONE: (&str, &str) = ("Connect a phone instead", "Phone ");
 const SEND: (&str, &str) = ("Send files", "Send ");
 const FOLDER: (&str, &str) = ("Send a folder", "SendFolder ");
 const ALL: (&str, &str) = ("All devices", "Map ");
@@ -452,6 +461,7 @@ fn every_switch_and_icon_says_what_it_does() {
             .collect();
         let words = match name {
             "phone" | "messages" | "no-folders" => &["notifications", "clipboard", "files"][..],
+            "what" => &["drag"],
             _ => &["control", "clipboard", "files", "drag", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
@@ -706,8 +716,8 @@ fn where_no_place_can_be_given_nothing_is_pulled_and_there_is_no_plus() {
         show(&c.app, view);
         let screens: Vec<_> = c.by_id("Standing::glass").iter().map(Rect::of).collect();
         let (me, other) = (screens[0].middle(), screens[1].middle());
-        // To the other side of this computer.
-        let to = LogicalPosition::new(2.0 * me.x - other.x, 2.0 * me.y - other.y);
+        // To the other side of this computer, which goes back to the middle of the window meanwhile.
+        let to = LogicalPosition::new(me.x - (other.x - me.x) / 2.0, me.y);
         let button = Left;
         c.point(other);
         c.send(WindowEvent::PointerPressed {
