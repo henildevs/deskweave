@@ -222,7 +222,7 @@ Built as follows.
 - At rest nothing new: no thread, timer or wake-up.
 - At most 2 MiB more memory for a folder of any size on a local disk: 33 open listings of about 32 KiB, and the buffer. A
   network disk, or a stick with big clusters, may ask for bigger listings. The count gives its memory back at once. At most 35 open files: a Mac allows 256.
-- At most 45 KiB more in `deskweaved`. In the window 85 KiB, of which 33 KiB are for dropping; it was planned with 10 KiB, without that.
+- At most 45 KiB more in `deskweaved`. In the window 91 KiB, of which 39 KiB are for dropping; it was planned with 10 KiB, without that.
 - For information: 20 000 files of 1 KiB between two daemons on loopback. Aim: under 10 s on an SSD.
 
 ## Tests
