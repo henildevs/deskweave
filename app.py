@@ -44,10 +44,11 @@ elif role in ("marks", "x11marks"):
     label.get_buffer().connect("mark-set", lambda b, _i, m: m.get_name() == "insert" and say(
         "marked %d" % (lambda s: s[1].get_offset() - s[0].get_offset() if s else 0)(b.get_selection_bounds())))
     scrolled.get_vadjustment().connect("value-changed", lambda v: say("scrolled %d" % v.get_value()))
-    raw = Gtk.EventControllerLegacy(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-    names = {Gdk.EventType.BUTTON_PRESS: "raw-press", Gdk.EventType.BUTTON_RELEASE: "raw-release",
-             Gdk.EventType.KEY_PRESS: "raw-key"}
-    raw.connect("event", lambda _c, e: say(names[e.get_event_type()]) if e.get_event_type() in names else False)
+    raw = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    raw.connect("pressed", lambda *_: say("raw-press"))
+    raw.connect("released", lambda *_: say("raw-release"))
+    raw.connect("unpaired-release", lambda *_: say("raw-unpaired"))
+    raw.connect("cancel", lambda *_: say("raw-cancel"))
     win.add_controller(raw)
 else:
     def dropped(_target, value, _x, _y):

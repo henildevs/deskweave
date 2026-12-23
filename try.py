@@ -1143,8 +1143,10 @@ try:
     wait("the windows", lambda: frame("marks") and frame("x11marks"), 20)
     pump(1)
     run("m1 marking and scrolling", m1)
-    place("marks", 60, 400)
-    place("x11marks", 60, 400)
+    place("marks", 860, 420)
+    place("x11marks", 880, 440)
+    place("x11", 60, 420)
+    place("source", 60, 60)
     run("m2 the repair", m2)
     run("m3 XWayland and buttons", m3)
 
