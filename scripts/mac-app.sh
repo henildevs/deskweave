@@ -30,6 +30,7 @@ mkdir -p "$app/Contents/MacOS"
 cp target/release/deskweave target/release/deskweaved target/window/deskweave-ui "$app/Contents/MacOS/"
 strip -x "$app/Contents/MacOS/deskweave-ui"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml crates/deskweave/Cargo.toml | head -1)
+[ -n "$version" ] || { echo "No version found in Cargo.toml." >&2; exit 1; }
 cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
