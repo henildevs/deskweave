@@ -6,9 +6,13 @@ pub mod drive;
 pub mod keys;
 pub mod lane;
 #[cfg(any(target_os = "macos", test))]
+mod mac_core;
+#[cfg(any(target_os = "macos", test))]
 mod mac_events;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "macos")]
+mod macos_capture;
 pub mod receiver;
 pub mod sending;
 pub mod service;
@@ -32,7 +36,7 @@ use log::{debug, warn};
 use serde_json::{Value, json};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, oneshot, watch};
 
 use crate::changes::{self, Changes};
 use crate::devices::LinkMsg;
@@ -67,7 +71,7 @@ pub enum KvmCtl {
     BackendOpened(Backend),
     /// The same for the capture.
     CaptureOpened(Capture),
-    CaptureFailed(String),
+    CaptureFailed(Reason),
 }
 
 pub fn bind_lane_socket() -> std::io::Result<(Rc<UdpSocket>, u16)> {
@@ -374,6 +378,7 @@ type FirstCrossing = Box<dyn FnOnce(&str)>;
 /// backend that injects, and the capture ([`sending`]).
 pub struct KvmManager {
     receive: bool,
+    swap_control: bool,
     backend: Backend,
     /// A backend is being opened in the background; its result comes as `BackendOpened`.
     opening: bool,
@@ -385,6 +390,8 @@ pub struct KvmManager {
     peers: HashMap<String, PeerState>,
     sending: Sending,
     changes: Changes,
+    /// Told whether another computer drives this one.
+    pub driven: watch::Sender<bool>,
     /// Told when the emergency keys have turned sending off, so that this can be saved.
     pub emergency: Rc<Notify>,
     /// Called once, with the ID of the first device that lets this computer drive it.
@@ -395,6 +402,7 @@ impl KvmManager {
     pub fn new(ctl_tx: UnboundedSender<KvmCtl>, changes: Changes) -> Self {
         Self {
             receive: false,
+            swap_control: false,
             backend: Backend::none("receive off"),
             opening: false,
             waiting: Vec::new(),
@@ -404,6 +412,7 @@ impl KvmManager {
             peers: HashMap::new(),
             sending: Sending::new(),
             changes,
+            driven: watch::Sender::default(),
             emergency: Rc::new(Notify::new()),
             on_first_crossing: None,
         }
@@ -423,6 +432,19 @@ impl KvmManager {
         {
             let backend = Backend::open().await;
             self.on_backend_opened(backend).await;
+        }
+        if let Capture::MacOs(capture) = &mut self.sending.capture
+            && let Err(reason) = capture.look()
+        {
+            self.capture_failed(reason).await;
+        }
+        // The screen is unlocked, or the permission is there. The window asks again after each
+        // change, also after a try that failed.
+        if self.sending.failed
+            && macos_capture::why_not().is_none()
+            && self.sending.may_try(Instant::now())
+        {
+            self.update_capture().await;
         }
     }
 
@@ -451,6 +473,13 @@ impl KvmManager {
     }
 
     pub async fn apply_config(&mut self, config: KvmConfig) {
+        if config.swap_control != self.swap_control {
+            // What is held was pressed as another key than the one that would be let go.
+            let peers = self.peers.values_mut();
+            let ops: Vec<_> = peers.flat_map(|p| p.receiver.release_all()).collect();
+            self.apply_ops(&ops).await;
+            self.swap_control = config.swap_control;
+        }
         if config.receive {
             self.start_receiving();
         } else {
@@ -528,7 +557,7 @@ impl KvmManager {
         let ops: Vec<_> = peers.flat_map(|p| p.receiver.end_session()).collect();
         self.apply_ops(&ops).await;
         self.stop_receiving().await;
-        self.close_capture("the daemon stops".to_owned()).await;
+        self.close_capture("the daemon stops".into()).await;
     }
 
     /// Ends every session from this side, and tells the other computers.
@@ -594,6 +623,9 @@ impl KvmManager {
         };
         self.peers.insert(device_id, peer);
         self.update_capture().await;
+        // Without a window nobody asks.
+        #[cfg(target_os = "macos")]
+        self.look_for_permission().await;
     }
 
     /// The device is not connected or not paired any more.
@@ -809,6 +841,10 @@ impl KvmManager {
 
     async fn apply_ops(&mut self, ops: &[InjectOp]) {
         for &op in ops {
+            let op = match self.swap_control {
+                true => op.with_swapped_control(),
+                false => op,
+            };
             if let Err(e) = self.backend.apply(op).await {
                 // The display server or the portal session is gone, and every held key with it. On a
                 // Mac the permission is gone, and nothing that we post counts any more.
@@ -819,6 +855,7 @@ impl KvmManager {
                 let reason = Reason { text, why };
                 self.end_sessions();
                 self.close_backend(reason).await;
+                self.check_driven().await;
                 return;
             }
         }
@@ -874,7 +911,7 @@ pub(crate) mod tests {
     #[derive(Clone, Default)]
     pub struct Recorder {
         ops: Rc<RefCell<Vec<InjectOp>>>,
-        broken: Rc<Cell<bool>>,
+        pub broken: Rc<Cell<bool>>,
         hangs: Rc<Cell<bool>>,
         pub place: Rc<RefCell<Option<Place>>>,
     }
@@ -1020,6 +1057,60 @@ pub(crate) mod tests {
 
     pub fn key(pressed: bool) -> InjectOp {
         InjectOp::Key { code: 30, pressed }
+    }
+
+    #[tokio::test]
+    async fn control_and_command_change_places_if_the_user_wants_it() {
+        fn press(code: u16, pressed: bool) -> InjectOp {
+            InjectOp::Key { code, pressed }
+        }
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        let mut seq = 1;
+        // What is typed there, what is pressed here.
+        macro_rules! types {
+            ($code:expr, $pressed:expr) => {{
+                seq += 1;
+                let event = json!({"seq": seq, "moveSeq": 0, "fence": [0, 0],
+                    "key": {"code": $code, "pressed": $pressed}});
+                let events = json!({"route": 1, "events": [event]});
+                rig.packet(packet::TYPE_KVM_EVENTS, events).await;
+                rig.rec.take()
+            }};
+        }
+        let set = |swap_control| KvmConfig {
+            receive: true,
+            swap_control,
+            ..KvmConfig::default()
+        };
+        assert_eq!(types!(29, true), [press(29, true)], "off by default");
+        // Held over the change: let go as it was pressed, and once.
+        rig.mgr.apply_config(set(true)).await;
+        let released = rig.rec.take();
+        assert!(released.contains(&press(29, false)) && released.contains(&key(false)));
+        assert_eq!((released.len(), types!(29, false)), (2, vec![]));
+        for (there, here) in [(29, 125), (125, 29), (97, 126), (126, 97), (30, 30)] {
+            for pressed in [true, false] {
+                assert_eq!(types!(there, pressed), [press(here, pressed)]);
+            }
+        }
+        let repeat = InjectOp::KeyRepeat { code: 125 };
+        let swapped = InjectOp::KeyRepeat { code: 29 };
+        assert_eq!(repeat.with_swapped_control(), swapped);
+
+        assert_eq!(types!(125, true), [press(29, true)]);
+        // The same settings again let nothing go.
+        rig.mgr.apply_config(set(true)).await;
+        assert_eq!(rig.rec.take(), []);
+        rig.mgr.apply_config(set(false)).await;
+        assert_eq!(rig.rec.take(), [press(29, false)]);
+        assert_eq!(types!(125, true), [press(125, true)]);
+        // The end of a session lets go of the right one, too.
+        rig.mgr.apply_config(set(true)).await;
+        rig.rec.take();
+        assert_eq!(types!(97, true), [press(126, true)]);
+        rig.mgr.on_link_lost(PEER).await;
+        assert_eq!(rig.rec.take(), [press(126, false)]);
     }
 
     // The link may stay open, but its lane is never used again: with the same keys, starting at 1

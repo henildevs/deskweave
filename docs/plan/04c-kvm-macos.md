@@ -17,7 +17,7 @@ at the commit in `docs/architecture.md`.
 |---|---|---|
 | 1 | Our own injection instead of `input-emulation`: keys, flags, clicks, scrolling, place of the pointer | a program on the Mac sees our events like those of a Mac keyboard and mouse (CI) |
 | 2 | Capture: the push at the edge, driving, coming home, every way it can end | the Mac drives Linux; killing the daemon gives the mouse back (CI); the owner has tried it |
-| 3 | Media keys, ISO keyboards, exchange of Control and Command (a switch in the settings), and what the owner's test shows | the owner says it feels right |
+| 3 | Text copied on a driven Mac arrives sooner, media keys, ISO keyboards, exchange of Control and Command (a switch in the settings), and what the owner's test shows | the owner says it feels right |
 
 Not part of it: moving windows across, gestures, input sources, mouse speed per device.
 
@@ -65,10 +65,10 @@ not depend on that one: it looks where the pointer really is. The owner's try by
 
 ### Who does what
 
-- **The tap thread only runs a run loop** with the taps in it. It has no commands and no state of its
-  own. It adds a timer in the far future, which keeps the loop alive, and only then hands out its loop;
-  `open` waits for that. To end it: invalidate the taps and the timer, then `CFRunLoopWakeUp`, without
-  which it would sleep on.
+- **There is one tap at a time, and each has a thread of its own**, which only runs a run loop with this
+  tap in it. It has no commands and no state of its own. To end both: turn the tap off,
+  invalidate its source and wake the loop. A loop without a source ends by itself, and then its thread
+  invalidates the tap, when no callback can run any more.
 - **The daemon's thread does everything else, in order:** creating and destroying taps, disconnecting,
   warping, hiding, showing, connecting. No request between threads, so no late start and no answer to
   wait for.
@@ -90,8 +90,8 @@ not depend on that one: it looks where the pointer really is. The owner's try by
 | no neighbour open, not driven | none, no thread | |
 | home | listens to `mouseMoved` only. A drag never crosses, keys are never seen | a move at an open outer edge is reported, and the first one after it left the edge, which ends a push. |
 | driven | listens to all | what does not carry our mark is reported as local use, except scrolling without a distance and scrolling that runs out |
-| driving | swallows all, with gestures | reported and swallowed. What was down before: its releases are reported **and** pass. Media keys pass until part 3 |
-| leaving | the same tap | everything passes, except releases and repeats of what was pressed while driving. Ends when nothing is held, or after 3 s |
+| driving | swallows all, with gestures | reported and swallowed. What was not pressed while driving was down before: its release is reported **and** passes. Media keys that the other computer does not know pass |
+| leaving | the same tap | everything passes, except releases and repeats of what was pressed while driving. A new press of the same key passes with its release. Ends when nothing is held, or after 3 s |
 
 - Our own mark passes in every state.
 - Queue entries carry their time. Motion is added to waiting motion.
@@ -113,9 +113,8 @@ the pointer is not hidden, and everything else works.
 
 1. Refuse with a reason: permission, no desktop session on the console, screen locked, secure input (the
    keys would go into a password field here). The window tells it (`lastEnd`).
-2. Create the swallowing tap at the HID level. Refused: do not cross. It passes everything for now, and
-   from here on the callback knows what goes down and up.
-3. Note the keys and buttons that are down.
+2. Create the swallowing tap at the HID level. Refused: do not cross. It passes everything for now.
+3. Nothing is asked about the keys that are down: a release without a press while driving passes.
 4. Under the mutex: empty the queue, the state becomes *driving*. From here on the dead-man counts.
 5. **Hold the pointer:** disconnect, hide, warp to the middle of the display. Then look at the state again:
    if it is not *driving* any more, do step 2 of `stop`. The daemon may have been slow, and the callback
@@ -148,9 +147,34 @@ shows it, so that two threads never show it twice.
 **Known limit:** a daemon that is stopped as a whole (`SIGSTOP`) cannot show the pointer again. The system
 turns its tap off after about 1.3 s, and ending the program gives the rest back.
 
-At home a dead tap would only mean that nothing crosses any more. It is looked at with each `watch` and
-each question for the status, and made again. While it cannot be made: every 5 s, and only then. A
-healthy capture at home has no timer.
+At home a dead tap would only mean that nothing crosses any more. It is looked at when the system tells
+that it was turned off, with each `watch` and with each question for the status, and made again. If it
+cannot be made, the capture has failed, and the status says why. A capture at home has no timer.
+
+## Part 3: keys and clipboard
+
+- **Clipboard:** macOS does not tell that something was copied, so Deskweave looks. While another
+  computer drives this Mac it looks every 100 ms, once more within 100 ms when that ends, and else every
+  500 ms. A changed clipboard is read 20 ms later, because some programs mark a secret text only after writing it. The
+  part for mouse and keyboard says "driven" through a value that the daemon owns; the clipboard waits for it
+  without a timer of its own. The other systems do not look at all.
+- **Media keys** are no ordinary keys on a Mac, but system-defined events (kind 14, subtype 8) with the key,
+  its state and the repeat in one number. Volume, mute, play, next, previous and brightness go both
+  ways. A key that is not among them, such as the one that ejects, stays on the Mac whose
+  keyboard it is. Only AppKit reads and makes these events in a documented way, so it is called through
+  `objc2`, which the clipboard uses already. In the capture that happens for kind 14 only.
+- **ISO keyboards:** the key left of 1 and the one left of Z have each other's number (0x0A and 0x32).
+  `by_place` turns them around, for these two keys only.
+  - *Driving:* each event names the type of its keyboard, so two different keyboards work at the same time.
+  - *Driven:* macOS writes a keyboard type into the events that we make, and programs choose the
+    character by it. So the same type decides which number we post, and both always agree.
+  - *Tested on GitHub's Mac:* the type in the event decides, and ANSI and ISO are told apart.
+  - *Needs a try by hand:* which type macOS assumes when several keyboards are connected or none is, and
+    whether it changes while Deskweave runs; and on macOS 13 to 15, as GitHub's Mac has 26.
+- **Control and Command change places** (`kvm.swapControl`, off): left and right each, on Linux Control and
+  Super. It counts on the computer that is controlled, for what it receives, on the way to
+  whatever injects. So the emergency keys and Right Alt twice, which the other side watches, do not
+  change. If the switch changes while something is held, all of it is let go first, as it was pressed.
 
 ## Permission
 
@@ -173,7 +197,7 @@ healthy capture at home has no timer.
 | `kvm/macos_capture.rs` | new (2): taps, thread, system calls |
 | `kvm/capture.rs`, `kvm/sending.rs`, `kvm/service.rs`, `features.rs` | the new capture, `open(ask)` (2) |
 | `kvm/crossing.rs`, `kvm/x11.rs` | `landing_point` is shared (1) |
-| `docs/architecture.md` | the 2 s and 5 s timers and the thread as named exceptions (2) |
+| `docs/architecture.md` | the thread as a named exception (2). The 2 s timer runs only while driving |
 
 - **No new dependency:** `core-graphics` and `core-foundation`, already there, have hiding and
   disconnecting; the taps are declared here. `input-emulation` leaves the Mac build.
@@ -185,8 +209,8 @@ healthy capture at home has no timer.
 
 | Where | What |
 |---|---|
-| Linux and Mac, unit | key table, flags left and right, repeats, Caps Lock, clicks, scrolling, walking over displays (1); the pure part of the capture: each state with each kind of event, keys held at the crossing and at coming home, full and old queue, home once only (2) |
-| GitHub's Mac, real | our events as a tap in another program sees them (1); a push at the edge crosses, motion and keys arrive at a test peer, coming home puts the pointer at the edge, visible, and the next move goes only its own distance; `kill -9` while driving and a daemon thread that hangs give the mouse back; a tap made and destroyed 500 times under steady motion; how a listening tap behaves whose loop stands still (2) |
-| the owner's Mac, by hand, from the window | a real mouse and trackpad: does the pointer stand still, is it hidden, does scrolling feel right, do lock and password fields bring the control home. Only after all that works: the daemon killed while driving, and its thread made to hang. The way out if anything goes wrong: stop Deskweave on the other computer, and the Mac has its mouse back after 2 s |
+| Linux and Mac, unit | key table, flags left and right, repeats, Caps Lock, clicks, scrolling, walking over displays (1); the pure part of the capture: each state with each kind of event, keys held at the crossing and at coming home, full and old queue, home once only (2); media keys and ISO places both ways, the exchange with a key held, how often the clipboard is looked at (3) |
+| GitHub's Mac, real | our events as a tap in another program sees them (1); a push at the edge crosses, motion and keys arrive at a test peer, coming home puts the pointer at the edge, visible; `kill -9` while driving and a daemon thread that hangs give the mouse back; 150 crossings under steady motion, the pointer hidden and visible again each time; what the other computer moves here is no use of the mouse here, and the mouse here takes it back; a tap that is turned off, and a key held when the capture closes; how a listening tap behaves whose loop stands still (2); a media key is made, read back and caught, the keyboard type decides about the two ISO keys, ten texts copied one after the other while driven take less than 3 s (3) |
+| the owner's Mac, by hand, from the window | a real mouse and trackpad: does the pointer stand still, is it hidden, does scrolling feel right, does it move again after coming home, do lock and password fields bring the control home, and does it work again after the permission was taken away and given back or the screen was locked. Media keys both ways, and the keys left of 1 and left of Z on an ISO keyboard (3). Only after all that works: the daemon killed while driving, and its thread made to hang. The way out if anything goes wrong: stop Deskweave on the other computer, and the Mac has its mouse back after 2 s |
 
-Tests that swallow input end themselves after 10 s, whatever happens.
+A test that fails drops its daemon or its capture, and with it the taps, so the runner has its mouse back.

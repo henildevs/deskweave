@@ -378,6 +378,17 @@ fn a_policy_locks_one_half_of_kvm_and_files() {
             assert_eq!(status["captureWhy"], json!(why), "{status}");
         }
         assert!(places(json!({})).ok, "taking away is always possible");
+        // Only a computer that others may control has this choice.
+        let swap = |on: bool| d.ipc_call("kvm", args(json!({ "swapControl": on })));
+        let (on, off) = (swap(true), swap(false).result.expect("off"));
+        if locked == "receive" {
+            let why = on.error.expect("locked").why;
+            assert_eq!(why.as_deref(), Some("policy_locked"));
+            assert_eq!(off["swapControl"], Value::Null);
+        } else {
+            assert_eq!(on.result.expect("on")["swapControl"], true);
+            assert_eq!(off["swapControl"], false);
+        }
         if cfg!(feature = "files") {
             let (ok, text) = cli(&d, &format!("allow {ID} files-{locked}"));
             assert!(!ok && text.contains("by your administrator"), "{text}");

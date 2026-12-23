@@ -342,7 +342,11 @@ pub fn choice(
 
 // Problems
 pub const EMERGENCY: &str = "Mouse and keyboard are off";
-pub const EMERGENCY_WHY: &str = "You pressed Ctrl+Alt+Super+Esc.";
+pub const EMERGENCY_WHY: &str = if cfg!(target_os = "macos") {
+    "You pressed Control+Option+Command+Esc."
+} else {
+    "You pressed Ctrl+Alt+Super+Esc."
+};
 pub const IS_OFF: &str = "Deskweave is off. Nothing is shared.";
 pub const ON_AGAIN: &str = "Turn on again";
 pub const OFF_FOR_NOW: &str = "Turn off for now";
@@ -370,12 +374,7 @@ pub const LOCKED_WHY: &str = "Scroll Lock is on. Press it again to go on.";
 pub const LOST: &str = "The connection was lost";
 pub const LOST_WHY: &str = "Your pointer was there. It is back here.";
 pub const DRIVEN: &str = "It uses this computer now";
-// ponytail: a Mac cannot see its own mouse yet; one text again when it can (04c, part 2).
-pub const DRIVEN_WHY: &str = if cfg!(target_os = "macos") {
-    "It goes back where it came in, with the mouse of the other computer."
-} else {
-    "Move your own mouse to take it back."
-};
+pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
 pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";
 
 pub fn forgot_us(it: &str) -> String {
@@ -406,6 +405,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "macOS has to allow it",
             "In the System Settings, under Privacy and Security, Accessibility, turn on Deskweave. \
              If you started it in the Terminal, turn on the Terminal.",
+        ),
+        "password_field" => (
+            "A password is typed here",
+            "Until that is done, macOS keeps the keyboard for it. Then go over the edge again.",
         ),
         "not_possible" => (
             "Not possible on this desktop",
@@ -536,12 +539,25 @@ pub const AT_LOGIN: &str = "When you log in";
 pub const ICON: &str = "Icon in the panel";
 pub const ICON_SHOWS: &str = "Shows where your pointer is";
 pub const NO_PANEL: &str = "This desktop shows no such icons";
+pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
+    "Swap Control and Command"
+} else {
+    "Swap Ctrl and Super"
+};
+pub const FROM_OTHERS: &str = "When another computer types here";
 pub const KEYS: &str = "Keys and help";
 pub const HELP: &str = "Help";
-pub const KEY_LIST: [(&str, &str); 3] = [
+#[cfg(not(target_os = "macos"))]
+pub const KEY_LIST: &[(&str, &str)] = &[
     ("Come back", "Right Alt twice"),
     ("Stay here", "Scroll Lock, and again to go on"),
     ("Stop controlling", "Ctrl+Alt+Super+Esc"),
+];
+/// The keyboard of a Mac has no Scroll Lock.
+#[cfg(target_os = "macos")]
+pub const KEY_LIST: &[(&str, &str)] = &[
+    ("Come back", "Right Option twice"),
+    ("Stop controlling", "Control+Option+Command+Esc"),
 ];
 pub const ADDRESS: &str = "Address";
 pub const VERSION: &str = "Version";

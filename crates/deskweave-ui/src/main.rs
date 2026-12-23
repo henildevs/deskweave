@@ -190,7 +190,7 @@ fn open() -> Result<App, slint::PlatformError> {
                 if desk.all["files"]["why"] == "folder_missing" {
                     desk.look_at("files");
                 }
-                if desk.all["kvm"]["why"] == "no_permission" {
+                if answers::waits_for_macos(&desk.all) {
                     desk.look_at("kvm");
                 }
             }),
@@ -516,7 +516,7 @@ impl Desk {
             }
         }
         // The switch is in the settings of macOS, and nobody tells when it is turned.
-        if self.all["kvm"]["why"] == "no_permission" && !self.asks_again {
+        if answers::waits_for_macos(&self.all) && !self.asks_again {
             self.asks_again = true;
             later(ASK_AGAIN, |desk| {
                 desk.asks_again = false;
@@ -1183,6 +1183,10 @@ impl Desk {
                 let on = self.known().icon != Some(true);
                 self.set("settings", json!({ "icon": on }));
             }
+            Act::SwapControl => {
+                let on = self.known().swap_control != Some(true);
+                self.set("kvm", json!({ "swapControl": on }));
+            }
         }
     }
 
@@ -1848,6 +1852,13 @@ mod tests {
             ),
             (
                 &Open::Settings,
+                Act::SwapControl,
+                "",
+                "kvm",
+                json!({ "swapControl": true }),
+            ),
+            (
+                &Open::Settings,
                 Act::Folder,
                 "",
                 "files",
@@ -1869,6 +1880,15 @@ mod tests {
             assert_eq!(desk.tried, [(command, args)], "{act:?}");
             assert_eq!(wanted.try_recv().is_ok(), of == "restart");
         }
+    }
+
+    #[test]
+    fn what_is_on_is_turned_off() {
+        let mut desk = beside();
+        desk.open = Open::Settings;
+        desk.all["kvm"] = json!({ "receive": true, "swapControl": true });
+        desk.act(Act::SwapControl, "");
+        assert_eq!(desk.tried, [("kvm", json!({ "swapControl": false }))]);
     }
 
     #[test]

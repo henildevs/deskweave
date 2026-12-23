@@ -452,7 +452,9 @@ fn every_switch_and_icon_says_what_it_does() {
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match name {
-            "settings" | "no-panel" | "asked" => vec!["AtLogin ".into(), "Icon ".into()],
+            "settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "SwapControl "]
+                .map(String::from)
+                .into(),
             _ if states.is_empty() => vec![],
             _ => {
                 assert_eq!(states.len(), words.len(), "{}", c.what);
