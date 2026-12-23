@@ -227,10 +227,14 @@ pub const OFF_THERE: &str = "Waits until you turn Deskweave on again.";
 pub const GETS: &str = "Gets your files.";
 pub const GIVES: &str = "Sends you files.";
 pub const SEND: &str = "Send files";
+pub const SEND_FOLDER: &str = "Send a folder";
+pub const OR_DROP: &str = "Or drop them here.";
+/// Files hang over the window, and this is who gets them.
+pub const LET_GO: &str = "Let go to send";
 pub const STOP: &str = "Stop";
 pub const SEND_REST: &str = "Send the rest";
 pub const SHOW: &str = "Show";
-pub const GONE: &str = "This file is not there any more.";
+pub const GONE: &str = "It is not there any more.";
 pub const TURNING_ON: &str = "Turning on";
 pub const TURNING_OFF: &str = "Turning off";
 pub const TURN_ON: &str = "Turn on";
@@ -258,6 +262,9 @@ pub fn not_here(last: &str) -> String {
 }
 pub const IS_WAITING: &str = "Waiting";
 pub const IS_MOVING: &str = "On the way";
+pub const IS_COUNTING: &str = "Counting what is in it";
+/// A folder is complete there only when its disk has all of it.
+pub const IS_SAVING: &str = "Being saved there";
 /// The name of a file. The dots come before its ending: that says what it is.
 pub fn file(name: &str) -> String {
     let name = shown(name);
@@ -307,9 +314,36 @@ pub fn left(seconds: u64) -> String {
 pub fn cannot_read(name: &str) -> String {
     format!("{} cannot be read", file(name))
 }
-pub fn sent_to(it: &str) -> String {
-    format!("Sent to {}.", the(it))
+/// `skipped`: what is in a folder, but cannot be sent.
+pub fn sent_to(it: &str, skipped: u64) -> String {
+    let but = match skipped {
+        0 => String::new(),
+        1 => " 1 item in it was not sent, such as a link.".into(),
+        _ => format!(" {skipped} items in it were not sent, such as links."),
+    };
+    format!("Sent to {}.{but}", the(it))
 }
+// Files were dropped, and nothing can be sent.
+pub const DROP_ON: &str = "Drop it on one of your devices on the map.";
+pub fn is_not_here(it: &str) -> String {
+    format!("{} is not here. Send it when it is back.", start(&the(it)))
+}
+pub fn gets_none(it: &str) -> String {
+    format!(
+        "{} gets no files yet. Turn on “Files” first.",
+        start(&the(it))
+    )
+}
+pub const NOBODY: &str = "Connect a device first.";
+pub const NO_FILES: &str = "Only files and folders on this computer can be sent this way.";
+pub fn not_from_here(n: usize) -> String {
+    match n {
+        1 => "1 item is not on this computer, and is not sent.".into(),
+        _ => format!("{n} items are not on this computer, and are not sent."),
+    }
+}
+/// They were dropped, and something else is still on its way.
+pub const IS_NEXT: &str = "This is sent next.";
 pub fn not_all_from(it: &str) -> String {
     format!("Not everything from {} has arrived.", the(it))
 }
@@ -332,6 +366,7 @@ pub fn choice(
         "clipboard" if phone => ("Clipboard", "Copied text goes to the phone"),
         "clipboard" => ("Clipboard", "Copy on one, paste on the other"),
         "files" => ("Files", "Send and receive"),
+        "files without folders" => ("Files", "Send and receive, no folders"),
         "be-controlled" if on => ("Its own mouse", "It can control this computer"),
         "be-controlled" => ("Its own mouse", "Let it control this computer"),
         "notifications" => ("Notifications", "See them on this computer"),
@@ -442,7 +477,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "Files cannot be saved there",
             "Choose another folder in the settings.",
         ),
-        "is_folder" => ("A folder cannot be sent", "Choose the files in it."),
+        "is_folder" => ("This device cannot take folders", "Choose the files in it."),
         "folder_too_big" => (
             "This folder is too big",
             "More than 1 000 000 items, more than 32 folders in each other, or a path that is too long.",

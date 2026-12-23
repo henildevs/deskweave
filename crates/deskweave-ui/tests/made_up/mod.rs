@@ -17,6 +17,7 @@ pub fn known() -> Known {
             ("files", On),
             ("be-controlled", Off),
         ],
+        folders: kind != Kind::Phone,
         added: "on 3 May".into(),
         ..Device::default()
     };
@@ -87,10 +88,23 @@ pub fn sending(part: f32) -> Sending {
     ];
     Sending {
         to: "mac".into(),
-        files: files.map(|(name, size)| (name.into(), size)).into(),
+        files: files.map(|(name, size)| (name.into(), Some(size))).into(),
         part,
-        incoming: false,
         how: deskweave_ui::words::left(((1.0 - part) * 11.0).ceil() as u64),
+        ..Sending::default()
+    }
+}
+
+/// A folder and a file behind it. `size`: it is counted.
+fn sending_a_folder(size: Option<u64>, how: &str) -> Sending {
+    Sending {
+        to: "mac".into(),
+        files: vec![
+            ("Holiday photos".into(), size),
+            ("Invoice March.pdf".into(), Some(1_200_000)),
+        ],
+        how: how.into(),
+        ..Sending::default()
     }
 }
 
@@ -136,6 +150,15 @@ pub const NAMES: &[&str] = &[
     "sending",
     "coming",
     "not-sent",
+    "counting",
+    "saving",
+    "empty-files",
+    "left-out",
+    "folder-not-sent",
+    "drag",
+    "drag-to-nobody",
+    "drag-side",
+    "no-folders",
     "received",
     "copied",
     "problem",
@@ -287,7 +310,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             mac()
         }
         "coming" => {
-            let files = vec![("3 of 12: IMG_2041.jpg".into(), 48_000_000)];
+            let files = vec![("3 of 12: IMG_2041.jpg".into(), Some(48_000_000))];
             known.sending = Some(Sending {
                 files,
                 incoming: true,
@@ -298,6 +321,49 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         "not-sent" => {
             known.rest = vec![sending(0.0)];
             mac()
+        }
+        "counting" => {
+            known.sending = Some(sending_a_folder(None, w::IS_COUNTING));
+            mac()
+        }
+        "saving" => {
+            known.sending = Some(Sending {
+                part: 0.9995,
+                ..sending_a_folder(Some(2_400_000_000), w::IS_SAVING)
+            });
+            mac()
+        }
+        "empty-files" => {
+            known.sending = Some(Sending {
+                files: vec![("empty.txt".into(), Some(0)); 3],
+                done: 2,
+                part: 0.67,
+                ..sending_a_folder(None, w::IS_MOVING)
+            });
+            mac()
+        }
+        "left-out" => {
+            known.bar = line_on_top(w::sent_to(it, 3), "", Act::None);
+            mac()
+        }
+        "folder-not-sent" => {
+            known.bar = line_on_top(w::STOPPED.into(), "", Act::None);
+            known.rest = vec![sending_a_folder(None, "")];
+            mac()
+        }
+        "drag" | "drag-side" => {
+            known.drag = Some("mac".into());
+            if name == "drag" { Open::Map } else { mac() }
+        }
+        "drag-to-nobody" => {
+            known.drag = Some(String::new());
+            known.bar = line_on_top(w::DROP_ON.into(), "", Act::None);
+            Open::Map
+        }
+        "no-folders" => {
+            let (what, why) = w::why("is_folder")?;
+            known.bar = line_on_top(format!("{what}. {why}"), "", Act::None);
+            Open::Device("phone".into())
         }
         "copied" => {
             known.devices[0].copied = vec![Line {

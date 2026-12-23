@@ -209,7 +209,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
                 }
             });
         }
-        Act::Send => {
+        Act::Send | Act::SendFolder => {
             w.known.sending = Some(Sending {
                 to: id,
                 ..made_up::sending(0.0)

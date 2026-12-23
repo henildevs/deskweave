@@ -989,6 +989,8 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+ "wayland-client",
+ "x11rb 0.13.2",
  "zbus",
  "zeno",
 ]

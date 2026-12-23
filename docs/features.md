@@ -169,11 +169,13 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
 - "... did not fetch the file": a firewall on this computer may block `deskweaved`, or the
   other device does not allow it.
 
+In the window, open the device and press "Send files" or "Send a folder", or drop files and folders on the device.
+
 ### Whole folders
 
 `deskweave send "My laptop" Photos` sends the folder with all that is in it. That works between computers
 that both have Deskweave, in a version that knows folders. KDE Connect cannot take folders, so for a phone
-the command says so, and nothing is sent. Choose the files in it instead.
+the command says so, and nothing is sent. The window has no "Send a folder" there. Choose the files in it instead.
 
 - It arrives complete or not at all. If something breaks off, nothing of it is left on the other side.
 - **Not sent:** links, pipes and devices in the folder, and what goes away meanwhile. At the end you see
@@ -268,6 +270,11 @@ On Wayland, Scroll Lock works only while the pointer is on the other computer.
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the
 desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:
 when the first device gets it, and when Deskweave starts.
+
+On GNOME, a file, a text or a window that you drag against the edge stays on this computer. The
+pointer may cross for a moment, and comes back when you let go. For that, allow `be-controlled` too,
+for at least one device: without it, what you let go at the edge can hang on the pointer until the
+next click. On other Wayland desktops this can happen in any case.
 
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
 `control`, `alt`, `shift` or `super`, and restart Deskweave.

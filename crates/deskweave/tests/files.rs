@@ -2324,6 +2324,7 @@ fn a_folder_is_one_item_of_a_batch() {
     let share = other.share_number(1);
     assert_eq!(share.body["filename"], "last");
     assert_eq!(share.body["totalPayloadSize"], 150 * 4096 + 5);
+    assert_eq!(computer.transfer(id)["saving"], false, "it is saved");
     assert!(other.fetch(&share).rest() == (b"12345".to_vec(), true));
     wait_until("the end", || computer.transfer(id)["state"] == "done");
     let done = computer.transfer(id);
@@ -2416,6 +2417,8 @@ fn a_device_that_does_not_know_folders_any_more() {
     let mut stream = other.fetch(&other.share_number(0));
     stream.read(1000);
     let waits = computer.send(&id, &[&photos]);
+    let takes = || computer.daemon.find_device(&id).expect("listed")["takesFolders"].clone();
+    assert_eq!(takes(), true);
     other
         .peer
         .lists
@@ -2425,6 +2428,7 @@ fn a_device_that_does_not_know_folders_any_more() {
     assert!(stream.rest().1);
     let error = computer.wait_for_failure(waits);
     assert_eq!(error, "'photos': Phone cannot take folders");
+    assert_eq!(takes(), false);
     assert!(other.shares().is_empty());
     // Files still go.
     let small = computer.file("small", b"1");
@@ -2479,7 +2483,7 @@ fn a_blocked_folder_may_take_longer_than_a_file() {
 /// All of the folder is on the way, and the slow disk there says now and then that it is still busy.
 #[test]
 fn a_device_that_is_still_busy_gets_more_time() {
-    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "1500")]);
+    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "4000")]);
     let other = computer.device(0);
     let photos = computer.folder("photos", 3);
     let mut sent = 0;
@@ -2491,17 +2495,25 @@ fn a_device_that_is_still_busy_gets_more_time() {
         (id, stream)
     };
     let is_busy = |stream: &mut Incoming| {
-        for _ in 0..6 {
-            thread::sleep(Duration::from_millis(500));
+        // Together longer than the limit, and each far below it: other tests need the processor, too.
+        for _ in 0..5 {
+            thread::sleep(Duration::from_millis(1000));
             stream.0.write_all(&[0]).expect("still there");
             stream.0.flush().expect("still there");
         }
     };
+    let shown = |id| {
+        let transfer = computer.transfer(id);
+        let part = |key: &str| transfer[key].clone();
+        [part("state"), part("folders"), part("saving")]
+    };
     let (id, mut stream) = start();
     is_busy(&mut stream);
-    assert_eq!(computer.transfer(id)["state"], "running");
+    let bytes = json!([3 * 4096]);
+    assert_eq!(shown(id), [json!("running"), bytes, json!(true)]);
     assert!(stream.rest().1);
     wait_until("saved", || computer.transfer(id)["state"] == "done");
+    assert_eq!(shown(id), [json!("done"), json!([]), json!(false)]);
 
     // To be busy is not yet to have saved it.
     let (id, mut stream) = start();
@@ -2519,6 +2531,15 @@ fn a_device_that_is_still_busy_gets_more_time() {
     assert!(is_stopped, "it reads all of 64 MiB");
     let error = computer.wait_for_failure(id);
     assert!(error.ends_with("the device does not answer"), "{error}");
+
+    // Of two folders each has its own size, not the sum so far.
+    let more = computer.folder("more", 2);
+    let id = computer.send(&other.peer.id, &[&photos, &more]);
+    let _stream = other.fetch(&other.share_number(4));
+    assert_eq!(
+        computer.transfer(id)["folders"],
+        json!([3 * 4096, 2 * 4096])
+    );
 }
 
 /// A folder of 700 files of one byte: some seconds of work for the slow disk of the other computer.

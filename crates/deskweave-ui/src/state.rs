@@ -45,6 +45,8 @@ pub struct Known {
     /// The device that has the pointer. Empty: it is here.
     pub pointer: String,
     pub sending: Option<Sending>,
+    /// Files hang over the window. They go to this one if they are let go beside all devices. Empty: to none.
+    pub drag: Option<String>,
     /// What did not arrive of what this window sent.
     pub rest: Vec<Sending>,
     /// What this window can still take back.
@@ -63,6 +65,8 @@ pub struct Device {
     pub here: bool,
     /// The words of `offers`, and how each of them stands.
     pub choices: Vec<(&'static str, Switch)>,
+    /// It takes whole folders, too.
+    pub folders: bool,
     pub added: String,
     pub last: String,
     /// The emergency keys ended it, and nothing was turned on again since.
@@ -76,11 +80,20 @@ pub struct Device {
     pub copied: Vec<Line>,
 }
 
-#[derive(Clone)]
+impl Device {
+    /// Files can be sent to it now.
+    pub fn gets(&self) -> bool {
+        self.here && self.choices.contains(&("files", Switch::On))
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct Sending {
     pub to: String,
-    /// The name of each, and its size in bytes.
-    pub files: Vec<(String, u64)>,
+    /// The name of each, and its size in bytes. A folder has none until it is counted.
+    pub files: Vec<(String, Option<u64>)>,
+    /// So many of them are there.
+    pub done: usize,
     /// How much of all files together is there, from 0 to 1.
     pub part: f32,
     /// It comes from there.
@@ -204,6 +217,7 @@ pub struct View {
     pub can_add: bool,
     /// How much of the files is sent, from 0 to 1, and how long the rest takes.
     pub sent: f32,
+    pub drag: Option<String>,
     pub remains: String,
     pub left: Part,
     /// The right half while connecting, else the side.
@@ -293,6 +307,7 @@ fn page(known: &Known, open: &Open) -> View {
         view.sent = sending.part;
         view.remains = sending.how.clone();
     }
+    view.drag.clone_from(&known.drag);
     view.bar = known.bar();
     view.right = match (open, opened) {
         (Open::Settings, _) => settings(known),
@@ -454,6 +469,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         open,
         pointer: known.pointer == device.id && !known.paused,
         moving: sending.is_some(),
+        gets: !known.paused && device.gets(),
     }
 }
 
@@ -540,24 +556,35 @@ fn one(known: &Known, device: &Device) -> Part {
         part.said.problem = problem(w::EMERGENCY, w::EMERGENCY_WHY, button);
     }
     let files = |sending: &Sending| {
-        let all: u64 = sending.files.iter().map(|f| f.1).sum();
+        let all: u64 = sending.files.iter().filter_map(|f| f.1).sum();
         let mut there = f64::from(sending.part) * all as f64;
-        let file = |(name, bytes): &(String, u64)| {
-            let part = (there / (*bytes).max(1) as f64).clamp(0.0, 1.0) as f32;
-            there -= *bytes as f64;
+        let file = |(i, (name, size)): (usize, &(String, Option<u64>))| {
+            let bytes = size.unwrap_or(0);
+            // An empty file has no bytes that could fill its bar.
+            let part = if sending.files.len() == 1 {
+                sending.part
+            } else if i < sending.done {
+                1.0
+            } else {
+                (there / bytes.max(1) as f64).clamp(0.0, 1.0) as f32
+            };
+            there -= bytes as f64;
             File {
                 name: name.into(),
-                size: w::size(*bytes).into(),
+                size: size.map(w::size).unwrap_or_default().into(),
                 part,
             }
         };
-        sending.files.iter().map(file).collect()
+        sending.files.iter().enumerate().map(file).collect()
     };
     if let Some(sending) = sending {
         part.files = files(sending);
         part.said.stop = press(w::STOP, Act::Stop);
     } else if is("files") == Some(Switch::On) {
         part.said.send = main(w::SEND, Act::Send);
+        if device.folders {
+            part.said.send_folder = press(w::SEND_FOLDER, Act::SendFolder);
+        }
         if let Some(rest) = known.rest.iter().find(|r| r.to == device.id) {
             part.files = files(rest);
             part.said.running = w::not_sent(rest.files.len()).into();
@@ -569,7 +596,12 @@ fn one(known: &Known, device: &Device) -> Part {
         .iter()
         .map(|&(word, state)| {
             let on = state == Switch::On;
-            let (name, line) = w::choice(word, on, device.kind == Kind::Phone, edge)
+            // Before somebody looks for the button, or drops one.
+            let shown = match word {
+                "files" if on && !device.folders => "files without folders",
+                _ => word,
+            };
+            let (name, line) = w::choice(shown, on, device.kind == Kind::Phone, edge)
                 .unwrap_or_else(|| (word, String::new()));
             Line {
                 icon: word.into(),
@@ -1101,13 +1133,12 @@ mod tests {
         known.sending = Some(Sending {
             to: "mac".into(),
             files: vec![
-                ("a".into(), 3_000_000),
-                ("b".into(), 1000),
-                ("c".into(), 999_000),
+                ("a".into(), Some(3_000_000)),
+                ("b".into(), Some(1000)),
+                ("c".into(), Some(999_000)),
             ],
             part: 0.875,
-            how: w::left(3),
-            incoming: false,
+            ..Sending::default()
         });
         let right = view(&known, &Open::Device("mac".into())).right;
         let parts: Vec<_> = right.files.iter().map(|f| f.part).collect();
@@ -1116,6 +1147,36 @@ mod tests {
         assert_eq!(right.files[0].size, "3.0 MB");
         assert_eq!(right.said.stop.act, Act::Stop);
         assert_eq!(right.said.send, Press::default(), "one transfer at a time");
+    }
+
+    #[test]
+    fn the_bar_of_empty_files_and_of_folders() {
+        let mut known = known();
+        let mut bars = |sizes: &[Option<u64>], done, part| {
+            known.sending = Some(Sending {
+                to: "mac".into(),
+                files: sizes.iter().map(|size| ("a".into(), *size)).collect(),
+                done,
+                part,
+                ..Sending::default()
+            });
+            let right = view(&known, &Open::Device("mac".into())).right;
+            let one = |f: &File| (f.part, f.size.to_string());
+            right.files.iter().map(one).collect::<Vec<_>>()
+        };
+        let (none, zero) = (String::new, || "0 bytes".to_string());
+        assert_eq!(
+            bars(&[Some(0), Some(0), Some(0)], 2, 0.6),
+            [(1.0, zero()), (1.0, zero()), (0.0, zero())]
+        );
+        // It is counted: nothing is known yet.
+        assert_eq!(bars(&[None], 0, 0.0), [(0.0, none())]);
+        assert_eq!(
+            bars(&[Some(1000), None], 0, 0.0),
+            [(0.0, "1 KB".into()), (0.0, none())]
+        );
+        // One folder of empty files, and it is there.
+        assert_eq!(bars(&[Some(0)], 1, 1.0), [(1.0, zero())]);
     }
 
     #[test]
@@ -1201,10 +1262,9 @@ mod tests {
         let mut known = known();
         known.sending = Some(Sending {
             to: "mac".into(),
-            files: vec![("a".into(), 0); 1000],
+            files: vec![("a".into(), Some(0)); 1000],
             part: 0.5,
-            how: w::left(5000),
-            incoming: false,
+            ..Sending::default()
         });
         let right = view(&known, &Open::Device("mac".into())).right;
         assert_eq!(right.files.len(), 1000);

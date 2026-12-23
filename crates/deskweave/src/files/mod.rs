@@ -174,6 +174,10 @@ struct Batch {
     left_out: u64,
     /// What is in a sent folder, but cannot be sent: links, pipes, what went away meanwhile.
     skipped: u64,
+    /// The bytes in each folder that is sent, in their order, as soon as they are counted.
+    folders: Vec<u64>,
+    /// All of a folder is on the way, and the other side still saves it.
+    is_saving: bool,
     /// When the last file ended, or the batch began.
     last_end: Instant,
 }
@@ -287,6 +291,7 @@ impl State {
             if let What::Files(batch) = &mut t.what {
                 batch.name = None;
                 batch.waiting = 0;
+                (batch.folders, batch.is_saving) = (Vec::new(), false);
             }
             // The last one that ended is the last one that is forgotten.
             self.transfers.push_back(t);
@@ -388,6 +393,8 @@ fn new_batch(files: u64, bytes: Option<u64>) -> Batch {
         received: VecDeque::new(),
         left_out: 0,
         skipped: 0,
+        folders: Vec::new(),
+        is_saving: false,
         last_end: Instant::now(),
     }
 }
@@ -1031,6 +1038,8 @@ fn to_json(t: &Transfer) -> Value {
             entry["bytes"] = json!(batch.bytes);
             entry["bytesDone"] = json!(batch.bytes_done);
             entry["skipped"] = json!(batch.skipped);
+            entry["folders"] = json!(batch.folders);
+            entry["saving"] = json!(batch.is_saving);
             entry["received"] = received.collect();
             entry["error"] = json!(t.error.as_ref().map(|e| &e.text));
             entry["why"] = json!(t.error.as_ref().and_then(|e| e.why));

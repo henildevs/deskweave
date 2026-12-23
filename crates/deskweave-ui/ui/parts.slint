@@ -51,6 +51,7 @@ export global Icons {
     out property <string> back: "M14.5 6L8.5 12l6 6";
     out property <string> pen: "M5 19l1-4L16 5l3 3L9 18zM14 7l3 3";
     out property <string> send: "M12 16V5M7.5 9L12 4.5L16.5 9M5 16v2.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V16";
+    out property <string> folder: "M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z";
     pure public function of(word: string) -> string {
         if (word == "control") { return "M12 3a5.5 5.5 0 0 1 5.5 5.5v7a5.5 5.5 0 0 1-11 0v-7A5.5 5.5 0 0 1 12 3zM12 7v3.5"; }
         if (word == "clipboard") { return "M7.5 4.5h9a2.5 2.5 0 0 1 2.5 2.5v11.5a2.5 2.5 0 0 1-2.5 2.5h-9a2.5 2.5 0 0 1-2.5-2.5V7a2.5 2.5 0 0 1 2.5-2.5zM9 4.500V3.800a.8.8 0 0 1 .8-.8h4.400a.8.8 0 0 1 .8.8v2.400H9zM9 11.500h6M9 15.500h4"; }
@@ -478,7 +479,13 @@ export component FileView inherits Rectangle {
     border-radius: 9px;
     background: ink.hover;
     clip: true;
-    Rectangle { x: 0; width: parent.width * root.file.part; background: root.ink.main.with-alpha(24%); border-radius: 9px; }
+    // Pale, so that the name on it can be read. The line below it is what one sees.
+    Rectangle {
+        x: 0;
+        width: parent.width * root.file.part;
+        background: root.ink.main.with-alpha(8%);
+        Rectangle { y: parent.height - self.height; height: 3px; background: root.ink.main; }
+    }
     HorizontalLayout {
         padding-left: 13px;
         padding-right: 13px;
