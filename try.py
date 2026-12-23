@@ -62,7 +62,7 @@ ei.ei_device_start_emulating.argtypes = [C.c_void_p, C.c_uint32]
 ei.ei_device_keyboard_key.argtypes = [C.c_void_p, C.c_uint32, C.c_bool]
 ei.ei_device_pointer_motion.argtypes = [C.c_void_p, C.c_double, C.c_double]
 ei.ei_device_frame.argtypes = [C.c_void_p, C.c_uint64]
-POINTER, KEYBOARD, BUTTON = 1, 4, 32
+POINTER, KEYBOARD, SCROLL, BUTTON = 1, 4, 16, 32
 
 
 class Ei:
@@ -79,7 +79,7 @@ class Ei:
         while ev := ei.ei_get_event(self.ctx):
             kind = ei.ei_event_get_type(ev)
             if kind == 3:  # seat added
-                caps = [KEYBOARD, POINTER] if self.sender else [KEYBOARD, POINTER, BUTTON]
+                caps = [KEYBOARD, POINTER] if self.sender else [KEYBOARD, POINTER, BUTTON, SCROLL]  # Mutter wants all three for a pointer
                 ei.ei_seat_bind_capabilities(ei.ei_event_get_seat(ev), *[C.c_int(c) for c in caps], C.c_void_p(None))
             elif kind == 8 and self.sender:  # device resumed
                 device = ei.ei_event_get_device(ev)
@@ -238,12 +238,12 @@ class Mouse:
     def by(self, dx, dy):
         self.do("NotifyPointerMotionRelative", "(dd)", (dx, dy))
 
-    def keep_pushing(self):
-        """From a thread of its own: outward, 4 px every 2 ms, until stop()."""
+    def keep_pushing(self, step=4):
+        """From a thread of its own: outward, `step` px every 2 ms, until stop()."""
         def work():
             due = time.monotonic()
             while self.pushing:
-                self.by(4, 0)
+                self.by(step, 0)
                 self.sent += 1
                 due = max(due + 0.002, time.monotonic() - 0.002)
                 time.sleep(max(0, due - time.monotonic()))
@@ -256,9 +256,9 @@ class Mouse:
             self.pushing = False
             self.thread.join()
 
-    def alt(self, down):
-        log("hand: Alt", "down" if down else "up")
-        self.do("NotifyKeyboardKeycode", "(ub)", (56, down))
+    def key(self, name, code, down):
+        log("hand:", name, "down" if down else "up")
+        self.do("NotifyKeyboardKeycode", "(ub)", (code, down))
         pump(0.05)
 
     def where(self):
@@ -444,6 +444,18 @@ def s0():
     answer("2c", "nothing dragged: the list is refused", r is None)
 
 
+def s0b():
+    """What the capture gets of a click, so that a missing event below means something."""
+    mouse.to(600, 650)
+    edge.push()
+    edge.ei.seen.clear()
+    mouse.by(20, 0)
+    mouse.button(True)
+    mouse.button(False)
+    pump(0.1)
+    answer("K0", "nothing dragged, captured: motion and a click reach the capture", edge.ei.seen)
+
+
 def s1():
     start_drag()
     lister.ask("TARGETS")
@@ -488,6 +500,22 @@ def hang(app, word, times):
     if word == "file":
         answer("2b", "list readable while the capture is active", has)
     answer("4" + word[0], "let go during the push, %s drag, %d times" % (word, times), seen)
+
+
+def s2e():
+    start_drag()
+    edge.push()
+    mouse.button(False)
+    pump(0.6)
+    edge.release()
+    drops, before = target.count("DROP"), has_file(lister.ask())
+    ms = escape_and_wait()
+    mouse.to(*middle("target"))
+    mouse.button(True)
+    mouse.button(False)
+    pump(0.3)
+    answer("4x", "a hanging file drag: Escape after Release ends it",
+           "hung=%s, ended=%s, drops by the next click=%d" % (before, ms is not None, target.count("DROP") - drops))
 
 
 def s2x():
@@ -546,24 +574,90 @@ def s2y():
 
 
 def s9():
-    """Escape while Alt is held."""
-    focus = "global.display.focus_window && global.display.focus_window.title"
-    for at_edge in (False, True):
+    """Escape while a key is held that changes its meaning."""
+    for name, code, at_edge in (("Alt", 56, False), ("Alt", 56, True), ("Ctrl", 29, True), ("Shift", 42, True)):
         start_drag()
         if at_edge:
             edge.push()
             pump(0.1)
             edge.release()
-        mouse.alt(True)
-        before = js(focus)
+        mouse.key(name, code, True)
         ms = escape_and_wait(0.5)
-        pump(0.2)
-        after = js(focus)
-        shot("alt-%s" % at_edge)
-        mouse.alt(False)
-        answer("5" + "ab"[at_edge], "Alt held%s, then Escape" % (", after Release" if at_edge else ""),
-               "drag ended: %s; focus %s -> %s" % (ms is not None, before, after))
+        shot("%s-%s" % (name, at_edge))
+        mouse.key(name, code, False)
+        later = escape_and_wait(0.5) if ms is None else 0
+        answer("5", "%s held%s, then Escape" % (name, ", after Release" if at_edge else ""),
+               "drag ended: %s%s" % (ms is not None, "" if ms else "; Escape again without it: %s" % (later is not None)))
         clean()
+
+
+def nautilus_drag():
+    mouse.to(322, 160)
+    mouse.button(True)
+    for _ in range(6):
+        mouse.by(0, 8)
+        pump(0.02)
+    wait("the list of Nautilus", lambda: has_file(lister.ask(quiet=True)), 3)
+    log("Nautilus: TARGETS", lister.ask("TARGETS"))
+    lister.ask()
+
+
+def where_is_it():
+    return "in its place" if os.path.exists(FILE) else \
+        "MOVED into the folder" if os.path.exists("/tmp/try/from/folder/drag-me.txt") else "gone"
+
+
+def back():
+    if not os.path.exists(FILE):
+        os.rename("/tmp/try/from/folder/drag-me.txt", FILE)
+        pump(2)
+
+
+def n1():
+    nautilus_drag()
+    edge.push()
+    pump(0.1)
+    edge.release()
+    ms = escape_and_wait()
+    edge.push()
+    mouse.button(False)
+    edge.release()
+    mouse.to(491, 160)
+    mouse.button(True)
+    mouse.button(False)
+    pump(1)
+    answer("6a", "Nautilus: crossing with Escape, let go, home, click on the folder",
+           "list refused after %s ms, file %s" % (ms and round(ms, 1), where_is_it()))
+    back()
+
+
+def n2():
+    nautilus_drag()
+    edge.push()
+    pump(0.1)
+    edge.release()
+    mouse.to(491, 160)
+    mouse.button(False)
+    pump(1)
+    answer("6b", "Nautilus counter-check: no Escape, let go over the folder", "file " + where_is_it())
+    back()
+
+
+def n3():
+    nautilus_drag()
+    edge.push()
+    mouse.button(False)
+    pump(0.6)
+    edge.release()
+    mouse.to(491, 160)
+    before = where_is_it()
+    shot("nautilus-hangs")
+    mouse.button(True)
+    mouse.button(False)
+    pump(1)
+    answer("6c", "Nautilus today: let go during the push, home, next click on the folder",
+           "file %s, after the click %s" % (before, where_is_it()))
+    back()
 
 
 def s3():
@@ -595,15 +689,15 @@ def s3():
            "drops=%d click=%s" % (target.count("DROP") - drops, ok))
 
 
-def rate(key, what, times, order):
+def rate(key, what, times, order, px=4):
     """The hand pushes outward every 2 ms all the time, also between Release and Escape."""
-    ended, to_capture, again, let_go, cancelled = [], 0, 0, 0, 0
+    ended, to_capture, again, moves, let_go, cancelled = [], 0, 0, 0, 0, 0
     speed = []
     for i in range(times):
         log("-- %s, %d of %d" % (key, i + 1, times))
         start_drag()
         cancels, n, sent, begun = source.count("drag-cancel"), edge.activated, mouse.sent, time.monotonic()
-        mouse.keep_pushing()
+        mouse.keep_pushing(px)
         wait("Activated", lambda: edge.activated > n)
         pump(0.15)  # the push has to last that long
         edge.ei.seen.clear()
@@ -615,6 +709,9 @@ def rate(key, what, times, order):
             pump(0.02)
             cancelled += source.count("drag-cancel") > cancels
             again += wait("Activated again", lambda: edge.active, 1.5, must=False)
+            edge.ei.seen.clear()
+            pump(0.03)
+            moves += "motion" in edge.ei.seen
         edge.ei.seen.clear()
         mouse.stop()
         mouse.button(False)
@@ -623,8 +720,8 @@ def rate(key, what, times, order):
         if lister.ask(quiet=True) is not None:
             log("the drag is still there after cleaning up")
     times_ms = "median %.1f max %.1f ms" % (statistics.median(ended), max(ended)) if ended else "-"
-    answer(key, what, "ended %d/%d (%s), Escape went to the capture %d/%d, source cancelled %d, crossed again %d, "
-           "release came %d; %d motions/s" % (len(ended), times, times_ms, to_capture, times, cancelled, again, let_go,
+    answer(key, what, "ended %d/%d (%s), Escape went to the capture %d/%d, source cancelled %d, crossed again %d, motion comes then %d, "
+           "release came %d; %d motions/s" % (len(ended), times, times_ms, to_capture, times, cancelled, again, moves, let_go,
                                               statistics.mean(speed)))
 
 
@@ -791,6 +888,7 @@ try:
     shot("start")
 
     run("s0 nothing is dragged", s0)
+    run("s0b a click while captured", s0b)
     run("s1 an ordinary drag and drop", s1)
     run("s6 a window at the edge", s6)
     run("s6 again", s6)
@@ -800,6 +898,7 @@ try:
     place("target", 640, 300)
     run("s2f a file, let go at the edge", lambda: hang(source, "file", 5))
     run("s2t a text, let go at the edge", lambda: hang(text, "text", 5))
+    run("s2e hanging, then Escape", s2e)
     run("s3 the order of the plan", s3)
     run("s4 the same without Escape", s4)
     run("s5 Escape while captured", s5)
@@ -809,13 +908,15 @@ try:
                                                  20, plain_order(step=-100.0)))
     run("r3 Release far inside, Escape", lambda: rate("3r3", "pushing on: Release 200 px inside, Escape", 20,
                                                       plain_order(inside=200)))
-    run("r4 Disable, Escape, Enable", lambda: rate("3r4", "pushing on: Disable, Escape, Enable", 20, disabled))
+    run("r3b the same, fast", lambda: rate("3r3b", "pushing on, 30 px each: Release 200 px inside, Escape", 20,
+                                           plain_order(inside=200), 30))
     run("r5 three tries", lambda: rate("3r5", "pushing on: Release and Escape, up to 3 times", 20, three_tries))
     run("s2x answers", s2x)
     run("s2y XWayland", s2y)
     run("s9 Alt", s9)
 
     scene("Nautilus")
+    place("target", 900, 420)
     env2 = {k: v for k, v in env.items() if k != "GSK_RENDERER"}
     App("nautilus", ["nautilus", "--new-window", "/tmp/try/from"], env2)
     pump(8)
@@ -824,6 +925,11 @@ try:
         place("from", 40, 40)
         log("frame:", frame("from"))
     shot("nautilus")
+    run("n1 Nautilus with Escape", n1)
+    run("n2 Nautilus without Escape", n2)
+    run("n3 Nautilus let go at the edge", n3)
+    place("source", 60, 60)
+    run("r4 Disable, Escape, Enable", lambda: rate("3r4", "pushing on: Disable, Escape, Enable", 10, disabled))
 except Exception:
     traceback.print_exc()
     answers.append("BROKEN before the end")
