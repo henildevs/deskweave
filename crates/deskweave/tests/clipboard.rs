@@ -2288,3 +2288,104 @@ fn macos_tiff_is_sent_as_valid_png() {
     );
     d.stop();
 }
+
+/// GNOME Shell crashes if it refuses a question of a window that is gone.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_window_that_reads_stays_until_the_last_answer() {
+    use deskweave::clipboard::{Backend, Tasks};
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{
+        ConnectionExt as _, CreateWindowAux, EventMask, SELECTION_NOTIFY_EVENT,
+        SelectionNotifyEvent, WindowClass,
+    };
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let name = "the_window_that_reads_stays_until_the_last_answer";
+    if require_mode(name).as_deref() != Some("x11") {
+        return;
+    }
+    let (conn, screen) = x11rb::connect(None).expect("connect");
+    let root = conn.setup().roots[screen].root;
+    let window = conn.generate_id().expect("id");
+    let (class, aux) = (WindowClass::INPUT_ONLY, CreateWindowAux::new());
+    conn.create_window(0, window, root, 0, 0, 1, 1, 0, class, 0, &aux)
+        .expect("window");
+    let clipboard = conn.intern_atom(false, b"CLIPBOARD").expect("atom");
+    let clipboard = clipboard.reply().expect("atom").atom;
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+
+    // TARGETS, UTF8_STRING and STRING: so many of them are refused before the daemon ends.
+    for refused in 0..=3 {
+        // Or something else is copied before the first answer, which comes too late or never.
+        for (copies, late) in [(false, false), (true, false), (false, true)] {
+            let mut backend = rt.block_on(async {
+                let images = std::rc::Rc::new(std::cell::Cell::new((true, 1000)));
+                Backend::open(images, Tasks::default())
+            });
+            assert_eq!(backend.name(), "x11");
+            conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)
+                .expect("own");
+            conn.sync().expect("sync");
+            let (mut asks, mut late_ones) = (0, u32::from(late));
+            let mut asker = x11rb::NONE;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut done = false;
+            while !done && asks <= refused {
+                assert!(Instant::now() < deadline, "{refused}: {asks} questions");
+                let soon = Duration::from_millis(20);
+                let read = async { tokio::time::timeout(soon, backend.next_change()).await };
+                done = rt.block_on(read).is_ok();
+                while let Some(event) = conn.poll_for_event().expect("event") {
+                    let Event::SelectionRequest(e) = event else {
+                        continue;
+                    };
+                    if late_ones > 0 {
+                        late_ones -= 1;
+                        conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)
+                            .expect("own");
+                        conn.sync().expect("sync");
+                        continue;
+                    }
+                    (asks, asker) = (asks + 1, e.requestor);
+                    if asks > refused {
+                        break;
+                    }
+                    let no = SelectionNotifyEvent {
+                        response_type: SELECTION_NOTIFY_EVENT,
+                        sequence: 0,
+                        time: e.time,
+                        requestor: e.requestor,
+                        selection: e.selection,
+                        target: e.target,
+                        property: x11rb::NONE,
+                    };
+                    conn.send_event(false, e.requestor, EventMask::NO_EVENT, no)
+                        .expect("refuse");
+                    conn.sync().expect("sync");
+                }
+            }
+            assert_eq!(done, refused == 3, "{refused}");
+            if copies {
+                backend.set_text("ours");
+            }
+            // What a program sends just before it ends can be lost.
+            thread::sleep(Duration::from_millis(100));
+            drop(backend);
+            thread::sleep(Duration::from_millis(200));
+            let left = conn.get_window_attributes(asker).expect("window").reply();
+            assert_eq!(left.is_ok(), refused < 3 || late, "{refused} {late}");
+            // What it copied ends with it all the same.
+            let owner = conn.get_selection_owner(clipboard).expect("owner");
+            let owner = owner.reply().expect("owner").owner;
+            assert_eq!(
+                owner,
+                if copies { x11rb::NONE } else { window },
+                "{refused}"
+            );
+            while conn.poll_for_event().expect("event").is_some() {}
+        }
+    }
+}
