@@ -1,0 +1,23 @@
+name: try
+on:
+  push:
+permissions:
+  contents: read
+jobs:
+  tap:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          swiftc -suppress-warnings spike.swift -o spike
+          ./spike probe || echo "ended $?"
+          for how in KILL TERM; do
+            echo "== Q5 killed by $how"; ./spike where
+            ./spike hold & p=$!; sleep 4; screencapture -C -x while.png; ./spike where
+            kill -$how $p; sleep 1; echo "after:"; ./spike where
+          done
