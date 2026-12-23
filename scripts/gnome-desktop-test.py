@@ -251,6 +251,15 @@ def hold_text():
     mouse.drag(10, 5)
 
 
+def hold_dragged_text():
+    """GNOME itself says that this is held. The others are known from the strip."""
+    hold_text()
+    mouse.button(False)
+    time.sleep(0.5)
+    mouse.to(540, 405)
+    mouse.drag(10, 5)
+
+
 def hold_scroll_bar():
     place("window", 500, 300)
     mouse.to(853, 362)
@@ -327,7 +336,8 @@ def main():
     for _ in range(ROUNDS):
         crossed, took = bare()
         check("the bare pointer crosses", crossed, f"after {took:.2f} s")
-    for name, hold in ("a window", hold_window), ("marked text", hold_text), ("a scroll bar", hold_scroll_bar):
+    for name, hold in ("a window", hold_window), ("marked text", hold_text), ("a scroll bar", hold_scroll_bar), \
+            ("dragged text", hold_dragged_text):
         for _ in range(ROUNDS):
             hold()
             mouse.push()
