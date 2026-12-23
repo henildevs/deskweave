@@ -1,0 +1,41 @@
+# What is new in Weave
+
+## 0.1.0
+
+The first release. Weave joins your computers with Linux and macOS, and your Android phone. Everything stays in your
+own network: there is no account and no server.
+
+**What you can do**
+
+- Connect two computers: open Weave on both, and compare a code. Nothing is shared until you say so, for each
+  device on its own.
+- Use one mouse and keyboard on both. Move the pointer over the edge of the screen, and it goes on over there. This works
+  from Linux to a Mac, from a Mac to Linux, and between two of the same kind.
+- Copy text or a picture on one computer, and paste it on the other. What a password manager marks as secret stays
+  where it is.
+- Send files and whole folders, by a button or by dropping them on the device in the window.
+- With an Android phone, through the free app KDE Connect: see its notifications on your computer and answer
+  them, share what you copy, and send files.
+- Turn everything off for now with one press. An administrator can lock features off.
+
+**What is not there yet**
+
+- Windows, and Linux on ARM.
+- Dragging a file with the mouse from one computer to the other.
+- The screen or the sound of the other computer.
+- An icon in the menu bar of a Mac. "Quit Weave" is in the settings of the window.
+- Updates by itself. A new version is installed over the old one, see
+  [Installing Weave](https://github.com/henildevs/deskweave/blob/main/docs/install.md).
+
+**Good to know**
+
+- This is an early version, and things may still change.
+- Apple has not checked the app for the Mac. macOS stops it at the first start, and again after each update.
+- On a Mac, sharing the mouse and keyboard needs the permission "Accessibility". It has to be given again after each
+  update.
+- With Wayland, sharing the mouse and keyboard needs GNOME 45, KDE Plasma 6.1, sway or Hyprland, or something newer.
+  Ubuntu 22.04 and Debian 12 are older: there it works only in a session with X11 ("Ubuntu on Xorg").
+- With Wayland on KDE, sway or Hyprland, let go of the mouse button before you go over the edge. Otherwise what you hold
+  may hang on the pointer until the next click.
+- While a password is typed on a Mac, macOS keeps the keyboard for it.
+- Both devices have to be in the same network. A guest network often keeps them apart, and a firewall may be in the way.

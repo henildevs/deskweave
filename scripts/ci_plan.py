@@ -39,6 +39,7 @@ RULES = [
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"window"}),
     (r"scripts/(mac-app|try-mac-image)\.sh$", {"macos-intel"}),
     (r"scripts/progress\.py$|\.github/workflows/progress\.yml$", set()),
+    (r"scripts/release\.py$|\.github/workflows/release\.yml$", set()),  # `plan` always runs their test
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
     (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "window"}),
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),
@@ -91,6 +92,7 @@ def self_test():
     expected = {
         "docs/a.md": set(), "README.md": set(), "deny.toml": set(),
         "scripts/progress.py": set(), ".github/workflows/progress.yml": set(),
+        "scripts/release.py": set(), ".github/workflows/release.yml": set(),
         "packaging/control": {"window"}, "LICENSE": {"window", "macos-intel"},  # they are in what people install
         "packaging/icon.png": {"window", "macos-intel"}, "packaging/copyright": {"window", "macos-intel"},
         "packaging/about.toml": {"window", "macos-intel"}, "packaging/licences.hbs": {"window", "macos-intel"},

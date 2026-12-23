@@ -39,6 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/ci_plan.py --self-test
+      - run: python3 scripts/release.py --self-test
       - id: plan
         run: python3 scripts/ci_plan.py | sed 's/^/todo=/' | tee -a "$GITHUB_OUTPUT"
         shell: bash
@@ -483,8 +484,8 @@ jobs:
           path: rust-toolchain.toml
           key: ${{ fromJSON(needs.plan.outputs.todo)['macos-tests'] }}
 
-  # Not one of our platforms yet, and its machines are often busy: it runs after a merge and does
-  # not hold up a pull request.
+  # The machines with Apple silicon are often busy: this runs after a merge and does not hold up a pull
+  # request. A release waits for it, see scripts/release.py.
   macos-arm-tests:
     if: github.event_name != 'pull_request'
     runs-on: macos-26
