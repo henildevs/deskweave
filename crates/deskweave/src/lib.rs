@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod app;
 pub mod changes;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
