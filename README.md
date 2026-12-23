@@ -10,7 +10,7 @@ The command, the packages, the folders and this repository are called `deskweave
 have a command `weave`.
 
 **Status:** early development, with test builds only. The window is here: connect two computers, then
-share the clipboard, files, and the mouse and keyboard of the Linux one. The first tests by hand come next.
+share the clipboard, files and folders, and one mouse and keyboard, in both directions. The first tests by hand come next.
 [Progress](https://github.com/henildevs/deskweave/wiki/Progress) is updated by itself.
 
 - Targets: Linux (X11 and Wayland) and macOS 13+ on Intel, with Android and LineageOS phones.
