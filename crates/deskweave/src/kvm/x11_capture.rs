@@ -335,7 +335,7 @@ impl X11Capture {
                 return captured;
             }
             if let Err(e) = self.step().await {
-                return Captured::Closed(e);
+                return Captured::Closed(e.into());
             }
         }
     }

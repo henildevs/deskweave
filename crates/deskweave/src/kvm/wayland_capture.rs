@@ -151,11 +151,11 @@ impl WaylandCapture {
                 Some(Ok(event)) => event,
                 Some(Err(e)) => {
                     self.ended = true;
-                    return Captured::Closed(e.to_string());
+                    return Captured::Closed(e.to_string().into());
                 }
                 None => {
                     self.ended = true;
-                    return Captured::Closed("the desktop ended it".to_owned());
+                    return Captured::Closed("the desktop ended it".into());
                 }
             };
             let edge = self.handles.iter().find(|(h, _)| *h == handle);

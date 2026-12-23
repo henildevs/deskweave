@@ -55,7 +55,7 @@ pub(super) struct Sending {
     pub(super) opening: bool,
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
-    failed: bool,
+    pub(super) failed: bool,
     watch: Watch,
     crossing: Crossing,
     locked: bool,
@@ -153,7 +153,7 @@ impl KvmManager {
             } else {
                 "send off"
             };
-            self.close_capture(reason.to_owned()).await;
+            self.close_capture(reason.into()).await;
             return;
         }
         if !self.sending.capture.is_open() {
@@ -201,7 +201,7 @@ impl KvmManager {
         self.update_capture().await;
     }
 
-    pub(super) async fn close_capture(&mut self, reason: String) {
+    pub(super) async fn close_capture(&mut self, reason: Reason) {
         let closed = Capture::none(reason);
         let capture = std::mem::replace(&mut self.sending.capture, closed);
         // Also called for each device that comes and goes while no neighbour is placed.
@@ -212,8 +212,9 @@ impl KvmManager {
         capture.close().await;
     }
 
-    pub(super) async fn capture_failed(&mut self, reason: String) {
-        log::warn!("kvm: input capture stopped working: {reason}; to retry, allow control again");
+    pub(super) async fn capture_failed(&mut self, reason: Reason) {
+        let text = &reason.text;
+        log::warn!("kvm: input capture stopped working: {text}; to retry, allow control again");
         self.sending.failed = true;
         self.remember_end("lost");
         self.go_home("the input capture ended", None).await;
@@ -335,7 +336,12 @@ impl KvmManager {
             Step::Idle => self.sending.capture.let_go().await,
             Step::Cross => {
                 if let Err(e) = self.drive(edge, position, held, now).await {
-                    info!("kvm: the pointer stays here: {e}");
+                    info!("kvm: the pointer stays here: {}", e.text);
+                    if let Some(why) = e.why {
+                        let (device, at) = (self.sending.neighbour(edge), packet::now_secs());
+                        self.sending.last_end = json!({ "why": why, "device": device, "at": at });
+                        self.mark();
+                    }
                     self.sending.capture.let_go().await;
                 }
             }
@@ -349,7 +355,7 @@ impl KvmManager {
         position: Option<f64>,
         held: Held,
         now: Instant,
-    ) -> Result<(), String> {
+    ) -> Result<(), Reason> {
         let device = self.sending.neighbour(edge).ok_or("no neighbour there")?;
         let device = device.clone();
         if self.lane_socket.is_none() {
@@ -967,7 +973,7 @@ mod tests {
 
         // These also close the capture.
         let mut h = Home::driving().await;
-        h.captured(Captured::Closed("gone".to_owned())).await;
+        h.captured(Captured::Closed("gone".into())).await;
         assert_eq!(h.capture.take(), [right, "close"], "capture ended");
         assert_eq!(h.sent_types(), ["leave"]);
         assert_eq!(h.rig.mgr.status_json()["captureReason"], "gone");
@@ -1520,7 +1526,7 @@ mod tests {
     async fn a_capture_that_ended_is_not_asked_for_again() {
         let mut h = Home::driven().await;
         h.rig.mgr.sending.opening = false;
-        h.captured(Captured::Closed("gone".to_owned())).await;
+        h.captured(Captured::Closed("gone".into())).await;
         h.rig.hold_key(2).await;
         assert!(!h.rig.mgr.sending.opening);
     }

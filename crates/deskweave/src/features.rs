@@ -131,8 +131,7 @@ pub(crate) static FEATURES: &[Feature] = &[
     Feature {
         id: KVM_SEND,
         section: "kvm",
-        // On a Mac it comes with plan 04c.
-        built: cfg!(all(feature = "kvm", target_os = "linux")),
+        built: cfg!(feature = "kvm"),
         global: false,
         needs: &[],
         incoming: KVM_DRIVEN_TYPES,

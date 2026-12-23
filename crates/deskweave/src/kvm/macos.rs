@@ -63,7 +63,7 @@ pub fn may_control() -> bool {
 
 /// The displays now, in points: the unit of the injected motion, too. Asked anew each time, so that
 /// a display that was moved or unplugged needs no handling. Needs no permission.
-fn displays() -> Vec<ScreenRect> {
+pub(super) fn displays() -> Vec<ScreenRect> {
     let ids = CGDisplay::active_displays().unwrap_or_default();
     let displays = ids.into_iter().map(|id| {
         let bounds = CGDisplay::new(id).bounds();
@@ -75,6 +75,12 @@ fn displays() -> Vec<ScreenRect> {
         }
     });
     displays.collect()
+}
+
+/// Where the pointer is.
+pub(super) fn pointer(source: &CGEventSource) -> Option<(f64, f64)> {
+    let event = CGEvent::new(source.clone()).ok()?;
+    Some((event.location().x, event.location().y))
 }
 
 pub struct MacosBackend {
@@ -105,14 +111,9 @@ impl MacosBackend {
         })
     }
 
-    fn pointer(&self) -> Option<(f64, f64)> {
-        let event = CGEvent::new(self.source.clone()).ok()?;
-        Some((event.location().x, event.location().y))
-    }
-
     /// See [`super::Backend::at_edge`].
     pub fn at_edge(&self, edge: Edge) -> Option<Option<f64>> {
-        let (x, y) = self.pointer()?;
+        let (x, y) = pointer(&self.source)?;
         Some(at_outer_edge(&displays(), edge, x, y))
     }
 
@@ -123,27 +124,25 @@ impl MacosBackend {
     /// An error: the user has taken the permission away.
     pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         self.once_a_second()?;
-        let post = match op {
-            InjectOp::Warp { edge, position } => {
-                landing_point(&displays(), edge, position).map(|(x, y)| Post::Mouse {
-                    what: Mouse::Moved,
-                    at: (f64::from(x), f64::from(y)),
-                    delta: (0, 0),
-                    button: 0,
-                    clicks: 0,
-                })
-            }
-            InjectOp::Move { dx, dy } => self
-                .pointer()
-                .and_then(|from| self.hand.motion(&displays(), from, dx, dy)),
-            InjectOp::Button { code, pressed } => self
-                .pointer()
-                .and_then(|at| self.hand.button(code, pressed, at, Instant::now())),
-            InjectOp::Key { code, pressed } => self.hand.key(code, pressed),
-            InjectOp::KeyRepeat { code } => self.hand.repeat(code),
-            InjectOp::Scroll { axis, v120 } => self.hand.wheel(axis, v120),
-            InjectOp::ScrollSmooth { axis, value } => self.hand.smooth(axis, value),
-        };
+        let post =
+            match op {
+                InjectOp::Warp { edge, position } => landing_point(&displays(), edge, position)
+                    .map(|(x, y)| Post::Mouse {
+                        what: Mouse::Moved,
+                        at: (f64::from(x), f64::from(y)),
+                        delta: (0, 0),
+                        button: 0,
+                        clicks: 0,
+                    }),
+                InjectOp::Move { dx, dy } => pointer(&self.source)
+                    .and_then(|from| self.hand.motion(&displays(), from, dx, dy)),
+                InjectOp::Button { code, pressed } => pointer(&self.source)
+                    .and_then(|at| self.hand.button(code, pressed, at, Instant::now())),
+                InjectOp::Key { code, pressed } => self.hand.key(code, pressed),
+                InjectOp::KeyRepeat { code } => self.hand.repeat(code),
+                InjectOp::Scroll { axis, v120 } => self.hand.wheel(axis, v120),
+                InjectOp::ScrollSmooth { axis, value } => self.hand.smooth(axis, value),
+            };
         // One event that macOS does not create is lost. The next one counts again: it may be a release.
         if post.is_some_and(|post| self.post(&post).is_err()) {
             debug!("kvm: macOS did not create an event");

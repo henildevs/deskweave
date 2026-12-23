@@ -65,10 +65,9 @@ not depend on that one: it looks where the pointer really is. The owner's try by
 
 ### Who does what
 
-- **The tap thread only runs a run loop** with the taps in it. It has no commands and no state of its
-  own. It adds a timer in the far future, which keeps the loop alive, and only then hands out its loop;
-  `open` waits for that. To end it: invalidate the taps and the timer, then `CFRunLoopWakeUp`, without
-  which it would sleep on.
+- **There is one tap at a time, and each has a thread of its own**, which only runs a run loop with this
+  tap in it. It has no commands and no state of its own. To end both: invalidate the tap, then
+  `CFRunLoopWakeUp`. A loop without a source ends by itself, so nothing has to keep it alive.
 - **The daemon's thread does everything else, in order:** creating and destroying taps, disconnecting,
   warping, hiding, showing, connecting. No request between threads, so no late start and no answer to
   wait for.
@@ -148,9 +147,9 @@ shows it, so that two threads never show it twice.
 **Known limit:** a daemon that is stopped as a whole (`SIGSTOP`) cannot show the pointer again. The system
 turns its tap off after about 1.3 s, and ending the program gives the rest back.
 
-At home a dead tap would only mean that nothing crosses any more. It is looked at with each `watch` and
-each question for the status, and made again. While it cannot be made: every 5 s, and only then. A
-healthy capture at home has no timer.
+At home a dead tap would only mean that nothing crosses any more. It is looked at when the system tells
+that it was turned off, with each `watch` and with each question for the status, and made again. If it
+cannot be made, the capture has failed, and the status says why. A capture at home has no timer.
 
 ## Permission
 

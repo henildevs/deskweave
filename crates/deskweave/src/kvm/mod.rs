@@ -11,6 +11,8 @@ mod mac_core;
 mod mac_events;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "macos")]
+mod macos_capture;
 pub mod receiver;
 pub mod sending;
 pub mod service;
@@ -69,7 +71,7 @@ pub enum KvmCtl {
     BackendOpened(Backend),
     /// The same for the capture.
     CaptureOpened(Capture),
-    CaptureFailed(String),
+    CaptureFailed(Reason),
 }
 
 pub fn bind_lane_socket() -> std::io::Result<(Rc<UdpSocket>, u16)> {
@@ -426,6 +428,18 @@ impl KvmManager {
             let backend = Backend::open().await;
             self.on_backend_opened(backend).await;
         }
+        if let Capture::MacOs(capture) = &mut self.sending.capture
+            && let Err(reason) = capture.look()
+        {
+            self.capture_failed(reason).await;
+        }
+        if self.sending.failed
+            && matches!(self.sending.capture.reason(), Some(r) if r.why == Some("no_permission"))
+            && macos::may_control()
+        {
+            self.sending.failed = false;
+            self.update_capture().await;
+        }
     }
 
     pub async fn handle_ctl(&mut self, ctl: KvmCtl) {
@@ -530,7 +544,7 @@ impl KvmManager {
         let ops: Vec<_> = peers.flat_map(|p| p.receiver.end_session()).collect();
         self.apply_ops(&ops).await;
         self.stop_receiving().await;
-        self.close_capture("the daemon stops".to_owned()).await;
+        self.close_capture("the daemon stops".into()).await;
     }
 
     /// Ends every session from this side, and tells the other computers.

@@ -750,6 +750,7 @@ mod tests {
         let now = Instant::now();
         let mut core = driving(&[]);
         core.left = (Edge::Right, 0.25);
+        assert_eq!(core.left(), (Edge::Right, 0.25));
         let motion = moved(500.0, 250.0, (1, 0));
         // Motion adds up in one entry, and its age counts from the beginning.
         for ms in [0, 700, 1400] {

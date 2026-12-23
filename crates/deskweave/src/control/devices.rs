@@ -227,7 +227,7 @@ pub async fn choice_command(
     let entry = entry.ok_or_else(|| refuse(ErrorCode::NotFound, "device not found"))?;
     #[cfg(all(feature = "kvm", target_os = "macos"))]
     if on
-        && ids.contains(&features::KVM_RECEIVE)
+        && (ids.contains(&features::KVM_RECEIVE) || ids.contains(&features::KVM_SEND))
         && !features::PHONES.contains(&entry.device_type.as_str())
     {
         crate::kvm::macos::ask_for_permission();
