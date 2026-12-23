@@ -81,7 +81,8 @@ pub fn bind_lane_socket() -> std::io::Result<(Rc<UdpSocket>, u16)> {
 #[cfg(target_os = "linux")]
 pub(crate) fn op_to_event(op: InjectOp) -> Option<Event> {
     match op {
-        InjectOp::Warp { .. } => None,
+        // The desktop repeats a held key itself.
+        InjectOp::Warp { .. } | InjectOp::KeyRepeat { .. } => None,
         InjectOp::Move { dx, dy } => Some(Event::Pointer(PointerEvent::Motion { time: 0, dx, dy })),
         InjectOp::Button { code, pressed } => Some(Event::Pointer(PointerEvent::Button {
             time: 0,
@@ -413,18 +414,24 @@ impl KvmManager {
         self.changes.mark(changes::KVM);
     }
 
+    /// The user may have given the permission since. macOS tells nobody.
+    #[cfg(target_os = "macos")]
+    async fn look_for_permission(&mut self) {
+        if self.receive
+            && matches!(&self.backend, Backend::None { reason } if reason.why == Some("no_permission"))
+            && macos::may_control()
+        {
+            let backend = Backend::open().await;
+            self.on_backend_opened(backend).await;
+        }
+    }
+
     pub async fn handle_ctl(&mut self, ctl: KvmCtl) {
         match ctl {
             KvmCtl::Status(reply) => {
-                // The user has just given the permission. Nobody tells us, but the window asks.
+                // The window asks again and again while it says that the permission is missing.
                 #[cfg(target_os = "macos")]
-                if self.receive
-                    && matches!(&self.backend, Backend::None { reason } if reason.why == Some("no_permission"))
-                    && macos::may_control()
-                {
-                    let backend = Backend::open().await;
-                    self.on_backend_opened(backend).await;
-                }
+                self.look_for_permission().await;
                 let _ = reply.send(self.status_json());
             }
             KvmCtl::Apply { config, reply } => {
@@ -548,12 +555,12 @@ impl KvmManager {
         ops
     }
 
-    async fn close_backend(&mut self, reason: String) {
+    async fn close_backend(&mut self, reason: impl Into<Reason>) {
         if !self.sending.is_driving() {
             self.lane_socket = None;
             self.lane_port = 0;
         }
-        std::mem::replace(&mut self.backend, Backend::none(reason))
+        std::mem::replace(&mut self.backend, Backend::none(reason.into()))
             .shutdown()
             .await;
         self.mark();
@@ -606,6 +613,10 @@ impl KvmManager {
     pub async fn handle_packet(&mut self, device_id: &str, pkt: Packet) {
         if self.on_driven_packet(device_id, &pkt).await {
             return;
+        }
+        #[cfg(target_os = "macos")]
+        if pkt.packet_type == packet::TYPE_KVM_ENTER {
+            self.look_for_permission().await;
         }
         if !self.is_active() {
             debug!(
@@ -799,9 +810,13 @@ impl KvmManager {
     async fn apply_ops(&mut self, ops: &[InjectOp]) {
         for &op in ops {
             if let Err(e) = self.backend.apply(op).await {
-                // The display server or the portal session is gone, and every held key with it.
-                let reason = format!("{} input stopped working: {e}", self.backend.name());
-                warn!("kvm: {reason}; to retry, allow be-controlled again");
+                // The display server or the portal session is gone, and every held key with it. On a
+                // Mac the permission is gone, and nothing that we post counts any more.
+                let name = self.backend.name();
+                let text = format!("{name} input stopped working: {e}");
+                warn!("kvm: {text}; to retry, allow be-controlled again");
+                let why = (name == "macos").then_some("no_permission");
+                let reason = Reason { text, why };
                 self.end_sessions();
                 self.close_backend(reason).await;
                 return;

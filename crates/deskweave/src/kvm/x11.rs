@@ -176,6 +176,8 @@ impl X11Backend {
                 };
                 self.fake(event, key, x11rb::NONE, 0, 0)?;
             }
+            // The X server repeats a held key itself.
+            InjectOp::KeyRepeat { .. } => {}
             InjectOp::Scroll { axis, v120 } => {
                 let clicks = self.scroll.add_v120(axis, v120);
                 self.wheel_clicks(&clicks)?;

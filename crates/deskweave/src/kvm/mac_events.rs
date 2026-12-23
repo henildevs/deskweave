@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+use super::keys::{self, KEY_CAPS_LOCK};
 use super::lane::ScrollAxis;
 use super::receiver::ScreenRect;
 
@@ -135,10 +136,11 @@ const KEYS: [(u16, u16); 120] = [
     (103, 0x7E),
 ];
 
-const CAPS_LOCK: u16 = 58;
 const FLAG_CAPS_LOCK: u64 = 0x1_0000;
 const FLAG_KEYPAD: u64 = 0x20_0000;
 const FLAG_FN: u64 = 0x80_0000;
+/// Real keyboards set it when a modifier changes, and virtual machines look at it (Lan Mouse #450).
+const FLAG_NOT_COALESCED: u64 = 0x100;
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_REACH: f64 = 4.0;
@@ -243,7 +245,6 @@ pub enum Mouse {
 struct Click {
     when: Instant,
     at: (f64, f64),
-    button: i64,
     count: i64,
 }
 
@@ -251,10 +252,10 @@ struct Click {
 #[derive(Debug, Default)]
 pub struct Hand {
     buttons: BTreeSet<i64>,
-    keys: BTreeSet<u16>,
     modifiers: BTreeSet<u16>,
     caps_lock: bool,
-    click: Option<Click>,
+    /// The last one of each button.
+    clicks: [Option<Click>; 5],
     /// Parts of a point that no event has told yet.
     motion: (f64, f64),
     /// The same for scrolling: down, right.
@@ -286,6 +287,7 @@ impl Hand {
         let caps_lock = if self.caps_lock { FLAG_CAPS_LOCK } else { 0 };
         let of_key = match post {
             Post::Key { key, .. } => key_flags(*key),
+            Post::Flags { .. } => FLAG_NOT_COALESCED,
             _ => 0,
         };
         held.fold(caps_lock | of_key, |all, flags| all | flags)
@@ -323,11 +325,9 @@ impl Hand {
     }
 
     fn clicks_of(&self, button: Option<i64>) -> i64 {
-        match (self.click, button) {
-            (Some(click), Some(button)) if click.button == button => click.count,
-            (_, Some(_)) => 1,
-            (_, None) => 0,
-        }
+        button.map_or(0, |button| {
+            self.clicks[button as usize].map_or(1, |click| click.count)
+        })
     }
 
     pub fn button(
@@ -343,16 +343,16 @@ impl Hand {
         };
         if pressed {
             let near = |click: &Click| {
-                click.button == button
-                    && now.saturating_duration_since(click.when) < DOUBLE_CLICK
+                now.saturating_duration_since(click.when) < DOUBLE_CLICK
                     && (click.at.0 - at.0).abs() <= DOUBLE_CLICK_REACH
                     && (click.at.1 - at.1).abs() <= DOUBLE_CLICK_REACH
             };
-            let count = self.click.filter(near).map_or(1, |click| click.count + 1);
-            self.click = Some(Click {
+            let count = self.clicks[button as usize]
+                .filter(near)
+                .map_or(1, |click| click.count + 1);
+            self.clicks[button as usize] = Some(Click {
                 when: now,
                 at,
-                button,
                 count,
             });
             self.buttons.insert(button);
@@ -370,37 +370,34 @@ impl Hand {
 
     pub fn key(&mut self, code: u16, pressed: bool) -> Option<Post> {
         let key = key_to_mac(code)?;
-        if code == CAPS_LOCK {
+        if code == KEY_CAPS_LOCK {
             // Only the press counts: a Mac switches, it does not hold.
             self.caps_lock ^= pressed;
             return pressed.then_some(Post::Flags { key, down: true });
         }
-        let is_modifier = modifier_flags(code).is_some();
-        let held = if is_modifier {
-            &mut self.modifiers
-        } else {
-            &mut self.keys
-        };
-        let changed = if pressed {
-            held.insert(code)
-        } else {
-            held.remove(&code)
-        };
-        match (is_modifier, changed) {
-            (true, true) => Some(Post::Flags { key, down: pressed }),
-            (false, true) => Some(Post::Key {
+        if modifier_flags(code).is_none() {
+            return Some(Post::Key {
                 key,
                 down: pressed,
                 repeat: false,
-            }),
-            // The sender repeats a held key.
-            (false, false) if pressed => Some(Post::Key {
-                key,
-                down: true,
-                repeat: true,
-            }),
-            _ => None,
+            });
         }
+        let changed = if pressed {
+            self.modifiers.insert(code)
+        } else {
+            self.modifiers.remove(&code)
+        };
+        changed.then_some(Post::Flags { key, down: pressed })
+    }
+
+    /// Without this a held key comes once: macOS repeats only those of a real keyboard.
+    pub fn repeat(&self, code: u16) -> Option<Post> {
+        let key = key_to_mac(code).filter(|_| keys::repeats(code))?;
+        Some(Post::Key {
+            key,
+            down: true,
+            repeat: true,
+        })
     }
 
     pub fn wheel(&mut self, axis: ScrollAxis, v120: i32) -> Option<Post> {
@@ -537,13 +534,13 @@ mod tests {
                 down: false
             }
         );
-        assert_eq!(hand.flags(&release), 0x2_0004 | 0x10_0008);
+        let changed = FLAG_NOT_COALESCED;
+        assert_eq!(hand.flags(&release), 0x2_0004 | 0x10_0008 | changed);
         // A click with a modifier held.
         let click = hand.button(LEFT, true, (1.0, 1.0), Instant::now()).unwrap();
         assert_eq!(hand.flags(&click), 0x2_0004 | 0x10_0008);
-        // Released twice or never pressed: nothing.
+        // Released twice: nothing.
         assert_eq!(hand.key(SHIFT, false), None);
-        assert_eq!(hand.key(31, false), None);
     }
 
     #[test]
@@ -557,23 +554,25 @@ mod tests {
             })
         };
         assert_eq!(hand.key(30, true), key(true, false));
-        assert_eq!(hand.key(30, true), key(true, true));
+        assert_eq!(hand.repeat(30), key(true, true));
         assert_eq!(hand.key(30, false), key(false, false));
-        assert_eq!(hand.key(30, true), key(true, false));
         assert!(hand.key(SHIFT, true).is_some());
-        assert_eq!(hand.key(SHIFT, true), None);
+        assert_eq!(
+            [SHIFT, KEY_CAPS_LOCK, 0].map(|code| hand.repeat(code)),
+            [None; 3]
+        );
     }
 
     #[test]
     fn caps_lock_switches_with_each_press() {
         let mut hand = Hand::default();
-        let post = hand.key(CAPS_LOCK, true).unwrap();
-        assert_eq!(hand.flags(&post), FLAG_CAPS_LOCK);
-        assert_eq!(hand.key(CAPS_LOCK, false), None);
+        let post = hand.key(KEY_CAPS_LOCK, true).unwrap();
+        assert_eq!(hand.flags(&post), FLAG_CAPS_LOCK | FLAG_NOT_COALESCED);
+        assert_eq!(hand.key(KEY_CAPS_LOCK, false), None);
         let letter = hand.key(30, true).unwrap();
         assert_eq!(hand.flags(&letter), FLAG_CAPS_LOCK);
-        let post = hand.key(CAPS_LOCK, true).unwrap();
-        assert_eq!(hand.flags(&post), 0);
+        let post = hand.key(KEY_CAPS_LOCK, true).unwrap();
+        assert_eq!(hand.flags(&post), FLAG_NOT_COALESCED);
     }
 
     #[test]
@@ -639,6 +638,7 @@ mod tests {
         assert_eq!(click(LEFT, (12.0, 7.0), 1300), 1, "too late");
         assert_eq!(click(LEFT, (17.0, 7.0), 1400), 1, "too far");
         assert_eq!(click(273, (17.0, 7.0), 1500), 1, "another button");
+        assert_eq!(click(LEFT, (17.0, 7.0), 1600), 2, "each on its own");
     }
 
     #[test]

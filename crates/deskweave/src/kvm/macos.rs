@@ -14,16 +14,18 @@ use core_graphics::event::{
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
+use log::debug;
 
 use super::crossing::{at_outer_edge, landing_point};
 use super::mac_events::{Hand, Mouse, Post};
 use super::receiver::{Edge, InjectOp, ScreenRect};
 use crate::features::Reason;
 
-/// In the user data of each event that we post. Input without it comes from somebody here.
+/// In the user data of each event that we post. Input without it comes from somebody here,
+/// or from another program.
 pub const MARK: i64 = 0x4457_4b56;
 
-/// Input that a program posts does not keep the display on.
+/// Input that a program posts does not keep the display on. The permission is looked at as often.
 const AWAKE_EVERY: Duration = Duration::from_secs(1);
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -51,8 +53,9 @@ pub fn ask_for_permission() {
     }
 }
 
-/// Whether the user lets this program control the computer. `AXIsProcessTrusted` would keep its first
-/// no for as long as the program runs.
+/// Whether the user lets this program control the computer. In the first test by hand
+/// `AXIsProcessTrusted` still said no after the user had said yes, and the log of macOS showed a yes
+/// for this question.
 pub fn may_control() -> bool {
     // SAFETY: takes nothing and only answers.
     unsafe { CGPreflightPostEventAccess() != 0 }
@@ -77,8 +80,6 @@ fn displays() -> Vec<ScreenRect> {
 pub struct MacosBackend {
     source: CGEventSource,
     hand: Hand,
-    /// Where we put the pointer last, for the time when the system does not say where it is.
-    last: Option<(f64, f64)>,
     awake: Option<Instant>,
     awake_id: u32,
 }
@@ -99,17 +100,14 @@ impl MacosBackend {
         Ok(Self {
             source,
             hand: Hand::default(),
-            last: None,
             awake: None,
             awake_id: 0,
         })
     }
 
     fn pointer(&self) -> Option<(f64, f64)> {
-        match CGEvent::new(self.source.clone()) {
-            Ok(event) => Some((event.location().x, event.location().y)),
-            Err(()) => self.last,
-        }
+        let event = CGEvent::new(self.source.clone()).ok()?;
+        Some((event.location().x, event.location().y))
     }
 
     /// See [`super::Backend::at_edge`].
@@ -122,7 +120,9 @@ impl MacosBackend {
         self.hand.clear_rests();
     }
 
+    /// An error: the user has taken the permission away.
     pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
+        self.keep_awake()?;
         let post = match op {
             InjectOp::Warp { edge, position } => {
                 landing_point(&displays(), edge, position).map(|(x, y)| Post::Mouse {
@@ -133,27 +133,25 @@ impl MacosBackend {
                     clicks: 0,
                 })
             }
-            // Without a place there is nothing to move, but a button that was pressed is let go.
             InjectOp::Move { dx, dy } => self
                 .pointer()
                 .and_then(|from| self.hand.motion(&displays(), from, dx, dy)),
-            InjectOp::Button { code, pressed } => {
-                let at = self.pointer().or((!pressed).then_some((0.0, 0.0)));
-                at.and_then(|at| self.hand.button(code, pressed, at, Instant::now()))
-            }
+            InjectOp::Button { code, pressed } => self
+                .pointer()
+                .and_then(|at| self.hand.button(code, pressed, at, Instant::now())),
             InjectOp::Key { code, pressed } => self.hand.key(code, pressed),
+            InjectOp::KeyRepeat { code } => self.hand.repeat(code),
             InjectOp::Scroll { axis, v120 } => self.hand.wheel(axis, v120),
             InjectOp::ScrollSmooth { axis, value } => self.hand.smooth(axis, value),
         };
-        match post {
-            Some(post) => self
-                .post(&post)
-                .map_err(|()| "macOS does not take input any more".to_owned()),
-            None => Ok(()),
+        // One event that macOS does not create is lost. The next one counts again: it may be a release.
+        if post.is_some_and(|post| self.post(&post).is_err()) {
+            debug!("kvm: macOS did not create an event");
         }
+        Ok(())
     }
 
-    fn post(&mut self, post: &Post) -> Result<(), ()> {
+    fn post(&self, post: &Post) -> Result<(), ()> {
         let source = self.source.clone();
         let event = match *post {
             Post::Mouse {
@@ -172,7 +170,6 @@ impl MacosBackend {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, button);
                     event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, clicks);
                 }
-                self.last = Some(at);
                 event
             }
             Post::Key { key, down, repeat } => {
@@ -197,14 +194,16 @@ impl MacosBackend {
         event.set_flags(CGEventFlags::from_bits_retain(self.hand.flags(post)));
         event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, MARK);
         event.post(CGEventTapLocation::HID);
-        self.keep_awake();
         Ok(())
     }
 
-    fn keep_awake(&mut self) {
+    fn keep_awake(&mut self) -> Result<(), String> {
         let now = Instant::now();
         if self.awake.is_some_and(|at| now - at < AWAKE_EVERY) {
-            return;
+            return Ok(());
+        }
+        if !may_control() {
+            return Err("the Accessibility permission was taken away".to_owned());
         }
         self.awake = Some(now);
         let name = CFString::from_static_string("Deskweave: input from another computer");
@@ -212,6 +211,7 @@ impl MacosBackend {
         unsafe {
             IOPMAssertionDeclareUserActivity(name.as_concrete_TypeRef(), 0, &mut self.awake_id)
         };
+        Ok(())
     }
 }
 
@@ -244,4 +244,16 @@ fn kind_of(what: Mouse, button: i64) -> (CGEventType, CGMouseButton) {
         Mouse::Up => up,
     };
     (kind, cg_button)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs no permission, so it runs on every Mac.
+    #[test]
+    fn there_is_a_display_with_a_size() {
+        let displays = displays();
+        assert!(displays.iter().any(|d| d.width > 0 && d.height > 0));
+    }
 }

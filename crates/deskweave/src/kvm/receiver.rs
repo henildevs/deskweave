@@ -59,12 +59,34 @@ pub struct ScreenRect {
 /// Operations emitted by [`Receiver`] for a platform input backend to execute.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InjectOp {
-    Warp { edge: Edge, position: f64 },
-    Move { dx: f64, dy: f64 },
-    Button { code: u16, pressed: bool },
-    Key { code: u16, pressed: bool },
-    Scroll { axis: ScrollAxis, v120: i32 },
-    ScrollSmooth { axis: ScrollAxis, value: f64 },
+    Warp {
+        edge: Edge,
+        position: f64,
+    },
+    Move {
+        dx: f64,
+        dy: f64,
+    },
+    Button {
+        code: u16,
+        pressed: bool,
+    },
+    Key {
+        code: u16,
+        pressed: bool,
+    },
+    /// The key is still held. Only for a system that does not repeat it itself.
+    KeyRepeat {
+        code: u16,
+    },
+    Scroll {
+        axis: ScrollAxis,
+        v120: i32,
+    },
+    ScrollSmooth {
+        axis: ScrollAxis,
+        value: f64,
+    },
 }
 
 /// Maps a Linux evdev button code (272..=276) to its X11 button number (1, 3, 2, 8, 9).
@@ -423,6 +445,8 @@ impl Receiver {
                 };
                 if changed {
                     ops.push(InjectOp::Key { code, pressed });
+                } else if pressed {
+                    ops.push(InjectOp::KeyRepeat { code });
                 }
             }
             EventKind::Scroll { axis, v120 } => {
@@ -480,6 +504,22 @@ mod tests {
             kind: EventKind::Button { code, pressed },
             ..key_ev(seq, fence, code, pressed)
         }
+    }
+
+    #[test]
+    fn a_held_key_is_pressed_once_and_then_repeats() {
+        let now = Instant::now();
+        let mut r = Receiver::new();
+        enter(&mut r, 1, now);
+        let events: Vec<_> = (1..)
+            .zip([true, true, true, false, false])
+            .map(|(seq, pressed)| key_ev(seq, at(0, 0.0, 0.0), 14, pressed))
+            .collect();
+        let again = InjectOp::KeyRepeat { code: 14 };
+        assert_eq!(
+            r.on_events(1, &events, Via::Lane),
+            [key(14, true), again, again, key(14, false)]
+        );
     }
 
     #[test]

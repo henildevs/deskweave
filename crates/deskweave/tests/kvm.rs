@@ -1439,12 +1439,12 @@ fn kvm_macos_programs_see_keys_clicks_and_scrolling_like_those_of_a_mac() {
         fence_dy: 0.0,
         kind,
     });
-    let body = LaneBody::Events {
-        route: 1,
-        events: events.collect(),
-    };
+    let events: Vec<_> = events.collect();
     let seen = posted_while(kinds.len(), || {
-        peer.send_lane(port, &body);
+        for events in events.chunks(lane::MAX_EVENTS_PER_PACKET) {
+            let events = events.to_vec();
+            peer.send_lane(port, &LaneBody::Events { route: 1, events });
+        }
     });
     assert_eq!(seen.len(), kinds.len(), "{seen:#?}");
 

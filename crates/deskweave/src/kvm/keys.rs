@@ -13,7 +13,7 @@ use super::crossing::Held;
 pub const DOUBLE_TAP: Duration = Duration::from_millis(400);
 
 const KEY_ESC: u16 = 1;
-const KEY_CAPS_LOCK: u16 = 58;
+pub(super) const KEY_CAPS_LOCK: u16 = 58;
 const KEY_SCROLL_LOCK: u16 = 70;
 const KEY_RIGHT_ALT: u16 = 100;
 
