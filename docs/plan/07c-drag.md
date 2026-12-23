@@ -208,6 +208,10 @@ Each is one PR and usable by itself. The numbers are changed lines without tests
 loop of the daemon: it goes on while the answer is on its way. At most 4 MiB, 100 ms, only `file:` addresses of this
 computer. It connects for the push only, and only if XWayland runs already: starting it would cost
 about 95 MB until the user logs out. Without it nothing can be read, so nothing crosses with files.
+**A question must never outlive its window:** GNOME Shell before 49.3 crashes when it refuses a question of a window that is
+gone, and here a refusal is what we wait for. So the connection and its window stay until the last question is answered, also when the
+push ends, the feature is turned off or the daemon stops; for a killed daemon `SetCloseDownMode(RETAIN_TEMPORARY)`, as in
+`wayland_held.rs` and `clipboard/x11.rs`, and at most 8 questions at a time. Use what is there, do not write it a third time.
 `kvm/sending.rs`: the first report of a push asks, then the order under "GNOME". Escape is an `InjectOp` of ours. One new word, `drag_needs_control`.
 
 **Part 3: the other computer says what happens (about 200).** Linux: one pop-up when files come in; the same one changes when
