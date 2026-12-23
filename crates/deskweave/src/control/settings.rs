@@ -2,15 +2,56 @@
 
 use std::rc::Rc;
 
-use deskweave_core::ipc::{self, ErrorCode};
+use deskweave_core::ipc::{self, ErrorCode, Response};
 use serde_json::{Value, json};
 
 use super::{missing, with_warning};
-use crate::app::{AppState, change_section, set_allowed, set_paused, switch_global};
+use crate::app::{
+    AppState, change_section, current_targets, set_allowed, set_paused, switch_global,
+};
 use crate::changes;
 use crate::features::{self, Refusal};
 use crate::identity;
+use crate::netif;
 use crate::packet;
+
+/// The `status` command: this computer, its addresses, and what runs.
+pub fn status_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
+    let uptime_ms = u64::try_from(app.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let ranked = netif::rank(
+        app.adapters.borrow().clone(),
+        netif::default_iface().as_deref(),
+    );
+    let addresses = ranked.into_iter().map(|a| a.ip.to_string()).collect();
+    let announce_targets = current_targets(app).len();
+    let status = ipc::Status {
+        version: deskweave_core::VERSION.to_owned(),
+        pid: std::process::id(),
+        uptime_ms,
+        ipc: ipc::IPC_VERSION,
+        device_id: app.link_ctx.identity.device_id.clone(),
+        device_name: app.link_ctx.identity.device_name.clone(),
+        tcp_port: app.tcp_port,
+        udp_port: app.udp_port,
+        addresses,
+        #[cfg(feature = "mdns")]
+        mdns: app.mdns.borrow().is_some(),
+        #[cfg(not(feature = "mdns"))]
+        mdns: false,
+        paused: app.features.is_paused(),
+        announce_targets,
+        #[cfg(feature = "clipboard")]
+        clipboard: app.clipboard.summary(),
+        #[cfg(not(feature = "clipboard"))]
+        clipboard: ipc::ClipboardStatus {
+            sync: false,
+            images: false,
+            backend: "none".to_owned(),
+        },
+    };
+    let result = serde_json::to_value(status).expect("Status serialization cannot fail");
+    (ipc::ok(req.id, result), false)
+}
 
 /// The `feature` command: takes a feature from all devices, or turns a global one on or off.
 pub async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value, Refusal> {

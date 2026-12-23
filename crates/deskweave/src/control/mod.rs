@@ -24,7 +24,6 @@ use tokio::sync::Notify;
 use crate::app::{AppState, current_targets};
 use crate::changes;
 use crate::daemon::ShutdownSignal;
-use crate::devices::LinkMsg;
 use crate::discovery;
 #[cfg(not(all(
     feature = "clipboard",
@@ -36,20 +35,19 @@ use crate::features;
 use crate::features::{Reason, Refusal};
 use crate::link::{ReadLine, read_line_limited};
 use crate::memory::release_memory;
-use crate::netif;
-use crate::packet::{self, Packet};
-use crate::pairing::PairState;
-use crate::tls;
 #[cfg(feature = "clipboard")]
 use clipboard::clipboard_command;
-use devices::{choice_command, connect_command, device_command, handle_device_cmd};
+use devices::{
+    accept_command, choice_command, connect_command, device_command, pair_command, ping_command,
+    reject_command, unpair_command,
+};
 #[cfg(feature = "files")]
 use files::{files_command, send_command};
 #[cfg(feature = "kvm")]
 use kvm::kvm_command;
 #[cfg(feature = "notifications")]
 use notifications::notifications_command;
-use settings::{feature_command, pause_command, settings_command};
+use settings::{feature_command, pause_command, settings_command, status_command};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const UNKNOWN_CMD_LIMIT: usize = 64;
@@ -114,42 +112,7 @@ fn start_watching(req: &ipc::Request, app: &AppState) -> Result<(Rc<()>, Rc<Noti
 
 async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, bool) {
     match req.cmd.as_str() {
-        "status" => {
-            let uptime_ms = u64::try_from(app.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let ranked = netif::rank(
-                app.adapters.borrow().clone(),
-                netif::default_iface().as_deref(),
-            );
-            let addresses = ranked.into_iter().map(|a| a.ip.to_string()).collect();
-            let announce_targets = current_targets(&app).len();
-            let status = ipc::Status {
-                version: deskweave_core::VERSION.to_owned(),
-                pid: std::process::id(),
-                uptime_ms,
-                ipc: ipc::IPC_VERSION,
-                device_id: app.link_ctx.identity.device_id.clone(),
-                device_name: app.link_ctx.identity.device_name.clone(),
-                tcp_port: app.tcp_port,
-                udp_port: app.udp_port,
-                addresses,
-                #[cfg(feature = "mdns")]
-                mdns: app.mdns.borrow().is_some(),
-                #[cfg(not(feature = "mdns"))]
-                mdns: false,
-                paused: app.features.is_paused(),
-                announce_targets,
-                #[cfg(feature = "clipboard")]
-                clipboard: app.clipboard.summary(),
-                #[cfg(not(feature = "clipboard"))]
-                clipboard: ipc::ClipboardStatus {
-                    sync: false,
-                    images: false,
-                    backend: "none".to_owned(),
-                },
-            };
-            let result = serde_json::to_value(status).expect("Status serialization cannot fail");
-            (ipc::ok(req.id, result), false)
-        }
+        "status" => status_command(req, &app),
         "shutdown" => (ipc::ok(req.id, json!({ "stopping": true })), true),
         "devices" => {
             let devices = app.link_ctx.registry.borrow().list_devices_json();
@@ -166,135 +129,11 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
                 discovery::announce(&app.udp_socket, &app.link_ctx, app.tcp_port, &targets).await;
             (ipc::ok(req.id, json!({ "announced": n })), false)
         }
-        "pair" => {
-            let (dev_id, _) = match handle_device_cmd(req, &app, true) {
-                Ok(v) => v,
-                Err(r) => return (r, false),
-            };
-            let confirm = req.args.get("confirm").unwrap_or(&Value::Bool(false));
-            let Some(confirm) = confirm.as_bool() else {
-                let message = missing("confirm");
-                return (ipc::err(req.id, ErrorCode::BadArgs, message), false);
-            };
-            let mut reg = app.link_ctx.registry.borrow_mut();
-            let our_spki = reg.our_spki().to_vec();
-            let Some(entry) = reg.devices.get_mut(&dev_id) else {
-                return (
-                    ipc::err(req.id, ErrorCode::NotFound, "device not found"),
-                    false,
-                );
-            };
-            let peer_spki = tls::cert_spki_der(&entry.cert_der);
-            let name = entry.name.clone();
-            match entry.pairing.cmd_pair(
-                packet::now_secs(),
-                &our_spki,
-                &peer_spki,
-                &name,
-                &dev_id,
-                confirm,
-            ) {
-                Ok(effects) => {
-                    let state = entry.pairing.state().as_str();
-                    let code = entry.pairing.pending_code().map(str::to_owned);
-                    reg.apply_effects(&dev_id, effects);
-                    let result = json!({ "pair_state": state, "verification": code });
-                    (ipc::ok(req.id, result), false)
-                }
-                Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
-            }
-        }
-        "accept" => {
-            let (dev_id, _) = match handle_device_cmd(req, &app, true) {
-                Ok(v) => v,
-                Err(r) => return (r, false),
-            };
-            let mut reg = app.link_ctx.registry.borrow_mut();
-            let Some(entry) = reg.devices.get_mut(&dev_id) else {
-                return (
-                    ipc::err(req.id, ErrorCode::NotFound, "device not found"),
-                    false,
-                );
-            };
-            let name = entry.name.clone();
-            match entry.pairing.cmd_accept(&name, &dev_id) {
-                Ok(effects) => {
-                    let state = entry.pairing.state().as_str();
-                    reg.apply_effects(&dev_id, effects);
-                    (ipc::ok(req.id, json!({ "pair_state": state })), false)
-                }
-                Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
-            }
-        }
-        "reject" => {
-            let (dev_id, _) = match handle_device_cmd(req, &app, true) {
-                Ok(v) => v,
-                Err(r) => return (r, false),
-            };
-            let mut reg = app.link_ctx.registry.borrow_mut();
-            let Some(entry) = reg.devices.get_mut(&dev_id) else {
-                return (
-                    ipc::err(req.id, ErrorCode::NotFound, "device not found"),
-                    false,
-                );
-            };
-            match entry.pairing.cmd_reject() {
-                Ok(effects) => {
-                    let state = entry.pairing.state().as_str();
-                    reg.apply_effects(&dev_id, effects);
-                    (ipc::ok(req.id, json!({ "pair_state": state })), false)
-                }
-                Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
-            }
-        }
-        "unpair" => {
-            let (dev_id, _) = match handle_device_cmd(req, &app, false) {
-                Ok(v) => v,
-                Err(r) => return (r, false),
-            };
-            let mut reg = app.link_ctx.registry.borrow_mut();
-            let Some(entry) = reg.devices.get_mut(&dev_id) else {
-                return (
-                    ipc::err(req.id, ErrorCode::NotFound, "device not found"),
-                    false,
-                );
-            };
-            let name = entry.name.clone();
-            match entry.pairing.cmd_unpair(&name, &dev_id) {
-                Ok(effects) => {
-                    let state = entry.pairing.state().as_str();
-                    reg.apply_effects(&dev_id, effects);
-                    (ipc::ok(req.id, json!({ "pair_state": state })), false)
-                }
-                Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
-            }
-        }
-        "ping" => {
-            let (dev_id, _) = match handle_device_cmd(req, &app, true) {
-                Ok(v) => v,
-                Err(r) => return (r, false),
-            };
-            let reg = app.link_ctx.registry.borrow();
-            let Some(entry) = reg.devices.get(&dev_id) else {
-                return (
-                    ipc::err(req.id, ErrorCode::NotFound, "device not found"),
-                    false,
-                );
-            };
-            if entry.pairing.state() != PairState::Paired {
-                return (ipc::err(req.id, ErrorCode::BadState, "not paired"), false);
-            }
-            if let Some(ref link) = entry.link {
-                let pkt = Packet::ping(None);
-                let _ = link.tx.send(LinkMsg::Send(pkt));
-            } else {
-                return (
-                    ipc::err(req.id, ErrorCode::NotConnected, "device is not connected"),
-                    false,
-                );
-            }
-            (ipc::ok(req.id, json!({ "sent": true })), false)
-        }
+        "pair" => pair_command(req, &app),
+        "accept" => accept_command(req, &app),
+        "reject" => reject_command(req, &app),
+        "unpair" => unpair_command(req, &app),
+        "ping" => ping_command(req, &app),
         "allow" | "deny" => {
             let changed = choice_command(req, &app, req.cmd == "allow").await;
             (answer(req.id, changed), false)

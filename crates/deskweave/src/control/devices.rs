@@ -10,13 +10,14 @@ use serde_json::{Value, json};
 use super::{missing, with_warning};
 use crate::app::{AppState, set_allowed};
 use crate::changes;
-use crate::devices::DeviceEntry;
+use crate::devices::{DeviceEntry, LinkMsg};
 #[cfg(all(feature = "kvm", target_os = "macos"))]
 use crate::features;
 use crate::features::{Refusal, WORDS};
 use crate::link;
-use crate::packet;
+use crate::packet::{self, Packet};
 use crate::pairing::PairState;
+use crate::tls;
 use crate::trust::COLOURS;
 
 /// The command `connect` waits this long for the device, and then ends the attempt.
@@ -29,7 +30,7 @@ fn require_id_arg(id: u64, args: &serde_json::Map<String, Value>) -> Result<Stri
     }
 }
 
-pub fn handle_device_cmd(
+fn handle_device_cmd(
     req: &ipc::Request,
     app: &AppState,
     require_connected: bool,
@@ -57,6 +58,145 @@ pub fn handle_device_cmd(
         return Err(ipc::err(req.id, ErrorCode::BadState, message));
     }
     Ok((dev_id, connected))
+}
+
+/// The `pair` command: asks a device to pair.
+pub fn pair_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
+    let (dev_id, _) = match handle_device_cmd(req, app, true) {
+        Ok(v) => v,
+        Err(r) => return (r, false),
+    };
+    let confirm = req.args.get("confirm").unwrap_or(&Value::Bool(false));
+    let Some(confirm) = confirm.as_bool() else {
+        let message = missing("confirm");
+        return (ipc::err(req.id, ErrorCode::BadArgs, message), false);
+    };
+    let mut reg = app.link_ctx.registry.borrow_mut();
+    let our_spki = reg.our_spki().to_vec();
+    let Some(entry) = reg.devices.get_mut(&dev_id) else {
+        return (
+            ipc::err(req.id, ErrorCode::NotFound, "device not found"),
+            false,
+        );
+    };
+    let peer_spki = tls::cert_spki_der(&entry.cert_der);
+    let name = entry.name.clone();
+    match entry.pairing.cmd_pair(
+        packet::now_secs(),
+        &our_spki,
+        &peer_spki,
+        &name,
+        &dev_id,
+        confirm,
+    ) {
+        Ok(effects) => {
+            let state = entry.pairing.state().as_str();
+            let code = entry.pairing.pending_code().map(str::to_owned);
+            reg.apply_effects(&dev_id, effects);
+            let result = json!({ "pair_state": state, "verification": code });
+            (ipc::ok(req.id, result), false)
+        }
+        Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+    }
+}
+
+/// The `accept` command: says yes to the pairing request of a device.
+pub fn accept_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
+    let (dev_id, _) = match handle_device_cmd(req, app, true) {
+        Ok(v) => v,
+        Err(r) => return (r, false),
+    };
+    let mut reg = app.link_ctx.registry.borrow_mut();
+    let Some(entry) = reg.devices.get_mut(&dev_id) else {
+        return (
+            ipc::err(req.id, ErrorCode::NotFound, "device not found"),
+            false,
+        );
+    };
+    let name = entry.name.clone();
+    match entry.pairing.cmd_accept(&name, &dev_id) {
+        Ok(effects) => {
+            let state = entry.pairing.state().as_str();
+            reg.apply_effects(&dev_id, effects);
+            (ipc::ok(req.id, json!({ "pair_state": state })), false)
+        }
+        Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+    }
+}
+
+/// The `reject` command: says no to the pairing request of a device.
+pub fn reject_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
+    let (dev_id, _) = match handle_device_cmd(req, app, true) {
+        Ok(v) => v,
+        Err(r) => return (r, false),
+    };
+    let mut reg = app.link_ctx.registry.borrow_mut();
+    let Some(entry) = reg.devices.get_mut(&dev_id) else {
+        return (
+            ipc::err(req.id, ErrorCode::NotFound, "device not found"),
+            false,
+        );
+    };
+    match entry.pairing.cmd_reject() {
+        Ok(effects) => {
+            let state = entry.pairing.state().as_str();
+            reg.apply_effects(&dev_id, effects);
+            (ipc::ok(req.id, json!({ "pair_state": state })), false)
+        }
+        Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+    }
+}
+
+/// The `unpair` command.
+pub fn unpair_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
+    let (dev_id, _) = match handle_device_cmd(req, app, false) {
+        Ok(v) => v,
+        Err(r) => return (r, false),
+    };
+    let mut reg = app.link_ctx.registry.borrow_mut();
+    let Some(entry) = reg.devices.get_mut(&dev_id) else {
+        return (
+            ipc::err(req.id, ErrorCode::NotFound, "device not found"),
+            false,
+        );
+    };
+    let name = entry.name.clone();
+    match entry.pairing.cmd_unpair(&name, &dev_id) {
+        Ok(effects) => {
+            let state = entry.pairing.state().as_str();
+            reg.apply_effects(&dev_id, effects);
+            (ipc::ok(req.id, json!({ "pair_state": state })), false)
+        }
+        Err(e) => (ipc::err(req.id, ErrorCode::BadState, e.0), false),
+    }
+}
+
+/// The `ping` command.
+pub fn ping_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
+    let (dev_id, _) = match handle_device_cmd(req, app, true) {
+        Ok(v) => v,
+        Err(r) => return (r, false),
+    };
+    let reg = app.link_ctx.registry.borrow();
+    let Some(entry) = reg.devices.get(&dev_id) else {
+        return (
+            ipc::err(req.id, ErrorCode::NotFound, "device not found"),
+            false,
+        );
+    };
+    if entry.pairing.state() != PairState::Paired {
+        return (ipc::err(req.id, ErrorCode::BadState, "not paired"), false);
+    }
+    if let Some(ref link) = entry.link {
+        let pkt = Packet::ping(None);
+        let _ = link.tx.send(LinkMsg::Send(pkt));
+    } else {
+        return (
+            ipc::err(req.id, ErrorCode::NotConnected, "device is not connected"),
+            false,
+        );
+    }
+    (ipc::ok(req.id, json!({ "sent": true })), false)
 }
 
 /// The commands `allow` and `deny`: change what one paired device may use, and return its entry.
