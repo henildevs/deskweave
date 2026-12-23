@@ -474,16 +474,13 @@ assert a == b, f\"pixel mismatch: {a[:2]} vs {b[:2]}\"
     head -c 3000000 /dev/urandom > "${TMP_ROOT}/share one.bin"
     echo "second" > "${TMP_ROOT}/share-two.txt"
     : > "${TMP_ROOT}/share-empty.txt"
-    for file in "share one.bin" share-two.txt share-empty.txt; do  # it takes one at a time
+    # Each waits for the one before: a file that kdeconnectd gets just when a job ends is never offered
+    # (CompositeUploadJob stays "running" until it is deleted).
+    step16_file() { cmp -s "${TMP_ROOT}/${file}" "${HOME}/Downloads/${file}"; }
+    for file in "share one.bin" share-two.txt share-empty.txt; do
       kdeconnect-cli -d "$DW_ID" --share "${TMP_ROOT}/${file}"
+      wait_for "Deskweave receives ${file}" 15 step16_file
     done
-    step16_files() {
-      local name
-      for name in "share one.bin" share-two.txt share-empty.txt; do
-        cmp -s "${TMP_ROOT}/${name}" "${HOME}/Downloads/${name}" || return 1
-      done
-    }
-    wait_for "Deskweave receives three files" 15 step16_files
     kdeconnect-cli -d "$DW_ID" --share "https://example.org/interop"
     step16_link() { "$CLI_BIN" files | grep -qF "https://example.org/interop"; }
     wait_for "Deskweave receives a link" 10 step16_link
