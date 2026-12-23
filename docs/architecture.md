@@ -296,7 +296,8 @@ unless the plan says so.
 
 ## 11. Licence
 
-GPL-3.0-only, because we may copy from TwinDesk (GPL-3.0-only). Every source file starts with
+GPL-3.0-only, because parts still derive from TwinDesk (GPL-3.0-only) and we link the Lan Mouse
+libraries. New code is our own (`AGENTS.md`, issue #59). Every source file starts with
 `// SPDX-License-Identifier: GPL-3.0-only`. `deny.toml` keeps every dependency on a licence
 compatible with that. The window's font is under the SIL Open Font License; its source and licence
 stand in `crates/deskweave-ui/ui/font-license.txt`, which must go along with every package. `vendor/`
