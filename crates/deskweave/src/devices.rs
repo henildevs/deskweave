@@ -62,6 +62,8 @@ pub enum FilesEvent {
         device_id: String,
         peer_ip: IpAddr,
         packet: Packet,
+        /// When it came: before or after files were let go here.
+        at: Instant,
     },
     /// The device may not send us files any more, or not get any. Also when it is unpaired.
     NotAllowed {
@@ -902,6 +904,7 @@ impl Registry {
                         device_id: device_id.to_owned(),
                         peer_ip,
                         packet: pkt,
+                        at: Instant::now(),
                     });
                 } else {
                     debug!("files: ignoring a packet from {device_id}, files are off");

@@ -449,9 +449,14 @@ impl RawLinkPeer {
     }
 
     pub fn send(&self, pkt: &Packet) {
-        self.send_tx
-            .send(packet::encode(pkt))
-            .expect("send packet to peer");
+        self.send_together(std::slice::from_ref(pkt));
+    }
+
+    /// They arrive in one piece.
+    pub fn send_together(&self, packets: &[Packet]) {
+        let bytes: Vec<_> = packets.iter().map(packet::encode).collect();
+        let sent = self.send_tx.send(bytes.concat());
+        sent.expect("send packet to peer");
     }
 }
 

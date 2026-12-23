@@ -231,7 +231,6 @@ struct Transfer {
     /// Unix time in ms.
     at: i64,
     /// The same moment, for a clock that nobody sets. What is left of a job that failed has that of the job.
-    #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
     begin: Instant,
     progress: Progress,
     error: Option<Reason>,
@@ -266,7 +265,6 @@ impl State {
             device: device.to_owned(),
             direction,
             at: packet::now_millis(),
-            #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
             begin: Instant::now(),
             progress,
             error: None,
@@ -350,6 +348,20 @@ impl State {
         }
     }
 
+    /// The device lets files go here. A job that stopped between two files would take them in, until its time
+    /// is over. One that goes on is idle between two files, too, but not for long. `end_overdue` ends none that
+    /// has a file.
+    #[cfg(feature = "drag")]
+    fn end_stopped(&mut self, device: &str, gap: Duration) {
+        if let Some((_, batch)) = self.open_batch(device)
+            && batch.last_end.elapsed() > Duration::from_secs(1)
+            && let Some(over) = batch.last_end.checked_sub(gap)
+        {
+            batch.last_end = over;
+            self.end_overdue(gap);
+        }
+    }
+
     /// Ends everything that a device sends us now, or we it.
     fn end_device(
         &mut self,
@@ -428,14 +440,12 @@ impl State {
                 let waiting = batch.waiting;
                 let failed = self.transfers.iter().find(|t| t.id == id);
                 let device = failed.map(|t| t.device.clone()).unwrap_or_default();
-                #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
                 let begin = failed.map_or_else(Instant::now, |t| t.begin);
                 self.end(id, Progress::Failed, Some(error));
                 if waiting > 0 {
                     let mut rest = new_batch(missing, None);
                     rest.waiting = waiting;
                     let rest = self.add(&device, In, Progress::Waiting, What::Files(rest));
-                    #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
                     if let Some(t) = self.transfers.back_mut() {
                         t.begin = begin;
                     }
@@ -661,6 +671,7 @@ impl Files {
                 device_id,
                 peer_ip,
                 packet,
+                at,
             } => {
                 let body = &packet.body;
                 if packet.packet_type == packet::TYPE_SHARE_UPDATE {
@@ -670,7 +681,7 @@ impl Files {
                     || packet.payload_transfer_info.is_some()
                     || body.contains_key("filename")
                 {
-                    self.add_file(&device_id, peer_ip, &packet);
+                    self.add_file(&device_id, peer_ip, &packet, at);
                 } else if let Some(text) = packet.body_str("text") {
                     self.add_text(&device_id, text);
                 } else if let Some(url) = packet.body_str("url") {
@@ -689,17 +700,10 @@ impl Files {
                 self.update_menus();
             }
             FilesEvent::Renamed => self.update_menus(),
-            // A job that stopped between two files would take them in, until its time is over.
             #[cfg(feature = "drag")]
             FilesEvent::Dropped(device_id) => {
                 let mut state = self.state.borrow_mut();
-                if let Some((_, batch)) = state.open_batch(&device_id)
-                    && batch.is_idle()
-                    && let Some(over) = batch.last_end.checked_sub(self.batch_gap)
-                {
-                    batch.last_end = over;
-                    state.end_overdue(self.batch_gap);
-                }
+                state.end_stopped(&device_id, self.batch_gap);
             }
         }
     }
@@ -760,7 +764,7 @@ impl Files {
         }
     }
 
-    fn add_file(self: &Rc<Self>, device: &str, peer_ip: IpAddr, packet: &Packet) {
+    fn add_file(self: &Rc<Self>, device: &str, peer_ip: IpAddr, packet: &Packet, at: Instant) {
         let Some(guard) = self.guard(In) else {
             return;
         };
@@ -784,7 +788,11 @@ impl Files {
                 let files = number_of_files(packet);
                 let bytes = total_bytes(packet).or(size.filter(|_| files == 1));
                 let batch = What::Files(new_batch(files, bytes));
-                state.add(device, In, Progress::Waiting, batch)
+                let id = state.add(device, In, Progress::Waiting, batch);
+                if let Some(t) = state.transfers.back_mut() {
+                    t.begin = at;
+                }
+                id
             }
         };
         if let Some(batch) = state.batch(transfer) {
@@ -1304,6 +1312,53 @@ mod tests {
         state.file_ended(id, Err("a test".into()));
         assert_eq!(state.transfers.len(), 2);
         assert_eq!(state.dropped("a", let_go).err(), Some(None));
+        // It ends long after its last file did, and only then the time begins.
+        for t in &mut state.transfers {
+            if let What::Files(batch) = &mut t.what {
+                batch.last_end -= Duration::from_secs(1);
+            }
+        }
+        state.end(id + 1, Progress::Done, None);
+        let until = state.dropped("a", let_go).err().flatten();
+        assert!(until > Some(let_go + DROP_WAIT));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+    fn a_drop_ends_only_a_job_that_has_stopped() {
+        let received = || Received {
+            path: PathBuf::new(),
+            bytes: 0,
+            size_unknown: false,
+            is_folder: false,
+        };
+        // Idle for so many seconds, and how many files wait. Three of five are here.
+        for (idle, waiting, goes_on) in [(0, 0, true), (5, 1, true), (5, 0, false)] {
+            let mut state = State::default();
+            let batch = What::Files(new_batch(5, None));
+            let id = state.add("a", In, Progress::Running, batch);
+            for _ in 0..3 {
+                state.file_ended(id, Ok(received()));
+            }
+            let batch = state.batch(id).expect("a batch");
+            batch.waiting = waiting;
+            batch.last_end -= Duration::from_secs(idle);
+            let let_go = Instant::now();
+            state.end_stopped("a", BATCH_GAP);
+            let open = state.open_batch("a").map(|(id, _)| id);
+            assert_eq!(open, goes_on.then_some(id), "{idle} {waiting}");
+            if goes_on {
+                // The last two, and then the one that was dropped.
+                for _ in 0..2 {
+                    state.file_ended(id, Ok(received()));
+                }
+                assert!(state.open_batch("a").is_none());
+            }
+            let batch = What::Files(new_batch(1, None));
+            state.add("a", In, Progress::Waiting, batch);
+            let dropped = state.dropped("a", let_go).ok();
+            assert_eq!(dropped.map(|dropped| dropped.files), Some(1));
+        }
     }
 
     #[test]
