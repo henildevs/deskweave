@@ -486,7 +486,8 @@ fn answer(message: &Message, device: &Device) -> Part {
     let mut part = said(message.title.as_str(), message.text.as_str());
     part.said.from = w::from(&message.app, &device.name).into();
     // With a field it is not said: it would take the keyboard away from who is typing.
-    if !device.here && !message.can_reply && !message.version.is_empty() {
+    let is_away = !device.here && !message.can_reply && !message.version.is_empty();
+    if is_away {
         part.said.problem = Problem {
             title: w::NOT_HERE.into(),
             text: w::WHEN_BACK.into(),
@@ -505,7 +506,7 @@ fn answer(message: &Message, device: &Device) -> Part {
     }
     let theirs = (1..)
         .zip(&message.buttons)
-        .filter(|(_, b)| !w::clean(&w::unquoted(b)).is_empty());
+        .filter(|(_, b)| !is_away && !w::clean(&w::unquoted(b)).is_empty());
     let theirs =
         theirs.map(|(i, button)| on(&i.to_string(), press(&w::stranger(button), Act::Answer)));
     part.theirs = theirs.collect();

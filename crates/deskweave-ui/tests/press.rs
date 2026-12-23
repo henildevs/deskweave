@@ -306,11 +306,6 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         "message-away",
         &[
             ALL,
-            (
-                "“\u{2068}Mark as read\u{2069}”",
-                "Answer 9f3c2a7b1d5e6f80 1",
-            ),
-            ("“\u{2068}Mute\u{2069}”", "Answer 9f3c2a7b1d5e6f80 2"),
             ("Remove", "Answer 9f3c2a7b1d5e6f80 dismiss"),
             ("Back", "Open phone"),
         ],
