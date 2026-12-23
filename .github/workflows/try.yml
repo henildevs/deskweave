@@ -1,0 +1,29 @@
+name: try
+on:
+  push:
+    branches: [try/window-memory]
+permissions:
+  contents: read
+jobs:
+  memory:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_WINDOW_LTO: "off"
+      CARGO_PROFILE_WINDOW_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show active-toolchain
+      - run: cargo build --locked --profile window -p deskweave-ui
+      - name: Measure
+        run: |
+          system_profiler SPDisplaysDataType | grep -iE "resolution|retina|scale" || true
+          for scale in 1 2; do
+            echo "TRY scale $scale"
+            SLINT_SCALE_FACTOR=$scale HOME=$RUNNER_TEMP target/window/deskweave-ui & sleep 8
+            P=$!; P=$(pgrep -n deskweave-ui)
+            footprint $P | sed 's/^/TRY /' | head -40
+            vmmap -summary $P | grep -iE "footprint|MALLOC|CG|IOSurface|CoreAnim|TOTAL|ColorSync|Image" | sed 's/^/TRY /' | head -40
+            screencapture -x $RUNNER_TEMP/s.png && sips -g pixelWidth -g pixelHeight $RUNNER_TEMP/s.png | tail -2
+            kill $P; sleep 1
+          done
