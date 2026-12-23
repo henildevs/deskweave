@@ -261,7 +261,10 @@ make us connect anywhere else.
 other devices do not. The user can cancel.
 
 **Left-overs:** when the feature starts, delete regular files matching our exact partial name in
-the receive folder that were not written to for a day (`sweepParts`). Links and folders stay.
+the receive folder that nobody has open, by their lock, or that were not written to for a day
+(`sweepParts`). Links and folders stay. Known limit: two computers that receive into one network
+folder, on a file system that keeps locks to each computer. One that starts can delete a file that is
+just arriving at the other.
 
 **Logs:** device IDs, sizes and results. Never a name, a link, a text or a path.
 
