@@ -2373,6 +2373,22 @@ impl X11SlowOwner {
         })
     }
 
+    /// Wants to have what another program has copied, in its own window.
+    fn ask(&self) {
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+        use x11rb::wrapper::ConnectionExt as _;
+
+        common::wait_until("another program has copied something", || {
+            let now = self.conn.get_selection_owner(self.clipboard);
+            now.expect("owner").reply().expect("owner").owner != self.window
+        });
+        let (kind, now) = (AtomEnum::STRING.into(), x11rb::CURRENT_TIME);
+        self.conn
+            .convert_selection(self.window, self.clipboard, kind, self.data, now)
+            .expect("ask");
+        self.conn.sync().expect("sync");
+    }
+
     fn write(&self, window: u32) {
         use x11rb::protocol::xproto::{AtomEnum, PropMode};
         use x11rb::wrapper::ConnectionExt as _;
@@ -2573,14 +2589,82 @@ fn what_was_copied_stays_in_no_window() {
         owner.write(e.requestor);
     }
 
-    // It hangs in the middle of its answer: that must not hold up the end for long.
+    // It hangs in the middle of its answer: that must not hold up the end for long, but for a second
+    // after this question, not after an older one. Who wants what we own gets it all the same.
+    thread::sleep(Duration::from_secs(1));
+    let start = Instant::now();
     let e = owner.copy(|| work(&mut backend));
     owner.write(e.requestor);
+    backend.set_text("ours");
+    owner.ask();
     let limit = Duration::from_secs(10);
     let closed = rt.block_on(async { tokio::time::timeout(limit, backend.close()).await });
     assert!(closed.is_ok(), "it waits for ever");
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert!(owner.can_be_read(owner.window), "it did not get ours");
     assert!(!owner.can_be_read(e.requestor));
     assert!(owner.is_there(e.requestor), "GNOME would crash");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_text_that_lost_a_piece_is_not_taken_for_all_of_it() {
+    use deskweave::clipboard::{Backend, Tasks};
+    use x11rb::protocol::xproto::{ConnectionExt as _, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let name = "a_text_that_lost_a_piece_is_not_taken_for_all_of_it";
+    if require_mode(name).as_deref() != Some("x11") {
+        return;
+    }
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let owner = X11SlowOwner::start();
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+    let mut backend = rt.block_on(async {
+        let images = std::rc::Rc::new(std::cell::Cell::new((true, 1000)));
+        Backend::open(images, Tasks::default())
+    });
+    let mut read = |time: Duration| {
+        let next = async { tokio::time::timeout(time, backend.next_change()).await };
+        rt.block_on(next).ok()
+    };
+    let soon = Duration::from_millis(20);
+
+    let incr = owner.conn.intern_atom(false, b"INCR").expect("atom");
+    let incr = incr.reply().expect("atom").atom;
+    let e = owner.copy(|| assert!(read(soon).is_none()));
+    owner
+        .conn
+        .change_property32(PropMode::REPLACE, e.requestor, owner.data, incr, &[9])
+        .expect("pieces");
+    owner.answer(e, owner.data);
+    let mut taken = |what: &str| {
+        common::wait_until(what, || {
+            assert!(read(soon).is_none(), "{what}");
+            let property = owner
+                .conn
+                .get_property(false, e.requestor, owner.data, 0_u32, 0, 9)
+                .expect("property");
+            property.reply().expect("property").type_ == x11rb::NONE
+        });
+    };
+    taken("it knows that there are pieces");
+    owner.write(e.requestor);
+    taken("it has the first piece");
+    // The second one is gone before it can read it.
+    owner.conn.grab_server().expect("grab");
+    owner.write(e.requestor);
+    owner
+        .conn
+        .delete_property(e.requestor, owner.data)
+        .expect("delete");
+    owner.conn.ungrab_server().expect("ungrab");
+    owner.conn.sync().expect("sync");
+    let change = read(common::WAIT_TIMEOUT).expect("the end of the text");
+    assert_eq!(change.text, None);
 }
 
 #[test]
