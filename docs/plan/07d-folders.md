@@ -103,7 +103,8 @@ transfer is one job: nobody waits for it.)
   counts as an entry. A trip ends after 256 of them, and the rest of the buffer waits for the next one. Each file gets the
   mark of a received file (quarantine on a Mac), and each folder, too: some programs of a Mac are folders.
 - **The end:** `create_dir` claims the final name, or the next free one; a plain `rename` would replace an empty folder of the
-  user. If the hidden path is still the open folder (device and inode), `rename` puts it over the claimed one. Only then it
+  user. If the hidden path is still the open folder (device and inode), `rename` puts it over the claimed one, and the
+  same look follows there. Only then it
   gets the mode of an ordinary new folder, which one inside it has shown before (a disk without rights: ignored). If `rename` fails, `remove_dir` takes the claimed one away. At `ENOTEMPTY` or `EEXIST` the next number is
   tried; every other error ends the transfer.
 - Drop empties the open folder in the pool, and removes the hidden path only if it is still that folder. The end of the program waits only 1 s for the disk, so a
@@ -123,11 +124,20 @@ transfer is one job: nobody waits for it.)
 - **A blocked write of a folder may wait 5 minutes**; for files it is the 30 s of today. The trips cannot help here: a blocked write goes on only after a lot has drained (measured on
   loopback: about 500 KiB, with 7.5 MiB on the way). A stick that takes 17 small files a second needs longer than
   30 s for that.
-- **After the end of a folder the sender waits, also up to 5 minutes, until the other side closes with a TLS `close_notify`.** It does
+- **After the end of a folder the sender waits until the other side closes with a TLS `close_notify`.** It does
   that once the folder has its name. So the next item, or the next command, never waits for that disk, and "sent" means for a
   folder that it is there. Any other end is a failure. Until then the window shows the folder as running, and Cancel works.
   `TCP_USER_TIMEOUT` (60 s, `link.rs`) is taken away from these connections: Linux ends a connection with it whose
   window stays closed, also when the other side answers (tried). So a computer that dies is noticed after 5 minutes.
+- **Still busy.** What is on the way at the end can need longer than 5 minutes: 7.5 MiB of files of 1 KiB are 7 minutes at 17
+  a second. So the receiver sends one byte after a trip, at most every 10 s, and each one gives it 5 minutes more. Every trip
+  is progress: it takes something out of the buffer, or tries names. The sender reads only after its own end; until then
+  the few bytes lie in the buffers. A hostile device can hold up the queue to itself that way, for 10 000 reads at most.
+  Nothing else waits for it, and Cancel works.
+- **A stop during that wait** (Cancel, the feature off, unpairing, the end of the program): the end of the folder is sent
+  already. So these connections close with a reset (`SO_LINGER` 0), and the receiver asks for an error of the socket
+  after each trip and before the final name. In the very last moment a stop can come too late: then the
+  sender shows "cancelled", and the folder is there.
 - **The receiver reads on after each trip**, not only when the whole buffer is on the disk.
 - **Progress** counts only the content of files, on both sides, not the records: a folder of empty files is "0 of 0". So `Walk` and
   `Tree` say how many bytes of a buffer are content. While counting, `name` is the folder and `bytes` is null.
@@ -172,8 +182,9 @@ transfer is one job: nobody waits for it.)
 - Nothing is written through a link: the hidden folder is new and only for this user, no record makes a link, and "must
   be new" refuses one. Other programs of the same user are not an attacker (07).
 - **Other users are, if they may write to the receive folder** (a folder of a group). They can rename the hidden folder and put a
-  link or a folder of the user in its place. So nothing goes by its path, and nothing is deleted or gets another mode
-  because of its name alone. They can still delete, move or replace what is complete, like every file there.
+  link or a folder of the user in its place. So nothing goes by its path except the last `rename`,
+  which is checked before and after, and nothing is deleted or gets another mode because of its name alone. If somebody swaps the
+  two just between the look and the `rename`, their folder gets the final name and stays, and the transfer fails. They can still delete, move or replace what is complete, like every file there.
 - One folder at a time for each device, in the queue of the files. Nothing starts by itself. Logs have no names.
 
 ## Budgets
@@ -191,10 +202,10 @@ transfer is one job: nobody waits for it.)
 | Format | there and back in pieces of 1 byte and of 256 KiB; cut at every byte; each forbidden name and record, a name of 1024 and 1025 bytes; `E` without a TLS close, silence after `E`, a byte after `E`; random bytes never panic |
 | Walk | hidden and empty files, empty folders, umlauts, a name that is not UTF-8, a link to `/etc`, a link to the folder above, a pipe (does not hang), a `.part` of ours, the chosen folder as a link, `..` and `/`. A file and a **subfolder** without rights: both end it. A file that shrinks, grows or goes away. A subfolder swapped for a link between `kind` and `child`: nothing from outside is sent. An error in the middle of a listing is not its end |
 | Receiving | `a` and `A` where the disk does not tell them apart, `a:b` and `a_b`, `v1.2` twice, a name over 240 bytes, 32 levels and 33, a path that fits only with one of the two names, more entries and bytes than announced |
-| **Slow disk** (the one of 07) | One trip makes at most 256: 13 000 empty files, 25 000 pairs of `D` and `U`, 999 equal names, and one more fails. Turning off waits for one trip only, also while counting. Well over 8 MiB of small files (less fits into the buffers of the connection) with a short `DESKWEAVE_PAYLOAD_TIMEOUT_MS`: the sender waits (`DESKWEAVE_FILES_FOLDER_WAIT_MS` in tests), and ends when that is over, too. Three items, and two commands in a row, with slow disks on both sides |
+| **Slow disk** (the one of 07) | One trip makes at most 256: 13 000 empty files, 25 000 pairs of `D` and `U`, 999 equal names, and one more fails. Turning off waits for one trip only, also while counting. Well over 8 MiB of small files (less fits into the buffers of the connection) with a short `DESKWEAVE_PAYLOAD_TIMEOUT_MS`: the sender waits (`DESKWEAVE_FILES_FOLDER_WAIT_MS` in tests), and ends when that is over, too. Three items, and two commands in a row, with slow disks on both sides. A disk that needs longer than the sender waits; bytes and then no proper end; more bytes than allowed |
 | The final name | taken by a file, a full folder, an **empty** folder, a dangling link; filled between claim and `rename`; `rename` fails for another reason: the claimed folder is gone. The mode is that of an ordinary new folder |
-| Another user | played by renames: a link, or a private folder of the user, in the place of the hidden one; `sweep` leaves folders without the marker or with another mode |
-| Two daemons | files and folders in one batch, a count of more than 10 s before the first packet; the bar with empty files; cancel on each side, unpairing, feature off, full disk, no inodes: nothing is left. What a killed program leaves: `sweep` removes it once the test has set its time back by a day, and leaves a younger one and a locked one alone |
+| Another user | played by renames: a link, or a private folder of the user, in the place of the hidden one; an empty folder there, too. `sweep` leaves folders without the marker or with another mode. Not tested: that `sweep` leaves the folder of another user, as that needs a second user |
+| Two daemons | files and folders in one batch, a count of more than 10 s before the first packet; the bar with empty files; cancel on each side, unpairing, feature off, full disk, no inodes: nothing is left. Cancel and feature off at the sender while it waits for "saved", too. After a cancel the memory comes back. What a killed program leaves: `sweep` removes it once the test has set its time back by a day, and leaves a younger one and a locked one alone |
 | Other devices | KDE Connect and a phone: refused, nothing was sent, files still go. The peer stops listing the packet while the folder waits. `-1`, a size and a size over `i64` in the packet |
 | Window | the button, the texts, "Show in folder" for a folder, the rest after a broken folder. Menus: a folder, and both together |
 | Mac on GitHub | names, quarantine on a file deep inside and on the folders, the lock on a folder, `dir.rs` |

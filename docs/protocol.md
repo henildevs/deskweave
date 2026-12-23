@@ -301,8 +301,13 @@ The payload is a row of records. Numbers are little-endian. A name is a `u16` le
   every 1000 files and folders.
 - 30 s of silence from the sender end it. The sender waits up to 5 minutes until the receiver takes more,
   because a slow disk needs long for many small files.
-- **The receiver answers with its own `close_notify`, once the folder has its final name.** The sender waits for that, up
-  to 5 minutes, before it sends anything else. A connection that ends in another way means: not saved.
+- **The receiver answers with its own `close_notify`, once the folder has its final name.** The sender waits for that
+  before it sends anything else. A connection that ends in another way means: not saved.
+- **While the receiver works on the folder, it sends one byte now and then: "still busy".** At most every 10 s, and only
+  after its disk has done something. What the byte is does not matter. The sender gives up 5 minutes after the last one, or after
+  10 000 reads. It may read them only after its own end; what came before counts then.
+- **A sender that stops a folder closes with a TCP reset**, also after its own end. The receiver looks for that after each
+  step and right before the final name, and then deletes the folder. A stop in the very last moment can come too late.
 - The sender counts all folders of a batch before its first packet. It follows no link in a folder, and leaves
   out what is not a file or folder.
 - Accepted: a `.git` arrives with its configuration, and git runs commands that stand in it. It is like an

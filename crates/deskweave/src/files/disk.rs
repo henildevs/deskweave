@@ -846,6 +846,11 @@ impl Tree {
             }
             match self.replace(&dest) {
                 Ok(()) => {
+                    // Between the look in `replace` and its `rename`, another user can have swapped
+                    // them. Then theirs has the name now. It stays, and ours is deleted.
+                    if !is_at(&dest, hidden) {
+                        return Err(somebody_else());
+                    }
                     // Only now, or others could move something into what we may still have to delete.
                     if let Err(e) = hidden.set_permissions(mode) {
                         debug!("files: a folder keeps its mode: {}", e.kind());
@@ -872,6 +877,11 @@ impl Tree {
     fn replace(&self, claimed: &Path) -> io::Result<()> {
         if !self.dirs.first().is_some_and(|dir| is_at(&self.path, dir)) {
             return Err(somebody_else());
+        }
+        #[cfg(test)]
+        if self.name == "somebody swaps it" {
+            fs::rename(&self.path, self.folder.join("ours"))?;
+            fs::create_dir(&self.path)?;
         }
         fs::rename(&self.path, claimed)
     }
@@ -964,7 +974,9 @@ impl Drop for Tree {
             if let Err(e) = delete_hidden(&dirs[0], &path) {
                 debug!("files: a partial folder could not be deleted: {}", e.kind());
             }
-            drop((dirs, guard)); // locked until here
+            drop(dirs); // locked until here
+            release_memory(); // up to 33 listings were open, on this thread
+            drop(guard);
         });
     }
 }
@@ -1597,6 +1609,25 @@ mod tests {
         assert!(t.received().is_empty());
     }
 
+    /// `sweep` takes only what has the marker, so that goes last.
+    #[test]
+    fn what_could_not_be_deleted_keeps_its_marker() {
+        let t = Try::new();
+        let mut tree = t.tree("x");
+        tree.write(&mut b"D\x01\0a".to_vec()).expect("write");
+        let (hidden, a) = (tree.path.clone(), tree.path.join("a"));
+        fs::write(a.join("file"), b"1").expect("write");
+        let mode = |mode| fs::set_permissions(&a, fs::Permissions::from_mode(mode));
+        mode(0o000).expect("chmod");
+        if fs::read_dir(&a).is_ok() {
+            eprintln!("skipped: root may read everything");
+            return;
+        }
+        drop(tree);
+        mode(0o700).expect("chmod");
+        assert_eq!(list(&hidden), [".deskweave-partial", "a/", "a/file"]);
+    }
+
     #[test]
     fn an_old_partial_folder_is_swept_if_nobody_fills_it() {
         let t = Try::new();
@@ -1624,16 +1655,20 @@ mod tests {
     #[test]
     fn what_somebody_puts_in_our_place_stays_as_it_is() {
         let mode = |path: &Path| fs::metadata(path).expect("metadata").mode() & 0o777;
-        for is_link in [true, false] {
+        for theirs in ["a link", "a folder", "an empty folder"] {
             let t = Try::new();
             t.write("mine/sub/letter", b"1");
+            if theirs == "an empty folder" {
+                fs::remove_dir_all(t.at("mine/sub")).expect("empty it");
+            }
+            let content = list(&t.at("mine"));
             let private = fs::Permissions::from_mode(0o700);
             fs::set_permissions(t.at("mine"), private).expect("chmod");
             let mut tree = t.tree("x");
             tree.write(&mut b"D\x01\0d".to_vec()).expect("write");
             let hidden = tree.path.clone();
             fs::rename(&hidden, t.at("moved")).expect("rename");
-            if is_link {
+            if theirs == "a link" {
                 std::os::unix::fs::symlink(t.at("mine"), &hidden).expect("link");
             } else {
                 fs::rename(t.at("mine"), &hidden).expect("rename");
@@ -1642,15 +1677,22 @@ mod tests {
             while !rest.is_empty() {
                 tree.write(&mut rest).expect("write");
             }
-            assert_eq!(list(&hidden), ["sub/", "sub/letter"], "nothing went there");
+            assert_eq!(list(&hidden), content, "nothing went there");
             let came = [".deskweave-partial", "d/", "d/keys", "e/", "last"];
             assert_eq!(list(&t.at("moved")), came);
             assert!(tree.finish().is_err());
             assert_eq!(mode(&hidden), 0o700);
-            assert_eq!(list(&hidden), ["sub/", "sub/letter"], "nothing was deleted");
+            assert_eq!(list(&hidden), content, "nothing was deleted");
             assert!(list(&t.at("moved")).is_empty(), "ours was");
+            assert_eq!(mode(&t.at("moved")), 0o700, "never open for others");
             assert!(!t.at("in/x").exists());
         }
+        // In the last moment: theirs gets the name, but it stays, and this is not "saved".
+        let t = Try::new();
+        assert!(t.receive("somebody swaps it", put(&["new"])).is_err());
+        assert_eq!(list(&t.at("in/somebody swaps it")), [""; 0]);
+        assert_eq!(t.received(), ["ours/", "somebody swaps it/"]);
+        assert!(list(&t.at("in/ours")).is_empty());
     }
 
     #[test]

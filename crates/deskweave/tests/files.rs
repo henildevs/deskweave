@@ -1709,8 +1709,15 @@ fn the_next_file_is_ready_before_one_ends() {
 
 /// Two programs of our own that may send files to each other.
 fn two_computers(env: &[(&'static str, &str)]) -> [DaemonGuard; 2] {
+    two_different_computers(env, env)
+}
+
+fn two_different_computers(
+    first: &[(&'static str, &str)],
+    second: &[(&'static str, &str)],
+) -> [DaemonGuard; 2] {
     let (ports, udp) = (free_ports(4), free_ports(2));
-    let start = |udp_port: u16, target: u16| {
+    let start = |env: &[(&'static str, &str)], udp_port: u16, target: u16| {
         DaemonGuard::start(DaemonOptions {
             env: env.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),
             udp_port: udp_port.to_string(),
@@ -1718,8 +1725,8 @@ fn two_computers(env: &[(&'static str, &str)]) -> [DaemonGuard; 2] {
             ..options(ports, 4)
         })
     };
-    let a = start(udp, udp + 1);
-    let b = start(udp + 1, udp);
+    let a = start(first, udp, udp + 1);
+    let b = start(second, udp + 1, udp);
     let sees = |x: &DaemonGuard, y: &DaemonGuard, key: &str, value: Value| {
         wait_until(key, || {
             x.find_device(&y.device_id).is_some_and(|d| d[key] == value)
@@ -2147,6 +2154,22 @@ fn a_folder_arrives_complete_or_not_at_all() {
     );
 }
 
+/// The proper end of the receiver means "saved": not one moment before the folder has its name.
+#[test]
+fn a_folder_is_there_before_the_sender_hears_of_it() {
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "300")]);
+    let other = computer.device(0);
+    other.announce_folder("Photos", json!({}), -1);
+    let mut stream = other.accept();
+    stream.write_all(&file("a", b"1", 0)).expect("send");
+    stream.write_all(b"E").expect("send");
+    stream.conn.send_close_notify();
+    stream.flush().expect("send the end");
+    // The bytes before it mean "still busy".
+    stream.read_to_end(&mut Vec::new()).expect("a proper end");
+    assert_eq!(computer.names(), ["Photos"]);
+}
+
 /// What the sender announces can be a lie. The check goes on while the folder comes.
 #[test]
 fn folders_that_would_fill_the_disk_are_refused() {
@@ -2442,7 +2465,105 @@ fn a_blocked_folder_may_take_longer_than_a_file() {
     assert!(error.ends_with("the device does not answer"), "{error}");
 }
 
-/// Counting takes longer than the pause that ends a batch on the other side.
+/// All of the folder is on the way, and the slow disk there says now and then that it is still busy.
+#[test]
+fn a_device_that_is_still_busy_gets_more_time() {
+    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "1500")]);
+    let other = computer.device(0);
+    let photos = computer.folder("photos", 3);
+    let mut sent = 0;
+    let mut start = || {
+        let id = computer.send(&other.peer.id, &[&photos]);
+        let mut stream = other.fetch(&other.share_number(sent));
+        stream.0.read_to_end(&mut Vec::new()).expect("the end");
+        sent += 1;
+        (id, stream)
+    };
+    let is_busy = |stream: &mut Incoming| {
+        for _ in 0..6 {
+            thread::sleep(Duration::from_millis(500));
+            stream.0.write_all(&[0]).expect("still there");
+            stream.0.flush().expect("still there");
+        }
+    };
+    let (id, mut stream) = start();
+    is_busy(&mut stream);
+    assert_eq!(computer.transfer(id)["state"], "running");
+    assert!(stream.rest().1);
+    wait_until("saved", || computer.transfer(id)["state"] == "done");
+
+    // To be busy is not yet to have saved it.
+    let (id, mut stream) = start();
+    is_busy(&mut stream);
+    drop(stream);
+    let error = computer.wait_for_failure(id);
+    assert!(error.contains("(the folder was not saved)"), "{error}");
+    let (id, mut stream) = start();
+    is_busy(&mut stream);
+    let error = computer.wait_for_failure(id);
+    assert!(error.ends_with("the device does not answer"), "{error}");
+    // Nobody is busy for ever.
+    let (id, mut stream) = start();
+    let _ = stream.0.write_all(&vec![0; 1 << 20]);
+    let error = computer.wait_for_failure(id);
+    assert!(error.ends_with("the device does not answer"), "{error}");
+}
+
+/// A folder of 700 files of one byte: some seconds of work for the slow disk of the other computer.
+fn many_files(computer: &DaemonGuard) -> String {
+    let many = computer.tmp.path().join("many");
+    fs::create_dir(&many).expect("mkdir");
+    for n in 0..700 {
+        fs::write(many.join(n.to_string()), b"1").expect("write");
+    }
+    many.display().to_string()
+}
+
+#[test]
+fn a_disk_that_needs_longer_than_the_sender_waits() {
+    let wait = ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "2000");
+    let [a, b] = two_different_computers(&[wait], &[wait, ("DESKWEAVE_DISK_DELAY_MS", "10")]);
+    let start = Instant::now();
+    let out = a.run_cli(&["send", &b.device_id, &many_files(&a)]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(start.elapsed() > Duration::from_secs(5), "it was not slow");
+    assert_eq!(names_in(&b.tmp.path().join("Downloads")), ["many"]);
+}
+
+/// The sender has sent all of it, also its end, and waits. What is stopped then is not saved.
+#[test]
+fn a_folder_that_is_stopped_after_its_end_leaves_nothing() {
+    let [a, b] = two_different_computers(&[], &[("DESKWEAVE_DISK_DELAY_MS", "10")]);
+    let many = many_files(&a);
+    let newest = |daemon: &DaemonGuard| {
+        let status = daemon.ipc_call("files", Map::new()).result.expect("files");
+        status["transfers"][0].clone()
+    };
+    for is_cancel in [true, false] {
+        let out = a.run_cli(&["send", "--no-wait", &b.device_id, &many]);
+        assert!(out.status.success(), "{out:?}");
+        wait_until("all is on the way", || newest(&a)["bytesDone"] == 700);
+        let coming = newest(&b);
+        assert!(coming["bytesDone"].as_u64() < Some(600), "{coming}");
+        thread::sleep(Duration::from_millis(200)); // the end, too
+        if is_cancel {
+            let id = newest(&a)["id"].to_string();
+            assert!(a.run_cli(&["files", "cancel", &id]).status.success());
+        } else {
+            a.choose("deny", &b.device_id, &["files-send"]);
+        }
+        wait_until("it has ended there", || {
+            newest(&b)["id"] == coming["id"] && newest(&b)["state"] != "running"
+        });
+        let ended = newest(&b);
+        assert_eq!(ended["state"], "failed");
+        let error = ended["error"].as_str().expect("an error");
+        assert!(error.contains("the folder is incomplete after"), "{error}");
+        let downloads = b.tmp.path().join("Downloads");
+        wait_until("nothing is left", || names_in(&downloads).is_empty());
+    }
+}
+
 #[test]
 fn a_folder_that_may_not_be_read_is_named_but_not_in_the_log() {
     let computer = Computer::sending(&[]);
@@ -2586,4 +2707,27 @@ fn a_folder_needs_little_memory() {
     assert!(most.iter().all(|more| *more <= 2048), "{most:?} KiB more");
     // A Mac allows 256 for all that a program does.
     assert!(most_open.iter().all(|more| *more <= 40), "{most_open:?}");
+
+    // Stopped in the middle, by one side or the other: what is deleted then needs its listings, too.
+    let downloads = b.tmp.path().join("Downloads");
+    let before = names_in(&downloads).len();
+    let deepest = ["d"; 32].join("/");
+    for n in 0..4 {
+        let rest = memory(&b);
+        let sent = a.run_cli(&["send", "--no-wait", &b.device_id, &folders[0]]);
+        assert!(sent.status.success(), "{sent:?}");
+        wait_until("all levels are there", || {
+            let hidden = names_in(&downloads).into_iter();
+            let mut hidden = hidden.filter(|name| name.starts_with(".deskweave"));
+            hidden.any(|name| downloads.join(name).join(&deepest).exists())
+        });
+        let stops = [&a, &b][n % 2];
+        let status = stops.ipc_call("files", Map::new()).result.expect("files");
+        let id = status["transfers"][0]["id"].to_string();
+        let stopped = stops.run_cli(&["files", "cancel", &id]);
+        assert!(stopped.status.success(), "{stopped:?}");
+        wait_until("nothing is left", || names_in(&downloads).len() == before);
+        // Each time a little stays, up to 450 KiB after 30 times.
+        wait_until("the memory is given back", || memory(&b) <= rest + 200);
+    }
 }

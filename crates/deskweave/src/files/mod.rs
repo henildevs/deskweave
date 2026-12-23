@@ -60,6 +60,8 @@ const BATCH_GAP: Duration = Duration::from_secs(10);
 /// How long a device may take nothing while a folder is sent, and until it has saved it. A slow stick
 /// there needs long for many small files, and until then nothing more fits into the connection.
 const FOLDER_WAIT: Duration = Duration::from_secs(5 * 60);
+/// While a device works on a folder, it says so this many times in that time: every 10 s.
+const BUSY_PER_WAIT: u32 = 30;
 /// How long turning off, or the end of the program, waits for the disk.
 const OFF_WAIT: Duration = Duration::from_secs(2);
 const EXIT_WAIT: Duration = Duration::from_secs(1);
@@ -840,7 +842,7 @@ impl Files {
             // More is kept: a phone announces what its media library says, and sends the real file.
             (Some(size), _) => bytes >= size,
             (None, Arriving::File(_)) => closed,
-            (None, Arriving::Folder(tree)) => closed && tree.is_complete(),
+            (None, Arriving::Folder(tree)) => closed && tree.is_complete() && !is_reset(&stream),
         };
         if !complete {
             let what = if is_folder { "folder" } else { "file" };
@@ -875,6 +877,7 @@ impl Files {
         let mut buffer: Vec<u8> = Vec::with_capacity(BUFFER_BYTES);
         let (mut bytes, mut end) = (0, None);
         let is_file = matches!(arriving, Arriving::File(_));
+        let mut said_busy = Instant::now();
         let mut arrived = |n: u64| {
             bytes += n;
             if let Some(batch) = self.state.borrow_mut().batch(transfer) {
@@ -904,15 +907,39 @@ impl Files {
                         // It may leave something for the next time.
                         Arriving::Folder(tree) => tree.write(&mut buffer)?,
                     };
-                    Ok((arriving, buffer, content))
+                    // If nobody waits for it any more, the buffer goes first: the other one gives the
+                    // freed memory back.
+                    Ok((buffer, arriving, content))
                 };
-                (arriving, buffer, content) = disk::run(Some(guard.clone()), write).await?;
+                (buffer, arriving, content) = disk::run(Some(guard.clone()), write).await?;
                 arrived(content);
+                if !is_file {
+                    // The end may be here already, and the sender has stopped it after that.
+                    if is_reset(stream) || !self.say_busy(stream, &mut said_busy).await {
+                        return Ok((arriving, bytes, false));
+                    }
+                }
             }
             if let (Some(closed), true) = (end, buffer.is_empty()) {
                 return Ok((arriving, bytes, closed));
             }
         }
+    }
+
+    /// Every trip to the disk was some progress. The sender hears of it now and then, because it waits
+    /// until the folder is saved, and a slow disk can need long for what is on the way. `false`: it has
+    /// gone.
+    async fn say_busy(&self, stream: &mut TlsStream<TcpStream>, last: &mut Instant) -> bool {
+        if last.elapsed() < self.folder_wait / BUSY_PER_WAIT {
+            return true;
+        }
+        *last = Instant::now();
+        let say = async {
+            stream.write_all(&[0]).await?;
+            stream.flush().await
+        };
+        let said = tokio::time::timeout(self.limits.timeout, say).await;
+        matches!(said, Ok(Ok(())))
     }
 
     /// Stops a transfer that has not ended. If it comes from a device, all else that the device
@@ -1010,6 +1037,11 @@ fn to_json(t: &Transfer) -> Value {
         }
     }
     entry
+}
+
+/// The sender stopped a folder. After its end nothing else tells: what came before can still be read.
+fn is_reset(stream: &TlsStream<TcpStream>) -> bool {
+    !matches!(stream.get_ref().0.take_error(), Ok(None))
 }
 
 fn why_not_saved(e: io::Error) -> Reason {

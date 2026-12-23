@@ -63,7 +63,7 @@ impl Dir {
             if is_folder {
                 self.child(&name)?.clear(c"")?;
             }
-            remove_at(self.fd(), &name, is_folder)?;
+            remove(&self.fd(), &name, is_folder)?;
         }
         Ok(())
     }
@@ -157,14 +157,10 @@ pub fn make_file(folder: &File, name: &CStr) -> io::Result<File> {
 }
 
 /// Deletes a file, or an empty folder, in this folder.
-pub fn remove(folder: &File, name: &CStr, is_folder: bool) -> io::Result<()> {
-    remove_at(folder.as_raw_fd(), name, is_folder)
-}
-
-fn remove_at(folder: c_int, name: &CStr, is_folder: bool) -> io::Result<()> {
+pub fn remove(folder: &impl AsRawFd, name: &CStr, is_folder: bool) -> io::Result<()> {
     let flags = if is_folder { libc::AT_REMOVEDIR } else { 0 };
     // SAFETY: the folder is open, and `name` ends with a zero byte.
-    if unsafe { libc::unlinkat(folder, name.as_ptr(), flags) } != 0 {
+    if unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), flags) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())

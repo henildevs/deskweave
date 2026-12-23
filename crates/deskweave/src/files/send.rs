@@ -28,6 +28,8 @@ use crate::payload::{self, OfferTarget, PayloadError};
 const MAX_FILES: usize = 10_000;
 /// For one device, besides the one that runs.
 const MAX_WAITING: usize = 16;
+/// A device may say this often that it is still busy with a folder, or it could keep a transfer for ever: that is more than a day.
+const MAX_BUSY: u32 = 10_000;
 
 /// What is read from the disk while it is sent.
 enum Content {
@@ -254,13 +256,7 @@ impl Files {
                 // A folder is of our own: the other side closes properly when it is saved under its
                 // name. So nothing behind it has to wait for that disk.
                 if item.folder.is_some() {
-                    let is_saved = async {
-                        match stream.read(&mut [0]).await {
-                            Ok(0) => Ok(()),
-                            _ => Err(io::Error::other("the folder was not saved")),
-                        }
-                    };
-                    in_time(wait, is_saved).await?;
+                    is_saved(&mut stream, wait).await?;
                 }
             }
             if let Some(batch) = self.state.borrow_mut().batch(id) {
@@ -341,9 +337,15 @@ impl Files {
             }
             (e, _) => Reason::new("broken_off", e.to_string()),
         })?;
-        #[cfg(target_os = "linux")]
-        if wait > self.limits.timeout {
-            only_our_limit(socket2::SockRef::from(stream.get_ref().0));
+        if matches!(content, Content::Folder(_)) {
+            let socket = socket2::SockRef::from(stream.get_ref().0);
+            #[cfg(target_os = "linux")]
+            only_our_limit(&socket);
+            // A folder that is stopped here must not be saved there, also when its end is on the way
+            // already. So this connection closes with a reset, which throws away what is not read yet.
+            if let Err(e) = socket.set_linger(Some(Duration::ZERO)) {
+                warn!("files: a stopped folder may still be saved there: {e}");
+            }
         }
         loop {
             let result;
@@ -352,9 +354,9 @@ impl Files {
                     Content::File(file) => file.read(&mut buffer),
                     Content::Folder(walk) => walk.read(&mut buffer),
                 };
-                Ok((content, buffer, result))
+                Ok((buffer, content, result)) // in this order, as in `copy`
             };
-            (content, buffer, result) = disk::run(Some(guard.clone()), read).await?;
+            (buffer, content, result) = disk::run(Some(guard.clone()), read).await?;
             let (in_files, is_last) = result.map_err(|e| match &content {
                 Content::File(_) => cannot_read(e),
                 Content::Folder(walk) => self.cannot_walk(id, walk, e),
@@ -383,10 +385,26 @@ impl Files {
 /// Linux has a limit of its own (`link.rs`): it ends a connection that takes nothing for a minute, also if
 /// the other side answers.
 #[cfg(target_os = "linux")]
-fn only_our_limit(socket: socket2::SockRef<'_>) {
+fn only_our_limit(socket: &socket2::SockRef<'_>) {
     if let Err(e) = socket.set_tcp_user_timeout(None) {
         warn!("files: the limit of the system stays: {e}");
     }
+}
+
+/// Waits until the device closes properly, which means: saved. Each byte before that means that it is
+/// still busy, so the time begins again.
+async fn is_saved(stream: &mut TlsStream<TcpStream>, wait: Duration) -> Result<(), Reason> {
+    let mut busy = [0; 64];
+    for _ in 0..MAX_BUSY {
+        let read = async {
+            let read = stream.read(&mut busy).await;
+            read.map_err(|_| io::Error::other("the folder was not saved"))
+        };
+        if in_time(wait, read).await? == 0 {
+            return Ok(());
+        }
+    }
+    Err(Reason::new("timeout", "the device does not answer"))
 }
 
 /// Fails if the device takes nothing for too long.
@@ -467,7 +485,7 @@ mod tests {
         let minute = Some(Duration::from_secs(60));
         socket.set_tcp_user_timeout(minute).expect("set");
         assert_eq!(socket.tcp_user_timeout().expect("get"), minute);
-        only_our_limit(socket2::SockRef::from(&stream));
+        only_our_limit(&socket2::SockRef::from(&stream));
         assert_eq!(socket.tcp_user_timeout().expect("get"), None);
     }
 }

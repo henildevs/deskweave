@@ -205,7 +205,8 @@ yet. The sender then fails at once. While the feature is off we open nothing.
 The attacker is a **paired device that is hostile or taken over**. It picks the name, size, port,
 bytes and timing. Other programs of the same user are not an attacker: they can write to the folder
 anyway. Other **users** who may write to it are one for whole folders (07d): what they put in the place of
-our hidden folder is not followed, changed or deleted.
+our hidden folder is not followed, changed or deleted. The one step that goes by its path, the last `rename`, is checked
+before and after.
 
 **File names** (`clean_name`, a pure function):
 1. Keep what follows the last `/` (`shareplugin.cpp`, `cleanFilename`).
