@@ -907,3 +907,97 @@ mod tests {
         assert!(grown < events, "{grown} of {events} events");
     }
 }
+
+#[cfg(all(test, feature = "drag"))]
+mod drag_tests {
+    use super::*;
+    use crate::devices::LinkMeta;
+    use crate::trust::tests::device;
+
+    const PEER: &str = "0123456789abcdef0123456789abcdef";
+
+    /// The files of a daemon that is linked with a computer which takes files.
+    fn files(allow: &[&str], dir: &Path) -> Rc<Files> {
+        let ours = identity::load_or_create(&dir.join("cert"), &dir.join("key")).expect("identity");
+        let credentials = || (ours.cert_der.clone(), ours.key_der.clone_key());
+        let (cert, key) = credentials();
+        let server_cfg = tls::build_server_config(cert, key).expect("server");
+        let (cert, key) = credentials();
+        let client_cfg = tls::build_client_config(cert, key).expect("client");
+        let mut trust = TrustStore::load(dir).expect("load");
+        trust.keep(device(PEER, allow)).expect("save");
+        let mut registry = Registry::new(trust, &ours, Rc::default());
+        let takes = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
+        let meta = LinkMeta {
+            id: PEER.to_owned(),
+            name: "Laptop".to_owned(),
+            device_type: "laptop".to_owned(),
+            protocol_version: 8,
+            cert_der: Vec::new(),
+            addr: "127.0.0.1:1716".parse().expect("address"),
+            incoming_capabilities: takes.map(str::to_owned).into(),
+            outgoing_capabilities: Default::default(),
+            listed: registry.capabilities_for(&[]),
+            lane_keys: None,
+        };
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        registry.add_link(meta, tx).expect("accepted");
+        let ctx = Rc::new(LinkContext {
+            registry: Rc::new(RefCell::new(registry)),
+            identity: Rc::new(ours),
+            server_cfg,
+            client_cfg,
+            pair_timeout: Duration::from_secs(1),
+            test_mode: false,
+        });
+        let config = identity::FilesConfig {
+            send: true,
+            ..Default::default()
+        };
+        let limits = PayloadLimits {
+            port_min: 1739,
+            port_max: 1764,
+            timeout: Duration::from_secs(1),
+        };
+        Files::start(config, limits, &ctx)
+    }
+
+    #[tokio::test]
+    async fn dragged_files_are_looked_at_and_sent_only_when_they_are_dropped() {
+        let test = async {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let at = |name| {
+                let path = tmp.path().join(name);
+                path.into_os_string().into_string().expect("a path")
+            };
+            for name in ["one", "closed"] {
+                fs::write(at(name), "a").expect("write");
+            }
+            // It is seen in its folder, and only opening it shows that it cannot be read.
+            fs::set_permissions(at("closed"), Permissions::from_mode(0o000)).expect("chmod");
+            let both = [features::FILES_SEND, features::FILES_DRAG];
+            for allow in [&both[..], &both[..1]] {
+                let files = files(allow, tmp.path());
+                let ask = dragged_files(&files);
+                let ask =
+                    async |name, sends| ask(PEER.to_owned(), vec![at(name)], sends).await.err();
+
+                assert_eq!(ask("one", false).await, None);
+                for name in ["closed", "gone"] {
+                    let refusal = ask(name, false).await.expect("a refusal");
+                    assert_eq!(refusal.why, Some("cannot_read"), "{name}");
+                    // It goes into the log.
+                    assert!(!refusal.text.contains(name), "{}", refusal.text);
+                }
+                assert!(files.moving().is_empty(), "it was only a question");
+
+                // The right to send files alone is not enough, also if it was taken away meanwhile.
+                let may = allow == both && cfg!(target_os = "macos");
+                let why = ask("one", true).await.map(|refusal| refusal.why);
+                assert_eq!(why, (!may).then_some(Some("drag_off")));
+                assert_eq!(files.moving().len(), usize::from(may));
+            }
+        };
+        LocalSet::new().run_until(test).await;
+    }
+}
