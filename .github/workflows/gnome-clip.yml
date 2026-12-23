@@ -1,0 +1,47 @@
+name: gnome-clip
+
+on:
+  push:
+    branches: [try/gnome-clip]
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [accepted, refused, real]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: bins
+        if: matrix.part == 'real'
+        with:
+          path: bins
+          key: try-clip-${{ hashFiles('crates/deskweave/src/**', 'crates/deskweave/examples/**') }}
+      - name: Build
+        if: matrix.part == 'real' && steps.bins.outputs.cache-hit != 'true'
+        run: cargo build --locked -p deskweave --example clip 2>&1 | tail -3 && mkdir -p bins && cp target/debug/examples/clip bins/
+      - name: Install GNOME Shell
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnome-shell xwayland python3-gi python3-xlib wl-clipboard \
+            pipewire wireplumber libgl1-mesa-dri adwaita-icon-theme fonts-dejavu-core > apt.log 2>&1 || { tail -30 apt.log; exit 1; }
+          dpkg-query -W gnome-shell libmutter-14-0 xwayland wl-clipboard
+      - name: Try
+        run: exec sh ./try/run.sh
+        env:
+          PART: ${{ matrix.part }}
+      - name: Full logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ matrix.part }}
+          path: /tmp/try/out
+          retention-days: 7
