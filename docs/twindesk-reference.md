@@ -51,12 +51,12 @@ Each plan has a **TwinDesk references** section with three lists:
 | Own protocol: UDP beacon on 47801, WSS on 47800, RSA certificates, `pair.*` | KDE Connect protocol v8: UDP/TCP 1716, TLS, `kdeconnect.pair`, plus `deskweave.*` packets between computers | Phones use the stock KDE Connect app from F-Droid; no phone code to maintain |
 | TwinDesk Android app | KDE Connect Android app, plus ADB and scrcpy for screen, apps, camera and mic | Same reason; works on LineageOS without Google services |
 | Input lane key sent inside `welcome` | Input lane keys derived from the TLS session (exporter) | Key never travels in a message |
-| Windows, iOS app, Android TV, AirPlay, Full KVM login screen | Not planned for now | Out of current platform scope |
+| iOS app, Android TV, AirPlay, Full KVM login screen | Not planned for now | Out of current platform scope |
 | 30+ interface languages | English only at first | Later milestone |
-| Self-updater | Not planned | Distribution packages update instead |
+| Self-updater | Later | Distribution packages update instead |
 
-## Copying code
+## No copied code
 
-TwinDesk is GPL-3.0-only and so is Deskweave, so code may be copied or translated. Mark it with
-`// Derived from TwinDesk (GPL-3.0-only) @ 1004343: <path>` under the SPDX header. Prefer
-translating behaviour into idiomatic Rust over line-by-line ports of JavaScript.
+TwinDesk shows what a feature does. The code is our own: not copied, translated or reworded, see
+`AGENTS.md`. Files that already say `// Derived from TwinDesk ...` keep that line until they are
+written again (issue #59).
