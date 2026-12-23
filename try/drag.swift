@@ -13,7 +13,7 @@ func f(_ x: Double) -> String { String(format: "%.1f", x) }
 // ---------------------------------------------------------------- the program
 
 final class Pad: NSView, NSDraggingSource {
-    var mode = "file", path = "", began = false
+    var mode = "file", path = "", began = false, clear = false
     func tell(_ s: String) { print("\(ms()) \(s)") }
 
     override var acceptsFirstResponder: Bool { true }
@@ -40,21 +40,29 @@ final class Pad: NSView, NSDraggingSource {
     override func draggingExited(_ i: NSDraggingInfo?) { tell("exited") }
     override func performDragOperation(_ i: NSDraggingInfo) -> Bool { tell("dropped"); return true }
     override func keyDown(with event: NSEvent) {}
-    override func draw(_ r: NSRect) { NSColor.lightGray.setFill(); r.fill() }
+    override func draw(_ r: NSRect) { if !clear { NSColor.lightGray.setFill(); r.fill() } }
 }
 
 func program() {
     let app = NSApplication.shared
-    app.setActivationPolicy(.regular)
+    // The one that catches: nearly nothing to see, above all others, never in front.
+    let catches = args[2] == "Catcher"
+    app.setActivationPolicy(catches ? .accessory : .regular)
     let n = args[3...6].map { Double($0)! }
     let top = NSScreen.screens[0].frame.height
-    let window = NSWindow(contentRect: NSRect(x: n[0], y: top - n[1] - n[3], width: n[2], height: n[3] - 28),
-                          styleMask: [.titled], backing: .buffered, defer: false)
+    let window = (catches ? NSPanel.self : NSWindow.self).init(contentRect: NSRect(x: n[0], y: top - n[1] - n[3], width: n[2], height: n[3] - 28),
+                          styleMask: catches ? [.borderless, .nonactivatingPanel] : [.titled], backing: .buffered, defer: false)
     window.title = args[2]
     let pad = Pad()
     window.contentView = pad
     pad.registerForDraggedTypes([.fileURL])
-    window.makeKeyAndOrderFront(nil)
+    if catches {
+        pad.clear = true
+        window.isOpaque = false
+        window.backgroundColor = NSColor(white: 0, alpha: 0.02)
+        window.hasShadow = false
+        window.level = .popUpMenu
+    } else { window.makeKeyAndOrderFront(nil) }
     window.makeFirstResponder(pad)
     NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) {
         pad.tell(($0.type == .keyDown ? "down" : "up") + ":\($0.keyCode)")
@@ -63,7 +71,14 @@ func program() {
     Thread.detachNewThread {
         while let line = readLine() {
             let w = line.split(separator: " ", maxSplits: 1).map(String.init)
-            DispatchQueue.main.async { pad.mode = w[0]; pad.path = w.count > 1 ? w[1] : "" }
+            DispatchQueue.main.async {
+                switch w[0] {
+                case "front": app.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+                case "show": window.orderFrontRegardless(); pad.tell("shown")
+                case "hide": window.orderOut(nil)
+                default: pad.mode = w[0]; pad.path = w.count > 1 ? w[1] : ""
+                }
+            }
         }
         exit(0)
     }
@@ -123,7 +138,7 @@ func key(_ code: UInt16, _ down: Bool, flags: CGEventFlags? = nil) {
 // ---------------------------------------------------------------- the eyes
 
 let dragLevel = Int(CGWindowLevelForKey(.draggingWindow))
-struct Seen: Equatable { var level = 0, count = 0, hid = false, all = false, others = "" }
+struct Seen: Equatable { var level = 0, count = 0, hid = false, all = false, others = "", x = 0, y = 0, pid: pid_t = 0 }
 
 final class Eyes {
     private let lock = NSLock()
@@ -141,7 +156,12 @@ final class Eyes {
                     var others: [String] = []
                     for w in list {
                         let layer = w[kCGWindowLayer as String] as? Int ?? 0
-                        if layer == dragLevel { now.level += 1 }
+                        if layer == dragLevel {
+                            now.level += 1
+                            now.pid = w[kCGWindowOwnerPID as String] as? pid_t ?? 0
+                            let b = w[kCGWindowBounds as String] as? [String: Double] ?? [:]
+                            now.x = Int(b["X"] ?? 0); now.y = Int(b["Y"] ?? 0)
+                        }
                         if layer > 0 { others.append("\(layer)/\(w[kCGWindowOwnerName as String] as? String ?? "?")") }
                     }
                     now.others = Dictionary(grouping: others) { $0 }.map { "\($0.key)x\($0.value.count)" }.sorted().joined(separator: ",").replacingOccurrences(of: " ", with: "_")
@@ -152,7 +172,7 @@ final class Eyes {
                     if log.last?.1 != now { log.append((ms(), now)) }
                     lock.unlock()
                 }
-                usleep(5000)
+                usleep(pause)
             }
         }
     }
@@ -165,6 +185,7 @@ final class Eyes {
         return s.isEmpty ? (0, 0) : (s[s.count / 2], s.last!)
     }
 }
+var pause: UInt32 = 5000
 let eyes = Eyes()
 
 final class Child {
@@ -228,9 +249,16 @@ func tree(_ e: AXUIElement, _ depth: Int = 0) {
     print("TREE \(String(repeating: " ", count: depth))\(role) \(names) \(frame(e) ?? .zero)")
     if depth < 12 { for child in attribute(e, "AXChildren") as? [AXUIElement] ?? [] { tree(child, depth + 1) } }
 }
+var names: [pid_t: String] = [:]
 func front() -> String {
     guard let app = attribute(AXUIElementCreateSystemWide(), "AXFocusedApplication") else { return "?" }
-    return (attribute(app as! AXUIElement, "AXTitle") as? String) ?? "?"
+    var pid: pid_t = 0
+    AXUIElementGetPid(app as! AXUIElement, &pid)
+    return names[pid] ?? (attribute(app as! AXUIElement, "AXTitle") as? String) ?? "?"
+}
+func places() -> String {
+    (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+        .filter { $0[kCGWindowLayer as String] as? Int == 0 }.map { "\($0[kCGWindowNumber as String] ?? 0)\($0[kCGWindowBounds as String] ?? 0)" }.sorted().joined()
 }
 @discardableResult func shell(_ s: String) -> String {
     let p = Process(), o = Pipe()
@@ -247,7 +275,11 @@ func front() -> String {
 struct Case {
     var name: String
     var own = false            // the drag comes from our program, else from Finder
-    var other = false          // a third program is in front
+    var other = false          // a third program is in front when the button goes down
+    var force = false          // the third program comes to the front during the drag
+    var toPid = false          // Escape goes to the program that owns the picture of the drag
+    var quick = false          // edge: the sign is that the picture leaves the pointer
+    var caught = false         // edge: no Escape, a window of ours comes up there and takes the drop
     var escape = true
     var modifier: (UInt16, CGEventFlags)? = nil
     var bare = false           // Escape without the flags of the held modifier
@@ -297,10 +329,12 @@ func running() {
     rest(1500)
     let own = Child("Source", CGRect(x: 10, y: 400, width: 300, height: 250))
     let third = Child("Third", CGRect(x: w - 260, y: 50, width: 200, height: 180))
+    let catcher = Child("Catcher", CGRect(x: w - 60, y: middle.y - 100, width: 60, height: 228))
+    names[own.process.processIdentifier] = "source"; names[third.process.processIdentifier] = "third"; names[catcher.process.processIdentifier] = "catcher"
     rest(2500)
     eyes.start()
     rest(300)
-    let ownPad = CGPoint(x: 150, y: 560), ownTitle = CGPoint(x: 100, y: 412)
+    let ownPad = CGPoint(x: 150, y: 560), ownTitle = CGPoint(x: 150, y: 412), thirdTitle = CGPoint(x: w - 120, y: 62)
     let thirdPad = CGPoint(x: w - 160, y: 160)
     own.set("file \(ours)/two.txt")
     shell("screencapture -x \(root)/shot-start.png")
@@ -325,7 +359,7 @@ func running() {
         return nil
     }
     func bring(_ c: Case) {
-        click(c.other ? thirdPad : c.own ? ownTitle : finderEmpty)
+        click(c.other ? thirdTitle : c.own ? ownTitle : finderEmpty)
     }
 
     func trial(_ c: Case, _ i: Int, shot: String? = nil) {
@@ -353,6 +387,10 @@ func running() {
         if c.wander {
             for p in [thirdPad, CGPoint(x: w - 1, y: 300), CGPoint(x: w - 1, y: h - 160), CGPoint(x: 400, y: h - 160), ownPad, goal] { glide(.leftMouseDragged, p); rest(60) }
         }
+        if c.force {
+            third.set("front")
+            for n in 0..<25 { jiggle(n); rest(20) }
+        }
         if let m = c.modifier { key(m.0, true); rest(60) }
         let dragging = eyes.now()
         if let shot { shell("screencapture -x \(root)/\(shot)-before.png") }
@@ -361,21 +399,34 @@ func running() {
         // Escape
         var tUp = 0.0
         if c.early { tUp = ms(); mouse(.leftMouseUp, goal) }
+        let pid = dragging.pid
+        func escape(_ down: Bool) {
+            if c.toPid { CGEvent(keyboardEventSource: hidSource, virtualKey: 53, keyDown: down)!.postToPid(pid) }
+            else { key(53, down, flags: c.bare ? CGEventFlags() : nil) }
+        }
         let held0 = leftDown()
         let t0 = ms()
-        if c.escape {
-            let flags = c.bare ? CGEventFlags() : nil
-            key(53, true, flags: flags)
-        }
+        if c.escape { escape(true) }
         let held1 = leftDown()
-        if c.escape { key(53, false, flags: c.bare ? CGEventFlags() : nil) }
+        if c.escape { escape(false) }
         var sign = -1.0
-        if c.edge {
+        if c.caught {
+            catcher.set("show")
+            let end = t0 + 1000
+            while ms() < end, !catcher.said(since: t0).contains(where: { $0.1 == "entered" }) { mouse(.leftMouseDragged, goal); rest(5) }
+            tUp = ms()
+            mouse(.leftMouseUp, goal)
+            while ms() < tUp + 2000, eyes.now().level > 0 { rest(2) }
+            sign = ms() - tUp
+            catcher.set("hide")
+        } else if c.edge {
             // Until no window is at the level of drags, one second at most. Without Escape it never comes.
             let end = t0 + (c.escape ? 1000 : 300)
             while ms() < end {
                 let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-                if !list.contains(where: { $0[kCGWindowLayer as String] as? Int == dragLevel }) { sign = ms() - t0; break }
+                let picture = list.first { $0[kCGWindowLayer as String] as? Int == dragLevel }
+                let x = (picture?[kCGWindowBounds as String] as? [String: Double])?["X"] ?? 0
+                if picture == nil || (c.quick && abs(x - Double(dragging.x)) > 8) { sign = ms() - t0; break }
                 mouse(.leftMouseDragged, goal)
                 rest(5)
             }
@@ -410,6 +461,9 @@ func running() {
         let on = log.first { $0.0 > tDown && $0.1.level > 0 }.map { $0.0 - tDown }
         var off: Double? = nil
         if on != nil { for (k, x) in log.enumerated() where k > 0 && x.1.level == 0 && log[k - 1].1.level > 0 { off = x.0 - zero } }
+        // When the picture has left the pointer, and how far it was from its place before that.
+        let still = log.last { $0.0 <= t0 }?.1 ?? Seen()
+        let left = log.first { $0.0 > t0 && $0.1.level > 0 && hypot(Double($0.1.x - still.x), Double($0.1.y - still.y)) > 8 }.map { $0.0 - t0 }
         let gaps = zip(log, log.dropFirst()).filter { $0.1.level > 0 && $1.1.level == 0 }.count
         let counts = zip(log, log.dropFirst()).filter { $0.1.count != $1.1.count }.map { "\($1.1.count - $0.1.count)@\(f($1.0 - tDown))" }
         let bad = log.filter { $0.0 > tDown + 20 && $0.0 < tUp && !($0.1.hid && $0.1.all) }.count
@@ -417,7 +471,7 @@ func running() {
         let cost = eyes.cost()
         print("R \(c.name) \(i) file=\(there ? (here && !c.own ? "copied" : "moved") : "home") front=\(ahead)/\(ahead2) dragged=\(dragging.level)/\(dragging.count - before.count)"
             + " level=\(on.map(f) ?? "-")..\(off.map(f) ?? "never") ends=\(gaps) board=[\(counts.joined(separator: " "))] held=\(held0)/\(held1) wrong=\(bad) up=\(f(tUp - zero))"
-            + (c.edge ? " sign=\(f(sign))" : "") + " cost=\(f(cost.0))/\(f(cost.1)) source=[\(words(own))] third=[\(words(third))]")
+            + (c.edge ? " sign=\(f(sign))" : "") + (c.caught ? " catcher=[\(words(catcher))]" : "") + " left=\(left.map(f) ?? "-") owner=\(names[pid] ?? "Finder?\(pid)")" + " cost=\(f(cost.0))/\(f(cost.1)) source=[\(words(own))] third=[\(words(third))]")
         if i == 1 {
             var last = ""
             for x in log { if x.1.others != last { print("RAW \(c.name) \(f(x.0 - zero)) \(x.1.others)"); last = x.1.others } }
@@ -432,38 +486,52 @@ func running() {
     let option: (UInt16, CGEventFlags) = (58, .maskAlternate), command: (UInt16, CGEventFlags) = (55, .maskCommand)
 
     // Does the third program tell each key that it gets?
-    for i in 1...n { click(thirdPad); let t = ms(); key(53, true); key(53, false); rest(120); print("KEYS \(i) front=\(front()) third=\(third.said(since: t).map { $0.1 }) source=\(own.said(since: t).map { $0.1 })") }
+    for i in 1...n { click(thirdTitle); let t = ms(); key(53, true); key(53, false); rest(120); print("KEYS \(i) front=\(front()) third=\(third.said(since: t).map { $0.1 }) source=\(own.said(since: t).map { $0.1 })") }
 
     for own in [false, true] where want("esc") {
         let p = own ? "own" : "finder"
+        if !want(p) { continue }
+        if want("a") {
         many(Case(name: p + "-drop", own: own, escape: false), n, shot: p + "-drop")
         many(Case(name: p + "-esc", own: own), n, shot: p + "-esc")
-        many(Case(name: p + "-drop-other", own: own, other: true, escape: false), n)
-        many(Case(name: p + "-esc-other", own: own, other: true), n)
-        many(Case(name: p + "-esc-over-third", own: own, overThird: true), n)
+        many(Case(name: p + "-behind-drop", own: own, other: true, escape: false), n)
+        many(Case(name: p + "-behind-esc", own: own, other: true), n)
+        many(Case(name: p + "-third-drop", own: own, other: true, force: true, escape: false), n)
+        many(Case(name: p + "-third-esc", own: own, other: true, force: true), n)
+        many(Case(name: p + "-third-pid", own: own, other: true, force: true, toPid: true), 2 * n)
+        many(Case(name: p + "-over-third", own: own, overThird: true), n)
         many(Case(name: p + "-wander", own: own, escape: false, wander: true), n)
+        // The same with eyes that look only ten times a second: do the eyes themselves slow it down?
+        pause = 100_000
+        many(Case(name: p + "-esc-slow-eyes", own: own), n / 2)
+        pause = 5000
+        }
+        if want("b") {
         many(Case(name: p + "-edge-none", own: own, escape: false, edge: true), n)
         many(Case(name: p + "-edge", own: own, edge: true), 2 * n)
-        many(Case(name: p + "-edge-other", own: own, other: true, edge: true), n)
-        for d in [0.0, 1, 2, 5, 10, 20, 50] { many(Case(name: p + "-up-after-\(Int(d))", own: own, other: d == 1, hold: d), n / 2) }
-        many(Case(name: p + "-up-first", own: own, other: true, early: true), n)
+        many(Case(name: p + "-edge-quick", own: own, quick: true, edge: true), 2 * n)
+        many(Case(name: p + "-edge-third-pid", own: own, other: true, force: true, toPid: true, edge: true), 2 * n)
+        many(Case(name: p + "-caught", own: own, other: true, force: true, caught: true, escape: false, edge: true), n, shot: p + "-caught")
+        for d in [0.0, 5, 20, 50] { many(Case(name: p + "-up-after-\(Int(d))", own: own, hold: d), n) }
+        many(Case(name: p + "-up-first", own: own, other: true, force: true, early: true), n)
+        }
     }
 
     // The board and the level for what is no file.
     func other(_ name: String, _ n: Int, front: CGPoint, _ at: CGPoint, _ goal: CGPoint, back: Bool = false) {
         for i in 1...n {
             reset(); click(front); eyes.clear()
-            let c0 = eyes.now().count, t = ms()
+            let c0 = eyes.now().count, t = ms(), was = places()
             mouse(.mouseMoved, at); rest(40); mouse(.leftMouseDown, at); rest(80)
             if at != goal {
                 glide(.leftMouseDragged, goal)
                 // As long as a drag may need to start here.
                 for n in 0..<75 { if eyes.now().level > 0 { break }; mouse(.leftMouseDragged, CGPoint(x: goal.x + CGFloat(n % 2), y: goal.y)); rest(20) }
             }
-            let mid = eyes.now()
+            let mid = eyes.now(), changed = places() != was
             if back { glide(.leftMouseDragged, at) }
             mouse(.leftMouseUp, hand); rest(1500)
-            print("B \(name) \(i) board=\(eyes.now().count - c0) dragged=\(mid.level) max=\(eyes.get().map { $0.1.level }.max()!) source=\(own.said(since: t).map { $0.1 })")
+            print("B \(name) \(i) board=\(eyes.now().count - c0) windowMoved=\(changed) dragged=\(mid.level) max=\(eyes.get().map { $0.1.level }.max()!) source=\(own.said(since: t).map { $0.1 })")
         }
     }
     if want("board") {
@@ -497,7 +565,7 @@ func running() {
             many(Case(name: p + "-none-" + what, own: own, escape: false, modifier: m), n / 2)
             many(Case(name: p + "-esc-" + what, own: own, modifier: m), n, shot: p + "-" + what)
             many(Case(name: p + "-esc-" + what + "-bare", own: own, modifier: m, bare: true), n)
-            many(Case(name: p + "-esc-other-" + what, own: own, other: true, modifier: m), n)
+            many(Case(name: p + "-third-pid-" + what, own: own, other: true, force: true, toPid: true, modifier: m), n)
         }
     }
 
@@ -533,7 +601,7 @@ func running() {
         print("GENERAL preview=\(k):", (try? String(contentsOfFile: file, encoding: .utf8))?.trimmingCharacters(in: .newlines) ?? "NO ANSWER", "layers", eyes.now().others)
     }
     print("DONE")
-    own.process.terminate(); third.process.terminate()
+    catcher.process.terminate(); own.process.terminate(); third.process.terminate()
 }
 
 switch args.count > 1 ? args[1] : "" {
