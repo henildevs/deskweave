@@ -904,8 +904,9 @@ impl Registry {
             }
             #[cfg(feature = "notifications")]
             packet::TYPE_NOTIFICATION => {
+                let is_phone = self.peer_accepts_packet(device_id, packet::TYPE_NOTIFICATION_REPLY);
                 self.notifications
-                    .on_packet(device_id, peer_ip, peer_cert_der, pkt);
+                    .on_packet(device_id, peer_ip, peer_cert_der, is_phone, pkt);
             }
             other if other.starts_with(packet::KVM_PREFIX) => {
                 if let Some(ref tx) = self.kvm_tx {

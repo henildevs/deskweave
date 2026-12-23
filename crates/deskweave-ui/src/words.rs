@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Every sentence of the window. A space that must not end a line is `\u{a0}`.
 
-pub const PROGRAM: &str = "Deskweave";
+use deskweave_core::name;
+
+pub const PROGRAM: &str = name!();
 pub const DESK: &str = "Your desk";
 pub const BACK: &str = "All devices";
 pub const ADD: &str = "Add a device";
@@ -23,7 +25,7 @@ pub const NO_NAME: &str = "A device without a name";
 
 // Connecting
 pub const TWO: &str = "Two computers, one\u{a0}mouse";
-pub const OPEN_THERE: &str = "Open Deskweave on your other computer now.";
+pub const OPEN_THERE: &str = concat!("Open ", name!(), " on your other computer now.");
 pub const LOOKING: &str = "Looking for it";
 pub const SAME_NETWORK: &str = "Both have to be in the same network.";
 pub const PHONE_INSTEAD: &str = "Connect a phone instead";
@@ -32,15 +34,18 @@ pub const FOUND: &str = "Found in your network.";
 pub const CONNECT: &str = "Connect";
 pub const SEE_IT: &str = "Look";
 pub const LOOK_AGAIN: &str = "Look again";
-pub const NO_OTHER: &str = "No other computer found. Is Deskweave open there?";
+pub const NO_OTHER: &str = concat!("No other computer found. Is ", name!(), " open there?");
 pub const SAME_CODE: &str = "Do both show this code?";
 pub const YES_SAME: &str = "Yes, the same";
 pub const NO: &str = "No";
 pub const DIFFER: &str = "Good that you looked";
 pub const DIFFER_SMALL: &str = "It is not connected, and nothing was shared.";
 pub const DIFFER_ASKED: &str = "One moment, it is being refused.";
-pub const DIFFER_UNKNOWN: &str = "Deskweave does not say whether it was refused. Look at your devices: \
-     if it is there, forget it.";
+pub const DIFFER_UNKNOWN: &str = concat!(
+    name!(),
+    " does not say whether it was refused. Look at your devices: \
+     if it is there, forget it."
+);
 pub const DIFFER_WHY: &str =
     "Another device in this network may use its name. Try again, or do it at home.";
 pub const TRY_AGAIN: &str = "Try again";
@@ -223,7 +228,7 @@ pub const NOTHING_ON: &str = "Connected. Turn on what you want to use.";
 pub const DRAG_IT: &str = "Connected. Drag it to its place to use your mouse on it.";
 /// This computer cannot control others, so places are given over there.
 pub const PLACE_THERE: &str = "Connected. To use its mouse here, give this computer a place there.";
-pub const OFF_THERE: &str = "Waits until you turn Deskweave on again.";
+pub const OFF_THERE: &str = concat!("Waits until you turn ", name!(), " on again.");
 pub const GETS: &str = "Gets your files.";
 pub const GIVES: &str = "Sends you files.";
 pub const SEND: &str = "Send files";
@@ -382,22 +387,26 @@ pub const EMERGENCY_WHY: &str = if cfg!(target_os = "macos") {
 } else {
     "You pressed Ctrl+Alt+Super+Esc."
 };
-pub const IS_OFF: &str = "Deskweave is off. Nothing is shared.";
+pub const IS_OFF: &str = concat!(name!(), " is off. Nothing is shared.");
 pub const ON_AGAIN: &str = "Turn on again";
 pub const OFF_FOR_NOW: &str = "Turn off for now";
 pub const UNTIL_ON_AGAIN: &str = "Nothing is shared until you turn it on again";
 pub const TURN_OFF: &str = "Turn off";
 
 pub const OK: &str = "OK";
-pub const NOT_RUNNING: &str = "Deskweave does not run. Nothing is shared.";
+pub const NOT_RUNNING: &str = concat!(name!(), " does not run. Nothing is shared.");
 pub const START: &str = "Start it";
-pub const SILENT: &str = "Deskweave does not answer";
+pub const SILENT: &str = concat!(name!(), " does not answer");
 pub const NOT_BESIDE: &str = "The program deskweaved does not lie beside this one.";
-pub const STARTING: &str = "Deskweave is starting.";
-pub const NOT_STARTED: &str = "Deskweave could not be started.";
-pub const OTHER_VERSION: &str = "Another version of Deskweave still runs.";
+pub const STARTING: &str = concat!(name!(), " is starting.");
+pub const NOT_STARTED: &str = concat!(name!(), " could not be started.");
+pub const OTHER_VERSION: &str = concat!("Another version of ", name!(), " still runs.");
 pub const START_AGAIN: &str = "Start again";
-pub const NEW_NAME: &str = "Others see the new name when Deskweave has started again.";
+pub const NEW_NAME: &str = concat!(
+    "Others see the new name when ",
+    name!(),
+    " has started again."
+);
 /// Before the path of the file.
 pub const SETTINGS_UNREAD: &str = "The settings cannot be read, and no change is saved. Repair or \
                                    delete this file, then start again:";
@@ -420,7 +429,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
     Some(match word {
         "no_answer" => (
             "No answer there",
-            "Is Deskweave open on it, and is the address right?",
+            concat!("Is ", name!(), " open on it, and is the address right?"),
         ),
         "clock" => (
             "The clocks differ",
@@ -438,8 +447,11 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "no_permission" => (
             "macOS has to allow it",
-            "In the System Settings, under Privacy and Security, Accessibility, turn on Deskweave. \
-             If you started it in the Terminal, turn on the Terminal.",
+            concat!(
+                "In the System Settings, under Privacy and Security, Accessibility, turn on ",
+                name!(),
+                ". If you started it in the Terminal, turn on the Terminal."
+            ),
         ),
         "password_field" => (
             "A password is typed here",
@@ -447,7 +459,11 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "not_possible" => (
             "Not possible on this desktop",
-            "It does not offer what Deskweave needs, or it was not ready yet.",
+            concat!(
+                "It does not offer what ",
+                name!(),
+                " needs, or it was not ready yet."
+            ),
         ),
         "bad_name" => (
             "This name does not work",
@@ -456,10 +472,14 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "bad_place" => (
             "It cannot start by itself from where it is",
             if cfg!(target_os = "macos") {
-                "Move Deskweave to Applications, and open it there."
+                concat!("Move ", name!(), " to Applications, and open it there.")
             } else {
-                "Move the folder of Deskweave to a place that stays, without special characters \
+                concat!(
+                    "Move the folder of ",
+                    name!(),
+                    " to a place that stays, without special characters \
                  in its path, and open it there."
+                )
             },
         ),
         "policy_locked" => ("Your administrator turned this off", ""),
@@ -467,7 +487,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "Everything is off",
             "The rules of your administrator cannot be read.",
         ),
-        "paused" => ("Deskweave is off", "Nothing is shared."),
+        "paused" => (concat!(name!(), " is off"), "Nothing is shared."),
         "disk_full" => ("The disk is full", "Make room, then try again."),
         "folder_missing" => (
             "The folder for received files is gone",
@@ -489,12 +509,12 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         // Of the daemon it is `no_answer` too, but there it is about an address.
         "not_fetched" => (
             "The files were not fetched",
-            "A firewall on this computer may block Deskweave.",
+            concat!("A firewall on this computer may block ", name!(), "."),
         ),
         // The same for files that come in.
         "not_got" => (
             "The files could not be fetched",
-            "A firewall on the other computer may block Deskweave.",
+            concat!("A firewall on the other computer may block ", name!(), "."),
         ),
         "left_out" => ("Some files were left out", ""),
         "peer_refused" => ("It was refused there", "Allow it there too."),
@@ -510,12 +530,12 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "not_connected" => (
             "It is not connected right now",
-            "It connects by itself when Deskweave runs there.",
+            concat!("It connects by itself when ", name!(), " runs there."),
         ),
-        "gone" => ("Deskweave does not run", ""),
+        "gone" => (concat!(name!(), " does not run"), ""),
         "silent" => (SILENT, "Try again in a moment."),
         "window_open" => ("The window is open already", ""),
-        "unknown_cmd" => ("Deskweave cannot do this yet", ""),
+        "unknown_cmd" => (concat!(name!(), " cannot do this yet"), ""),
         _ => return None,
     })
 }

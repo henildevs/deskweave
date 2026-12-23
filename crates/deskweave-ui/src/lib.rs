@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The window of Deskweave. It decides nothing: it shows a [`state::View`] and says what was pressed.
 slint::include_modules!();
+#[cfg(test)]
+#[path = "../../deskweave-core/src/name_test.rs"]
+mod name_test;
 pub mod state;
 pub mod words;
 

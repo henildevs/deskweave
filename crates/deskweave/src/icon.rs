@@ -5,6 +5,7 @@
 //! (`com.canonical.dbusmenu`), on a D-Bus connection of their own. Over the same one goes the pop-up
 //! when somebody wants to connect.
 
+use deskweave_core::name;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
@@ -143,7 +144,7 @@ impl View {
             Item::button(PAUSE_ALL, "Turn off for now")
         });
         if self.window {
-            items.push(Item::button(OPEN, "Open Deskweave"));
+            items.push(Item::button(OPEN, concat!("Open ", name!())));
         }
         let quit = "Quit (this computer cannot be reached then)";
         items.push(Item::button(QUIT, quit));
@@ -417,7 +418,7 @@ impl Icon {
         let name = &request.name;
         let title = format!("A {kind} that calls itself \u{201c}{name}\u{201d} wants to connect");
         let (body, actions) = if self.view.window {
-            let body = "Compare the code in Deskweave before you accept.";
+            let body = concat!("Compare the code in ", name!(), " before you accept.");
             (body, vec!["look", "Look"])
         } else {
             ("To see the code, type:  deskweave devices", Vec::new())
@@ -427,7 +428,7 @@ impl Icon {
         let notify = Message::method_call(NOTIFICATIONS_PATH, "Notify")
             .and_then(|m| m.destination(NOTIFICATIONS)?.interface(NOTIFICATIONS));
         let arguments = vec![
-            "Deskweave".into(),
+            name!().into(),
             0u32.into(),
             "".into(),
             title.into(),
@@ -655,17 +656,12 @@ impl Icon {
         let state = self.view.state();
         let menu = Value::ObjectPath(ObjectPath::from_static_str_unchecked(MENU_PATH));
         let no_picture = array(Picture::SIGNATURE, Vec::new());
-        let hint = vec![
-            "".into(),
-            no_picture,
-            "Deskweave".into(),
-            state.hint().into(),
-        ];
+        let hint = vec!["".into(), no_picture, name!().into(), state.hint().into()];
         let all = match (path, interface) {
             (ITEM_PATH, ITEM) => vec![
                 ("Category", "ApplicationStatus".into()),
                 ("Id", "deskweave".into()),
-                ("Title", "Deskweave".into()),
+                ("Title", name!().into()),
                 ("Status", "Active".into()),
                 ("IconName", "".into()),
                 ("ToolTip", structure(hint)),
@@ -912,7 +908,7 @@ mod tests {
         view.connected = vec!["Desk".to_owned(), "my_phone".to_owned()];
         assert_eq!(view.state(), State::Connected);
         let how = "Connected: Desk, my__phone";
-        let end = ["Turn off for now", "Open Deskweave", QUIT_TEXT];
+        let end = ["Turn off for now", "Open Weave", QUIT_TEXT];
         assert_eq!(labels(&view), [&[how], &end[..]].concat());
 
         view.moving = vec![

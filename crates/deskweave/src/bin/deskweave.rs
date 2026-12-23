@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use deskweave::features::{self, PHONES, WORDS, Word};
 use deskweave::packet::sanitize_name;
 use deskweave_core::ipc::{self, ErrorCode, Request, Response};
-use deskweave_core::paths;
+use deskweave_core::{name, paths};
 use serde_json::{Map, Value, json};
 
 const USAGE: &str = "\
@@ -311,7 +311,10 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
             let code = text(&result, "verification");
             println!("asked {name} ({id}) to pair, code {code}");
             println!("Accept it there within 30 seconds, but only if the code there is the same.");
-            println!("If it is a computer with Deskweave, type there:  deskweave accept {code}");
+            println!(
+                "If it is a computer with {}, type there:  deskweave accept {code}",
+                name!()
+            );
             println!(
                 "If it shows no code or another one, a stranger may have answered. Type here:"
             );
@@ -643,7 +646,10 @@ fn what_to_do_there(dev: &Value, word: &str) -> String {
         "be-controlled" => "control",
         same => same,
     };
-    format!("If it has Deskweave, allow it there too, with the word {there}.")
+    format!(
+        "If it has {}, allow it there too, with the word {there}.",
+        name!()
+    )
 }
 
 /// For the switches of older versions, which counted for all devices.

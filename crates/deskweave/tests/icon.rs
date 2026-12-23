@@ -311,16 +311,13 @@ fn the_window_is_opened_and_its_end_noticed() {
     let desktop = Desktop::without_service();
     let (daemon, log) = with_window(&desktop);
     let panel = Panel::start(&desktop);
-    assert_eq!(
-        panel.labels(),
-        ["Nobody is here", OFF, "Open Deskweave", QUIT]
-    );
+    assert_eq!(panel.labels(), ["Nobody is here", OFF, "Open Weave", QUIT]);
     let stay = log.with_extension("stay");
     fs::write(&stay, "").expect("write");
-    panel.click("Open Deskweave");
+    panel.click("Open Weave");
     let starts = || fs::read_to_string(&log).unwrap_or_default().lines().count();
     wait_until("the window", || starts() == 1);
-    panel.click("Open Deskweave");
+    panel.click("Open Weave");
     thread::sleep(A_MOMENT);
     assert_eq!(starts(), 1, "it is still starting");
     let pid = daemon.pid().expect("it runs");
@@ -335,7 +332,7 @@ fn the_window_is_opened_and_its_end_noticed() {
     // One that is open comes to the front.
     let window = Watcher::start(&daemon, json!({ "window": true }));
     let mut window = window.expect("watch");
-    panel.click("Open Deskweave");
+    panel.click("Open Weave");
     let front = json!({ "front": true });
     wait_until("it is called", || window.line().as_ref() == Some(&front));
     assert_eq!(starts(), 2);
@@ -443,8 +440,8 @@ fn who_wants_to_connect_is_shown_once_and_look_opens_the_window() {
     let peer = ask(&daemon, "a", "De<b>sk\u{202e}");
     let shown = desktop.wait_for(1);
     let title = "A computer that calls itself \u{201c}Debsk\u{201d} wants to connect";
-    assert_eq!((&*shown.app, &*shown.title), ("Deskweave", title));
-    let body = "Compare the code in Deskweave before you accept.";
+    assert_eq!((&*shown.app, &*shown.title), ("Weave", title));
+    let body = "Compare the code in Weave before you accept.";
     assert_eq!(shown.body, body);
     assert_eq!(shown.actions, ["look", "Look"], "and no yes");
     assert!(shown.resident);

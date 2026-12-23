@@ -323,7 +323,10 @@ impl MacosBackend {
         self.awake = Some(now);
         // The loop of the daemon does it before it sleeps, but input without a pause lets it never sleep.
         crate::autorelease::drain();
-        let name = CFString::from_static_string("Deskweave: input from another computer");
+        let name = CFString::from_static_string(concat!(
+            deskweave_core::name!(),
+            ": input from another computer"
+        ));
         // SAFETY: the name lives through the call, and the id is ours to write. 0: somebody is here.
         unsafe {
             IOPMAssertionDeclareUserActivity(name.as_concrete_TypeRef(), 0, &mut self.awake_id)
