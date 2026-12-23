@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What there is to tell about dragged files: some came along with the pointer of another computer, or
-//! ours were not sent. On Linux `dropped.rs` makes a pop-up of it. Only the newest drag is known.
+//! What there is to tell about dragged files that came along with the pointer of another computer. On Linux
+//! `dropped.rs` makes a pop-up of it. Only the newest drag is known.
 
 use std::time::Instant;
 
@@ -9,16 +9,9 @@ use std::time::Instant;
 pub struct News {
     /// Goes up with each drag.
     pub number: u64,
-    pub about: Option<About>,
+    pub coming: Option<Coming>,
     /// The disk is asked for the name of the receive folder: one question at a time.
     pub asks: bool,
-}
-
-#[derive(Debug)]
-pub enum About {
-    Comes(Coming),
-    /// Ours were not sent, and why.
-    Stays(String),
 }
 
 #[derive(Debug)]
@@ -35,31 +28,27 @@ pub struct Coming {
 }
 
 impl News {
-    fn tell(&mut self, about: About) {
-        self.number += 1;
-        self.about = Some(about);
-    }
-
     /// The pointer of `device` came in. `files`: how many it says that it brings.
     pub fn entered(&mut self, device: &str, files: Option<u64>, now: Instant) {
         self.left(now);
         if let Some(files) = files.filter(|n| (1..=super::carry::MAX_FILES as u64).contains(n)) {
-            self.tell(About::Comes(Coming {
+            self.number += 1;
+            self.coming = Some(Coming {
                 device: device.to_owned(),
                 files,
                 let_go: None,
                 left: None,
                 folder: None,
                 transfer: None,
-            }));
+            });
         }
     }
 
     /// `device` says what became of its files: they were let go here, or (0) none will come.
     pub fn let_go(&mut self, device: &str, files: u64, now: Instant) {
-        match &mut self.about {
-            Some(About::Comes(c)) if c.device == device && c.left.is_none() => match files {
-                0 => self.about = None,
+        match &mut self.coming {
+            Some(c) if c.device == device && c.left.is_none() => match files {
+                0 => self.coming = None,
                 _ => _ = c.let_go.get_or_insert(now),
             },
             _ => {}
@@ -68,15 +57,11 @@ impl News {
 
     /// Nobody drives this computer any more. What was not let go here goes home with the pointer.
     pub fn left(&mut self, now: Instant) {
-        match &mut self.about {
-            Some(About::Comes(c)) if c.let_go.is_none() => self.about = None,
-            Some(About::Comes(c)) => _ = c.left.get_or_insert(now),
-            _ => {}
+        match &mut self.coming {
+            Some(c) if c.let_go.is_none() => self.coming = None,
+            Some(c) => _ = c.left.get_or_insert(now),
+            None => {}
         }
-    }
-
-    pub fn stays(&mut self, why: &str) {
-        self.tell(About::Stays(why.to_owned()));
     }
 }
 
@@ -91,10 +76,9 @@ mod tests {
 
     /// The files of the drag that is known, whether they were let go here, and whether the pointer has left.
     fn coming(rig: &Rig) -> Option<(u64, bool, bool)> {
-        match &rig.mgr.news.borrow().about {
-            Some(About::Comes(c)) => Some((c.files, c.let_go.is_some(), c.left.is_some())),
-            _ => None,
-        }
+        let news = rig.mgr.news.borrow();
+        let coming = news.coming.as_ref();
+        coming.map(|c| (c.files, c.let_go.is_some(), c.left.is_some()))
     }
 
     async fn enter(rig: &mut Rig, route: u32, files: Value) {
@@ -194,9 +178,6 @@ mod tests {
         let mut news = rig.mgr.news.borrow_mut();
         news.let_go(PEER, 3, now);
         news.let_go(PEER, 3, now + Duration::from_secs(5));
-        let Some(About::Comes(coming)) = &news.about else {
-            panic!("it is gone");
-        };
-        assert_eq!(coming.let_go, Some(now));
+        assert_eq!(news.coming.as_ref().and_then(|c| c.let_go), Some(now));
     }
 }

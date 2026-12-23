@@ -515,16 +515,8 @@ impl KvmManager {
         };
         match result {
             Ok(paths) => self.sending.carry.begin(paths),
-            Err(e) => self.files_stay(device, &e),
+            Err(e) => self.say_why(device, &e),
         }
-    }
-
-    #[cfg(feature = "drag")]
-    fn files_stay(&mut self, device: Option<&str>, reason: &Reason) {
-        if reason.why.is_some() {
-            self.news.borrow_mut().stays(&reason.text);
-        }
-        self.say_why(device, reason);
     }
 
     /// The files that were let go over there do not go there after all.
@@ -534,7 +526,7 @@ impl KvmManager {
         if self.is_driving_device(device) && !self.sending.carry.has_files() {
             self.say_let_go(0);
         }
-        self.files_stay(Some(device), reason);
+        self.say_why(Some(device), reason);
     }
 
     /// Tells the driven computer that the files were let go there, and how many, or that none will come.
@@ -2032,7 +2024,6 @@ mod tests {
         use tokio::task::LocalSet;
 
         use super::super::super::carry::tests::Fake;
-        use super::super::super::news::About;
         use super::*;
 
         const LEFT: u16 = 272;
@@ -2276,11 +2267,6 @@ mod tests {
                 drags.answered().await;
                 assert_eq!(drags.home.state(), "home");
                 assert_eq!(drags.home.last_end(), "is_folder");
-                let stays = |drags: &Drags| {
-                    let news = drags.home.rig.mgr.news.borrow();
-                    matches!(&news.about, Some(About::Stays(why)) if why == "a test")
-                };
-                assert!(stays(&drags));
                 assert!(drags.mac.world().escapes.is_empty());
                 // The next push asks again.
                 drags.refuses.set(None);
@@ -2295,7 +2281,6 @@ mod tests {
                 drags.assert_let_go(1, &[2], "refused").await;
                 drags.answered().await;
                 drags.assert_says(&[0], "none will come");
-                assert!(stays(&drags));
                 assert_eq!(drags.home.last_end(), "too_many");
                 assert_eq!(drags.home.state(), "driving");
             })
@@ -2341,7 +2326,6 @@ mod tests {
                 drags.answered().await;
                 assert_eq!(drags.home.state(), "home");
                 assert_eq!(drags.home.last_end(), Value::Null);
-                assert!(drags.home.rig.mgr.news.borrow().about.is_none());
                 assert!(drags.home.capture.take().is_empty());
 
                 // The device may not get dragged files: nobody is asked.

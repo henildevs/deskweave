@@ -233,7 +233,7 @@ Each is one PR and usable by itself. The numbers are changed lines without tests
   `drag_no_end`, `drag_no_file`, `drag_off`. The
   others are there (`is_folder`, `cannot_read`, `peer_refused`). The switch in the window.
 
-**Part 2: from GNOME (about 350).** It needs our own capture (#59). `kvm/x_drag.rs` (new) asks for `XdndSelection` with `x11rb`, outside the
+**Part 2: from GNOME (about 350).** With it comes a pop-up here with the reason when a drag did not cross. It needs our own capture (#59). `kvm/x_drag.rs` (new) asks for `XdndSelection` with `x11rb`, outside the
 loop of the daemon: it goes on while the answer is on its way. At most 4 MiB, 100 ms, only `file:` addresses of this
 computer. It connects for the push only, and only if XWayland runs already: starting it would cost
 about 95 MB until the user logs out. Without it nothing can be read, so nothing crosses with files.
@@ -246,7 +246,7 @@ push ends, the feature is turned off or the daemon stops; for a killed daemon `S
 **Part 3: the other computer says what happens (built, before part 2, about 650 lines without tests; 200 were planned).** Linux: one pop-up
 when files come in; the same one changes when
 they have arrived, or says why not. "Show in folder" asks `org.freedesktop.FileManager1`. It needs `icon`, which has the code
-for pop-ups. As the sender: a pop-up with the reason when a drag did not cross. A Mac shows it only in the window until
+for pop-ups. A Mac shows it only in the window until
 plan 18; Finder does not come up by itself, it could take the keys that somebody is typing.
 - `kvm/news.rs` (new) notes the newest drag, `dropped.rs` (new) makes the text out of that and of the list of `files`, and
   `icon.rs` shows it. A change after the start goes at once, another drag only after 10 s.
@@ -254,7 +254,7 @@ plan 18; Finder does not come up by itself, it could take the keys that somebody
   each change like something new. After that: "On the way to Downloads".
 - **Only the newest drag is told.** If somebody drags again while a large file is still on its way, its end is only in the window.
 - A folder counts as a file until it has arrived: the sender knows only paths, and says only how many.
-- The reason on a sender with Linux is there, but nothing can cause it before part 2. That part gives it better words.
+- Moved to part 2: as the sender, a pop-up with the reason when a drag did not cross. Before that nobody could see it.
 
 ## On the wire
 

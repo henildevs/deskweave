@@ -12,7 +12,7 @@ use crate::changes;
 use crate::features::{self, Reason};
 use crate::files::{Dropped, Progress};
 use crate::icon::{Note, Stage};
-use crate::kvm::news::{About, Coming};
+use crate::kvm::news::Coming;
 use crate::packet::is_harmful;
 
 /// After the button was let go: what is here in this time needs no word in between. GNOME shows each
@@ -29,13 +29,8 @@ pub fn note(app: &AppState) -> (Option<Note>, Option<Instant>) {
     let mut news = kvm.news.borrow_mut();
     let news = &mut *news;
     let number = news.number;
-    let coming = match &mut news.about {
-        None => return (None, None),
-        Some(About::Stays(why)) => {
-            let title = "The files were not sent".to_owned();
-            return (Some(end(number, title, sentence(why), &[])), None);
-        }
-        Some(About::Comes(coming)) => coming,
+    let Some(coming) = &mut news.coming else {
+        return (None, None);
     };
     let registry = app.link_ctx.registry.borrow();
     let device = &coming.device;
@@ -63,7 +58,7 @@ pub fn note(app: &AppState) -> (Option<Note>, Option<Instant>) {
                     let mut news = news.borrow_mut();
                     news.asks = false;
                     // Maybe others by now, but they go to the same folder.
-                    if let Some(About::Comes(coming)) = &mut news.about {
+                    if let Some(coming) = &mut news.coming {
                         coming.folder = Some(name_of(folder.as_deref()));
                         changes.mark(changes::KVM);
                     }
@@ -167,13 +162,6 @@ fn why(error: Option<&Reason>) -> String {
         _ => "Something went wrong on the way.",
     };
     text.to_owned()
-}
-
-fn sentence(text: &str) -> String {
-    let mut letters = text.chars();
-    let first = letters.next().into_iter().flat_map(char::to_uppercase);
-    let text: String = first.chain(letters).collect();
-    harmless(&text) + "."
 }
 
 /// Some desktops read markup in a pop-up.
@@ -295,8 +283,6 @@ mod tests {
         some.error = Some("os error 5".into());
         let strange = "From Studio. Something went wrong on the way.";
         assert_eq!(say(&some), pair("1 file did not arrive", strange));
-        let stays = sentence("with a <b>key\n\u{202e}</b> held, no file crosses");
-        assert_eq!(stays, "With a bkey/b held, no file crosses.");
     }
 
     #[test]
