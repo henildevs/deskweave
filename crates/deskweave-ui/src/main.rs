@@ -187,7 +187,7 @@ fn open() -> Result<App, slint::PlatformError> {
                 if desk.all["files"]["why"] == "folder_missing" {
                     desk.look_at("files");
                 }
-                if desk.all["kvm"]["why"] == "no_permission" {
+                if answers::waits_for_macos(&desk.all) {
                     desk.look_at("kvm");
                 }
             }),
@@ -509,7 +509,7 @@ impl Desk {
             }
         }
         // The switch is in the settings of macOS, and nobody tells when it is turned.
-        if self.all["kvm"]["why"] == "no_permission" && !self.asks_again {
+        if answers::waits_for_macos(&self.all) && !self.asks_again {
             self.asks_again = true;
             later(ASK_AGAIN, |desk| {
                 desk.asks_again = false;
