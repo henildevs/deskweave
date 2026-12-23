@@ -18,6 +18,12 @@ jobs:
           ./spike probe || echo "ended $?"
           for how in KILL TERM; do
             echo "== Q5 killed by $how"; ./spike where
-            ./spike hold & p=$!; sleep 4; screencapture -C -x while.png; ./spike where
-            kill -$how $p; sleep 1; echo "after:"; ./spike where
+            ./spike hold & p=$!; sleep 4; screencapture -C -x while-$how.png; ./spike where
+            kill -$how $p; sleep 1; echo "after:"; ./spike where; screencapture -C -x after-$how.png
           done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures-${{ matrix.os }}
+          path: "*.png"
+          retention-days: 3

@@ -20,7 +20,9 @@ func cb(_ p: CGEventTapProxy, _ t: CGEventType, _ e: CGEvent, _ r: UnsafeMutable
 func tap(_ o: CGEventTapOptions, _ m: CGEventMask = all) -> CFMachPort? {
   CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: o, eventsOfInterest: m, callback: cb, userInfo: nil)
 }
-var loop: CFRunLoop?
+func visible() -> Int32 {
+  guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGCursorIsVisible") else { return -1 }
+  return unsafeBitCast(f, to: (@convention(c) () -> Int32).self)() }
 func onThread(_ port: CFMachPort) {
   let up = DispatchSemaphore(value: 0)
   Thread.detachNewThread {
@@ -48,7 +50,7 @@ func background() -> Bool { // private: lets a program without windows hide the 
   return unsafeBitCast(b, to: (@convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32).self)(c, c, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == 0 }
 let mode = CommandLine.arguments.dropFirst().first ?? "probe"
 if mode == "where" { // the state another program sees
-  print("  hid open", openHid(), "pointer", at(), "visible", CGCursorIsVisible())
+  print("  hid open", openHid(), "pointer", at(), "visible", visible())
   let a = at(); hand(40, 0); let b = at(); hand(-40, 0); print("  a hand moves it by", b.x - a.x)
   exit(0) }
 if mode == "hold" { // drive until killed
@@ -75,7 +77,7 @@ CGEvent.tapEnable(tap: l, enable: false); print("Q9 enabled after disabling", CG
 let m0 = rss(); var worst = 0.0, sum = 0.0
 for _ in 0..<500 { let t0 = Date(); let t = tap(.defaultTap)!; let ms = Date().timeIntervalSince(t0) * 1000; worst = max(worst, ms); sum += ms; CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
 print("Q6 active tap: ms mean", sum / 500, "worst", worst, "memory KiB before", m0, "after 500", rss())
-print("Q7 visible", CGCursorIsVisible(), "background", background(), "hide", CGDisplayHideCursor(CGMainDisplayID()).rawValue, "visible", CGCursorIsVisible()); CGDisplayShowCursor(CGMainDisplayID()); print("Q7 shown again", CGCursorIsVisible())
+print("Q7 visible", visible(), "background", background(), "hide", CGDisplayHideCursor(CGMainDisplayID()).rawValue, "visible", visible()); CGDisplayShowCursor(CGMainDisplayID()); print("Q7 shown again", visible())
 _ = take(); let me = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: 0xa00), timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (0 << 16) | (0xa << 8), data2: -1)!
 me.cgEvent!.post(tap: .cghidEventTap); usleep(100000); print("Q10 media key", take())
 _ = take(); post(700, 400, 1, true); let k = CGEvent(keyboardEventSource: src, virtualKey: 105, keyDown: true)!; k.post(tap: .cghidEventTap); let k2 = CGEvent(keyboardEventSource: src, virtualKey: 105, keyDown: false)!; k2.post(tap: .cghidEventTap); usleep(100000); print("Q3 keys in the listen-only tap", take())
