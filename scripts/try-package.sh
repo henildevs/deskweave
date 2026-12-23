@@ -80,12 +80,23 @@ homes() { # openSUSE's image has no `find`
   as_root bash -c 'shopt -s globstar dotglob; for f in /home/**; do [ ! -f "$f" ] || sha256sum "$f"; done'
 }
 
+step "getting the image"
+for try in 1 2 3; do
+  timeout 200 docker pull -q "$image" > /dev/null && break
+  [ "$try" -lt 3 ] || no "three tries, and still no image"
+  sleep 5
+done
+
 step "installing"
 # The time limit of `sleep` ends the container, too, if this script is killed.
-box=$(timeout 400 docker run -d --rm --init --cap-add SYS_PTRACE -v "$old:/old:ro" -v "$new:/new:ro" "$image" sleep 1800)
+box=$(timeout 60 docker run -d --rm --init --cap-add SYS_PTRACE -v "$old:/old:ro" -v "$new:/new:ro" "$image" sleep 1800)
 case "$image" in ubuntu:* | debian:*) as_root apt-get update -qq -o Acquire::Retries=3 ;; esac
 as_root "${install[@]}" "/old/$file" > /dev/null
 its=$(as_root "${version[@]}")
+for program in deskweave deskweaved deskweave-ui; do
+  rights=$(as_root stat -c '%a %U %G' "/usr/bin/$program")
+  [ "$rights" = "755 root root" ] || no "/usr/bin/$program has the rights $rights"
+done
 says=$(as_root deskweave --version)
 [ "$says" = "deskweave $its" ] || no "the package is version $its, and the program says \"$says\""
 
@@ -103,16 +114,19 @@ as_root "${install[@]}" "${tools[@]}" > /dev/null
 as_root desktop-file-validate /usr/share/applications/deskweave.desktop
 as_root appstreamcli validate --no-net /usr/share/metainfo/io.github.henildevs.deskweave.metainfo.xml
 as_root grep -qx "Name=$name" /usr/share/applications/deskweave.desktop || no "it does not say $name"
+entry() { as_root sed -n "s/^$1=//p" /usr/share/applications/deskweave.desktop; }
+icon=/usr/share/icons/hicolor/512x512/apps/$(entry Icon).png
+as_root test -s "$icon" || no "there is no $icon, or it is empty"
 
 step "starting"
-docker network disconnect bridge "$box"
+timeout 60 docker network disconnect bridge "$box"
 [ -z "$(as_root sed 1d /proc/net/route)" ] || no "the container still has a network"
 for user in 1000 1001 1002; do
   as_root install -d -m 700 -o "$user" -g "$user" "/home/$user" "/run/user/$user"
 done
 as_root sh -c 'Xvfb :9 -nolisten tcp > /tmp/xvfb.log 2>&1 &'
 wait_for "display" as 1000 xwininfo -root
-start 1000 /usr/bin/deskweave-ui # it starts the daemon
+start 1000 "$(entry Exec)" # the window, and it starts the daemon
 wait_for "window called $name with the ID of the desktop file" window
 wait_for "answer of the daemon that the window started" answers 1000
 start 1001 /usr/bin/deskweaved
@@ -122,7 +136,7 @@ as 1002 cp /usr/bin/deskweaved /home/1002/
 start 1002 /home/1002/deskweaved
 wait_for "answer of the copy in a home folder" answers 1002
 # A container on this computer, with a program of the same name. Its files are its own.
-other=$(docker run -d --rm --network none --pid "container:$box" "$image" \
+other=$(timeout 60 docker run -d --rm --network none --pid "container:$box" "$image" \
   bash -c 'cp /bin/bash /usr/bin/deskweaved; mkfifo /wait; exec /usr/bin/deskweaved -c "read -r _ <> /wait"')
 wait_for "program in the other container" all_run
 
