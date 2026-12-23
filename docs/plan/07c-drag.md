@@ -243,7 +243,7 @@ push ends, the feature is turned off or the daemon stops; for a killed daemon `S
 `wayland_held.rs` and `clipboard/x11.rs`, and at most 8 questions at a time. Use what is there, do not write it a third time.
 `kvm/sending.rs`: the first report of a push asks for `TARGETS` only; `text/uri-list` is read when the push is complete. Then the order under "GNOME". Escape is an `InjectOp` of ours. One new word, `drag_needs_control`.
 
-**Part 3: the other computer says what happens (built, before part 2, about 550 lines without tests; 200 were planned).** Linux: one pop-up
+**Part 3: the other computer says what happens (built, before part 2, about 650 lines without tests; 200 were planned).** Linux: one pop-up
 when files come in; the same one changes when
 they have arrived, or says why not. "Show in folder" asks `org.freedesktop.FileManager1`. It needs `icon`, which has the code
 for pop-ups. As the sender: a pop-up with the reason when a drag did not cross. A Mac shows it only in the window until
