@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod app;
+#[cfg(target_os = "macos")]
+mod autorelease;
 pub mod changes;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;

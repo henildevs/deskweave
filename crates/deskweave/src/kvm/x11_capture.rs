@@ -21,10 +21,10 @@ use x11rb::protocol::{Event, randr};
 use x11rb::rust_connection::RustConnection;
 
 use super::capture::{Captured, Watch};
-use super::crossing::{Held, desktop, outer_edges, position};
+use super::crossing::{Held, desktop, landing_point, outer_edges, position};
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
-use super::x11::{landing_point, monitors, whole_screen};
+use super::x11::{monitors, whole_screen};
 
 const GRAB_RETRIES: u32 = 5;
 const GRAB_RETRY_GAP: Duration = Duration::from_millis(10);

@@ -1,0 +1,192 @@
+# 04c: The Mac controls the other computers
+
+Revision 3 (2026-12-23), after two reviews and two rounds of measuring on macOS 15 and 26 (Intel).
+
+## Goal
+
+Push the pointer over the edge of a Mac, and it goes on at the neighbour, with keyboard, clicks and
+scrolling, like from Linux since 04b. Being controlled gets better, too: right modifiers, double
+clicks, no stutter of the Mac's own mouse.
+
+Reference: TwinDesk `mac-helper/Sources/macshare-helper/{Capture,Inject,InjectRelative,KeyCodes}.swift`
+at the commit in `docs/architecture.md`.
+
+## Three pull requests
+
+| Part | Content | Done when |
+|---|---|---|
+| 1 | Our own injection instead of `input-emulation`: keys, flags, clicks, scrolling, place of the pointer | a program on the Mac sees our events like those of a Mac keyboard and mouse (CI) |
+| 2 | Capture: the push at the edge, driving, coming home, every way it can end | the Mac drives Linux; killing the daemon gives the mouse back (CI); the owner has tried it |
+| 3 | Media keys, ISO keyboards, exchange of Control and Command (a switch in the settings), and what the owner's test shows | the owner says it feels right |
+
+Not part of it: moving windows across, gestures, input sources, mouse speed per device.
+
+## What the measurements say
+
+Everything here was the same on both systems, on GitHub's Macs with simulated input.
+
+| Question | Answer |
+|---|---|
+| Does *Accessibility* alone allow listening and swallowing? | Yes, also for keys |
+| Does a tap see our own events? | Yes, with mark, full delta and location |
+| How long does an active tap take to create? | 0.15 to 0.22 ms, 2 ms at worst. No growth over 500 times, so it is made for each crossing |
+| `kill -9` while the mouse is swallowed and hidden? | The system gives both back at once |
+| Can another thread give the mouse back? | It can show the pointer. For connecting nothing is proved: disconnecting has no effect on simulated input |
+| What does a callback that hangs do? | The system turns the tap off after about 1.3 s and input flows again |
+| The mouse stands still for 0.25 s after a warp? | Yes, unless `CGSetLocalEventsSuppressionInterval(0)` was called |
+| Swallowed motion | adds up, and the pointer jumps by it at the next free move, **so coming home always warps** |
+| Screen lock key in the session dictionary | missing while unlocked. No dictionary at all: unknown, treated as locked |
+
+Still open, because simulated input skips the hardware's path: whether disconnecting holds the
+pointer of a real mouse for a background program, whether another thread can connect it again, and
+whether a killed program leaves it connected. TwinDesk and Lan Mouse rely on the first. Part 2 does
+not depend on that one: it looks where the pointer really is. The owner's try by hand answers all three.
+
+## Part 1: injection
+
+- `kvm/mac_events.rs` decides what to post. It makes no system call and is tested on Linux.
+  `kvm/macos.rs` posts it.
+- **Keys** by their place, evdev to Mac, from TwinDesk's table. Unknown keys are dropped.
+- **Flags** are set on every event from the modifiers that *we* hold, with the bits for left and
+  right, and the flags of arrows, function keys and keypad. Without them shortcuts do not match.
+- **Pointer:** onto another display if one is there, else it stops at the edge of its own. The delta
+  is always the full motion. With a button held it is a drag.
+- **Clicks** carry their count (500 ms, 4 points).
+- **Scrolling:** 3 lines per notch of 120 units; smooth scrolling in points. Remainders are kept.
+  The computer whose wheel is turned decides the direction, as in TwinDesk: a Mac with natural
+  scrolling does not turn it around once more.
+- **Held keys:** macOS does not repeat what a program posts. So each repeat of the sender is posted.
+- An event that macOS does not create is lost, and the next one counts again. Nothing panics.
+- **Permission:** looked at once a second while input arrives. Taken away: input ends with that reason.
+- Every event carries our mark, so that capture can tell it from the hand of a person here.
+- Giving back at the edge stays as in 04d (`at_edge`, asked by the daemon).
+
+## Part 2: capture (`kvm/mac_core.rs`, `kvm/macos_capture.rs`)
+
+### Who does what
+
+- **The tap thread only runs a run loop** with the taps in it. It has no commands and no state of its
+  own. It adds a timer in the far future, which keeps the loop alive, and only then hands out its loop;
+  `open` waits for that. To end it: invalidate the taps and the timer, then `CFRunLoopWakeUp`, without
+  which it would sleep on.
+- **The daemon's thread does everything else, in order:** creating and destroying taps, disconnecting,
+  warping, hiding, showing, connecting. No request between threads, so no late start and no answer to
+  wait for.
+- **The callback** takes one mutex and asks the pure part (`mac_core.rs`, no system call, tested on
+  Linux) what to do with the event. It wakes the daemon if something was put into the queue, and when
+  *leaving* has ended, so that the swallowing tap goes at once. Nobody
+  holds the mutex across a system call.
+- **The taps are called by us, not through `core-graphics`.** Its tap frees the closure while a callback
+  may still run, and its list of event kinds lacks gestures and media keys. So `CGEventTapCreate`,
+  `Enable` and `IsEnabled` are declared here, with a number as the kind. The callback gets the address of
+  the shared data. The thread owns a share of it for as long as its loop runs.
+- Between two calls of `next()` everything may be dropped, and a ping does that every 250 ms. So all
+  times (2 s, 3 s, 5 s, 100 ms) are moments kept in the capture, like `release_by` in 04b.
+
+### States of the pure part
+
+| State | Tap | What an event does |
+|---|---|---|
+| no neighbour open, not driven | none, no thread | |
+| home | listens to `mouseMoved` only. A drag never crosses, keys are never seen | a move at an open outer edge is reported, and the first one after it left the edge, which ends a push. |
+| driven | listens to all | what does not carry our mark is reported as local use, except scrolling without a distance and scrolling that runs out |
+| driving | swallows all, with gestures | reported and swallowed. What was down before: its releases are reported **and** pass. Media keys pass until part 3 |
+| leaving | the same tap | everything passes, except releases and repeats of what was pressed while driving. Ends when nothing is held, or after 3 s |
+
+- Our own mark passes in every state.
+- Queue entries carry their time. Motion is added to waiting motion.
+- `watch` never changes *driving* or *leaving*: what it asks for counts afterwards. `close` does
+  `stop` first and keeps the tap and the thread until *leaving* has ended, in a task of its own, as `next()`
+  is not called any more: the emergency keys close the capture with four keys held.
+- `flagsChanged` becomes a press or a release by its key and the bits for left and right. Caps Lock comes
+  once for each switch, so it is reported as a press and a release.
+- A captured line of a wheel is one notch, 120 units. Smooth scrolling is in points.
+
+### `open`
+
+Permission (`ask` only if the user has just turned it on), `CGSetLocalEventsSuppressionInterval(0)`, and
+the property of the window server that lets a program in the background hide the pointer
+(`SetsCursorInBackground`, as TwinDesk does). It is private, so it is looked up at run time. Without it
+the pointer is not hidden, and everything else works.
+
+### `start`
+
+1. Refuse with a reason: permission, no desktop session on the console, screen locked, secure input (the
+   keys would go into a password field here). The window tells it (`lastEnd`).
+2. Create the swallowing tap at the HID level. Refused: do not cross. It passes everything for now, and
+   from here on the callback knows what goes down and up.
+3. Note the keys and buttons that are down.
+4. Under the mutex: empty the queue, the state becomes *driving*. From here on the dead-man counts.
+5. **Hold the pointer:** disconnect, hide, warp to the middle of the display. Then look at the state again:
+   if it is not *driving* any more, do step 2 of `stop`. The daemon may have been slow, and the callback
+   has given the mouse back meanwhile.
+
+While *driving* and motion arrives, the daemon looks at most every 100 ms where the pointer really is. If
+it is more than a point away from the middle, it does step 5 again, with its look at the state.
+
+The system counts hiding and showing. One flag says that we have hidden it, and only who clears the flag
+shows it, so that two threads never show it twice.
+
+### `stop`
+
+1. Under the mutex: if the state is not *driving*, nothing is left to do. Else it becomes *leaving* and
+   the queue is emptied.
+2. **Connect first.** Then read the displays, warp to where the pointer comes in, show. Each goes on if
+   the one before failed.
+3. `next()` removes the swallowing tap when *leaving* has ended.
+
+### Ways home without being asked
+
+| What happens | How it is noticed | When |
+|---|---|---|
+| the daemon hangs | the callback sees an entry older than 1.5 s, or 1024 entries. It makes the state *leaving*, replaces the queue by `Lost`, lets go of the mutex and does step 2 of `stop` itself, with the edge and position of the last push. A later `stop` finds nothing to do | the next event |
+| lock, also after sleep, other user, secure input, permission, dead tap | the daemon looks every 2 s, only while driving. The system does not reliably tell a tap that it was turned off | 2 s |
+| the link is silent, or Deskweave is stopped on the other computer | 04b | 2 s |
+| Control, Option, Command and Escape, or Right Option twice | 04b | at once |
+| the daemon is killed or crashes | the system gives input and pointer back (measured); connecting is still open | at once |
+
+**Known limit:** a daemon that is stopped as a whole (`SIGSTOP`) cannot show the pointer again. The system
+turns its tap off after about 1.3 s, and ending the program gives the rest back.
+
+At home a dead tap would only mean that nothing crosses any more. It is looked at with each `watch` and
+each question for the status, and made again. While it cannot be made: every 5 s, and only then. A
+healthy capture at home has no timer.
+
+## Permission
+
+- One switch: *Accessibility*. macOS asks once, right after the user turned control on in the window
+  (`open(ask)`; `sending.rs` and `service.rs` pass it on). Later starts only check.
+- The window says what is missing and where the switch is. No text claims to know why the switch
+  cannot be turned on: on a Mac that an organisation manages, the organisation may decide that, and
+  Deskweave does not work around it.
+- Given later: a question for the status opens the capture again, too, like the injection in part 1.
+- After an update a program without a stable signature may have to be switched off and on again. The
+  text says so.
+
+## Files, dependencies, budgets
+
+| File | Change |
+|---|---|
+| `kvm/mac_events.rs` | new (1): pure, both ways |
+| `kvm/macos.rs` | rewritten (1) |
+| `kvm/mac_core.rs` | new (2): what the capture does with an event, pure |
+| `kvm/macos_capture.rs` | new (2): taps, thread, system calls |
+| `kvm/capture.rs`, `kvm/sending.rs`, `kvm/service.rs`, `features.rs` | the new capture, `open(ask)` (2) |
+| `kvm/crossing.rs`, `kvm/x11.rs` | `landing_point` is shared (1) |
+| `docs/architecture.md` | the 2 s and 5 s timers and the thread as named exceptions (2) |
+
+- **No new dependency:** `core-graphics` and `core-foundation`, already there, have hiding and
+  disconnecting; the taps are declared here. `input-emulation` leaves the Mac build.
+- `unsafe` only in the two macOS files, for calls into the system.
+- No limit in `scripts/budget.sh` is raised. Control off: no thread, no change. A neighbour open and
+  the mouse resting: one thread, 512 KiB at most, no wake-ups.
+
+## Tests
+
+| Where | What |
+|---|---|
+| Linux and Mac, unit | key table, flags left and right, repeats, Caps Lock, clicks, scrolling, walking over displays (1); the pure part of the capture: each state with each kind of event, keys held at the crossing and at coming home, full and old queue, home once only (2) |
+| GitHub's Mac, real | our events as a tap in another program sees them (1); a push at the edge crosses, motion and keys arrive at a test peer, coming home puts the pointer at the edge, visible, and the next move goes only its own distance; `kill -9` while driving and a daemon thread that hangs give the mouse back; a tap made and destroyed 500 times under steady motion; how a listening tap behaves whose loop stands still (2) |
+| the owner's Mac, by hand, from the window | a real mouse and trackpad: does the pointer stand still, is it hidden, does scrolling feel right, do lock and password fields bring the control home. Only after all that works: the daemon killed while driving, and its thread made to hang. The way out if anything goes wrong: stop Deskweave on the other computer, and the Mac has its mouse back after 2 s |
+
+Tests that swallow input end themselves after 10 s, whatever happens.
