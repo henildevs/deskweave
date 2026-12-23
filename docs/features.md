@@ -250,6 +250,11 @@ when the first device gets it, and when Deskweave starts.
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
 `control`, `alt`, `shift` or `super`, and restart Deskweave.
 
+If Control and Command (on Linux Ctrl and Super) lie where you do not expect them when another
+computer types here, let them change places: in the settings of the window, or with
+`deskweave kvm swap-control on`. It is off by default, and it changes nothing for the keyboard of this
+computer.
+
 ## For administrators: locking features off
 
 Create this file as root. Deskweave reads it when it starts, so restart it after a change.

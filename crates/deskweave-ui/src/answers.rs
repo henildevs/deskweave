@@ -209,11 +209,26 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     // Nothing has to be done about this one, so it comes last and can be put away.
     let (end, a_while) = (&kvm["lastEnd"], 10 * 60);
     let is_new = end["at"].as_u64().is_some_and(|at| at + a_while > now);
-    let lost = end["why"] == "lost" && end["device"] == *id && is_new;
-    (lost && is_on(device, "control")).then(|| Problem {
+    if end["device"] != *id || !is_new || !is_on(device, "control") {
+        return None;
+    }
+    let (title, text) = match end["why"].as_str()? {
+        "lost" => (w::LOST, w::LOST_WHY),
+        // It did not even begin.
+        why @ "password_field" => w::why(why)?,
+        _ => return None,
+    };
+    Some(Problem {
         press: press(w::OK, Act::None, "lost"),
-        ..say(w::LOST, w::LOST_WHY)
+        ..say(title, text)
     })
+}
+
+/// Whether macOS has not allowed something yet.
+pub fn waits_for_macos(all: &Value) -> bool {
+    ["why", "captureWhy"]
+        .iter()
+        .any(|why| all["kvm"][why] == "no_permission")
 }
 
 /// A word of the daemon in the words of the window. One that it does not know: what the daemon said.
@@ -399,8 +414,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             let is_off = ["not-built", "locked"]
                 .map(Value::from)
                 .contains(&f["state"]);
-            // There is no such part for a Mac yet.
-            f["id"] == "kvm-send" && !is_off && !cfg!(target_os = "macos")
+            f["id"] == "kvm-send" && !is_off
         }),
         name: first_of([&settings["name"], &status["device_name"]]),
         new_name: settings["newName"].as_str().map(str::to_owned),
@@ -416,6 +430,8 @@ pub fn known(all: &Value, now: u64) -> Known {
             .map_or(Theme::System, |i| THEMES[i]),
         at_login: settings["startAtLogin"].as_bool(),
         icon: settings["icon"].as_bool(),
+        // It is about the keys of a computer that controls this one.
+        swap_control: (kvm["swapControl"].as_bool()).filter(|_| kvm["receive"] == true),
         no_panel: settings["iconShown"] == false,
         paused: is_paused,
         pointer: match kvm["state"].as_str() {
@@ -797,12 +813,24 @@ mod tests {
     }
 
     #[test]
+    fn either_direction_can_wait_for_macos() {
+        let waits = |kvm: Value| waits_for_macos(&json!({ "kvm": kvm }));
+        assert!(waits(json!({ "why": "no_permission" })));
+        assert!(waits(json!({ "captureWhy": "no_permission" })));
+        assert!(!waits(json!({ "why": "not_possible", "captureWhy": null })));
+    }
+
+    #[test]
     fn a_connection_that_was_lost_long_ago_is_no_news() {
         let mut all = all();
         for (ago, title) in [(60, w::LOST), (3600, "")] {
             all["kvm"]["lastEnd"] = json!({ "why": "lost", "device": "mac", "at": NOW - ago });
             assert_eq!(wrong(&all).0, title);
         }
+        all["kvm"]["lastEnd"] = json!({ "why": "password_field", "device": "mac", "at": NOW });
+        assert_eq!(wrong(&all).0, w::why("password_field").expect("known").0);
+        all["kvm"]["lastEnd"]["device"] = json!("another");
+        assert_eq!(wrong(&all).0, "");
     }
 
     #[test]
@@ -840,6 +868,13 @@ mod tests {
         assert_eq!(known(&all, NOW).at_login, None);
         all["settings"]["startAtLogin"] = json!(false);
         assert_eq!(known(&all, NOW).at_login, Some(false));
+        for (said, shown) in [(Value::Null, None), (json!(true), Some(true))] {
+            all["kvm"]["swapControl"] = said;
+            all["kvm"]["receive"] = json!(true);
+            assert_eq!(known(&all, NOW).swap_control, shown);
+        }
+        all["kvm"]["receive"] = json!(false);
+        assert_eq!(known(&all, NOW).swap_control, None, "nobody controls it");
     }
 
     #[test]
@@ -865,7 +900,7 @@ mod tests {
     #[test]
     fn who_can_control_others() {
         let mut all = all();
-        assert_eq!(known(&all, NOW).controls, !cfg!(target_os = "macos"));
+        assert!(known(&all, NOW).controls);
         for state in ["not-built", "locked"] {
             all["features"]["features"][0]["state"] = json!(state);
             assert!(!known(&all, NOW).controls);
@@ -890,7 +925,7 @@ mod tests {
     fn every_why() {
         for why in
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
-            not_possible bad_name bad_place not_got policy_locked policy_unreadable paused disk_full folder_missing is_folder \
+            not_possible bad_name bad_place not_got policy_locked policy_unreadable paused disk_full folder_missing cannot_write is_folder \
             cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()
         {

@@ -458,10 +458,9 @@ impl Files {
         state.transfers.iter().any(active)
     }
 
-    pub async fn is_folder(path: &str) -> bool {
+    pub async fn check_folder(path: &str) -> io::Result<()> {
         let path = PathBuf::from(path);
-        let check = disk::run(None, move || disk::is_folder(&path));
-        check.await.unwrap_or(false)
+        disk::run(None, move || disk::check_folder(&path)).await
     }
 
     pub async fn stop(&self) {

@@ -335,7 +335,7 @@ impl X11Capture {
                 return captured;
             }
             if let Err(e) = self.step().await {
-                return Captured::Closed(e);
+                return Captured::Closed(e.into());
             }
         }
     }
@@ -392,7 +392,7 @@ impl X11Capture {
                     && self.grab.as_ref().is_some_and(|g| g.window == e.event) =>
             {
                 self.queue
-                    .push_back(Captured::Lost("another program took the input"));
+                    .push_back(Captured::Lost("another program took the input".into()));
             }
             Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => {
                 self.monitors = monitors(&self.conn, self.root, self.screen);

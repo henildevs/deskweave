@@ -45,6 +45,8 @@ Commands:
   kvm                               Show how sharing the mouse and keyboard works now
   kvm place <device> <edge>         Say at which edge a computer is: left, right, top or bottom
   kvm unplace <device>              Take a computer away from its edge
+  kvm swap-control on|off           Control and Command (Super) change places in what another
+                                    computer types here
   features [--json]                 Show which devices may use what
   feature off <word>                Take a feature away from all devices
   feature on|off mdns               Turn finding devices by mDNS on or off
@@ -391,6 +393,12 @@ fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
             if result["paused"] == true {
                 println!("{PAUSED}");
             }
+            if let Some(file) = result["settings_unread"].as_str() {
+                println!(
+                    "the settings cannot be read, so the defaults are used and no change can be saved: {file}"
+                );
+                println!("repair or delete that file, then start deskweaved again");
+            }
             println!("device {name} ({id}), tcp {tcp}, udp {udp_str}, mdns {mdns_str}");
             let addr_list: Vec<&str> = addrs.iter().filter_map(Value::as_str).collect();
             if addr_list.is_empty() {
@@ -704,6 +712,9 @@ fn cmd_kvm(sock_path: &Path, change: Option<(&str, Value)>) -> ExitCode {
                 sess.len()
             );
             print_kvm_send(&result);
+            if result["swapControl"] == true {
+                println!("Control and Command (Super) change places in what comes from others");
+            }
             ExitCode::SUCCESS
         }
         _ => {
@@ -1162,6 +1173,15 @@ fn cmd_feature(sock_path: &Path, id: &str, on: bool) -> ExitCode {
     }
 }
 
+/// The lines of the usage text about one command.
+fn usage_of(cmd: &str) -> impl Iterator<Item = &'static str> {
+    let is_its = move |line: &&str| {
+        let line = line.strip_prefix("  ").unwrap_or_default();
+        !cmd.is_empty() && line.split(' ').next() == Some(cmd)
+    };
+    USAGE.lines().filter(is_its)
+}
+
 fn missing_arg() -> ExitCode {
     eprintln!("deskweave: missing argument\n{USAGE}");
     ExitCode::from(2)
@@ -1319,6 +1339,10 @@ fn main() -> ExitCode {
             };
             sock_path().and_then(unplace).unwrap_or_else(|code| code)
         }
+        ["kvm", "swap-control", on @ ("on" | "off")] => match sock_path() {
+            Ok(p) => cmd_kvm(&p, Some(("swapControl", json!(*on == "on")))),
+            Err(code) => code,
+        },
         ["notifications"] => match sock_path() {
             Ok(p) => cmd_notifications(&p, None),
             Err(code) => code,
@@ -1371,6 +1395,14 @@ fn main() -> ExitCode {
             Ok(p) => cmd_feature(&p, id, *switch == "on"),
             Err(code) => code,
         },
+        [cmd, rest @ ..] if usage_of(cmd).next().is_some() => {
+            eprintln!(
+                "deskweave: '{cmd}' does not take '{}'. It is:",
+                rest.join(" ")
+            );
+            usage_of(cmd).for_each(|line| eprintln!("{line}"));
+            ExitCode::from(2)
+        }
         [unknown, ..] => {
             eprintln!("deskweave: unknown command '{unknown}'\n{USAGE}");
             ExitCode::from(2)
