@@ -272,6 +272,16 @@ func running() {
     let a = CGRect(x: 10, y: 50, width: 370, height: 300)
     let b = CGRect(x: middle.x - 120, y: middle.y - 130, width: 330, height: 290)
     shell("open -a Finder"); rest(1500)
+    // On a fresh runner Finder answers nobody for a while.
+    for _ in 0..<12 {
+        let t = ms()
+        let said = shell("osascript -e 'with timeout of 15 seconds' -e 'tell application \"Finder\" to close every window' -e 'end timeout' 2>&1")
+        var role: AnyObject?
+        let e = finder().map { AXUIElementCopyAttributeValue($0, "AXRole" as CFString, &role).rawValue } ?? -1
+        print("INFO Finder after \(Int(ms() - t)) ms: \(said) accessibility \(e)")
+        if !said.contains("error"), e == 0 { break }
+        rest(2000)
+    }
     for (dir, r) in [(from, a), (to, b)] {
         print("INFO osascript", shell("""
         osascript <<E 2>&1
@@ -339,7 +349,7 @@ func running() {
         }
         for n in 0..<12 { jiggle(n); rest(20) }
         if c.wander {
-            for p in [thirdPad, CGPoint(x: w - 1, y: 300), CGPoint(x: w - 1, y: h - 90), CGPoint(x: 400, y: h - 90), ownPad, goal] { glide(.leftMouseDragged, p); rest(60) }
+            for p in [thirdPad, CGPoint(x: w - 1, y: 300), CGPoint(x: w - 1, y: h - 160), CGPoint(x: 400, y: h - 160), ownPad, goal] { glide(.leftMouseDragged, p); rest(60) }
         }
         if let m = c.modifier { key(m.0, true); rest(60) }
         let dragging = eyes.now()
@@ -453,7 +463,7 @@ func running() {
     own.set("text")
     other("text", n, front: ownTitle, ownPad, thirdPad)
     own.set("file \(ours)/two.txt")
-    other("file", n, front: ownTitle, ownPad, CGPoint(x: 400, y: h - 90))
+    other("file", n, front: ownTitle, ownPad, CGPoint(x: 400, y: h - 160))
 
     // How fast is a release known?
     for i in 1...(2 * n) {
@@ -486,7 +496,7 @@ func running() {
                 guard let start = own ? ownPad : icon() else { continue }
                 click(own ? ownTitle : finderEmpty)
                 mouse(.mouseMoved, start); rest(40); mouse(.leftMouseDown, start); rest(80)
-                glide(.leftMouseDragged, CGPoint(x: 420, y: h - 90)); rest(100)
+                glide(.leftMouseDragged, CGPoint(x: 420, y: h - 160)); rest(100)
                 let file = "\(root)/read-\(k)-\(own)-\(i).txt"
                 let t = ms()
                 shell("open -g -n \(root)/Reader.app --args read drag \(file) \(extra)")
