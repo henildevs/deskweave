@@ -47,7 +47,9 @@ fn the_name_is_typed_in_one_place() {
             .enumerate()
             .take_while(|l| l.1 != "mod tests {")
         {
-            let mut line = line.split("//").next().unwrap_or_default().to_owned();
+            // A comment, and not an address in a text.
+            let line = format!(" {line}");
+            let mut line = line.split(" //").next().unwrap_or_default().to_owned();
             for (stays, seen) in STAYS.iter().zip(&mut seen) {
                 *seen |= line.contains(stays);
                 line = line.replace(stays, "");
