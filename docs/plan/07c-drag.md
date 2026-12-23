@@ -232,7 +232,7 @@ Each is one PR and usable by itself. The numbers are changed lines without tests
   `drag_no_end`, `drag_no_file`, `drag_off`. The
   others are there (`is_folder`, `cannot_read`, `peer_refused`). The switch in the window.
 
-**Part 2: from GNOME (about 350).** It needs our own capture (#59). `kvm/x_drag.rs` (new) asks for `XdndSelection` with `x11rb`, outside the
+**Part 2: from GNOME (about 350).** With it comes a pop-up here with the reason when a drag did not cross. It needs our own capture (#59). `kvm/x_drag.rs` (new) asks for `XdndSelection` with `x11rb`, outside the
 loop of the daemon: it goes on while the answer is on its way. At most 4 MiB, 100 ms, only `file:` addresses of this
 computer. It connects for the push only, and only if XWayland runs already: starting it would cost
 about 95 MB until the user logs out. Without it nothing can be read, so nothing crosses with files.
@@ -242,23 +242,37 @@ push ends, the feature is turned off or the daemon stops; for a killed daemon `S
 `wayland_held.rs` and `clipboard/x11.rs`, and at most 8 questions at a time. Use what is there, do not write it a third time.
 `kvm/sending.rs`: the first report of a push asks for `TARGETS` only; `text/uri-list` is read when the push is complete. Then the order under "GNOME". Escape is an `InjectOp` of ours. One new word, `drag_needs_control`.
 
-**Part 3: the other computer says what happens (about 200).** Linux: one pop-up when files come in; the same one changes when
+**Part 3: the other computer says what happens (built, before part 2, about 700 lines without tests; 200 were planned).** Linux: one pop-up
+when files come in; the same one changes when
 they have arrived, or says why not. "Show in folder" asks `org.freedesktop.FileManager1`. It needs `icon`, which has the code
-for pop-ups. As the sender: a pop-up with the reason when a drag did not cross. A Mac shows it only in the window until
+for pop-ups. A Mac shows it only in the window until
 plan 18; Finder does not come up by itself, it could take the keys that somebody is typing.
+- `kvm/news.rs` (new) notes the newest drag, `dropped.rs` (new) makes the text out of that and of the list of `files`, and
+  `icon.rs` shows it. A change after the start goes at once, another drag only after 10 s.
+- For the first second after the button is let go the text stays, so that small files change it once and not twice: GNOME shows
+  each change like something new. After that: "On the way to Downloads".
+- **Only the newest drag is told.** If somebody drags again while a large file is still on its way, its end is only in the window.
+- When one file of several fails, the others go on in a transfer of their own. So the text says only "Not all of the 3 files arrived".
+- **What begins later than 10 s is not told.** The time does not run while the same computer still sends something else.
+- For later: a device that may control this computer, but not send files, can take the pop-up away from the drag of another one.
+- A folder counts as a file until it has arrived: the sender knows only paths, and says only how many.
+- Moved to part 2: as the sender, a pop-up with the reason when a drag did not cross. Before that nobody could see it.
 
 ## On the wire
 
 A drop is a normal `kdeconnect.share.request`, or `deskweave.files.folder` of 07d. Part 3 adds one optional field, which others
-ignore: `files` in `deskweave.kvm.enter`, how many come along, 1 to 10 000. What this device then sends while it drives this
-computer, or within 10 s after, counts as the drop.
+ignore: `files` in `deskweave.kvm.enter`, how many come along, 1 to 10 000. What this device begins to
+send within 10 s after the button was let go counts as the drop. While it still sends something else, that time does not run.
+
+That was not enough: after Escape the pointer stays there, and nobody would have told that computer that nothing comes any more. So the
+sender says it with the same field in a `deskweave.kvm.ping`: 0 for "none will come", else how many were let go now.
 
 ## Limits
 
 - Who gets a drag can end it with `return`, and then nothing is sent. It cannot ask for a file, and until the drop it
   learns only how many come.
 - 10 000 paths, 4 MiB, as in 07. A folder counts as one; its limits are in 07d. `Files::check` never looks into a folder.
-- Pop-ups: one for each drop and one in 10 s, on both sides. Logs never have a name.
+- Pop-ups: one that each drag uses again, and another drag in it only after 10 s. Logs never have a name.
 
 ## Switch
 
@@ -292,7 +306,7 @@ computer, or within 10 s after, counts as the drop.
 | 1, what runs where | In CI: what the real pasteboard, button and tap say of a drag, and one file from Finder to a test peer. Tried only by hand on a branch, before the review: 10 files and 5 folders in a row, letting go early, coming home with the button held, a window at the edge, `kill -9` |
 | 2, pure | The order, Escape that comes back to us, an ordinary drop just before the refusal and then a dragged window, no answer, a list over 4 MiB |
 | 2, real | GNOME Shell without a screen: 1 file, 10 000 files, a text, a window, no drag, an old selection of an X11 program (a bare push crosses, no Escape is sent), a slow source. The dialog of the portal cannot be answered there, so the whole way is tried by hand |
-| 3 | A fake notification service: the texts, one pop-up only, nothing from a device that does not drive us, 100 drops in a second |
+| 3 | A fake notification service: the texts, one pop-up only, nothing from a device that does not drive us or may not send files, 100 drops in a second. The pop-up goes with Escape, leaving, a stopped transfer, a lost link and a silent sender. A slow desktop and a slow disk. A file manager of the test gets the files |
 
 **By hand, from the window, no commands.** Part 1: one file, 50 pictures, a folder and a 5 GB video from the Mac to Linux; let
 go at home; Escape; back home with the button held; no network while carrying; `files` denied on the other side. Each
