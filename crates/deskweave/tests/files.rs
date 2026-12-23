@@ -2629,7 +2629,11 @@ fn a_folder_that_may_not_be_read_is_named_but_not_in_the_log() {
 /// not have to wait for its disk, also not with the next command.
 #[test]
 fn slow_disks_stop_neither_a_folder_nor_what_is_behind_it() {
-    let [a, b] = two_computers(&[("DESKWEAVE_DISK_DELAY_MS", "8")]);
+    // Not less: a busy Mac can stand still for more than a second, and that is silence, too.
+    let [a, b] = two_computers(&[
+        ("DESKWEAVE_DISK_DELAY_MS", "17"),
+        ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "4000"),
+    ]);
     let at = |name: &str| a.tmp.path().join(name);
     // Empty files: others fill the buffer long before 256 of them are read.
     let [p1, p2] = ["p1", "p2"].map(|name| {

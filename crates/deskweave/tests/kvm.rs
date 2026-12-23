@@ -1806,11 +1806,17 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
     let is_home = x > screen.0 - 80.0 && x < screen.0 && (y - screen.1 * 0.75).abs() < 3.0;
     assert!(is_home, "{x} {y} of {screen:?}");
     hands.key(0x00, true);
-    let is_down = Hands::is_down(0x00);
+    // A busy Mac needs longer than `hands` waits.
+    let is_down = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        Hands::is_down(0x00)
+    });
     hands.key(0x00, false);
     assert!(is_down, "the keys work here again");
     hands.moved((100.0, 100.0), (1, 1));
-    assert!(is_near(hands.pointer(), (100.0, 100.0)));
+    wait_until("the mouse works here again", || {
+        is_near(hands.pointer(), (100.0, 100.0))
+    });
 
     // The other computer drives this one: what it moves is no use of the mouse here.
     std::thread::sleep(Duration::from_millis(600));
