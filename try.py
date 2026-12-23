@@ -843,6 +843,7 @@ def m5():
         for wait_ms in (0.1, 0.8):
             pump(wait_ms)
             answer("9m", "file: let go %.1f s ago" % wait_ms, xstate())
+        shot("m5")
         mouse.to(1000, 650)
         answer("9n", "file: moved on the desktop", xstate())
         mouse.to(*middle("target"))
@@ -1255,6 +1256,9 @@ try:
     place("source", 60, 60)
     run("m2 the repair", m2)
     run("m3 XWayland and buttons", m3)
+    # Not under the way of the pointer: over a window of an X11 program all is different.
+    place("x11marks", 60, 60)
+    place("source", 60, 60)
     run("m5 let go on the desktop", m5)
     place("marks", 440, 400)
     run("m4 old answers", m4)
