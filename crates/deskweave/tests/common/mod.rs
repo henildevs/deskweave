@@ -376,6 +376,13 @@ impl DaemonGuard {
         is_taken
     }
 
+    /// Ends it without a chance to clean up.
+    pub fn crash(&mut self) {
+        let mut child = self.child.take().expect("child still owned");
+        child.kill().expect("kill");
+        child.wait().expect("wait for daemon");
+    }
+
     pub fn stop(&mut self) -> ExitStatus {
         let _ = self.run_cli(&["stop"]);
         let mut child = self.child.take().expect("child still owned");

@@ -367,7 +367,7 @@ fn oversized_line_gets_too_large_and_closes() {
 fn damaged_settings_are_told_and_stay() {
     let bad = "{\"deviceName\": \"Desk\",";
     let daemon = DaemonGuard::start_with(DaemonGuard::new_temp(), bad);
-    let file = daemon._tmp.path().join("config/config.json");
+    let file = daemon._tmp.path().join("config").join("config.json");
     let status = daemon.run_cli(&["status"]);
     assert!(status.status.success());
     let text = String::from_utf8_lossy(&status.stdout);
@@ -402,7 +402,7 @@ fn damaged_settings_are_told_and_stay() {
     // Whole JSON, but one value of the wrong kind.
     let odd = r#"{"mdns": "no", "files": {"receive": true, "folder": "/chosen"}}"#;
     let daemon = DaemonGuard::start_with(DaemonGuard::new_temp(), odd);
-    let file = daemon._tmp.path().join("config/config.json");
+    let file = daemon._tmp.path().join("config").join("config.json");
     refuses(&daemon, &file, odd);
 
     let whole = DaemonGuard::start();

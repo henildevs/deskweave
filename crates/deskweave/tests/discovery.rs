@@ -308,7 +308,9 @@ fn a_kde_connect_that_cannot_be_called_is_asked_only_a_few_times() {
         }
         count
     };
-    assert_eq!(asked(7000, usize::MAX), PAIR_FAIL_LIMIT);
+    // Windows tries a closed port for 2 s before it gives up.
+    let time = if cfg!(windows) { 20_000 } else { 7000 };
+    assert_eq!(asked(time, usize::MAX), PAIR_FAIL_LIMIT);
 
     // The daemon takes one call in 500 ms, and may have just tried one itself.
     drop(common::until_some("a link", || {
