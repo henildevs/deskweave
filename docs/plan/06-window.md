@@ -133,7 +133,7 @@ only once.
 shows gets an optional string `why` beside the text. `error.code` stays as it is: it is a closed list, and a new word
 there would make the whole answer unreadable for an older CLI. The words: `no_answer`, `clock`, `bad_address`,
 `no_network`, `portal_asks`, `portal_refused`, `no_permission`, `password_field`, `not_possible`, `policy_locked`, `policy_unreadable`,
-`paused`, `disk_full`, `folder_missing`, `cannot_write`, `is_folder`, `cannot_read`, `left_out`, `peer_refused`, `broken_off`,
+`paused`, `disk_full`, `folder_missing`, `cannot_write`, `is_folder`, `folder_too_big`, `cannot_read`, `left_out`, `peer_refused`, `broken_off`,
 `timeout`, `image_failed`, `not_saved`, `window_open`, `bad_name`, `bad_place`. An unknown one is shown with the text of the daemon. A test
 goes through all.
 
@@ -358,6 +358,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 |---|---|---|
 | Size of `deskweave-ui` | 9.5 MiB | 10.3 MB |
 | Memory (PSS) with the map open | 20 MiB | 12.7 MB |
+| The same on GitHub's Mac at twice the scale (footprint) | 18 MiB | 15.8 MiB; 24.3 before the memory of old frames was given back. A Retina display needs more: not measured yet |
 | Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
 | CPU at rest, 10 s | 20 ms | 0 ms |
 | CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
@@ -366,7 +367,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 
 `scripts/budget.sh` measures the window under Xvfb in the same way, on Linux. The daemon is measured with a D-Bus
 running, because the icon connects at every start; without a bus it says so once at most in the log. On macOS only the
-size counts, because CI has no way to measure the rest reliably. A limit is set to what is measured plus 15 % when 06b
+size and the memory count, because CI has no way to measure the rest reliably. A limit is set to what is measured plus 15 % when 06b
 is ready, if that is less than the table. The test window had the ribbon without the rule above, so 06b begins by
 measuring it again.
 

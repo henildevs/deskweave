@@ -10,6 +10,7 @@
 
 use std::ffi::{CStr, c_void};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -112,9 +113,18 @@ impl Shared {
     }
 }
 
+/// What the callback of one tap gets.
+struct Listener {
+    shared: Arc<Shared>,
+    /// The system says that a tap is turned off also when we end it, and that may come so late that the
+    /// next one drives already.
+    is_over: AtomicBool,
+}
+
 /// A tap and its thread. Both end with it.
 struct EventTap {
     kind: Tap,
+    listener: Arc<Listener>,
     port: CFMachPort,
     source: CFRunLoopSource,
     run_loop: Arc<OnceLock<CFRunLoop>>,
@@ -128,8 +138,12 @@ unsafe impl Send for Parts {}
 impl EventTap {
     fn open(kind: Tap, shared: &Arc<Shared>) -> Result<Self, Reason> {
         let options = if kind == Tap::Keep { 0 } else { ONLY_LOOK };
-        let user = Arc::as_ptr(shared).cast_mut().cast();
-        // SAFETY: the callback has the right signature. `shared` lives as long as the thread, and
+        let listener = Arc::new(Listener {
+            shared: Arc::clone(shared),
+            is_over: AtomicBool::new(false),
+        });
+        let user = Arc::as_ptr(&listener).cast_mut().cast();
+        // SAFETY: the callback has the right signature. `listener` lives as long as the thread, and
         // only the loop of that thread calls it.
         let port =
             unsafe { CGEventTapCreate(AT_HID, FIRST, options, kind.events(), on_event, user) };
@@ -149,19 +163,19 @@ impl EventTap {
         })?;
         let tap = Self {
             kind,
+            listener: Arc::clone(&listener),
             port,
             source,
             run_loop: Arc::default(),
         };
         let parts = Parts(tap.port.clone(), tap.source.clone());
         let run_loop = Arc::clone(&tap.run_loop);
-        let shared = Arc::clone(shared);
         let thread = std::thread::Builder::new()
             .name("kvm-tap".to_owned())
             .stack_size(256 * 1024);
         thread
             .spawn(move || {
-                let (Parts(port, source), _shared) = ({ parts }, shared);
+                let (Parts(port, source), _listener) = ({ parts }, listener);
                 let here = CFRunLoop::get_current();
                 // First this: whoever ends the tap from now on wakes the loop. Whoever did it before
                 // has made the source invalid, and a loop without a source ends at once.
@@ -193,6 +207,7 @@ impl EventTap {
 
 impl Drop for EventTap {
     fn drop(&mut self) {
+        self.listener.is_over.store(true, Ordering::Relaxed);
         // SAFETY: all three are alive, and these may be called from any thread.
         unsafe {
             CGEventTapEnable(self.port.as_concrete_TypeRef(), false);
@@ -218,7 +233,8 @@ unsafe extern "C" fn on_event(
         return event;
     }
     // SAFETY: `EventTap::open` gave this address, and its thread keeps the data alive.
-    let shared = unsafe { &*user.cast_const().cast::<Shared>() };
+    let listener = unsafe { &*user.cast_const().cast::<Listener>() };
+    let shared = &listener.shared;
     let pass = autorelease::within(|| {
         let now = Instant::now();
         // SAFETY: an event of the system, valid until this returns.
@@ -228,7 +244,14 @@ unsafe extern "C" fn on_event(
             let displays = displays();
             shared.core().set_displays(displays, now);
         }
-        let answer = shared.core().event(&input, now);
+        let answer = {
+            let mut core = shared.core();
+            // Asked under the lock: `begin` takes it after the tap before has ended.
+            if listener.is_over.load(Ordering::Relaxed) {
+                return true;
+            }
+            core.event(&input, now)
+        };
         if let Some(place) = answer.home {
             shared.give_back(place);
         }
@@ -551,8 +574,6 @@ mod tests {
         CGEvent, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
     };
 
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use super::super::lane::EventKind;
     use super::super::mac_events::MediaKey;
     use super::super::macos::{key_event, media_event};
@@ -610,6 +631,34 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_that_has_ended_says_nothing_about_the_next_one() {
+        for is_over in [true, false] {
+            let listener = Listener {
+                shared: Arc::new(Shared {
+                    core: Mutex::default(),
+                    wake: Notify::new(),
+                    is_hidden: Mutex::new(false),
+                }),
+                is_over: AtomicBool::new(is_over),
+            };
+            let user = (&raw const listener).cast_mut().cast();
+            // 0xFFFF_FFFF: turned off, which comes without an event. Not while driving: it would move the
+            // pointer of whoever runs this.
+            // SAFETY: `listener` lives until the end of the block.
+            unsafe { on_event(null_mut(), u32::MAX, null_mut(), user) };
+            assert_eq!(listener.shared.core().is_dead, !is_over);
+
+            listener.shared.core().begin();
+            let source = CGEventSource::new(CGEventSourceStateID::Private).expect("source");
+            let key = CGEvent::new_keyboard_event(source, 0, true).expect("event");
+            let event = std::ptr::from_ref(&*key).cast_mut().cast();
+            // SAFETY: the same, and `key` lives as long. 10 is a pressed key; nobody posts it.
+            let passed = unsafe { on_event(null_mut(), 10, event, user) };
+            assert_eq!(passed.is_null(), !is_over);
+        }
+    }
+
+    #[test]
     fn taps_come_and_go_while_the_mouse_moves() {
         let Some((mut capture, rt)) = open() else {
             return;
@@ -640,8 +689,11 @@ mod tests {
         is_over.store(true, Ordering::Relaxed);
         mover.join().expect("mover");
         assert!(moves > 140, "{moves}");
+        let listener = Arc::clone(&capture.tap.as_ref().expect("tap").listener);
         // Each thread keeps a share until its loop has ended.
         capture.tap = None;
+        assert!(listener.is_over.load(Ordering::Relaxed));
+        drop(listener);
         let end = Instant::now() + Duration::from_secs(5);
         while Arc::strong_count(&capture.shared) > 1 {
             assert!(Instant::now() < end, "a thread of a tap goes on");

@@ -264,7 +264,8 @@ pub struct RawLinkPeer {
     /// All that came after the identity.
     pub packets: Arc<Mutex<Vec<Packet>>>,
     name: String,
-    lists: Capabilities,
+    /// What it lists the next time it connects.
+    pub lists: Capabilities,
     /// The identity that the daemon sent.
     pub listed: Packet,
     thread: Option<thread::JoinHandle<()>>,

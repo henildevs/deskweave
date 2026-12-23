@@ -30,13 +30,13 @@ Commands:
   allow <device> <word>...          Let it use a feature; after pairing it may do nothing.
        The words, for this computer's side:
          clipboard      share copied text and images, both ways
-         files          send it files and links, and receive them
+         files          send it files, folders and links, and receive them
          control        use this mouse and keyboard on it
          be-controlled  let it control the mouse and keyboard here
   deny <device> <word>...           Take it away
   clipboard                         Show how the clipboard works now
-  send <device> <file or link>...   Send files and links to a paired device
-       After --, everything is a file. \"sent\": all bytes left this computer; the other device
+  send <device> <file, folder or link>...  Send them to a paired device
+       After --, nothing is a link. \"sent\": all bytes left this computer; the other device
        does not confirm that it saved them. --no-wait after \"send\": do not wait for the end.
   files                             Show received files, links and texts, and what is sent
   files folder <path>|default       Choose the folder for received files
@@ -759,13 +759,22 @@ fn files_done(t: &Value) -> String {
     format!("{files_done} of {files} files, {done}{total} bytes")
 }
 
+/// Links, pipes and what went away meanwhile, in a folder that was sent. Empty if there are none.
+fn not_sent(t: &Value) -> String {
+    match t["skipped"].as_u64() {
+        None | Some(0) => String::new(),
+        Some(1) => ", 1 item was not sent".to_owned(),
+        Some(n) => format!(", {n} items were not sent"),
+    }
+}
+
 fn print_transfer(t: &Value) {
     let text = |key: &str| t[key].as_str().unwrap_or("?").to_owned();
     let number = |key: &str| t[key].as_u64().unwrap_or(0);
     let what = match t["kind"].as_str() {
         Some("link") => text("url"),
         Some("text") => format!("text, {} bytes", number("bytes")),
-        _ => files_done(t),
+        _ => files_done(t) + &not_sent(t),
     };
     let (id, direction, state) = (number("id"), text("direction"), text("state"));
     println!("{id:<4} {direction:<3} {state:<10} {what}");
@@ -804,7 +813,7 @@ fn cmd_files(sock_path: &Path, args: Map<String, Value>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `send [--no-wait] <device> <file or link>...`. After `--`, everything is a file.
+/// `send [--no-wait] <device> <file, folder or link>...`. After `--`, nothing is a link.
 fn cmd_send(sock_path: &Path, args: &[&str]) -> ExitCode {
     let (wait, args) = match args {
         ["--no-wait", rest @ ..] => (false, rest),
@@ -838,6 +847,15 @@ fn cmd_send(sock_path: &Path, args: &[&str]) -> ExitCode {
         Ok(id) => id,
         Err(code) => return code,
     };
+    let is_folder = |path: &String| Path::new(path).is_dir();
+    let what = match &paths[..] {
+        [path] if is_folder(path) => {
+            let name = Path::new(path).file_name().and_then(|name| name.to_str());
+            name.unwrap_or(path).to_owned()
+        }
+        all if all.iter().any(is_folder) => format!("{} items", all.len()),
+        all => format!("{} files", all.len()),
+    };
     let args = json!({ "id": id, "paths": paths, "urls": urls });
     let args = args.as_object().cloned().unwrap_or_default();
     let result = match call_daemon(sock_path, "send", args) {
@@ -846,14 +864,14 @@ fn cmd_send(sock_path: &Path, args: &[&str]) -> ExitCode {
     };
     match result["transfer"].as_u64() {
         None => println!("sent"),
-        Some(id) if wait => return watch_sending(sock_path, id),
+        Some(id) if wait => return watch_sending(sock_path, id, &what),
         Some(id) => println!("transfer {id} started"),
     }
     ExitCode::SUCCESS
 }
 
-/// Shows a transfer until it ends.
-fn watch_sending(sock_path: &Path, id: u64) -> ExitCode {
+/// Shows a transfer until it ends. `what` is sent.
+fn watch_sending(sock_path: &Path, id: u64, what: &str) -> ExitCode {
     let show = std::io::stdout().is_terminal();
     println!("transfer {id} started. Ctrl-C ends only this display. To stop it, type:");
     println!("  deskweave files cancel {id}");
@@ -880,7 +898,7 @@ fn watch_sending(sock_path: &Path, id: u64) -> ExitCode {
                 println!();
             }
             if state == "done" {
-                println!("sent {} files", t["files"]);
+                println!("sent {}{}", for_terminal(what), not_sent(t));
                 return ExitCode::SUCCESS;
             }
             let error = t["error"].as_str().unwrap_or("it was cancelled");
@@ -1529,7 +1547,7 @@ mod tests {
             let expected = format!(
                 "{name} is paired. It may do nothing yet. Choose:\n  \
                  deskweave allow {expected} clipboard     share copied text and images, both ways\n  \
-                 deskweave allow {expected} files         send it files and links, and receive them\n\
+                 deskweave allow {expected} files         send it files, folders and links, and receive them\n\
                  Several at once: deskweave allow {expected} clipboard files"
             );
             assert_eq!(lines, expected);

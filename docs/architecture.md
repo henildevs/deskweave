@@ -141,8 +141,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      after 1 s idle; the budget's thread check stays as it is.)
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
      blocking pool: at most one job at a time per transfer, two when sending.
-     Besides transfers that is the clean-up when it is turned on, the check of a chosen folder or
-     of files to send, the entries for the Linux file managers, and `deskweave files`. A slow disk
+     Besides transfers of files and folders that is the clean-up when it is turned on, the check of a
+     chosen folder or of files to send, the entries for the Linux file managers, and `deskweave files`. A slow disk
      must not freeze the pointer (plan 07).
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
@@ -275,7 +275,7 @@ The smallest build (`--no-default-features`) has its own, tighter limits.
 The window has a build profile (`--profile window`) and limits of its own
 (`scripts/budget.sh target/window window`): size, memory (PSS) with the
 daemon running, CPU time and wakeups at rest, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
-the size counts.
+the size and the memory (footprint) count.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
 settings window under 30 MB; nothing at all for the media process while no session runs.
