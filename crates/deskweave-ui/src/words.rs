@@ -363,6 +363,9 @@ pub const NOT_STARTED: &str = "Deskweave could not be started.";
 pub const OTHER_VERSION: &str = "Another version of Deskweave still runs.";
 pub const START_AGAIN: &str = "Start again";
 pub const NEW_NAME: &str = "Others see the new name when Deskweave has started again.";
+/// Before the path of the file.
+pub const SETTINGS_UNREAD: &str = "The settings cannot be read, and no change is saved. Repair or \
+                                   delete this file, then start again:";
 pub const FILES_FIRST: &str = "That can be done when the files have arrived.";
 pub const ASK_AGAIN: &str = "Ask again";
 pub const DID_NOT_WORK: &str = "That did not work";
@@ -434,6 +437,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "folder_missing" => (
             "The folder for received files is gone",
             "Choose another one in the settings.",
+        ),
+        "cannot_write" => (
+            "Files cannot be saved there",
+            "Choose another folder in the settings.",
         ),
         "is_folder" => ("A folder cannot be sent", "Choose the files in it."),
         "cannot_read" => (
