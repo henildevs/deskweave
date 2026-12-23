@@ -13,10 +13,14 @@ id=io.github.henildevs.deskweave
 to=/Applications
 [ -w "$to" ] || to="$HOME/Applications"
 ours() { [ "$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2> /dev/null)" = "$id" ]; }
-if [ -e "$to/$name.app" ] && ! ours "$to/$name.app"; then
-  echo "$to/$name.app is another program with the same name. Rename it, then run this again." >&2
-  exit 1
-fi
+no_other() {
+  if [ -e "$to/$name.app" ] || [ -L "$to/$name.app" ]; then
+    ours "$to/$name.app" && return
+    echo "$to/$name.app is another program with the same name. Rename it, then run this again." >&2
+    exit 1
+  fi
+}
+no_other
 
 export PATH="$PATH:$HOME/.cargo/bin"
 if ! command -v cargo > /dev/null; then
@@ -68,6 +72,7 @@ mkdir -p "$to"
 new="$to/.$name-new.app"  # a copy that breaks off leaves the old app as it is
 rm -rf "$new"
 ditto "$app" "$new"
+no_other  # building took minutes
 pkill -x -U "$UID" 'deskweave-ui|deskweaved' || true  # wherever it was started from
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   pgrep -x -U "$UID" 'deskweave-ui|deskweaved' > /dev/null || break
