@@ -358,7 +358,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 |---|---|---|
 | Size of `deskweave-ui` | 9.5 MiB | 10.3 MB |
 | Memory (PSS) with the map open | 20 MiB | 12.7 MB |
-| The same on a Mac with a Retina display (footprint) | 18 MiB | 15 MB; 23 MB before the memory of old frames was given back |
+| The same on GitHub's Mac at twice the scale (footprint) | 18 MiB | 15.8 MiB; 24.3 before the memory of old frames was given back. A Retina display needs more: not measured yet |
 | Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
 | CPU at rest, 10 s | 20 ms | 0 ms |
 | CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
@@ -367,7 +367,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 
 `scripts/budget.sh` measures the window under Xvfb in the same way, on Linux. The daemon is measured with a D-Bus
 running, because the icon connects at every start; without a bus it says so once at most in the log. On macOS only the
-size counts, because CI has no way to measure the rest reliably. A limit is set to what is measured plus 15 % when 06b
+size and the memory count, because CI has no way to measure the rest reliably. A limit is set to what is measured plus 15 % when 06b
 is ready, if that is less than the table. The test window had the ribbon without the rule above, so 06b begins by
 measuring it again.
 

@@ -171,7 +171,7 @@ fn without_menu() -> Result<(), slint::PlatformError> {
     backend.select()
 }
 
-/// After the last frame.
+/// After a frame, and at most this often.
 #[cfg(target_os = "macos")]
 const REST: Duration = Duration::from_secs(1);
 
@@ -198,9 +198,11 @@ fn open() -> Result<App, slint::PlatformError> {
     #[cfg(target_os = "macos")]
     let rest = slint::Timer::default();
     app.window().on_winit_window_event(move |_, event| {
-        // Each frame is an event, too.
+        // Each frame is an event, too. A timer that runs goes on: a blinking cursor must not put it off.
         #[cfg(target_os = "macos")]
-        rest.start(slint::TimerMode::SingleShot, REST, release_frames);
+        if !rest.running() {
+            rest.start(slint::TimerMode::SingleShot, REST, release_frames);
+        }
         // Whoever looks at another window does not look at the text.
         match event {
             WindowEvent::Focused(false) => in_window(Desk::hide),
