@@ -622,7 +622,7 @@ pub const ANSWERED: &str = "Your answer is on its way.";
 pub const CHANGED: &str = "Too late: this has changed meanwhile. Nothing was done.";
 pub const DONE_BUT: &str = "Done. Your answer is still here.";
 /// Its device is away, and the field for the answer is missing.
-pub const WHEN_BACK: &str = "Answers and buttons work when it is back.";
+pub const WHEN_BACK: &str = "You can answer when it is back.";
 pub const NOT_NOW: &str = "The other device does not take this right now. Nothing was done.";
 pub const IS_GONE: &str = "This message is gone";
 pub const COPIED: &str = "Last copied";

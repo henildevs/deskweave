@@ -445,6 +445,15 @@ fn who_is_alone_finds_the_way_to_another_device() {
         assert_eq!(heard.take(), ["Add "]);
         let c = open("map-2", Theme::Light, size);
         assert!(c.buttons().is_empty(), "{}: there is one already", c.what);
+        // Only a phone is there, or Deskweave does not run.
+        let mut phone = made_up::situation("map-2").unwrap().0;
+        phone.devices.retain(|d| d.id == "phone");
+        let mut away = made_up::situation("map-1").unwrap().0;
+        away.away = true;
+        for known in [phone, away] {
+            let c = open_this("map-1", &known, &Open::Map, Theme::Light, size);
+            assert!(c.buttons().is_empty(), "{}: it leads nowhere new", c.what);
+        }
     }
 }
 
@@ -495,9 +504,18 @@ fn two_computers_stand_in_the_middle() {
             );
             let spots = ["Left", "Right", "Above", "Below"];
             let spots = spots.map(|name| c.texts().into_iter().find(|t| t.0 == name));
+            let spots = spots.map(|spot| Rect::of(&spot.expect("each place has its name").1));
+            // Its name stands in the middle of a place, which is as large as a screen.
+            let (w, h) = ((b.right - b.x) / 2.0, (b.bottom - b.y) / 2.0);
+            for spot in &spots {
+                let (x, y) = spot.middle();
+                assert!(
+                    x - w >= -1.0 && x + w <= c.w + 1.0 && y - h >= 55.0 && y + h <= line,
+                    "{} {place:?}: a place at {x}, {y} is not on the map",
+                    c.what
+                );
+            }
             for (spot, name) in spots.iter().zip(["Left", "Right", "Above", "Below"]) {
-                let spot = Rect::of(&spot.as_ref().expect(name).1);
-                assert!(spot.x >= 0.0 && spot.right <= c.w, "{}: {name}", c.what);
                 if name != format!("{place:?}") {
                     let (x, y) = spot.middle();
                     send(to(x, y));

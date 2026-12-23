@@ -3467,6 +3467,17 @@ mod tests {
         let page = seen(&desk);
         assert_eq!(page.lines[0].name, w::YOUR_ANSWER);
         assert!(page.presses[0].text == w::SEND_IT && page.said.problem.title.is_empty());
+        // Away again, maybe while somebody types: everything stays as it is.
+        phone(&mut desk, false);
+        let page = seen(&desk);
+        assert_eq!(page.lines[0].name, w::YOUR_ANSWER);
+        assert!(page.theirs.len() == 1 && page.said.problem.title.is_empty());
+        // One that only tells something waits for nothing.
+        let Open::Message(open) = &mut desk.open else {
+            panic!("no message");
+        };
+        (open.can_reply, open.buttons) = (false, Vec::new());
+        assert!(seen(&desk).said.problem.title.is_empty());
         // Another text is another message: it says so when something is pressed.
         let mut desk = with_a_message("");
         let Open::Message(open) = &mut desk.open else {

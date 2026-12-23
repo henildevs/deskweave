@@ -486,7 +486,10 @@ fn answer(message: &Message, device: &Device) -> Part {
     let mut part = said(message.title.as_str(), message.text.as_str());
     part.said.from = w::from(&message.app, &device.name).into();
     // With a field it is not said: it would take the keyboard away from who is typing.
-    let is_away = !device.here && !message.can_reply && !message.version.is_empty();
+    // Whether there would be one, nobody knows while the device is away. So its buttons decide: without
+    // any, most take no answer.
+    let has_buttons = !message.version.is_empty() && !message.buttons.is_empty();
+    let is_away = !device.here && !message.can_reply && has_buttons;
     if is_away {
         part.said.problem = Problem {
             title: w::NOT_HERE.into(),
