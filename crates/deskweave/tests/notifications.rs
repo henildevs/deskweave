@@ -1482,6 +1482,7 @@ mod pop_ups {
         desktop.thinks(true);
         let daemon = start(&desktop);
         let phone = Device::phone(&daemon, 1, "Phone");
+        let start = Instant::now();
         phone.send(json!({ "id": 1, "title": "x" }));
         phone.sync();
         thread::sleep(A_MOMENT);
@@ -1491,6 +1492,8 @@ mod pop_ups {
             wait_until("it is taken away", || items(&daemon).is_empty());
             desktop.thinks(false);
         });
+        // After 3 s the daemon gives up on the desktop, and then nothing would be tested here.
+        assert!(start.elapsed() < Duration::from_secs(3));
         assert_eq!(desktop.shown().len(), 0);
     }
 

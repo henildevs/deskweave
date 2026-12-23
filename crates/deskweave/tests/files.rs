@@ -998,6 +998,7 @@ fn devices_do_not_change_each_others_transfers() {
 fn turning_off_does_not_wait_for_ever_for_the_disk() {
     let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "2500")]);
     let phone = computer.device(0);
+    thread::sleep(Duration::from_millis(1200)); // the call after "allow" would close the link, too
     phone.announce("a", 1000);
     let mut stream = phone.accept();
     stream.write_all(&[0; 10]).expect("send");
