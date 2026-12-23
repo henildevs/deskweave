@@ -93,7 +93,8 @@ struct Desk {
     /// The window has just been opened. That takes a moment, and nobody has pressed anything.
     opens: bool,
     /// When it was said. `None`: it stays until somebody has read it.
-    said: Option<Instant>,
+    said: Option<(Instant, Duration)>,
+    covered: bool,
     /// Whose files did not arrive, and when that was said last.
     failed: HashMap<String, Instant>,
     /// We asked the other computer, not it us.
@@ -234,6 +235,7 @@ fn with(change: impl FnOnce(&mut Desk)) {
         if desk.open != was {
             desk.entered(&was);
         }
+        desk.uncover();
         let known = desk.known();
         let view = view(&known, &desk.shown());
         let app = desk.app.upgrade()?;
@@ -378,6 +380,7 @@ impl Desk {
             hidden: Vec::new(),
             bar: None,
             said: None,
+            covered: false,
             failed: HashMap::new(),
             asked: false,
             yes: String::new(),
@@ -928,12 +931,16 @@ impl Desk {
         self.say_for(text, Some(SAID));
     }
 
-    /// Another device can cause this at any time: it takes no place away, and comes once a minute.
-    // ponytail: while another line is there, this one is lost; a queue if somebody misses it.
+    /// Another device can cause this at any time. So it takes no place away from something that went
+    /// wrong, and is not said again while it would still stand there.
+    // ponytail: then it is lost; a queue if somebody misses it.
     fn not_got(&mut self, failed: Value) {
         let [from, why, said] = ["device", "why", "error"].map(|key| answers::text(&failed[key]));
         let last = self.failed.get(&from);
-        if self.bar.is_some() || last.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+        let is_wrong = self.bar.is_some() && self.said.is_none_or(|said| said.1 != SAID);
+        // A device that was just forgotten has "Undo" there.
+        let is_forgotten = self.hidden.contains(&from);
+        if is_wrong || is_forgotten || last.is_some_and(|at| at.elapsed() < WARNED) {
             return;
         }
         let mut text = w::not_all_from(&answers::other(&self.all, &from).name);
@@ -962,24 +969,29 @@ impl Desk {
             press: answers::press(w::OK, Act::None, ""),
             ..bar(text, "", "")
         });
-        self.said = time.map(|_| Instant::now());
-        if let (Some(time), Some(at)) = (time, self.said) {
-            self.unsay_after(time, at);
+        self.said = None;
+        if let Some(time) = time {
+            self.unsay_after(time);
         }
     }
 
-    fn unsay_after(&self, time: Duration, at: Instant) {
+    fn unsay_after(&mut self, time: Duration) {
+        let said = Some((Instant::now(), time));
+        self.said = said;
         later(time, move |desk| {
-            if desk.said != Some(at) || desk.bar.is_none() {
-                return;
-            }
-            // Nobody could read it while something else stood over it.
-            if desk.is_covered() {
-                desk.unsay_after(time, at);
-            } else {
+            if desk.said == said && !desk.is_covered() {
                 desk.bar = None;
             }
         });
+    }
+
+    /// Nobody can read a line while something else stands over it: then its time begins again.
+    fn uncover(&mut self) {
+        let covered = self.is_covered();
+        let was = std::mem::replace(&mut self.covered, covered);
+        if let Some((_, time)) = self.said.filter(|_| was && !covered && self.bar.is_some()) {
+            self.unsay_after(time);
+        }
     }
 
     fn act(&mut self, act: Act, of: &str) {
@@ -2388,6 +2400,17 @@ mod tests {
         assert!(hear(&mut desk, &[8, 7]), "it never was seen on its way");
         desk.failed.clear();
         assert!(!hear(&mut desk, &[8, 7]), "only once");
+        // What went well gives way, what went wrong does not.
+        desk.say(w::DONE_BUT.into());
+        assert!(hear(&mut desk, &[9]));
+        for (wrong, number) in [("disk_full", 10), ("not_saved", 11)] {
+            desk.failed.clear();
+            desk.explain(wrong, "");
+            hear(&mut desk, &[number]);
+            assert!(desk.failed.is_empty(), "{wrong}");
+        }
+        desk.hidden.push("b".into());
+        assert!(!hear(&mut desk, &[12]), "\"Undo\" stands there");
         let mut desk = beside();
         assert!(!hear(&mut desk, &[]) && hear(&mut desk, &[1]), "the first");
     }
@@ -2424,6 +2447,11 @@ mod tests {
             desk.explain("disk_full", "");
             desk.all["devices"]["devices"] = json!([asks("9B4F21C7")]);
         });
+        after(29);
+        with(|desk| desk.all["devices"]["devices"] = json!([]));
+        after(29);
+        assert!(is_there(), "the whole time begins when it can be read");
+        with(|desk| desk.all["devices"]["devices"] = json!([asks("9B4F21C7")]));
         after(31);
         assert!(is_there());
         with(|desk| desk.act(Act::Look, "asks"));

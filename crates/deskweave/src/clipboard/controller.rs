@@ -343,6 +343,7 @@ impl ClipboardController {
                 let cmd_tx = self.cmd_tx.borrow().clone();
                 let name = device_name(link_ctx, &device_id);
                 let id = device_id.clone();
+                let copies = self.sync.borrow().copies();
                 let fetch = self.transfers.spawn(async move {
                     let bytes = match payload::fetch(
                         client_cfg, peer_ip, &cert_der, &packet, max_bytes, &limits,
@@ -352,7 +353,8 @@ impl ClipboardController {
                         Ok(b) => b,
                         Err(e) => {
                             debug!("clipboard: image fetch from {device_id} failed: {e}");
-                            if matches!(e, PayloadError::NoAnswer) {
+                            let is_last = sync.borrow().copies() == copies;
+                            if matches!(e, PayloadError::NoAnswer) && is_last {
                                 let note = format!(
                                     "{name} sent an image, but this computer could not get it. A \
                                      firewall on {name} may block deskweaved."
@@ -426,7 +428,7 @@ fn handle_local_change(
                 .on_local_image(&png, change.concealed, packet::now_millis());
         if let Some((pkt, bytes)) = offered {
             sync.borrow_mut().forget_notes();
-            let copied = sync.borrow().last_change_ms();
+            let copies = sync.borrow().copies();
             let peers = link_ctx
                 .registry
                 .borrow()
@@ -436,7 +438,6 @@ fn handle_local_change(
                 let ps = Rc::clone(payload_state);
                 let pkt_clone = pkt.clone();
                 let bytes_clone = Rc::clone(&bytes);
-                let offered = Rc::clone(&bytes);
                 let byte_len = bytes.len();
                 let (sync, name) = (Rc::clone(sync), device_name(link_ctx, &peer_id));
                 transfers.spawn(async move {
@@ -451,10 +452,7 @@ fn handle_local_change(
                             clipboard::log_sent_image(byte_len, &[peer_id]);
                         }
                         // Something newer may have been copied or arrived meanwhile.
-                        Err(PayloadError::Timeout)
-                            if sync.borrow().is_last_image(&offered)
-                                && sync.borrow().last_change_ms() == copied =>
-                        {
+                        Err(PayloadError::Timeout) if sync.borrow().copies() == copies => {
                             info!("clipboard: {peer_id} did not fetch an image");
                             let note = format!(
                                 "{name} did not fetch the last image. A firewall on this computer \
