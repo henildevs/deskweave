@@ -14,7 +14,7 @@ deskweave feature off files                     # no device may use it any more
 |---|---|---|
 | `clipboard` | share copied text and images, both ways | all |
 | `files` | send it files, folders and links, and receive them | all |
-| `drag` | send it files by dragging them over the edge (from a Mac, so far) | computers |
+| `drag` | send it files by dragging them over the edge (from a Mac, or from Linux with GNOME 46 to 50) | computers |
 | `control` | use this mouse and keyboard on it | computers |
 | `be-controlled` | let it control the mouse and keyboard **here** | computers |
 | `notifications` | show its notifications here | phones |
@@ -249,13 +249,19 @@ the owner or administrator of the computer can allow `deskweaved`. After that, t
 
 ## Dragging files over the edge
 
-So far only from a Mac, to any computer with Weave. On the Mac: `deskweave allow <device> control drag`, and
-give the other computer its place. On the other one, the Mac needs `be-controlled` and `files`. The window of the Mac offers
-it once, right after connecting, and later as a switch on the page of the device.
+From a Mac, or from Linux with GNOME 46 to 50, to any computer with Weave. On the computer with the files:
+`deskweave allow <device> control drag`, and give the other computer its place. On the other one, the first needs
+`be-controlled` and `files`. The window offers it once, right after connecting, and later as a switch on the page of the device.
 
-Take files or folders in Finder, push them against the edge, and let go on the other computer: they are
-sent to its folder for received files. It is always a copy, and the originals stay where they are. At the
-edge it takes about a second, because the drag has to end on the Mac first.
+Take files or folders in Finder or Files, push them against the edge, and let go on the other computer: they are
+sent to its folder for received files. It is always a copy, and the originals stay where they are. On a Mac it takes
+about a second at the edge, because the drag has to end there first.
+
+On GNOME, Weave ends the drag by pressing Esc, with what lets another computer control this one. So
+`be-controlled` must be allowed there, too, for at least one device; else the window says so. The pointer jumps back a
+little at the edge, that belongs to it. It does not work with files out of a program that runs under XWayland. XWayland itself has to run:
+GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops, dragged files stay
+where they are.
 
 If the other computer has Linux, a pop-up there says what happens, as long as the [icon](#the-icon-in-the-panel-linux)
 is on: "3 files from Studio. Let go to put them into Downloads." The same one then says "3 files are in
@@ -264,14 +270,14 @@ your mind, it goes away. Several drags in a short time share one pop-up, which t
 at most every 10 seconds. The list of all is in the window and in `deskweave files`. On a Mac, only the window shows
 what arrives.
 
-- Let go before the pointer is over there: that is an ordinary drop on the Mac, or nothing happens.
+- Let go before the pointer is over there: that is an ordinary drop at home, or nothing happens.
 - Esc on the other computer, or coming back with the button held: nothing is sent.
-- With Shift, Control, Option or Command held, files stay on the Mac. So they never cross if you have
+- With Shift, Control, Alt (Option) or Super (Command) held, files stay at home. So they never cross if you have
   set `"crossModifier"`, and the window says so.
 - Only files cross. A text, a window, or a picture out of a web page stays.
 - If macOS asks whether Weave may read a folder, answer it and push once more.
 - At most 10 000 files at once. A folder counts as one.
-- Why something did not cross stands in the window for ten minutes.
+- Why something did not cross stands in the window for ten minutes. On Linux a pop-up says it, too.
 
 ## Using one mouse and keyboard for two computers
 
@@ -301,8 +307,8 @@ Touchpad gestures with three or four fingers always act on the computer with the
 desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:
 when the first device gets it, and when Weave starts.
 
-On GNOME, a file, a text or a window that you drag against the edge stays on this computer. The
-pointer may cross for a moment, and comes back when you let go. For that, allow `be-controlled` too,
+On GNOME, a text or a window that you drag against the edge stays on this computer, and a file does
+unless you [allowed that](#dragging-files-over-the-edge). The pointer may cross for a moment, and comes back when you let go. For that, allow `be-controlled` too,
 for at least one device: without it, what you let go at the edge can hang on the pointer until the
 next click. On other Wayland desktops this can happen in any case.
 
@@ -355,7 +361,7 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 | `clipboard` | `clipboard`, `clipboard-images` |
 | `files` | `files-receive`, `files-send` |
 | `kvm` | `kvm-receive`, `kvm-send` |
-| `drag` | `files-drag`; needs `files` and `kvm`, and does nothing on Linux yet |
+| `drag` | `files-drag`; needs `files` and `kvm`, and on Linux `kvm-portal` |
 | `kvm-portal` | control of GNOME and KDE on Wayland; needs `kvm` |
 | `notifications` | `notifications-receive` |
 | `icon` | `icon`; does nothing on macOS |
