@@ -303,6 +303,7 @@ async fn drag_event(_: &mut Drag) -> std::convert::Infallible {
 type Next = Option<Result<(CaptureHandle, CaptureEvent), CaptureError>>;
 
 /// Just inside the edge, so that the next touch counts.
+#[cfg(feature = "kvm-portal")]
 const INSIDE: f64 = 1.0;
 
 impl WaylandCapture {
