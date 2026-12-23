@@ -139,7 +139,11 @@ def self_test():
         assert not re.search(r"cache", re.sub(r"#.*", "", text)), f"{job}: a release takes nothing from a cache"
     assert not re.search(r"checkout|scripts/|cargo", re.sub(r"#.*", "", jobs["draft"])), "code in the job that may write"
     assert set(re.search(r"needs: \[(.*)\]", jobs["draft"])[1].split(", ")) == set(jobs) - {"draft", "mac-half"}
-    assert "    if: inputs.draft && github.ref == 'refs/heads/main'\n" in jobs["draft"]
+    here = "github.repository == 'henildevs/deskweave'"  # a fork makes nothing that looks like our release
+    assert f"    if: inputs.draft && github.ref == 'refs/heads/main' && {here}\n" in jobs["draft"]
+    assert f"    if: {here} " in jobs["check"]
+    for job, text in jobs.items():
+        assert job == "check" or re.search(r"^    needs: \S", text, re.M) and "always()" not in text, f"{job} runs without `check`"
     for uses in re.findall(r"uses: (.*)", workflow):
         assert re.fullmatch(r"[\w/-]+@[0-9a-f]{40} # v[\d.]+", uses), uses
     for script in re.findall(r"^( +)run: \|\n((?:\1  .*\n|\n)+)", workflow, re.M):

@@ -5,7 +5,8 @@ run-name: ${{ inputs.draft && 'release, up to a draft' || 'rehearsal of a releas
 # makes a draft, which nobody can see, and a person publishes that by hand.
 #   gh workflow run release.yml                  rehearsal: everything but the draft, from any branch
 #   gh workflow run release.yml -f draft=true    the same from `main`, and then the draft
-# A pull request cannot start it. Nothing is taken from a cache, and there is no secret.
+# A pull request cannot start it, and in a fork it does nothing: only this repository makes our releases.
+# Nothing is taken from a cache, and there is no secret.
 on:
   workflow_dispatch:
     inputs:
@@ -29,6 +30,7 @@ env:
 jobs:
   # Stops if this commit cannot be released, before anything is built. See scripts/release.py.
   check:
+    if: github.repository == 'henildevs/deskweave' # and without it none of the others runs
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -220,7 +222,7 @@ jobs:
   # The only job that may write. So it gets no code: it does not check out the repository, it builds nothing, and it
   # starts none of the files. `scripts/release.py --self-test` tries its last step.
   draft:
-    if: inputs.draft && github.ref == 'refs/heads/main'
+    if: inputs.draft && github.ref == 'refs/heads/main' && github.repository == 'henildevs/deskweave'
     needs: [check, linux, linux-try, mac, mac-try]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
