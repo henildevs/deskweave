@@ -326,7 +326,7 @@ Each is a pull request of its own, and useful alone. Lines without tests.
 - [Layer shell](https://wayland.app/protocols/wlr-layer-shell-unstable-v1), [pointer constraints](https://wayland.app/protocols/pointer-constraints-unstable-v1),
   [relative pointer](https://wayland.app/protocols/relative-pointer-unstable-v1), [the X11 protocol](https://www.x.org/releases/current/doc/xproto/x11protocol.html)
 - Read only for the behaviour: Mutter 46 to 51, KWin 6.7, sway 1.11
-- The tries: branch `try/own-capture` of the fork `henilptel/deskweave`, runs 51385893851 (questions, race), 51390528507 and 51391695429
+- The tries: branch `try/own-capture` of a fork, runs 51385893851 (questions, race), 51390528507 and 51391695429
   (the strip on 46, 50 and 51), 51392926706 (what goes wrong), 51400217157 and 51402929517 (the whole program), 51408286012 and 51409833044 (part 1 as it
   is, scales, unequal screens, unusual places, GNOME 47 to 49), 51412137802 (hot corner), 51416519346 and 51418994728 (letting go and going away, a daemon that stands still), 51420810471
   and 51422114311 (part 1 with the quicker `Repair`: 46 whole, 50 until its time was over, 100 rounds; the short test 10 times each), 51396885943 (at rest)
