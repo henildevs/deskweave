@@ -66,12 +66,13 @@ Images between computers with `kdeconnect.clipboard.file` and KDE Connect's payl
 ## Computers as one desk
 
 ### 04 Mouse and keyboard (KVM)
-Parts: 04a, 04b, 04c, 04d
+Parts: 04a, 04b, 04c, 04d, 04e
 
 Split into 04a (receiving side and the wire, `04a-kvm-receive.md`), 04b (capture on Linux:
 X11 barriers, InputCapture portal, layer-shell; layout and edge rules) and 04c (macOS capture on
 its own run-loop thread, cursor, permissions, signing). 04d (the way back from a driven Mac, easier
-crossing, `04d-way-back-from-a-mac.md`) comes before 04c.
+crossing, `04d-way-back-from-a-mac.md`) comes before 04c. 04e (`04e-own-capture.md`) is our own capture on Wayland instead of
+the library `input-capture`: a held window stays at home, and part 2 of 07c gets what it needs.
 Screen layout, crossing edges, the fast input lane, key mapping between Linux and macOS,
 emergency return, cursor lock, releasing keys on disconnect.
 - Behaviour: `linux/kvm.js`, `linux/remote-input.js`, `linux/pointeraccel.js`,
@@ -189,17 +190,21 @@ Everything else about packaging, and what the first release shows to be missing.
 of a Mac.
 
 ### 19 Windows
-Windows 10 and 11, computers only: the same daemon, CLI and window. Split when its plan is written.
-Proposed parts, in this order:
-- 19a: it builds and runs. Everything that is Unix-only gets a Windows side: the control socket (a
-  named pipe that only this user may open), private files, the policy file, network changes, starting
-  at login. CI builds, tests and measures it, with budgets of its own.
-- 19b: clipboard and files. Windows tells programs when the clipboard changes, so nothing is polled.
-- 19c: mouse and keyboard, first being driven, then driving others. Not over the login screen, nor
-  over programs that run as administrator.
-- 19d: window, icon in the taskbar, installer, signing, firewall rule.
+Parts: 19a, 19b, 19c, 19d, 19e, 19f, 19g, 19h, 19i, 19j
+
+Windows 11, computers only: the same daemon, command and window. Windows 10 should work, but nothing tests it. Plan, written after
+tries on GitHub's Windows machines: [`19-windows.md`](19-windows.md). In this order:
+- 19a: the core runs there (a named pipe as the control socket, private files, policy, network changes). 19b: CI and budgets.
+- 19c: the window. 19d: icon beside the clock, pop-ups, starting at login.
+- 19e: clipboard. 19f1: files. 19f2: folders.
+- 19g: being driven. 19h1 to 19h3: driving others; turned on only when the mouse always comes home.
+- 19i: installer, and Windows in the release. Unsigned at first, so Windows warns, and the page says so.
+- 19j: dragging files over the edge, after the first Windows release.
+
+It never works over the lock screen, over the question for permission, or over programs that run as administrator, and
+nothing is built to get around that.
 - Behaviour: `windows/`, `windows-helper/`
-- Tests: `windows/test`, `windows-helper/test`
+- Tests: `windows/test`, `windows-helper/test` (all n/a, see the plan)
 
 ### 20 Automatic updates
 Later. No plan yet.

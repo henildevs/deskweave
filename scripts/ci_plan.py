@@ -30,11 +30,12 @@ JOBS = {
     "macos-intel": [""],
     "mac-image": [""],
     "macos-tests": [""],
+    "gnome": [""],
     "interop": [""],
     "android": [""],
 }
 ALL = set(JOBS)
-DAEMON = ALL - {"window", "mac-image"}  # they need only the program itself
+DAEMON = ALL - {"window", "mac-image", "gnome"}  # they need only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
     (r"docs/.*\.md$|[^/]*\.md$|\.gitignore$|\.github/pull_request_template\.md$", set()),
@@ -50,14 +51,17 @@ RULES = [
     (r"scripts/run-tests\.sh$", {"linux-tests", "macos-tests"}),
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
+    (r"scripts/gnome-desktop-test\.(sh|py)$", {"gnome"}),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
-    (r"crates/deskweave/src/((clipboard|kvm)/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests"}),
+    (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests"}),
+    (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests", "gnome"}),
     (r"crates/deskweave-ui/|vendor/", {"window", "mac-image"}),
     (r"crates/deskweave/Cargo\.toml$", ALL),
     (r"crates/deskweave/src/(bin/|login\.rs$)", ALL),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
-    (r"crates/deskweave/src/", ALL - {"mac-image"}),
+    (r"crates/deskweave/src/kvm/", ALL - {"mac-image"}),
+    (r"crates/deskweave/src/", ALL - {"mac-image", "gnome"}),
     (r"crates/deskweave/", DAEMON),
 ]
 
@@ -133,18 +137,20 @@ def self_test():
         "scripts/run-tests.sh": {"linux-tests", "macos-tests"},
         "scripts/interop-kdeconnect.sh": {"interop"},
         "scripts/interop-android.sh": {"android"},
+        "scripts/gnome-desktop-test.sh": {"gnome"}, "scripts/gnome-desktop-test.py": {"gnome"},
+        "crates/deskweave/src/kvm/wayland_held.rs": ALL - {"mac-image"}, "crates/deskweave/src/kvm/crossing.rs": ALL - {"mac-image"},
         "crates/deskweave/tests/kvm.rs": tests,
         "crates/deskweave/tests/common/mod.rs": tests,
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
-        "crates/deskweave/src/kvm/x11.rs": on_linux | {"window"},
+        "crates/deskweave/src/kvm/x11.rs": on_linux | {"window", "gnome"}, "crates/deskweave/src/kvm/wayland.rs": on_linux | {"window", "gnome"},
         "crates/deskweave/src/clipboard/wayland.rs": on_linux | {"window"},
-        "crates/deskweave/src/notify/linux.rs": on_linux | {"window"}, "crates/deskweave/src/notify/mod.rs": ALL - {"mac-image"},
+        "crates/deskweave/src/notify/linux.rs": on_linux | {"window"}, "crates/deskweave/src/notify/mod.rs": ALL - {"mac-image", "gnome"},
         "crates/deskweave/src/icon.rs": on_linux | {"window"}, "crates/deskweave/src/dbus.rs": on_linux | {"window"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
-        "crates/deskweave/src/daemon.rs": ALL - {"mac-image"}, "crates/deskweave/src/login.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
+        "crates/deskweave/src/daemon.rs": ALL - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
         "crates/deskweave-ui/src/lib.rs": {"window", "mac-image"}, "crates/deskweave-ui/ui/app.slint": {"window", "mac-image"},
         "vendor/icu_segmenter_data/Cargo.toml": {"window", "mac-image"},
-        "crates/deskweave/src/README.md": ALL - {"mac-image"}, "docs/x.rs": ALL, "something/new": ALL,
+        "crates/deskweave/src/README.md": ALL - {"mac-image", "gnome"}, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
     }

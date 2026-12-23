@@ -268,8 +268,8 @@ Sending:
 - Exactly `payloadSize` bytes are sent. If the file became shorter, or the transfer is stopped, the
   connection closes without a `close_notify`, so the receiver deletes its part.
 - An empty file is a packet without `payloadSize` and without a connection.
-- Files that were dragged over the edge are sent the same way, when the button is let go. The other
-  computer hears nothing of them before that, and nothing of the button that is held.
+- Files that were dragged over the edge are sent the same way, when the button is let go. Before that the other
+  computer hears only how many there are (`files` in `deskweave.kvm.enter`), and nothing of the button that is held.
 
 ### Folder packets (`deskweave.files.folder`)
 
@@ -453,15 +453,24 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
 
 | Packet | Body | Meaning |
 |---|---|---|
-| `deskweave.kvm.enter` | `{"route": u32, "edge": "left"\|"right"\|"top"\|"bottom", "position": 0.0..1.0, "lanePort": u16}` | Sender's pointer enters this screen at the given edge and fraction. `route` is higher than in any earlier `enter` on this link. `lanePort` is the sender's UDP lane port. Replaces any previous active route from the same sender (releasing held input first). |
+| `deskweave.kvm.enter` | `{"route": u32, "edge": "left"\|"right"\|"top"\|"bottom", "position": 0.0..1.0, "lanePort": u16, "files": u32}` | Sender's pointer enters this screen at the given edge and fraction. `route` is higher than in any earlier `enter` on this link. `lanePort` is the sender's UDP lane port. Replaces any previous active route from the same sender (releasing held input first). `files` only if files are dragged along, see below. |
 | `deskweave.kvm.leave` | `{"route": u32}` | Ends the active session for `route` and releases every pressed key and button for it. |
 | `deskweave.kvm.events` | `{"route": u32, "events": [Event...]}` | JSON-form events. Every event is sent here, also while the UDP lane works. |
 | `deskweave.kvm.move` | `{"route": u32, "moveSeq": u32, "dx": f64, "dy": f64}` | Move number and running motion totals since `enter`, used while the UDP lane is unavailable. |
 | `deskweave.kvm.lane` | `{"route": u32, "lanePort": u16}` | Receiver's reply to `enter`: it accepts, and this is its bound UDP input-lane port. `0`: this link has no lane, use TLS only. The first versions sent no `route`. |
 | `deskweave.kvm.return` | `{"route": u32, "position": 0.0..1.0}` | The receiver gives control back and has already released everything. `position` is the place along the edge named in `enter`; it is missing if the pointer did not leave through that edge, or the receiver cannot tell where. |
 | `deskweave.kvm.lock` | `{"route": u32, "on": bool}` | While on, the receiver does not give control back at its edge (the sender's user pressed Scroll Lock). Off again with each `enter`. |
-| `deskweave.kvm.ping` | `{"route": u32}` | Are you there? Sent every `500 ms` while the sender has no working lane. |
+| `deskweave.kvm.ping` | `{"route": u32, "files": u32}` | Are you there? Sent every `500 ms` while the sender has no working lane, without `files`. With it once at the end of a drag, see below. |
 | `deskweave.kvm.pong` | `{"route": u32}` | The answer, only while `route` is active. |
+
+**Dragged files.** `files` is only for what the receiver tells its user; who does not know it ignores it. It never moves a
+file and gives no right.
+- In `enter`: so many files or folders come along, 1 to 10 000. Any other value counts as missing.
+- In `ping`, at most twice for a drag: more than 0 means that the button was let go, and so many files are sent now. 0 means
+  that none will come: Escape, or they cannot be sent after all. A receiver that does not know the field answers `pong`, as always.
+- The receiver takes what the same device begins to send first after that for the dropped files, if it begins within
+  10 s. Then it stops waiting. While the device still sends something else, this time does not run.
+- Without the feature `files-receive` for that device, nothing is shown.
 
 JSON `Event` form (codes are Linux evdev codes on every platform, e.g. `BTN_LEFT = 272`,
 `KEY_A = 30`):

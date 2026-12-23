@@ -10,10 +10,13 @@ mod common;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use common::{DaemonGuard, DaemonOptions, wait_until};
+use deskweave::kvm::receiver::Edge;
+use deskweave::kvm::wayland_held::{self, Home};
 use serde_json::{Map, Value, json};
 use x11rb::connection::{Connection, RequestConnection as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
@@ -66,7 +69,9 @@ impl Screen {
             let number = 600 + std::process::id() % 200 + NEXT.fetch_add(1, Ordering::Relaxed);
             let display = format!(":{number}");
             let size = format!("{WIDTH}x{HEIGHT}x24");
-            let mut server = Command::new("Xvfb")
+            // It ends with the test, however that ends.
+            let mut server = Command::new("setpriv")
+                .args(["--pdeathsig", "KILL", "Xvfb"])
                 .args([&display, "-displayfd", "1", "-screen", "0", &size])
                 .args(["-noreset", "-nolisten", "tcp"])
                 .stdout(Stdio::piped())
@@ -1020,13 +1025,26 @@ fn a_window_that_closes_does_not_end_it() {
 /// A busy computer may need long for an answer.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// One of these tests at a time: there are only a few places for questions.
+static ASKING: Mutex<()> = Mutex::new(());
+
+fn alone() -> MutexGuard<'static, ()> {
+    ASKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Without a strip.
+async fn is_held(display: &str, limit: Duration) -> Result<bool, String> {
+    match wayland_held::held_at_home(Some(display), None, limit).await? {
+        Home::Free => Ok(false),
+        Home::Held => Ok(true),
+        Home::Entered | Home::NotEntered(_) => panic!("a strip"),
+    }
+}
+
 fn held_at_home(display: &str, limit: Duration) -> Result<bool, String> {
     let mut rt = tokio::runtime::Builder::new_current_thread();
     let rt = rt.enable_all().build().expect("runtime");
-    rt.block_on(deskweave::kvm::wayland_held::held_at_home(
-        Some(display),
-        limit,
-    ))
+    rt.block_on(is_held(display, limit))
 }
 
 /// What GNOME would say about a drag, played by the test.
@@ -1035,15 +1053,13 @@ fn held_1_a_drag_at_home_is_seen() {
     if !mode_is("held_1_a_drag_at_home_is_seen", "x11") {
         return;
     }
+    let _alone = alone();
     let screen = Screen::new();
     let conn = &screen.conn;
     // One for all: a question may go on after `held` has given up.
     let mut rt = tokio::runtime::Builder::new_current_thread();
     let rt = rt.enable_all().build().expect("runtime");
-    let within = |limit| {
-        let held = deskweave::kvm::wayland_held::held_at_home(Some(&screen.display), limit);
-        rt.block_on(held)
-    };
+    let within = |limit| rt.block_on(is_held(&screen.display, limit));
     let held = || within(PATIENCE);
     let button = |kind| {
         xtest::fake_input(conn, kind, 1, 0, screen.root, 0, 0, 0).expect("button");
@@ -1075,6 +1091,17 @@ fn held_1_a_drag_at_home_is_seen() {
     conn.change_property32(replace, screen.root, check, window, &[gnome])
         .expect("property");
     conn.sync().expect("sync");
+    let version = atom("_MUTTER_VERSION");
+    conn.change_property8(replace, gnome, version, xproto::AtomEnum::STRING, b"50.1")
+        .expect("property");
+    let with_strip = || {
+        let held = wayland_held::held_at_home(Some(&screen.display), Some(Edge::Right), PATIENCE);
+        rt.block_on(held).map(|home| match home {
+            Home::Held => true,
+            Home::NotEntered(_) => false,
+            Home::Free | Home::Entered => panic!("no strip, or the pointer is in it"),
+        })
+    };
     for (answer, expected) in [
         (Some(true), Ok(true)),
         (Some(false), Ok(false)),
@@ -1112,7 +1139,10 @@ fn held_1_a_drag_at_home_is_seen() {
                 }
                 request
             });
-            let was_held = within(if answer.is_some() { PATIENCE } else { ms(2000) });
+            let was_held = match answer {
+                Some(_) => with_strip(),
+                None => within(ms(2000)),
+            };
             (was_held, gnome.join().expect("the desktop"))
         });
         assert_eq!(was_held, expected, "{answer:?}");
@@ -1142,12 +1172,13 @@ fn held_2_an_x_server_that_is_grabbed_is_not_waited_for() {
     ) {
         return;
     }
+    let _alone = alone();
     let screen = Screen::new();
     screen.conn.grab_server().expect("grab");
     screen.conn.sync().expect("sync");
     let start = Instant::now();
     assert_eq!(
-        held_at_home(&screen.display, deskweave::kvm::wayland_held::LIMIT),
+        held_at_home(&screen.display, wayland_held::LIMIT),
         Err("no answer in time".to_owned())
     );
     let took = start.elapsed();
@@ -1155,8 +1186,7 @@ fn held_2_an_x_server_that_is_grabbed_is_not_waited_for() {
     // Whoever slides along the edge meanwhile leaves no more than a few questions behind.
     let mut rt = tokio::runtime::Builder::new_current_thread();
     let rt = rt.enable_all().build().expect("runtime");
-    let display = Some(&*screen.display);
-    let held = |limit| rt.block_on(deskweave::kvm::wayland_held::held_at_home(display, limit));
+    let held = |limit| rt.block_on(is_held(&screen.display, limit));
     for _ in 0..8 {
         assert_eq!(held(ms(5)), Err("no answer in time".to_owned()));
     }
@@ -1175,6 +1205,7 @@ fn held_3_xwayland_is_not_started() {
     if !mode_is("held_3_xwayland_is_not_started", "x11") {
         return;
     }
+    let _alone = alone();
     let number = 900 + std::process::id() % 100;
     let path = format!("/tmp/.X11-unix/X{number}");
     let _ = std::fs::remove_file(&path);
@@ -1185,4 +1216,108 @@ fn held_3_xwayland_is_not_started() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(held, Ok(false));
     assert!(came.is_err(), "nobody connected");
+}
+
+/// On a real X server, a window that is moved in a Wayland program cannot be played. So a button is
+/// held here, and is old enough that the first question does not count it.
+#[test]
+fn held_4_the_pointer_gets_into_the_strip_only_without_a_button() {
+    let name = "held_4_the_pointer_gets_into_the_strip_only_without_a_button";
+    if !mode_is(name, "x11") {
+        return;
+    }
+    let _alone = alone();
+    let screen = Screen::new();
+    let conn = &screen.conn;
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+    let ask = |edge| {
+        let held = wayland_held::held_at_home(Some(&screen.display), Some(edge), PATIENCE);
+        rt.block_on(held).expect("an answer")
+    };
+    let atom = |name: &str| {
+        let cookie = conn.intern_atom(false, name.as_bytes()).expect("atom");
+        cookie.reply().expect("atom").atom
+    };
+    let windows = || {
+        let tree = conn.query_tree(screen.root).expect("tree");
+        tree.reply().expect("tree").children.len()
+    };
+    let gone = |before| {
+        wait_until("the strip is gone", || {
+            rt.block_on(async { tokio::time::sleep(ms(5)).await });
+            windows() == before
+        });
+    };
+    let is_in = |entered: &mut wayland_held::Entered, limit| {
+        // After the second one the server has sent out all that came before the first.
+        for _ in 0..2 {
+            conn.sync().expect("sync");
+        }
+        rt.block_on(async { tokio::time::timeout(limit, entered).await == Ok(true) })
+    };
+
+    // A desktop that is not known gets no strip.
+    let window = xproto::AtomEnum::WINDOW;
+    let desk = conn.get_input_focus().expect("focus").reply();
+    let desk = desk.expect("focus").focus;
+    let replace = xproto::PropMode::REPLACE;
+    let check = atom("_NET_SUPPORTING_WM_CHECK");
+    conn.change_property32(replace, screen.root, check, window, &[desk])
+        .expect("property");
+    let gnome = |version: &[u8]| {
+        let (name, kind) = (atom("_MUTTER_VERSION"), atom("UTF8_STRING"));
+        conn.change_property8(replace, desk, name, kind, version)
+            .expect("property");
+        conn.sync().expect("sync");
+    };
+    let before = windows();
+    assert!(matches!(ask(Edge::Right), Home::Free));
+    gnome(b"51.0");
+    assert!(matches!(ask(Edge::Right), Home::Free));
+    gnome(b"50.1");
+
+    let (w, h) = (WIDTH - 1, HEIGHT - 1);
+    // A window of an X11 program at the old place says nothing: a Wayland window may lie over it.
+    screen.put_pointer(w, 0);
+    assert_ne!(screen.pointer().child, x11rb::NONE);
+    assert!(matches!(ask(Edge::Right), Home::NotEntered(_)));
+    gone(before);
+    conn.unmap_window(screen.pointer().child).expect("unmap");
+
+    // Whoever takes a press keeps the pointer until the button is let go.
+    let presses = xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::BUTTON_PRESS);
+    conn.change_window_attributes(screen.root, &presses)
+        .expect("attributes");
+    for (edge, x, y) in [
+        (Edge::Left, 0, h),
+        (Edge::Right, w, 0),
+        (Edge::Top, w, 0),
+        (Edge::Bottom, 0, h),
+    ] {
+        // XWayland believes that the pointer is there already. It is not told so.
+        screen.put_pointer(x, y);
+        let Home::NotEntered(mut entered) = ask(edge) else {
+            panic!("{edge:?}: the old place of the pointer counted");
+        };
+        assert!(windows() > before);
+        screen.button(true);
+        screen.put_pointer(x, y);
+        assert!(!is_in(&mut entered, ms(50)), "{edge:?}: with a button held");
+        screen.button(false);
+        assert!(is_in(&mut entered, PATIENCE), "{edge:?}: it was let go");
+        gone(before);
+        // Whoever gives up takes the strip away.
+        screen.put_pointer(x, y);
+        drop(ask(edge));
+        gone(before);
+    }
+
+    // What is held in an X11 program, and rests at the edge, does not move.
+    screen.put_pointer(w, 0);
+    screen.button(true);
+    sleep(ms(2100));
+    let home = ask(Edge::Right);
+    assert!(matches!(home, Home::NotEntered(_)), "the program has it");
+    assert_eq!(screen.at(), (w, 0));
 }
