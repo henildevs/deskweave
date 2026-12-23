@@ -22,18 +22,10 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
-# The libraries: small, too. Only those that encrypt and move the bytes of files are fast. Measured: that
-# saves 130 KB, after 300 KB for the first seven, and neither files nor the mouse need more processor time.
+# The libraries: small, too, which saves 650 KB. Only the one that encrypts is fast. Measured: files, pictures and
+# the mouse need no more processor time than with all of them fast.
 [profile.release.package]
-bytes.opt-level = 3
-memchr.opt-level = 3
-mio.opt-level = 3
 ring.opt-level = 3
-rustls.opt-level = 3
-rustls-webpki.opt-level = 3
-tokio.opt-level = 3
-tokio-rustls.opt-level = 3
-tokio-util.opt-level = 3
 
 # The window: all small, which saves 1.6 MB. Sending files still takes about 100 ms of processor time in 10 s.
 [profile.window]
