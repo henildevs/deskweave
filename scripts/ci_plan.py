@@ -36,6 +36,7 @@ DAEMON = ALL - {"window"}  # the window needs only the program itself
 RULES = [
     (r"docs/.*\.md$|[^/]*\.md$|LICENSE$|\.gitignore$|\.github/pull_request_template\.md$", set()),
     (r"scripts/progress\.py$|\.github/workflows/progress\.yml$", set()),
+    (r"scripts/mac-app\.sh$", set()),  # for people who build on their Mac; no job uses it
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
     (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "window"}),
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),

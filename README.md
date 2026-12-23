@@ -18,4 +18,6 @@ share the clipboard, files, and the mouse and keyboard of the Linux one. The fir
 - Design: [docs/architecture.md](docs/architecture.md). Roadmap: [docs/plan/00-roadmap.md](docs/plan/00-roadmap.md).
 - Contributors and coding agents: read [AGENTS.md](AGENTS.md) first.
 
+Building it on a Mac (13 or newer): `scripts/mac-app.sh` builds the app and puts it into Applications.
+
 Licence: GPL-3.0-only. See [LICENSE](LICENSE).
