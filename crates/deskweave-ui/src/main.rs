@@ -118,6 +118,9 @@ struct Desk {
     /// What a press would have sent, where there is no window.
     #[cfg(test)]
     tried: Steps,
+    /// How often it asked by itself.
+    #[cfg(test)]
+    looked: std::cell::Cell<u32>,
     /// What waits for the answers to them, and for the dialog.
     #[cfg(test)]
     waits: Vec<Then<Vec<Result<Value, No>>>>,
@@ -394,6 +397,8 @@ impl Desk {
             #[cfg(test)]
             tried: Vec::new(),
             #[cfg(test)]
+            looked: std::cell::Cell::default(),
+            #[cfg(test)]
             waits: Vec::new(),
             #[cfg(test)]
             chooses: Vec::new(),
@@ -461,6 +466,8 @@ impl Desk {
 
     /// Asks again, but not for the user: no press waits for it.
     fn look_at(&self, command: &'static str) {
+        #[cfg(test)]
+        self.looked.set(self.looked.get() + 1);
         // Nobody waits for it at a window that is put away; it asks when it comes back.
         let app = self.app.upgrade();
         if app.is_some_and(|app| !app.window().is_minimized()) {
@@ -2339,6 +2346,11 @@ mod tests {
             go(&mut desk, "running", 1 << 29).as_deref(),
             Some("2 seconds left")
         );
+        let unknown = json!({ "transfers": [{ "id": 7, "direction": "out", "device": "b",
+            "kind": "file", "state": "running", "name": "a", "bytes": null, "bytesDone": 1 << 30 }] });
+        desk.take(Answers(Instant::now(), vec![("files", unknown)]));
+        let how = desk.known().sending.expect("it runs").how;
+        assert_eq!(how, w::IS_MOVING, "nobody knows how much comes");
         for (state, text) in [
             ("done", w::sent_to("laptop")),
             ("cancelled", w::STOPPED.into()),
@@ -2365,22 +2377,51 @@ mod tests {
 
     #[test]
     fn files_that_come_in_do_not_fail_without_a_word() {
-        let mut desk = beside();
-        let mut go = |state: &str, why: &str| {
-            let transfer = json!({ "id": 7, "direction": "in", "device": "b", "kind": "file",
+        for (first, words) in [
+            ("disk_full", "The disk is full"),
+            // Of the daemon it is the same word as for an address.
+            ("no_answer", "The files could not be fetched"),
+        ] {
+            let mut desk = beside();
+            let mut go = |state: &str, why: &str| {
+                let transfer = json!({ "id": 7, "direction": "in", "device": "b", "kind": "file",
                 "state": state, "why": why, "error": "" });
-            let files = json!({ "transfers": [transfer] });
-            desk.take(Answers(Instant::now(), vec![("files", files)]));
-            desk.bar.take().map(|bar| bar.text.to_string())
-        };
-        assert!(go("running", "").is_none() && go("cancelled", "").is_none());
-        assert!(go("running", "").is_none());
-        let says = go("failed", "disk_full").expect("it says so");
-        assert!(says.contains("laptop") && says.contains("The disk is full"));
-        // It may be a device that wants to be a nuisance.
-        for _ in 0..2 {
-            assert!(go("failed", "disk_full").is_none() && go("running", "").is_none());
+                let files = json!({ "transfers": [transfer] });
+                desk.take(Answers(Instant::now(), vec![("files", files)]));
+                desk.bar.take().map(|bar| bar.text.to_string())
+            };
+            assert!(go("running", "").is_none() && go("cancelled", "").is_none());
+            assert!(go("running", "").is_none());
+            let says = go("failed", first).expect("it says so");
+            assert!(says.contains("laptop") && says.contains(words), "{says}");
+            // It may be a device that wants to be a nuisance.
+            for _ in 0..2 {
+                assert!(go("failed", "disk_full").is_none() && go("running", "").is_none());
+            }
         }
+    }
+
+    #[test]
+    fn it_asks_macos_again_until_the_permission_is_there() {
+        on_the_clock(beside());
+        let hear = |kvm: Value| {
+            with(move |desk| desk.take(Answers(Instant::now(), vec![("kvm", kvm)])));
+        };
+        let looked = || DESK.with_borrow(|desk| desk.as_ref().map(|desk| desk.looked.get()));
+        after(5);
+        assert_eq!(looked(), Some(0));
+        let missing = json!({ "why": "no_permission", "reason": "" });
+        // Two answers at once do not make it ask twice.
+        hear(missing.clone());
+        hear(missing.clone());
+        after(3);
+        assert_eq!(looked(), Some(1));
+        hear(missing);
+        after(3);
+        assert_eq!(looked(), Some(2));
+        hear(json!({}));
+        after(9);
+        assert_eq!(looked(), Some(2));
     }
 
     #[test]
@@ -2502,8 +2543,12 @@ mod tests {
         let mut desk = Desk::new(slint::Weak::default(), channel().0);
         desk.lose(Away::Starting);
         assert_eq!(says(&desk), None, "the window has just been opened");
-        for away in [Away::Stopped, Away::Silent, Away::NotStarted(String::new())] {
+        assert!(!desk.known().away, "nothing goes away for a moment");
+        let not_started = Away::NotStarted("no such file (os error 2)".into());
+        for away in [Away::Stopped, Away::Silent, not_started] {
             desk.lose(away.clone());
+            assert!(desk.known().away);
+            assert!(says(&desk).is_some_and(|says| !says.contains("os error")));
             let was = says(&desk);
             desk.act(Act::Resume, "start");
             assert_eq!(says(&desk).as_deref(), Some(w::STARTING));

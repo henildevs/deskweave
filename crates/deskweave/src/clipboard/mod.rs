@@ -1039,6 +1039,12 @@ mod tests {
             sync.last = None;
         }
 
+        // What was copied here ends every note about an image that did not arrive.
+        sync.note("phone", Some("it did not arrive".to_owned()));
+        told.mark_unchanged();
+        sync.forget_notes();
+        assert!(sync.notes.is_empty() && told.has_changed().expect("open"));
+
         // The same again is no news: Wayland and clipboard managers report what we put there.
         sync.is_from("phone".to_owned(), Some("a".to_owned()), None);
         sync.saw(&copied("a"));
