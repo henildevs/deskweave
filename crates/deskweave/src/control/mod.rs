@@ -113,24 +113,24 @@ fn start_watching(req: &ipc::Request, app: &AppState) -> Result<(Rc<()>, Rc<Noti
     Ok((Rc::clone(&app.watchers), front))
 }
 
-async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, bool) {
+async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
     match req.cmd.as_str() {
         "status" => status_command(req, &app),
-        "shutdown" => (ipc::ok(req.id, json!({ "stopping": true })), true),
+        "shutdown" => ipc::ok(req.id, json!({ "stopping": true })),
         "devices" => {
             let devices = app.link_ctx.registry.borrow().list_devices_json();
             let paused = app.features.is_paused();
             let result = json!({ "devices": devices, "paused": paused });
-            (ipc::ok(req.id, result), false)
+            ipc::ok(req.id, result)
         }
-        "connect" => (answer(req.id, connect_command(req, &app).await), false),
-        "device" => (answer(req.id, device_command(req, &app)), false),
+        "connect" => answer(req.id, connect_command(req, &app).await),
+        "device" => answer(req.id, device_command(req, &app)),
         "refresh" => {
             app.link_ctx.registry.borrow_mut().forget_clocks();
             let targets = current_targets(&app);
             let n =
                 discovery::announce(&app.udp_socket, &app.link_ctx, app.tcp_port, &targets).await;
-            (ipc::ok(req.id, json!({ "announced": n })), false)
+            ipc::ok(req.id, json!({ "announced": n }))
         }
         "pair" => pair_command(req, &app),
         "accept" => accept_command(req, &app),
@@ -139,47 +139,41 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> (Response, boo
         "ping" => ping_command(req, &app),
         "allow" | "deny" => {
             let changed = choice_command(req, &app, req.cmd == "allow").await;
-            (answer(req.id, changed), false)
+            answer(req.id, changed)
         }
         "features" => {
             let list = app.features.list(&app.link_ctx.registry.borrow().trust);
-            (ipc::ok(req.id, list), false)
+            ipc::ok(req.id, list)
         }
-        "settings" => (answer(req.id, settings_command(req, &app).await), false),
-        "pause" => (answer(req.id, pause_command(req, &app).await), false),
-        "feature" => (answer(req.id, feature_command(req, &app).await), false),
+        "settings" => answer(req.id, settings_command(req, &app).await),
+        "pause" => answer(req.id, pause_command(req, &app).await),
+        "feature" => answer(req.id, feature_command(req, &app).await),
         #[cfg(feature = "clipboard")]
-        "clipboard" => (answer(req.id, clipboard_command(req, &app).await), false),
+        "clipboard" => answer(req.id, clipboard_command(req, &app).await),
         #[cfg(feature = "kvm")]
-        "kvm" => (answer(req.id, kvm_command(req, &app).await), false),
+        "kvm" => answer(req.id, kvm_command(req, &app).await),
         #[cfg(feature = "files")]
-        "files" => (answer(req.id, files_command(req, &app).await), false),
+        "files" => answer(req.id, files_command(req, &app).await),
         #[cfg(feature = "files")]
         "files-text" => {
             let files = app.files.as_ref().map_err(Clone::clone);
             let text = files.map(|files| json!({ "text": files.text() }));
-            (answer(req.id, text), false)
+            answer(req.id, text)
         }
         #[cfg(feature = "files")]
-        "send" => (answer(req.id, send_command(req, &app).await), false),
+        "send" => answer(req.id, send_command(req, &app).await),
         #[cfg(feature = "notifications")]
-        "notifications" => (
-            answer(req.id, notifications_command(req, &app).await),
-            false,
-        ),
+        "notifications" => answer(req.id, notifications_command(req, &app).await),
         other => {
             if let Some((_, id)) = LEFT_OUT.iter().find(|(cmd, _)| *cmd == other) {
                 let missing = app.features.check(id);
-                return (answer(req.id, missing.map(|_| Value::Null)), false);
+                return answer(req.id, missing.map(|_| Value::Null));
             }
             let truncated: String = other.chars().take(UNKNOWN_CMD_LIMIT).collect();
-            (
-                ipc::err(
-                    req.id,
-                    ErrorCode::UnknownCmd,
-                    format!("unknown command: {truncated}"),
-                ),
-                false,
+            ipc::err(
+                req.id,
+                ErrorCode::UnknownCmd,
+                format!("unknown command: {truncated}"),
             )
         }
     }
@@ -239,7 +233,7 @@ pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: 
             return changes.tell(&front, reader, write_half).await;
         }
 
-        let (resp, should_stop) = handle_command(&req, Rc::clone(&app)).await;
+        let resp = handle_command(&req, Rc::clone(&app)).await;
 
         if write_half.write_all(&ipc::encode(&resp)).await.is_err()
             || write_half.flush().await.is_err()
@@ -247,7 +241,7 @@ pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: 
             break;
         }
 
-        if should_stop {
+        if req.cmd == "shutdown" {
             shutdown.trigger();
             break;
         }

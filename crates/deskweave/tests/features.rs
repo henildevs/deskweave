@@ -210,6 +210,11 @@ fn taking_away_works_even_if_it_cannot_be_saved() {
         let answer = d.ipc_call(cmd, args(off)).result.expect("taken away");
         assert_eq!(answer["warningWhy"], "not_saved", "{cmd}: {answer}");
     }
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    {
+        let answer = d.ipc_call("settings", args(json!({ "icon": false })));
+        assert_eq!(answer.result.expect("off")["warningWhy"], "not_saved");
+    }
     for (cmd, on) in [("allow", choice), ("clipboard", concealed(true))] {
         let error = d.ipc_call(cmd, args(on)).error.expect("refused");
         assert_eq!(error.why.as_deref(), Some("not_saved"), "{cmd}");
