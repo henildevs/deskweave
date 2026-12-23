@@ -12,6 +12,7 @@
 
 use std::io::ErrorKind::WouldBlock;
 use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream as StdStream;
 use std::time::Duration;
 
@@ -28,7 +29,11 @@ use x11rb::reexports::x11rb_protocol::{connect::Connect, parse_display::parse_di
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
 /// For all of it: to connect, to ask, and to get the answers. That takes 1 to 2 ms.
-const LIMIT: Duration = Duration::from_millis(50);
+pub const LIMIT: Duration = Duration::from_millis(50);
+
+/// A question that nobody waits for any more goes on for so long, so that its window goes as well. The
+/// X server has room for about 250 of them.
+const LATE: Duration = Duration::from_secs(60);
 
 /// A held button counts only if XWayland got input in this time. After a drag that ended outside of
 /// every X11 window it goes on to say "held", until the pointer is over one again. During a real
@@ -39,8 +44,8 @@ fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// `display`: the place of `DISPLAY`. An error if there is no answer in time.
-pub async fn held_at_home(display: Option<&str>) -> Result<bool, String> {
+/// `display`: the place of `DISPLAY`. An error if there is no answer within `limit`.
+pub async fn held_at_home(display: Option<&str>, limit: Duration) -> Result<bool, String> {
     let Ok(display) = parse_display(display) else {
         return Ok(false);
     };
@@ -49,8 +54,12 @@ pub async fn held_at_home(display: Option<&str>) -> Result<bool, String> {
     if !runs(&sockets, number) {
         return Ok(false);
     }
-    let answer = tokio::time::timeout(LIMIT, ask(number, screen)).await;
-    answer.unwrap_or_else(|_| Err("no answer in time".to_owned()))
+    // On its own: whoever gives up, here or by dropping this, does not end the question.
+    let ask = tokio::spawn(tokio::time::timeout(LATE, ask(number, screen)));
+    match tokio::time::timeout(limit, ask).await {
+        Ok(Ok(Ok(held))) => held,
+        _ => Err("no answer in time".to_owned()),
+    }
 }
 
 /// Whether a program is connected to the X server. GNOME itself listens before it starts XWayland,
@@ -68,6 +77,11 @@ fn runs(sockets: &str, number: u16) -> bool {
 async fn connect(number: u16) -> Result<(RustConnection, UnixStream), String> {
     let path = format!("/tmp/.X11-unix/X{number}");
     let mut socket = UnixStream::connect(path).await.map_err(text)?;
+    // Anybody can make a socket of that name, if there is none.
+    let me = std::fs::metadata("/proc/self").map_err(text)?.uid();
+    if socket.peer_cred().map_err(text)?.uid() != me {
+        return Err("the X server is of another user".to_owned());
+    }
     let same = StdStream::from(socket.as_fd().try_clone_to_owned().map_err(text)?);
     let (stream, (family, address)) = DefaultStream::from_unix_stream(same).map_err(text)?;
     let auth = xauth::get_auth(family, &address, number).ok().flatten();

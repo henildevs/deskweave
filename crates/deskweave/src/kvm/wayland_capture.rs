@@ -21,7 +21,7 @@ use super::crossing::{Held, PUSH_GAP, outward};
 use super::keys::repeats;
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::Edge;
-use super::wayland_held::held_at_home;
+use super::wayland_held::{LIMIT, held_at_home};
 use crate::features::Reason;
 
 const TERMINATE_TRY: Duration = Duration::from_millis(100);
@@ -184,7 +184,7 @@ impl WaylandCapture {
         })?;
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         let gnome = desktop.split(':').any(|name| name == "GNOME");
-        let ask: fn() -> Answer = || Box::pin(held_at_home(None));
+        let ask: fn() -> Answer = || Box::pin(held_at_home(None, LIMIT));
         Ok(Self::with(inner, gnome.then_some(ask)))
     }
 
@@ -656,6 +656,7 @@ mod tests {
         assert_eq!(c.begin(Edge::Right).await, None);
         assert_eq!(c.soon().await, held_push(Edge::Right));
         c.release().await;
+        assert!(c.ask_from > Some(Instant::now() + ASK_PAUSE / 2));
         assert_eq!(c.begin(Edge::Right).await, None);
         assert_eq!(c.start(), Ok(()));
         // It is asked again later.

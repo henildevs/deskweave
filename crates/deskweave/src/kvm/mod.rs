@@ -547,6 +547,7 @@ impl KvmManager {
         self.receive = false;
         let ops = self.end_sessions();
         self.apply_ops(&ops).await;
+        self.give_release().await;
         self.close_backend("receive off".to_owned()).await;
         self.check_driven().await;
     }

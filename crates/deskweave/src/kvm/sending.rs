@@ -321,7 +321,7 @@ impl KvmManager {
     }
 
     /// Lets go what [`Self::missed_release`] has pressed, also if the capture ends in between.
-    async fn give_release(&mut self) {
+    pub(super) async fn give_release(&mut self) {
         if let Some(code) = self.sending.pressed.take() {
             let pressed = false;
             // Not `apply_ops`, which may end the capture, too. If it fails, the next input tells.
