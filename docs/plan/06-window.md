@@ -358,6 +358,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 |---|---|---|
 | Size of `deskweave-ui` | 9.5 MiB | 10.3 MB |
 | Memory (PSS) with the map open | 20 MiB | 12.7 MB |
+| The same on a Mac with a Retina display (footprint) | 18 MiB | 15 MB; 23 MB before the memory of old frames was given back |
 | Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
 | CPU at rest, 10 s | 20 ms | 0 ms |
 | CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |

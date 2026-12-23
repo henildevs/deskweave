@@ -187,7 +187,21 @@ fi
 
 if [[ "$KIND" == "window" ]]; then
   check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" 9961472 bytes
-  if [[ "$OS" == "Darwin" ]]; then report; fi  # CI cannot open and press a window on a Mac reliably
+  if [[ "$OS" == "Darwin" ]]; then  # CI cannot press a window on a Mac reliably, but it can open one
+    start idle
+    wait_for "daemon 'idle'" ready idle
+    mkdir "${TMP}/window"
+    # As large as on a Retina display. Each frame is a new picture, and the old ones must be given back.
+    HOME="${TMP}/window" DESKWEAVE_RUNTIME_DIR="${TMP}/idle/run" SLINT_SCALE_FACTOR=2 \
+      "$WINDOW_BIN" > "${TMP}/window/log" 2>&1 &
+    echo $! > "${TMP}/window/pid"
+    DAEMONS="${DAEMONS} window"
+    sleep 6
+    bytes="$(footprint -f bytes "$(pid_of window)" | sed -n 's/.*Footprint: \([0-9]*\) B.*/\1/p')"
+    check "Window: memory (footprint)" "$((${bytes:-0} / 1024))" "<=" 18432 KiB
+    if (( ${bytes:-0} < 1048576 )); then echo "error: no window was measured" >&2; exit 1; fi
+    report
+  fi
   # opens <name> <program> [argument...]
   opens() {
     local name="$1"
