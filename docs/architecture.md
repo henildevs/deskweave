@@ -135,7 +135,9 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **Threads:** one OS thread on Linux, always (the budget checks it). Exceptions:
   1. macOS gets exactly one more while mouse and keyboard sharing is on: its input tap must answer
      every system input event promptly, so it runs on its own CFRunLoop thread (plan 04c),
-     sleeping at 0 CPU.
+     sleeping at 0 CPU. At home the tap only looks, at motion without a button. While a neighbour may get
+     dragged files, it also sees the left button and motion with it, and never a key; at a press it reads
+     how often the pasteboard of drags has changed, not what is on it (plan 07c).
   2. Linux, RemoteDesktop portal fallback only: zbus may start short-lived tokio blocking-pool
      threads while connecting to D-Bus; X11 and wlroots stay at one thread. (Those threads exit
      after 1 s idle; the budget's thread check stays as it is.)
@@ -144,10 +146,13 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      Besides transfers of files and folders that is the clean-up when it is turned on, the check of a
      chosen folder or of files to send, the entries for the Linux file managers, and `deskweave files`. A slow disk
      must not freeze the pointer (plan 07).
+  4. macOS, while a drag pushes at an edge that files may cross: one job in the same pool asks what
+     is dragged and ends the drag, for 1.3 s at most, unless macOS itself does not answer. Then no other
+     one is asked. Whether the files may be sent is asked as in 3 (plan 07c).
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread. The blocking
-  pool is only for exceptions 2 and 3.
+  pool is only for exceptions 2 to 4.
 - **No polling** where an event source exists. No timer ticks faster than once per second
   unless a plan says so. The planned exceptions: macOS has no clipboard-change event, so a
   500 ms pasteboard check runs while clipboard sync is on and a clipboard peer is connected
