@@ -29,6 +29,11 @@ jobs:
           pkill -x deskweaved; sleep 2; (~/deskweave/target/release/deskweaved > /dev/null 2>&1 &); sleep 3; echo "one from elsewhere:"; pgrep -fl deskweaved
           before=$(pgrep -f '^/Applications/Deskweave.app/' | sort); time ~/deskweave/scripts/mac-app.sh
           open /Applications/Deskweave.app; sleep 10; echo "before: $before"; pgrep -fl '^/Applications/Deskweave.app/'
+      - name: Where Applications is not ours to change
+        run: |
+          sudo chmod 555 /Applications; ~/deskweave/scripts/mac-app.sh; ls ~/Applications; codesign --verify --deep --strict ~/Applications/Deskweave.app && echo "app whole"
+          plutil -extract CFBundleShortVersionString raw ~/Applications/Deskweave.app/Contents/Info.plist
+          open ~/Applications/Deskweave.app; sleep 8; pgrep -fl Deskweave.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
