@@ -42,6 +42,7 @@ use crate::link::{self, CALL_AGAIN_AFTER, LinkContext, ReadLine, read_line_limit
 use crate::login::Login;
 #[cfg(feature = "mdns")]
 use crate::mdns::{self, Mdns};
+use crate::memory::release_memory;
 use crate::netif::{self, Adapter};
 use crate::netwatch;
 #[cfg(feature = "notifications")]
@@ -633,15 +634,6 @@ fn take_over_switches(config_dir: &Path, features: &Features, trust: &mut TrustS
         }
     }
     features.store(config);
-}
-
-/// Gives the memory that a feature freed back to the system.
-pub(crate) fn release_memory() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: `malloc_trim` only returns free memory; it has no other requirements.
-    unsafe {
-        libc::malloc_trim(0);
-    }
 }
 
 fn answer(id: u64, result: Result<Value, Refusal>) -> Response {

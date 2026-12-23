@@ -30,11 +30,11 @@ use tokio::task::JoinHandle;
 use tokio_rustls::client::TlsStream;
 
 use crate::changes::{self, Changes};
-use crate::daemon::release_memory;
 use crate::devices::FilesEvent;
 use crate::features::{self, Reason, Refusal};
 use crate::identity::FilesConfig;
 use crate::link::{HANDSHAKE_TIMEOUT, LinkContext};
+use crate::memory::release_memory;
 use crate::packet::{self, Packet};
 use crate::payload::{self, PayloadError, PayloadLimits};
 #[cfg(target_os = "linux")]

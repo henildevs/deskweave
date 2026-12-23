@@ -22,6 +22,7 @@ pub mod link;
 mod login;
 #[cfg(feature = "mdns")]
 pub mod mdns;
+mod memory;
 pub mod netif;
 pub mod netwatch;
 #[cfg(feature = "notifications")]
