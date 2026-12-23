@@ -170,7 +170,7 @@ index 3fbc819..b571b46 100644
      async fn receiving_off_or_broken_gives_back() {
          let mut h = Home::driven().await;
 diff --git a/crates/deskweave/src/kvm/wayland_capture.rs b/crates/deskweave/src/kvm/wayland_capture.rs
-index 7719ed7..6ff6685 100644
+index 7719ed7..f5b576d 100644
 --- a/crates/deskweave/src/kvm/wayland_capture.rs
 +++ b/crates/deskweave/src/kvm/wayland_capture.rs
 @@ -21,6 +21,7 @@ use super::crossing::{Held, PUSH_GAP, outward};
@@ -325,7 +325,7 @@ index 7719ed7..6ff6685 100644
          self.held = Held::default();
          self.inner.take_pressed_keys();
          if let Err(e) = self.inner.release().await {
-@@ -136,14 +245,26 @@ impl WaylandCapture {
+@@ -136,14 +245,27 @@ impl WaylandCapture {
              return std::future::pending().await;
          }
          loop {
@@ -343,8 +343,9 @@ index 7719ed7..6ff6685 100644
 +                event = std::future::poll_fn(|cx| Pin::new(&mut *inner).poll_next(cx)) => event,
 +                held = answer(&mut self.home, self.asking) => {
 +                    self.asking = false;
++                    let held = self.held_at_home(held);
 +                    match self.mode {
-+                        Mode::Pushing(edge, _) if self.held_at_home(held) => return held_push(edge),
++                        Mode::Pushing(edge, _) if held => return held_push(edge),
 +                        _ => continue,
 +                    }
 +                }
@@ -356,7 +357,7 @@ index 7719ed7..6ff6685 100644
                      continue;
                  }
              };
-@@ -163,10 +284,11 @@ impl WaylandCapture {
+@@ -163,10 +285,11 @@ impl WaylandCapture {
              // Nothing below waits: release() only tells the backend.
              let captured = match event {
                  CaptureEvent::Begin => self.begin(edge).await,
@@ -372,7 +373,7 @@ index 7719ed7..6ff6685 100644
                  },
              };
              if let Some(captured) = captured {
-@@ -175,14 +297,77 @@ impl WaylandCapture {
+@@ -175,14 +298,77 @@ impl WaylandCapture {
          }
      }
  
@@ -451,7 +452,7 @@ index 7719ed7..6ff6685 100644
          }
          self.release().await;
          (self.watch.driven && self.watch.back == Some(edge)).then_some(Captured::AtBackEdge)
-@@ -220,7 +405,8 @@ impl WaylandCapture {
+@@ -220,7 +406,8 @@ impl WaylandCapture {
      }
  
      pub async fn close(mut self) {
@@ -461,7 +462,7 @@ index 7719ed7..6ff6685 100644
          for _ in 0..TERMINATE_TRIES {
              let ended = self.inner.terminate();
              if let Ok(result) = tokio::time::timeout(TERMINATE_TRY, ended).await {
-@@ -241,6 +427,28 @@ impl WaylandCapture {
+@@ -241,6 +428,28 @@ impl WaylandCapture {
      }
  }
  
@@ -490,7 +491,7 @@ index 7719ed7..6ff6685 100644
  /// The modifier bits of xkb's usual keymaps.
  fn held_modifiers(bits: u32) -> Held {
      Held {
-@@ -282,6 +490,39 @@ fn captured(event: Event) -> Option<Captured> {
+@@ -282,6 +491,39 @@ fn captured(event: Event) -> Option<Captured> {
  mod tests {
      use super::*;
  
