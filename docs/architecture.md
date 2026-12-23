@@ -173,7 +173,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 
   `Features::allows(device, feature)` is the only function that decides, for each packet both ways,
   each payload, the UDP lane, the lists of a link and what runs at all (`Features::config`). The
-  choice is in the trust file of the device, and `set_allowed` in `daemon.rs` is the only place that
+  choice is in the trust file of the device, and `set_allowed` in `app.rs` is the only place that
   changes it. A change closes the link of the device, so all that belongs to a link ends in the way
   it always does. Starting at login is a command and no feature: it only writes or deletes one file,
   and a policy does not lock it. For users: [features.md](features.md).
@@ -185,6 +185,11 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   The core cannot be switched off: identity, discovery broadcast, links, pairing and the
   control socket. Payload transfer is built when a feature that uses it is built.
   Received files go to Downloads or the folder that the user chose, and nowhere else.
+- **Direction of the imports.** `daemon.rs` starts and stops everything. `control/` answers the
+  commands of the control socket. `app.rs` holds the state that both use, and changes it. These three
+  import the feature modules. A feature module (`clipboard`, `files`, `kvm`, `mdns`, `notify`,
+  `icon`) never imports `daemon`, `app` or `control`. What both sides need is in a small file of its
+  own, like `memory.rs`.
 - **Command-line parsing** by hand over `std::env::args`. No `clap`.
 - **Logging:** `log` plus `env_logger` (no default features), filter from the environment
   variable `DESKWEAVE_LOG`, default `info`, to stderr.

@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::cell::RefCell;
+use std::net::{IpAddr, SocketAddr, SocketAddrV4};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
+
+use deskweave_core::ipc::ErrorCode;
+use log::{info, warn};
+use tokio::net::UdpSocket;
+use tokio::sync::Notify;
+
+use crate::changes;
+#[cfg(feature = "clipboard")]
+use crate::clipboard::controller::ClipboardController;
+use crate::devices::Registry;
+use crate::discovery;
+use crate::features::{self, Feature, Features, Reason, Refusal};
+#[cfg(feature = "files")]
+use crate::files::Files;
+use crate::identity::{self, Config};
+#[cfg(feature = "kvm")]
+use crate::kvm::service::KvmService;
+use crate::link::{CALL_AGAIN_AFTER, LinkContext};
+use crate::login::Login;
+#[cfg(feature = "mdns")]
+use crate::mdns::Mdns;
+use crate::memory::release_memory;
+use crate::netif::Adapter;
+#[cfg(feature = "notifications")]
+use crate::notify;
+use crate::packet;
+#[cfg(feature = "notifications")]
+use crate::payload::PayloadLimits;
+use crate::trust::TrustStore;
+
+pub struct AppState {
+    pub started: Instant,
+    pub config_dir: PathBuf,
+    pub login: Login,
+    pub features: Rc<Features>,
+    /// Held while something is being changed: one change at a time.
+    pub changing: tokio::sync::Mutex<()>,
+    /// Each watcher has a copy.
+    pub watchers: Rc<()>,
+    /// Tells the watcher that is a window to come to the front. Gone with that watcher.
+    pub window: RefCell<Weak<Notify>>,
+    /// The program of the window that we have started.
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    pub window_runs: std::cell::Cell<bool>,
+    /// Whether there is a panel that shows the icon. `None`: not known yet.
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    pub icon_shown: std::cell::Cell<Option<bool>>,
+    /// The settings that the modules have now.
+    pub applied: RefCell<Config>,
+    pub tcp_port: u16,
+    pub udp_port: u16,
+    pub adapters: Rc<RefCell<Vec<Adapter>>>,
+    pub extra_targets: Vec<SocketAddrV4>,
+    pub discovery_targets_override: Option<Vec<SocketAddr>>,
+    #[cfg(feature = "mdns")]
+    pub mdns_port: u16,
+    #[cfg(feature = "mdns")]
+    pub mdns: RefCell<Option<Rc<Mdns>>>,
+    pub udp_socket: Rc<UdpSocket>,
+    pub link_ctx: Rc<LinkContext>,
+    #[cfg(feature = "clipboard")]
+    pub clipboard: Rc<ClipboardController>,
+    #[cfg(feature = "files")]
+    pub files: Result<Rc<Files>, Refusal>,
+    /// Runs also while sending and receiving are off, but not if both are locked off.
+    #[cfg(feature = "kvm")]
+    pub kvm: Result<KvmService, Refusal>,
+    #[cfg(feature = "notifications")]
+    pub payload_limits: PayloadLimits,
+}
+
+pub fn current_targets(app: &AppState) -> Vec<SocketAddr> {
+    if let Some(ref targets) = app.discovery_targets_override {
+        return targets.clone();
+    }
+    let registry = app.link_ctx.registry.borrow();
+    let last_seen = registry.trust.iter().filter_map(|d| d.last_address);
+    discovery::announce_targets(&app.adapters.borrow(), &app.extra_targets, last_seen)
+        .into_iter()
+        .map(SocketAddr::V4)
+        .collect()
+}
+
+/// Changes the settings of one section, saves them, and turns its features on or off. When that
+/// cannot be saved, turning on fails, but turning off works and returns a warning.
+pub async fn change_section(
+    app: &AppState,
+    section: &str,
+    turns_on: bool,
+    edit: &dyn Fn(&mut Config) -> Result<(), Refusal>,
+) -> Result<Option<Reason>, Refusal> {
+    let _one_at_a_time = app.changing.lock().await;
+    let mut config = app.features.stored();
+    edit(&mut config)?;
+    let mut warning = None;
+    if let Err(e) = identity::save_section(&app.config_dir, &config, section) {
+        warning = Some(not_saved(turns_on, &e.0)?);
+    }
+    app.features.store(config);
+    let slow = apply_settings(app, &[section], turns_on).await;
+    Ok(warning.or(slow))
+}
+
+/// Brings the modules to the settings that count now: those of the sections `also`, and those
+/// whose settings are not what they had. Whoever calls this holds `changing`.
+#[allow(unused_variables, unused_mut)] // in a build without features
+async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option<Reason> {
+    let changes = app.link_ctx.registry.borrow().changes.clone();
+    changes.mark(changes::SETTINGS);
+    let config = app.features.config(&app.link_ctx.registry.borrow().trust);
+    let before = app.applied.replace(config.clone());
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    if before.icon != config.icon {
+        app.icon_shown.set(None);
+    }
+    let mut warning = None;
+    #[cfg(feature = "clipboard")]
+    app.clipboard.drop_notes(&app.link_ctx.registry.borrow());
+    #[cfg(feature = "mdns")]
+    if also.contains(&"mdns") || before.mdns != config.mdns {
+        if !config.mdns {
+            let mdns = app.mdns.take();
+            if let Some(mdns) = mdns {
+                mdns.stop().await;
+            }
+        } else if app.mdns.borrow().is_none() {
+            let (ctx, port) = (&app.link_ctx, app.mdns_port);
+            let mdns = Mdns::start(port, ctx, app.tcp_port, &app.adapters).await;
+            *app.mdns.borrow_mut() = mdns.map(Rc::new);
+        }
+    }
+    #[cfg(feature = "clipboard")]
+    if also.contains(&"clipboard") || before.clipboard != config.clipboard {
+        app.clipboard.apply(config.clipboard, &app.link_ctx).await;
+        changes.mark(changes::CLIPBOARD);
+    }
+    #[cfg(feature = "files")]
+    if (also.contains(&"files") || before.files != config.files)
+        && let Ok(files) = &app.files
+    {
+        warning = files.apply(config.files).await.map(Reason::from);
+        changes.mark(changes::FILES);
+    }
+    #[cfg(feature = "kvm")]
+    if (also.contains(&"kvm") || before.kvm != config.kvm)
+        && let Ok(kvm) = &app.kvm
+    {
+        kvm.apply(config.kvm, turns_on).await;
+        changes.mark(changes::KVM);
+    }
+    #[cfg(feature = "notifications")]
+    if also.contains(&"notifications") || before.notifications != config.notifications {
+        let on = config.notifications.receive;
+        notify::switch(&app.link_ctx, app.payload_limits, on).await;
+        changes.mark(changes::NOTIFICATIONS);
+    }
+    if !turns_on {
+        release_memory();
+    }
+    warning
+}
+
+/// Lets paired devices use features, or takes them away: saves it, tells the modules, and gives
+/// each device a new link if it has to learn other lists. Returns what the user should know.
+/// During a pause it is only saved.
+pub async fn set_allowed(
+    app: &Rc<AppState>,
+    devices: &[String],
+    ids: &[&'static str],
+    on: bool,
+) -> Result<Option<Reason>, Refusal> {
+    let change = |registry: &mut Registry| {
+        let mut notes = Vec::new();
+        for device in devices {
+            if let Err(e) = registry.trust.set_allowed(device, ids, on) {
+                notes.push(not_saved(on, &e.to_string())?);
+            }
+        }
+        if on && app.features.is_paused() {
+            let text = "everything is off for now; it works after:  deskweave pause off";
+            notes.push(Reason::new("paused", text));
+        }
+        Ok(notes)
+    };
+    change_rights(app, devices, ids, on, &change).await
+}
+
+/// Turns everything off for now, or on again: for all devices what [`set_allowed`] does for one.
+pub async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reason>, Refusal> {
+    let devices: Vec<String> = {
+        let registry = app.link_ctx.registry.borrow();
+        registry.trust.iter().map(|d| d.device_id.clone()).collect()
+    };
+    let ids: Vec<&'static str> = features::FEATURES.iter().map(|f| f.id).collect();
+    let change = |_registry: &mut Registry| {
+        let mut config = app.features.stored();
+        config.paused = paused;
+        let mut notes = Vec::new();
+        if let Err(e) = identity::save_section(&app.config_dir, &config, "paused") {
+            notes.push(not_saved(!paused, &e.0)?);
+        }
+        app.features.store(config);
+        // If it is on again before the modules hear of it, what was copied meanwhile must not go out.
+        #[cfg(feature = "clipboard")]
+        {
+            app.clipboard.forget();
+            _registry.changes.mark(changes::CLIPBOARD);
+        }
+        Ok(notes)
+    };
+    change_rights(app, &devices, &ids, !paused, &change).await
+}
+
+/// What cannot be saved is not turned on. Turning off works, with a warning.
+fn not_saved(turns_on: bool, error: &str) -> Result<Reason, Refusal> {
+    if turns_on {
+        let msg = format!("cannot save it: {error}");
+        return Err(Refusal(ErrorCode::BadState, msg, Some("not_saved")));
+    }
+    let text = format!("it will be on again after a restart: {error}");
+    Ok(Reason::new("not_saved", text))
+}
+
+/// The one way in which rights change: `change` closes or opens the gate, and what follows from it
+/// is done here.
+async fn change_rights(
+    app: &Rc<AppState>,
+    devices: &[String],
+    ids: &[&'static str],
+    on: bool,
+    change: &dyn Fn(&mut Registry) -> Result<Vec<Reason>, Refusal>,
+) -> Result<Option<Reason>, Refusal> {
+    #[cfg(feature = "clipboard")]
+    let mut lost_images = false;
+    let mut closed = Vec::new();
+    let mut broken_off = false;
+    let mut notes = {
+        let mut reg = app.link_ctx.registry.borrow_mut();
+        let had = |reg: &Registry, device: &String| {
+            let had = ids.iter().filter(|id| reg.allows(device, id));
+            had.copied().collect::<Vec<_>>()
+        };
+        let before: Vec<_> = devices.iter().map(|device| had(&reg, device)).collect();
+        // From here on the gate is closed, or open.
+        let notes = change(&mut reg)?;
+        for (device, before) in devices.iter().zip(before) {
+            #[cfg(feature = "files")]
+            let is_busy = app.files.as_ref().is_ok_and(|files| files.is_busy(device));
+            #[cfg(not(feature = "files"))]
+            let is_busy = false;
+            let after = had(&reg, device);
+            let lost = before.into_iter().filter(|id| !after.contains(id));
+            let lost: Vec<_> = lost.collect();
+            #[cfg(feature = "clipboard")]
+            (lost_images |= lost.contains(&features::CLIPBOARD_IMAGES));
+            reg.take_away(device, &lost);
+            // Before anything waits: until its link ends, a mouse on the lane still works.
+            let address = reg.close_outdated_link(device);
+            broken_off |= address.is_some() && is_busy;
+            closed.push((device.clone(), address));
+        }
+        reg.changes.mark(changes::DEVICES);
+        notes
+    };
+    let closed_at = Instant::now();
+    if broken_off {
+        let msg = "files were on their way; they may not arrive";
+        notes.push(Reason::new("broken_off", msg));
+    }
+
+    let sections = ids.iter().filter_map(|id| features::find(id).ok());
+    let sections: Vec<_> = sections.map(|f| f.section).collect();
+    // Allowing again also tries again what did not start.
+    let also = if on { &sections[..] } else { &[] };
+    #[cfg(feature = "clipboard")]
+    if lost_images {
+        app.clipboard.end_transfers().await;
+    }
+    // Only now: another change can wait for a slow disk or for the user, and the gate must not.
+    let one_at_a_time = app.changing.lock().await;
+    notes.extend(apply_settings(app, also, on).await);
+    drop(one_at_a_time);
+    for (device, address) in closed {
+        let wait = CALL_AGAIN_AFTER.saturating_sub(closed_at.elapsed());
+        tokio::task::spawn_local(link_again(Rc::clone(app), device, address, wait));
+    }
+    let why = notes.iter().find_map(|note| note.why);
+    let texts: Vec<String> = notes.into_iter().map(|note| note.text).collect();
+    let text = texts.join("; ");
+    Ok((!text.is_empty()).then_some(Reason { text, why }))
+}
+
+/// Once after a change, here or there: the device gets a link with its new lists. A phone needs the
+/// wait: an earlier link would replace the old one there, and it would keep the old buttons.
+async fn link_again(
+    app: Rc<AppState>,
+    device: String,
+    mut closed: Option<SocketAddr>,
+    mut wait: Duration,
+) {
+    loop {
+        tokio::time::sleep(wait).await;
+        let mut reg = app.link_ctx.registry.borrow_mut();
+        // A link that was starting during the change still has the old lists.
+        let outdated = reg.close_outdated_link(&device);
+        if outdated.is_none() {
+            if reg.has_link(&device) {
+                return;
+            }
+            break;
+        }
+        (closed, wait) = (outdated, CALL_AGAIN_AFTER);
+    }
+    let Some(address) = closed else {
+        return;
+    };
+    // Only to this device: a phone calls back even if it is linked.
+    let targets = match (&app.discovery_targets_override, address.ip().to_canonical()) {
+        (None, ip @ IpAddr::V4(_)) => vec![SocketAddr::new(ip, packet::UDP_PORT)],
+        _ => current_targets(&app),
+    };
+    discovery::announce(&app.udp_socket, &app.link_ctx, app.tcp_port, &targets).await;
+}
+
+/// Until plan 05c one switch counted for all devices. Once, each device that has no choice of its
+/// own yet gets what is on. So what worked goes on working, and nothing else is turned on.
+pub fn take_over_switches(config_dir: &Path, features: &Features, trust: &mut TrustStore) {
+    let (on, config) = features.old_switches();
+    let new: Vec<_> = trust
+        .iter()
+        .filter(|d| d.allow.is_none())
+        .cloned()
+        .collect();
+    let mut all_saved = true;
+    for mut device in new {
+        // They did nothing for a phone until now.
+        let is_phone = features::PHONES.contains(&device.device_type.as_str());
+        let fits = on.iter().filter(|f| !(is_phone && f.section == "kvm"));
+        device.allow = Some(fits.map(|f| f.id.to_owned()).collect());
+        let id = device.device_id.clone();
+        info!("{id} may use what was on: {:?}", device.allow);
+        if let Err(e) = trust.keep(device) {
+            warn!("cannot save what {id} may use; the next start tries again: {e}");
+            all_saved = false;
+        }
+    }
+    if on.is_empty() || !all_saved {
+        return;
+    }
+    let mut sections: Vec<_> = on.iter().map(|f| f.section).collect();
+    sections.dedup();
+    for section in sections {
+        info!("the switches of '{section}' are off now: each device has its own choice");
+        if let Err(e) = identity::save_section(config_dir, &config, section) {
+            warn!("cannot save that the old switches are off: {}", e.0);
+        }
+    }
+    features.store(config);
+}
+
+/// Turns a feature on or off that belongs to no device.
+pub async fn switch_global(
+    app: &AppState,
+    f: &Feature,
+    on: bool,
+) -> Result<Option<Reason>, Refusal> {
+    if on {
+        app.features.check(f.id)?;
+    }
+    let switch = |config: &mut Config| {
+        *(f.switch)(config) = on;
+        Ok(())
+    };
+    change_section(app, f.section, on, &switch).await
+}
+
+/// The emergency keys turned controlling off, and it stays off: no device may be controlled.
+#[cfg(feature = "kvm")]
+async fn after_emergency(app: &Rc<AppState>) {
+    let devices: Vec<(String, String)> = {
+        let registry = app.link_ctx.registry.borrow();
+        let devices = registry.trust.iter();
+        // Not `allows`: during a pause it would come back afterwards.
+        let devices = devices.filter(|d| features::has(d, features::KVM_SEND));
+        let devices = devices.map(|d| (d.device_id.clone(), d.shown_name().to_owned()));
+        devices.collect()
+    };
+    for (id, name) in &devices {
+        warn!(
+            "kvm: the emergency keys took `control` from \"{name}\". To allow it again:  \
+             deskweave allow {id} control"
+        );
+    }
+    let ids: Vec<String> = devices.into_iter().map(|d| d.0).collect();
+    if let Ok(Some(warning)) = set_allowed(app, &ids, &[features::KVM_SEND], false).await {
+        warn!("kvm: controlling is off, but {}", warning.text);
+    }
+}
+
+/// What a device may do can also change by itself: the emergency keys, or a device is unpaired. Or it
+/// changes on the other side, and that ends the link.
+pub async fn follow_changes(app: Rc<AppState>) {
+    let unpaired = Rc::clone(&app.link_ctx.registry.borrow().unpaired);
+    let (ended_tx, mut ended) = tokio::sync::mpsc::unbounded_channel();
+    app.link_ctx.registry.borrow_mut().set_ended_tx(ended_tx);
+    let emergency = async || {
+        #[cfg(feature = "kvm")]
+        if let Ok(kvm) = &app.kvm {
+            return kvm.emergency().await;
+        }
+        std::future::pending().await
+    };
+    loop {
+        tokio::select! {
+            () = unpaired.notified() => {
+                let _one_at_a_time = app.changing.lock().await;
+                // Turning images off ends them, but another device may keep it on.
+                #[cfg(feature = "clipboard")]
+                app.clipboard.end_transfers().await;
+                apply_settings(&app, &[], false).await;
+            }
+            Some((device, address)) = ended.recv() => {
+                // The other side announces itself, but maybe a firewall here stops that. Then only
+                // we can make the link, so we do the same a moment later.
+                let wait = 2 * CALL_AGAIN_AFTER;
+                tokio::task::spawn_local(link_again(Rc::clone(&app), device, Some(address), wait));
+            }
+            () = emergency() => {
+                #[cfg(feature = "kvm")]
+                after_emergency(&app).await;
+            }
+        }
+    }
+}

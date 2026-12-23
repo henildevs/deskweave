@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod app;
 pub mod changes;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
+mod control;
 pub mod daemon;
 #[cfg(all(target_os = "linux", any(feature = "notifications", feature = "icon")))]
 mod dbus;
@@ -22,6 +24,7 @@ pub mod link;
 mod login;
 #[cfg(feature = "mdns")]
 pub mod mdns;
+mod memory;
 pub mod netif;
 pub mod netwatch;
 #[cfg(feature = "notifications")]

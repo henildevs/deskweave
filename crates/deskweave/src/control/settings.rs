@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::rc::Rc;
+
+use deskweave_core::ipc::{self, ErrorCode, Response};
+use serde_json::{Value, json};
+
+use super::{missing, with_warning};
+use crate::app::{
+    AppState, change_section, current_targets, set_allowed, set_paused, switch_global,
+};
+use crate::changes;
+use crate::features::{self, Refusal};
+use crate::identity;
+use crate::netif;
+use crate::packet;
+
+/// The `status` command: this computer, its addresses, and what runs.
+pub fn status_command(req: &ipc::Request, app: &AppState) -> (Response, bool) {
+    let uptime_ms = u64::try_from(app.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let ranked = netif::rank(
+        app.adapters.borrow().clone(),
+        netif::default_iface().as_deref(),
+    );
+    let addresses = ranked.into_iter().map(|a| a.ip.to_string()).collect();
+    let announce_targets = current_targets(app).len();
+    let status = ipc::Status {
+        version: deskweave_core::VERSION.to_owned(),
+        pid: std::process::id(),
+        uptime_ms,
+        ipc: ipc::IPC_VERSION,
+        device_id: app.link_ctx.identity.device_id.clone(),
+        device_name: app.link_ctx.identity.device_name.clone(),
+        tcp_port: app.tcp_port,
+        udp_port: app.udp_port,
+        addresses,
+        #[cfg(feature = "mdns")]
+        mdns: app.mdns.borrow().is_some(),
+        #[cfg(not(feature = "mdns"))]
+        mdns: false,
+        paused: app.features.is_paused(),
+        announce_targets,
+        #[cfg(feature = "clipboard")]
+        clipboard: app.clipboard.summary(),
+        #[cfg(not(feature = "clipboard"))]
+        clipboard: ipc::ClipboardStatus {
+            sync: false,
+            images: false,
+            backend: "none".to_owned(),
+        },
+    };
+    let result = serde_json::to_value(status).expect("Status serialization cannot fail");
+    (ipc::ok(req.id, result), false)
+}
+
+/// The `feature` command: takes a feature from all devices, or turns a global one on or off.
+pub async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value, Refusal> {
+    let bad_args = |name| Refusal(ErrorCode::BadArgs, missing(name), None);
+    let id = req.args.get("id").and_then(Value::as_str);
+    let id = id.ok_or_else(|| bad_args("id"))?;
+    let on = req.args.get("on").and_then(Value::as_bool);
+    let on = on.ok_or_else(|| bad_args("on"))?;
+
+    let registry = &app.link_ctx.registry;
+    let global = features::find(id).ok().filter(|f| f.global);
+    let warning = if let Some(f) = global {
+        switch_global(app, f, on).await?
+    } else {
+        let ids = app.features.choose(id, on)?;
+        if on {
+            let msg = format!(
+                "each device has its own choice. To allow it for one, type:  \
+                 deskweave allow <device> {id}"
+            );
+            return Err(Refusal(ErrorCode::BadState, msg, None));
+        }
+        let devices = registry
+            .borrow()
+            .trust
+            .iter()
+            .map(|d| d.device_id.clone())
+            .collect::<Vec<_>>();
+        set_allowed(app, &devices, &ids, false).await?
+    };
+    let result = app.features.list(&registry.borrow().trust);
+    Ok(with_warning(result, warning))
+}
+
+/// The `settings` command: changes one setting of this computer if asked to, and returns them.
+pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let bad_args = |msg: String| Refusal(ErrorCode::BadArgs, msg, None);
+    if req.args.len() > 1 {
+        return Err(bad_args("change one setting per request".to_owned()));
+    }
+    let mut warning = None;
+    if let Some(on) = req.args.get("icon") {
+        let on = on.as_bool().ok_or_else(|| bad_args(missing("icon")))?;
+        warning = switch_global(app, features::find(features::ICON)?, on).await?;
+    } else if let Some(on) = req.args.get("startAtLogin") {
+        let on = on.as_bool();
+        let on = on.ok_or_else(|| bad_args(missing("startAtLogin")))?;
+        let refused = |e| Refusal(ErrorCode::BadState, e, Some("not_saved"));
+        app.login.set(on).map_err(refused)?;
+        app.link_ctx
+            .registry
+            .borrow()
+            .changes
+            .mark(changes::SETTINGS);
+    } else if let Some((what, value)) = req.args.iter().next() {
+        let text = value.as_str().unwrap_or_default().trim();
+        let section = match what.as_str() {
+            "name" if !text.is_empty() && packet::sanitize_name(text) == text => "deviceName",
+            "look" if identity::LOOKS.contains(&text) => "look",
+            "name" => {
+                let msg = "a name has 1 to 32 characters, and none of \" ' , ; : . ! ? ( ) [ ] < >";
+                return Err(bad_args(msg.to_owned()));
+            }
+            "look" => {
+                let looks = identity::LOOKS.join(", ");
+                return Err(bad_args(format!("'look' must be one of: {looks}")));
+            }
+            #[cfg(feature = "files")]
+            "folder" => "files",
+            _ => return Err(bad_args(format!("unknown setting '{what}'"))),
+        };
+        #[cfg(feature = "files")]
+        if section == "files" {
+            super::files::change_folder(app, value).await?;
+        }
+        if section != "files" {
+            change_section(app, section, true, &|config| {
+                let old = if section == "look" {
+                    &mut config.look
+                } else {
+                    &mut config.name
+                };
+                text.clone_into(old);
+                Ok(())
+            })
+            .await?;
+        }
+    }
+    let config = app.features.stored();
+    let name = &app.link_ctx.identity.device_name;
+    let mut settings = json!({
+        "name": name,
+        "look": config.look,
+        "folder": config.files.folder,
+        "startAtLogin": app.login.is_on(),
+        "icon": config.icon,
+        "paused": config.paused,
+    });
+    if config.name != *name {
+        settings["newName"] = json!(config.name);
+    }
+    #[cfg(all(feature = "icon", target_os = "linux"))]
+    if let Some(shown) = app.icon_shown.get().filter(|_| app.applied.borrow().icon) {
+        settings["iconShown"] = json!(shown);
+    }
+    Ok(with_warning(settings, warning))
+}
+
+/// The `pause` command.
+pub async fn pause_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<Value, Refusal> {
+    let on = req.args.get("on").and_then(Value::as_bool);
+    let on = on.ok_or_else(|| Refusal(ErrorCode::BadArgs, missing("on"), None))?;
+    let warning = set_paused(app, on).await?;
+    // Somebody may have changed it again while this waited.
+    let paused = app.features.is_paused();
+    Ok(with_warning(json!({ "paused": paused }), warning))
+}

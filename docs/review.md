@@ -105,7 +105,7 @@ The owner may also hold any PR, or ask to approve one personally.
 ## Parallel work
 
 - At most three lanes at once, chosen so that they touch different files. Shared hot spots are
-  `daemon.rs`, `config.rs`, the control commands and the capability lists. Merge one lane before
+  `daemon.rs`, `app.rs`, `control/mod.rs` and the capability lists. Merge one lane before
   another changes the same hot spot.
 - Each lane has its own `task/<plan>` branch and worktree.
 - Before a PR merges, it is updated with `main` and CI runs again.
