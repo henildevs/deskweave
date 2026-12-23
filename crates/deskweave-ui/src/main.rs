@@ -1183,6 +1183,10 @@ impl Desk {
                 let on = self.known().icon != Some(true);
                 self.set("settings", json!({ "icon": on }));
             }
+            Act::SwapControl => {
+                let on = self.known().swap_control != Some(true);
+                self.set("kvm", json!({ "swapControl": on }));
+            }
         }
     }
 
@@ -1848,6 +1852,13 @@ mod tests {
             ),
             (
                 &Open::Settings,
+                Act::SwapControl,
+                "",
+                "kvm",
+                json!({ "swapControl": true }),
+            ),
+            (
+                &Open::Settings,
                 Act::Folder,
                 "",
                 "files",
@@ -1869,6 +1880,15 @@ mod tests {
             assert_eq!(desk.tried, [(command, args)], "{act:?}");
             assert_eq!(wanted.try_recv().is_ok(), of == "restart");
         }
+    }
+
+    #[test]
+    fn what_is_on_is_turned_off() {
+        let mut desk = beside();
+        desk.open = Open::Settings;
+        desk.all["kvm"] = json!({ "receive": true, "swapControl": true });
+        desk.act(Act::SwapControl, "");
+        assert_eq!(desk.tried, [("kvm", json!({ "swapControl": false }))]);
     }
 
     #[test]

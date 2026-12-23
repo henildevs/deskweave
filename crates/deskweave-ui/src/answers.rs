@@ -430,6 +430,8 @@ pub fn known(all: &Value, now: u64) -> Known {
             .map_or(Theme::System, |i| THEMES[i]),
         at_login: settings["startAtLogin"].as_bool(),
         icon: settings["icon"].as_bool(),
+        // It is about the keys of a computer that controls this one.
+        swap_control: (kvm["swapControl"].as_bool()).filter(|_| kvm["receive"] == true),
         no_panel: settings["iconShown"] == false,
         paused: is_paused,
         pointer: match kvm["state"].as_str() {
@@ -866,6 +868,13 @@ mod tests {
         assert_eq!(known(&all, NOW).at_login, None);
         all["settings"]["startAtLogin"] = json!(false);
         assert_eq!(known(&all, NOW).at_login, Some(false));
+        for (said, shown) in [(Value::Null, None), (json!(true), Some(true))] {
+            all["kvm"]["swapControl"] = said;
+            all["kvm"]["receive"] = json!(true);
+            assert_eq!(known(&all, NOW).swap_control, shown);
+        }
+        all["kvm"]["receive"] = json!(false);
+        assert_eq!(known(&all, NOW).swap_control, None, "nobody controls it");
     }
 
     #[test]

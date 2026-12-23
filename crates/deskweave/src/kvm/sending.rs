@@ -57,8 +57,8 @@ pub(super) struct Sending {
     /// each try asks the user.
     pub(super) failed: bool,
     /// On a Mac nobody is asked, so it tries again by itself, but not before this.
-    #[cfg(target_os = "macos")]
-    pub(super) try_at: Option<Instant>,
+    #[cfg(any(target_os = "macos", test))]
+    try_at: Option<Instant>,
     watch: Watch,
     crossing: Crossing,
     locked: bool,
@@ -80,7 +80,7 @@ impl Sending {
             capture: Capture::none("send off"),
             opening: false,
             failed: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", test))]
             try_at: None,
             watch: Watch::default(),
             crossing: Crossing::new(CrossModifier::None),
@@ -92,6 +92,18 @@ impl Sending {
             last_end: Value::Null,
             taken_back: None,
         }
+    }
+
+    /// A capture that failed is tried again, at most once in this time.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn may_try(&mut self, now: Instant) -> bool {
+        const TRY_AGAIN: Duration = Duration::from_secs(2);
+        let may = self.failed && self.try_at.is_none_or(|at| now >= at);
+        if may {
+            self.failed = false;
+            self.try_at = Some(now + TRY_AGAIN);
+        }
+        may
     }
 
     pub fn is_driving(&self) -> bool {
@@ -830,6 +842,70 @@ mod tests {
         tokio::join!(service::run(rig.mgr, event_rx, ctl_rx, stop_rx, show), user);
     }
 
+    /// The clipboard of a Mac goes by this.
+    #[tokio::test]
+    async fn it_is_told_whether_this_computer_is_driven() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        let (_ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let mut driven = rig.mgr.driven.subscribe();
+        let tell = |event| assert!(event_tx.send(event).is_ok());
+        let ping = Packet::kvm(packet::TYPE_KVM_PING, 1, json!({}));
+        let device_id = PEER.to_owned();
+        let user = async {
+            tell(KvmEvent::IncomingPacket {
+                device_id: device_id.clone(),
+                packet: ping,
+            });
+            driven.changed().await.expect("open");
+            assert!(*driven.borrow_and_update());
+            tell(KvmEvent::LinkLost {
+                device_id,
+                may_control: false,
+            });
+            driven.changed().await.expect("open");
+            assert!(!*driven.borrow());
+            drop(stop_tx);
+        };
+        let pointer = service::Pointer::default();
+        tokio::join!(
+            service::run(rig.mgr, event_rx, ctl_rx, stop_rx, pointer),
+            user
+        );
+    }
+
+    /// Else the clipboard of a Mac would be looked at five times as often for nothing.
+    #[tokio::test]
+    async fn who_drives_another_computer_is_not_driven() {
+        let mut h = Home::new().await;
+        h.push(Edge::Right).await;
+        let driven = h.rig.mgr.driven.subscribe();
+        let (_ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let pointer = service::Pointer::default();
+        let user = async {
+            let packet = Packet::kvm(packet::TYPE_KVM_PING, 1, json!({}));
+            let device_id = PEER.to_owned();
+            assert!(
+                event_tx
+                    .send(KvmEvent::IncomingPacket { device_id, packet })
+                    .is_ok()
+            );
+            while pointer.borrow().0 != "driving" {
+                tokio::task::yield_now().await;
+            }
+            assert!(!*driven.borrow());
+            drop(stop_tx);
+        };
+        tokio::join!(
+            service::run(h.rig.mgr, event_rx, ctl_rx, stop_rx, pointer.clone()),
+            user
+        );
+    }
+
     #[tokio::test]
     async fn a_push_at_the_edge_starts_driving() {
         let mut h = Home::new().await;
@@ -1221,10 +1297,7 @@ mod tests {
 
         /// A Mac asks nobody and tries again by itself, but not again at once.
         fn tried_just_now(&mut self) {
-            #[cfg(target_os = "macos")]
-            {
-                self.rig.mgr.sending.try_at = Some(Instant::now() + Duration::from_secs(60));
-            }
+            self.rig.mgr.sending.try_at = Some(Instant::now() + Duration::from_secs(60));
         }
 
         fn assert_given_back(&mut self, case: &str, body: Value) {
@@ -1242,6 +1315,16 @@ mod tests {
         h.rig.mgr.shutdown().await;
         assert_eq!(h.rig.rec.take(), [key(false)], "but it lets the keys go");
         assert_eq!(h.rig.sent(), []);
+    }
+
+    /// Such as when macOS takes the permission away: then nobody drives this computer any more.
+    #[tokio::test]
+    async fn keys_that_cannot_be_let_go_end_the_driving() {
+        let mut h = Home::driven().await;
+        h.rig.rec.broken.set(true);
+        let silent = h.now + Duration::from_secs(4);
+        h.rig.mgr.tick(silent).await;
+        assert_eq!(h.state(), "home");
     }
 
     #[tokio::test]
@@ -1459,6 +1542,29 @@ mod tests {
     }
 
     // Each try can be a question to the user, who has just said no.
+    #[tokio::test]
+    async fn a_mac_tries_a_failed_capture_again_every_two_seconds() {
+        let mut h = Home::driven().await;
+        let sending = &mut h.rig.mgr.sending;
+        let start = Instant::now();
+        assert!(!sending.may_try(start), "nothing failed");
+        for (after, may) in [
+            (0, true),
+            (1900, false),
+            (2000, true),
+            (3900, false),
+            (4000, true),
+        ] {
+            sending.failed = true;
+            assert_eq!(
+                sending.may_try(start + Duration::from_millis(after)),
+                may,
+                "{after} ms"
+            );
+            assert_eq!(sending.failed, !may);
+        }
+    }
+
     #[tokio::test]
     async fn a_refused_capture_is_not_asked_for_again() {
         let mut h = Home::driven().await;

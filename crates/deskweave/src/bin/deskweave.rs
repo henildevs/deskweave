@@ -45,6 +45,8 @@ Commands:
   kvm                               Show how sharing the mouse and keyboard works now
   kvm place <device> <edge>         Say at which edge a computer is: left, right, top or bottom
   kvm unplace <device>              Take a computer away from its edge
+  kvm swap-control on|off           Control and Command (Super) change places in what another
+                                    computer types here
   features [--json]                 Show which devices may use what
   feature off <word>                Take a feature away from all devices
   feature on|off mdns               Turn finding devices by mDNS on or off
@@ -710,6 +712,9 @@ fn cmd_kvm(sock_path: &Path, change: Option<(&str, Value)>) -> ExitCode {
                 sess.len()
             );
             print_kvm_send(&result);
+            if result["swapControl"] == true {
+                println!("Control and Command (Super) change places in what comes from others");
+            }
             ExitCode::SUCCESS
         }
         _ => {
@@ -1334,6 +1339,10 @@ fn main() -> ExitCode {
             };
             sock_path().and_then(unplace).unwrap_or_else(|code| code)
         }
+        ["kvm", "swap-control", on @ ("on" | "off")] => match sock_path() {
+            Ok(p) => cmd_kvm(&p, Some(("swapControl", json!(*on == "on")))),
+            Err(code) => code,
+        },
         ["notifications"] => match sock_path() {
             Ok(p) => cmd_notifications(&p, None),
             Err(code) => code,

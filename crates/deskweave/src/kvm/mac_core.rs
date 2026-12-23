@@ -12,7 +12,7 @@ use super::capture::{Captured, Watch};
 use super::crossing::{Held, at_outer_edge, outward};
 use super::keys::KEY_CAPS_LOCK;
 use super::lane::{EventKind, ScrollAxis};
-use super::mac_events::{is_down, key_from_mac};
+use super::mac_events::{MediaKey, is_down, key_from_mac};
 use super::receiver::{Edge, ScreenRect};
 
 /// While driving, a daemon that takes nothing out of the queue for so long does not work any more.
@@ -34,8 +34,8 @@ const RIGHT_DRAGGED: u32 = 7;
 const KEY_DOWN: u32 = 10;
 const KEY_UP: u32 = 11;
 const FLAGS_CHANGED: u32 = 12;
-/// Volume, brightness and the like.
-const MEDIA: u32 = 14;
+/// Volume, brightness and the like, and much else (`NX_SYSDEFINED`).
+pub const MEDIA: u32 = 14;
 const SCROLL: u32 = 22;
 const OTHER_DOWN: u32 = 25;
 const OTHER_UP: u32 = 26;
@@ -51,6 +51,7 @@ pub struct Input {
     pub flags: u64,
     pub key: u16,
     pub repeat: bool,
+    pub media: Option<MediaKey>,
     /// 0 left, 1 right, 2 middle.
     pub button: i64,
     /// Down and to the right: points of a trackpad, else lines of a wheel.
@@ -112,6 +113,10 @@ fn button(number: i64) -> Thing {
     0x1_0000 + number.clamp(0, 0xFF) as u32
 }
 
+fn media(key: MediaKey) -> Thing {
+    0x2_0000 + u32::from(key.what)
+}
+
 enum What {
     Motion,
     Down(Thing, Option<EventKind>),
@@ -119,7 +124,8 @@ enum What {
     Up(Thing, Option<EventKind>),
     CapsLock,
     Scroll,
-    Media,
+    /// A media key that the other computer does not have, or no key at all.
+    NotOurs,
     Other,
 }
 
@@ -389,7 +395,7 @@ impl Core {
                 self.report_input([press(true), press(false)], now);
             }
             What::Scroll => self.report_input(scrolled(input), now),
-            What::Media => return true,
+            What::NotOurs => return true,
             // The sender repeats by itself.
             What::Repeat(_) | What::Other => {}
         }
@@ -435,7 +441,17 @@ fn what(input: &Input) -> What {
             None => What::Other,
         },
         SCROLL => What::Scroll,
-        MEDIA => What::Media,
+        MEDIA => {
+            let Some((key, code)) = input.media.and_then(|key| Some((key, key.code()?))) else {
+                return What::NotOurs;
+            };
+            let kind = |pressed| Some(EventKind::Key { code, pressed });
+            match key.down {
+                true if key.repeat => What::Repeat(media(key)),
+                true => What::Down(media(key), kind(true)),
+                false => What::Up(media(key), kind(false)),
+            }
+        }
         _ => What::Other,
     }
 }
@@ -514,6 +530,17 @@ mod tests {
         Input {
             flags: if is_down { 0x2_0002 } else { 0 },
             ..pressed(FLAGS_CHANGED, SHIFT)
+        }
+    }
+
+    fn volume_up(down: bool, repeat: bool) -> Input {
+        Input {
+            media: Some(MediaKey {
+                what: 0,
+                down,
+                repeat,
+            }),
+            ..pressed(MEDIA, 0)
         }
     }
 
@@ -646,7 +673,13 @@ mod tests {
             ..pressed(FLAGS_CHANGED, 0x3C)
         };
         assert_eq!(go(other_shift, true), [typed(54, false)]);
-        // Volume and the like stay here.
+        assert_eq!(go(volume_up(true, false), false), [typed(115, true)]);
+        assert_eq!(go(volume_up(true, true), false), [], "the sender repeats");
+        assert_eq!(go(volume_up(false, false), false), [typed(115, false)]);
+        // What the other computer does not know stays here: the key that ejects, and what is no key.
+        let mut eject = volume_up(true, false);
+        eject.media.as_mut().unwrap().what = 14;
+        assert_eq!(go(eject, true), []);
         assert_eq!(go(pressed(MEDIA, 0), true), []);
     }
 
@@ -708,6 +741,7 @@ mod tests {
         let mut core = driving();
         core.event(&pressed(KEY_DOWN, LETTER), now);
         core.event(&shift(true), now);
+        core.event(&volume_up(true, false), now);
         assert!(core.leave(now) && !core.leave(now), "once only");
         assert_eq!(core.tap(), Some(Tap::Keep));
         assert_eq!(said(&mut core), [], "what waited is not sent any more");
@@ -722,11 +756,27 @@ mod tests {
         let kept = Answer::default();
         assert_eq!(core.event(&repeat, now), kept);
         assert_eq!(core.event(&pressed(KEY_UP, LETTER), now), kept);
+        assert_eq!(core.event(&volume_up(false, false), now), kept);
         let last = Answer { wake: true, ..kept };
         assert_eq!(core.event(&shift(false), now), last);
         assert!(core.has_left(now) && !core.has_left(now));
         assert_eq!(core.tap(), Some(Tap::Moves));
         assert_eq!(said(&mut core), []);
+        // Each is known by itself.
+        let mut core = driving();
+        let mute = |down| {
+            let mut input = volume_up(down, false);
+            input.media.as_mut().unwrap().what = 7;
+            input
+        };
+        core.event(&volume_up(true, false), now);
+        core.event(&mute(true), now);
+        core.event(&pressed(LEFT_DOWN, 0), now);
+        core.leave(now);
+        assert_eq!(core.event(&volume_up(false, false), now), kept);
+        assert_eq!(core.event(&pressed(LEFT_UP, 0), now), kept);
+        assert!(!core.has_left(now), "mute is held");
+        assert_eq!(core.event(&mute(false), now), last);
         // Somebody who never lets go.
         let mut core = driving();
         core.event(&pressed(KEY_DOWN, LETTER), now);

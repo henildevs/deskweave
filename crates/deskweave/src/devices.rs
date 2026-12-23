@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
 use serde_json::{Value, json};
-use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
+use tokio::sync::{Notify, watch};
 
 use crate::changes::{self, Changes};
 use crate::features::{self, Features};
@@ -145,6 +145,8 @@ pub struct Registry {
     pub devices: HashMap<String, DeviceEntry>,
     pub trust: TrustStore,
     pub changes: Changes,
+    /// Whether another computer drives this one: the clipboard of a Mac is looked at more often then.
+    pub driven: watch::Sender<bool>,
     features: Rc<Features>,
     /// Told when a device is unpaired: maybe something needs to run no more.
     pub unpaired: Rc<Notify>,
@@ -220,6 +222,7 @@ impl Registry {
             #[cfg(feature = "notifications")]
             notifications: Notifications::new(changes.clone()),
             changes,
+            driven: watch::Sender::default(),
             features,
             unpaired: Rc::default(),
             pair_timer: Rc::default(),
