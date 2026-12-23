@@ -549,3 +549,313 @@ fn an_answer_that_is_not_from_the_service_opens_nothing() {
     thread::sleep(Duration::from_millis(300));
     assert!(!log.exists());
 }
+
+/// Files that another computer drags over the edge. These tests need a screen that can be controlled, so
+/// `scripts/desktop-tests.sh` runs them.
+#[cfg(feature = "drag")]
+mod dragged {
+    use super::*;
+    use common::desktop::Shown;
+
+    const HOVER: &str = "Let go to put them into Downloads.";
+
+    fn is_skipped() -> bool {
+        let is = std::env::var("DESKWEAVE_TEST_KVM").as_deref() != Ok("x11");
+        if is {
+            println!("skipped (requires DESKWEAVE_TEST_KVM=x11)");
+        }
+        is
+    }
+
+    /// `pause`: the least time between two drags that are shown, in ms.
+    fn start(desktop: &Desktop, allow: &'static [&'static str], pause: u32) -> DaemonGuard {
+        let mut options = options(desktop);
+        options.allow = allow;
+        options.env[1].1 = pause.to_string();
+        DaemonGuard::start(options)
+    }
+
+    fn pair(daemon: &DaemonGuard, id: &str) -> RawLinkPeer {
+        let peer = RawLinkPeer::connect_and_pair(daemon, &id.repeat(32), "St<b>udio\u{202e}");
+        wait_until("the screen can be controlled", || {
+            call(daemon, "kvm", json!({}))["backend"] == "x11"
+        });
+        peer
+    }
+
+    fn say(peer: &RawLinkPeer, packet_type: &str, body: serde_json::Value) {
+        let body = body.as_object().cloned().expect("a map");
+        peer.send(&Packet::new(packet_type, body));
+    }
+
+    fn enter(peer: &RawLinkPeer, route: u32, files: u32) {
+        let body = json!({ "route": route, "edge": "left", "files": files });
+        say(peer, packet::TYPE_KVM_ENTER, body);
+    }
+
+    /// They were let go here. `0`: none will come.
+    fn let_go(peer: &RawLinkPeer, route: u32, files: u32) {
+        let body = json!({ "route": route, "files": files });
+        say(peer, packet::TYPE_KVM_PING, body);
+    }
+
+    /// One of `files` empty files, which need no connection.
+    fn file(peer: &RawLinkPeer, name: &str, files: u32) {
+        let body = json!({ "filename": name, "numberOfFiles": files });
+        say(peer, packet::TYPE_SHARE, body);
+    }
+
+    /// Waits until this is the newest that is shown.
+    fn wait_for(desktop: &Desktop, title: &str, body: &str) -> Shown {
+        wait_until(&format!("{title}: {body}"), || {
+            let shown = desktop.shown();
+            shown
+                .last()
+                .is_some_and(|s| s.title == title && s.body == body)
+        });
+        desktop.shown().pop().expect("one")
+    }
+
+    /// The file manager of the test: the files that it is to show, and what lets it come to the front.
+    fn shown_files(desktop: &Desktop, press: impl FnOnce()) -> (Vec<String>, String) {
+        use zbus::export::futures_core::Stream;
+        let runtime = runtime();
+        let bus = runtime.block_on(connect(&desktop.address()));
+        let bus = bus.expect("the bus");
+        let mut calls = zbus::MessageStream::from(&bus);
+        let name = bus.request_name("org.freedesktop.FileManager1");
+        runtime.block_on(name).expect("the name");
+        press();
+        let call = async {
+            loop {
+                let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut calls).poll_next(cx));
+                let message = next.await.expect("open");
+                let message = message.expect("a message");
+                if message.header().member().is_some_and(|m| m == "ShowItems") {
+                    return message.body().deserialize().expect("files and a token");
+                }
+            }
+        };
+        let call = async { tokio::time::timeout(Duration::from_secs(10), call).await };
+        runtime.block_on(call).expect("nobody asked")
+    }
+
+    #[test]
+    fn dragged_files_have_one_pop_up_until_they_are_shown() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 3000);
+        let peer = pair(&daemon, "a");
+        enter(&peer, 1, 3);
+        let hover = wait_for(&desktop, "3 files from Stbudio", HOVER);
+        assert!(hover.actions.is_empty());
+        let_go(&peer, 1, 3);
+        // It says so by itself when they need long.
+        wait_for(&desktop, "3 files from Stbudio", "On the way to Downloads.");
+        for name in ["a b.txt", "2", "3"] {
+            file(&peer, name, 3);
+        }
+        let end = wait_for(&desktop, "3 files are in Downloads", "From Stbudio.");
+        assert_eq!(end.actions, ["show", "Show in folder"]);
+        let shown = desktop.shown();
+        assert_eq!(shown.len(), 3, "{shown:?}");
+        assert!(shown.iter().all(|s| s.id == hover.id), "{shown:?}");
+        // Going home changes nothing any more.
+        say(&peer, packet::TYPE_KVM_LEAVE, json!({ "route": 1 }));
+
+        let (files, token) = shown_files(&desktop, || {
+            wait_until("the press counts", || {
+                desktop.token(end.id, "front");
+                desktop.press(end.id, "show");
+                desktop.closed() == [end.id]
+            });
+        });
+        let folder = daemon.tmp.path().join("Downloads");
+        let at = |name: &str| format!("file://{}/{name}", folder.display());
+        assert_eq!(files, ["a%20b.txt", "2", "3"].map(at));
+        assert_eq!(token, "front");
+    }
+
+    #[test]
+    fn dragged_files_are_not_told_again_by_a_new_icon() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let peer = pair(&daemon, "a");
+        enter(&peer, 1, 1);
+        let_go(&peer, 1, 1);
+        file(&peer, "a", 1);
+        let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+        let icon = |on: bool| call(&daemon, "settings", json!({ "icon": on }));
+        icon(false);
+        wait_until("it goes with the icon", || desktop.closed() == [end.id]);
+        wait_until("the icon has left", || desktop.connections() == 1);
+        let before = desktop.shown().len();
+        icon(true);
+        wait_until("the icon is back", || desktop.connections() == 2);
+        enter(&peer, 2, 2);
+        wait_for(&desktop, "2 files from Stbudio", HOVER);
+        assert_eq!(desktop.shown().len(), before + 1);
+    }
+
+    #[test]
+    fn dragged_files_and_a_slow_disk_that_says_the_folder_late() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let mut options = options(&desktop);
+        options.allow = &["files", "be-controlled"];
+        options
+            .env
+            .push(("DESKWEAVE_DISK_DELAY_MS", "1000".to_owned()));
+        let daemon = DaemonGuard::start(options);
+        let peer = pair(&daemon, "a");
+        enter(&peer, 1, 2);
+        thread::sleep(A_MOMENT);
+        enter(&peer, 2, 3);
+        wait_for(&desktop, "3 files from Stbudio", HOVER);
+        assert_eq!(desktop.shown().len(), 1, "the first one was over");
+    }
+
+    #[test]
+    fn dragged_files_that_do_not_arrive_say_why() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let peer = pair(&daemon, "a");
+        // The end comes before the desktop has said the number of the pop-up.
+        desktop.during(During::Wait(Duration::from_secs(1)));
+        enter(&peer, 1, 2);
+        let hover = wait_for(&desktop, "2 files from Stbudio", HOVER);
+        let_go(&peer, 1, 2);
+        file(&peer, "a", 2);
+        // The second one cannot be fetched: it has no port.
+        let mut packet = Packet::ping(None);
+        packet.packet_type = packet::TYPE_SHARE.to_owned();
+        let body = json!({ "filename": "b", "numberOfFiles": 2 });
+        packet.body = body.as_object().cloned().expect("a map");
+        packet.payload_size = Some(5);
+        peer.send(&packet);
+        let why = "From Stbudio. Something went wrong on the way.";
+        let end = wait_for(&desktop, "Only 1 of 2 files arrived", why);
+        assert_eq!(end.id, hover.id);
+        assert_eq!(
+            end.actions,
+            ["show", "Show in folder"],
+            "the one that is here"
+        );
+    }
+
+    #[test]
+    fn dragged_files_that_never_come_leave_no_pop_up() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let mut peer = pair(&daemon, "a");
+        for (n, case) in (1..).zip(["escape", "leave", "late", "stopped", "silent", "link"]) {
+            if case == "late" {
+                // It is over before the desktop has said the number of the pop-up.
+                desktop.during(During::Wait(Duration::from_secs(1)));
+            }
+            enter(&peer, n, n + 1);
+            let shown = wait_for(&desktop, &format!("{} files from Stbudio", n + 1), HOVER);
+            match case {
+                "escape" => let_go(&peer, n, 0),
+                "leave" | "late" => say(&peer, packet::TYPE_KVM_LEAVE, json!({ "route": n })),
+                // The user stops the transfer.
+                "stopped" => {
+                    let_go(&peer, n, 4);
+                    file(&peer, "a", 4);
+                    wait_until("it is stopped", || {
+                        let list = call(&daemon, "files", json!({}));
+                        let id = list["transfers"][0]["id"].clone();
+                        let args = json!({ "cancel": id });
+                        let args = args.as_object().cloned().expect("a map");
+                        daemon.ipc_call("files", args).ok
+                    });
+                }
+                // The other computer said that they are let go, and then nothing.
+                "silent" => let_go(&peer, n, 5),
+                _ => peer.hang_up(),
+            }
+            let begin = Instant::now();
+            while !desktop.closed().contains(&shown.id) {
+                assert!(begin.elapsed() < Duration::from_secs(30), "{case} stays");
+                thread::sleep(Duration::from_millis(20));
+            }
+            let closed = desktop
+                .closed()
+                .iter()
+                .filter(|id| **id == shown.id)
+                .count();
+            assert_eq!(closed, 1, "{case}");
+        }
+    }
+
+    #[test]
+    fn dragged_files_of_a_device_without_the_right_show_nothing() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["be-controlled"], 100);
+        // It may control this computer, but not send files here.
+        let no_files = pair(&daemon, "a");
+        enter(&no_files, 1, 5);
+        let_go(&no_files, 1, 5);
+        // And this one the other way round.
+        let mut no_mouse = pair(&daemon, "b");
+        no_mouse.choose(&daemon, "deny", &["be-controlled"]);
+        no_mouse.choose(&daemon, "allow", &["files"]);
+        enter(&no_mouse, 1, 6);
+        let_go(&no_mouse, 1, 6);
+        file(&no_mouse, "a", 1);
+        wait_until("the file is here", || {
+            call(&daemon, "files", json!({}))["transfers"][0]["state"] == "done"
+        });
+        // With both rights the next one is shown, and nothing was before it.
+        no_mouse.choose(&daemon, "allow", &["be-controlled"]);
+        enter(&no_mouse, 1, 7);
+        wait_for(&desktop, "7 files from Stbudio", HOVER);
+        let shown = desktop.shown();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+    }
+
+    #[test]
+    fn dragged_files_cannot_fill_the_screen() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 3000);
+        let peer = pair(&daemon, "a");
+        let begin = Instant::now();
+        for route in 1..=100 {
+            enter(&peer, route, 2);
+            let_go(&peer, route, 1);
+            file(&peer, "a", 1);
+            say(&peer, packet::TYPE_KVM_LEAVE, json!({ "route": route }));
+            thread::sleep(Duration::from_millis(10));
+        }
+        enter(&peer, 101, 7);
+        wait_for(&desktop, "7 files from Stbudio", HOVER);
+        let drags = 1 + begin.elapsed().as_millis() / 3000;
+        let shown = desktop.shown().len();
+        assert!(
+            shown as u128 <= 3 * drags,
+            "{shown} in {:?}",
+            begin.elapsed()
+        );
+        let ids = desktop.shown().iter().map(|s| s.id).max();
+        assert!(u128::from(ids.expect("one")) <= drags, "one for each");
+    }
+}

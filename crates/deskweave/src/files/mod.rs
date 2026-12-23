@@ -115,8 +115,8 @@ struct Device {
     _worker: Task<()>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Progress {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
     Waiting,
     Running,
     Done,
@@ -151,6 +151,25 @@ struct Received {
     bytes: u64,
     /// The sender did not know the size, so nobody can say whether the file is complete.
     size_unknown: bool,
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "icon", feature = "drag")),
+        expect(dead_code)
+    )]
+    is_folder: bool,
+}
+
+/// What became of files that were dragged over the edge.
+#[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+pub struct Dropped {
+    pub transfer: u64,
+    pub progress: Progress,
+    pub error: Option<Reason>,
+    /// How many the sender has said, and how many are here.
+    pub files: u64,
+    pub done: u64,
+    /// Those that are here, or the last ones of many, and whether one of them is a folder.
+    pub paths: Vec<PathBuf>,
+    pub has_folder: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,6 +227,9 @@ struct Transfer {
     direction: Direction,
     /// Unix time in ms.
     at: i64,
+    /// The same moment, for a clock that nobody sets.
+    #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+    begin: Instant,
     progress: Progress,
     error: Option<Reason>,
     what: What,
@@ -241,6 +263,8 @@ impl State {
             device: device.to_owned(),
             direction,
             at: packet::now_millis(),
+            #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+            begin: Instant::now(),
             progress,
             error: None,
             what,
@@ -813,6 +837,7 @@ impl Files {
                 path: path?,
                 bytes: 0,
                 size_unknown: false,
+                is_folder: false,
             });
         }
 
@@ -869,6 +894,7 @@ impl Files {
             path,
             bytes,
             size_unknown: entry.size.is_none() && !is_folder,
+            is_folder,
         })
     }
 
@@ -976,6 +1002,50 @@ impl Files {
         let active = state.transfers.iter().filter(|t| t.progress.is_active());
         let about = |t: &Transfer| (t.id, t.device.clone(), t.direction == In);
         active.map(about).collect()
+    }
+
+    /// The files that this device began to send first after `begin`, and before `end`. `known`: it is this
+    /// transfer.
+    #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+    pub fn dropped(
+        &self,
+        device: &str,
+        begin: Instant,
+        end: Option<Instant>,
+        known: Option<u64>,
+    ) -> Option<Dropped> {
+        let mut state = self.state.borrow_mut();
+        state.end_overdue(self.batch_gap);
+        let is_it = |t: &&Transfer| match known {
+            Some(id) => t.id == id,
+            None => {
+                let in_time = t.begin >= begin && end.is_none_or(|end| t.begin <= end);
+                t.direction == In && t.device == device && in_time
+            }
+        };
+        // Those that have ended are behind the others.
+        let found = state.transfers.iter().filter(is_it);
+        let found = found.filter_map(|t| match &t.what {
+            What::Files(batch) => Some((t, batch)),
+            _ => None,
+        });
+        let (t, batch) = found.min_by_key(|(t, _)| t.id)?;
+        Some(Dropped {
+            transfer: t.id,
+            progress: t.progress,
+            error: t.error.clone(),
+            files: batch.files,
+            done: batch.files_done,
+            paths: batch.received.iter().map(|r| r.path.clone()).collect(),
+            has_folder: batch.received.iter().any(|r| r.is_folder),
+        })
+    }
+
+    /// Where received files go now. It asks the disk.
+    #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+    pub async fn receive_folder(&self) -> Option<PathBuf> {
+        let chosen = self.folder.borrow().clone();
+        disk::run(None, move || disk::folder(&chosen)).await.ok()
     }
 
     /// The newest received text, if it is still in the list.

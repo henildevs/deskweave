@@ -29,6 +29,8 @@ pub struct KvmService {
     task: RefCell<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
     emergency: Rc<Notify>,
     pub pointer: Pointer,
+    #[cfg(feature = "drag")]
+    pub news: Rc<RefCell<super::news::News>>,
 }
 
 /// Where the pointer is, as in the status: "home", or with the other device "driving" or "driven".
@@ -59,6 +61,8 @@ impl KvmService {
                 tokio::task::spawn_local(crate::notify::linux::say_where(name.to_owned()));
             }));
         }
+        #[cfg(feature = "drag")]
+        let news = Rc::clone(&mgr.news);
         let pointer = Rc::new(RefCell::new(("home", None)));
         let show = Rc::clone(&pointer);
         let task = tokio::task::spawn_local(async move {
@@ -70,6 +74,8 @@ impl KvmService {
             task: RefCell::new(Some((stop_tx, task))),
             emergency,
             pointer,
+            #[cfg(feature = "drag")]
+            news,
         }
     }
 

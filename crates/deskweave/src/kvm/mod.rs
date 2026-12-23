@@ -17,6 +17,8 @@ mod mac_events;
 pub mod macos;
 #[cfg(target_os = "macos")]
 mod macos_capture;
+#[cfg(feature = "drag")]
+pub mod news;
 pub mod receiver;
 pub mod sending;
 pub mod service;
@@ -31,6 +33,8 @@ pub mod x11;
 #[cfg(target_os = "linux")]
 pub mod x11_capture;
 
+#[cfg(feature = "drag")]
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::rc::Rc;
@@ -410,6 +414,8 @@ pub struct KvmManager {
     pub on_first_crossing: Option<FirstCrossing>,
     #[cfg(feature = "drag")]
     pub files: Option<carry::Files>,
+    #[cfg(feature = "drag")]
+    pub news: Rc<RefCell<news::News>>,
 }
 
 impl KvmManager {
@@ -431,6 +437,8 @@ impl KvmManager {
             on_first_crossing: None,
             #[cfg(feature = "drag")]
             files: None,
+            #[cfg(feature = "drag")]
+            news: Rc::default(),
         }
     }
 
@@ -483,7 +491,7 @@ impl KvmManager {
             #[cfg(feature = "drag")]
             KvmCtl::DragAnswered(answer) => self.on_drag_answered(answer, Instant::now()).await,
             #[cfg(feature = "drag")]
-            KvmCtl::DropRefused(device, reason) => self.say_why(Some(&device), &reason),
+            KvmCtl::DropRefused(device, reason) => self.on_drop_refused(&device, &reason),
         }
         if !(self.opening && self.receive || self.sending.opening) {
             for reply in std::mem::take(&mut self.waiting) {
@@ -718,6 +726,11 @@ impl KvmManager {
                     return;
                 };
                 self.backend.clear_scroll();
+                #[cfg(feature = "drag")]
+                {
+                    let files = pkt.body.get("files").and_then(Value::as_u64);
+                    self.news.borrow_mut().entered(device_id, files, now);
+                }
                 let port = peer.lane.as_ref().map_or(0, |_| self.lane_port);
                 let body = json!({ "lanePort": port });
                 self.send_tls(device_id, Packet::kvm(packet::TYPE_KVM_LANE, route, body));
@@ -768,6 +781,11 @@ impl KvmManager {
             }
             // Only while it drives us: without an answer it goes home.
             packet::TYPE_KVM_PING if peer.receiver.active_route() == Some(route) => {
+                #[cfg(feature = "drag")]
+                if let Some(files) = pkt.body.get("files").and_then(Value::as_u64) {
+                    self.news.borrow_mut().let_go(device_id, files, now);
+                    self.mark();
+                }
                 let pong = Packet::kvm(packet::TYPE_KVM_PONG, route, json!({}));
                 self.send_tls(device_id, pong);
                 return;
