@@ -268,6 +268,8 @@ Sending:
 - Exactly `payloadSize` bytes are sent. If the file became shorter, or the transfer is stopped, the
   connection closes without a `close_notify`, so the receiver deletes its part.
 - An empty file is a packet without `payloadSize` and without a connection.
+- Files that were dragged over the edge are sent the same way, when the button is let go. The other
+  computer hears nothing of them before that, and nothing of the button that is held.
 
 ### Folder packets (`deskweave.files.folder`)
 

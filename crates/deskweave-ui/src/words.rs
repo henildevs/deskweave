@@ -372,6 +372,8 @@ pub fn choice(
         "clipboard" => ("Clipboard", "Copy on one, paste on the other"),
         "files" => ("Files", "Send and receive"),
         "files without folders" => ("Files", "Send and receive, no folders"),
+        "drag" => ("Files over the edge", "Drag them there and let go"),
+        "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
         "be-controlled" if on => ("Its own mouse", "It can control this computer"),
         "be-controlled" => ("Its own mouse", "Let it control this computer"),
         "notifications" => ("Notifications", "See them on this computer"),
@@ -524,6 +526,30 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "not_got" => (
             "The files could not be fetched",
             concat!("A firewall on the other computer may block ", name!(), "."),
+        ),
+        "too_many" => (
+            "Too many at once",
+            "Send fewer files, or a folder, or wait for those on their way.",
+        ),
+        "drag_keys" => (
+            "A key was held",
+            "Files go over the edge only without Shift, Control, Option and Command.",
+        ),
+        "drag_cross_key" => (
+            "Files cannot go over the edge",
+            "You have to hold a key to go over it, and files cannot be dragged with a key held.",
+        ),
+        "drag_no_file" => (
+            "Only files can go over the edge",
+            "Save it as a file first, then drag that.",
+        ),
+        "drag_no_end" => (
+            "The files stayed here",
+            "The program they are in did not let go of them. Try again.",
+        ),
+        "drag_off" => (
+            "It gets no dragged files now",
+            "Turn on “Files over the edge” for it.",
         ),
         "left_out" => ("Some files were left out", ""),
         "peer_refused" => ("It was refused there", "Allow it there too."),

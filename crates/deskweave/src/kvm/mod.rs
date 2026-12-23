@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 pub mod capture;
+#[cfg(feature = "drag")]
+pub mod carry;
 pub mod crossing;
 pub mod drive;
 pub mod keys;
 pub mod lane;
 #[cfg(any(target_os = "macos", test))]
 mod mac_core;
+#[cfg(all(feature = "drag", target_os = "macos"))]
+mod mac_drag;
 #[cfg(any(target_os = "macos", test))]
 mod mac_events;
 #[cfg(target_os = "macos")]
@@ -74,6 +78,12 @@ pub enum KvmCtl {
     /// The same for the capture.
     CaptureOpened(Capture),
     CaptureFailed(Reason),
+    /// What became of the drag that pushed at an edge.
+    #[cfg(feature = "drag")]
+    DragAnswered(Result<carry::Taken, Reason>),
+    /// The files that were dropped cannot go to this device.
+    #[cfg(feature = "drag")]
+    DropRefused(String, Reason),
 }
 
 pub fn bind_lane_socket() -> std::io::Result<(Rc<UdpSocket>, u16)> {
@@ -398,6 +408,8 @@ pub struct KvmManager {
     pub emergency: Rc<Notify>,
     /// Called once, with the ID of the first device that lets this computer drive it.
     pub on_first_crossing: Option<FirstCrossing>,
+    #[cfg(feature = "drag")]
+    pub files: Option<carry::Files>,
 }
 
 impl KvmManager {
@@ -417,6 +429,8 @@ impl KvmManager {
             driven: watch::Sender::default(),
             emergency: Rc::new(Notify::new()),
             on_first_crossing: None,
+            #[cfg(feature = "drag")]
+            files: None,
         }
     }
 
@@ -466,6 +480,10 @@ impl KvmManager {
             KvmCtl::BackendOpened(backend) => self.on_backend_opened(backend).await,
             KvmCtl::CaptureOpened(capture) => self.on_capture_opened(capture).await,
             KvmCtl::CaptureFailed(reason) => self.capture_failed(reason).await,
+            #[cfg(feature = "drag")]
+            KvmCtl::DragAnswered(answer) => self.on_drag_answered(answer, Instant::now()).await,
+            #[cfg(feature = "drag")]
+            KvmCtl::DropRefused(device, reason) => self.say_why(Some(&device), &reason),
         }
         if !(self.opening && self.receive || self.sending.opening) {
             for reply in std::mem::take(&mut self.waiting) {

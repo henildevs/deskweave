@@ -31,6 +31,7 @@ Commands:
        The words, for this computer's side:
          clipboard      share copied text and images, both ways
          files          send it files, folders and links, and receive them
+         drag           send it files by dragging them over the edge (from a Mac)
          control        use this mouse and keyboard on it
          be-controlled  let it control the mouse and keyboard here
   deny <device> <word>...           Take it away
@@ -617,6 +618,9 @@ fn cmd_choice(
                 what_to_do_there(&entry, w.word)
             );
         }
+        if w.word == "drag" && !allowed(&entry).any(|(w, _)| w.word == "control") {
+            println!("    Only a pointer can take them there. Allow control, too.");
+        }
         if w.word == "control" {
             let kvm = call_daemon(sock_path, "kvm", Map::new()).unwrap_or_default();
             let mut places = kvm["neighbours"].as_object().into_iter().flatten();
@@ -644,6 +648,7 @@ fn what_to_do_there(dev: &Value, word: &str) -> String {
         _ if PHONES.contains(&text(dev, "type")) => return "Allow it there too.".to_owned(),
         "control" => "be-controlled",
         "be-controlled" => "control",
+        "drag" => "files",
         same => same,
     };
     format!(
@@ -1606,7 +1611,7 @@ mod tests {
             all.extend(features::global().map(|id| json!({ "id": id, "state": "on" })));
             json!({ "features": all, "choices": [] })
         };
-        let words = ["clipboard", "files", "control", "be-controlled"];
+        let words = ["clipboard", "files", "drag", "control", "be-controlled"];
         let both = ["clipboard", "clipboard-images", "kvm-send"];
         let devices = [
             device("Kitchen laptop", &words, &both[..1]),
@@ -1617,6 +1622,7 @@ mod tests {
             who_may(&list(&[]), &devices).expect("lines"),
             "clipboard     Kitchen laptop (without clipboard-images), MacBook\n\
              files         (off)\n\
+             drag          (off)\n\
              control       MacBook\n\
              be-controlled (off)\n\
              mdns          (on)\n\
@@ -1625,12 +1631,13 @@ mod tests {
         );
         // An administrator looks here whether a lock works.
         let mut locked = list(&["clipboard", "files-send", "notifications-receive"]);
-        locked["features"][5]["state"] = json!("not-built");
+        locked["features"][6]["state"] = json!("not-built");
         let locked = who_may(&locked, &devices[..1]).expect("lines");
         assert_eq!(
             locked,
             "clipboard     (locked off)\n\
              files         (off); files-send is locked off\n\
+             drag          (off)\n\
              control       (off)\n\
              be-controlled (not built in)\n\
              notifications (locked off)\n\

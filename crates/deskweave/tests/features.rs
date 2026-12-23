@@ -61,8 +61,8 @@ fn bad_requests_change_nothing() {
         (ok, text.as_str()),
         (
             false,
-            "error: unknown feature 'nope'; there are: clipboard, files, control, be-controlled, \
-             notifications"
+            "error: unknown feature 'nope'; there are: clipboard, files, drag, control, \
+             be-controlled, notifications"
         )
     );
 }

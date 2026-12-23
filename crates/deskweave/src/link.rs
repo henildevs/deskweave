@@ -771,7 +771,9 @@ mod tests {
                 .map(|l| l.tx.clone());
             let link = link.expect("a link");
             for expected in [files, &[]] {
-                let types = FEATURES.iter().flat_map(|f| f.outgoing);
+                // `files-drag` sends the same as `files-send`.
+                let features = FEATURES.iter().filter(|f| f.id != "files-drag");
+                let types = features.flat_map(|f| f.outgoing);
                 for packet_type in types.chain(&["something.new", packet::TYPE_PING]) {
                     let packet = Packet::new(*packet_type, serde_json::Map::new());
                     assert!(link.send(LinkMsg::Send(packet)).is_ok());

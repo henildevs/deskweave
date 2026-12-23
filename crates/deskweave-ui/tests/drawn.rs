@@ -524,6 +524,10 @@ fn every_text_can_be_read(theme: Theme) {
                     }
                 }
             }
+            // Of its letters only the tips are above the end of the window.
+            if c.h - r.y < 4.0 {
+                continue;
+            }
             // What lies below the visible part of the side.
             let Some((back, _)) = behind.into_iter().max_by_key(|b| b.1) else {
                 continue;
@@ -863,7 +867,7 @@ fn the_keyboard_reaches_everything() {
             .window()
             .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
     };
-    for i in 0..13 + 14 + 14 + 6 {
+    for i in 0..13 + 14 + 14 + 7 {
         press(Key::Tab);
         // "Send" goes away when it is pressed, so the Tab key begins again after it. So does the one for a folder.
         if !(13..26).contains(&i) && !(27..41).contains(&i) {
@@ -888,6 +892,7 @@ fn the_keyboard_reaches_everything() {
         "Choice control off",
         "Choice clipboard off",
         "Choice files off",
+        "Choice drag on",
         "Choice be-controlled on",
     ];
     assert_eq!(heard.take()[..expected.len()], expected);

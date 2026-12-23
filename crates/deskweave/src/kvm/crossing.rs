@@ -94,6 +94,11 @@ impl Crossing {
         }
     }
 
+    #[cfg(feature = "drag")]
+    pub fn needs_key(&self) -> bool {
+        self.modifier != CrossModifier::None
+    }
+
     /// The pointer came to this computer: back home, or driven here from the other one. `edge` is
     /// the edge it came through, `None` if it did not use one (a hotkey, a lost link).
     pub fn arrived(&mut self, edge: Option<Edge>, now: Instant) {
