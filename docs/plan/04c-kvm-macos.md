@@ -66,8 +66,9 @@ not depend on that one: it looks where the pointer really is. The owner's try by
 ### Who does what
 
 - **There is one tap at a time, and each has a thread of its own**, which only runs a run loop with this
-  tap in it. It has no commands and no state of its own. To end both: invalidate the tap, then
-  `CFRunLoopWakeUp`. A loop without a source ends by itself, so nothing has to keep it alive.
+  tap in it. It has no commands and no state of its own. To end both: turn the tap off,
+  invalidate its source and wake the loop. A loop without a source ends by itself, and then its thread
+  invalidates the tap, when no callback can run any more.
 - **The daemon's thread does everything else, in order:** creating and destroying taps, disconnecting,
   warping, hiding, showing, connecting. No request between threads, so no late start and no answer to
   wait for.

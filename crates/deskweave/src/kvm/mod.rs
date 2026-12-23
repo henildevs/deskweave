@@ -55,11 +55,10 @@ use self::sending::Sending;
 /// Most events in one `deskweave.kvm.events` packet. A TLS line has room for many thousands, and
 /// injecting them all would hold up everything else the daemon does.
 const MAX_EVENTS_PER_TLS_PACKET: usize = 256;
-/// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 /// After a capture of a Mac failed.
 #[cfg(target_os = "macos")]
 const TRY_AGAIN: Duration = Duration::from_secs(2);
-
+/// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
 /// Requests to the task that owns the [`KvmManager`].
@@ -618,6 +617,9 @@ impl KvmManager {
         };
         self.peers.insert(device_id, peer);
         self.update_capture().await;
+        // Without a window nobody asks.
+        #[cfg(target_os = "macos")]
+        self.look_for_permission().await;
     }
 
     /// The device is not connected or not paired any more.

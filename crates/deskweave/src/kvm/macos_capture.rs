@@ -18,7 +18,8 @@ use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::mach_port::{CFMachPort, CFMachPortInvalidate, CFMachPortRef};
 use core_foundation::runloop::{
-    CFRunLoop, CFRunLoopSource, CFRunLoopSourceInvalidate, CFRunLoopWakeUp, kCFRunLoopDefaultMode,
+    CFRunLoop, CFRunLoopSource, CFRunLoopSourceInvalidate, CFRunLoopSourceIsValid, CFRunLoopWakeUp,
+    kCFRunLoopDefaultMode,
 };
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
@@ -137,8 +138,14 @@ impl EventTap {
         }
         // SAFETY: it is not null, and ours.
         let port = unsafe { CFMachPort::wrap_under_create_rule(port) };
-        let source = port.create_runloop_source(0);
-        let source = source.map_err(|()| Reason::new("not_possible", "no source for the tap"))?;
+        // Else the system goes on waiting for an answer of the tap.
+        // SAFETY: the port is alive, and no loop has it.
+        let give_up =
+            |port: &CFMachPort| unsafe { CFMachPortInvalidate(port.as_concrete_TypeRef()) };
+        let source = port.create_runloop_source(0).map_err(|()| {
+            give_up(&port);
+            Reason::new("not_possible", "no source for the tap")
+        })?;
         let tap = Self {
             kind,
             port,
@@ -160,13 +167,20 @@ impl EventTap {
                 let _ = run_loop.set(here.clone());
                 // SAFETY: a constant of the framework.
                 here.add_source(&source, unsafe { kCFRunLoopDefaultMode });
-                CFRunLoop::run_current();
+                // It may have become invalid while it was added, and the loop would wait for it.
+                // SAFETY: the source is alive.
+                if unsafe { CFRunLoopSourceIsValid(source.as_concrete_TypeRef()) } != 0 {
+                    CFRunLoop::run_current();
+                }
                 // Here, where no callback can run any more: what the system does with the tap after
                 // a callback is not documented.
                 // SAFETY: the port is alive.
                 unsafe { CFMachPortInvalidate(port.as_concrete_TypeRef()) };
             })
-            .map_err(|e| Reason::from(e.to_string()))?;
+            .map_err(|e| {
+                give_up(&tap.port);
+                Reason::from(e.to_string())
+            })?;
         Ok(tap)
     }
 
