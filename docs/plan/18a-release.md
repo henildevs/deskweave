@@ -33,8 +33,8 @@ Three downloads. Their names are the same in every release, so a link to the new
 
 - Opening the window starts Weave, as today. "When you log in" in its settings starts it with the computer. Nothing tells of a new version (20); the
   page says how to follow the releases.
-- **Where a double click does not do it,** the page names the command: `sudo apt install ./<file>`, `sudo dnf install ./<file>`, `sudo apt remove
-  deskweave`. Which system needs it is found out by hand, see "Tests": reports say that the App Center of Ubuntu 24.04 neither replaces nor removes
+- **Where a double click does not do it,** the page names the command: `sudo apt install ./<file>`, `sudo dnf install ./<file>`, `sudo zypper install ./<file>`,
+  and for removing `sudo apt`, `dnf` or `zypper remove deskweave`. Which system needs it is found out by hand, see "Tests": reports say that the App Center of Ubuntu 24.04 neither replaces nor removes
   such a package, and that 22.04 may open it as an archive.
 - **After an update on Linux the old daemon goes on running,** so no transfer breaks off. The new window says "Another version of Weave still runs",
   with the button "Start again". That exists already. If the old window is still open, the new one only brings that one to the front, so it has to be
@@ -85,12 +85,13 @@ for the packages read it there. A test fails if "Deskweave" or "Weave" is typed 
 text: `# Made by Deskweave` in the entries of the file managers (we find our own by it), the folder `/Library/Application Support/Deskweave` of the
 policy, the names of the fonts inside the program. For those who test today: their builds are 0.1.0 too, so the new window does not notice an old
 daemon, and they quit the old one before installing; `mac-app.sh` also removes an older `Deskweave.app`, and "When you log in" has to be turned on
-once more on a Mac, because the path is another one.
+once more on both systems, because the path is another one: else the old copy goes on starting at each login while the switch
+shows "off".
 
 ## How it is built and signed
 
-**Who starts it.** Somebody with write access presses "Run workflow" on GitHub. **Only the owner can publish:** the last job waits for his "Approve".
-Not approving is the rehearsal: everything is built and tested, and nothing is public. The new `.github/workflows/release.yml`:
+**Who starts it.** Somebody with write access presses "Run workflow" on GitHub. **Only the owner can publish:** the last job waits for their "Approve".
+"Reject" makes it a rehearsal: everything is built and tested, and nothing is public. Without an answer it would hold up the next release for 30 days. The new `.github/workflows/release.yml`:
 
 | Job | What it does | May |
 |---|---|---|
@@ -146,7 +147,7 @@ nightly:** no nightly compiler, and no builds of `main` among the releases.
   beside the files, as the GPL asks, and `Cargo.lock` names the exact version of each library.
 - **Made with `dpkg-deb` and `rpmbuild`,** which GitHub's Ubuntu has already, from one folder and a short text for each. Other tools would have to be
   built and trusted. The packages have no signature of their own, as that needs a key; openSUSE may ask about it.
-- **One script in both,** before removing and not before an update: it ends the window and the daemon, of all users. A program that can use the mouse
+- **The same lines in both,** before removing and not before an update, each with its own condition (`dpkg` says `remove`, `rpm` says 0): it ends the window and the daemon, of all users. A program that can use the mouse
   must not go on after somebody removed it. It goes by `/proc/*/exe`, which must be `/usr/bin/deskweaved` or `/usr/bin/deskweave-ui`; after an update
   "(deleted)" stands behind it. By name it would end somebody's own copy, and a small Debian has no `pkill`. Tried.
 - **The `.deb` asks for** `libc6 (>= 2.35)`, `libgcc-s1`, `libfontconfig1`, `libx11-6`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libxkbcommon0`,
@@ -218,7 +219,7 @@ that belongs to the owner of the computer. The window already names the firewall
 | **18a3** | the Mac: image for both kinds from `mac-app.sh`, icon, "Quit Weave", not from the image, the line for the login; `aarch64-apple-darwin` in `rust-toolchain.toml`; `mac-app.sh` in `ci_plan.py` belongs to `macos-intel` now, or its test is skipped | 230 |
 | **18a4** | `release.yml`, `CHANGELOG.md`, `docs/install.md` (word for word what a Mac shows, with pictures), `architecture.md` (Apple silicon is supported) | 280 |
 
-18a2 and 18a3 can be written side by side. Then a rehearsal, the tests by hand, and 0.1.0.
+18a2 and 18a3 can be written side by side; 18a2 is merged first, because both need the icon, `ci.yml` and `ci_plan.py`. Then a rehearsal, the tests by hand, and 0.1.0.
 
 ## Left out, and why
 
