@@ -6,8 +6,9 @@
 const MAX_BYTES: usize = 240;
 const MAX_EXTENSION_BYTES: usize = 20;
 
-/// Makes one harmless path component of a name from the network: never empty, hidden, `.` or `..`.
-pub fn clean_name(raw: &str) -> String {
+/// Makes one harmless path component of a name from the network: never empty, `.` or `..`, and
+/// hidden only if it `may_hide`. In a received folder it may, or a `.git` would be broken.
+pub fn clean_name(raw: &str, may_hide: bool) -> String {
     let base = raw.rsplit('/').next().unwrap_or_default();
     let cleaned: String = base
         .chars()
@@ -20,7 +21,7 @@ pub fn clean_name(raw: &str) -> String {
         })
         .collect();
     let mut name = cleaned.trim().to_owned();
-    if name.starts_with('.') {
+    if name.starts_with('.') && !may_hide {
         name.replace_range(..1, "_");
     }
     if name.len() > MAX_BYTES {
@@ -47,12 +48,17 @@ fn split_extension(name: &str) -> (&str, &str) {
     }
 }
 
-/// `photo.jpg`, `photo 2.jpg`, `photo 3.jpg` ...
-pub fn numbered(name: &str, n: u32) -> String {
+/// `photo.jpg`, `photo 2.jpg`, `photo 3.jpg` ... What follows the dot of a folder is no extension:
+/// `v1.2`, `v1.2 2`.
+pub fn numbered(name: &str, n: u32, is_folder: bool) -> String {
     if n < 2 {
         return name.to_owned();
     }
-    let (stem, extension) = split_extension(name);
+    let (stem, extension) = if is_folder {
+        (name, "")
+    } else {
+        split_extension(name)
+    };
     format!("{stem} {n}{extension}")
 }
 
@@ -96,11 +102,29 @@ mod tests {
             (long.as_str(), long_clean.as_str()),
             (no_extension.as_str(), &no_extension[..240]),
         ] {
-            let got = clean_name(raw);
+            let got = clean_name(raw, false);
             assert_eq!(got, clean, "{raw:?}");
             assert!(got.len() <= MAX_BYTES, "{raw:?}");
             let parts: Vec<_> = Path::new(&got).components().collect();
             assert!(matches!(parts[..], [Component::Normal(_)]), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn in_a_folder_a_name_may_be_hidden_but_never_lead_out() {
+        for (raw, clean) in [
+            (".git", ".git"),
+            ("...a", "...a"),
+            (".", "file"),
+            ("..", "file"),
+            (" .. ", "file"),
+            (". .", "file"),
+            ("\u{200B}..", "file"),
+            ("../..", "file"),
+            ("a:b", "a_b"),
+            (".env.", ".env"),
+        ] {
+            assert_eq!(clean_name(raw, true), clean, "{raw:?}");
         }
     }
 
@@ -117,7 +141,9 @@ mod tests {
                 "v1. This is a whole sentence 2",
             ),
         ] {
-            assert_eq!(numbered(name, n), numbered_name);
+            assert_eq!(numbered(name, n, false), numbered_name);
         }
+        assert_eq!(numbered("v1.2", 2, true), "v1.2 2");
+        assert_eq!(numbered("v1.2", 1, true), "v1.2");
     }
 }

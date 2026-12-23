@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::peer::*;
 use common::{DaemonGuard, DaemonOptions, free_ports, output, spawn, wait_until};
-use deskweave::packet::{self, Packet};
+use deskweave::packet::{self, Capabilities, Packet};
 use deskweave_core::ipc::ErrorCode;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::CertifiedKey;
@@ -133,13 +133,25 @@ impl Computer {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// Another Deskweave.
     fn device(&self, n: u16) -> Device<'_> {
+        self.device_that_lists(n, common::capabilities())
+    }
+
+    /// One that does not know folders.
+    fn phone(&self, n: u16) -> Device<'_> {
+        let mut lists = common::capabilities();
+        lists.incoming.retain(|t| *t != packet::TYPE_FOLDER);
+        self.device_that_lists(n, lists)
+    }
+
+    fn device_that_lists(&self, n: u16, lists: Capabilities) -> Device<'_> {
         let id = format!("{n}").repeat(32);
         let listener = self.listeners[usize::from(n)].try_clone().expect("clone");
         let port = listener.local_addr().expect("address").port();
         Device {
             computer: self,
-            peer: RawLinkPeer::connect_and_pair(&self.daemon, &id, "Phone"),
+            peer: RawLinkPeer::connect_and_pair_as(&self.daemon, &id, "Phone", lists),
             listener,
             port,
         }
@@ -204,6 +216,10 @@ fn why(error: &str) -> Option<&'static str> {
         ("is not a file", "cannot_read"),
         ("No such file", "cannot_read"),
         ("is a folder", "is_folder"),
+        ("cannot take folders", "is_folder"),
+        ("the folder is too big", "folder_too_big"),
+        ("what came is not a folder", "broken_off"),
+        ("Permission denied", "cannot_read"),
         ("left out", "left_out"),
         ("not enough free disk space", "disk_full"),
         ("does not take files", "peer_refused"),
@@ -269,6 +285,14 @@ impl Device<'_> {
         self.send(packet::TYPE_SHARE, body, (size != 0).then_some(size));
     }
 
+    /// A folder. `body` can change what is said about it.
+    fn announce_folder(&self, name: &str, body: Value, size: i64) {
+        let mut all = json!({ "name": name, "entries": 0, "bytes": 0, "numberOfFiles": 1 });
+        let all_fields = all.as_object_mut().expect("an object");
+        all_fields.extend(body.as_object().cloned().expect("a body"));
+        self.send(packet::TYPE_FOLDER, all, Some(size));
+    }
+
     fn accept_tcp(&self) -> TcpStream {
         let mut call = None;
         wait_until("the computer connects", || {
@@ -318,12 +342,12 @@ impl Device<'_> {
         finish(self.accept(), content);
     }
 
-    /// The packets for files and links that came.
+    /// The packets for files, folders and links that came.
     fn shares(&self) -> Vec<Packet> {
         let packets = self.peer.packets.lock().expect("lock");
         let shares = packets
             .iter()
-            .filter(|p| p.packet_type == packet::TYPE_SHARE);
+            .filter(|p| [packet::TYPE_SHARE, packet::TYPE_FOLDER].contains(&&*p.packet_type));
         shares.cloned().collect()
     }
 
@@ -385,6 +409,23 @@ fn is_closed(stream: &mut TcpStream) -> bool {
         Ok(_) => true,
         Err(e) => e.kind() == ErrorKind::ConnectionReset,
     }
+}
+
+/// The records of a folder, as `docs/protocol.md` has them.
+fn file(name: &str, content: &[u8], ms: i64) -> Vec<u8> {
+    let mut record = folder(name);
+    record[0] = b'F';
+    record.extend((content.len() as u64).to_le_bytes());
+    record.extend(ms.to_le_bytes());
+    record.extend(content);
+    record
+}
+
+fn folder(name: &str) -> Vec<u8> {
+    let mut record = b"D".to_vec();
+    record.extend((name.len() as u16).to_le_bytes());
+    record.extend(name.as_bytes());
+    record
 }
 
 fn some_bytes(len: usize) -> Vec<u8> {
@@ -523,13 +564,30 @@ fn only_complete_files_are_kept() {
 
 #[test]
 fn a_transfer_that_is_stopped_leaves_nothing() {
+    stopped_transfers_leave_nothing(false);
+}
+
+#[test]
+fn a_folder_that_is_stopped_leaves_nothing() {
+    stopped_transfers_leave_nothing(true);
+}
+
+fn stopped_transfers_leave_nothing(is_folder: bool) {
     let computer = Computer::start(&[]);
     let mut phone = computer.device(0);
     let start = |phone: &Device, name: &str| {
-        phone.announce_of(3, name, 1_000_000);
+        let mut content = some_bytes(400_000);
+        if is_folder {
+            phone.announce_folder(name, json!({ "numberOfFiles": 3 }), -1);
+            let half = file("half", &some_bytes(1_000_000), 0);
+            content = [folder("sub"), file("whole", b"1", 0), half].concat();
+            content.truncate(400_000);
+        } else {
+            phone.announce_of(3, name, 1_000_000);
+        }
         phone.announce_of(3, "next", 10);
         let mut stream = phone.accept();
-        stream.write_all(&some_bytes(400_000)).expect("send");
+        stream.write_all(&content).expect("send");
         wait_until("a partial file", || {
             computer.names().iter().any(|n| n.ends_with(".part"))
         });
@@ -827,7 +885,12 @@ fn only_partial_files_that_nobody_writes_are_swept() {
 
 #[cfg(target_os = "linux")]
 fn proc_status(computer: &Computer, key: &str) -> u64 {
-    let pid = computer.daemon.pid().expect("pid");
+    proc_status_of(&computer.daemon, key)
+}
+
+#[cfg(target_os = "linux")]
+fn proc_status_of(daemon: &DaemonGuard, key: &str) -> u64 {
+    let pid = daemon.pid().expect("pid");
     let text = fs::read_to_string(format!("/proc/{pid}/status")).expect("status");
     let line = text.lines().find(|l| l.starts_with(key)).expect("line");
     let number = line.split_whitespace().nth(1).expect("number");
@@ -1272,7 +1335,7 @@ fn a_batch_is_sent_one_file_at_a_time() {
 #[test]
 fn one_wrong_item_stops_the_whole_command() {
     let computer = Computer::sending(&[]);
-    let phone = computer.device(0);
+    let phone = computer.phone(0);
     let good = computer.file("good", b"1");
     let path = |name: &str| {
         let path = computer.daemon.tmp.path().join(name);
@@ -1282,7 +1345,11 @@ fn one_wrong_item_stops_the_whole_command() {
     fs::create_dir(&folder).expect("mkdir");
     assert!(output(Command::new("mkfifo").arg(&pipe)).status.success());
     for (wrong, error) in [
-        (&*folder, "'folder' is a folder; folders cannot be sent yet"),
+        (
+            &*folder,
+            "'folder' is a folder, and Phone cannot take folders",
+        ),
+        ("/", "'/' is a folder, and Phone cannot take folders"),
         (&*pipe, "'pipe' is not a file"),
         ("/dev/null", "'null' is not a file"),
         (&*missing, "'missing': No such file"),
@@ -1621,12 +1688,12 @@ fn the_next_file_is_ready_before_one_ends() {
     computer.wait_for("done");
 }
 
-/// Two programs of our own, in both directions at once.
-#[test]
-fn two_computers_send_to_each_other() {
+/// Two programs of our own that may send files to each other.
+fn two_computers(env: &[(&'static str, &str)]) -> [DaemonGuard; 2] {
     let (ports, udp) = (free_ports(4), free_ports(2));
     let start = |udp_port: u16, target: u16| {
         DaemonGuard::start(DaemonOptions {
+            env: env.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),
             udp_port: udp_port.to_string(),
             discovery_targets: format!("127.0.0.1:{target}"),
             ..options(ports, 4)
@@ -1654,7 +1721,13 @@ fn two_computers_send_to_each_other() {
             from.run_cli(&args).status.success()
         });
     }
+    [a, b]
+}
 
+/// In both directions at once.
+#[test]
+fn two_computers_send_to_each_other() {
+    let [a, b] = two_computers(&[]);
     let exchange = |from: &DaemonGuard, to: &DaemonGuard, len: usize| {
         let paths = ["one", "empty", "two"].map(|name| from.tmp.path().join(name));
         let contents = [some_bytes(len), Vec::new(), some_bytes(len / 3)];
@@ -1936,4 +2009,476 @@ fn a_firewall_is_not_blamed_for_a_connection_that_came_about() {
         assert!(!error.contains("firewall"), "{error}");
     }
     assert!(!silent.contains("firewall"), "{silent}");
+}
+
+#[test]
+fn a_folder_arrives_complete_or_not_at_all() {
+    let computer = Computer::start(&[]);
+    let other = computer.device(0);
+    let long = some_bytes(600_000);
+    let whole = [
+        file(".hidden", b"", 1_600_000_000_000),
+        folder("a:b"),
+        file("long", &long, 0),
+        folder("empty"),
+        b"UU".to_vec(),
+        file("last", b"123", 0),
+        b"E".to_vec(),
+    ]
+    .concat();
+    // The size says nothing: only the records do.
+    for (n, size) in [-1, 5, i64::MAX].into_iter().enumerate() {
+        let said = json!({ "entries": 5, "bytes": 600_003, "totalPayloadSize": 600_003 });
+        other.announce_folder("../v1.2", said, size);
+        finish(other.accept(), &whole);
+        wait_until("the folder", || computer.transfers().len() == n + 1);
+        let done = computer.wait_for("done");
+        let name = ["v1.2", "v1.2 2", "v1.2 3"][n];
+        let path = computer.downloads().join(name);
+        assert_eq!(
+            done["received"],
+            json!([{ "path": path, "bytes": 600_003, "sizeUnknown": false }])
+        );
+        assert_eq!(
+            (
+                &done["files"],
+                &done["bytes"],
+                &done["bytesDone"],
+                &done["skipped"]
+            ),
+            (&json!(1), &json!(600_003), &json!(600_003), &json!(0))
+        );
+        assert_eq!(names_in(&path), [".hidden", "a_b", "last"]);
+        assert_eq!(names_in(&path.join("a_b")), ["empty", "long"]);
+        assert!(computer.content(&format!("{name}/a_b/long")) == long);
+        let meta = fs::metadata(path.join(".hidden")).expect("metadata");
+        assert_eq!(meta.mtime(), 1_600_000_000);
+        #[cfg(target_os = "macos")]
+        {
+            let deep = path.join("a_b/long");
+            let mark = Command::new("xattr")
+                .args(["-p", "com.apple.quarantine"])
+                .arg(&deep)
+                .output();
+            assert!(mark.expect("xattr").status.success());
+        }
+    }
+
+    let before = computer.names();
+    let failed = |stream: Tls, error: &str| {
+        let known = computer.transfers().len();
+        drop(stream);
+        wait_until("one more has failed", || {
+            let transfers = computer.transfers();
+            transfers.len() == known && transfers[0]["state"] == "failed"
+        });
+        let failed = computer.wait_for("failed");
+        let text = failed["error"].as_str().expect("an error");
+        assert!(text.contains(error), "{text}");
+        wait_until("nothing is left", || computer.names() == before);
+        computer.cli(&["files"]);
+    };
+    let start = |content: &[u8]| {
+        other.announce_folder("x", json!({}), -1);
+        let mut stream = other.accept();
+        stream.write_all(content).expect("send");
+        stream.flush().expect("send");
+        stream
+    };
+    // Broken off without a proper end: in the middle, before `E`, and after it.
+    for len in [500_000, whole.len() - 1, whole.len()] {
+        failed(start(&whole[..len]), "the folder is incomplete after");
+    }
+    // A proper end, but before `E`.
+    let mut stream = start(&whole[..whole.len() - 1]);
+    stream.conn.send_close_notify();
+    stream.flush().expect("send the end");
+    failed(stream, "the folder is incomplete after 600003 bytes");
+    // Silence after `E`, though the connection stays.
+    let _silent = start(&whole);
+    let error = "the folder is incomplete after 600003 bytes";
+    wait_until("silence", || computer.transfers()[0]["error"] == error);
+    wait_until("nothing is left", || computer.names() == before);
+    for wrong in [
+        &b"EE"[..],
+        b"U",
+        b"X",
+        &file("../x", b"", 0),
+        &folder(".."),
+        &folder("a/b"),
+    ] {
+        failed(start(wrong), "what came is not a folder");
+    }
+    failed(start(&folder("d").repeat(33)), "the folder is too big");
+    other.announce_folder("x", json!({ "entries": 1_000_001 }), -1);
+    failed(other.accept(), "the folder is too big");
+    let log = computer.daemon.stderr_text();
+    assert!(
+        !log.contains("v1.2") && !log.contains("hidden"),
+        "names are in the log"
+    );
+}
+
+/// What the sender announces can be a lie. The check goes on while the folder comes.
+#[test]
+fn folders_that_would_fill_the_disk_are_refused() {
+    let (bytes, files) = ((130_u64 << 20).to_string(), "10500".to_owned());
+    let computer = Computer::start(&[
+        ("DESKWEAVE_DISK_FREE_BYTES", &bytes),
+        ("DESKWEAVE_DISK_FREE_FILES", &files),
+    ]);
+    let other = computer.device(0);
+    let fails = || {
+        let error = computer.wait_for("failed")["error"].clone();
+        assert_eq!(error, "not enough free disk space");
+        computer.wait_until_empty();
+    };
+    for (n, said) in [json!({ "entries": 501 }), json!({ "bytes": 31 << 20 })]
+        .into_iter()
+        .enumerate()
+    {
+        other.announce_folder("x", said, -1);
+        assert!(is_closed(&mut other.accept().sock));
+        wait_until("one more", || computer.transfers().len() == n + 1);
+        fails();
+    }
+    other.announce_folder("x", json!({}), -1);
+    let empty: Vec<u8> = (0..1500)
+        .flat_map(|n| file(&n.to_string(), b"", 0))
+        .collect();
+    let mut stream = other.accept();
+    let _ = stream.write_all(&empty);
+    let _ = stream.flush();
+    assert!(is_closed(&mut stream.sock));
+    wait_until("one more", || computer.transfers().len() == 3);
+    fails();
+    other.announce_folder("x", json!({}), -1);
+    let mut stream = other.accept();
+    let mut content = file("long", b"", 0);
+    let size = content.len() - 16;
+    content[size..size + 8].copy_from_slice(&(1_u64 << 40).to_le_bytes());
+    let _ = stream.write_all(&content);
+    let block = some_bytes(1 << 20);
+    let sent = (0..200)
+        .take_while(|_| stream.write_all(&block).is_ok())
+        .count();
+    assert!(sent < 60, "{sent} MiB");
+    wait_until("one more", || computer.transfers().len() == 4);
+    fails();
+}
+
+/// Without a limit for one job this would take a minute, and the answer would have a warning.
+#[test]
+fn a_slow_disk_does_not_hold_up_the_end_of_a_folder() {
+    let computer = Computer::sending(&[("DESKWEAVE_DISK_DELAY_MS", "4")]);
+    let mut other = computer.device(0);
+    let id = other.peer.id.clone();
+    let deny = |word: &str| {
+        let args = json!({ "id": id, "features": [word] });
+        let args = args.as_object().cloned().expect("an object");
+        let start = Instant::now();
+        let answer = computer
+            .daemon
+            .ipc_call("deny", args)
+            .result
+            .expect("denied");
+        let (time, warning) = (start.elapsed(), &answer["warning"]);
+        assert!(time < Duration::from_millis(2500), "{time:?}");
+        assert!(
+            !warning.to_string().contains("the disk is slow"),
+            "{warning}"
+        );
+    };
+    other.announce_folder("x", json!({}), -1);
+    let empty: Vec<u8> = (0..13_000)
+        .flat_map(|n| file(&n.to_string(), b"", 0))
+        .collect();
+    let mut stream = other.accept();
+    stream.write_all(&empty).expect("send");
+    stream.flush().expect("send");
+    wait_until("a partial folder", || !computer.names().is_empty());
+    answers_at_once(&computer);
+    deny("files-receive");
+    assert!(computer.names().is_empty());
+    other.peer.connect_again(&computer.daemon);
+
+    // The same while it only counts.
+    let many = computer.daemon.tmp.path().join("many");
+    fs::create_dir(&many).expect("mkdir");
+    for n in 0..5000 {
+        fs::write(many.join(n.to_string()), b"").expect("write");
+    }
+    computer.send(&id, &[many.to_str().expect("utf-8")]);
+    let counts = computer.wait_for("running");
+    assert_eq!(
+        (&counts["name"], &counts["bytes"]),
+        (&json!("many"), &Value::Null)
+    );
+    answers_at_once(&computer);
+    deny("files-send");
+    assert!(other.shares().is_empty());
+}
+
+impl Computer {
+    /// A folder with so many files of 4 KiB in subfolders, and one link.
+    fn folder(&self, name: &str, files: usize) -> String {
+        make_folder(&self.daemon.tmp.path().join(name), files)
+    }
+}
+
+fn make_folder(path: &Path, files: usize) -> String {
+    fs::create_dir_all(path).expect("mkdir");
+    for n in 0..files {
+        let sub = path.join((n / 100).to_string());
+        fs::create_dir_all(&sub).expect("mkdir");
+        fs::write(sub.join(n.to_string()), some_bytes(4096)).expect("write");
+    }
+    std::os::unix::fs::symlink("/etc", path.join("link")).expect("link");
+    path.to_str().expect("utf-8").to_owned()
+}
+
+#[test]
+fn a_folder_is_one_item_of_a_batch() {
+    let computer = Computer::sending(&[]);
+    let other = computer.device(0);
+    let photos = computer.folder("secret-photos", 150);
+    let last = computer.file("last", b"12345");
+    let id = computer.send(&other.peer.id, &[&photos, &last]);
+    let share = other.share_number(0);
+    assert_eq!(share.packet_type, "deskweave.files.folder");
+    assert_eq!(share.payload_size, Some(-1));
+    assert_eq!(
+        json!(share.body),
+        json!({
+            "name": "secret-photos", "entries": 152, "bytes": 150 * 4096,
+            "numberOfFiles": 2, "totalPayloadSize": 150 * 4096 + 5,
+        })
+    );
+    let (content, ended) = other.fetch(&share).rest();
+    let records = 150 * (1 + 2 + 16) + 2 * (1 + 2 + 1) + 2 + 1;
+    let names: usize = (0..150).map(|n: usize| n.to_string().len()).sum();
+    assert_eq!((content.len(), ended), (150 * 4096 + records + names, true));
+    assert_eq!(content.last(), Some(&b'E'));
+    let share = other.share_number(1);
+    assert_eq!(share.body["filename"], "last");
+    assert_eq!(share.body["totalPayloadSize"], 150 * 4096 + 5);
+    assert!(other.fetch(&share).rest() == (b"12345".to_vec(), true));
+    wait_until("the end", || computer.transfer(id)["state"] == "done");
+    let done = computer.transfer(id);
+    assert_eq!(
+        (
+            &done["filesDone"],
+            &done["bytesDone"],
+            &done["bytes"],
+            &done["skipped"]
+        ),
+        (
+            &json!(2),
+            &json!(150 * 4096 + 5),
+            &json!(150 * 4096 + 5),
+            &json!(1)
+        )
+    );
+    assert!(computer.cli(&["files"]).contains("1 item was not sent"));
+    assert!(!computer.daemon.stderr_text().contains("secret"));
+}
+
+#[test]
+fn a_folder_that_is_broken_off_is_never_complete() {
+    let computer = Computer::sending(&[]);
+    let mut other = computer.device(0);
+    let id = other.peer.id.clone();
+    let long = computer.folder("long", 0);
+    fs::write(Path::new(&long).join("zeros"), b"").expect("write");
+    let zeros = fs::File::options()
+        .write(true)
+        .open(Path::new(&long).join("zeros"));
+    let zeros = zeros.expect("open");
+    zeros.set_len(LONG).expect("set length");
+    let start = |other: &Device| {
+        let known = other.shares().len();
+        let transfer = computer.send(&id, &[&long]);
+        let mut stream = other.fetch(&other.share_number(known));
+        stream.read(1000);
+        (transfer, stream)
+    };
+    let (transfer, stream) = start(&other);
+    drop(stream);
+    let error = computer.wait_for_failure(transfer);
+    assert!(error.contains("the device stopped it"), "{error}");
+
+    let (transfer, mut stream) = start(&other);
+    computer.cli(&["files", "cancel", &transfer.to_string()]);
+    assert!(stream.is_broken_off());
+
+    let (transfer, mut stream) = start(&other);
+    zeros.set_len(1000).expect("shrink");
+    assert!(stream.is_broken_off());
+    let error = computer.wait_for_failure(transfer);
+    assert_eq!(error, "'long/zeros': it became shorter while it was sent");
+    zeros.set_len(LONG).expect("set length");
+
+    let (_, mut stream) = start(&other);
+    computer.daemon.choose("deny", &id, &["files-send"]);
+    assert!(stream.is_broken_off());
+    other.choose("allow", &["files"]);
+
+    let (_, mut stream) = start(&other);
+    computer.cli(&["unpair", &id]);
+    assert!(stream.is_broken_off());
+}
+
+/// 33 folders in each other: the user hears it before anything is sent.
+#[test]
+fn a_folder_that_is_too_big_is_not_sent() {
+    let computer = Computer::sending(&[]);
+    let other = computer.device(0);
+    let deep = computer.daemon.tmp.path().join("deep");
+    fs::create_dir_all(deep.join(["d"; 33].join("/"))).expect("mkdir");
+    let good = computer.file("good", b"1");
+    let id = computer.send(&other.peer.id, &[&good, deep.to_str().expect("utf-8")]);
+    let error = computer.wait_for_failure(id);
+    assert!(error.contains("the folder is too big"), "{error}");
+    assert!(other.shares().is_empty());
+}
+
+/// It asks again when the turn of the folder comes.
+#[test]
+fn a_device_that_does_not_know_folders_any_more() {
+    let computer = Computer::sending(&[]);
+    let mut other = computer.device(0);
+    let id = other.peer.id.clone();
+    let (long, photos) = (computer.long_file(), computer.folder("photos", 3));
+    computer.send(&id, &[&long]);
+    let mut stream = other.fetch(&other.share_number(0));
+    stream.read(1000);
+    let waits = computer.send(&id, &[&photos]);
+    other
+        .peer
+        .lists
+        .incoming
+        .retain(|t| *t != packet::TYPE_FOLDER);
+    other.peer.connect_again(&computer.daemon);
+    assert!(stream.rest().1);
+    let error = computer.wait_for_failure(waits);
+    assert_eq!(error, "'photos': Phone cannot take folders");
+    assert!(other.shares().is_empty());
+    // Files still go.
+    let small = computer.file("small", b"1");
+    computer.send(&id, &[&small]);
+    assert!(other.fetch(&other.share_number(0)).rest() == (b"1".to_vec(), true));
+}
+
+/// A slow stick there needs longer than the limit of 1.5 s until something more fits into the
+/// connection. More than its buffers hold has to be on the way for that.
+#[test]
+fn a_blocked_folder_may_take_longer_than_a_file() {
+    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "5000")]);
+    let other = computer.device(0);
+    let photos = computer.folder("photos", 8000);
+    let long = computer.long_file();
+    let id = computer.send(&other.peer.id, &[&photos, &long]);
+    let mut stream = other.fetch(&other.share_number(0));
+    stream.read(1000);
+    thread::sleep(Duration::from_millis(3000));
+    assert!(stream.rest().1, "it has given up");
+    // What comes behind it waits as long.
+    let mut stream = other.fetch(&other.share_number(1));
+    stream.read(1000);
+    thread::sleep(Duration::from_millis(3000));
+    assert!(stream.rest().1, "it has given up");
+    wait_until("the end", || computer.transfer(id)["state"] == "done");
+
+    // But not for ever.
+    let id = computer.send(&other.peer.id, &[&photos]);
+    let mut stream = other.fetch(&other.share_number(2));
+    stream.read(1000);
+    let error = computer.wait_for_failure(id);
+    assert!(error.starts_with("'photos"), "{error}");
+    assert!(error.ends_with("the device does not answer"), "{error}");
+}
+
+/// Counting takes longer than the pause that ends a batch on the other side.
+#[test]
+fn files_and_folders_between_two_computers() {
+    let [a, b] = two_computers(&[
+        ("DESKWEAVE_DISK_DELAY_MS", "3"),
+        ("DESKWEAVE_FILES_BATCH_GAP_MS", "600"),
+    ]);
+    let at = |name: &str| a.tmp.path().join(name);
+    let photos = make_folder(&at("Photos"), 300);
+    let more = make_folder(&at("more"), 200);
+    fs::create_dir(at("nothing")).expect("mkdir");
+    fs::write(at("one"), b"1").expect("write");
+    fs::write(at("two"), b"2").expect("write");
+    let [one, two, nothing] = ["one", "two", "nothing"].map(|n| at(n).display().to_string());
+    let send = |paths: &[&str]| {
+        let out = a.run_cli(&[&["send", &b.device_id][..], paths].concat());
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).expect("utf-8");
+        text.lines().last().map(str::to_owned).unwrap_or_default()
+    };
+    let last = send(&[&one, &photos, &nothing, &two, &more]);
+    assert_eq!(last, "sent 5 items, 2 items were not sent");
+    let newest = || {
+        let status = b.ipc_call("files", Map::new()).result.expect("files");
+        status["transfers"][0].clone()
+    };
+    wait_until("all of it", || newest()["state"] == "done");
+    let done = newest();
+    assert_eq!((&done["files"], &done["filesDone"]), (&json!(5), &json!(5)));
+    assert_eq!(done["bytesDone"], 500 * 4096 + 2);
+    let downloads = b.tmp.path().join("Downloads");
+    assert_eq!(
+        names_in(&downloads),
+        ["Photos", "more", "nothing", "one", "two"]
+    );
+    for n in 0..300 {
+        let file = format!("Photos/{}/{n}", n / 100);
+        assert!(fs::read(downloads.join(file)).expect("read") == some_bytes(4096));
+    }
+    assert_eq!(send(&[&photos]), "sent Photos, 1 item was not sent");
+    wait_until("the second one", || {
+        names_in(&downloads).contains(&"Photos 2".into())
+    });
+}
+
+/// 33 open listings on one side, many small files on the other.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_needs_little_memory() {
+    let files = std::env::var("DESKWEAVE_TEST_FILES")
+        .ok()
+        .and_then(|n| n.parse().ok());
+    let files: usize = files.unwrap_or(3000);
+    let [a, b] = two_computers(&[]);
+    let mut path = a.tmp.path().join("many");
+    let many = path.clone();
+    for n in 0..files {
+        if n % (files / 32) == 0 && n < files / 32 * 32 {
+            path.push("d");
+            fs::create_dir_all(&path).expect("mkdir");
+        }
+        fs::write(path.join(n.to_string()), some_bytes(1024)).expect("write");
+    }
+    let memory = |d: &DaemonGuard| proc_status_of(d, "RssAnon:");
+    let idle = [memory(&a), memory(&b)];
+    let mut most = [0; 2];
+    let (start, args) = (
+        Instant::now(),
+        ["send", &b.device_id, many.to_str().expect("utf-8")],
+    );
+    thread::scope(|scope| {
+        let command = scope.spawn(|| a.run_cli(&args).status.success());
+        while !(command.is_finished() && b.tmp.path().join("Downloads/many").exists()) {
+            for (n, d) in [&a, &b].into_iter().enumerate() {
+                most[n] = most[n].max(memory(d).saturating_sub(idle[n]));
+            }
+            assert!(start.elapsed() < Duration::from_secs(60));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(command.join().expect("the command"));
+    });
+    println!("{files} files in {:?}, {most:?} KiB more", start.elapsed());
+    assert!(most.iter().all(|more| *more <= 2048), "{most:?} KiB more");
 }

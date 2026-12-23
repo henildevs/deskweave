@@ -891,7 +891,7 @@ impl Registry {
                     });
                 }
             }
-            packet::TYPE_SHARE | packet::TYPE_SHARE_UPDATE => {
+            packet::TYPE_SHARE | packet::TYPE_SHARE_UPDATE | packet::TYPE_FOLDER => {
                 if let (Some(tx), Some(peer_ip)) = (&self.files_tx, peer_ip) {
                     let _ = tx.send(FilesEvent::Packet {
                         device_id: device_id.to_owned(),

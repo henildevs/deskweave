@@ -52,7 +52,7 @@ pub async fn change_folder(app: &AppState, folder: &Value) -> Result<(), Refusal
     Ok(())
 }
 
-/// The `send` command: sends files and links to one device.
+/// The `send` command: sends files, folders and links to one device.
 pub async fn send_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     app.features.check(features::FILES_SEND)?;
     let files = app.files.as_ref().map_err(Clone::clone)?;
