@@ -126,7 +126,14 @@ pub(crate) static FEATURES: &[Feature] = &[
     Feature {
         id: FILES_DRAG,
         section: "files",
-        built: cfg!(all(feature = "drag", target_os = "macos")),
+        built: cfg!(any(
+            all(feature = "drag", target_os = "macos"),
+            all(
+                feature = "drag",
+                feature = "kvm-portal",
+                target_os = "linux"
+            )
+        )),
         global: false,
         needs: &[FILES_SEND],
         incoming: &[],
@@ -838,13 +845,11 @@ mod tests {
     // phone.
     #[test]
     #[cfg(all(feature = "clipboard", feature = "files", feature = "notifications"))]
-    #[cfg(all(feature = "kvm", target_os = "linux"))]
+    #[cfg(all(feature = "drag", feature = "kvm-portal", target_os = "linux"))]
     fn a_device_is_offered_what_fits_it() {
         let phone = &["clipboard", "files", "notifications"][..];
-        let computer = &["clipboard", "files", "control", "be-controlled"][..];
-        // `drag` is only on a Mac.
-        let all = WORDS.iter().map(|w| w.word).filter(|w| *w != "drag");
-        let all: Vec<&str> = all.collect();
+        let computer = &["clipboard", "files", "drag", "control", "be-controlled"][..];
+        let all: Vec<&str> = WORDS.iter().map(|w| w.word).collect();
         let offers = |f: &Features, kind: &str, allow: &[&str]| {
             let mut device = device("a", allow);
             kind.clone_into(&mut device.device_type);

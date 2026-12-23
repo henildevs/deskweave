@@ -28,7 +28,7 @@ use x11rb::protocol::randr::{ConnectionExt as _, MonitorInfo};
 use x11rb::protocol::sync::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     AtomEnum, CloseDown, ColormapAlloc, ConnectionExt, CreateWindowAux, EventMask, KeyButMask,
-    PropMode, QueryPointerReply, Screen, VisualClass, Window, WindowClass,
+    PropMode, Property, QueryPointerReply, Screen, VisualClass, Window, WindowClass,
 };
 use x11rb::reexports::x11rb_protocol::{connect::Connect, parse_display::parse_display, xauth};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
@@ -50,6 +50,9 @@ static PLACES: Semaphore = Semaphore::const_new(8);
 /// every X11 window it goes on to say "held", until the pointer is over one again. During a real
 /// drag it gets each motion, until the pointer is at the edge.
 const FRESH: Duration = Duration::from_secs(2);
+
+/// A list of files that is longer is not read. This much and one part more is kept of it.
+pub const MAX_LIST: u32 = 4 * 1024 * 1024;
 
 /// How thick a strip is. The pointer is given back 1 pixel inside the edge, and with the largest
 /// scale of GNOME that can be 3 pixels of an X11 window.
@@ -73,6 +76,10 @@ pub enum Home {
     /// Free, and it was the strip that said so.
     Entered,
     Held,
+    /// Files are dragged, out of a program that is not under XWayland.
+    Files,
+    /// The answer to [`dragged_list`].
+    List(Vec<u8>),
     /// Nothing else says so, but the pointer did not get into the strip.
     NotEntered(Entered),
 }
@@ -88,6 +95,32 @@ pub async fn held_at_home(
     edge: Option<Edge>,
     limit: Duration,
 ) -> Result<Home, String> {
+    let home = asked(display, edge, false, limit).await?;
+    let Home::NotEntered(mut entered) = home else {
+        return Ok(home);
+    };
+    Ok(match tokio::time::timeout(ENTER, &mut entered).await {
+        Ok(true) => Home::Entered,
+        Ok(false) => return Err("it has ended".to_owned()),
+        Err(_) => Home::NotEntered(entered),
+    })
+}
+
+/// The files that are dragged, as the program wrote them. An error also if there are none.
+#[cfg(feature = "drag")]
+pub async fn dragged_list(display: Option<&str>, limit: Duration) -> Result<Vec<u8>, String> {
+    match asked(display, None, true, limit).await? {
+        Home::List(list) => Ok(list),
+        _ => Err("no list".to_owned()),
+    }
+}
+
+async fn asked(
+    display: Option<&str>,
+    edge: Option<Edge>,
+    wants_list: bool,
+    limit: Duration,
+) -> Result<Home, String> {
     let Ok(display) = parse_display(display) else {
         return Ok(Home::Free);
     };
@@ -100,20 +133,12 @@ pub async fn held_at_home(
     // On its own: whoever gives up, here or by dropping this, does not end the question.
     let ask = tokio::spawn(async move {
         let _place = place;
-        tokio::time::timeout(LATE, ask(number, screen, edge)).await
+        tokio::time::timeout(LATE, ask(number, screen, edge, wants_list)).await
     });
-    let home = match tokio::time::timeout(limit, ask).await {
-        Ok(Ok(Ok(home))) => home?,
-        _ => return Err("no answer in time".to_owned()),
-    };
-    let Home::NotEntered(mut entered) = home else {
-        return Ok(home);
-    };
-    Ok(match tokio::time::timeout(ENTER, &mut entered).await {
-        Ok(true) => Home::Entered,
-        Ok(false) => return Err("it has ended".to_owned()),
-        Err(_) => Home::NotEntered(entered),
-    })
+    match tokio::time::timeout(limit, ask).await {
+        Ok(Ok(Ok(home))) => home,
+        _ => Err("no answer in time".to_owned()),
+    }
 }
 
 /// Whether a program is connected to the X server. GNOME itself listens before it starts XWayland,
@@ -164,27 +189,74 @@ async fn more(socket: &UnixStream) -> Result<(), String> {
 }
 
 /// After this, each `reply()` to a question that was asked before returns at once. An event tells
-/// how far the server has come, so a last request is made that causes one.
+/// how far the server has come, so a last request is made that causes one. Returns whether somebody has
+/// written to another property of the window meanwhile.
 async fn answered(
     conn: &RustConnection,
     socket: &UnixStream,
     window: Window,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let (name, kind) = (AtomEnum::WM_NAME, AtomEnum::STRING);
     let last = conn.change_property(PropMode::REPLACE, window, name, kind, 8, 0, &[]);
     let last = last.map_err(text)?.sequence_number();
     conn.flush().map_err(text)?;
+    let mut written = false;
     loop {
-        while let Some((_, at)) = conn.poll_for_event_with_sequence().map_err(text)? {
+        while let Some((event, at)) = conn.poll_for_event_with_sequence().map_err(text)? {
             if at >= last {
-                return Ok(());
+                return Ok(written);
             }
+            written |= is_written(&event);
         }
         more(socket).await?;
     }
 }
 
-async fn ask(number: u16, screen: usize, edge: Option<Edge>) -> Result<Home, String> {
+fn is_written(event: &Event) -> bool {
+    matches!(event, Event::PropertyNotify(e)
+        if e.state == Property::NEW_VALUE && e.atom != u32::from(AtomEnum::WM_NAME))
+}
+
+/// What the owner has written for us. A long answer comes in parts: each time one is deleted, the owner
+/// writes the next, and an empty one is the end.
+async fn read(
+    conn: &RustConnection,
+    socket: &UnixStream,
+    window: Window,
+    (property, in_parts): (u32, u32),
+) -> Result<Vec<u8>, String> {
+    let (mut all, mut is_long) = (Vec::new(), false);
+    loop {
+        let part = conn.get_property(true, window, property, AtomEnum::ANY, 0, MAX_LIST / 4);
+        let part = part.map_err(text)?;
+        let mut written = answered(conn, socket, window).await?;
+        let part = part.reply().map_err(text)?;
+        if part.type_ == in_parts {
+            is_long = true;
+        } else {
+            // What is too long is read to its end: the owner may still ask after our window.
+            if all.len() < MAX_LIST as usize {
+                all.extend_from_slice(&part.value);
+            }
+            if !is_long || part.value.is_empty() {
+                return Ok(all);
+            }
+        }
+        while !written {
+            match conn.poll_for_event().map_err(text)? {
+                Some(event) => written = is_written(&event),
+                None => more(socket).await?,
+            }
+        }
+    }
+}
+
+async fn ask(
+    number: u16,
+    screen: usize,
+    edge: Option<Edge>,
+    wants_list: bool,
+) -> Result<Home, String> {
     let (conn, socket) = connect(number).await?;
     let screen = conn.setup().roots.get(screen).ok_or("no screen")?.clone();
     let root = screen.root;
@@ -199,12 +271,17 @@ async fn ask(number: u16, screen: usize, edge: Option<Edge>) -> Result<Home, Str
     let atom = |name: &str| conn.intern_atom(false, name.as_bytes()).map_err(text);
     let selection = atom("XdndSelection")?;
     let targets = atom("TARGETS")?;
+    let list = atom("text/uri-list")?;
+    let in_parts = atom("INCR")?;
     let check = atom("_NET_SUPPORTING_WM_CHECK")?;
     let version = atom("_MUTTER_VERSION")?;
     let pointer = conn.query_pointer(root).map_err(text)?;
     answered(&conn, &socket, window).await?;
     let selection = selection.reply().map_err(text)?.atom;
     let targets = targets.reply().map_err(text)?.atom;
+    let list = list.reply().map_err(text)?.atom;
+    let in_parts = in_parts.reply().map_err(text)?.atom;
+    let what = if wants_list { list } else { targets };
     let check = check.reply().map_err(text)?.atom;
     let version = version.reply().map_err(text)?.atom;
     let pointer = pointer.reply().map_err(text)?;
@@ -244,7 +321,7 @@ async fn ask(number: u16, screen: usize, edge: Option<Edge>) -> Result<Home, Str
     // is left behind in that case: nobody sees it, and it takes next to nothing.
     conn.set_close_down_mode(CloseDown::RETAIN_TEMPORARY)
         .map_err(text)?;
-    conn.convert_selection(window, selection, targets, targets, x11rb::CURRENT_TIME)
+    conn.convert_selection(window, selection, what, what, x11rb::CURRENT_TIME)
         .map_err(text)?;
     conn.flush().map_err(text)?;
     loop {
@@ -252,12 +329,23 @@ async fn ask(number: u16, screen: usize, edge: Option<Edge>) -> Result<Home, Str
             if let Event::SelectionNotify(e) = event
                 && (e.requestor, e.selection) == (window, selection)
             {
+                let answer = match e.property {
+                    x11rb::NONE => None,
+                    property => Some(read(&conn, &socket, window, (property, in_parts)).await?),
+                };
                 conn.set_close_down_mode(CloseDown::DESTROY_ALL)
                     .map_err(text)?;
                 // The server skips what it has not read when the connection ends.
                 answered(&conn, &socket, window).await?;
-                if e.property != x11rb::NONE {
-                    return Ok(Home::Held);
+                if let Some(answer) = answer {
+                    let is_list = |atom: &[u8]| *atom == list.to_ne_bytes();
+                    return Ok(if wants_list {
+                        Home::List(answer)
+                    } else if answer.chunks(4).any(is_list) {
+                        Home::Files
+                    } else {
+                        Home::Held
+                    });
                 }
                 let check = (check, version);
                 return strip(conn, socket, &screen, window, check, edge, &pointer).await;

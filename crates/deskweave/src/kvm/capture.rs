@@ -2,6 +2,11 @@
 
 //! Taking input from this computer: the edges, and everything while it drives another one.
 
+#[cfg(feature = "drag")]
+use std::sync::{Arc, atomic::AtomicBool};
+
+#[cfg(feature = "drag")]
+use super::carry::{self, Taking};
 use super::crossing::Held;
 use super::lane::EventKind;
 use super::receiver::Edge;
@@ -35,6 +40,8 @@ pub enum Captured {
     /// The same as [`Self::MissedRelease`], but the input was given back a moment ago. The pointer
     /// must be moved out through this edge once more, by so many pixels.
     TakeAgain(Edge, f64),
+    /// Home has the input again, and Escape has to be pressed there: it ends what is dragged.
+    Escape,
     /// The input is no longer ours, for this reason.
     Lost(Reason),
     /// The capture ended, and cannot be used any more.
@@ -220,15 +227,56 @@ impl Capture {
         }
     }
 
-    /// Whom to ask about a drag. `None`: here none may cross.
+    /// Ends a drag here, if its files may go to `device`: see [`super::carry::take`]. `None`: here none
+    /// may cross.
     #[cfg(feature = "drag")]
-    pub fn drags(&self) -> Option<std::sync::Arc<dyn super::carry::System>> {
+    pub fn take(
+        &self,
+        files: Result<carry::Files, Reason>,
+        device: String,
+        is_over: Arc<AtomicBool>,
+    ) -> Option<Taking> {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => Some(c.take(files, device, is_over)),
             #[cfg(target_os = "macos")]
-            Self::MacOs(c) => Some(c.drags()),
+            Self::MacOs(c) => Some(Box::pin(carry::take(c.drags(), files, device, is_over))),
             #[cfg(test)]
-            Self::Recording(r) => r.system.borrow().clone(),
+            Self::Recording(r) => {
+                let system = r.system.borrow().clone()?;
+                Some(Box::pin(carry::take(system, files, device, is_over)))
+            }
             _ => None,
+        }
+    }
+
+    /// Whether the button is still held since [`Self::take`].
+    #[cfg(feature = "drag")]
+    pub fn still_held(&self, clicks: u64) -> bool {
+        match self {
+            // It does not start after a release.
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_) => clicks == 0,
+            #[cfg(target_os = "macos")]
+            Self::MacOs(c) => c.drags().button() == (true, clicks),
+            #[cfg(test)]
+            Self::Recording(r) => {
+                let system = r.system.borrow().clone();
+                system.is_some_and(|system| system.button() == (true, clicks))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a drag is ended with what injects the input of others.
+    #[cfg(feature = "drag")]
+    pub fn injects_escape(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_) => true,
+            #[cfg(test)]
+            Self::Recording(r) => r.injects_escape.get(),
+            _ => false,
         }
     }
 
@@ -276,6 +324,8 @@ pub mod tests {
         pub refuses: Rc<RefCell<Option<Reason>>>,
         #[cfg(feature = "drag")]
         pub system: Rc<RefCell<Option<std::sync::Arc<dyn super::super::carry::System>>>>,
+        #[cfg(feature = "drag")]
+        pub injects_escape: Rc<std::cell::Cell<bool>>,
     }
 
     impl Recorder {

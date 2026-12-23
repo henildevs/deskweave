@@ -219,6 +219,9 @@ pub async fn take(
     Ok((paths, clicks))
 }
 
+/// Boxed as in `files`, for the same reason.
+pub type Taking = Pin<Box<dyn Future<Output = Result<Taken, Reason>>>>;
+
 /// A drag that pushes at an edge, and is asked about or ends now.
 #[derive(Debug)]
 pub struct Asked {
@@ -280,6 +283,10 @@ impl Carry {
             is_over: Arc::clone(&is_over),
         });
         Some(is_over)
+    }
+
+    pub fn is_asked(&self) -> bool {
+        matches!(self.state, State::Asked(_))
     }
 
     /// The pointer moved at `edge`, or away from it without a `position`.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Two daemons, one of them on a GNOME Shell without a screen: the bare pointer crosses, and with a window, a scroll
-# bar or marked text in its hand it stays at home. In a folder, a runtime folder and a session bus of its own; it
+# Two daemons, one of them on a GNOME Shell without a screen: the bare pointer crosses, files that are
+# dragged go along, and with a window, a scroll bar or marked text in its hand it stays at home. In a folder, a runtime folder and a session bus of its own; it
 # touches nothing of the desktop of whoever runs it. Usage: gnome-desktop-test.sh <folder of the programs> [rounds]
 # Needs on Ubuntu: gnome-shell xwayland xvfb dbus procps python3-gi gir1.2-gtk-4.0 xdg-desktop-portal-gnome
 #   xdg-desktop-portal-gtk pipewire wireplumber dconf-gsettings-backend libgl1-mesa-dri adwaita-icon-theme fonts-dejavu-core

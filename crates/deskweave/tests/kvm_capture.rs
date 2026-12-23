@@ -1036,8 +1036,9 @@ fn alone() -> MutexGuard<'static, ()> {
 async fn is_held(display: &str, limit: Duration) -> Result<bool, String> {
     match wayland_held::held_at_home(Some(display), None, limit).await? {
         Home::Free => Ok(false),
-        Home::Held => Ok(true),
+        Home::Held | Home::Files => Ok(true),
         Home::Entered | Home::NotEntered(_) => panic!("a strip"),
+        Home::List(_) => panic!("nobody asked for it"),
     }
 }
 
@@ -1097,9 +1098,9 @@ fn held_1_a_drag_at_home_is_seen() {
     let with_strip = || {
         let held = wayland_held::held_at_home(Some(&screen.display), Some(Edge::Right), PATIENCE);
         rt.block_on(held).map(|home| match home {
-            Home::Held => true,
+            Home::Held | Home::Files => true,
             Home::NotEntered(_) => false,
-            Home::Free | Home::Entered => panic!("no strip, or the pointer is in it"),
+            _ => panic!("no strip, or the pointer is in it"),
         })
     };
     for (answer, expected) in [
@@ -1162,6 +1163,169 @@ fn held_1_a_drag_at_home_is_seen() {
         }
         assert!(!is_there(), "{answer:?}");
     }
+}
+
+/// GNOME, that has files of a program to give, and gives long answers in parts.
+#[cfg(feature = "drag")]
+#[test]
+fn held_5_the_list_of_dragged_files_is_read_to_its_end() {
+    const PART: usize = 100_000;
+    if !mode_is("held_5_the_list_of_dragged_files_is_read_to_its_end", "x11") {
+        return;
+    }
+    let _alone = alone();
+    let screen = Screen::new();
+    let conn = &screen.conn;
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+    let atom = |name: &str| {
+        let cookie = conn.intern_atom(false, name.as_bytes()).expect("atom");
+        cookie.reply().expect("atom").atom
+    };
+    let (dnd, check) = (atom("XdndSelection"), atom("_NET_SUPPORTING_WM_CHECK"));
+    let (uri_list, incr) = (atom("text/uri-list"), atom("INCR"));
+    let (replace, any) = (xproto::PropMode::REPLACE, xproto::AtomEnum::STRING);
+    let gnome = conn.generate_id().expect("id");
+    let (class, aux) = (WindowClass::INPUT_ONLY, CreateWindowAux::new());
+    conn.create_window(0, gnome, screen.root, 0, 0, 1, 1, 0, class, 0, &aux)
+        .expect("window");
+    conn.set_selection_owner(gnome, dnd, x11rb::CURRENT_TIME)
+        .expect("owner");
+    let window = xproto::AtomEnum::WINDOW;
+    conn.change_property32(replace, screen.root, check, window, &[gnome])
+        .expect("property");
+    conn.sync().expect("sync");
+
+    let request = || loop {
+        if let Event::SelectionRequest(e) = conn.wait_for_event().expect("event") {
+            break e;
+        }
+    };
+    let notify = |to: &xproto::SelectionRequestEvent, property| {
+        let event = xproto::SelectionNotifyEvent {
+            response_type: xproto::SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: to.time,
+            requestor: to.requestor,
+            selection: to.selection,
+            target: to.target,
+            property,
+        };
+        conn.send_event(false, to.requestor, EventMask::NO_EVENT, event)
+            .expect("answer");
+        conn.sync().expect("sync");
+    };
+    let is_there = |window| {
+        let asked = conn.get_window_attributes(window).expect("window");
+        asked.reply().is_ok()
+    };
+    let goes = |window| {
+        wait_until("its window goes", || {
+            rt.block_on(async { tokio::time::sleep(ms(20)).await });
+            !is_there(window)
+        });
+    };
+
+    for (kinds, has_files) in [
+        (&[uri_list, incr][..], true),
+        (&[incr, uri_list], true),
+        (&[incr], false),
+    ] {
+        let home = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let to = request();
+                let kind = xproto::AtomEnum::ATOM;
+                conn.change_property32(replace, to.requestor, to.property, kind, kinds)
+                    .expect("property");
+                notify(&to, to.property);
+            });
+            rt.block_on(wayland_held::held_at_home(
+                Some(&screen.display),
+                None,
+                PATIENCE,
+            ))
+        });
+        assert_eq!(matches!(home, Ok(Home::Files)), has_files);
+        assert_eq!(matches!(home, Ok(Home::Held)), !has_files);
+    }
+
+    let read = |limit| rt.block_on(wayland_held::dragged_list(Some(&screen.display), limit));
+    // Whether it is refused, written at once, or in parts up to so many bytes, and then the end or silence.
+    let long = "file:///home/somebody/pictures/a%20picture.jpg\r\n".repeat(10_000);
+    let max = wayland_held::MAX_LIST as usize;
+    let too_long = "x".repeat(max + 3 * PART);
+    for (list, ends) in [
+        ("file:///a\r\n", true),
+        (&long, true),
+        (&too_long, true),
+        (&long, false),
+    ] {
+        let write = |to: &xproto::SelectionRequestEvent, bytes: &[u8]| {
+            conn.change_property8(replace, to.requestor, to.property, any, bytes)
+                .expect("property");
+            conn.sync().expect("sync");
+        };
+        let limit = if ends { PATIENCE } else { ms(1500) };
+        let (answer, to) = std::thread::scope(|scope| {
+            let owner = scope.spawn(|| {
+                let to = request();
+                assert_eq!(to.target, uri_list);
+                if list.len() < PART {
+                    write(&to, list.as_bytes());
+                    notify(&to, to.property);
+                    return to;
+                }
+                let aux = xproto::ChangeWindowAttributesAux::new();
+                let aux = aux.event_mask(EventMask::PROPERTY_CHANGE);
+                conn.change_window_attributes(to.requestor, &aux)
+                    .expect("window");
+                let size = [u32::try_from(list.len()).expect("size")];
+                conn.change_property32(replace, to.requestor, to.property, incr, &size)
+                    .expect("property");
+                notify(&to, to.property);
+                let parts = list
+                    .as_bytes()
+                    .chunks(PART)
+                    .take(if ends { 999 } else { 2 });
+                for part in parts.chain(ends.then_some(&[][..])) {
+                    while !matches!(conn.wait_for_event().expect("event"),
+                        Event::PropertyNotify(e) if e.atom == to.property
+                            && e.state == xproto::Property::DELETE)
+                    {}
+                    write(&to, part);
+                }
+                to
+            });
+            (read(limit), owner.join().expect("the desktop"))
+        });
+        match ends {
+            true => {
+                let answer = answer.expect("a list");
+                if list.len() > max {
+                    assert!((max..max + PART).contains(&answer.len()));
+                } else {
+                    assert!(answer == list.as_bytes(), "{} bytes", answer.len());
+                }
+            }
+            false => {
+                assert_eq!(answer, Err("no answer in time".to_owned()));
+                assert!(is_there(to.requestor), "GNOME may still write to it");
+                write(&to, &[]);
+            }
+        }
+        goes(to.requestor);
+    }
+
+    let (answer, to) = std::thread::scope(|scope| {
+        let owner = scope.spawn(|| {
+            let to = request();
+            notify(&to, x11rb::NONE);
+            to
+        });
+        (read(PATIENCE), owner.join().expect("the desktop"))
+    });
+    assert_eq!(answer, Err("no list".to_owned()));
+    goes(to.requestor);
 }
 
 #[test]

@@ -34,6 +34,8 @@ pub mod wayland_held;
 pub mod x11;
 #[cfg(target_os = "linux")]
 pub mod x11_capture;
+#[cfg(all(feature = "drag", target_os = "linux"))]
+mod x_drag;
 
 #[cfg(feature = "drag")]
 use std::cell::RefCell;

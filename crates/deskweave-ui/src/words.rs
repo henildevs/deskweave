@@ -539,7 +539,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "drag_keys" => (
             "A key was held",
-            "Files go over the edge only without Shift, Control, Option and Command.",
+            "Files go over the edge only while no key is held.",
         ),
         "drag_cross_key" => (
             "Files cannot go over the edge",
@@ -552,6 +552,14 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "drag_no_end" => (
             "The files stayed here",
             "The program they are in did not let go of them. Try again.",
+        ),
+        "drag_needs_control" => (
+            "Files cannot go over the edge yet",
+            concat!(
+                "Let a device control this computer first. ",
+                name!(),
+                " needs that to end the drag here."
+            ),
         ),
         "drag_off" => (
             "It gets no dragged files now",

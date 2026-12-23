@@ -334,7 +334,7 @@ impl Portal {
         self.ready.retain(|told| match told {
             Told::Input(event) => matches!(event, Event::Pointer(PointerEvent::Button { .. })),
             Told::Begin(_) => false,
-            Told::Lost | Told::Anew => true,
+            Told::Lost | Told::Home | Told::Anew => true,
         });
     }
 
@@ -393,6 +393,7 @@ impl Portal {
                 return if failed {
                     Err("the desktop does not take the input back".into())
                 } else {
+                    self.ready.push_back(Told::Home);
                     Ok(())
                 };
             }
@@ -450,7 +451,9 @@ impl Portal {
                     self.ready.push_back(Told::Lost);
                 } else if id == self.given_back {
                     // Home has it, whatever becomes of our call.
-                    self.release = None;
+                    if self.release.take().is_some() {
+                        self.ready.push_back(Told::Home);
+                    }
                 }
             }
             "ZonesChanged" | "Disabled" => self.set(false),
@@ -903,7 +906,7 @@ mod tests {
             let settled = async {
                 while portal.step.is_some() || portal.release.is_some() || portal.stale {
                     let told = timeout(ms(1), portal.next()).await;
-                    assert!(told.is_err(), "{told:?}");
+                    assert!(matches!(told, Err(_) | Ok(Ok(Told::Home))), "{told:?}");
                 }
             };
             soon(settled).await;

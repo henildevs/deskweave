@@ -489,7 +489,7 @@ fn allow_says_if_the_other_side_does_not_allow_it_yet() {
 
 /// It brings what it needs of `files`, and never the pointer: without that, nothing is dragged there.
 #[test]
-#[cfg(all(feature = "drag", target_os = "macos"))]
+#[cfg(all(feature = "drag", any(feature = "kvm-portal", target_os = "macos")))]
 fn allow_drag_says_that_control_is_missing() {
     let d = DaemonGuard::start(DaemonOptions::default());
     let mut lists = capabilities();
