@@ -1,0 +1,113 @@
+name: try
+on:
+  push:
+    branches: [try/mac-image]
+permissions:
+  contents: read
+concurrency:
+  group: try-mac-image
+  cancel-in-progress: true
+jobs:
+  image:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: programs
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: programs
+          key: try-programs-${{ hashFiles('crates/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+      - if: steps.programs.outputs.cache-hit != 'true'
+        run: |
+          rustup show active-toolchain
+          mkdir -p programs/x86_64 programs/arm64 programs/fault
+          cargo build --release --locked
+          cargo build -p deskweave-ui --bins --profile window --locked
+          cp target/release/deskweave target/release/deskweaved target/window/deskweave-ui programs/x86_64/
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build -p deskweave-ui --bins --profile window --locked --target aarch64-apple-darwin
+          cp target/aarch64-apple-darwin/release/deskweave target/aarch64-apple-darwin/release/deskweaved target/aarch64-apple-darwin/window/deskweave-ui programs/arm64/
+          sed -i '' 's/cfg!(target_os = "macos") \&\& paths::mac_place/false \&\& paths::mac_place/' crates/deskweave-ui/src/daemon.rs
+          ! git diff --quiet
+          cargo build -p deskweave-ui --bins --profile window --locked
+          cp target/window/deskweave-ui programs/fault/
+          git checkout crates
+          ls -l programs/*
+      - if: steps.programs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: programs
+          key: ${{ steps.programs.outputs.cache-primary-key }}
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-about@0.9.3
+      - run: |
+          cargo fetch --locked
+          cargo about generate -c packaging/about.toml --workspace --locked --offline --fail \
+            --target x86_64-apple-darwin --target aarch64-apple-darwin -o programs/x86_64/licences.txt packaging/licences.hbs
+      - name: The image for both, and the one for Intel only
+        run: |
+          time scripts/mac-app.sh image out programs/x86_64 programs/arm64
+          time scripts/mac-app.sh image out programs/x86_64
+          ls -l out
+      - name: Pictures
+        if: success() || failure()
+        timeout-minutes: 5
+        run: |
+          set +e; mkdir -p shots
+          export DESKWEAVE_RUNTIME_DIR=/tmp/shot/run DESKWEAVE_CONFIG_DIR=/tmp/shot/c DESKWEAVE_DATA_DIR=/tmp/shot/d
+          args=(); for n in RUNTIME_DIR CONFIG_DIR DATA_DIR; do args+=(--env "DESKWEAVE_$n=$(printenv DESKWEAVE_$n)"); done
+          hdiutil attach out/deskweave-mac-universal.dmg
+          open /Volumes/Weave; sleep 12; screencapture -x shots/1-image.png
+          mkdir -p ~/Applications; ditto /Volumes/Weave/Weave.app ~/Applications/Weave.app
+          open -n "${args[@]}" ~/Applications/Weave.app; sleep 10; screencapture -x shots/3-copied.png
+          pkill deskweave-ui; pkill deskweaved; sleep 1
+          open -n "${args[@]}" /Volumes/Weave/Weave.app; sleep 5; screencapture -x shots/2-from-the-image.png
+          pkill deskweave-ui; sleep 1
+          pkill deskweave-ui; pkill deskweaved; sleep 1; hdiutil detach -force /Volumes/Weave
+          sleep 1; rm -rf /tmp/shot
+          # As a browser marks what it downloads: what does macOS say?
+          cp out/deskweave-mac-universal.dmg ~/Downloads/w.dmg
+          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" ~/Downloads/w.dmg
+          hdiutil attach ~/Downloads/w.dmg; rm -rf ~/Applications/Weave.app; cp -R /Volumes/Weave/Weave.app ~/Applications/
+          xattr -r ~/Applications/Weave.app | head -3
+          perl -e 'alarm 20; exec @ARGV' open -n ~/Applications/Weave.app || true; sleep 5; screencapture -x shots/4-downloaded.png
+          sips -Z 1400 shots/*.png > /dev/null
+      - run: time scripts/try-mac-image.sh out/deskweave-mac-universal.dmg x86_64 arm64
+      - run: time scripts/try-mac-image.sh out/deskweave-mac-x86_64.dmg x86_64
+      - name: Planted faults
+        run: |
+          set +e
+          red() { # red <words of the error> <command>...
+            local want=$1 said; shift
+            said=$("$@" 2>&1) && { echo "NOT RED: $want"; bad=1; return; }
+            if grep -q "$want" <<< "$said"; then echo "red as it should: $(grep "$want" <<< "$said" | head -1)"; else echo "WRONG RED, wanted $want: $said"; bad=1; fi
+          }
+          again() { rm -f f.dmg; for i in 1 2 3 4 5; do hdiutil create -quiet -ov -volname Weave -format ULMO -srcfolder f f.dmg && return; sleep 3; done; }
+          fresh() { rm -rf f; mkdir f; hdiutil attach -quiet -nobrowse -readonly out/deskweave-mac-x86_64.dmg; ditto /Volumes/Weave/Weave.app f/Weave.app; ln -s /Applications f/Applications; hdiutil detach -quiet /Volumes/Weave || hdiutil detach -force /Volumes/Weave; }
+          try() { scripts/try-mac-image.sh f.dmg x86_64; }
+          bad=0
+          red 'is for "x86_64", not for' scripts/try-mac-image.sh out/deskweave-mac-x86_64.dmg x86_64 arm64
+          fresh; echo x >> f/Weave.app/Contents/Resources/copyright.txt; again; red 'signature is broken' try
+          fresh; codesign --force --deep -s - f/Weave.app; again; red 'no hardened runtime' try
+          fresh; lipo /usr/bin/true -thin x86_64 -output f/Weave.app/Contents/MacOS/deskweaved; codesign --force --deep --options runtime -s - f/Weave.app; again; red 'an answer of the daemon' try
+          fresh; cp programs/fault/deskweave-ui f/Weave.app/Contents/MacOS/; codesign --force --deep --options runtime -s - f/Weave.app; again; red 'from the image' try
+          fresh; cp /usr/bin/true f/Weave.app/Contents/MacOS/deskweave-ui; codesign --force --deep --options runtime -s - f/Weave.app; again; red 'window from the image' try
+          fresh; rm f/Weave.app/Contents/Resources/licences.txt; codesign --force --deep --options runtime -s - f/Weave.app; again; red 'licences.txt is not' try
+          cp out/deskweave-mac-x86_64.dmg f.dmg; printf 'xxxxxxxx' | dd of=f.dmg bs=1 seek=2000000 conv=notrunc 2> /dev/null; red 'the image' try
+          sed 's/^MAX_BYTES=[0-9]*/MAX_BYTES=3000000/' scripts/mac-app.sh > scripts/f.sh; chmod +x scripts/f.sh
+          red 'over its limit' scripts/f.sh image out2 programs/x86_64
+          sed '/^siphasher/d; s/by Steven Sheldon$//' programs/x86_64/licences.txt > l; cp programs/x86_64/licences.txt keep; cp l programs/x86_64/licences.txt
+          red 'does not name the authors' scripts/mac-app.sh image out2 programs/x86_64; cp keep programs/x86_64/licences.txt
+          red 'lipo\|No such file' scripts/mac-app.sh image out2 programs/x86_64 programs/fault
+          ls out2; pgrep -fl deskweave; hdiutil info | grep /Volumes
+          exit $bad
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: shots
+          path: shots
+          retention-days: 3
