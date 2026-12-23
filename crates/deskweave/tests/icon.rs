@@ -717,6 +717,47 @@ mod dragged {
     }
 
     #[test]
+    fn dragged_files_do_not_join_a_job_that_stopped() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let peer = pair(&daemon, "a");
+        // The second one never comes.
+        file(&peer, "old", 2);
+        wait_until("the first one is here", || {
+            call(&daemon, "files", json!({}))["transfers"][0]["filesDone"] == 1
+        });
+        enter(&peer, 1, 1);
+        let_go(&peer, 1, 1);
+        file(&peer, "a", 1);
+        wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+    }
+
+    #[test]
+    fn dragged_files_and_a_desktop_that_starts_again() {
+        if is_skipped() {
+            return;
+        }
+        let mut desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let peer = pair(&daemon, "a");
+        enter(&peer, 1, 2);
+        wait_for(&desktop, "2 files from Stbudio", HOVER);
+        // The icon has read the number.
+        thread::sleep(A_MOMENT);
+        desktop.stop_service();
+        desktop.start_service(PLASMA, true);
+        let_go(&peer, 1, 2);
+        for name in ["a", "b"] {
+            file(&peer, name, 2);
+        }
+        let end = wait_for(&desktop, "2 files are in Downloads", "From Stbudio.");
+        assert_eq!(end.replaces, 0, "the old one is gone");
+    }
+
+    #[test]
     fn dragged_files_and_a_slow_disk_that_says_the_folder_late() {
         if is_skipped() {
             return;

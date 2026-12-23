@@ -98,7 +98,7 @@ fn under_way(number: u64, stage: Stage, from: &str, coming: &Coming, folder: &st
     Note {
         number,
         stage,
-        title: format!("{} from {from}", count(coming.files, false)),
+        title: format!("{} from {from}", count(coming.files, 0)),
         body: match stage {
             Stage::Held => format!("Let go to put {them} into {folder}."),
             _ => format!("On the way to {folder}."),
@@ -109,7 +109,7 @@ fn under_way(number: u64, stage: Stage, from: &str, coming: &Coming, folder: &st
 
 fn ended(number: u64, from: &str, dropped: Dropped) -> Note {
     let (files, done) = (dropped.files, dropped.done);
-    let all = count(files, dropped.has_folder);
+    let all = count(files, dropped.folders);
     if done >= files && dropped.error.is_none() {
         let folder = dropped.paths.last().and_then(|path| path.parent());
         let are = if files == 1 { "is" } else { "are" };
@@ -135,12 +135,13 @@ fn end(number: u64, title: String, body: String, files: Vec<PathBuf>) -> Note {
     }
 }
 
-fn count(files: u64, has_folder: bool) -> String {
-    match (files, has_folder) {
-        (1, false) => "1 file".to_owned(),
-        (1, true) => "1 folder".to_owned(),
-        (n, false) => format!("{n} files"),
-        (n, true) => format!("{n} files and folders"),
+fn count(files: u64, folders: u64) -> String {
+    match (files, folders) {
+        (1, 0) => "1 file".to_owned(),
+        (1, _) => "1 folder".to_owned(),
+        (n, 0) => format!("{n} files"),
+        (n, folders) if n == folders => format!("{n} folders"),
+        (n, _) => format!("{n} files and folders"),
     }
 }
 
@@ -190,7 +191,7 @@ mod tests {
             files,
             done,
             paths: (0..done).map(path).collect(),
-            has_folder: false,
+            folders: 0,
         }
     }
 
@@ -251,10 +252,19 @@ mod tests {
         let done = Progress::Done;
         let mut one = dropped(1, 1, done);
         assert_eq!(say(&one), pair("1 file is in Down loads", "From Studio."));
-        one.has_folder = true;
+        one.folders = 1;
         assert_eq!(say(&one), pair("1 folder is in Down loads", "From Studio."));
         let three = pair("3 files are in Down loads", "From Studio.");
-        assert_eq!(say(&dropped(3, 3, done)), three);
+        let mut all = dropped(3, 3, done);
+        assert_eq!(say(&all), three);
+        all.folders = 2;
+        let mixed = pair("3 files and folders are in Down loads", "From Studio.");
+        assert_eq!(say(&all), mixed);
+        all.folders = 3;
+        assert_eq!(
+            say(&all),
+            pair("3 folders are in Down loads", "From Studio.")
+        );
         let mut some = dropped(3, 2, done);
         let rest = "From Studio. The rest did not come.";
         assert_eq!(say(&some), pair("Not all of the 3 files arrived", rest));

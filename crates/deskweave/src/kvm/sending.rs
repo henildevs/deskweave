@@ -2283,6 +2283,13 @@ mod tests {
                 drags.assert_says(&[0], "none will come");
                 assert_eq!(drags.home.last_end(), "too_many");
                 assert_eq!(drags.home.state(), "driving");
+                // The pointer is on another one by now, or brings the next files.
+                let reason = Reason::new("too_many", "a test");
+                drags.home.rig.mgr.on_drop_refused("other", &reason);
+                drags.assert_says(&[], "another one");
+                let mut drags = Drags::carrying(true).await;
+                drags.home.rig.mgr.on_drop_refused(PEER, &reason);
+                drags.assert_says(&[], "the next files");
             })
             .await;
         }

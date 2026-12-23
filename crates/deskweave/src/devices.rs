@@ -69,6 +69,9 @@ pub enum FilesEvent {
         feature: &'static str,
     },
     Renamed,
+    /// It lets files go here, and sends them next.
+    #[cfg(feature = "drag")]
+    Dropped(String),
 }
 
 pub enum KvmEvent {
@@ -909,6 +912,13 @@ impl Registry {
                     .on_packet(device_id, peer_ip, peer_cert_der, is_phone, pkt);
             }
             other if other.starts_with(packet::KVM_PREFIX) => {
+                #[cfg(feature = "drag")]
+                if other == packet::TYPE_KVM_PING
+                    && pkt.body_i64("files") > Some(0)
+                    && let Some(tx) = &self.files_tx
+                {
+                    let _ = tx.send(FilesEvent::Dropped(device_id.to_owned()));
+                }
                 if let Some(ref tx) = self.kvm_tx {
                     let _ = tx.send(KvmEvent::IncomingPacket {
                         device_id: device_id.to_owned(),

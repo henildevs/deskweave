@@ -170,9 +170,9 @@ pub struct Dropped {
     /// How many the sender has said, and how many are here.
     pub files: u64,
     pub done: u64,
-    /// Those that are here, or the last ones of many, and whether one of them is a folder.
+    /// Those that are here, or the last ones of many, and how many of them are folders.
     pub paths: Vec<PathBuf>,
-    pub has_folder: bool,
+    pub folders: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -395,7 +395,7 @@ impl State {
                     files: batch.files,
                     done: batch.files_done,
                     paths: batch.received.iter().map(|r| r.path.clone()).collect(),
-                    has_folder: batch.received.iter().any(|r| r.is_folder),
+                    folders: batch.received.iter().map(|r| u64::from(r.is_folder)).sum(),
                 });
             }
             until = match t.progress.is_active() {
@@ -691,6 +691,18 @@ impl Files {
                 self.update_menus();
             }
             FilesEvent::Renamed => self.update_menus(),
+            // A job that stopped between two files would take them in, until its time is over.
+            #[cfg(feature = "drag")]
+            FilesEvent::Dropped(device_id) => {
+                let mut state = self.state.borrow_mut();
+                if let Some((_, batch)) = state.open_batch(&device_id)
+                    && batch.is_idle()
+                    && let Some(over) = batch.last_end.checked_sub(self.batch_gap)
+                {
+                    batch.last_end = over;
+                    state.end_overdue(self.batch_gap);
+                }
+            }
         }
     }
 
