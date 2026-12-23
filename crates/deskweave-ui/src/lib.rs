@@ -13,11 +13,13 @@ use slint::{
 use std::cell::RefCell;
 use zeno::{Mask, Stroke, Transform};
 
+/// By this name a desktop finds `packaging/deskweave.desktop`, and in it the icon of the window.
+const APP_ID: &str = "deskweave";
+
 /// A window with the words that never change.
 pub fn window() -> Result<App, slint::PlatformError> {
     let app = App::new()?;
-    // By this name a desktop finds the icon of the window.
-    slint::set_xdg_app_id("deskweave")?;
+    slint::set_xdg_app_id(APP_ID)?;
     let say = app.global::<Say>();
     say.set_program(words::PROGRAM.into());
     say.set_desk(words::DESK.into());
@@ -189,4 +191,20 @@ fn filled<T: Clone + PartialEq + 'static>(old: ModelRc<T>, new: Vec<T>) -> Model
         }
     }
     old
+}
+
+#[cfg(test)]
+mod tests {
+    use super::APP_ID;
+
+    #[test]
+    fn a_desktop_finds_the_icon_of_the_window() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging");
+        let entry = std::fs::read_to_string(format!("{folder}/{APP_ID}.desktop"));
+        let entry = entry.expect("a desktop file that is called like the ID of the window");
+        for key in ["Icon", "StartupWMClass"] {
+            let line = format!("{key}={APP_ID}");
+            assert!(entry.lines().any(|l| l == line), "no line {line}");
+        }
+    }
 }
