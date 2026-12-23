@@ -576,12 +576,20 @@ fn a_crossed_call_by_address_gives_way() {
 
 #[test]
 fn a_repeated_call_is_refused_also_from_a_lower_id() {
-    let pair = Pair::new('0');
-    let mut first = pair.connect();
-    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
-    let mut second = pair.connect();
-    assert!(pair.is_accepted(&mut first, true));
-    assert!(!pair.is_accepted(&mut second, true));
+    for _ in 0..5 {
+        let pair = Pair::new('0');
+        let start = Instant::now();
+        let mut first = pair.connect();
+        thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
+        let mut second = pair.connect();
+        let accepted = [&mut first, &mut second].map(|call| pair.is_accepted(call, true));
+        // The daemon waits 1 s for the identity, and forgets a call after 500 ms. Slower tells nothing.
+        if start.elapsed() < Duration::from_millis(950) {
+            assert_eq!(accepted, [true, false]);
+            return;
+        }
+    }
+    panic!("this computer is too slow for the test");
 }
 
 #[test]
