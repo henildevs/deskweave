@@ -4,6 +4,7 @@ mod app;
 pub mod changes;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
+mod control;
 pub mod daemon;
 #[cfg(all(target_os = "linux", any(feature = "notifications", feature = "icon")))]
 mod dbus;
