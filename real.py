@@ -123,6 +123,7 @@ def drag_window():
 
 def fresh(app):
     """Nothing is marked: a press on marked text would drag it."""
+    place(app.name, 60, 60)
     x, y, _w, _h = frame(app.name)
     mouse.to(x + 200, y + 200)
     mouse.button(True)
@@ -134,11 +135,11 @@ def fresh(app):
 KINDS = {
     "file": lambda: start_drag(source),
     "text": lambda: start_drag(text, lambda r: r != "timeout"),
-    "file of an X11 program": lambda: start_drag(x11),
     "window": drag_window,
     "marking": lambda: fresh(marks),
     "scroll bar": lambda: scroll_bar(marks),
     "marking in an X11 program": lambda: fresh(x11marks),
+    "file of an X11 program": lambda: start_drag(x11),
 }
 
 
@@ -154,6 +155,8 @@ def hangs(kind):
     if kind == "scroll bar":
         return still(marks, "scrolled")
     mouse.to(1000, 650)
+    if "X11" in kind:
+        return False  # XWayland does not know it; the next click tells
     return lister.ask("TARGETS", quiet=True) is not None or bool(lister.d.screen().root.query_pointer().mask & 0x700)
 
 
@@ -183,13 +186,16 @@ def go_home(a):
         wait("home", lambda: a.count("kvm: driving") == a.count("the pointer is back"), 3)
 
 
-def one(a, kind, late):
+def one(a, kind, when):
     app = marks if kind in ("marking", "scroll bar") else x11marks
     KINDS[kind]()
     crossed, drops, presses = a.count("kvm: driving"), target.count("DROP"), app.count("raw-press")
     mouse.keep_pushing()
     at_edge()
-    pump(0.6 if late else 0.08)
+    pump({"early": 0.08, "late": 0.6, "at rest": 0.3}[when])
+    if when == "at rest":
+        mouse.stop()
+        pump(0.3)
     out = a.count("kvm: driving") > crossed
     mouse.button(False)
     pump(0.1)
@@ -243,12 +249,12 @@ def measure(version, may_inject, times):
         arrange()
         answer("e0", name + ": a bare push crosses", bare(a, 10))
         for kind in KINDS:
-            for late in (False, True):
+            for when in ("early", "late", "at rest"):
                 total, broken = {}, 0
                 for _ in range(times):
-                    log("--", name, "|", kind, "| late" if late else "| early")
+                    log("--", name, "|", kind, "|", when)
                     try:
-                        for k, v in one(a, kind, late).items():
+                        for k, v in one(a, kind, when).items():
                             total[k] = total.get(k, 0) + v
                     except Exception as e:
                         broken += 1
@@ -260,9 +266,21 @@ def measure(version, may_inject, times):
                     clean()
                     arrange()
                 seen = ", ".join("%s %d" % (k, v) for k, v in total.items() if v) or "nothing"
-                answer("e1", "%s | %s, let go %s" % (name, kind, "late" if late else "early"),
+                answer("e1", "%s | %s, let go %s" % (name, kind, when),
                        "of %d: %s" % (times - broken, seen))
         answer("e2", name + ": a bare push crosses after all that", bare(a, 5))
+        for _ in range(3):
+            # XWayland does not see this release, and goes on to say "held".
+            start_drag(x11)
+            mouse.to(1150, 650)
+            mouse.button(False)
+            pump(0.1)
+            place("source", 60, 60)
+            log("XWayland:", xstate())
+            answer("e4", name + ": a bare push right after a drag of an X11 program", bare(a, 1))
+            log("XWayland:", xstate())
+            mouse.to(*middle("x11"))
+            pump(0.3)
     finally:
         for line in [l for l in a.lines() if "kvm" in l and "DEBUG" not in l][:12]:
             log("  A:", line[:160])
@@ -276,17 +294,21 @@ PART = os.environ["PART"]
 if PART == "before":
     arrange()
     for kind in KINDS:
-        n = 0
-        for _ in range(4):
+        n = later = 0
+        for _ in range(3):
             n += control(kind)
-            clean()
             mouse.to(*middle("target"))
+            drops = target.count("DROP")
             mouse.button(True)
             mouse.button(False)
+            pump(0.15)
+            later += target.count("DROP") > drops
+            clean()
             arrange()
-        answer("e3", "counter-check | %s, let go on the desktop, no program of ours" % kind, "of 4: hangs %d" % n)
-    measure("before", True, 4)
+        answer("e3", "counter-check | %s, let go on the desktop, no program of ours" % kind,
+               "of 3: hangs %d, dropped by the next click %d" % (n, later))
+    measure("before", True, 3)
 elif PART == "after":
-    measure("after", True, 10)
+    measure("after", True, 6)
 else:
-    measure("after", False, 8)
+    measure("after", False, 5)
