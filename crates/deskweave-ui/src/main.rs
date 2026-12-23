@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
+#[cfg(target_os = "macos")]
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -171,10 +173,6 @@ fn without_menu() -> Result<(), slint::PlatformError> {
     backend.select()
 }
 
-/// After a frame, and at most this often.
-#[cfg(target_os = "macos")]
-const REST: Duration = Duration::from_secs(1);
-
 /// Each frame is a new picture of the whole window, and macOS keeps the memory of the old ones for the
 /// next. That is a third of all memory of this program.
 #[cfg(target_os = "macos")]
@@ -186,6 +184,26 @@ fn release_frames() {
     unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
 }
 
+/// Call it when something is about to be drawn: macOS draws without an event that we could see. The
+/// memory goes back a second later, and once more after the last call: that frame may have come just after.
+#[cfg(target_os = "macos")]
+fn release_later() {
+    thread_local!(static FRAMES: (slint::Timer, Cell<bool>) = Default::default());
+    FRAMES.with(|(timer, drew)| {
+        drew.set(true);
+        if !timer.running() {
+            timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+                release_frames();
+                FRAMES.with(|(timer, drew)| {
+                    if !drew.replace(false) {
+                        timer.stop();
+                    }
+                });
+            });
+        }
+    });
+}
+
 /// The window stays hidden until it is clear that there is no other one.
 fn open() -> Result<App, slint::PlatformError> {
     let app = window()?;
@@ -195,14 +213,10 @@ fn open() -> Result<App, slint::PlatformError> {
         .on_act(|act, of| with(|desk| desk.act(act, &of)));
     app.global::<Do>()
         .on_placed(|id, place| with(|desk| desk.put(&id, place)));
-    #[cfg(target_os = "macos")]
-    let rest = slint::Timer::default();
     app.window().on_winit_window_event(move |_, event| {
-        // Each frame is an event, too. A timer that runs goes on: a blinking cursor must not put it off.
+        // A pointer over a button draws, too.
         #[cfg(target_os = "macos")]
-        if !rest.running() {
-            rest.start(slint::TimerMode::SingleShot, REST, release_frames);
-        }
+        release_later();
         // Whoever looks at another window does not look at the text.
         match event {
             WindowEvent::Focused(false) => in_window(Desk::hide),
@@ -274,6 +288,8 @@ fn with(change: impl FnOnce(&mut Desk)) {
     if let Some((app, theme, view)) = drawn {
         app.global::<Look>().set_theme(theme);
         show(&app, view);
+        #[cfg(target_os = "macos")]
+        release_later();
     }
 }
 
