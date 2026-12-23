@@ -269,8 +269,8 @@ func running() {
     print("INFO screen \(Int(w))x\(Int(h)) level \(dragLevel) trusted \(AXIsProcessTrusted()) post \(CGPreflightPostEventAccess()) macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
     let middle = CGPoint(x: (w / 2).rounded(), y: (h / 2).rounded())
     // The target is in the middle of the screen: there the pointer waits after a crossing.
-    let a = CGRect(x: 10, y: 50, width: 370, height: 300)
-    let b = CGRect(x: middle.x - 120, y: middle.y - 130, width: 330, height: 290)
+    let a = CGRect(x: 10, y: 50, width: 480, height: 330)
+    let b = CGRect(x: middle.x - 320, y: middle.y - 130, width: 540, height: 330)
     shell("open -a Finder"); rest(1500)
     // On a fresh runner Finder answers nobody for a while.
     for _ in 0..<12 {
@@ -282,20 +282,17 @@ func running() {
         if !said.contains("error"), e == 0 { break }
         rest(2000)
     }
+    // Two windows, put in place through accessibility: Finder hangs when a script hides its toolbar.
     for (dir, r) in [(from, a), (to, b)] {
-        print("INFO osascript", shell("""
-        osascript <<E 2>&1
-        with timeout of 20 seconds
-        tell application "Finder"
-        set w to make new Finder window to (POSIX file "\(dir)" as alias)
-        set toolbar visible of w to false
-        set current view of w to icon view
-        set bounds of w to {\(Int(r.minX)), \(Int(r.minY)), \(Int(r.maxX)), \(Int(r.maxY))}
-        get bounds of w
-        end tell
-        end timeout
-        E
-        """))
+        shell("open '\(dir)'")
+        let title = (dir as NSString).lastPathComponent
+        for _ in 0..<60 { if finderWindow(title) != nil { break }; rest(500) }
+        guard let window = finderWindow(title) else { print("FAIL no window \(title)"); shell("screencapture -x \(root)/shot-start.png"); exit(1) }
+        var at = r.origin, size = r.size
+        let e1 = AXUIElementSetAttributeValue(window, "AXSize" as CFString, AXValueCreate(.cgSize, &size)!)
+        let e2 = AXUIElementSetAttributeValue(window, "AXPosition" as CFString, AXValueCreate(.cgPoint, &at)!)
+        rest(500)
+        print("INFO window \(title) set \(e1.rawValue) \(e2.rawValue) is \(frame(window) ?? .zero)")
     }
     rest(1500)
     let own = Child("Source", CGRect(x: 10, y: 400, width: 300, height: 250))
@@ -304,7 +301,7 @@ func running() {
     eyes.start()
     rest(300)
     let ownPad = CGPoint(x: 150, y: 560), ownTitle = CGPoint(x: 100, y: 412)
-    let thirdPad = CGPoint(x: w - 160, y: 160), finderEmpty = CGPoint(x: 330, y: 320)
+    let thirdPad = CGPoint(x: w - 160, y: 160)
     own.set("file \(ours)/two.txt")
     shell("screencapture -x \(root)/shot-start.png")
     guard let window = finderWindow("from-here"), find(window, "one.txt") != nil else {
@@ -312,6 +309,8 @@ func running() {
     }
     print("INFO icon \(find(window, "one.txt")!) windows \(frame(window)!) \(frame(finderWindow("to-there")!)!) middle \(middle)")
 
+    let place = frame(window)!
+    let finderEmpty = CGPoint(x: place.maxX - 50, y: place.maxY - 50), finderTitle = CGPoint(x: place.minX + 110, y: place.minY + 8)
     func reset() {
         for name in try! fm.contentsOfDirectory(atPath: to) {
             if name == "one.txt", !fm.fileExists(atPath: from + "/one.txt") { try! fm.moveItem(atPath: to + "/one.txt", toPath: from + "/one.txt") }
@@ -459,8 +458,8 @@ func running() {
     }
     if want("board") {
     other("window", n, front: ownTitle, ownTitle, CGPoint(x: 220, y: 470), back: true)
-    other("finder-window", n, front: finderEmpty, CGPoint(x: 200, y: 62), CGPoint(x: 290, y: 100), back: true)
-    other("frame-in-finder", n, front: finderEmpty, CGPoint(x: 340, y: 330), CGPoint(x: 260, y: 250))
+    other("finder-window", n, front: finderEmpty, finderTitle, CGPoint(x: finderTitle.x + 90, y: finderTitle.y + 40), back: true)
+    other("frame-in-finder", n, front: finderEmpty, finderEmpty, CGPoint(x: finderEmpty.x - 80, y: finderEmpty.y - 80))
     other("click", n, front: ownTitle, finderEmpty, finderEmpty)
     if let i = icon() { other("click-on-file", n, front: finderEmpty, i, i) }
     own.set("text")
