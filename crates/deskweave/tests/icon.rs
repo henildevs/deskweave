@@ -717,7 +717,7 @@ mod dragged {
     }
 
     #[test]
-    fn dragged_files_do_not_join_a_job_that_stopped() {
+    fn dragged_files_are_not_mixed_with_others() {
         if is_skipped() {
             return;
         }
@@ -729,14 +729,32 @@ mod dragged {
         wait_until("the first one is here", || {
             call(&daemon, "files", json!({}))["transfers"][0]["filesDone"] == 1
         });
+        thread::sleep(Duration::from_millis(1100));
         enter(&peer, 1, 1);
         let_go(&peer, 1, 1);
         file(&peer, "a", 1);
         wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+
+        // What comes together with "let go", but before it, is not the drop.
+        enter(&peer, 2, 2);
+        wait_for(&desktop, "2 files from Stbudio", HOVER);
+        let packet = |packet_type: &str, body: serde_json::Value| {
+            let body = body.as_object().cloned().expect("a map");
+            Packet::new(packet_type, body)
+        };
+        let ordinary = json!({ "filename": "ordinary" });
+        peer.send_together(&[
+            packet(packet::TYPE_SHARE, ordinary),
+            packet(packet::TYPE_KVM_PING, json!({ "route": 2, "files": 2 })),
+        ]);
+        for name in ["b", "c"] {
+            file(&peer, name, 2);
+        }
+        wait_for(&desktop, "2 files are in Downloads", "From Stbudio.");
     }
 
     #[test]
-    fn dragged_files_and_a_desktop_that_starts_again() {
+    fn dragged_files_and_a_pop_up_that_is_gone() {
         if is_skipped() {
             return;
         }
@@ -755,6 +773,28 @@ mod dragged {
         }
         let end = wait_for(&desktop, "2 files are in Downloads", "From Stbudio.");
         assert_eq!(end.replaces, 0, "the old one is gone");
+
+        let mut route = 2;
+        let mut next = || {
+            route += 1;
+            enter(&peer, route, route);
+            let hover = wait_for(&desktop, &format!("{route} files from Stbudio"), HOVER);
+            let_go(&peer, route, 1);
+            file(&peer, "c", 1);
+            let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+            (hover, end)
+        };
+        // The user closes it. That counts as soon as the icon knows who shows it.
+        let mut last = end;
+        wait_until("a new one", || {
+            desktop.close(last.id, 2);
+            let (hover, end) = next();
+            last = end;
+            hover.replaces == 0
+        });
+        // The desktop does not show it after all.
+        desktop.during(During::Refuse);
+        assert_eq!(next().1.replaces, 0);
     }
 
     #[test]
