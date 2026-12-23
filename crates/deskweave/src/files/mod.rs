@@ -1227,6 +1227,73 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+    fn only_the_first_files_after_the_button_was_let_go_are_the_drop() {
+        /// The device, the direction, when it began and ended, in seconds after that, and its number of files.
+        type Job = (&'static str, Direction, i64, Option<i64>, u64);
+        let let_go = Instant::now() + Duration::from_secs(100);
+        let begin = let_go - Duration::from_secs(10);
+        let at = |s: i64| begin + Duration::from_secs((10 + s).unsigned_abs());
+        // The number of files of the drop, or until when it can still come.
+        let drop = |jobs: &[Job]| {
+            let mut state = State::default();
+            for &(device, direction, began, ended, files) in jobs {
+                let batch = What::Files(new_batch(files, None));
+                let id = state.add(device, direction, Progress::Waiting, batch);
+                if ended.is_some() {
+                    state.end(id, Progress::Done, None);
+                }
+                let job = state.transfers.iter_mut().find(|t| t.id == id);
+                let job = job.expect("it is there");
+                job.begin = at(began);
+                if let (What::Files(batch), Some(ended)) = (&mut job.what, ended) {
+                    batch.last_end = at(ended);
+                }
+            }
+            state.add("a", In, Progress::Done, What::Link(String::new()));
+            let dropped = state.dropped("a", let_go);
+            dropped
+                .map(|dropped| dropped.files)
+                .map_err(|until| until.map(|until| until.duration_since(let_go).as_secs()))
+        };
+        let nothing_yet = Err(Some(10));
+        assert_eq!(drop(&[]), nothing_yet);
+        assert_eq!(drop(&[("a", In, 0, None, 3)]), Ok(3));
+        assert_eq!(drop(&[("a", In, 9, Some(11), 3)]), Ok(3));
+        // Too late, from another device, to it, or older.
+        assert_eq!(drop(&[("a", In, 10, None, 3)]), nothing_yet);
+        assert_eq!(drop(&[("b", In, 1, None, 3)]), nothing_yet);
+        assert_eq!(drop(&[("a", Out, 1, None, 3)]), nothing_yet);
+        assert_eq!(drop(&[("a", In, -9, Some(-5), 3)]), nothing_yet);
+        // The first one, also when the second has not ended.
+        let first = ("a", In, 1, Some(2), 3);
+        assert_eq!(drop(&[first, ("a", In, 2, None, 4)]), Ok(3));
+        // Behind something else the time begins when that has ended.
+        let large = ("a", In, -9, Some(60), 1);
+        assert_eq!(drop(&[("a", In, -9, None, 1)]), Err(None));
+        assert_eq!(drop(&[large]), Err(Some(70)));
+        assert_eq!(drop(&[large, ("a", In, 69, None, 3)]), Ok(3));
+        assert_eq!(drop(&[large, ("a", In, 70, None, 3)]), Err(Some(70)));
+        // Two behind it.
+        let second = ("a", In, -8, None, 2);
+        assert_eq!(drop(&[large, second]), Err(None));
+        // What goes on from another device, or to it, does not count.
+        for other in [("b", In, -9, None, 1), ("a", Out, -9, None, 1)] {
+            assert_eq!(drop(&[other]), nothing_yet);
+        }
+        // What is left of an older job, whose first file fails now, is no drop.
+        let let_go = Instant::now();
+        let mut state = State::default();
+        let mut older = new_batch(3, None);
+        older.waiting = 1;
+        let id = state.add("a", In, Progress::Running, What::Files(older));
+        state.transfers[0].begin -= Duration::from_secs(1);
+        state.file_ended(id, Err("a test".into()));
+        assert_eq!(state.transfers.len(), 2);
+        assert_eq!(state.dropped("a", let_go).err(), Some(None));
+    }
+
+    #[test]
     #[cfg(feature = "drag")]
     fn a_look_whether_it_can_be_read_waits_for_nobody() {
         let tmp = tempfile::tempdir().expect("tempdir");
