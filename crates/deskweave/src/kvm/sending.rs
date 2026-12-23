@@ -464,11 +464,17 @@ impl KvmManager {
         if !held.button || !self.sending.watch.drags.contains(&edge) {
             return false;
         }
-        let button = false;
-        let step = self
-            .sending
-            .crossing
-            .motion(edge, outward, Held { button, ..held }, now);
+        // No key is held or missing for this: when it is clear that files are dragged, `take` says why they
+        // stay here.
+        let held = Held {
+            button: false,
+            shift: true,
+            control: true,
+            alt: true,
+            super_key: true,
+            ..held
+        };
+        let step = self.sending.crossing.motion(edge, outward, held, now);
         if step == Step::Cross
             && let Some(device) = self.sending.neighbour(edge).cloned()
             && let Some(system) = self.sending.capture.drags()
@@ -476,6 +482,10 @@ impl KvmManager {
             && let Some(is_over) = self.sending.carry.ask(edge, position, device.clone())
         {
             let ctl_tx = self.ctl_tx.clone();
+            let files = match self.sending.crossing.needs_key() {
+                true => Err(Reason::new("drag_cross_key", "a key is set for crossing")),
+                false => Ok(files),
+            };
             let ask = async move {
                 let answer = carry::take(system, files, device, is_over).await;
                 let _ = ctl_tx.send(KvmCtl::DragAnswered(answer));
@@ -492,11 +502,9 @@ impl KvmManager {
         };
         let (edge, device) = (asked.edge, Some(asked.device.as_str()));
         let result = match answer {
-            Ok(_) if self.sending.neighbour(edge).map(String::as_str) != device => return,
-            Ok(taken) => {
-                let clicks = Some(taken.clicks);
-                let driving = self.drive(edge, asked.position, Held::default(), clicks, now);
-                driving.await.map(|()| taken.paths)
+            Ok((paths, clicks)) => {
+                let driving = self.drive(edge, asked.position, Held::default(), Some(clicks), now);
+                driving.await.map(|()| paths)
             }
             // A window, or marked text: that happens all the time.
             Err(e) if e.why.is_none() => return debug!("kvm: a drag stays here: {}", e.text),
@@ -2020,6 +2028,7 @@ mod tests {
                 }
             }
 
+            /// At the top edge is another computer, which is not there now.
             fn settings() -> KvmConfig {
                 let mut settings = settings("right");
                 settings.drags = vec![PEER.to_owned(), "other".to_owned()];
@@ -2029,7 +2038,6 @@ mod tests {
             }
 
             async fn drag_by(&mut self, outward: f64, position: Option<f64>) {
-            /// At the top edge is another computer, which is not there now.
                 let held = Held {
                     button: true,
                     ..Held::default()
@@ -2225,6 +2233,26 @@ mod tests {
             .await;
         }
 
+        /// With it nobody could drag files there: macOS takes a held key for something else.
+        #[tokio::test]
+        async fn with_a_key_for_crossing_no_file_crosses() {
+            local(async {
+                for flags in [0, 0x4_0000] {
+                    let mut drags = Drags::new().await;
+                    let mut config = Drags::settings();
+                    config.cross_modifier = "control".to_owned();
+                    drags.home.rig.mgr.apply_config(config).await;
+                    drags.mac.world().flags = flags;
+                    drags.push().await;
+                    drags.answered().await;
+                    assert_eq!(drags.home.state(), "home");
+                    assert_eq!(drags.home.last_end(), "drag_cross_key", "{flags}");
+                    assert!(drags.mac.world().escapes.is_empty());
+                }
+            })
+            .await;
+        }
+
         #[tokio::test]
         async fn nothing_is_sent_to_a_computer_that_did_not_answer_yet() {
             local(async {
@@ -2266,6 +2294,9 @@ mod tests {
                     "leaves", "let go", "link", "off", "home", "another", "replaced",
                 ] {
                     let mut drags = Drags::new().await;
+                    if case == "replaced" {
+                        drags.home.rig.link("other", None).await;
+                    }
                     drags.push().await;
                     // It takes 600 ms of a clock that only the questions move, and nobody has read the
                     // answer yet.
@@ -2275,6 +2306,15 @@ mod tests {
                         "link" => {
                             drags.home.rig.mgr.on_link_lost(PEER).await;
                             drags.home.rig.link(PEER, None).await;
+                        }
+                        // From now on nobody tells that the pointer leaves the edge.
+                        "another" => drags.home.rig.link("other", None).await,
+                        "replaced" => {
+                            let mut config = Drags::settings();
+                            config.neighbours = settings("right").neighbours;
+                            let there = config.neighbours.get_mut("right").expect("placed");
+                            *there = "other".to_owned();
+                            drags.home.rig.mgr.apply_config(config).await;
                         }
                         "off" => {
                             let mgr = &mut drags.home.rig.mgr;
@@ -2294,9 +2334,6 @@ mod tests {
         #[tokio::test]
         async fn a_button_let_go_while_the_capture_starts_brings_the_pointer_home() {
             local(async {
-                    if case == "replaced" {
-                        drags.home.rig.link("other", None).await;
-                    }
                 for case in ["let go", "let go and pressed", "no capture"] {
                     let mut drags = Drags::new().await;
                     drags.push().await;
@@ -2307,15 +2344,6 @@ mod tests {
                         _ => *drags.home.capture.refuses.borrow_mut() = Some("gone".into()),
                     }
                     drags.home.rig.mgr.handle_ctl(ctl).await;
-                        // From now on nobody tells that the pointer leaves the edge.
-                        "another" => drags.home.rig.link("other", None).await,
-                        "replaced" => {
-                            let mut config = Drags::settings();
-                            config.neighbours = settings("right").neighbours;
-                            let there = config.neighbours.get_mut("right").expect("placed");
-                            *there = "other".to_owned();
-                            drags.home.rig.mgr.apply_config(config).await;
-                        }
                     assert_eq!(drags.home.state(), "home", "{case}");
                     let started: &[&str] = match case {
                         "no capture" => &[],

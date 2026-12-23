@@ -28,7 +28,7 @@ const END_WAIT: Duration = Duration::from_secs(1);
 const LOOKS: u32 = 6;
 const LOOK_EVERY: Duration = Duration::from_millis(10);
 
-/// The same as for files that are sent in another way.
+/// The same as for files that are sent in another way, where more are refused.
 pub const MAX_FILES: usize = 10_000;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
@@ -77,13 +77,9 @@ pub trait System: Send + Sync {
 pub type Files =
     Rc<dyn Fn(String, Vec<String>, bool) -> Pin<Box<dyn Future<Output = Result<(), Reason>>>>>;
 
-/// A drag that has ended here, while the button was held all the time.
-#[derive(Debug)]
-pub struct Taken {
-    pub paths: Vec<String>,
-    /// The number of [`System::button`] since the first question.
-    pub clicks: u64,
-}
+/// A drag that has ended here, while the button was held all the time: its files, and the number of
+/// [`System::button`] since the first question.
+pub type Taken = (Vec<String>, u64);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Drag {
@@ -125,10 +121,9 @@ fn ask(system: &dyn System) -> Found {
     if paths.is_empty() {
         return Err(Reason::new("drag_no_file", "what is dragged is no file"));
     }
-    if paths.len() > MAX_FILES || paths.iter().map(String::len).sum::<usize>() > MAX_BYTES {
+    if paths.iter().map(String::len).sum::<usize>() > MAX_BYTES {
         return Err(Reason::new("too_many", "too many files are dragged"));
     }
-    no_modifier(system)?;
     system.why_not().map_or(Ok((drag, paths)), Err)
 }
 
@@ -143,12 +138,16 @@ fn end(system: &dyn System, drag: Drag, by: Instant, is_over: &AtomicBool) -> Re
         return Err("it is another drag now".into());
     }
     goes_on()?;
-    in_time(system, by)?;
+    if system.now() > by {
+        return Err("the answers came too late".into());
+    }
     system.escape(drag.program);
     let (by, mut gone) = (system.now() + END_WAIT, 0);
     loop {
         let is_gone = system.picture() == Picture::None;
         gone = if is_gone { gone + 1 } else { 0 };
+        // Before the button and the time are looked at: these may take long.
+        let sign = (gone == LOOKS).then(|| (no_modifier(system), system.counts()));
         goes_on()?;
         if system.button() != (true, drag.clicks) {
             return Err("the button was let go".into());
@@ -157,17 +156,13 @@ fn end(system: &dyn System, drag: Drag, by: Instant, is_over: &AtomicBool) -> Re
             let text = "the drag did not end here";
             return Err(Reason::new("drag_no_end", text));
         }
-        if gone == LOOKS {
-            return Ok(());
+        if let Some((keys, counts)) = sign {
+            return match counts {
+                Some((_, count)) if count == drag.count => keys,
+                _ => Err("something else is dragged now".into()),
+            };
         }
         system.rest(LOOK_EVERY);
-    }
-}
-
-fn in_time(system: &dyn System, by: Instant) -> Result<(), Reason> {
-    match system.now() > by {
-        true => Err("the answers came too late".into()),
-        false => Ok(()),
     }
 }
 
@@ -191,10 +186,10 @@ pub fn spawn(future: Pin<Box<dyn Future<Output = ()>>>) {
     tokio::task::spawn_local(future);
 }
 
-/// Asks everything that can say no, and then ends the drag here.
+/// Asks everything that can say no, and then ends the drag here. `files`: or why none may cross at all.
 pub async fn take(
     system: Arc<dyn System>,
-    files: Files,
+    files: Result<Files, Reason>,
     device: String,
     is_over: Arc<AtomicBool>,
 ) -> Result<Taken, Reason> {
@@ -203,9 +198,7 @@ pub async fn take(
     let after = || system.now().saturating_duration_since(begin).as_millis();
     let (drag, paths) = run(&system, Box::new(ask)).await?;
     let asked = after();
-    in_time(&*system, by)?;
-    files(device, paths.clone(), false).await?;
-    in_time(&*system, by)?;
+    files?(device, paths.clone(), false).await?;
     let checked = after();
     let count = paths.len();
     let job = move |system: &dyn System| {
@@ -219,7 +212,7 @@ pub async fn take(
         after()
     );
     let (Drag { clicks, .. }, paths) = ended?;
-    Ok(Taken { paths, clicks })
+    Ok((paths, clicks))
 }
 
 /// A drag that pushes at an edge, and is asked about or ends now.
@@ -381,7 +374,7 @@ pub mod tests {
         pub escapes: Vec<i32>,
         /// What happens so many ms after Escape.
         pub then: Vec<(u64, Change)>,
-        /// What happens when it is asked for the files.
+        /// What happens between the questions and Escape.
         pub when_asked: Change,
         /// It does not answer before this ends.
         pub hangs: Option<std::sync::mpsc::Receiver<()>>,
@@ -461,10 +454,7 @@ pub mod tests {
             if let Some(hangs) = hangs {
                 let _ = hangs.recv();
             }
-            let mut world = self.world();
-            let files = world.files.clone();
-            (world.when_asked)(&mut world);
-            files
+            self.world().files.clone()
         }
         fn flags(&self) -> u64 {
             self.world().flags
@@ -490,11 +480,16 @@ pub mod tests {
     async fn taken(change: Change) -> (Result<Vec<String>, String>, Vec<i32>) {
         let fake = Fake::new();
         change(&mut fake.world());
-        let files: Files = Rc::new(|_, _, _| Box::pin(std::future::ready(Ok(()))));
+        let mac = Arc::clone(&fake);
+        let files: Files = Rc::new(move |_, _, _| {
+            let mut world = mac.world();
+            (world.when_asked)(&mut world);
+            Box::pin(std::future::ready(Ok(())))
+        });
         let device = "peer".to_owned();
-        let result = take(Arc::clone(&fake) as _, files, device, Arc::default()).await;
+        let result = take(Arc::clone(&fake) as _, Ok(files), device, Arc::default()).await;
         let result = result
-            .map(|taken| taken.paths)
+            .map(|(paths, _)| paths)
             .map_err(|e| e.why.map_or(e.text, str::to_owned));
         let escapes = fake.world().escapes.clone();
         (result, escapes)
@@ -526,7 +521,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn in_doubt_no_escape_is_sent() {
-        let cases: [(&str, Change); 17] = [
+        let cases: [(&str, Change); 19] = [
             ("the button is not held", World::let_go),
             ("no drag is seen", |w| w.picture = Picture::None),
             // A window or marked text: the picture is missing, and nothing has changed.
@@ -540,7 +535,6 @@ pub mod tests {
             // It began before the link: nobody has seen the press.
             ("it is not clear what is dragged", |w| w.at_press = None),
             ("drag_no_file", |w| w.files.clear()),
-            ("too_many", |w| w.files = vec!["/a".to_owned(); 10_001]),
             ("too_many", |w| w.files = vec!["/a".repeat(1 << 20); 3]),
             ("drag_keys", |w| w.flags = 0x2_0000),
             ("drag_keys", |w| w.flags = 0x4_0000),
@@ -557,28 +551,37 @@ pub mod tests {
             ("it is another drag now", |w| {
                 w.when_asked = |w| w.picture = Picture::Of(8);
             }),
+            ("it is another drag now", |w| {
+                w.when_asked = |w| w.count += 1;
+            }),
+            ("drag_keys", |w| w.when_asked = |w| w.flags = 0x2_0000),
+            ("the answers came too late", |w| {
+                w.when_asked = |w| w.now += Duration::from_millis(301);
+            }),
         ];
         for (nr, (why, change)) in cases.into_iter().enumerate() {
             let expected = (Err(why.to_owned()), vec![]);
             assert_eq!(taken(change).await, expected, "{nr}: {why}");
         }
-        let late: Change = |w| w.when_asked = |w| w.now += Duration::from_millis(301);
-        let text = "the answers came too late".to_owned();
-        assert_eq!(taken(late).await, (Err(text), vec![]));
-        let key: Change = |w| w.when_asked = |w| w.flags = 0x2_0000;
-        assert_eq!(taken(key).await, (Err("drag_keys".to_owned()), vec![]));
     }
 
     #[tokio::test]
     async fn after_escape_it_must_end_while_the_button_is_held() {
         let let_go = "the button was let go";
-        let cases: [(&str, Change); 7] = [
+        let cases: [(&str, Change); 9] = [
             (let_go, |w| w.then.insert(0, (0, World::let_go))),
             (let_go, |w| w.then.insert(0, (5, World::let_go))),
             (let_go, |w| w.then.insert(0, (300, World::press_again))),
             // With the end of the drag, and before that is sure.
             (let_go, |w| w.then.push((600, World::let_go))),
             (let_go, |w| w.then.push((640, World::press_again))),
+            // It would arrive over there, where nobody knows of it.
+            ("drag_keys", |w| {
+                w.then.insert(0, (100, |w| w.flags = 0x10_0000))
+            }),
+            ("something else is dragged now", |w| {
+                w.then.insert(0, (300, |w| w.count += 1));
+            }),
             ("drag_no_end", |w| w.then.clear()),
             ("drag_no_end", |w| w.then = vec![(990, World::drag_ends)]),
         ];
@@ -619,13 +622,13 @@ pub mod tests {
         assert_eq!(carry.input(click(272, false)), Input::Send, "a click");
 
         // The other computer never heard of the press.
-        let mut carry = carrying();
-        carry.cancel();
-        assert!(!carry.has_files());
         // Who comes and goes meanwhile changes nothing.
-        assert_eq!(carry.input(click(272, false)), Input::Keep);
+        let mut carry = carrying();
         carry.looks_anew();
         assert!(carry.has_files());
+        carry.cancel();
+        assert!(!carry.has_files());
+        assert_eq!(carry.input(click(272, false)), Input::Keep);
     }
 
     #[test]

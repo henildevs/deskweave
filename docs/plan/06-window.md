@@ -133,8 +133,8 @@ shows gets an optional string `why` beside the text. `error.code` stays as it is
 there would make the whole answer unreadable for an older CLI. The words: `no_answer`, `clock`, `bad_address`,
 `no_network`, `portal_asks`, `portal_refused`, `no_permission`, `password_field`, `not_possible`, `policy_locked`, `policy_unreadable`,
 `paused`, `disk_full`, `folder_missing`, `cannot_write`, `is_folder`, `folder_too_big`, `cannot_read`, `left_out`, `peer_refused`, `broken_off`,
-`timeout`, `image_failed`, `not_saved`, `window_open`, `bad_name`, `bad_place`, `too_many`, `drag_keys`, `drag_no_file`,
-`drag_no_end`, `drag_off`. An unknown one is shown with the text of the daemon. A test
+`timeout`, `image_failed`, `not_saved`, `window_open`, `bad_name`, `bad_place`, `too_many`, `drag_keys`, `drag_cross_key`,
+`drag_no_file`, `drag_no_end`, `drag_off`. An unknown one is shown with the text of the daemon. A test
 goes through all.
 
 ### Security of 06a

@@ -531,6 +531,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "A key was held",
             "Files go over the edge only without Shift, Control, Option and Command.",
         ),
+        "drag_cross_key" => (
+            "Files cannot go over the edge",
+            "You have to hold a key to go over it, and files cannot be dragged with a key held.",
+        ),
         "drag_no_file" => (
             "Only files can go over the edge",
             "Save it as a file first, then drag that.",
