@@ -151,11 +151,11 @@ impl WaylandCapture {
                 Some(Ok(event)) => event,
                 Some(Err(e)) => {
                     self.ended = true;
-                    return Captured::Closed(e.to_string());
+                    return Captured::Closed(e.to_string().into());
                 }
                 None => {
                     self.ended = true;
-                    return Captured::Closed("the desktop ended it".to_owned());
+                    return Captured::Closed("the desktop ended it".into());
                 }
             };
             let edge = self.handles.iter().find(|(h, _)| *h == handle);
@@ -178,7 +178,7 @@ impl WaylandCapture {
     async fn begin(&mut self, edge: Edge) -> Option<Captured> {
         if self.mode == Mode::Driving {
             // It starts only once, so the desktop has taken the input in between.
-            return Some(Captured::Lost("the desktop took the input"));
+            return Some(Captured::Lost("the desktop took the input".into()));
         }
         if !self.watch.driven && self.watch.open.contains(&edge) {
             self.mode = Mode::Pushing(edge, Instant::now() + PUSH_GAP);

@@ -17,6 +17,18 @@ unsafe extern "C" {
 
 thread_local!(static POOL: Cell<*mut c_void> = const { Cell::new(null_mut()) });
 
+/// Runs `f` with a pool of its own, for a thread that is not the daemon's.
+#[cfg(feature = "kvm")]
+pub fn within<T>(f: impl FnOnce() -> T) -> T {
+    // SAFETY: begun and ended here. `f` cannot unwind past it: a panic ends the program.
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let result = f();
+        objc_autoreleasePoolPop(pool);
+        result
+    }
+}
+
 /// Ends the pool of this thread and begins the next one. Not for use inside another pool, and nothing
 /// may keep an object that it does not own: all our bindings take a share of what they return. It
 /// must not run inside a call that uses such an object.

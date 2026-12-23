@@ -6,9 +6,13 @@ pub mod drive;
 pub mod keys;
 pub mod lane;
 #[cfg(any(target_os = "macos", test))]
+mod mac_core;
+#[cfg(any(target_os = "macos", test))]
 mod mac_events;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "macos")]
+mod macos_capture;
 pub mod receiver;
 pub mod sending;
 pub mod service;
@@ -51,6 +55,9 @@ use self::sending::Sending;
 /// Most events in one `deskweave.kvm.events` packet. A TLS line has room for many thousands, and
 /// injecting them all would hold up everything else the daemon does.
 const MAX_EVENTS_PER_TLS_PACKET: usize = 256;
+/// After a capture of a Mac failed.
+#[cfg(target_os = "macos")]
+const TRY_AGAIN: Duration = Duration::from_secs(2);
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
@@ -67,7 +74,7 @@ pub enum KvmCtl {
     BackendOpened(Backend),
     /// The same for the capture.
     CaptureOpened(Capture),
-    CaptureFailed(String),
+    CaptureFailed(Reason),
 }
 
 pub fn bind_lane_socket() -> std::io::Result<(Rc<UdpSocket>, u16)> {
@@ -424,6 +431,22 @@ impl KvmManager {
             let backend = Backend::open().await;
             self.on_backend_opened(backend).await;
         }
+        if let Capture::MacOs(capture) = &mut self.sending.capture
+            && let Err(reason) = capture.look()
+        {
+            self.capture_failed(reason).await;
+        }
+        // The screen is unlocked, or the permission is there. The window asks again after each
+        // change, also after a try that failed.
+        let now = Instant::now();
+        if self.sending.failed
+            && self.sending.try_at.is_none_or(|at| now >= at)
+            && macos_capture::why_not().is_none()
+        {
+            self.sending.try_at = Some(now + TRY_AGAIN);
+            self.sending.failed = false;
+            self.update_capture().await;
+        }
     }
 
     pub async fn handle_ctl(&mut self, ctl: KvmCtl) {
@@ -528,7 +551,7 @@ impl KvmManager {
         let ops: Vec<_> = peers.flat_map(|p| p.receiver.end_session()).collect();
         self.apply_ops(&ops).await;
         self.stop_receiving().await;
-        self.close_capture("the daemon stops".to_owned()).await;
+        self.close_capture("the daemon stops".into()).await;
     }
 
     /// Ends every session from this side, and tells the other computers.
@@ -594,6 +617,9 @@ impl KvmManager {
         };
         self.peers.insert(device_id, peer);
         self.update_capture().await;
+        // Without a window nobody asks.
+        #[cfg(target_os = "macos")]
+        self.look_for_permission().await;
     }
 
     /// The device is not connected or not paired any more.

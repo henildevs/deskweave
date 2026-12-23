@@ -1154,7 +1154,7 @@ mod tests {
         for (allow, has_lane) in [
             (&["clipboard", "files-receive"][..], false),
             (&["kvm-receive"], true),
-            (&["kvm-send"], cfg!(target_os = "linux")),
+            (&["kvm-send"], true),
         ] {
             let mut probe = Probe::new(allow);
             let ready = probe.kvm.try_recv();

@@ -65,9 +65,14 @@ pub fn may_control() -> bool {
     unsafe { CGPreflightPostEventAccess() != 0 }
 }
 
+pub(super) fn no_permission() -> Option<Reason> {
+    let text = "macOS does not let this program control the computer: the Accessibility permission is missing";
+    (!may_control()).then(|| Reason::new("no_permission", text))
+}
+
 /// The displays now, in points: the unit of the injected motion, too. Asked anew each time, so that
 /// a display that was moved or unplugged needs no handling. Needs no permission.
-fn displays() -> Vec<ScreenRect> {
+pub(super) fn displays() -> Vec<ScreenRect> {
     let ids = CGDisplay::active_displays().unwrap_or_default();
     let displays = ids.into_iter().map(|id| {
         let bounds = CGDisplay::new(id).bounds();
@@ -81,6 +86,12 @@ fn displays() -> Vec<ScreenRect> {
     displays.collect()
 }
 
+/// Where the pointer is, as macOS tells it.
+pub(super) fn pointer(source: &CGEventSource) -> Option<(f64, f64)> {
+    let event = CGEvent::new(source.clone()).ok()?;
+    Some((event.location().x, event.location().y))
+}
+
 pub struct MacosBackend {
     source: CGEventSource,
     hand: Hand,
@@ -92,9 +103,8 @@ pub struct MacosBackend {
 
 impl MacosBackend {
     pub fn open() -> Result<Self, Reason> {
-        if !may_control() {
-            let text = "macOS does not let this program control the computer: the Accessibility permission is missing";
-            return Err(Reason::new("no_permission", text));
+        if let Some(reason) = no_permission() {
+            return Err(reason);
         }
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
             .map_err(|()| Reason::new("not_possible", "macOS gives no event source"))?;
@@ -118,8 +128,7 @@ impl MacosBackend {
         {
             return Some(at);
         }
-        let event = CGEvent::new(self.source.clone()).ok()?;
-        Some((event.location().x, event.location().y))
+        pointer(&self.source)
     }
 
     /// See [`super::Backend::at_edge`].

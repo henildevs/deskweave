@@ -166,6 +166,15 @@ fn modifier_flags(code: u16) -> Option<u64> {
     })
 }
 
+pub fn key_from_mac(key: u16) -> Option<u16> {
+    KEYS.iter().find(|(_, mac)| *mac == key).map(|(c, _)| *c)
+}
+
+/// Whether this modifier is down, by the bit of its side. `None`: it is no modifier.
+pub fn is_down(code: u16, flags: u64) -> Option<bool> {
+    Some(flags & modifier_flags(code)? & 0xFFFF != 0)
+}
+
 /// What the keyboard of a Mac adds for some keys. Without it, shortcuts with arrows do not match.
 fn key_flags(mac: u16) -> u64 {
     match mac {
