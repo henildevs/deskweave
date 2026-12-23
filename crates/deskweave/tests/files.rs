@@ -2513,9 +2513,10 @@ fn a_device_that_is_still_busy_gets_more_time() {
     is_busy(&mut stream);
     let error = computer.wait_for_failure(id);
     assert!(error.ends_with("the device does not answer"), "{error}");
-    // Nobody is busy for ever.
+    // Nobody is busy for ever: it stops while more still comes.
     let (id, mut stream) = start();
-    let _ = stream.0.write_all(&vec![0; 1 << 20]);
+    let is_stopped = (0..1000).any(|_| stream.0.write_all(&[0; 1 << 16]).is_err());
+    assert!(is_stopped, "it reads all of 64 MiB");
     let error = computer.wait_for_failure(id);
     assert!(error.ends_with("the device does not answer"), "{error}");
 }
