@@ -1536,7 +1536,7 @@ mod pop_ups {
             items(&daemon)[0]["onScreen"] == false
         });
         let lost = "pop-ups: none (the connection to the session bus was lost)";
-        assert_eq!(pop_ups(&daemon), lost);
+        wait_until("the reason", || pop_ups(&daemon) == lost);
         desktop.start_service(GNOME, true);
         phone.send(json!({ "id": 2, "title": "y", "actions": ["Open"] }));
         assert_eq!(desktop.wait_for(2).id, 2);
