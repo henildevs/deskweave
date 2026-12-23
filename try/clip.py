@@ -243,6 +243,53 @@ def copy(kind, size):
        "Meta.SelectionSourceMemory.new(%s, new GLib.Bytes(new Uint8Array(%d).fill(65)))); return 1; })()" % (json.dumps(kind), size))
 
 
+SET = ("const {Meta, GLib} = imports.gi; const s = global.display.get_selection(), c = Meta.SelectionType.SELECTION_CLIPBOARD;"
+       "const put = (kind, n) => s.set_owner(c, Meta.SelectionSourceMemory.new(kind, new GLib.Bytes(new Uint8Array(n).fill(65))));")
+
+
+def refusals():
+    """The clipboard of the daemon, when GNOME refuses what it asks: is that possible, and does it matter?"""
+    ways = {
+        # What was offered is gone when it is asked for. A program that copies twice does this.
+        "text, then an image": lambda: js("(() => { %s put('text/plain;charset=utf-8', 5);"
+                                          "GLib.timeout_add(0, %d, () => { put('image/png', 9); return false; }); return 1; })()"
+                                          % (SET, random.randrange(3))),
+        "a source without types": lambda: js("(() => { %s s.set_owner(c, new Meta.SelectionSourceMemory()); return 1; })()" % SET),
+    }
+    for name, change in ways.items():
+        for end in ("none", "stop", "kill"):
+            shell = Shell()
+            said = {}
+
+            def once():
+                env = dict(os.environ, DISPLAY=shell.x)
+                env.pop("WAYLAND_DISPLAY", None)
+                p = subprocess.Popen([CLIP], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                p.stdout.readline()
+                # From here on it may end at any moment.
+                wait = 0.2 if end == "none" else random.random() * 0.006
+                pid = os.fork()
+                if not pid:
+                    time.sleep(wait)
+                    if end == "kill":
+                        os.kill(p.pid, signal.SIGKILL)
+                    os._exit(0)
+                change()
+                os.waitpid(pid, 0)
+                p.stdin.close()
+                p.wait()
+                s = p.stdout.read().replace("\n", "; ")
+                said[s] = said.get(s, 0) + 1
+
+            if name.startswith("a source"):
+                change()
+                time.sleep(0.3)
+                log("offered, and has an owner:", targets(shell))
+            measure(shell, "refusals | %s, %s" % (name, end), 20 if end == "none" else 600, once)
+            log("   it said:", said)
+            shell.end()
+
+
 def real():
     """The clipboard of the daemon itself, ended at any moment after something was copied."""
     shell = Shell()
@@ -280,7 +327,7 @@ def real():
 
 
 try:
-    {"accepted": accepted, "refused": refused, "real": real}[PART]()
+    {"accepted": accepted, "refused": refused, "real": real, "refusals": refusals}[PART]()
 except Exception:
     import traceback
     traceback.print_exc()

@@ -14,19 +14,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [accepted, refused, real]
+        part: [refusals]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         id: bins
-        if: matrix.part == 'real'
+        if: startsWith(matrix.part, 're')
         with:
           path: bins
           key: try-clip-${{ hashFiles('crates/deskweave/src/**', 'crates/deskweave/examples/**') }}
       - name: Build
-        if: matrix.part == 'real' && steps.bins.outputs.cache-hit != 'true'
+        if: startsWith(matrix.part, 're') && steps.bins.outputs.cache-hit != 'true'
         run: cargo build --locked -p deskweave --example clip 2>&1 | tail -3 && mkdir -p bins && cp target/debug/examples/clip bins/
       - name: Install GNOME Shell
         run: |
