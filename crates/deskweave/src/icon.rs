@@ -91,6 +91,7 @@ pub enum Stage {
     /// The button is still held.
     #[default]
     Held,
+    #[cfg_attr(not(feature = "drag"), expect(dead_code))]
     OnTheWay,
     /// It stays until the user closes it. All others go when there is nothing more to say.
     End,
