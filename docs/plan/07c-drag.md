@@ -253,6 +253,9 @@ plan 18; Finder does not come up by itself, it could take the keys that somebody
 - For the first second after the button is let go the text stays, so that small files change it once and not twice: GNOME shows
   each change like something new. After that: "On the way to Downloads".
 - **Only the newest drag is told.** If somebody drags again while a large file is still on its way, its end is only in the window.
+- When one file of several fails, the others go on in a transfer of their own. So the text says only "Not all of the 3 files arrived".
+- **What begins later than 10 s is not told.** The time does not run while the same computer still sends something else.
+- For later: a device that may control this computer, but not send files, can take the pop-up away from the drag of another one.
 - A folder counts as a file until it has arrived: the sender knows only paths, and says only how many.
 - Moved to part 2: as the sender, a pop-up with the reason when a drag did not cross. Before that nobody could see it.
 
