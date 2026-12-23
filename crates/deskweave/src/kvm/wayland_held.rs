@@ -300,16 +300,6 @@ async fn strip(
     // Not with a button held in an X11 program: that would see the pointer move. Nor does it matter
     // then, as the program keeps the pointer.
     let aside = aside(old, &strips, &monitors).filter(|_| u16::from(pointer.mask) & buttons() == 0);
-    if aside.is_some() && pointer.child != x11rb::NONE {
-        let under = conn.get_window_attributes(pointer.child).map_err(text)?;
-        answered(&conn, &socket, window).await?;
-        // GNOME has windows of its own there that only take input. In all others XWayland knows the
-        // buttons. If such a program hides the cursor, another place would even make XWayland hold
-        // on to the real pointer, and it could not leave the edge any more.
-        if under.reply().map_err(text)?.class == WindowClass::INPUT_OUTPUT {
-            return Ok(Home::Free);
-        }
-    }
 
     let mut depths = screen.allowed_depths.iter().filter(|d| d.depth == 32);
     let visual = depths.next().and_then(|d| {
@@ -322,7 +312,9 @@ async fn strip(
         .map_err(text)?;
     if let Some((x, y)) = aside {
         let (x, y) = (x.try_into().map_err(text)?, y.try_into().map_err(text)?);
-        conn.warp_pointer(x11rb::NONE, screen.root, 0, 0, 0, 0, x, y)
+        // Counted from our own window, which is never shown. Counted from the root, XWayland would hold
+        // on to the real pointer if a program hides the cursor, and it could not leave the edge.
+        conn.warp_pointer(x11rb::NONE, window, 0, 0, 0, 0, x, y)
             .map_err(text)?;
     }
     let aux = CreateWindowAux::new()

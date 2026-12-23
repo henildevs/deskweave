@@ -1278,9 +1278,11 @@ fn held_4_the_pointer_gets_into_the_strip_only_without_a_button() {
     gnome(b"50.1");
 
     let (w, h) = (WIDTH - 1, HEIGHT - 1);
-    // Over the window of an X11 program XWayland knows the buttons, so nothing is shown.
+    // A window of an X11 program at the old place says nothing: a Wayland window may lie over it.
     screen.put_pointer(w, 0);
-    assert!(matches!(ask(Edge::Right), Home::Free));
+    assert_ne!(screen.pointer().child, x11rb::NONE);
+    assert!(matches!(ask(Edge::Right), Home::NotEntered(_)));
+    gone(before);
     conn.unmap_window(screen.pointer().child).expect("unmap");
 
     // Whoever takes a press keeps the pointer until the button is let go.
