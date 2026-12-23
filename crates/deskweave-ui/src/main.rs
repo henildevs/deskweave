@@ -272,7 +272,7 @@ fn open() -> Result<App, slint::PlatformError> {
                 if desk.all["files"]["why"] == "folder_missing" {
                     desk.look_at("files");
                 }
-                if answers::waits_for_macos(&desk.all) {
+                if desk.waits_for_macos() {
                     desk.look_at("kvm");
                 }
             }),
@@ -720,6 +720,10 @@ impl Desk {
         }
     }
 
+    fn waits_for_macos(&self) -> bool {
+        answers::waits_for_macos(&self.all, cfg!(target_os = "macos"))
+    }
+
     fn take(&mut self, Answers(asked, answers): Answers) {
         let side = |open: &Open| !matches!(open, Open::Pair(_));
         let id = opened(&self.open);
@@ -756,7 +760,7 @@ impl Desk {
             }
         }
         // The switch is in the settings of macOS, and nobody tells when it is turned.
-        if answers::waits_for_macos(&self.all) && !self.asks_again {
+        if self.waits_for_macos() && !self.asks_again {
             self.asks_again = true;
             later(ASK_AGAIN, |desk| {
                 desk.asks_again = false;
