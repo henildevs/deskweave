@@ -422,12 +422,14 @@ func running() {
 
     let only = args.count > 3 ? args[3] : "all"
     let n = only == "short" ? 2 : 10
+    let groups = Set(args.dropFirst(4))
+    func want(_ g: String) -> Bool { groups.isEmpty || groups.contains(g) }
     let option: (UInt16, CGEventFlags) = (58, .maskAlternate), command: (UInt16, CGEventFlags) = (55, .maskCommand)
 
     // Does the third program tell each key that it gets?
     for i in 1...n { click(thirdPad); let t = ms(); key(53, true); key(53, false); rest(120); print("KEYS \(i) front=\(front()) third=\(third.said(since: t).map { $0.1 }) source=\(own.said(since: t).map { $0.1 })") }
 
-    for own in [false, true] {
+    for own in [false, true] where want("esc") {
         let p = own ? "own" : "finder"
         many(Case(name: p + "-drop", own: own, escape: false), n, shot: p + "-drop")
         many(Case(name: p + "-esc", own: own), n, shot: p + "-esc")
@@ -455,6 +457,7 @@ func running() {
             print("B \(name) \(i) board=\(eyes.now().count - c0) dragged=\(mid.level) max=\(eyes.get().map { $0.1.level }.max()!) source=\(own.said(since: t).map { $0.1 })")
         }
     }
+    if want("board") {
     other("window", n, front: ownTitle, ownTitle, CGPoint(x: 220, y: 470), back: true)
     other("finder-window", n, front: finderEmpty, CGPoint(x: 200, y: 62), CGPoint(x: 290, y: 100), back: true)
     other("frame-in-finder", n, front: finderEmpty, CGPoint(x: 340, y: 330), CGPoint(x: 260, y: 250))
@@ -476,9 +479,10 @@ func running() {
         print("U \(i) was=\(was) known=\(String(format: "%.3f", a)) all=\(String(format: "%.3f", b))")
         rest(500)
     }
+    }
 
     // With a key held, last: these may open something of the system.
-    for own in [false, true] {
+    for own in [false, true] where want("keys") {
         let p = own ? "own" : "finder"
         for (m, what) in [(option, "option"), (command, "command")] {
             many(Case(name: p + "-none-" + what, own: own, escape: false, modifier: m), n / 2)
@@ -489,7 +493,7 @@ func running() {
     }
 
     // Reading the board of drags while something is dragged, by a program that was started by itself.
-    for (k, extra) in ["", "-EnablePasteboardPrivacyDeveloperPreview YES"].enumerated() {
+    for (k, extra) in ["", "-EnablePasteboardPrivacyDeveloperPreview YES"].enumerated() where want("read") {
         for own in [false, true] {
             for i in 1...(n / 2) {
                 reset(); rest(300)
@@ -511,7 +515,7 @@ func running() {
     }
     // The counter-check: the general board, where macOS is known to ask.
     shell("printf words | pbcopy")
-    for (k, extra) in ["", "-EnablePasteboardPrivacyDeveloperPreview YES"].enumerated() {
+    for (k, extra) in ["", "-EnablePasteboardPrivacyDeveloperPreview YES"].enumerated() where want("read") {
         let file = "\(root)/general-\(k).txt"
         shell("open -g -n \(root)/Reader.app --args read general \(file) \(extra)")
         rest(3000)
