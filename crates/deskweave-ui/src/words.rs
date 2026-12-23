@@ -380,8 +380,8 @@ pub fn choice(
         "files without folders" => ("Files", "Send and receive, no folders"),
         "drag" => ("Files over the edge", "Drag them there and let go"),
         "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
-        "be-controlled" if on => ("Its own mouse", "It can control this computer"),
-        "be-controlled" => ("Its own mouse", "Let it control this computer"),
+        "be-controlled" if on => ("Its mouse and keyboard", "It can control this computer"),
+        "be-controlled" => ("Its mouse and keyboard", "Let it control this computer"),
         "notifications" => ("Notifications", "See them on this computer"),
         _ => return None,
     };
