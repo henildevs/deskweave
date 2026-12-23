@@ -70,11 +70,13 @@ A trap: XWayland says "entered" at once from the *old* place of the pointer. Wit
 in the middle of the desktop. So if that old place is within 40 pixels of any strip:
 
 - A button is held in an X11 program: nothing is moved, or the program would see it. It keeps the pointer, so nothing "enters".
-- It is over the window of an X11 program: XWayland knows the buttons there, so no strip is needed. With another place, a program that
-  hides the cursor, a film or a game over the whole screen, made XWayland hold on to the real pointer, and it could not leave
-  the edge any more: seen on GNOME 46 and 50. The old place can be out of date: if a window of another kind lies over the X11 window
-  right there, what is held in it crosses as before, and `Repair` lets it go. Not tried.
 - Else XWayland is told another place, the middle of a screen. This moves nothing on the screen.
+- That place is counted from our own window, which is never shown. Counted from the whole desktop, a program that hides the
+  cursor, a film or a game over the whole screen, made XWayland hold on to the real pointer, and it could not leave the edge any
+  more: seen on GNOME 46 and 50. Counted from our window, it crossed 40 of 40 times on each, also after 2.6 s at rest. Such a
+  program is told once that the pointer is in the middle, just before it crosses.
+- An X11 window at the old place says nothing about what is held: a Wayland window may lie over it. With "no strip there",
+  marked text in such a window crossed 12 of 12 times after the pointer had crossed once and come home. Now 0 of 12, on GNOME 46 and 50.
 
 **The whole program, with a second one as the other computer.** Seven kinds of drag (file, text, window, marking, scroll bar, and
 marking and a file in X11 programs), the button let go early (0.08 s at the edge) and late (0.6 s), 10 rounds each, while the hand
@@ -289,7 +291,7 @@ At rest there is no strip and no connection to the X server. Switched off: no se
 | What | Where |
 |---|---|
 | Part 1, pure: the strips of two unequal screens at each edge, and that the old place of the pointer is near none of them; the versions; the strip answers until the button is let go; it goes after the last push and with the capture; a strip that never works does not close the edge for ever, and one release brings it back, once; it answers only for its own edge, and goes with XWayland | `cargo test`, every pull request |
-| Part 1, on a private X server (Xvfb): at each edge the pointer gets in without a button, not with one, and does when it is let go. "Not" is known after two round trips to the server, not after a time. An unknown and an untried desktop get no strip. Whoever gives up takes it away. After GNOME refuses `XdndSelection` there is a strip. What an X11 program holds at the edge does not move | every pull request that touches the daemon |
+| Part 1, on a private X server (Xvfb): at each edge the pointer gets in without a button, not with one, and does when it is let go. "Not" is known after two round trips to the server, not after a time. An unknown and an untried desktop get no strip. Whoever gives up takes it away. After GNOME refuses `XdndSelection` there is a strip. What an X11 program holds at the edge does not move. An X11 window at the old place of the pointer changes nothing | every pull request that touches the daemon |
 | **A real GNOME Shell**, `scripts/gnome-desktop-test.sh`: the bare pointer crosses; a window, marked text, a scroll bar and dragged text stay at home and are let go | a CI job, if `kvm` or the script changes: GNOME 46, about 2 minutes, of them 30 s for the test itself. With today's code it fails, as it should |
 | Part 2, a **pretended portal** on a bus of its own, with a pair of sockets as the input, and a clock that is set by the test: late, hung, dead, refused, closed, `Deactivated`, `ZonesChanged`, each before, during and after `Release`. And `next()` dropped at every step, by polling it once and dropping it: the same calls reach the portal in the same order, and none twice | `cargo test`, every pull request |
 | Part 2, pure: which barrier is which edge; the place to give back at, at each edge and corner; "activated" and events in both orders; a release that is read with the giving back; the token file: missing, broken, 0600, replaced | `cargo test`, every pull request |
