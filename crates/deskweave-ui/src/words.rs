@@ -97,7 +97,7 @@ pub const ANOTHER_COMPUTER: &str = "Another computer";
 pub const WITH_COMPUTER: &str = "With Linux or macOS.";
 pub const COMPUTER: &str = "Computer";
 pub const A_PHONE: &str = "A phone";
-pub const WITH_PHONE: &str = "With Android.";
+pub const WITH_PHONE: &str = "With Android and the free app KDE\u{a0}Connect.";
 pub const PHONE: &str = "Phone";
 pub const ON_PHONE: &str = "On your phone";
 pub const THREE_STEPS: &str = "Three steps, one minute.";
@@ -150,10 +150,16 @@ pub fn phone_steps(me: &str) -> [(&'static str, String); 3] {
     [
         (
             "Install",
-            "The app KDE Connect, from Google Play or F-Droid.".into(),
+            "The free app KDE Connect, from F-Droid or Google\u{a0}Play.".into(),
         ),
         ("Open", "In the same Wi-Fi as this computer.".into()),
-        ("Choose", format!("Tap “{}”, then Pair.", apart(me))),
+        (
+            "Pair",
+            format!(
+                "Tap “{}”, then Pair. The code to compare comes up here.",
+                apart(me)
+            ),
+        ),
     ]
 }
 
