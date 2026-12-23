@@ -219,8 +219,8 @@ Good to know:
   icons are files in Weave's runtime folder, and go with them. Icons can be missing for what
   the phone showed before you allowed this.
 - What the lock screen shows is a setting of your desktop.
-- Notifications of an app that is called exactly `Weave`, or `Deskweave`, are left out: they count as
-  our own pop-ups, sent back by the other device.
+- What another computer sends under the name `Weave`, or `Deskweave`, is left out: these are our own pop-ups,
+  sent back. An app of a phone may have that name.
 - `deskweave notifications` says after `pop-ups:` if they do not work, and why.
 - Many at once: each device can show 5 pop-ups and then one each second. The others are in the list.
 - When only a detail changes, like the progress of a download, the pop-up on screen changes too.

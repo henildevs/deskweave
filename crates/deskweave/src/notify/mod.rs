@@ -73,6 +73,11 @@ const SYNC_STEP: Duration = Duration::from_secs(5);
 /// of an older one on the other computer.
 const OWN_APPS: [&str; 2] = [deskweave_core::name!(), deskweave_core::name::OLD_NAME];
 
+fn is_our_own(packet: &Packet) -> bool {
+    let app = packet.body_str("appName").unwrap_or_default();
+    OWN_APPS.contains(&clean::line(app, MAX_APP).as_str())
+}
+
 struct Entry {
     /// Our number for it.
     n: u64,
@@ -284,10 +289,6 @@ impl Store {
         let at = self.entries.iter().position(known);
         let field = |name| packet.body_str(name).unwrap_or_default();
         let app = clean::line(field("appName"), MAX_APP);
-        if OWN_APPS.contains(&app.as_str()) {
-            debug!("notifications: ignoring our own, sent back by {device}");
-            return None;
-        }
         let title = clean::line(field("title"), MAX_TITLE);
         let mut text = clean::text(field("text"), MAX_TEXT);
         if title.is_empty() && text.is_empty() {
@@ -647,12 +648,18 @@ impl Notifications {
         device: &str,
         peer_ip: Option<IpAddr>,
         cert: Vec<u8>,
+        is_phone: bool,
         mut packet: Packet,
     ) {
         let Some(running) = &mut self.running else {
             debug!("notifications: ignoring one from {device}, receiving is off");
             return;
         };
+        // A phone never shows ours, but can have another app of this name.
+        if !is_phone && is_our_own(&packet) {
+            debug!("notifications: ignoring our own, sent back by {device}");
+            return;
+        }
         let limits = running.limits;
         let port = payload::port_in_range(&packet, &limits);
         let tasks = running.tasks.entry(device.to_owned()).or_default();
@@ -1185,16 +1192,16 @@ mod tests {
     // TwinDesk's notif-guard.js, "is it ours".
     #[test]
     fn our_own_pop_up_is_not_taken_back() {
-        for (app, kept) in [
-            ("Weave", false),
-            (" We\u{200b}ave ", false),
+        for (app, ours) in [
+            ("Weave", true),
+            (" We\u{200b}ave ", true),
             // An older version on the other computer.
-            ("Deskweave", false),
-            ("WhatsApp", true),
-            ("Weave Notes", true),
+            ("Deskweave", true),
+            ("WhatsApp", false),
+            ("Weave Notes", false),
         ] {
-            let store = after(&[json!({ "id": "a", "appName": app })]);
-            assert_eq!(!store.entries.is_empty(), kept, "{app:?}");
+            let packet = packet(json!({ "id": "a", "appName": app }));
+            assert_eq!(is_our_own(&packet), ours, "{app:?}");
         }
     }
 

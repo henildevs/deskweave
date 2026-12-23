@@ -548,6 +548,21 @@ fn a_computer_lists_nothing_again_so_its_entries_stay() {
     assert_eq!(titles(&daemon), ["backup done"]);
 }
 
+/// Our pop-ups come back only from computers. A phone can have another app with this name.
+#[test]
+fn an_app_of_a_phone_may_have_our_name() {
+    let daemon = start(&[]);
+    let phone = Device::phone(&daemon, 1, "Phone");
+    let computer = Device::computer(&daemon);
+    for app in ["Weave", "Deskweave"] {
+        computer.send(json!({ "id": app, "title": "ours", "appName": app }));
+        phone.send(json!({ "id": app, "title": app, "appName": app }));
+    }
+    computer.sync();
+    phone.sync();
+    assert_eq!(titles(&daemon), ["Deskweave", "Weave"]);
+}
+
 #[test]
 fn an_icon_that_nobody_wants_does_not_keep_the_phone_waiting() {
     let port = free_ports(2);
@@ -716,7 +731,10 @@ fn no_word_of_it_is_ever_logged() {
     cli(&daemon, &["notifications", "dismiss", "1"]);
     // What is refused: an ID that is too long, our own name, and packets that are none.
     phone.send(json!({ "id": MARK.repeat(1000), "title": MARK }));
-    phone.send(json!({ "id": MARK, "appName": "Weave", "title": MARK }));
+    let computer = Device::computer(&daemon);
+    computer.send(json!({ "id": MARK, "appName": "Weave", "title": MARK }));
+    computer.sync();
+    drop(computer);
     let raw = |line: String| phone.peer.send_tx.send(line.into_bytes()).expect("send");
     let kind = packet::TYPE_NOTIFICATION;
     raw(format!(
