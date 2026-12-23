@@ -1,0 +1,73 @@
+# For `cargo about`, which collects the licences of all libraries for the packages. The list is that of deny.toml.
+accepted = [
+  "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
+  "ISC", "Zlib", "Unicode-3.0", "CC0-1.0", "0BSD", "BSL-1.0", "MPL-2.0",
+  "GPL-3.0-only", "GPL-3.0-or-later", "LGPL-2.1-or-later", "LGPL-3.0-or-later",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# These keep the names of their authors in a file that `cargo about` does not recognise or does not choose. It would
+# write the bare text of the licence. So: the whole file, as it is. If an update changes the file, the sum is
+# wrong, the names are missing again, and package-linux.sh stops. Then read the file and put the new sum here.
+
+[chrono.clarify]
+license = "MIT"
+[[chrono.clarify.files]]
+path = "LICENSE.txt"
+license = "MIT"
+checksum = "946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831"
+
+[dpi.clarify]
+license = "Apache-2.0 AND MIT"
+[[dpi.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0"
+checksum = "6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a"
+[[dpi.clarify.files]]
+path = "LICENSE-LIBM-MIT"
+license = "MIT"
+checksum = "9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997"
+
+[libm.clarify]
+license = "MIT"
+[[libm.clarify.files]]
+path = "LICENSE.txt"
+license = "MIT"
+checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+
+[rcgen.clarify]
+license = "MIT"
+[[rcgen.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+checksum = "debe6fed7ac143217c7f533759c54b14f18cd01d5fe195c51d83c2ae2d136cb4"
+
+[wayland-protocols-plasma.clarify]
+license = "MIT"
+[[wayland-protocols-plasma.clarify.files]]
+path = "LICENSE.txt"
+license = "MIT"
+checksum = "1cb6f4dee8c649f175736380495f0af0c753c87f22d50931692968bb24bf2161"
+
+[siphasher.clarify]
+license = "MIT"
+[[siphasher.clarify.files]]
+path = "COPYING"
+license = "MIT"
+checksum = "c962ee4d1d05ddc138b202b2540219ebc57893fcf97b364852094a9a94ce1365"
+[[siphasher.clarify.files]]
+path = "LICENSE-MIT"
+license = "MIT"
+checksum = "f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d"
+
+[parking.clarify]
+license = "MIT"
+[[parking.clarify.files]]
+path = "LICENSE-THIRD-PARTY"
+license = "MIT"
+checksum = "9a6d7a3c1b8edcc706c4b6c37f8dae9a77f02c7f9051df603f975db136b55419"
+[[parking.clarify.files]]
+path = "LICENSE-MIT"
+license = "MIT"
+checksum = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"

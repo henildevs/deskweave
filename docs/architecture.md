@@ -275,7 +275,7 @@ The smallest build (`--no-default-features`) has its own, tighter limits.
 The window has a build profile (`--profile window`) and limits of its own
 (`scripts/budget.sh target/window window`): size, memory (PSS) with the
 daemon running, CPU time and wakeups at rest, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
-the size counts.
+the size and the memory (footprint) count.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
 settings window under 30 MB; nothing at all for the media process while no session runs.
@@ -290,6 +290,7 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
 | Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless` | Linux |
 | KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session` | Linux (`ubuntu-26.04`), from milestone 2 |
+| Linux packages | `scripts/try-package.sh`: install, start, update while it runs and remove, in clean containers. Only installing uses the internet, for the libraries of the system | Ubuntu 22.04 and Fedora; more systems for a release (plan 18a) |
 | Real hardware (two machines, Wayland prompts, phone) | manual checklist per milestone | later, by the owner |
 
 Tests never use the internet, never need hardware, and never sleep more than 2 s in total
@@ -325,6 +326,17 @@ holds changed copies of other people's packages, each with its licence and the r
   - On Wayland, losing the capture to the compositor (a lock screen, for example) is not reported
     by `input-capture`. The mouse and keyboard work here again, but Deskweave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.
+  - On Wayland the desktop does not say that a mouse button is held when the pointer comes to the
+    edge. On GNOME, Deskweave asks XWayland, but only if that runs already: with a file or a text
+    that is dragged, or with anything held in an X11 program, the pointer does not cross. All else
+    crosses, and comes back when the button is let go: a window that is moved, marking text or a
+    scroll bar in a Wayland program, and without XWayland a dragged file, too. Home has missed that
+    release, and gets it again through what injects input. **So this needs a device that may control
+    this computer** (`be-controlled`). Without one, what is let go at the edge can hang on the
+    pointer until the next click. If XWayland does not answer within 50 ms, the pointer stays here
+    at this push, and for the next 5 seconds it crosses without asking.
+  - On KDE and sway a held button is not noticed at all: what is held may hang until the next click.
+    This was not tried there.
   - On X11 a pointer that reports places instead of motion (a tablet, the mouse of a virtual
     machine) never crosses.
   - On X11 the screen cannot lock while the computer drives another one, because it has the grab

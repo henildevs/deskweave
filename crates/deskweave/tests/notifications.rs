@@ -537,12 +537,30 @@ fn a_computer_lists_nothing_again_so_its_entries_stay() {
     let daemon = start(&[("DESKWEAVE_NOTIFY_SYNC_MS", "50")]);
     let computer = Device::computer(&daemon);
     computer.send(json!({ "id": "7", "title": "backup done" }));
-    computer.send(json!({ "id": "8", "title": "loop", "appName": "Deskweave" }));
+    // Our own pop-ups, and those of an older version.
+    for (id, app) in [("8", "Weave"), ("9", "Deskweave")] {
+        computer.send(json!({ "id": id, "title": "loop", "appName": app }));
+    }
     computer.sync();
     let computer = Device::back(&daemon, computer.leave(), common::capabilities());
     thread::sleep(Duration::from_millis(300)); // longer than a phone would have
     computer.sync();
     assert_eq!(titles(&daemon), ["backup done"]);
+}
+
+/// Our pop-ups come back only from computers. A phone can have another app with this name.
+#[test]
+fn an_app_of_a_phone_may_have_our_name() {
+    let daemon = start(&[]);
+    let phone = Device::phone(&daemon, 1, "Phone");
+    let computer = Device::computer(&daemon);
+    for app in ["Weave", "Deskweave"] {
+        computer.send(json!({ "id": app, "title": "ours", "appName": app }));
+        phone.send(json!({ "id": app, "title": app, "appName": app }));
+    }
+    computer.sync();
+    phone.sync();
+    assert_eq!(titles(&daemon), ["Deskweave", "Weave"]);
 }
 
 #[test]
@@ -713,7 +731,10 @@ fn no_word_of_it_is_ever_logged() {
     cli(&daemon, &["notifications", "dismiss", "1"]);
     // What is refused: an ID that is too long, our own name, and packets that are none.
     phone.send(json!({ "id": MARK.repeat(1000), "title": MARK }));
-    phone.send(json!({ "id": MARK, "appName": "Deskweave", "title": MARK }));
+    let computer = Device::computer(&daemon);
+    computer.send(json!({ "id": MARK, "appName": "Weave", "title": MARK }));
+    computer.sync();
+    drop(computer);
     let raw = |line: String| phone.peer.send_tx.send(line.into_bytes()).expect("send");
     let kind = packet::TYPE_NOTIFICATION;
     raw(format!(
@@ -987,7 +1008,7 @@ mod pop_ups {
         phone.offer(body, TINY_PNG.len(), port);
         let shown = desktop.wait_for(1);
         server.join().expect("the icon");
-        assert_eq!((shown.replaces, shown.app.as_str()), (0, "Deskweave"));
+        assert_eq!((shown.replaces, shown.app.as_str()), (0, "Weave"));
         assert_eq!(shown.title, "Alice & <Bob>");
         assert_eq!(
             shown.body,

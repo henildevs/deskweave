@@ -29,7 +29,6 @@ Four PRs, each useful alone:
 | Slint's own tray icon (`system-tray`) | The icon must be there while the window is closed, so it belongs to the daemon, and Slint is never linked there. |
 | Pages for features that do not exist yet | The window draws rows from the table of the daemon, so a later feature adds a row and, if it runs, one line on top. |
 | Support for screen readers | The owner does not want it now. It is one feature of Slint (`accessibility`, about 0.8 MB) and a name for each part, and can be added later. |
-| Dropping files on the window | winit 0.30 gives no place for a drop and nothing at all on Wayland, so "on a device" cannot be done. "Send files" does it, and the entry in the file manager comes with 07. |
 | Pop-ups for files that arrived or failed, and for a lost connection | They need a design against too many pop-ups. The window and the icon show both. |
 | Other languages | Not planned now. All texts are in one file, so that it stays possible. |
 
@@ -252,7 +251,7 @@ From top to bottom, always in this order:
 1. The name, and one sentence that says how things are.
 2. What **runs**, each in a filled line with its own Stop. (In 06: transfers. Later: screens, sound, calls.)
 3. A problem, if there is one: what it is, and the one button that solves it. At most one; the order is in `state.rs`.
-4. "Send files", if allowed.
+4. "Send files" and "Send a folder", if allowed. The second only if the device takes folders (07d).
 5. The choices of `offers` (05d), each a row with an icon, a name, one line and a switch. The table of the daemon
    decides which rows there are; a word that this version of the window does not know is shown with the text of the
    daemon and a neutral icon.
@@ -300,6 +299,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
   the total are known, and only these are shown. Below: the time left, and Stop, which stays the same button until the
   end. If a transfer belongs to another device than the open one, it is a row above the map that leads there. Nothing
   hides it.
+- **Files and folders can be dropped** on a device: 07d, part 2.
 - After a stop or a failure: what was not sent, and "Send the rest", for transfers of this window as long as it is
   open.
 - **What came in:** the last transfers with "Show in folder". "Open" exists only for regular files whose ending is in
@@ -358,6 +358,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 |---|---|---|
 | Size of `deskweave-ui` | 9.5 MiB | 10.3 MB |
 | Memory (PSS) with the map open | 20 MiB | 12.7 MB |
+| The same on GitHub's Mac at twice the scale (footprint) | 18 MiB | 15.8 MiB; 24.3 before the memory of old frames was given back. A Retina display needs more: not measured yet |
 | Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
 | CPU at rest, 10 s | 20 ms | 0 ms |
 | CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
@@ -366,7 +367,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 
 `scripts/budget.sh` measures the window under Xvfb in the same way, on Linux. The daemon is measured with a D-Bus
 running, because the icon connects at every start; without a bus it says so once at most in the log. On macOS only the
-size counts, because CI has no way to measure the rest reliably. A limit is set to what is measured plus 15 % when 06b
+size and the memory count, because CI has no way to measure the rest reliably. A limit is set to what is measured plus 15 % when 06b
 is ready, if that is less than the table. The test window had the ribbon without the rule above, so 06b begins by
 measuring it again.
 
@@ -465,7 +466,7 @@ other jobs never build Slint, so they stay as fast as they are.
 ## Known limits
 
 - GNOME without the extension shows no icon. The window then opens from the list of programs, and settings say so.
-- No files can be dropped on the window. On Wayland it cannot bring itself to the front.
+- On Wayland it cannot bring itself to the front.
 - A new name of this computer counts from the next start of Deskweave.
 - When the other side changes its choice, the window shows "Not here" for one to two seconds.
 - A text of another device is hidden after 20 s. The time in which this computer sleeps does not count.

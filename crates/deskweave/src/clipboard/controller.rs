@@ -4,10 +4,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+#[cfg(not(target_os = "macos"))]
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
-#[cfg(not(target_os = "macos"))]
-use std::{pin::pin, time::Duration};
+use std::time::Duration;
 
 use deskweave_core::ipc;
 use log::{debug, info};
@@ -56,7 +57,9 @@ pub struct ClipboardController {
     cmd_tx: RefCell<Option<mpsc::UnboundedSender<ClipboardCmd>>>,
     #[cfg(target_os = "macos")]
     peer_active_tx: RefCell<Option<watch::Sender<bool>>>,
-    reader_task: RefCell<Option<JoinHandle<()>>>,
+    reader_task: RefCell<Option<JoinHandle<ClipboardBackend>>>,
+    /// Backends that are not used any more, and may wait for a last answer.
+    closing: Tasks,
     events_task: RefCell<Option<JoinHandle<()>>>,
 }
 
@@ -88,6 +91,11 @@ impl ClipboardController {
             task.abort();
         }
         self.stop_backend().await;
+    }
+
+    /// After [`Self::stop`]: waits until the desktop's clipboard is left clean. It can take 1.5 s.
+    pub async fn closed(&self) {
+        self.closing.done().await;
     }
 
     pub fn summary(&self) -> ipc::ClipboardStatus {
@@ -124,6 +132,7 @@ impl ClipboardController {
             #[cfg(target_os = "macos")]
             peer_active_tx: RefCell::new(None),
             reader_task: RefCell::new(None),
+            closing: Tasks::default(),
             events_task: RefCell::new(None),
         }
     }
@@ -231,8 +240,10 @@ impl ClipboardController {
         self.peer_active_tx.borrow_mut().take();
         let reader = self.reader_task.borrow_mut().take();
         if let Some(reader) = reader {
-            reader.abort();
-            let _ = reader.await;
+            // It ends by itself, at once, as nobody sends it commands any more.
+            if let Ok(backend) = reader.await {
+                self.closing.spawn(backend.close());
+            }
         }
         self.transfers.stop().await;
         self.writes.stop().await;
@@ -254,7 +265,10 @@ impl ClipboardController {
         self.max_image_mb.set(new_cfg.max_image_mb);
         self.image_cfg.set((new_cfg.images, max_bytes));
         if !new_cfg.sync {
-            return self.stop_backend().await;
+            self.stop_backend().await;
+            // Nearly always it is closed at once. If not, the other settings do not wait for it.
+            let _ = tokio::time::timeout(Duration::from_millis(50), self.closed()).await;
+            return;
         }
         if !new_cfg.images {
             self.end_transfers().await;
@@ -471,7 +485,8 @@ fn handle_local_change(
 }
 
 fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: ClipboardCmd) {
-    if backend.has_ended() {
+    // What was still waiting when the clipboard was turned off must not come any more.
+    if backend.has_ended() || !sync.borrow().sync_enabled() {
         return;
     }
     match cmd {
@@ -494,7 +509,7 @@ async fn run_clipboard_backend(
     transfers: Tasks,
     mut cmd_rx: mpsc::UnboundedReceiver<ClipboardCmd>,
     #[cfg(target_os = "macos")] mut peer_active_rx: watch::Receiver<bool>,
-) {
+) -> ClipboardBackend {
     #[cfg(target_os = "macos")]
     let mut driven = link_ctx.registry.borrow().driven.subscribe();
     #[cfg(target_os = "macos")]
@@ -570,6 +585,7 @@ async fn run_clipboard_backend(
             None => break,
         }
     }
+    backend
 }
 
 #[cfg(test)]
@@ -627,6 +643,17 @@ mod tests {
             };
             ctrl.handle_event(offer, &ctx);
             assert_eq!(ctrl.fetches.borrow().contains_key(ID), on);
+        }
+    }
+
+    #[test]
+    fn a_text_that_waited_is_not_put_when_sync_is_off() {
+        let sync = RefCell::new(clipboard::Sync::new(true, false));
+        for on in [false, true] {
+            sync.borrow_mut().set_sync(on);
+            let cmd = ClipboardCmd::Text("phone".to_owned(), "text".to_owned());
+            put(&mut ClipboardBackend::none("test"), &sync, cmd);
+            assert_eq!(sync.borrow().text_from_device(|_| true).is_some(), on);
         }
     }
 

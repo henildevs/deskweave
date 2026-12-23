@@ -95,7 +95,10 @@ mod desktop_entry {
     }
 
     pub fn entry(program: &str) -> String {
-        format!("[Desktop Entry]\nType=Application\nName=Deskweave\nExec=\"{program}\"\n")
+        format!(
+            "[Desktop Entry]\nType=Application\nName={}\nExec=\"{program}\"\n",
+            deskweave_core::name!()
+        )
     }
 
     /// The desktops turn an entry off by a line in it.
@@ -180,7 +183,7 @@ mod tests {
     #[test]
     fn it_is_on_only_if_the_file_starts_this_copy() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let here = login(tmp.path(), "/Applications/Deskweave.app/deskweaved");
+        let here = login(tmp.path(), "/Applications/Weave.app/deskweaved");
         assert!(!here.is_on());
         here.set(false).expect("nothing to remove");
         here.set(true).expect("on");
@@ -201,6 +204,32 @@ mod tests {
         };
         nowhere.set(true).expect_err("no program");
         assert!(!nowhere.is_on());
+    }
+
+    /// The older version had another name in the entry, and on a Mac another path.
+    #[test]
+    fn an_entry_of_an_older_version_can_be_changed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let here = login(tmp.path(), "/opt/deskweave/deskweaved");
+        let file = here.file.clone().expect("a file");
+        let read = || fs::read_to_string(&file).expect("read");
+        fs::create_dir_all(file.parent().expect("a folder")).expect("mkdir");
+        let old = "[Desktop Entry]\nType=Application\nName=Deskweave\nExec=\"/opt/deskweave/deskweaved\"\n";
+        if !cfg!(target_os = "macos") {
+            fs::write(&file, old).expect("write");
+            assert!(here.is_on(), "it starts this copy");
+            here.set(true).expect("on");
+            assert!(here.is_on() && read().contains("\nName=Weave\n"));
+        }
+        let old = login(tmp.path(), "/Applications/Deskweave.app/deskweaved");
+        old.set(true).expect("on");
+        let new = login(tmp.path(), "/Applications/Weave.app/deskweaved");
+        assert!(!new.is_on(), "it starts the old copy");
+        new.set(true).expect("on");
+        assert!(new.is_on() && !old.is_on() && !read().contains("Deskweave.app"));
+        old.set(true).expect("on");
+        new.set(false).expect("off");
+        assert!(!file.exists());
     }
 
     #[test]
@@ -224,19 +253,19 @@ mod tests {
         assert!(text.contains("<key>RunAtLoad</key><true/>") && !text.contains("KeepAlive"));
         assert!(starts(&text, "/Users/x/R&D <1>/deskweaved"));
         assert!(!starts(&text, "/Users/x/deskweaved"));
-        let translocated = "/private/var/folders/ab/AppTranslocation/1/d/Deskweave.app/deskweaved";
-        assert!(will_be_gone(translocated) && will_be_gone("/Volumes/Deskweave/deskweaved"));
-        assert!(!will_be_gone("/Applications/Deskweave.app/deskweaved"));
+        let translocated = "/private/var/folders/ab/AppTranslocation/1/d/Weave.app/deskweaved";
+        assert!(will_be_gone(translocated) && will_be_gone("/Volumes/Weave/deskweaved"));
+        assert!(!will_be_gone("/Applications/Weave.app/deskweaved"));
     }
 
     /// From mac-login.js.
     #[test]
     fn a_copy_that_will_be_gone_leaves_the_file_as_it_is() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let here = login(tmp.path(), "/Applications/Deskweave.app/deskweaved");
+        let here = login(tmp.path(), "/Applications/Weave.app/deskweaved");
         here.set(true).expect("on");
         let gone: &[&str] = if cfg!(target_os = "macos") {
-            &["/Volumes/Deskweave/deskweaved"]
+            &["/Volumes/Weave/deskweaved"]
         } else {
             &["/tmp/x/d", "/var/tmp/d", "/dev/shm/d", "/run/user/1000/d"]
         };

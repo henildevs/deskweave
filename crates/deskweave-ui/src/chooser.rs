@@ -7,16 +7,14 @@ use std::path::PathBuf;
 type Chosen = Result<Vec<PathBuf>, String>;
 
 #[cfg(target_os = "linux")]
-pub fn choose(folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
-    std::thread::spawn(move || then(zbus::block_on(ask(folder)).map_err(|e| e.to_string())));
+pub fn choose(title: &'static str, folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
+    std::thread::spawn(move || then(zbus::block_on(ask(title, folder)).map_err(|e| e.to_string())));
 }
 
 /// Every desktop answers it with a dialog of its own.
 #[cfg(target_os = "linux")]
-async fn ask(folder: bool) -> zbus::Result<Vec<PathBuf>> {
-    use deskweave_ui::words as w;
+async fn ask(title: &str, folder: bool) -> zbus::Result<Vec<PathBuf>> {
     use std::collections::HashMap;
-    let title = if folder { w::RECEIVED } else { w::SEND };
     let options = HashMap::from([("directory", folder.into()), ("multiple", (!folder).into())]);
     let (_, mut chosen) = portal("FileChooser", "OpenFile", title, options).await?;
     let uris = chosen.remove("uris").map(Vec::<String>::try_from);
@@ -101,7 +99,7 @@ type Answer = (
 
 /// `file:///a%20b`. A portal gives only those.
 #[cfg(target_os = "linux")]
-fn path(uri: &str) -> Option<PathBuf> {
+pub fn path(uri: &str) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     let mut parts = uri.strip_prefix("file://")?.split('%');
     let mut bytes = parts.next()?.as_bytes().to_vec();
@@ -114,10 +112,12 @@ fn path(uri: &str) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn choose(folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
+pub fn choose(title: &'static str, folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
     use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
     let main = objc2::MainThreadMarker::new().expect("the window presses on the main thread");
     let panel = NSOpenPanel::openPanel(main);
+    // It has no line for a title any more, but one for this.
+    panel.setMessage(Some(&objc2_foundation::NSString::from_str(title)));
     panel.setCanChooseFiles(!folder);
     panel.setCanChooseDirectories(folder);
     panel.setAllowsMultipleSelection(!folder);

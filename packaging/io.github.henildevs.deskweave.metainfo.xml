@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.henildevs.deskweave</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>@NAME@</name>
+  <summary>Your computers and your phone, working as one desk</summary>
+  <description>
+    <p>
+      One mouse and keyboard for several computers with Linux or macOS, a shared clipboard, and files from one to
+      the other. The notifications of an Android phone, through the KDE Connect app. Everything stays in your own
+      network, and each paired device may do only what you allow it.
+    </p>
+  </description>
+  <launchable type="desktop-id">deskweave.desktop</launchable>
+  <url type="homepage">https://github.com/henildevs/deskweave</url>
+  <url type="bugtracker">https://github.com/henildevs/deskweave/issues</url>
+  <developer id="io.github.henildevs"><name>henildevs</name></developer>
+  <content_rating type="oars-1.1"/>
+</component>

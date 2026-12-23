@@ -470,7 +470,7 @@ fn a_file_arrives_with_its_time_and_without_execute_bits() {
         );
         let mark = String::from_utf8_lossy(&out.stdout);
         assert!(
-            mark.starts_with("0081;") && mark.contains(";Deskweave;"),
+            mark.starts_with("0081;") && mark.contains(";Weave;"),
             "{mark}"
         );
     }
@@ -1614,7 +1614,10 @@ fn file_managers_get_an_entry_for_each_paired_device() {
     let scripts = tmp.join(".local/share/nautilus/scripts");
     fs::create_dir_all(&scripts).expect("mkdir");
     fs::write(scripts.join("mine"), "").expect("write");
-    let entry = "Send to Phone (Deskweave)";
+    // An older version made this one.
+    let old = scripts.join("Send to Phone (Deskweave)");
+    fs::write(old, "#!/bin/sh\n# Made by Deskweave\n").expect("write");
+    let entry = "Send to Phone (Weave)";
     let have = |expected: &[&str]| {
         wait_until("the entries", || names_in(&scripts) == expected);
     };
@@ -1645,23 +1648,23 @@ fn file_managers_get_an_entry_for_each_paired_device() {
 
     let id = "1".repeat(32);
     let old = RawLinkPeer::connect_and_pair(&computer.daemon, &id, "Old");
-    have(&["Send to Old (Deskweave)", "mine"]);
+    have(&["Send to Old (Weave)", "mine"]);
     let key = (old.cert_der.clone(), old.key_der.clone_key());
     drop(old);
     let same = "00".to_owned() + &"2".repeat(30);
     let _same = RawLinkPeer::connect_and_pair(&computer.daemon, &same, "Old");
-    let label = |id: &str| format!("Send to Old {id} (Deskweave)");
+    let label = |id: &str| format!("Send to Old {id} (Weave)");
     have(&[&label(&same), &label(&id), "mine"]);
     let script = fs::read_to_string(scripts.join(label(&id)));
     assert!(script.expect("read").contains(&format!("--no-wait {id} ")));
     computer.cli(&["unpair", &same]);
     thread::sleep(Duration::from_millis(600));
     let _renamed = RawLinkPeer::connect(&computer.daemon, &id, "New", common::capabilities(), key);
-    have(&["Send to New (Deskweave)", "mine"]);
+    have(&["Send to New (Weave)", "mine"]);
     let args = json!({ "id": id, "label": "Mine" });
     let args = args.as_object().expect("an object").clone();
     assert!(computer.daemon.ipc_call("device", args).ok);
-    have(&["Send to Mine (Deskweave)", "mine"]);
+    have(&["Send to Mine (Weave)", "mine"]);
 }
 
 /// A slow connection is fine, a silent one is not.
@@ -2014,7 +2017,7 @@ fn entries_go_where_the_desktop_keeps_its_files() {
     let _phone = computer.device(0);
     for dir in [data + "/nautilus/scripts", config + "/caja/scripts"] {
         wait_until("the entry", || {
-            names_in(Path::new(&dir)) == ["Send to Phone (Deskweave)"]
+            names_in(Path::new(&dir)) == ["Send to Phone (Weave)"]
         });
     }
 }
@@ -2324,6 +2327,7 @@ fn a_folder_is_one_item_of_a_batch() {
     let share = other.share_number(1);
     assert_eq!(share.body["filename"], "last");
     assert_eq!(share.body["totalPayloadSize"], 150 * 4096 + 5);
+    assert_eq!(computer.transfer(id)["saving"], false, "it is saved");
     assert!(other.fetch(&share).rest() == (b"12345".to_vec(), true));
     wait_until("the end", || computer.transfer(id)["state"] == "done");
     let done = computer.transfer(id);
@@ -2416,6 +2420,8 @@ fn a_device_that_does_not_know_folders_any_more() {
     let mut stream = other.fetch(&other.share_number(0));
     stream.read(1000);
     let waits = computer.send(&id, &[&photos]);
+    let takes = || computer.daemon.find_device(&id).expect("listed")["takesFolders"].clone();
+    assert_eq!(takes(), true);
     other
         .peer
         .lists
@@ -2425,6 +2431,7 @@ fn a_device_that_does_not_know_folders_any_more() {
     assert!(stream.rest().1);
     let error = computer.wait_for_failure(waits);
     assert_eq!(error, "'photos': Phone cannot take folders");
+    assert_eq!(takes(), false);
     assert!(other.shares().is_empty());
     // Files still go.
     let small = computer.file("small", b"1");
@@ -2479,7 +2486,7 @@ fn a_blocked_folder_may_take_longer_than_a_file() {
 /// All of the folder is on the way, and the slow disk there says now and then that it is still busy.
 #[test]
 fn a_device_that_is_still_busy_gets_more_time() {
-    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "1500")]);
+    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "4000")]);
     let other = computer.device(0);
     let photos = computer.folder("photos", 3);
     let mut sent = 0;
@@ -2491,17 +2498,25 @@ fn a_device_that_is_still_busy_gets_more_time() {
         (id, stream)
     };
     let is_busy = |stream: &mut Incoming| {
-        for _ in 0..6 {
-            thread::sleep(Duration::from_millis(500));
+        // Together longer than the limit, and each far below it: other tests need the processor, too.
+        for _ in 0..5 {
+            thread::sleep(Duration::from_millis(1000));
             stream.0.write_all(&[0]).expect("still there");
             stream.0.flush().expect("still there");
         }
     };
+    let shown = |id| {
+        let transfer = computer.transfer(id);
+        let part = |key: &str| transfer[key].clone();
+        [part("state"), part("folders"), part("saving")]
+    };
     let (id, mut stream) = start();
     is_busy(&mut stream);
-    assert_eq!(computer.transfer(id)["state"], "running");
+    let bytes = json!([3 * 4096]);
+    assert_eq!(shown(id), [json!("running"), bytes, json!(true)]);
     assert!(stream.rest().1);
     wait_until("saved", || computer.transfer(id)["state"] == "done");
+    assert_eq!(shown(id), [json!("done"), json!([]), json!(false)]);
 
     // To be busy is not yet to have saved it.
     let (id, mut stream) = start();
@@ -2519,6 +2534,15 @@ fn a_device_that_is_still_busy_gets_more_time() {
     assert!(is_stopped, "it reads all of 64 MiB");
     let error = computer.wait_for_failure(id);
     assert!(error.ends_with("the device does not answer"), "{error}");
+
+    // Of two folders each has its own size, not the sum so far.
+    let more = computer.folder("more", 2);
+    let id = computer.send(&other.peer.id, &[&photos, &more]);
+    let _stream = other.fetch(&other.share_number(4));
+    assert_eq!(
+        computer.transfer(id)["folders"],
+        json!([3 * 4096, 2 * 4096])
+    );
 }
 
 /// A folder of 700 files of one byte: some seconds of work for the slow disk of the other computer.

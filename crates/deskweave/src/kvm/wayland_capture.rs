@@ -21,6 +21,7 @@ use super::crossing::{Held, PUSH_GAP, outward};
 use super::keys::repeats;
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::Edge;
+use super::wayland_held::{LIMIT, held_at_home};
 use crate::features::Reason;
 
 const TERMINATE_TRY: Duration = Duration::from_millis(100);
@@ -33,6 +34,107 @@ enum Mode {
     /// It is at the edge, and is let go if nothing comes until then.
     Pushing(Edge, Instant),
     Driving,
+    /// A button was let go while we had the input, and home still believes that it is held.
+    Repairing(Repair),
+}
+
+/// After XWayland did not answer in time, it is not asked again for this long, and the pointer
+/// crosses as if nothing was held. What is held then is noticed when it is let go.
+const ASK_PAUSE: Duration = Duration::from_secs(5);
+
+type Answer = Pin<Box<dyn Future<Output = Result<bool, String>>>>;
+
+/// How long a [`Repair`] waits for the edge to take the input again, which takes a few milliseconds.
+const TAKE_AGAIN: Duration = Duration::from_millis(100);
+const TAKE_TRIES: u8 = 3;
+/// How long it waits for its own press. If that came later, when the input is given back already,
+/// a program at home would see a click, so a desktop that stands still for a moment gets the time.
+const OWN_PRESS: Duration = Duration::from_secs(1);
+/// The input counts as given back when the edge has not taken it again for this long. The library
+/// does not say when the desktop has done it, and the hand may still push.
+const QUIET: Duration = Duration::from_millis(30);
+/// And if the hand never stops pushing, the button is let go after this.
+const GIVE_BACK: Duration = Duration::from_secs(1);
+
+/// Home gets the release that it missed, or a window, a file or a selection hangs on the pointer
+/// until the next click. GNOME takes a release only from a device that has pressed the button. So
+/// it is pressed while we have the input, where only we see it, and let go when home has it again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Repair {
+    button: u16,
+    step: RepairStep,
+    until: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RepairStep {
+    /// The input was given back before we knew. It must come to us once more. So many tries are
+    /// left: the desktop may still be giving it back, and then nothing touches the edge.
+    TakeAgain(u8),
+    Press,
+    /// Until then at the latest.
+    GiveBack(Instant),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Seen {
+    /// The input is ours.
+    Begin,
+    Press(u16),
+    /// `until` is over.
+    Time,
+}
+
+#[derive(Debug, PartialEq)]
+enum Todo {
+    Nothing,
+    TakeAgain,
+    Press,
+    GiveBack,
+    LetGo,
+    GiveUp,
+}
+
+impl Repair {
+    fn new(button: u16, captured: bool, now: Instant) -> Self {
+        let (step, wait) = match captured {
+            true => (RepairStep::Press, OWN_PRESS),
+            false => (RepairStep::TakeAgain(TAKE_TRIES - 1), TAKE_AGAIN),
+        };
+        Self {
+            button,
+            step,
+            until: now + wait,
+        }
+    }
+
+    fn on(&mut self, seen: Seen, now: Instant) -> Todo {
+        match (self.step, seen) {
+            (RepairStep::TakeAgain(_), Seen::Begin) => {
+                *self = Self::new(self.button, true, now);
+                Todo::Press
+            }
+            // The pointer is not at the edge any more.
+            (RepairStep::TakeAgain(0), Seen::Time) => Todo::GiveUp,
+            (RepairStep::TakeAgain(tries), Seen::Time) => {
+                self.step = RepairStep::TakeAgain(tries - 1);
+                self.until = now + TAKE_AGAIN;
+                Todo::TakeAgain
+            }
+            (RepairStep::Press, Seen::Press(button)) if button != self.button => Todo::Nothing,
+            (RepairStep::Press, Seen::Press(_) | Seen::Time) => {
+                self.step = RepairStep::GiveBack(now + GIVE_BACK);
+                self.until = now + QUIET;
+                Todo::GiveBack
+            }
+            (RepairStep::GiveBack(end), Seen::Begin) => {
+                self.until = (now + QUIET).min(end);
+                Todo::GiveBack
+            }
+            (RepairStep::GiveBack(_), Seen::Time) => Todo::LetGo,
+            _ => Todo::Nothing,
+        }
+    }
 }
 
 pub struct WaylandCapture {
@@ -46,6 +148,19 @@ pub struct WaylandCapture {
     watch: Watch,
     mode: Mode,
     held: Held,
+    /// Asks whether home holds a button. Only on GNOME: elsewhere a held button is not noticed, and
+    /// nothing is repaired.
+    ask: Option<fn() -> Answer>,
+    /// Asked for this push, and not answered yet.
+    asking: Option<Answer>,
+    /// Not asked before this.
+    ask_from: Option<Instant>,
+    /// The buttons that were pressed since the input is ours.
+    pressed: Vec<u16>,
+    /// The buttons that home still holds, too, while another one is repaired.
+    missed: Vec<u16>,
+    /// The edge that took the input last.
+    edge: Edge,
 }
 
 type Next = Option<Result<(CaptureHandle, CaptureEvent), CaptureError>>;
@@ -67,7 +182,14 @@ impl WaylandCapture {
             };
             Reason::new(why, text)
         })?;
-        Ok(Self {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let gnome = desktop.split(':').any(|name| name == "GNOME");
+        let ask: fn() -> Answer = || Box::pin(held_at_home(None, LIMIT));
+        Ok(Self::with(inner, gnome.then_some(ask)))
+    }
+
+    fn with(inner: InputCapture, ask: Option<fn() -> Answer>) -> Self {
+        Self {
             inner: ManuallyDrop::new(inner),
             ended: false,
             handles: Vec::new(),
@@ -75,7 +197,13 @@ impl WaylandCapture {
             watch: Watch::default(),
             mode: Mode::Free,
             held: Held::default(),
-        })
+            ask,
+            asking: None,
+            ask_from: None,
+            pressed: Vec::new(),
+            missed: Vec::new(),
+            edge: Edge::Left,
+        }
     }
 
     /// Every edge has one handle for as long as it may be needed: a new one means a new session
@@ -112,13 +240,33 @@ impl WaylandCapture {
         if !matches!(self.mode, Mode::Pushing(..)) {
             return Err("the pointer is not at the edge".to_owned());
         }
+        if self.asking.is_some() {
+            return Err("the desktop has not said whether something is dragged".to_owned());
+        }
         self.mode = Mode::Driving;
         Ok(())
     }
 
-    /// Gives the pointer and the keyboard back; the pointer is just inside the edge then.
+    /// Gives the pointer and the keyboard back; the pointer is just inside the edge then. During a
+    /// repair that happens by itself, in its turn.
     pub async fn release(&mut self) {
+        if !matches!(self.mode, Mode::Repairing(_)) {
+            self.give_back().await;
+        }
+    }
+
+    /// Nobody can repair it: this program may not inject input.
+    pub async fn cannot_repair(&mut self) {
         self.mode = Mode::Free;
+        self.missed.clear();
+        self.give_back().await;
+    }
+
+    async fn give_back(&mut self) {
+        if !matches!(self.mode, Mode::Repairing(_)) {
+            self.mode = Mode::Free;
+        }
+        self.asking = None;
         self.held = Held::default();
         self.inner.take_pressed_keys();
         if let Err(e) = self.inner.release().await {
@@ -136,14 +284,31 @@ impl WaylandCapture {
             return std::future::pending().await;
         }
         loop {
-            let let_go_at = match self.mode {
+            let until = match self.mode {
                 Mode::Pushing(_, until) => Some(until),
+                Mode::Repairing(repair) => Some(repair.until),
                 _ => None,
             };
+            let inner = &mut *self.inner;
             let event = tokio::select! {
-                event = self.poll() => event,
-                () = super::service::wait_deadline(let_go_at) => {
-                    self.release().await;
+                event = std::future::poll_fn(|cx| Pin::new(&mut *inner).poll_next(cx)) => event,
+                held = answer(&mut self.asking) => {
+                    self.asking = None;
+                    let held = held.unwrap_or_else(|e| {
+                        debug!("kvm: XWayland: {e}");
+                        self.ask_from = Some(Instant::now() + ASK_PAUSE);
+                        true
+                    });
+                    match self.mode {
+                        Mode::Pushing(edge, _) if held => return held_push(edge),
+                        _ => continue,
+                    }
+                }
+                () = super::service::wait_deadline(until) => {
+                    match self.repair(Seen::Time).await {
+                        Some(captured) => return captured,
+                        None => self.release().await,
+                    }
                     continue;
                 }
             };
@@ -163,10 +328,11 @@ impl WaylandCapture {
             // Nothing below waits: release() only tells the backend.
             let captured = match event {
                 CaptureEvent::Begin => self.begin(edge).await,
-                CaptureEvent::Input(event) => match self.mode {
-                    Mode::Free => None,
-                    Mode::Pushing(edge, _) => self.push(edge, event).await,
-                    Mode::Driving => captured(event),
+                CaptureEvent::Input(event) => match (self.button(&event).await, self.mode) {
+                    (Some(captured), _) => Some(captured),
+                    (_, Mode::Free | Mode::Repairing(_)) => None,
+                    (_, Mode::Pushing(edge, _)) => self.push(edge, event).await,
+                    (_, Mode::Driving) => captured(event),
                 },
             };
             if let Some(captured) = captured {
@@ -175,13 +341,82 @@ impl WaylandCapture {
         }
     }
 
+    /// Looks for a button that is let go here, but was pressed at home.
+    async fn button(&mut self, event: &Event) -> Option<Captured> {
+        let Event::Pointer(PointerEvent::Button { button, state, .. }) = event else {
+            return None;
+        };
+        let button = u16::try_from(*button).ok()?;
+        if *state != 0 {
+            self.pressed.push(button);
+            return self.repair(Seen::Press(button)).await;
+        }
+        if let Some(ours) = self.pressed.iter().position(|b| *b == button) {
+            self.pressed.swap_remove(ours);
+            return None;
+        }
+        self.ask?;
+        if matches!(self.mode, Mode::Repairing(_)) {
+            self.missed.push(button);
+            return None;
+        }
+        let captured = self.mode != Mode::Free;
+        self.mode = Mode::Repairing(Repair::new(button, captured, Instant::now()));
+        Some(match captured {
+            true => Captured::MissedRelease(button),
+            false => Captured::TakeAgain(self.edge),
+        })
+    }
+
+    /// The next step of a repair, if there is one.
+    async fn repair(&mut self, seen: Seen) -> Option<Captured> {
+        let Mode::Repairing(repair) = &mut self.mode else {
+            return None;
+        };
+        let button = repair.button;
+        match repair.on(seen, Instant::now()) {
+            Todo::Nothing => {}
+            Todo::TakeAgain => return Some(Captured::TakeAgain(self.edge)),
+            Todo::Press => return Some(Captured::MissedRelease(button)),
+            Todo::GiveBack => {
+                self.pressed.clear();
+                self.give_back().await;
+            }
+            Todo::LetGo => {
+                self.mode = match self.missed.pop() {
+                    Some(next) => {
+                        let now = Instant::now();
+                        let mut repair = Repair::new(next, false, now);
+                        repair.until = now;
+                        Mode::Repairing(repair)
+                    }
+                    None => Mode::Free,
+                };
+                return Some(Captured::GiveRelease(button));
+            }
+            Todo::GiveUp => {
+                debug!("kvm: Wayland: the edge did not take the input again");
+                self.missed.clear();
+                self.mode = Mode::Free;
+            }
+        }
+        None
+    }
+
     async fn begin(&mut self, edge: Edge) -> Option<Captured> {
+        self.edge = edge;
+        self.pressed.clear();
+        if matches!(self.mode, Mode::Repairing(_)) {
+            return self.repair(Seen::Begin).await;
+        }
         if self.mode == Mode::Driving {
             // It starts only once, so the desktop has taken the input in between.
             return Some(Captured::Lost("the desktop took the input".into()));
         }
         if !self.watch.driven && self.watch.open.contains(&edge) {
             self.mode = Mode::Pushing(edge, Instant::now() + PUSH_GAP);
+            let ask = self.ask.filter(|_| self.ask_from <= Some(Instant::now()));
+            self.asking = ask.map(|ask| ask());
             return None;
         }
         self.release().await;
@@ -220,7 +455,8 @@ impl WaylandCapture {
     }
 
     pub async fn close(mut self) {
-        self.release().await;
+        self.mode = Mode::Free;
+        self.give_back().await;
         for _ in 0..TERMINATE_TRIES {
             let ended = self.inner.terminate();
             if let Ok(result) = tokio::time::timeout(TERMINATE_TRY, ended).await {
@@ -238,6 +474,28 @@ impl WaylandCapture {
         }
         // Dropping it now would panic, so it stays.
         warn!("kvm: the input capture did not end in time");
+    }
+}
+
+/// Something is held at home: this push does not count, and those before it neither. The answer is
+/// [`WaylandCapture::release`], as for each push that must not cross.
+fn held_push(edge: Edge) -> Captured {
+    Captured::Push {
+        edge,
+        outward: 0.0,
+        position: None,
+        held: Held {
+            button: true,
+            ..Held::default()
+        },
+    }
+}
+
+/// Pending while nothing was asked.
+async fn answer(asking: &mut Option<Answer>) -> Result<bool, String> {
+    match asking {
+        Some(asking) => asking.await,
+        None => std::future::pending().await,
     }
 }
 
@@ -281,6 +539,199 @@ fn captured(event: Event) -> Option<Captured> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LEFT: u16 = 0x110;
+    const RIGHT: u16 = 0x111;
+
+    /// On GNOME, with a library that captures nothing.
+    async fn gnome(ask: fn() -> Answer) -> WaylandCapture {
+        let backend = input_capture::Backend::Dummy;
+        let inner = InputCapture::new(Some(backend)).await.expect("dummy");
+        let mut capture = WaylandCapture::with(inner, Some(ask));
+        capture.watch.open.push(Edge::Right);
+        capture
+    }
+
+    fn free() -> Answer {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn button(button: u16, state: u32) -> Event {
+        let (time, button) = (0, button.into());
+        Event::Pointer(PointerEvent::Button {
+            time,
+            button,
+            state,
+        })
+    }
+
+    impl WaylandCapture {
+        async fn soon(&mut self) -> Captured {
+            let next = tokio::time::timeout(Duration::from_secs(20), self.next());
+            next.await.expect("nothing came")
+        }
+
+        /// The pointer crosses with something in its hand.
+        async fn drive(&mut self) {
+            assert_eq!(self.begin(Edge::Right).await, None);
+            let held = answer(&mut self.asking).await;
+            assert_eq!(held, Ok(false));
+            self.asking = None;
+            self.start().expect("start");
+        }
+
+        /// Home gets what it missed, and only when it has the input again.
+        async fn repaired(&mut self, button_: u16) {
+            self.release().await;
+            assert!(matches!(self.mode, Mode::Repairing(_)), "it is not cut");
+            self.held.shift = true;
+            assert_eq!(self.button(&button(button_, 1)).await, None);
+            assert_eq!(self.held, Held::default(), "the input is given back");
+            assert_eq!(self.soon().await, Captured::GiveRelease(button_));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_button_that_home_holds_is_let_go_there() {
+        let mut c = gnome(free).await;
+        c.drive().await;
+        for _ in 0..2 {
+            assert_eq!(c.button(&button(LEFT, 1)).await, None);
+        }
+        for _ in 0..2 {
+            assert_eq!(c.button(&button(LEFT, 0)).await, None, "pressed here");
+        }
+        let missed = c.button(&button(LEFT, 0)).await;
+        assert_eq!(missed, Some(Captured::MissedRelease(LEFT)));
+        c.repaired(LEFT).await;
+        assert_eq!(c.mode, Mode::Free);
+    }
+
+    #[tokio::test]
+    async fn a_release_that_came_after_the_input_was_given_back_is_repaired() {
+        let mut c = gnome(free).await;
+        assert_eq!(c.begin(Edge::Right).await, None);
+        c.release().await;
+        let again = c.button(&button(LEFT, 0)).await;
+        assert_eq!(again, Some(Captured::TakeAgain(Edge::Right)));
+        let missed = c.begin(Edge::Right).await;
+        assert_eq!(missed, Some(Captured::MissedRelease(LEFT)));
+        c.repaired(LEFT).await;
+    }
+
+    #[tokio::test]
+    async fn two_buttons_that_home_holds_are_let_go_one_after_the_other() {
+        let mut c = gnome(free).await;
+        c.drive().await;
+        let missed = c.button(&button(LEFT, 0)).await;
+        assert_eq!(missed, Some(Captured::MissedRelease(LEFT)));
+        assert_eq!(c.button(&button(RIGHT, 0)).await, None, "in its turn");
+        c.repaired(LEFT).await;
+        assert_eq!(c.soon().await, Captured::TakeAgain(Edge::Right));
+        let missed = c.begin(Edge::Right).await;
+        assert_eq!(missed, Some(Captured::MissedRelease(RIGHT)));
+        c.repaired(RIGHT).await;
+        assert_eq!(c.mode, Mode::Free);
+    }
+
+    #[tokio::test]
+    async fn nothing_crosses_before_home_has_answered() {
+        let mut c = gnome(|| Box::pin(async { Ok(true) })).await;
+        assert_eq!(c.begin(Edge::Right).await, None);
+        assert!(c.start().is_err());
+        assert_eq!(c.soon().await, held_push(Edge::Right));
+        c.release().await;
+
+        let mut c = gnome(free).await;
+        assert_eq!(c.begin(Edge::Right).await, None);
+        assert!(c.start().is_err());
+        let next = tokio::time::timeout(Duration::from_millis(20), c.next());
+        assert!(next.await.is_err(), "nothing is held");
+        assert_eq!(c.start(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn an_x_server_that_does_not_answer_stops_one_push_only() {
+        let mut c = gnome(|| Box::pin(async { Err("no answer".into()) })).await;
+        assert_eq!(c.begin(Edge::Right).await, None);
+        assert_eq!(c.soon().await, held_push(Edge::Right));
+        c.release().await;
+        assert!(c.ask_from > Some(Instant::now() + ASK_PAUSE / 2));
+        assert_eq!(c.begin(Edge::Right).await, None);
+        assert_eq!(c.start(), Ok(()));
+        // It is asked again later.
+        c.mode = Mode::Free;
+        c.ask_from = Some(Instant::now());
+        assert_eq!(c.begin(Edge::Right).await, None);
+        assert!(c.start().is_err());
+    }
+
+    #[tokio::test]
+    async fn elsewhere_nothing_is_asked_and_nothing_repaired() {
+        let mut c = gnome(free).await;
+        c.ask = None;
+        assert_eq!(c.begin(Edge::Right).await, None);
+        assert_eq!(c.start(), Ok(()));
+        assert_eq!(c.button(&button(LEFT, 0)).await, None);
+        assert_eq!(c.mode, Mode::Driving);
+    }
+
+    #[test]
+    fn a_repair_that_does_not_see_its_own_press_ends_later() {
+        let now = Instant::now();
+        let mut repair = Repair::new(LEFT, true, now);
+        assert_eq!(repair.until, now + OWN_PRESS);
+        assert_eq!(repair.on(Seen::Time, repair.until), Todo::GiveBack);
+        assert_eq!(repair.on(Seen::Time, repair.until), Todo::LetGo);
+    }
+
+    #[test]
+    fn the_press_of_a_repair_stays_ours_and_only_the_release_goes_home() {
+        let now = Instant::now();
+        let mut repair = Repair::new(0x110, true, now);
+        assert_eq!(repair.on(Seen::Press(0x111), now), Todo::Nothing);
+        assert_eq!(repair.on(Seen::Press(0x110), now), Todo::GiveBack);
+        assert_eq!(repair.on(Seen::Time, now), Todo::LetGo);
+    }
+
+    #[test]
+    fn an_edge_that_does_not_take_the_input_is_tried_three_times() {
+        let mut now = Instant::now();
+        let mut repair = Repair::new(0x110, false, now);
+        for expected in [Todo::TakeAgain, Todo::TakeAgain, Todo::GiveUp] {
+            now = repair.until;
+            assert_eq!(repair.on(Seen::Time, now), expected);
+        }
+    }
+
+    #[test]
+    fn a_hand_that_pushes_on_delays_the_release_until_home_has_the_input() {
+        let mut now = Instant::now();
+        let mut repair = Repair::new(0x110, true, now);
+        repair.on(Seen::Press(0x110), now);
+        for _ in 0..5 {
+            now += Duration::from_millis(8);
+            assert_eq!(repair.on(Seen::Begin, now), Todo::GiveBack);
+            assert_eq!(repair.until, now + QUIET);
+        }
+        assert_eq!(repair.on(Seen::Time, now + QUIET), Todo::LetGo);
+
+        // But not for ever.
+        let end = now + GIVE_BACK;
+        let mut repair = Repair::new(0x110, true, now);
+        repair.on(Seen::Press(0x110), now);
+        assert_eq!(repair.on(Seen::Begin, end), Todo::GiveBack);
+        assert_eq!(repair.until, end);
+    }
+
+    #[test]
+    fn nothing_is_pressed_unless_the_input_is_ours() {
+        let now = Instant::now();
+        let mut repair = Repair::new(0x110, false, now);
+        assert_eq!(repair.on(Seen::Press(0x110), now), Todo::Nothing);
+        assert_eq!(repair.on(Seen::Begin, now), Todo::Press);
+        assert_eq!(repair.on(Seen::Press(0x110), now), Todo::GiveBack);
+    }
 
     #[test]
     fn a_release_stays_a_release() {

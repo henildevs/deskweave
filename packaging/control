@@ -1,0 +1,14 @@
+Package: deskweave
+Version: @VERSION@
+Architecture: amd64
+Section: net
+Priority: optional
+Maintainer: henildevs <230311135+henildevs@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: libc6 (>= 2.35), libgcc-s1, libfontconfig1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0
+Recommends: xdg-desktop-portal
+Homepage: https://github.com/henildevs/deskweave
+Description: @NAME@: your computers and your phone, working as one desk
+ One mouse and keyboard for several computers with Linux or macOS, a shared
+ clipboard, and files from one to the other. The notifications of an Android
+ phone, through the KDE Connect app.

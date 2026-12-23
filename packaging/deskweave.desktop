@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=@NAME@
+Comment=Your computers and your phone, working as one desk
+Exec=/usr/bin/deskweave-ui
+Icon=deskweave
+StartupWMClass=deskweave
+Categories=Utility;
+Keywords=clipboard;files;mouse;keyboard;phone;KDE Connect;

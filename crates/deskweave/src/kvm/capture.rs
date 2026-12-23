@@ -26,6 +26,15 @@ pub enum Captured {
     Event(EventKind),
     /// The pointer touched the edge that leads back (Wayland).
     AtBackEdge,
+    /// A button was let go while the input was ours, but it was pressed before: home believes that
+    /// it is held. If it can be injected, press it now, and only we see it; see
+    /// [`Capture::cannot_repair`]. The next three come only from GNOME.
+    MissedRelease(u16),
+    /// The input is home again. The button of [`Self::MissedRelease`] may be let go there.
+    GiveRelease(u16),
+    /// The same as [`Self::MissedRelease`], but the input was given back a moment ago. The pointer
+    /// must be moved out through this edge once more.
+    TakeAgain(Edge),
     /// The input is no longer ours, for this reason.
     Lost(Reason),
     /// The capture ended, and cannot be used any more.
@@ -177,6 +186,17 @@ impl Capture {
             Self::Wayland(c) => c.release().await,
             #[cfg(test)]
             Self::Recording(r) => r.log("let go"),
+            _ => {}
+        }
+    }
+
+    /// The answer to [`Captured::MissedRelease`] if nothing can be injected.
+    pub async fn cannot_repair(&mut self) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.cannot_repair().await,
+            #[cfg(test)]
+            Self::Recording(r) => r.log("cannot repair"),
             _ => {}
         }
     }

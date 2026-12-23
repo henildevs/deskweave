@@ -21,6 +21,8 @@ pub mod wayland;
 #[cfg(target_os = "linux")]
 pub mod wayland_capture;
 #[cfg(target_os = "linux")]
+pub mod wayland_held;
+#[cfg(target_os = "linux")]
 pub mod x11;
 #[cfg(target_os = "linux")]
 pub mod x11_capture;
@@ -545,6 +547,7 @@ impl KvmManager {
         self.receive = false;
         let ops = self.end_sessions();
         self.apply_ops(&ops).await;
+        self.give_release().await;
         self.close_backend("receive off".to_owned()).await;
         self.check_driven().await;
     }
@@ -556,8 +559,9 @@ impl KvmManager {
         let peers = self.peers.values_mut();
         let ops: Vec<_> = peers.flat_map(|p| p.receiver.end_session()).collect();
         self.apply_ops(&ops).await;
-        self.stop_receiving().await;
+        // First, as it may have a button to let go here.
         self.close_capture("the daemon stops".into()).await;
+        self.stop_receiving().await;
     }
 
     /// Ends every session from this side, and tells the other computers.

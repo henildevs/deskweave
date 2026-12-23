@@ -17,12 +17,15 @@ export enum Act {
     look, phone, connect, same, differ, cancel, all, choose, done,
     choice, send, stop, name, colour, place, forget, forget-now, undo,
     resume, pause, folder, theme, at-login, icon, swap-control, rest, reveal, copied, message, answer,
+    send-folder,
 }
 
 export struct Press { text: string, act: Act, of: string, main: bool }
 export struct Device {
     id: string, name: string, line: string, tone: Tone, kind: Kind, place: Place,
     here: bool, needs-you: bool, open: bool, pointer: bool, moving: bool,
+    // Files can be sent to it now.
+    gets: bool,
 }
 export struct Line { name: string, text: string, kind: LineKind, icon: string, value: string, index: int, state: Switch, press: Press }
 export struct File { name: string, size: string, part: float }
@@ -31,7 +34,7 @@ export struct Part {
     // `only-name`: this half has nothing to say, it is there for the picture.
     from: string, title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,
     // `running`: nothing moves any more, and this is what it came to.
-    send: Press, stop: Press, running: string, problem: Problem,
+    send: Press, send-folder: Press, stop: Press, running: string, problem: Problem,
     lines: [Line], messages: [Line], copied: [Line], received: [Line], files: [File], theirs: [Press], presses: [Press],
 }
 
@@ -52,6 +55,8 @@ export global Say {
     in property <string> edit;
     in property <string> close;
     in property <string> undo;
+    in property <string> or-drop;
+    in property <string> let-go;
     in property <string> example;
     in property <string> messages;
     in property <string> copied;
@@ -66,6 +71,20 @@ export global Say {
 export global Now {
     in property <float> part;
     in property <string> left;
+}
+
+// Files that somebody holds over the window. They come from another program, so no touch area sees them.
+export global Drag {
+    in property <bool> over;
+    // Where they are. Some systems do not say it: then this is outside.
+    in property <length> x;
+    in property <length> y;
+    // Who gets them if they are over no device: the open one, or the only one.
+    in property <string> other;
+    in-out property <string> on;
+    // Another number: who is under them now? What was there may be gone, or belong to another device.
+    in property <int> turn;
+    out property <string> to: on != "" ? on : other;
 }
 
 export global Do {

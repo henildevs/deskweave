@@ -314,11 +314,42 @@ fn one() {
         );
         fs::create_dir_all(home.join("Photos/sub")).expect("created");
         fs::write(home.join("Photos/sub/x"), "hello").expect("written");
+        fs::create_dir_all(home.join("Photos/empty")).expect("created");
+        std::os::unix::fs::symlink("x", home.join("Photos/link")).expect("a link");
+        until("it takes folders", |d| {
+            let part = view(&d.known(), &d.shown()).right;
+            part.said.send_folder.act == Act::SendFolder
+        });
         choose(&["Photos"]);
-        press(Act::Send, "");
+        press(Act::SendFolder, "");
         let arrived = home.with_file_name("b").join("Downloads/Photos/sub/x");
         let arrived: &std::path::Path = Box::leak(arrived.into_boxed_path());
-        until("a folder arrived", |_| arrived.exists());
+        until("a folder arrived", |d| {
+            // The link in it was left out, and it says so.
+            let said = |bar: &Problem| bar.text.contains(". 1 item in it was not sent");
+            arrived.exists() && d.bar.as_ref().is_some_and(said)
+        });
+        press(Act::Map, "");
+        until("the map", |d| d.open == Open::Map);
+        drag_files(&home, &id);
+        press(Act::Open, &id);
+        tell("send me a folder", "");
+        until("a folder came in", move |d| received(d).len() == 2);
+        let came = look(move |d| received(d).remove(0));
+        assert_eq!(came.name, "from b");
+        // This desktop cannot show it. Then the window says where it is, or that it is gone.
+        tell("shows nothing", "");
+        press(came.press.act, &came.press.of);
+        let downloads = home.join("Downloads").display().to_string();
+        let lies: &str = Box::leak(w::lies_in(&downloads).into_boxed_str());
+        until("it says where it is", move |d| {
+            d.bar.as_ref().is_some_and(|bar| bar.text == lies)
+        });
+        fs::remove_dir_all(home.join("Downloads/from b")).expect("deleted");
+        press(came.press.act, &came.press.of);
+        until("it says that it is gone", |d| {
+            d.bar.as_ref().is_some_and(|bar| bar.text == w::GONE)
+        });
         press(Act::Settings, "");
         choose(&["run"]);
         press(Act::Folder, "");
@@ -407,6 +438,182 @@ fn one() {
     });
 }
 
+/// Another program, as X11 has it: it holds the pointer, tells the window, and is asked for the names.
+struct Source {
+    x: x11rb::rust_connection::RustConnection,
+    me: u32,
+    window: u32,
+}
+
+impl Source {
+    /// Holds `files` over this place of the window.
+    fn holds(files: &[PathBuf], at: (f32, f32)) -> Self {
+        use x11rb::protocol::{Event, xproto::*};
+        use x11rb::{connection::Connection, wrapper::ConnectionExt as _};
+        let (x, screen) = x11rb::connect(None).expect("the display");
+        let root = x.setup().roots[screen].root;
+        let me = x.generate_id().expect("an id");
+        let (kind, all) = (WindowClass::INPUT_OUTPUT, CreateWindowAux::new());
+        x.create_window(0, me, root, 0, 0, 1, 1, 0, kind, 0, &all)
+            .expect("asked");
+        let window = my_window().parse().expect("a number");
+        let it = Self { x, me, window };
+        let (now, mode) = (x11rb::CURRENT_TIME, GrabMode::ASYNC);
+        it.point_at(at);
+        let mask = EventMask::BUTTON_RELEASE;
+        let grab =
+            it.x.grab_pointer(false, root, mask, mode, mode, root, 0u32, now);
+        let grab = grab.expect("asked").reply().expect("an answer");
+        assert_eq!(grab.status, GrabStatus::SUCCESS);
+        xdotool(&["mousedown", "1"]);
+        let selection = it.atom("XdndSelection");
+        it.x.set_selection_owner(me, selection, now).expect("asked");
+        let list = it.atom("text/uri-list");
+        it.say("XdndEnter", [me, 5 << 24, list, 0, 0]);
+        let copy = it.atom("XdndActionCopy");
+        it.say("XdndPosition", [me, 0, 0, now, copy]);
+        let names: String = files
+            .iter()
+            .map(|f| format!("file://{}\r\n", f.display()))
+            .collect();
+        let end = Instant::now() + Duration::from_secs(30);
+        let ask = loop {
+            assert!(Instant::now() < end, "it never asked for the names");
+            match it.x.poll_for_event().expect("connected") {
+                Some(Event::SelectionRequest(ask)) => break ask,
+                Some(_) => {}
+                None => sleep(Duration::from_millis(5)),
+            }
+        };
+        let replace = PropMode::REPLACE;
+        it.x.change_property8(replace, ask.requestor, ask.property, list, names.as_bytes())
+            .expect("asked");
+        let answer = SelectionNotifyEvent {
+            response_type: SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: ask.time,
+            requestor: ask.requestor,
+            selection,
+            target: ask.target,
+            property: ask.property,
+        };
+        let none = EventMask::NO_EVENT;
+        it.x.send_event(false, ask.requestor, none, answer)
+            .expect("asked");
+        it.x.sync().expect("done");
+        it
+    }
+    fn atom(&self, name: &str) -> u32 {
+        use x11rb::protocol::xproto::ConnectionExt;
+        let atom = self.x.intern_atom(false, name.as_bytes()).expect("asked");
+        atom.reply().expect("an answer").atom
+    }
+    fn say(&self, what: &str, with: [u32; 5]) {
+        use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask};
+        use x11rb::wrapper::ConnectionExt as _;
+        let event = ClientMessageEvent::new(32, self.window, self.atom(what), with);
+        let none = EventMask::NO_EVENT;
+        self.x
+            .send_event(false, self.window, none, event)
+            .expect("asked");
+        self.x.sync().expect("done");
+    }
+    fn point_at(&self, (x, y): (f32, f32)) {
+        let [window, x, y] = [self.window, x as u32, y as u32].map(|n| n.to_string());
+        xdotool(&["mousemove", "--window", &window, &x, &y]);
+    }
+}
+
+fn xdotool(args: &[&str]) -> String {
+    let run = Command::new("xdotool")
+        .args(args)
+        .output()
+        .expect("xdotool");
+    assert!(run.status.success(), "{args:?}: {run:?}");
+    String::from_utf8(run.stdout)
+        .expect("text")
+        .trim()
+        .to_owned()
+}
+
+fn my_window() -> String {
+    let me = std::process::id().to_string();
+    xdotool(&["search", "--onlyvisible", "--pid", &me])
+}
+
+/// The real way of X11, to the device `id` on the map.
+fn drag_files(home: &Path, id: &str) {
+    let id: &str = Box::leak(id.to_owned().into_boxed_str());
+    let files = ["one", "two", "three"].map(|name| home.join(name));
+    files
+        .iter()
+        .for_each(|f| fs::write(f, "hello").expect("written"));
+    let on = move |d: &Desk| d.app.upgrade().expect("a window").global::<Drag>().get_on() == id;
+    let hangs = |d: &Desk| d.known().drag.is_some();
+    // In pixels of the screen: the window is larger here than its numbers say.
+    let (at, scale) = look(|d| {
+        let app = d.app.upgrade().expect("a window");
+        let find = i_slint_backend_testing::ElementHandle::find_by_element_id;
+        let mut all = find(&app, "Grab::touch").map(|e| (e.absolute_position(), e.size()));
+        // The first one is this computer.
+        let (at, size) = all.nth(1).expect("it is on the map");
+        let middle = (at.x + size.width / 2.0, at.y + size.height / 2.0);
+        (middle, app.window().scale_factor())
+    });
+    assert_eq!(scale, 1.5);
+    let at = (at.0 * scale, at.1 * scale);
+    let corner = (4.0, 4.0);
+    let sent = |d: &Desk, files: u64| {
+        let of =
+            |t: &&Value| t["files"] == files && t["state"] == "done" && t["direction"] == "out";
+        let all = d.all["files"]["transfers"].as_array().cloned();
+        all.unwrap_or_default().iter().filter(of).count()
+    };
+
+    // It comes, goes on, and comes back.
+    let source = Source::holds(&files[..2], corner);
+    until("they hang over it", move |d| hangs(d) && !on(d));
+    source.point_at(at);
+    until("they hang over a device", on);
+    source.say("XdndLeave", [source.me, 0, 0, 0, 0]);
+    until("they are gone", move |d| !hangs(d));
+    xdotool(&["mouseup", "1"]);
+    drop(source);
+
+    // Let go over the device, and then the pointer goes on at once.
+    let source = Source::holds(&files[..2], at);
+    until("they hang over a device again", on);
+    xdotool(&["mouseup", "1"]);
+    sleep(4 * LOOK);
+    source.point_at(corner);
+    sleep(4 * LOOK);
+    assert!(look(on), "where they were let go");
+    source.say("XdndDrop", [source.me, 0, 0, 0, 0]);
+    until("both are sent, together", move |d| {
+        !hangs(d) && sent(d, 2) == 1
+    });
+    drop(source);
+
+    // The next one takes only its own.
+    let before = look(move |d| sent(d, 1));
+    let source = Source::holds(&files[2..], at);
+    until("one more hangs over it", on);
+    source.say("XdndDrop", [source.me, 0, 0, 0, 0]);
+    xdotool(&["mouseup", "1"]);
+    until("one more is sent", move |d| sent(d, 1) == before + 1);
+    drop(source);
+
+    // The other program dies, so nobody says that it is over.
+    let source = Source::holds(&files[..1], at);
+    until("the last one hangs over it", on);
+    drop(source);
+    sleep(4 * LOOK);
+    assert!(look(hangs), "a button is still held");
+    xdotool(&["mouseup", "1"]);
+    until("nothing hangs over it any more", move |d| !hangs(d));
+    assert_eq!(look(move |d| sent(d, 1)), before + 1);
+}
+
 /// The one who asks, opened again.
 #[test]
 #[ignore = "started by two_computers"]
@@ -418,17 +625,7 @@ fn one_again() {
         wait_for("gone 3");
 
         // Whoever looks at another window does not look at the text.
-        let xdotool = |args: &[&str]| {
-            let run = Command::new("xdotool").args(args).output();
-            let run = run.expect("xdotool");
-            assert!(run.status.success(), "{run:?}");
-            String::from_utf8(run.stdout)
-                .expect("text")
-                .trim()
-                .to_owned()
-        };
-        let me = std::process::id().to_string();
-        let window = xdotool(&["search", "--onlyvisible", "--pid", &me]);
+        let window = my_window();
         let screen = xdotool(&["search", "--maxdepth", "0", ".*"]);
         xdotool(&["windowfocus", &window]);
         until("it has the keyboard", |d| {
@@ -537,9 +734,15 @@ fn other() {
         tell("half", "");
 
         wait_for("send me");
-        let file = std::env::temp_dir().join("from b.txt");
+        let home = std::env::home_dir().expect("the test sets it");
+        let file = home.join("from b.txt");
         fs::write(&file, "hello").expect("written");
         assert!(cli(&["send", &id, &file.display().to_string()]));
+        wait_for("send me a folder");
+        let folder = home.join("from b");
+        fs::create_dir(&folder).expect("created");
+        fs::write(folder.join("x"), "hello").expect("written");
+        assert!(cli(&["send", &id, &folder.display().to_string()]));
 
         wait_for("forgot 3");
         until("forgotten over there", |d| {
@@ -596,8 +799,14 @@ impl Portal {
     ) -> zbus::zvariant::OwnedObjectPath {
         let folder = bool::try_from(&options["directory"]).expect("a bool");
         assert_eq!(bool::try_from(&options["multiple"]), Ok(!folder));
-        assert_eq!(title, if folder { w::RECEIVED } else { w::SEND });
         let chosen = fs::read_to_string(&self.0).expect("it was written before");
+        // The folder that is sent, or the one for what comes in.
+        let title_of = |folder| match folder {
+            true if chosen.contains("Photos") => w::SEND_FOLDER,
+            true => w::RECEIVED,
+            false => w::SEND,
+        };
+        assert_eq!(title, title_of(folder));
         let uri = |path: &str| format!("file://{}", path.replace(' ', "%20"));
         let uris: Vec<_> = chosen.lines().map(uri).collect();
         let how = u32::from(uris.is_empty());
@@ -620,8 +829,20 @@ impl Folders {
     ) -> zbus::zvariant::OwnedObjectPath {
         use std::os::fd::AsRawFd;
         let file = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).expect("a file");
-        fs::write(&self.0, file.to_string_lossy().as_bytes()).expect("written");
-        answer(&call, bus, HashMap::<&str, zbus::zvariant::Value>::new(), 0).await
+        let how = match self.0.with_file_name("shows nothing").exists() {
+            true => 2,
+            false => {
+                fs::write(&self.0, file.to_string_lossy().as_bytes()).expect("written");
+                0
+            }
+        };
+        answer(
+            &call,
+            bus,
+            HashMap::<&str, zbus::zvariant::Value>::new(),
+            how,
+        )
+        .await
     }
 }
 
@@ -703,7 +924,7 @@ fn two_computers() {
     let mut screens = Vec::new();
     for (me, display) in [("a", ":91"), ("b", ":92")] {
         let mut screen = Command::new("Xvfb");
-        screen.args([display, "-screen", "0", "1280x800x24"]);
+        screen.args([display, "-screen", "0", "1700x1000x24"]);
         screens.push(Program(screen.spawn().expect("Xvfb")));
         let home = folder.join(me);
         fs::create_dir_all(home.join("run")).expect("a folder");
@@ -723,9 +944,9 @@ fn two_computers() {
     }
     let start = |me: &str, role: &str| {
         let home = folder.join(me);
-        let (display, port, theirs, bus) = match me {
-            "a" => (":91", "17161", "17162", address.trim()),
-            _ => (":92", "17162", "17161", "unix:path=/none"),
+        let (display, scale, port, theirs, bus) = match me {
+            "a" => (":91", "1.5", "17161", "17162", address.trim()),
+            _ => (":92", "1", "17162", "17161", "unix:path=/none"),
         };
         let mut window = Command::new(home.join("window"));
         window
@@ -738,6 +959,7 @@ fn two_computers() {
             .env_remove("DESKWEAVE_DATA_DIR")
             .env_remove("DESKWEAVE_RUNTIME_DIR")
             .env("DISPLAY", display)
+            .env("WINIT_X11_SCALE_FACTOR", scale)
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", home.join("run"))
             .env("MEET", folder.join("meet"))

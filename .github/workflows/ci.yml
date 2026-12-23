@@ -220,6 +220,40 @@ jobs:
           path: deskweave.tar.gz
           retention-days: 30
           if-no-files-found: error
+      # The packages for Linux: made, and tried on the oldest system with each kind. The other systems are
+      # tried for a release.
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        if: runner.os == 'Linux'
+        with:
+          tool: cargo-about@0.9.3
+      - name: Collect the licences of the libraries
+        if: runner.os == 'Linux'
+        run: |
+          cargo fetch --locked
+          cargo about generate -c packaging/about.toml --workspace --locked --offline --fail \
+            --target x86_64-unknown-linux-gnu -o target/window/licences.txt packaging/licences.hbs
+      - name: Make the packages, and the same with a higher version
+        if: runner.os == 'Linux'
+        run: |
+          scripts/package-linux.sh target/window target/packages
+          scripts/package-linux.sh target/window target/packages-newer 99.0.0
+      - name: Try both packages, at the same time
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          trap 'cat "$RUNNER_TEMP/fedora.out"' EXIT
+          scripts/try-package.sh fedora:45 target/packages target/packages-newer > "$RUNNER_TEMP/fedora.out" 2>&1 &
+          failed=0
+          scripts/try-package.sh ubuntu:22.04 target/packages target/packages-newer || failed=1
+          wait $! || failed=1
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: deskweave-packages-linux
+          path: target/packages
+          retention-days: 30
+          if-no-files-found: error
       # For the Mac, on Linux: see `features`.
       - run: cargo clippy -p deskweave-ui --all-targets --locked --target x86_64-apple-darwin -- -D warnings
         if: runner.os == 'Linux'

@@ -409,7 +409,7 @@ fn damaged_settings_are_told_and_stay() {
         let change = daemon.run_cli(&["files", "folder", "/tmp"]);
         let text = String::from_utf8_lossy(&change.stderr);
         assert!(!change.status.success(), "{change:?}");
-        assert!(text.contains("then start Deskweave again"), "{text}");
+        assert!(text.contains("then start Weave again"), "{text}");
         assert_eq!(fs::read_to_string(file).expect("read"), stays);
     };
     refuses(&daemon, &file, bad);

@@ -325,7 +325,7 @@ A device shows a notification, changed one, or took one away.
 |---|---|
 | `id` | string of at most 1 024 bytes, or a whole number (KDE Connect on a computer). Without a usable one the packet is ignored. Notifications are told apart by device and `id` |
 | `isCancel` | `true`: it is gone there, so it goes here |
-| `appName`, `title` | one line, at most 100 and 200 characters. `appName` `Deskweave` is our own pop-up sent back, and is ignored |
+| `appName`, `title` | one line, at most 100 and 200 characters. `appName` `Weave`, or `Deskweave` from an older version, is our own pop-up sent back, and is ignored, except from a phone (a device that takes `kdeconnect.notification.reply`) |
 | `text` | at most 1 000 characters |
 | `ticker` | used as the text only if `title` and `text` are both empty |
 | `actions` | labels of buttons. The first 3 usable ones count, each at most 256 bytes; 40 characters are shown |
