@@ -585,7 +585,6 @@ fn one(known: &Known, device: &Device) -> Part {
         if device.folders {
             part.said.send_folder = press(w::SEND_FOLDER, Act::SendFolder);
         }
-        part.said.drop = w::OR_DROP.into();
         if let Some(rest) = known.rest.iter().find(|r| r.to == device.id) {
             part.files = files(rest);
             part.said.running = w::not_sent(rest.files.len()).into();

@@ -282,8 +282,16 @@ pub fn transfer_of<'a>(all: &'a Value, number: &Value) -> Option<&'a Value> {
 
 /// Files come or go, or wait for it.
 pub fn is_moving(all: &Value) -> bool {
-    let moves = |t: &Value| t["state"] == "running" || t["state"] == "waiting";
     list(&all["files"]["transfers"]).any(moves)
+}
+fn moves(transfer: &Value) -> bool {
+    transfer["state"] == "running" || transfer["state"] == "waiting"
+}
+
+/// Something goes to this device, or waits for it.
+pub fn goes_to(all: &Value, id: &str) -> bool {
+    let is_it = |t: &Value| t["direction"] == "out" && t["device"] == id && moves(t);
+    list(&all["files"]["transfers"]).any(is_it)
 }
 
 /// The files that did not arrive. `None`: nothing is known of any yet.

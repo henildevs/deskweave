@@ -10,7 +10,7 @@ mod real;
 
 use answers::{EDGES, TONES, entries, entry};
 use daemon::{Answers, Away, News, No, Steps};
-use deskweave_ui::{App, Do, Drag, Look, show, state::*, window, words as w};
+use deskweave_ui::{App, Do, Drag, Look, ask_who_is_under, show, state::*, window, words as w};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
@@ -42,6 +42,9 @@ const READABLE: Duration = Duration::from_secs(20);
 /// After a change a link starts again, which takes one to two seconds.
 const LINK_AGAIN: Duration = Duration::from_secs(3);
 
+/// How often we look where a drag is, and how many looks after the hand has let go it is over.
+const LOOK: Duration = Duration::from_millis(20);
+const MAX_LOOKS: u32 = 50;
 /// How long a word stands there, and one about something that went wrong.
 const SAID: Duration = Duration::from_secs(10);
 const WARNED: Duration = Duration::from_secs(30);
@@ -118,8 +121,11 @@ struct Desk {
     sent: Vec<Sent>,
     /// Files hang over the window.
     drags: bool,
-    /// They were let go. A Mac and X11 tell of each by itself.
-    dropped: Vec<PathBuf>,
+    /// Looks since the hand has let go. X11 and a Mac tell of the files a bit later, or never.
+    looks: u32,
+    /// `follow_drag` runs.
+    follows: bool,
+    dropped: Option<Dropped>,
     #[cfg(target_os = "linux")]
     listener: Option<drag::Listener>,
     /// What a press would have sent, where there is no window.
@@ -133,6 +139,15 @@ struct Desk {
     waits: Vec<Then<Vec<Result<Value, No>>>>,
     #[cfg(test)]
     chooses: Vec<(&'static str, Then<Vec<Chosen>>)>,
+}
+
+/// What was let go. Who gets it is fixed at that time.
+struct Dropped {
+    to: String,
+    files: Vec<PathBuf>,
+    /// So many are not on this computer.
+    others: usize,
+    at: Instant,
 }
 
 /// A file with its size. `None`: a folder. How much is in it, the daemon counts.
@@ -163,10 +178,9 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(target_os = "macos")]
     without_menu()?;
     let app = open()?;
-    slint::run_event_loop_until_quit()?;
-    app.hide()?;
-    close();
-    Ok(())
+    let ended = slint::run_event_loop_until_quit().and_then(|()| app.hide());
+    close(); // also if the desktop has gone away
+    ended
 }
 
 /// "Quit" in the menu that macOS programs get from winit ends the program at once, without `close`.
@@ -195,7 +209,7 @@ fn open() -> Result<App, slint::PlatformError> {
     app.window().on_winit_window_event(move |_, event| {
         // From now on it has a connection to the desktop.
         #[cfg(target_os = "linux")]
-        if is_first.replace(false) || matches!(event, WindowEvent::Focused(_)) {
+        if is_first.replace(false) {
             in_window(Desk::listen_to_drags);
         }
         if let Some(held) = drag::heard(event) {
@@ -203,7 +217,13 @@ fn open() -> Result<App, slint::PlatformError> {
         }
         // Whoever looks at another window does not look at the text.
         match event {
-            WindowEvent::Focused(false) => in_window(Desk::hide),
+            WindowEvent::Focused(false) => in_window(|desk| {
+                desk.hide();
+                #[cfg(target_os = "linux")]
+                if let Some(listener) = &desk.listener {
+                    listener.focus_lost();
+                }
+            }),
             // Draws again: "2 minutes ago" may be an hour ago by now.
             WindowEvent::Focused(true) => in_window(|desk| {
                 // The disk with the folder may be there again.
@@ -292,50 +312,119 @@ fn in_window(change: impl FnOnce(&mut Desk) + Send + 'static) {
 
 /// From any thread.
 fn hear_drag(held: drag::Held) {
-    use drag::Held::{Dropped, Gone, Over};
-    let _ = slint::invoke_from_event_loop(move || match held {
+    let _ = slint::invoke_from_event_loop(move || held_now(held));
+}
+
+fn held_now(held: drag::Held) {
+    use drag::Held::{Dropped, File, Gone, LetGo, Over};
+    match held {
         Over(at) => {
-            aim(at);
+            // Another drag: of the one before, all files are here.
+            if DESK.with_borrow(|desk| desk.as_ref().is_some_and(Desk::has_files)) {
+                with(Desk::send_dropped);
+            }
+            if let Some((x, y)) = at {
+                aim(x, y);
+            }
             if DESK.with_borrow(|desk| desk.as_ref().is_some_and(|desk| !desk.drags)) {
-                with(|desk| desk.drags = true);
+                with(|desk| (desk.drags, desk.looks) = (true, 0));
                 if at.is_none() {
+                    look_at_hand();
                     follow_drag();
                 }
             }
         }
         Gone => with(|desk| desk.drags = false),
-        Dropped(paths) => {
-            aim(None);
-            with(|desk| {
-                // Soon, when the last one is here, and the window has found out over whom they were.
-                if desk.dropped.is_empty() {
-                    later(Duration::from_millis(50), Desk::let_go);
-                }
-                desk.dropped.extend(paths);
-            });
+        LetGo => let_go(),
+        Dropped(files, others) => with(|desk| {
+            if let Some(dropped) = &mut desk.dropped {
+                (dropped.files, dropped.others) = (files, others);
+            }
+            desk.send_dropped();
+        }),
+        File(file) => {
+            if DESK.with_borrow(|desk| desk.as_ref().is_some_and(|desk| desk.dropped.is_none())) {
+                let_go();
+                let at = with_dropped(|dropped| dropped.at);
+                // Soon, when the last one is here.
+                later(Duration::from_millis(50), move |desk| {
+                    if desk.dropped.as_ref().map(|dropped| dropped.at) == at {
+                        desk.send_dropped();
+                    }
+                });
+            }
+            with_dropped(|dropped| dropped.files.push(file));
         }
-    });
+    }
+}
+
+fn with_dropped<T>(change: impl FnOnce(&mut Dropped) -> T) -> Option<T> {
+    DESK.with_borrow_mut(|desk| Some(change(desk.as_mut()?.dropped.as_mut()?)))
 }
 
 /// Where the files are that hang over the window. This comes with each step of the pointer, so it draws
 /// only what changes by it.
-fn aim(at: Option<(f32, f32)>) {
-    let app = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade());
-    let Some(app) = app else { return };
-    if let Some((x, y)) = at.or_else(|| app.window().with_winit_window(drag::place)?) {
+fn aim(x: f32, y: f32) {
+    if let Some(app) = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade()) {
         app.global::<Drag>().set_x(x);
         app.global::<Drag>().set_y(y);
     }
 }
 
-/// winit tells only when they come and go.
+/// Who gets them, is asked now and never again: the pointer may go on to somebody else.
+fn let_go() {
+    let Some(app) = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade()) else {
+        return;
+    };
+    ask_who_is_under(&app);
+    slint::platform::update_timers_and_animations(); // also lets those on the map answer
+    let dropped = Dropped {
+        to: app.global::<Drag>().get_to().into(),
+        files: Vec::new(),
+        others: 0,
+        at: Instant::now(),
+    };
+    with(|desk| (desk.drags, desk.dropped) = (false, Some(dropped)));
+}
+
+/// winit does not tell where they are, and not always that they are gone: the other program may have
+/// died. So we look ourselves, as long as they hang over the window.
 fn follow_drag() {
-    slint::Timer::single_shot(Duration::from_millis(50), || {
-        if DESK.with_borrow(|desk| desk.as_ref().is_some_and(|desk| desk.drags)) {
-            aim(None);
+    let starts = |desk: &mut Option<Desk>| {
+        let desk = desk.as_mut().filter(|desk| desk.drags && !desk.follows);
+        desk.map(|desk| desk.follows = true).is_some()
+    };
+    if DESK.with_borrow_mut(starts) {
+        slint::Timer::single_shot(LOOK, || {
+            DESK.with_borrow_mut(|desk| desk.iter_mut().for_each(|desk| desk.follows = false));
+            look_at_hand();
             follow_drag();
+        });
+    }
+}
+
+fn look_at_hand() {
+    let app = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade());
+    let hand = app.and_then(|app| app.window().with_winit_window(drag::hand)?);
+    if let Some(hand) = hand {
+        saw_hand(hand);
+    }
+}
+
+/// Only while a button is held they go where the pointer is.
+fn saw_hand(hand: drag::Hand) {
+    let looks = DESK.with_borrow_mut(|desk| {
+        let desk = desk.as_mut()?;
+        if desk.looks > 0 || matches!(hand, drag::Hand::Up) {
+            desk.looks += 1;
         }
+        Some(desk.looks)
     });
+    match (looks, hand) {
+        (Some(0), drag::Hand::Holds(x, y)) => aim(x, y),
+        (Some(MAX_LOOKS), _) => with(|desk| desk.drags = false),
+        _ => {}
+    }
 }
 
 fn later(time: Duration, change: impl FnOnce(&mut Desk) + 'static) {
@@ -480,7 +569,9 @@ impl Desk {
             speed: None,
             sent: Vec::new(),
             drags: false,
-            dropped: Vec::new(),
+            looks: 0,
+            follows: false,
+            dropped: None,
             #[cfg(target_os = "linux")]
             listener: None,
             #[cfg(test)]
@@ -989,12 +1080,10 @@ impl Desk {
         ask_for(title, folder, then);
     }
 
-    /// There is a window now, or its focus came or went.
+    /// There is a window now.
     #[cfg(target_os = "linux")]
     fn listen_to_drags(&mut self) {
-        if let Some(listener) = &self.listener {
-            listener.focus_changed();
-        } else if let Some(app) = self.app.upgrade() {
+        if let Some(app) = self.app.upgrade() {
             let start = |window: &_| drag::Listener::start(window, hear_drag);
             self.listener = app.window().with_winit_window(start).flatten();
         }
@@ -1011,21 +1100,26 @@ impl Desk {
         }
     }
 
-    fn let_go(&mut self) {
-        let Some(app) = self.app.upgrade() else {
+    fn has_files(&self) -> bool {
+        let files = self.dropped.as_ref().map(|dropped| dropped.files.len());
+        files.is_some_and(|n| n > 0)
+    }
+
+    fn send_dropped(&mut self) {
+        let Some(Dropped {
+            to, files, others, ..
+        }) = self.dropped.take()
+        else {
             return;
         };
-        let to = app.global::<Drag>().get_to().to_string();
-        let paths = std::mem::take(&mut self.dropped);
-        self.drags = false;
         std::thread::spawn(move || {
-            let files = sized(paths);
-            in_window(move |desk| desk.give(to, files));
+            let files = sized(files);
+            in_window(move |desk| desk.give(to, files, others));
         });
     }
 
     /// Sends what was dropped, or says why not.
-    fn give(&mut self, to: String, files: Vec<Chosen>) {
+    fn give(&mut self, to: String, files: Vec<Chosen>, others: usize) {
         let known = self.known();
         // The window says that it is off, and how that ends.
         if known.paused || known.away {
@@ -1046,8 +1140,12 @@ impl Desk {
         } else if !device.folders && files.iter().any(|file| file.1.is_none()) {
             self.explain("is_folder", "");
         } else {
-            if known.sending.is_some() {
-                self.say(w::IS_NEXT.into());
+            // The daemon has a queue for each device, only for what goes there.
+            let waits = answers::goes_to(&self.all, &to);
+            match others {
+                0 if waits => self.say(w::IS_NEXT.into()),
+                0 => {}
+                n => self.say_for(w::not_from_here(n), Some(WARNED)),
             }
             self.send(to, files, false);
         }
@@ -2606,6 +2704,10 @@ mod tests {
             Some((sending.how, sending.files[0].1, sending.part))
         };
         let is = |how: &str, size, part| Some((how.to_owned(), size, part));
+        let mut two = transfer.clone();
+        (two["files"], two["filesDone"]) = (json!(2), json!(1));
+        hear(&mut desk, &two);
+        assert_eq!(desk.known().sending.expect("it runs").done, 1);
         assert_eq!(hear(&mut desk, &transfer), is(w::IS_COUNTING, None, 0.0));
         transfer["bytes"] = json!(4000);
         transfer["folders"] = json!([4000]);
@@ -2664,7 +2766,7 @@ mod tests {
         };
         let takes = |device: &mut Value| device["takesFolders"] = json!(true);
         let give = |mut desk: Desk, to: &str, files| {
-            desk.give(to.into(), files);
+            desk.give(to.into(), files, 0);
             let said = desk.bar.as_ref().map(|bar| bar.text.to_string());
             (desk.tried.len(), said.unwrap_or_default(), desk.open)
         };
@@ -2685,12 +2787,169 @@ mod tests {
         let mut desk = beside_with_files();
         desk.all["devices"]["devices"] = json!([]);
         assert!(give(desk, "", file()) == no(w::NOBODY, &map));
-        // Behind another one.
+        // Behind another one to the same device. What goes elsewhere, or comes in, does not hold it up.
+        for (direction, device, state, said) in [
+            ("out", "b", "running", w::IS_NEXT),
+            ("out", "b", "waiting", w::IS_NEXT),
+            ("out", "b", "done", ""),
+            ("out", "c", "running", ""),
+            ("in", "b", "running", ""),
+        ] {
+            let mut desk = new(&takes);
+            desk.all["files"] = json!({ "transfers": [
+                { "id": 7, "direction": direction, "device": device, "kind": "file", "state": state }
+            ] });
+            assert!(
+                give(desk, "b", file()) == (1, said.into(), map.clone()),
+                "{direction} {device} {state}"
+            );
+        }
+        // The window says already that it is off.
+        for off in ["paused", "away"] {
+            let mut desk = new(&takes);
+            match off {
+                "paused" => desk.all["devices"]["paused"] = json!(true),
+                _ => desk.away = Some(Away::Silent),
+            }
+            assert!(give(desk, "b", file()) == no("", &map), "{off}");
+        }
+        // Some of them are on another computer.
         let mut desk = new(&takes);
-        desk.all["files"] = json!({ "transfers": [
-            { "id": 7, "direction": "in", "device": "b", "kind": "file", "state": "running" }
-        ] });
-        assert!(give(desk, "b", file()) == (1, w::IS_NEXT.into(), map));
+        desk.give("b".into(), file(), 2);
+        assert_eq!(desk.tried.len(), 1);
+        assert_eq!(desk.bar.expect("it says so").text, w::not_from_here(2));
+        assert_eq!(desk.said.expect("a time").1, WARNED);
+    }
+
+    #[test]
+    fn a_folder_has_no_size_until_it_is_counted() {
+        let tmp = std::env::temp_dir().join(format!("deskweave-sized-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).expect("created");
+        std::fs::write(tmp.join("a"), "hello").expect("written");
+        let all = sized(vec![tmp.join("a"), tmp.clone(), tmp.join("b")]);
+        std::fs::remove_file(tmp.join("a")).expect("removed");
+        std::fs::remove_dir(&tmp).expect("removed");
+        let sizes: Vec<_> = all.iter().map(|file| file.1).collect();
+        assert_eq!(sizes, [Some(5), None, Some(0)]);
+        // Each folder gets its own, also behind a file.
+        let files = ["/a", "/x", "/b", "/y"].map(PathBuf::from);
+        let files: Vec<_> = files
+            .into_iter()
+            .zip([Some(5), None, Some(6), None])
+            .collect();
+        let sizes = |folders| {
+            named(&files, &folders)
+                .into_iter()
+                .map(|f| f.1)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(json!([4000])), [Some(5), Some(4000), Some(6), None]);
+        assert_eq!(sizes(json!([1, 2])), [Some(5), Some(1), Some(6), Some(2)]);
+    }
+
+    /// A window with two devices on the map, and the middle of each.
+    fn with_two() -> (App, [(f32, f32); 2]) {
+        i_slint_backend_testing::init_no_event_loop();
+        let app = App::new().expect("a window");
+        app.window()
+            .set_size(slint::LogicalSize::new(1060.0, 640.0));
+        let mut desk = beside_with_files();
+        desk.app = app.as_weak();
+        let mut other = desk.all["devices"]["devices"][0].clone();
+        other["id"] = json!("c");
+        let devices = desk.all["devices"]["devices"].as_array_mut();
+        devices.expect("a list").push(other);
+        DESK.set(Some(desk));
+        with(|desk| desk.drags = true);
+        // To look for something lays it out.
+        let find = i_slint_backend_testing::ElementHandle::find_by_element_id;
+        assert_eq!(find(&app, "Grab::touch").count(), 3);
+        let at = |id: &str| {
+            let is_there = |&(x, y): &(f32, f32)| {
+                aim(x, y);
+                slint::platform::update_timers_and_animations();
+                app.global::<Drag>().get_on() == id
+            };
+            let all = (0..64).flat_map(|y| (0..106).map(move |x| (x, y)));
+            let mut all = all.map(|(x, y)| (x as f32 * 10.0, y as f32 * 10.0));
+            all.find(is_there).expect("it is on the map")
+        };
+        let places = [at("b"), at("c")];
+        with(|desk| desk.drags = false);
+        (app, places)
+    }
+
+    fn goes_to() -> Option<(String, usize)> {
+        with_dropped(|dropped| (dropped.to.clone(), dropped.files.len()))
+    }
+
+    /// Wayland: the names may come seconds later, when something else hangs over another device.
+    #[test]
+    fn a_later_drag_does_not_change_who_gets_the_files() {
+        use drag::Held::{Dropped, Gone, LetGo, Over};
+        let (app, [b, c]) = with_two();
+        let ring = || app.global::<Drag>().get_over();
+        held_now(Over(Some(b)));
+        assert!(ring());
+        held_now(Gone);
+        assert!(!ring());
+        held_now(Over(Some(b)));
+        held_now(LetGo);
+        assert!(!ring());
+        assert_eq!(goes_to(), Some(("b".into(), 0)));
+        held_now(Over(Some(c)));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(app.global::<Drag>().get_to(), "c");
+        assert_eq!(goes_to(), Some(("b".into(), 0)), "it still waits");
+        held_now(Dropped(vec!["/a".into()], 0));
+        assert_eq!(goes_to(), None, "it is sent");
+        held_now(LetGo);
+        assert_eq!(goes_to(), Some(("c".into(), 0)));
+    }
+
+    /// X11 and a Mac: we ask where the pointer is, and it goes on after the hand has let go.
+    #[test]
+    fn a_pointer_that_goes_on_does_not_change_who_gets_the_files() {
+        use drag::{Hand::Holds, Hand::Up, Held::File, Held::Over};
+        let (_app, [b, c]) = with_two();
+        held_now(Over(None));
+        saw_hand(Holds(b.0, b.1));
+        saw_hand(Up);
+        // Another press belongs to something else.
+        saw_hand(Holds(c.0, c.1));
+        held_now(File("/a".into()));
+        saw_hand(Holds(c.0, c.1));
+        held_now(File("/b".into()));
+        assert_eq!(goes_to(), Some(("b".into(), 2)));
+        // The next drag, before the time for more files is over.
+        held_now(Over(None));
+        assert_eq!(goes_to(), None, "it is sent");
+        saw_hand(Holds(c.0, c.1));
+        held_now(File("/c".into()));
+        assert_eq!(goes_to(), Some(("c".into(), 1)));
+    }
+
+    /// The other program has died: nobody says that the drag is over.
+    #[test]
+    fn a_drag_without_a_hand_is_over() {
+        use drag::{Hand::Holds, Hand::Up, Held::File, Held::Over};
+        let (app, [b, _]) = with_two();
+        held_now(Over(None));
+        let over = || app.global::<Drag>().get_over();
+        for _ in 0..2 * MAX_LOOKS {
+            saw_hand(Holds(b.0, b.1));
+        }
+        assert!(over(), "somebody may take his time");
+        for _ in 1..MAX_LOOKS {
+            saw_hand(Up);
+        }
+        assert!(over(), "the files may still come");
+        saw_hand(Up);
+        assert!(!over());
+        assert!(!DESK.with_borrow(|desk| desk.as_ref().expect("a desk").drags));
+        // Too late, and nobody knows any more over whom it was.
+        held_now(File("/a".into()));
+        assert_eq!(goes_to(), Some((String::new(), 1)));
     }
 
     #[test]
@@ -2708,6 +2967,8 @@ mod tests {
         assert_eq!(desk.aimed_at(&[]), "");
         desk.open = Open::Device("a".into());
         assert_eq!(desk.aimed_at(&two), "a");
+        // Never another one than the open one, also if that gets nothing.
+        assert_eq!(desk.aimed_at(&[device("a", false), device("b", true)]), "a");
         desk.open = Open::Settings;
         assert_eq!(desk.aimed_at(&two), "");
         assert_eq!(desk.known().drag, None);

@@ -29,6 +29,7 @@ struct Case {
     m: f32,
 }
 
+#[derive(PartialEq, Debug)]
 struct Rect {
     x: f32,
     y: f32,
@@ -45,6 +46,9 @@ impl Rect {
             right: at.x + size.width,
             bottom: at.y + size.height,
         }
+    }
+    fn middle(&self) -> (f32, f32) {
+        ((self.x + self.right) / 2.0, (self.y + self.bottom) / 2.0)
     }
     /// A line of text is higher than its letters, so one pixel does not count.
     fn meets(&self, o: &Self) -> bool {
@@ -633,8 +637,8 @@ fn files_go_to_whom_they_are_held_over() {
     };
     let over = |e: &ElementHandle| {
         let r = Rect::of(e);
-        drag.set_x((r.x + r.right) / 2.0);
-        drag.set_y((r.y + r.bottom) / 2.0);
+        drag.set_x(r.middle().0);
+        drag.set_y(r.middle().1);
         mock_elapsed_time(Duration::from_millis(20));
         (drag.get_on().to_string(), drag.get_to().to_string())
     };
@@ -658,13 +662,153 @@ fn files_go_to_whom_they_are_held_over() {
         .find(below)
         .expect("a phone in the shelf");
     assert_eq!(over(&phone), to("phone", "phone"));
-    assert_eq!(hints().len(), 1);
     // They are gone, and with them all of it.
     let (known, on) = made_up::situation("map-5").unwrap();
     show(&c.app, view(&known, &on));
     mock_elapsed_time(Duration::from_millis(20));
     assert_eq!(drag.get_to(), "");
     assert!(hints().is_empty());
+}
+
+/// The page can turn during a drag, and a device can go away. Then nobody is under the pointer any more,
+/// and the next drag must not go there.
+#[test]
+fn who_was_under_a_drag_is_forgotten() {
+    let c = open("drag", Theme::Light, (1060, 640));
+    let drag = c.app.global::<Drag>();
+    let imac = Rect::of(&c.by_id("Standing::glass")[2]);
+    let hold = || {
+        let (known, on) = made_up::situation("drag").unwrap();
+        show(&c.app, view(&known, &on));
+        drag.set_x(imac.middle().0);
+        drag.set_y(imac.middle().1);
+        c.texts(); // it is laid out again
+        mock_elapsed_time(Duration::from_millis(20));
+        assert_eq!(drag.get_on(), "imac");
+    };
+    let side = || made_up::situation("drag-side").unwrap();
+    let then = |change: &dyn Fn(&mut Known, &mut Open)| {
+        let (mut known, mut on) = side();
+        change(&mut known, &mut on);
+        show(&c.app, view(&known, &on));
+        mock_elapsed_time(Duration::from_millis(20));
+        let (on, to) = (drag.get_on(), drag.get_to());
+        // The next drag, over nobody.
+        drag.set_x(-1.0);
+        let (known, open) = side();
+        show(&c.app, view(&known, &open));
+        mock_elapsed_time(Duration::from_millis(20));
+        assert_eq!((&*drag.get_on(), &*drag.get_to()), ("", "mac"));
+        (on.to_string(), to.to_string())
+    };
+    let none = (String::new(), "mac".to_owned());
+    let nobody = (String::new(), String::new());
+    hold();
+    assert_eq!(then(&|known, _| known.drag = None), nobody);
+    hold();
+    assert_eq!(
+        then(&|_, on| *on = made_up::situation("looking").unwrap().1),
+        nobody
+    );
+    hold();
+    assert_eq!(
+        then(&|known, _| known.devices.retain(|d| d.id != "imac")),
+        none
+    );
+    // The side takes the place of the map.
+    hold();
+    c.app
+        .window()
+        .set_size(slint::LogicalSize::new(380.0, 680.0));
+    assert_eq!(then(&|_, _| ()), none);
+}
+
+/// Who aims at something must find it where it was.
+#[test]
+fn nothing_moves_when_files_come() {
+    let c = open("device", Theme::Light, (1060, 640));
+    let places = |c: &Case| {
+        let all = c.any("Glass").into_iter().chain(c.by_id("Grab::touch"));
+        all.map(|e| Rect::of(&e)).collect::<Vec<_>>()
+    };
+    let before = places(&c);
+    let drag = c.app.global::<Drag>();
+    let (known, on) = made_up::situation("drag-side").unwrap();
+    show(&c.app, view(&known, &on));
+    for r in &before {
+        drag.set_x(r.middle().0);
+        drag.set_y(r.middle().1);
+        mock_elapsed_time(Duration::from_millis(20));
+        assert_eq!(places(&c), before, "over {}", drag.get_on());
+    }
+}
+
+/// One ring and one invitation, at the device that gets them. None where nothing can go.
+#[test]
+fn only_who_gets_the_files_invites() {
+    // The situation, if Deskweave is paused, over which screen of the map; then the rings on the map, the
+    // ring of the side, and how often it says "Let go to send".
+    for (name, paused, over, expected) in [
+        ("drag", false, None, (1, 0, 1)),
+        ("drag", false, Some(2), (1, 0, 1)),
+        ("drag", true, None, (0, 0, 0)),
+        ("drag", true, Some(2), (0, 0, 0)),
+        ("drag-side", false, None, (1, 1, 1)),
+        ("drag-side", false, Some(1), (1, 0, 1)),
+        ("drag-side", false, Some(2), (1, 0, 1)),
+        ("drag-side", false, Some(4), (0, 0, 0)),
+        ("nothing-on", false, None, (1, 0, 0)),
+        ("nothing-on", false, Some(2), (1, 0, 1)),
+    ] {
+        let (mut known, on) = made_up::situation(name).unwrap();
+        known.drag = Some("mac".into());
+        known.paused = paused;
+        let c = open_this(name, &known, &on, Theme::Light, (1060, 640));
+        let drag = c.app.global::<Drag>();
+        let at = over.map(|n: usize| Rect::of(&c.by_id("Standing::glass")[n]).middle());
+        let (x, y) = at.unwrap_or((-1.0, -1.0));
+        (drag.set_x(x), drag.set_y(y));
+        mock_elapsed_time(Duration::from_millis(20));
+        let says = c.texts().iter().filter(|t| t.0 == words::LET_GO).count();
+        let rings = |id| c.by_id(id).len();
+        assert_eq!(
+            (rings("Standing::ring"), rings("Side::taker"), says),
+            expected,
+            "{name}, paused: {paused}, over {over:?}"
+        );
+    }
+}
+
+/// A row of the shelf that is scrolled away takes nothing that is meant for the map.
+#[test]
+fn what_is_scrolled_away_gets_nothing() {
+    let (mut known, on) = made_up::situation("drag").unwrap();
+    let phone = known
+        .devices
+        .iter()
+        .find(|d| d.id == "phone")
+        .unwrap()
+        .clone();
+    for n in 0..40 {
+        let id = format!("phone{n}");
+        known.devices.push(deskweave_ui::state::Device {
+            id,
+            ..phone.clone()
+        });
+    }
+    let c = open_this("drag", &known, &on, Theme::Light, (1060, 640));
+    let drag = c.app.global::<Drag>();
+    let pile = Rect::of(&c.by_id("Map::pile")[0]);
+    let grabs = c.any("Grab").into_iter().map(|grab| Rect::of(&grab));
+    let row = grabs
+        .into_iter()
+        .find(|r| r.y < pile.bottom && r.bottom > pile.bottom);
+    let row = row.expect("one is cut by the edge");
+    for (y, is_in) in [(pile.bottom - 2.0, true), (pile.bottom + 2.0, false)] {
+        (drag.set_x(row.middle().0), drag.set_y(y));
+        mock_elapsed_time(Duration::from_millis(20));
+        assert_eq!(drag.get_on() != "", is_in, "{y}");
+    }
 }
 
 #[test]

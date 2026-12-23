@@ -63,9 +63,11 @@ component Grab inherits Rectangle {
     out property <bool> hover: touch.has-hover;
     out property <bool> focused: focus.has-focus;
     // Files that somebody holds over it.
-    property <bool> under: Drag.over && device.place != Place.middle && Drag.x >= self.absolute-position.x && Drag.y >= self.absolute-position.y
-        && Drag.x < self.absolute-position.x + self.width && Drag.y < self.absolute-position.y + self.height;
-    changed under => { if (under) { Drag.on = device.id; } else if (Drag.on == device.id) { Drag.on = ""; } }
+    // The pointer is where this can be seen: a list may be scrolled.
+    in property <bool> in-sight: true;
+    property <int> under: in-sight && Drag.over && device.place != Place.middle && Drag.x >= self.absolute-position.x && Drag.y >= self.absolute-position.y
+        && Drag.x < self.absolute-position.x + self.width && Drag.y < self.absolute-position.y + self.height ? Drag.turn : -1;
+    changed under => { if (under >= 0) { Drag.on = device.id; } else if (Drag.on == device.id) { Drag.on = ""; } }
     out property <bool> aimed: Drag.over && Drag.to == device.id && device.gets;
     property <bool> pulled;
     // `first`: it was not pulled before.
@@ -110,7 +112,8 @@ component Standing inherits Rectangle {
     in property <length> free;
     property <length> screen: root.width * 0.625;
     glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; }
-    if (device.open || hover || aimed) && !held: Rectangle {
+    // Only one has a ring while files are held over one.
+    if ((device.open && (Drag.on == "" || Drag.on == device.id)) || hover || aimed) && !held: ring := Rectangle {
         x: -5px;
         y: -5px;
         width: root.width + 10px;
@@ -148,11 +151,13 @@ component Standing inherits Rectangle {
         ink: root.device.here ? Look.plain.text : Look.plain.second;
     }
     if device.place != Place.middle: Dot { x: name.x - 14px; y: name.y + (name.height - self.height) / 2; device: root.device; }
-    if device.moving || device.line != "" || aimed: line := Words {
+    // The side of the open one says it itself.
+    property <bool> tells: aimed && (Drag.on == device.id || !device.open);
+    if device.moving || device.line != "" || tells: line := Words {
         x: (root.width - self.width) / 2;
         y: name.y + 18px;
         width: Math.min(self.preferred-width, root.width + root.gap);
-        text: root.aimed ? Say.let-go : root.device.moving ? Now.left : root.device.line;
+        text: root.tells ? Say.let-go : root.device.moving ? Now.left : root.device.line;
         font-size: root.small;
         font-weight: root.device.needs-you ? 600 : 400;
         ink: root.device.needs-you ? Look.plain.main : Look.plain.second;
@@ -309,6 +314,7 @@ export component Map inherits Rectangle {
                         spacing: 4px;
                         for device in root.shelf: lying := Grab {
                             device: device;
+                            in-sight: Drag.y >= pile.absolute-position.y && Drag.y < pile.absolute-position.y + pile.height;
                             border-radius: 10px;
                             background: device.open ? Look.plain.button : self.hover ? Look.plain.hover : transparent;
                             border-width: self.focused || self.aimed ? 2px : 0px;
@@ -335,7 +341,8 @@ export component Map inherits Rectangle {
                                 VerticalLayout {
                                     alignment: center;
                                     Words { text: device.name; max-width: root.narrow ? 104px : 180px; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.here ? 600 : 500; ink: device.here ? Look.plain.text : Look.plain.second; }
-                                    Words { text: lying.aimed ? Say.let-go : device.moving ? Now.left : device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : Look.plain.second; }
+                                    // No "Let go to send" here: it is longer, and all behind it would move away.
+                                    Words { text: device.moving ? Now.left : device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : Look.plain.second; }
                                 }
                             }
                         }

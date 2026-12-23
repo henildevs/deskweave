@@ -2483,7 +2483,7 @@ fn a_blocked_folder_may_take_longer_than_a_file() {
 /// All of the folder is on the way, and the slow disk there says now and then that it is still busy.
 #[test]
 fn a_device_that_is_still_busy_gets_more_time() {
-    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "1500")]);
+    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "4000")]);
     let other = computer.device(0);
     let photos = computer.folder("photos", 3);
     let mut sent = 0;
@@ -2495,8 +2495,9 @@ fn a_device_that_is_still_busy_gets_more_time() {
         (id, stream)
     };
     let is_busy = |stream: &mut Incoming| {
-        for _ in 0..6 {
-            thread::sleep(Duration::from_millis(500));
+        // Together longer than the limit, and each far below it: other tests need the processor, too.
+        for _ in 0..5 {
+            thread::sleep(Duration::from_millis(1000));
             stream.0.write_all(&[0]).expect("still there");
             stream.0.flush().expect("still there");
         }
@@ -2530,6 +2531,15 @@ fn a_device_that_is_still_busy_gets_more_time() {
     assert!(is_stopped, "it reads all of 64 MiB");
     let error = computer.wait_for_failure(id);
     assert!(error.ends_with("the device does not answer"), "{error}");
+
+    // Of two folders each has its own size, not the sum so far.
+    let more = computer.folder("more", 2);
+    let id = computer.send(&other.peer.id, &[&photos, &more]);
+    let _stream = other.fetch(&other.share_number(4));
+    assert_eq!(
+        computer.transfer(id)["folders"],
+        json!([3 * 4096, 2 * 4096])
+    );
 }
 
 /// A folder of 700 files of one byte: some seconds of work for the slow disk of the other computer.

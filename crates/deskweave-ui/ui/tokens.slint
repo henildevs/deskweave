@@ -34,8 +34,7 @@ export struct Part {
     // `only-name`: this half has nothing to say, it is there for the picture.
     from: string, title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,
     // `running`: nothing moves any more, and this is what it came to.
-    // `drop`: that they can be dropped, too.
-    send: Press, send-folder: Press, drop: string, stop: Press, running: string, problem: Problem,
+    send: Press, send-folder: Press, stop: Press, running: string, problem: Problem,
     lines: [Line], messages: [Line], copied: [Line], received: [Line], files: [File], theirs: [Press], presses: [Press],
 }
 
@@ -56,6 +55,7 @@ export global Say {
     in property <string> edit;
     in property <string> close;
     in property <string> undo;
+    in property <string> or-drop;
     in property <string> let-go;
     in property <string> example;
     in property <string> messages;
@@ -82,6 +82,8 @@ export global Drag {
     // Who gets them if they are over no device: the open one, or the only one.
     in property <string> other;
     in-out property <string> on;
+    // Another number: who is under them now? What was there may be gone, or belong to another device.
+    in property <int> turn;
     out property <string> to: on != "" ? on : other;
 }
 

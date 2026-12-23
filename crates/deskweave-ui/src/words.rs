@@ -335,7 +335,13 @@ pub fn gets_none(it: &str) -> String {
     )
 }
 pub const NOBODY: &str = "Connect a device first.";
-pub const NO_FILES: &str = "Only files and folders can be sent this way.";
+pub const NO_FILES: &str = "Only files and folders on this computer can be sent this way.";
+pub fn not_from_here(n: usize) -> String {
+    match n {
+        1 => "1 item is not on this computer, and is not sent.".into(),
+        _ => format!("{n} items are not on this computer, and are not sent."),
+    }
+}
 /// They were dropped, and something else is still on its way.
 pub const IS_NEXT: &str = "This is sent next.";
 pub fn not_all_from(it: &str) -> String {

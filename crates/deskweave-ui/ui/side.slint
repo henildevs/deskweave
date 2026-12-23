@@ -67,7 +67,7 @@ export component PartView inherits VerticalLayout {
             Button { icon: Icons.send; once: true; pad: 10px; press: root.part.send; ink: root.ink; preferred-width: 0px; horizontal-stretch: 1; }
             if root.part.send-folder.text != "": Button { icon: Icons.folder; once: true; pad: 10px; press: root.part.send-folder; ink: root.ink; preferred-width: 0px; horizontal-stretch: 1; }
         }
-        Words { text: Drag.over && Drag.on == "" ? Say.let-go : root.part.drop; ink: root.ink.second; font-size: 13px; }
+        Words { text: Drag.over && Drag.on == "" ? Say.let-go : Say.or-drop; ink: root.ink.second; font-size: 13px; }
     }
     if part.theirs.length > 0: FlexboxLayout {
         spacing: 8px;
@@ -113,7 +113,7 @@ export component Side inherits Rectangle {
     property <Ink> ink: Look.ink(part.tone);
     property <string> title: part.title;
     changed title => { scroll.content-y = 0; }
-    if Drag.over && Drag.on == "" && part.drop != "": Rectangle { border-width: 3px; border-color: root.ink.main; }
+    if Drag.over && Drag.on == "" && part.send.text != "": taker := Rectangle { border-width: 3px; border-color: root.ink.main; }
     Back { x: root.m - 10px; y: 12px; width: self.preferred-width; ink: root.ink; act: Act.map; }
     HorizontalLayout {
         x: parent.width - self.width - root.m + 9px;
