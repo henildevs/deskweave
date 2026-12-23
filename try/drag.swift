@@ -517,10 +517,9 @@ func running() {
         if own { many(Case(name: p + "-ahead-esc", own: own, ahead: "source"), n) }
         many(Case(name: p + "-behind-drop", own: own, other: true, escape: false), n)
         many(Case(name: p + "-behind-esc", own: own, other: true), n)
-        many(Case(name: p + "-third-drop", own: own, other: true, ahead: "third", escape: false), n)
-        many(Case(name: p + "-third-esc", own: own, other: true, ahead: "third"), n)
-        many(Case(name: p + "-third-pid", own: own, other: true, ahead: "third", toPid: true), 2 * n)
+        many(Case(name: p + "-esc-pid-bare", own: own, toPid: true, bare: true), 2 * n)
         many(Case(name: p + "-over-third", own: own, overThird: true), n)
+        if !own { many(Case(name: p + "-over-third-pid-bare", own: own, toPid: true, bare: true, overThird: true), n) }
         many(Case(name: p + "-wander", own: own, escape: false, wander: true), n)
         // The same with eyes that look only ten times a second: do the eyes themselves slow it down?
         pause = 100_000
@@ -592,7 +591,7 @@ func running() {
             many(Case(name: p + "-none-" + what, own: own, ahead: own ? "source" : nil, escape: false, modifier: m), max(1, n / 2))
             many(Case(name: p + "-esc-" + what, own: own, ahead: own ? "source" : nil, modifier: m), n, shot: p + "-" + what)
             many(Case(name: p + "-esc-" + what + "-bare", own: own, ahead: own ? "source" : nil, modifier: m, bare: true), n)
-            many(Case(name: p + "-third-pid-" + what, own: own, other: true, ahead: "third", toPid: true, modifier: m), n)
+            many(Case(name: p + "-pid-bare-" + what, own: own, toPid: true, modifier: m, bare: true), n)
         }
     }
 
