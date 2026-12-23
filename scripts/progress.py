@@ -79,7 +79,8 @@ def ci_on_main(commit, branch):
         return None, {}
     # After a merge main does not repeat what passed in the pull request, so the numbers may be there.
     asked = f"repos/{REPO}/actions/workflows/ci.yml/runs?event=pull_request&per_page=10&branch={quote(branch)}"
-    rows = measured(runs[:1]) or measured(json.loads(run("gh", "api", asked))["workflow_runs"])
+    rows = measured(runs[:1]) or measured(
+        [r for r in json.loads(run("gh", "api", asked))["workflow_runs"] if (r["head_repository"] or {}).get("full_name") == REPO])
     # A failure that a second try hides is still a failure.
     path = f"repos/{REPO}/actions/runs/{runs[-1]['id']}/attempts/1"
     first = json.loads(run("gh", "api", path))["conclusion"]
