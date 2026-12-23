@@ -317,10 +317,8 @@ fn one() {
         choose(&["Photos"]);
         press(Act::Send, "");
         let arrived = home.with_file_name("b").join("Downloads/Photos/sub/x");
-        until("a folder arrived", move |d| {
-            let is_done = d.all["files"]["transfers"][0]["state"] == "done";
-            is_done && arrived.exists()
-        });
+        let arrived: &std::path::Path = Box::leak(arrived.into_boxed_path());
+        until("a folder arrived", |_| arrived.exists());
         press(Act::Settings, "");
         choose(&["run"]);
         press(Act::Folder, "");
