@@ -290,7 +290,7 @@ def refusals():
                 change()
                 time.sleep(0.3)
                 log("offered, and has an owner:", targets(shell))
-            measure(shell, "refusals | %s, %s" % (name, end), 20 if end == "none" else 600, once)
+            measure(shell, "refusals | %s, %s" % (name, end), 20 if end == "none" else 300, once)
             log("   it said:", said)
             shell.end()
 

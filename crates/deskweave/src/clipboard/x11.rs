@@ -3,9 +3,11 @@
 
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
+use std::time::Duration;
 
 use log::{debug, warn};
 use tokio::io::unix::AsyncFd;
+use tokio::time::{Instant, timeout, timeout_at};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
 use x11rb::protocol::xfixes::{self, SelectionEventMask};
@@ -21,6 +23,10 @@ use super::{Change, MAX_TEXT_BYTES, SharedImageConfig, is_kde_password_hint_valu
 const INCR_CHUNK_MAX: usize = 64 * 1024;
 const HINT_MAX_BYTES: u32 = 64;
 const REQUEST_HEADER_MARGIN: usize = 64;
+/// At the end, an answer is waited for until this long after the last question.
+const LAST_ANSWER: Duration = Duration::from_secs(1);
+/// And this long until the X server has done what it was told last.
+const LAST_REQUEST: Duration = Duration::from_millis(500);
 
 struct Atoms {
     clipboard: Atom,
@@ -169,8 +175,9 @@ pub struct X11Backend {
     image_cfg: SharedImageConfig,
     owned: Option<OwnedSelection>,
     incoming: Option<IncomingRead>,
-    /// Questions to the owner of the clipboard.
+    /// Questions to the owner of the clipboard, and when the last one was asked.
     unanswered: u32,
+    asked: Instant,
     outgoing_incr: HashMap<(Window, Atom), OutgoingIncr>,
     pub closed: bool,
 }
@@ -244,6 +251,15 @@ impl X11Backend {
         )
         .map_err(|e| format!("xfixes select_selection_input failed: {e}"))?;
 
+        // What a killed run left, see [`Self::ask`]. Only the content: GNOME may still have a question
+        // of such a window, so the window itself must stay. All others have nothing of this name.
+        // ponytail: an owner that answers even later, or in pieces, writes again. That stays until
+        // the next start.
+        let windows = conn.query_tree(root).map_err(|e| e.to_string())?;
+        for old in windows.reply().map_or_else(|_| Vec::new(), |r| r.children) {
+            let _ = conn.delete_property(old, atoms.prop_data);
+        }
+
         conn.flush().map_err(|e| format!("X11 flush failed: {e}"))?;
 
         let max_prop_bytes = conn
@@ -265,9 +281,63 @@ impl X11Backend {
             owned: None,
             incoming: None,
             unanswered: 0,
+            asked: Instant::now(),
             outgoing_incr: HashMap::new(),
             closed: false,
         })
+    }
+
+    /// What was asked is answered first, or an answer could stay in the X server, for every program
+    /// to read: see [`Self::ask`].
+    pub async fn close(mut self) {
+        self.incoming = None;
+        let _ = timeout_at(self.asked + LAST_ANSWER, self.answers()).await;
+        let atoms = [self.atoms.prop_data, self.atoms.prop_targets];
+        for property in atoms {
+            let _ = self.conn.delete_property(self.window, property);
+        }
+        // The server skips what it has not read when the connection ends. An event tells how far it
+        // has come, and the last request causes one.
+        let (hint, string) = (self.atoms.prop_hint, self.atoms.string);
+        let _ = self
+            .conn
+            .change_property(PropMode::REPLACE, self.window, hint, string, 8, 0, &[]);
+        let last = self.conn.delete_property(self.window, hint);
+        if let Ok(last) = last.map(|cookie| cookie.sequence_number()) {
+            let _ = timeout(LAST_REQUEST, self.done(last)).await;
+        }
+    }
+
+    /// Waits until nothing is open any more.
+    async fn answers(&mut self) {
+        while self.unanswered > 0 {
+            match self.conn.poll_for_event() {
+                Ok(Some(Event::SelectionNotify(ev))) => {
+                    self.handle_selection_notify(ev);
+                }
+                Ok(Some(_)) => {}
+                Ok(None) if self.readable().await => {}
+                _ => return,
+            }
+        }
+    }
+
+    /// Waits until the server has done the request with this number.
+    async fn done(&mut self, last: u64) {
+        let _ = self.conn.flush();
+        loop {
+            match self.conn.poll_for_event_with_sequence() {
+                Ok(Some((_, at))) if at >= last => return,
+                Ok(Some(_)) => {}
+                Ok(None) if self.readable().await => {}
+                _ => return,
+            }
+        }
+    }
+
+    async fn readable(&self) -> bool {
+        let guard = self.async_fd.readable().await;
+        guard.map(|mut guard| guard.clear_ready()).is_ok()
     }
 
     /// If the connection ends, the last change is an empty clipboard.
@@ -374,9 +444,11 @@ impl X11Backend {
 
     /// GNOME Shell before 49.3 crashes, and the session ends, if it refuses this and our window is
     /// gone by then. So until all is answered the X server keeps the window, even if this program is
-    /// killed. Nobody sees what is left then.
+    /// killed. Then the answer can still be written into it: what was copied, for every X11 program
+    /// to read, until Deskweave starts again or XWayland ends.
     fn ask(&mut self, target: Atom, property: Atom) {
         self.unanswered += 1;
+        self.asked = Instant::now();
         let (window, clipboard) = (self.window, self.atoms.clipboard);
         let now = x11rb::CURRENT_TIME;
         let _ = self.conn.set_close_down_mode(CloseDown::RETAIN_TEMPORARY);
@@ -424,7 +496,14 @@ impl X11Backend {
             let _ = self.conn.set_close_down_mode(CloseDown::DESTROY_ALL);
             let _ = self.conn.flush();
         }
-        self.incoming.as_ref()?;
+        if self.incoming.is_none() {
+            // Too late: something else was copied, or we are about to end.
+            if ev.property != x11rb::NONE {
+                let _ = self.conn.delete_property(self.window, ev.property);
+                let _ = self.conn.flush();
+            }
+            return None;
+        }
 
         if ev.target == self.atoms.targets {
             let mut has_utf8 = false;
@@ -579,6 +658,16 @@ impl X11Backend {
     }
 
     fn handle_property_notify(&mut self, ev: xproto::PropertyNotifyEvent) -> Option<Change> {
+        if self.incoming.is_none()
+            && ev.window == self.window
+            && ev.atom == self.atoms.prop_data
+            && ev.state == Property::NEW_VALUE
+        {
+            // The next piece of something that nobody wants any more.
+            let _ = self.conn.delete_property(ev.window, ev.atom);
+            let _ = self.conn.flush();
+            return None;
+        }
         if ev.window == self.window
             && ev.atom == self.atoms.prop_data
             && ev.state == Property::NEW_VALUE

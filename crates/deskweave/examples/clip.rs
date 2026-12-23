@@ -28,6 +28,7 @@ async fn main() {
                     ),
                 }
             }
+            backend.close().await;
         })
         .await;
 }
