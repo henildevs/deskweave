@@ -53,32 +53,12 @@ impl Files {
         paths: Vec<String>,
         urls: Vec<String>,
     ) -> Result<Option<u64>, Refusal> {
-        let bad_args = |msg: String| Refusal(ErrorCode::BadArgs, msg, None);
-        let is_off = || Refusal(ErrorCode::BadState, "sending is off".to_owned(), None);
-        self.target(device, packet::TYPE_SHARE)?;
-        let guard = self.guard(Out).ok_or_else(is_off)?;
-        if paths.len() > MAX_FILES {
-            return Err(bad_args(format!("more than {MAX_FILES} files at once")));
-        }
-        if !paths.iter().all(|path| path.starts_with('/')) {
-            return Err(bad_args("every path must be absolute".to_owned()));
-        }
-        if !urls.iter().all(|url| is_link(url)) {
-            return Err(bad_args("a link is not a web address".to_owned()));
-        }
-        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         let files = paths.len() as u64;
-        let no_folders = self.target(device, packet::TYPE_FOLDER).is_err();
-        let no_folders = no_folders.then(|| self.shown_name(device));
-        let check = move || disk::check_files(paths, no_folders.as_deref());
-        let checked = disk::run(Some(guard), check).await;
-        let (items, bytes) = checked.map_err(|e| {
-            let why = match e.kind() {
-                io::ErrorKind::IsADirectory => "is_folder",
-                _ => "cannot_read",
-            };
-            Refusal(ErrorCode::BadArgs, e.to_string(), Some(why))
-        })?;
+        let (items, bytes) = self.checked(device, paths, false).await?;
+        if !urls.iter().all(|url| is_link(url)) {
+            let msg = "a link is not a web address".to_owned();
+            return Err(Refusal(ErrorCode::BadArgs, msg, None));
+        }
 
         // Again: the disk may have taken its time.
         let target = self.target(device, packet::TYPE_SHARE)?;
@@ -88,7 +68,7 @@ impl Files {
         let active: Vec<_> = active.filter_map(|t| t.sending.as_ref()).collect();
         if active.len() > MAX_WAITING {
             let msg = format!("{MAX_WAITING} transfers to this device wait already");
-            return Err(Refusal(ErrorCode::BadState, msg, None));
+            return Err(Refusal(ErrorCode::BadState, msg, Some("too_many")));
         }
         let turn = active.first().map(|s| Rc::clone(&s.turn));
         let turn = turn.unwrap_or_default();
@@ -111,6 +91,63 @@ impl Files {
             t.sending = Some(Sending { turn, _task });
         }
         Ok(Some(id))
+    }
+
+    /// Whether these files can go to the device now. Opens the first one, too: on a Mac only that brings the
+    /// question whether this program may read the folder it is in.
+    #[cfg(feature = "drag")]
+    pub async fn check(&self, device: &str, paths: Vec<String>) -> Result<(), Refusal> {
+        self.checked(device, paths, true).await.map(drop)
+    }
+
+    /// Files that were dragged over the edge and dropped there. The right may be gone since then.
+    #[cfg(feature = "drag")]
+    pub async fn send_dragged(
+        self: &Rc<Self>,
+        device: &str,
+        paths: Vec<String>,
+    ) -> Result<(), Refusal> {
+        if !(self.ctx.registry.borrow()).allows(device, features::FILES_DRAG) {
+            let msg = "it may not get dragged files any more".to_owned();
+            return Err(Refusal(ErrorCode::BadState, msg, Some("drag_off")));
+        }
+        self.send(device, paths, Vec::new()).await.map(drop)
+    }
+
+    async fn checked(
+        &self,
+        device: &str,
+        paths: Vec<String>,
+        opens_first: bool,
+    ) -> Result<(Vec<Item>, u64), Refusal> {
+        let bad_args = |msg: String, why| Refusal(ErrorCode::BadArgs, msg, why);
+        self.target(device, packet::TYPE_SHARE)?;
+        let guard = self.guard(Out).ok_or_else(is_off)?;
+        if paths.len() > MAX_FILES {
+            let msg = format!("more than {MAX_FILES} files at once");
+            return Err(bad_args(msg, Some("too_many")));
+        }
+        if !paths.iter().all(|path| path.starts_with('/')) {
+            return Err(bad_args("every path must be absolute".to_owned(), None));
+        }
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let no_folders = self.target(device, packet::TYPE_FOLDER).is_err();
+        let no_folders = no_folders.then(|| self.shown_name(device));
+        let check = move || {
+            let checked = disk::check_files(paths, no_folders.as_deref())?;
+            if let Some(first) = checked.0.first().filter(|_| opens_first) {
+                disk::try_open(&first.path)?;
+            }
+            Ok(checked)
+        };
+        let checked = disk::run(Some(guard), check).await;
+        checked.map_err(|e| {
+            let why = match e.kind() {
+                io::ErrorKind::IsADirectory => "is_folder",
+                _ => "cannot_read",
+            };
+            bad_args(e.to_string(), Some(why))
+        })
     }
 
     fn shown_name(&self, device: &str) -> String {
@@ -427,6 +464,10 @@ async fn in_time<T>(wait: Duration, io: impl Future<Output = io::Result<T>>) -> 
         }),
         Err(_) => Err(Reason::new("timeout", "the device does not answer")),
     }
+}
+
+fn is_off() -> Refusal {
+    Refusal(ErrorCode::BadState, "sending is off".to_owned(), None)
 }
 
 fn not_connected() -> Refusal {

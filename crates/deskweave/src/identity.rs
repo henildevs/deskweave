@@ -75,6 +75,9 @@ pub struct KvmConfig {
     pub cross_modifier: String,
     /// Control and Command (Super) change places in what another computer types here.
     pub swap_control: bool,
+    /// The devices that may get dragged files. No setting: [`crate::features::Features::config`] fills it.
+    #[serde(skip)]
+    pub drags: Vec<String>,
 }
 
 impl Default for KvmConfig {
@@ -85,6 +88,7 @@ impl Default for KvmConfig {
             neighbours: BTreeMap::new(),
             cross_modifier: "none".to_owned(),
             swap_control: false,
+            drags: Vec::new(),
         }
     }
 }
@@ -95,6 +99,8 @@ pub struct FilesConfig {
     pub receive: bool,
     #[serde(default)]
     pub send: bool,
+    #[serde(default)]
+    pub drag: bool,
     /// Empty: Downloads.
     #[serde(default)]
     pub folder: String,

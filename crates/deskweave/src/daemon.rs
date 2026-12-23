@@ -381,6 +381,27 @@ fn open_window(app: &Rc<AppState>) {
     }
 }
 
+/// What the pointer may do with files that it takes over an edge.
+#[cfg(feature = "drag")]
+fn dragged_files(files: &Rc<Files>) -> crate::kvm::carry::Files {
+    let (checks, sends) = (Rc::clone(files), Rc::clone(files));
+    // The sentences have names of files, and these go into the log.
+    let reason = |refusal: features::Refusal| features::Reason {
+        text: "the files cannot go there".to_owned(),
+        why: refusal.2,
+    };
+    crate::kvm::carry::Files {
+        may_go: Rc::new(move |device, paths| {
+            let files = Rc::clone(&checks);
+            Box::pin(async move { files.check(&device, paths).await.map_err(reason) })
+        }),
+        send: Rc::new(move |device, paths| {
+            let files = Rc::clone(&sends);
+            Box::pin(async move { files.send_dragged(&device, paths).await.map_err(reason) })
+        }),
+    }
+}
+
 async fn serve(
     sock_path: &Path,
     config_dir: PathBuf,
@@ -500,7 +521,14 @@ async fn serve(
     let kvm = features
         .usable(features::KVM_RECEIVE)
         .or_else(|refusal| features.usable(features::KVM_SEND).map_err(|_| refusal))
-        .map(|_| KvmService::start(&link_ctx.registry, user_cfg.kvm));
+        .map(|_| {
+            KvmService::start(
+                &link_ctx.registry,
+                user_cfg.kvm,
+                #[cfg(feature = "drag")]
+                files.as_ref().ok().map(dragged_files),
+            )
+        });
     #[cfg(feature = "notifications")]
     notify::switch(
         &link_ctx,
