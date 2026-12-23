@@ -1032,8 +1032,11 @@ fn a_field_hands_over_its_text_before_the_press() {
         let row = Rect::of(&c.some("LineView")[0]);
         // Where its name stands.
         c.click(row.x + 20.0, row.y + 12.0);
-        c.key(Key::End);
         let mut text = c.field();
+        // To its end. The key "End" does not do that on a Mac.
+        for _ in text.chars() {
+            c.key(Key::RightArrow);
+        }
         for sign in ["x", "y", "z"] {
             c.key(sign);
             text.push_str(sign);
