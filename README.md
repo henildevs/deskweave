@@ -13,7 +13,7 @@ have a command `weave`.
 share the clipboard, files and folders, and one mouse and keyboard, in both directions. The first tests by hand come next.
 [Progress](https://github.com/henildevs/deskweave/wiki/Progress) is updated by itself.
 
-- Targets: Linux (X11 and Wayland) and macOS 13+ on Intel, with Android and LineageOS phones.
+- Targets: Linux (X11 and Wayland) and macOS 13+ (Intel and Apple silicon), with Android and LineageOS phones.
 - Feature reference: [TwinDesk](https://github.com/InukaAsith/TwinDesk). Weave is a new
   implementation, not a fork. See [docs/twindesk-reference.md](docs/twindesk-reference.md).
 - How it gets built, roadmap and status, with diagrams: [the wiki](https://github.com/henildevs/deskweave/wiki).
