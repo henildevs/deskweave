@@ -251,7 +251,8 @@ fn a_device_that_has_called_is_not_called_once_more() {
     thread::sleep(Duration::from_millis(600)); // now they are not at the same time
     let credentials = make_cert_with_cn(&pair.id);
     let capabilities = common::capabilities();
-    let _link = RawLinkPeer::connect(&pair.daemon, &pair.id, "Peer", capabilities, credentials);
+    let link = RawLinkPeer::try_connect(&pair.daemon, &pair.id, "Peer", capabilities, credentials);
+    let _link = link.expect("its first call is taken");
     thread::sleep(Duration::from_millis(600)); // the failure is no longer that of a crossed call
     drop(call);
     wait_until("the end of the daemon's call", || pair.log_has(CALLED_US));
@@ -576,12 +577,20 @@ fn a_crossed_call_by_address_gives_way() {
 
 #[test]
 fn a_repeated_call_is_refused_also_from_a_lower_id() {
-    let pair = Pair::new('0');
-    let mut first = pair.connect();
-    thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
-    let mut second = pair.connect();
-    assert!(pair.is_accepted(&mut first, true));
-    assert!(!pair.is_accepted(&mut second, true));
+    for _ in 0..5 {
+        let pair = Pair::new('0');
+        let start = Instant::now();
+        let mut first = pair.connect();
+        thread::sleep(Duration::from_millis(600)); // one connection per address in 500 ms
+        let mut second = pair.connect();
+        let accepted = [&mut first, &mut second].map(|call| pair.is_accepted(call, true));
+        // The daemon waits 1 s for the identity, and forgets a call after 500 ms. Slower tells nothing.
+        if start.elapsed() < Duration::from_millis(950) {
+            assert_eq!(accepted, [true, false]);
+            return;
+        }
+    }
+    panic!("this computer is too slow for the test");
 }
 
 #[test]
@@ -649,7 +658,8 @@ fn a_device_with_two_addresses_gets_one_link() {
     assert!(!pair.is_accepted(&mut its_call, true));
     thread::sleep(Duration::from_millis(1000));
     assert!(second.accept().is_err());
-    assert!(pair.log_has("connected \"Peer\"") && !pair.log_has("disconnected"));
+    pair.daemon.wait_for_log("connected \"Peer\"");
+    assert!(!pair.log_has("disconnected"));
 }
 
 /// Whether the device gets in while somebody else does `attack` all the time: if its own call is

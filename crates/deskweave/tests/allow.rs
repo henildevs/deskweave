@@ -98,8 +98,10 @@ fn each_device_sees_only_what_it_may_use() {
         (&json!("on"), &json!("off"))
     );
     other.connect_again(&d);
-    let share = [packet::TYPE_SHARE, packet::TYPE_SHARE_UPDATE].map(str::to_owned);
-    assert_eq!(lists(&other.listed), (share.to_vec(), share[..1].to_vec()));
+    let (share, folder) = (packet::TYPE_SHARE, packet::TYPE_FOLDER);
+    let incoming = [share, packet::TYPE_SHARE_UPDATE, folder].map(str::to_owned);
+    let outgoing = [share, folder].map(str::to_owned);
+    assert_eq!(lists(&other.listed), (incoming.to_vec(), outgoing.to_vec()));
 
     // A device keeps its link while another one changes, and when nothing changes for it.
     choose(&d, "allow", ID, &["clipboard"]);
@@ -303,12 +305,21 @@ fn the_device_is_called_once_after_a_change() {
     assert!(!hears(), "once");
 
     peer.connect_again(&d);
-    // One call in 500 ms counts, and the next one must come before the daemon calls.
-    thread::sleep(Duration::from_millis(500));
-    choose(&d, "deny", ID, &["files-send"]);
-    peer.connect_again(&d);
-    assert!(!hears(), "it is back by itself");
-    choose(&d, "deny", ID, &["files-send"]);
+    // The daemon calls 1.1 s after the change. On a slow computer the device can be back later than
+    // that, and then it is rightly called: such a try tells nothing.
+    let last = ["deny", "allow", "deny", "allow", "deny"]
+        .iter()
+        .find(|verb| {
+            thread::sleep(Duration::from_millis(500)); // the daemon takes one call in this time
+            let start = Instant::now();
+            choose(&d, verb, ID, &["files-send"]);
+            peer.connect_again(&d);
+            let is_in_time = start.elapsed() < Duration::from_millis(1100);
+            assert!(!(hears() && is_in_time), "it is back by itself");
+            is_in_time
+        });
+    let last = last.expect("this computer is too slow for this test");
+    choose(&d, last, ID, &["files-send"]);
     assert!(!hears() && !peer.is_closed(), "nothing has changed");
 
     // It ends the link itself, maybe for new lists, and a firewall here may stop its announcement.
@@ -450,11 +461,12 @@ fn a_phone_and_a_computer_are_offered_what_fits() {
 fn allow_says_if_the_other_side_does_not_allow_it_yet() {
     let d = DaemonGuard::start(DaemonOptions::default());
     let mut lists = capabilities();
-    lists.incoming.retain(|t| *t != packet::TYPE_SHARE);
+    let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
+    lists.incoming.retain(|t| !files.contains(t));
     let mut peer = RawLinkPeer::connect_and_pair_as(&d, ID, "One", lists);
     let hint = "One does not allow this yet. If it has Deskweave, allow it there too, with the word files.";
     let list = says(&d, &["allow", ID, "clipboard", "files"]);
-    let files = "files         send it files and links, and receive them";
+    let files = "files         send it files, folders and links, and receive them";
     let expected = format!(
         "One may now:\n  clipboard     share copied text and images, both ways\n  {files}\n    {hint}\n"
     );
@@ -697,10 +709,7 @@ fn old_switches_without_a_device_are_turned_off() {
     let old = Old::new(all_on());
     let d = old.start(None);
     assert!(!old.has_switches());
-    assert!(
-        d.stderr_text()
-            .contains("the switches of 'clipboard' are off now")
-    );
+    d.wait_for_log("the switches of 'clipboard' are off now");
     drop(d);
     old.device(ID, "laptop", None);
     let d = old.start(None);
@@ -718,7 +727,7 @@ fn a_device_file_that_cannot_be_saved_leaves_the_old_switches() {
     let config = || fs::read(old.path("config/config.json")).expect("config");
     let before = config();
     let mut d = old.start(None);
-    assert!(d.stderr_text().contains("the next start tries again"));
+    d.wait_for_log("the next start tries again");
     for id in [ID, OTHER] {
         let device = d.find_device(id).expect("it");
         assert_eq!(device["features"]["files-receive"], "on", "{id}");
@@ -745,10 +754,7 @@ fn old_switches_that_cannot_be_turned_off_change_nothing_more() {
     let in_the_way = old.path("config/config.json.tmp");
     fs::create_dir(&in_the_way).expect("mkdir");
     let mut d = old.start(None);
-    assert!(
-        d.stderr_text()
-            .contains("cannot save that the old switches are off")
-    );
+    d.wait_for_log("cannot save that the old switches are off");
     assert_eq!(d.saved_choice(ID), json!(["files-receive"]));
     choose(&d, "deny", ID, &["files"]);
     assert_eq!(state(&d, "files-receive"), "off");

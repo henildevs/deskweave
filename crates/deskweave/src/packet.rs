@@ -26,6 +26,7 @@ pub const TYPE_NOTIFICATION: &str = "kdeconnect.notification";
 pub const TYPE_NOTIFICATION_REQUEST: &str = "kdeconnect.notification.request";
 pub const TYPE_NOTIFICATION_REPLY: &str = "kdeconnect.notification.reply";
 pub const TYPE_NOTIFICATION_ACTION: &str = "kdeconnect.notification.action";
+pub const TYPE_FOLDER: &str = "deskweave.files.folder";
 pub const KVM_PREFIX: &str = "deskweave.kvm.";
 pub const TYPE_KVM_ENTER: &str = "deskweave.kvm.enter";
 pub const TYPE_KVM_LEAVE: &str = "deskweave.kvm.leave";
@@ -236,8 +237,11 @@ impl Packet {
             .and_then(|v| u16::try_from(v).ok())
     }
 
-    pub fn with_payload_info(&mut self, size: u64, port: u16) {
-        self.payload_size = i64::try_from(size).ok();
+    /// A `size` of `None`: only the end of the stream says how long it is.
+    pub fn with_payload_info(&mut self, size: impl Into<Option<u64>>, port: u16) {
+        self.payload_size = size
+            .into()
+            .map_or(Some(-1), |size| i64::try_from(size).ok());
         let mut info = Map::new();
         info.insert("port".to_owned(), json!(port));
         self.payload_transfer_info = Some(info);
@@ -499,6 +503,10 @@ mod tests {
 
         let decoded = decode(&wire).expect("decode packet");
         assert_eq!(decoded.payload_size, Some(98));
+        for (size, sent) in [(None, Some(-1)), (Some(0), Some(0)), (Some(u64::MAX), None)] {
+            file_pkt.with_payload_info(size, 1739);
+            assert_eq!(file_pkt.payload_size, sent, "{size:?}");
+        }
         assert_eq!(decoded.payload_port(), Some(1739));
 
         let neg = decode(
@@ -506,6 +514,8 @@ mod tests {
         )
         .expect("negative payloadSize parses");
         assert_eq!(neg.payload_size, Some(-1));
+        let over_i64 = br#"{"id":1,"type":"x","body":{},"payloadSize":9223372036854775808}"#;
+        assert!(decode(over_i64).is_err());
         assert_eq!(neg.payload_port(), Some(1740));
 
         let bad_port = decode(

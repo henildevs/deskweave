@@ -178,7 +178,8 @@ Each is one PR and usable by itself. The numbers are changed lines without tests
 
 **Part 2: from GNOME (about 350).** It needs our own capture (#59). `kvm/x_drag.rs` (new) asks for `XdndSelection` with `x11rb`, outside the
 loop of the daemon: it goes on while the answer is on its way. At most 4 MiB, 100 ms, only `file:` addresses of this
-computer. One connection while the feature runs: silent, but it keeps XWayland running, as our clipboard does.
+computer. It connects for the push only, and only if XWayland runs already: starting it would cost
+about 95 MB until the user logs out. Without it nothing can be read, so nothing crosses with files.
 `kvm/sending.rs`: the first report of a push asks, then the order under "GNOME". Escape is an `InjectOp` of ours. One new word, `drag_needs_control`.
 
 **Part 3: the other computer says what happens (about 200).** Linux: one pop-up when files come in; the same one changes when

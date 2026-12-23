@@ -190,7 +190,7 @@ fn open() -> Result<App, slint::PlatformError> {
                 if desk.all["files"]["why"] == "folder_missing" {
                     desk.look_at("files");
                 }
-                if desk.all["kvm"]["why"] == "no_permission" {
+                if answers::waits_for_macos(&desk.all) {
                     desk.look_at("kvm");
                 }
             }),
@@ -516,7 +516,7 @@ impl Desk {
             }
         }
         // The switch is in the settings of macOS, and nobody tells when it is turned.
-        if self.all["kvm"]["why"] == "no_permission" && !self.asks_again {
+        if answers::waits_for_macos(&self.all) && !self.asks_again {
             self.asks_again = true;
             later(ASK_AGAIN, |desk| {
                 desk.asks_again = false;
@@ -1183,6 +1183,10 @@ impl Desk {
                 let on = self.known().icon != Some(true);
                 self.set("settings", json!({ "icon": on }));
             }
+            Act::SwapControl => {
+                let on = self.known().swap_control != Some(true);
+                self.set("kvm", json!({ "swapControl": on }));
+            }
         }
     }
 
@@ -1692,6 +1696,11 @@ impl Desk {
             None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
                 Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
             }
+            None if !is_pairing && self.all["status"]["settings_unread"].is_string() => {
+                let file = answers::text(&self.all["status"]["settings_unread"]);
+                let text = format!("{} {file}", w::SETTINGS_UNREAD);
+                Some(bar(text, w::START_AGAIN, "restart"))
+            }
             None if is_alone || is_pairing || known.new_name.is_none() => None,
             None => Some(bar(w::NEW_NAME.into(), w::START_AGAIN, "restart")),
         };
@@ -1843,6 +1852,13 @@ mod tests {
             ),
             (
                 &Open::Settings,
+                Act::SwapControl,
+                "",
+                "kvm",
+                json!({ "swapControl": true }),
+            ),
+            (
+                &Open::Settings,
                 Act::Folder,
                 "",
                 "files",
@@ -1864,6 +1880,15 @@ mod tests {
             assert_eq!(desk.tried, [(command, args)], "{act:?}");
             assert_eq!(wanted.try_recv().is_ok(), of == "restart");
         }
+    }
+
+    #[test]
+    fn what_is_on_is_turned_off() {
+        let mut desk = beside();
+        desk.open = Open::Settings;
+        desk.all["kvm"] = json!({ "receive": true, "swapControl": true });
+        desk.act(Act::SwapControl, "");
+        assert_eq!(desk.tried, [("kvm", json!({ "swapControl": false }))]);
     }
 
     #[test]
@@ -2922,6 +2947,21 @@ mod tests {
         desk.act(Act::Choice, "clipboard off");
         desk.busy.remove(0);
         assert!(desk.known().devices[0].here, "nothing flickers");
+    }
+
+    #[test]
+    fn damaged_settings_name_their_file() {
+        let mut desk = desk(Step::Looking, json!({}));
+        desk.open = Open::Settings;
+        assert!(desk.known().bar.is_none());
+        desk.all["status"]["settings_unread"] = json!("/home/ann/config.json");
+        let bar = desk.known().bar.expect("a line");
+        assert!(bar.text.ends_with(": /home/ann/config.json") && bar.press.of == "restart");
+        desk.open = Open::Pair(Step::Looking);
+        assert!(
+            desk.known().bar.is_none(),
+            "not in the middle of connecting"
+        );
     }
 
     #[test]

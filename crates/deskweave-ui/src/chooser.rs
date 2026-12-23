@@ -24,7 +24,8 @@ async fn ask(folder: bool) -> zbus::Result<Vec<PathBuf>> {
     Ok(uris.iter().filter_map(|uri| path(uri)).collect())
 }
 
-/// Shows a file in its folder. `then` hears if that did not work, and whether the file is there.
+/// Shows a file or folder in the folder it is in. `then` hears if that did not work, and whether it is
+/// there.
 #[cfg(target_os = "linux")]
 pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
     let show = async |path: &PathBuf| {
@@ -38,7 +39,7 @@ pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
     };
     std::thread::spawn(move || {
         if zbus::block_on(show(&path)).is_err() {
-            then(path.is_file());
+            then(path.exists());
         }
     });
 }
@@ -137,7 +138,7 @@ pub fn choose(folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
 #[cfg(target_os = "macos")]
 pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
     use objc2_foundation::{NSArray, NSString, NSURL};
-    if !path.is_file() {
+    if !path.exists() {
         return then(false);
     }
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));

@@ -22,7 +22,8 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
 | 2 (later) | Apple-silicon macOS, Linux arm64 | Should mostly just build |
 | 2 (later) | Browser page for iPhone and others | Late milestone |
-| Not planned | Windows, native iOS app | |
+| 3 (later) | Windows 10 and 11 (`x86_64-pc-windows-msvc`) | Roadmap 19 |
+| Not planned | Native iOS app | |
 
 Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
 
@@ -140,8 +141,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      after 1 s idle; the budget's thread check stays as it is.)
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
      blocking pool: at most one job at a time per transfer, two when sending.
-     Besides transfers that is the clean-up when it is turned on, the check of a chosen folder or
-     of files to send, the entries for the Linux file managers, and `deskweave files`. A slow disk
+     Besides transfers of files and folders that is the clean-up when it is turned on, the check of a
+     chosen folder or of files to send, the entries for the Linux file managers, and `deskweave files`. A slow disk
      must not freeze the pointer (plan 07).
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
@@ -150,7 +151,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **No polling** where an event source exists. No timer ticks faster than once per second
   unless a plan says so. The planned exceptions: macOS has no clipboard-change event, so a
   500 ms pasteboard check runs while clipboard sync is on and a clipboard peer is connected
-  (plan 03), as KDE Connect does. And after a change, a program that uses `watch` hears of the next
+  (plan 03), as KDE Connect does; while another computer drives this Mac it runs every 100 ms, and
+  once soon after that ends (plan 04c). And after a change, a program that uses `watch` hears of the next
   one 250 ms later at the earliest (plan 06a); without a change or a watcher this timer does not run.
 - **Idle links are quiet.** No application-level pings. TCP keepalive detects dead peers with
   KDE Connect's settings: first probe after 30 s idle, then every 10 s, drop after 3 failed
@@ -295,7 +297,8 @@ unless the plan says so.
 
 ## 11. Licence
 
-GPL-3.0-only, because we may copy from TwinDesk (GPL-3.0-only). Every source file starts with
+GPL-3.0-only, because parts still derive from TwinDesk (GPL-3.0-only) and we link the Lan Mouse
+libraries. New code is our own (`AGENTS.md`, issue #59). Every source file starts with
 `// SPDX-License-Identifier: GPL-3.0-only`. `deny.toml` keeps every dependency on a licence
 compatible with that. The window's font is under the SIL Open Font License; its source and licence
 stand in `crates/deskweave-ui/ui/font-license.txt`, which must go along with every package. `vendor/`

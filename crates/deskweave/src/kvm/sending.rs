@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::capture::{Capture, Captured, Watch};
 use super::crossing::{ARRIVAL_INWARD_PX, CrossModifier, Crossing, Held, Step, outward};
 use super::drive::{Drive, Out};
-use super::keys::{Hotkey, Keys, LocalMouse};
+use super::keys::{Hotkey, KEY_SCROLL_LOCK, Keys, LocalMouse};
 use super::lane::{EventKind, LaneBody};
 use super::receiver::{EDGES, Edge, InjectOp};
 use super::{KvmCtl, KvmManager, bind_lane_socket, body_u32};
@@ -55,7 +55,10 @@ pub(super) struct Sending {
     pub(super) opening: bool,
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
-    failed: bool,
+    pub(super) failed: bool,
+    /// On a Mac nobody is asked, so it tries again by itself, but not before this.
+    #[cfg(any(target_os = "macos", test))]
+    try_at: Option<Instant>,
     watch: Watch,
     crossing: Crossing,
     locked: bool,
@@ -77,6 +80,8 @@ impl Sending {
             capture: Capture::none("send off"),
             opening: false,
             failed: false,
+            #[cfg(any(target_os = "macos", test))]
+            try_at: None,
             watch: Watch::default(),
             crossing: Crossing::new(CrossModifier::None),
             locked: false,
@@ -87,6 +92,18 @@ impl Sending {
             last_end: Value::Null,
             taken_back: None,
         }
+    }
+
+    /// A capture that failed is tried again, at most once in this time.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn may_try(&mut self, now: Instant) -> bool {
+        const TRY_AGAIN: Duration = Duration::from_secs(2);
+        let may = self.failed && self.try_at.is_none_or(|at| now >= at);
+        if may {
+            self.failed = false;
+            self.try_at = Some(now + TRY_AGAIN);
+        }
+        may
     }
 
     pub fn is_driving(&self) -> bool {
@@ -157,7 +174,7 @@ impl KvmManager {
             } else {
                 "send off"
             };
-            self.close_capture(reason.to_owned()).await;
+            self.close_capture(reason.into()).await;
             return;
         }
         if !self.sending.capture.is_open() {
@@ -205,7 +222,7 @@ impl KvmManager {
         self.update_capture().await;
     }
 
-    pub(super) async fn close_capture(&mut self, reason: String) {
+    pub(super) async fn close_capture(&mut self, reason: Reason) {
         let closed = Capture::none(reason);
         let capture = std::mem::replace(&mut self.sending.capture, closed);
         // Also called for each device that comes and goes while no neighbour is placed.
@@ -216,8 +233,9 @@ impl KvmManager {
         capture.close().await;
     }
 
-    pub(super) async fn capture_failed(&mut self, reason: String) {
-        log::warn!("kvm: input capture stopped working: {reason}; to retry, allow control again");
+    pub(super) async fn capture_failed(&mut self, reason: Reason) {
+        let text = &reason.text;
+        log::warn!("kvm: input capture stopped working: {text}; to retry, allow control again");
         self.sending.failed = true;
         self.remember_end("lost");
         self.go_home("the input capture ended", None).await;
@@ -231,9 +249,9 @@ impl KvmManager {
     pub async fn on_captured(&mut self, captured: Captured, now: Instant) {
         match captured {
             Captured::Closed(reason) => self.capture_failed(reason).await,
-            Captured::Lost(why) => {
-                self.remember_end("lost");
-                self.go_home(why, None).await;
+            Captured::Lost(reason) => {
+                self.remember_end(reason.why.unwrap_or("lost"));
+                self.go_home(&reason.text, None).await;
             }
             Captured::Push {
                 edge,
@@ -290,8 +308,8 @@ impl KvmManager {
                 self.take_back("the mouse here was used", now).await;
             }
             return;
-        } else if matches!(kind, EventKind::Key { .. }) {
-            // The only key that is reported at home.
+        } else if matches!(kind, EventKind::Key { code, .. } if code == KEY_SCROLL_LOCK) {
+            // Another one was typed here while this computer was controlled.
             hotkey = Some(Hotkey::Lock);
         }
 
@@ -339,7 +357,12 @@ impl KvmManager {
             Step::Idle => self.sending.capture.let_go().await,
             Step::Cross => {
                 if let Err(e) = self.drive(edge, position, held, now).await {
-                    info!("kvm: the pointer stays here: {e}");
+                    info!("kvm: the pointer stays here: {}", e.text);
+                    if let Some(why) = e.why {
+                        let (device, at) = (self.sending.neighbour(edge), packet::now_secs());
+                        self.sending.last_end = json!({ "why": why, "device": device, "at": at });
+                        self.mark();
+                    }
                     self.sending.capture.let_go().await;
                 }
             }
@@ -353,7 +376,7 @@ impl KvmManager {
         position: Option<f64>,
         held: Held,
         now: Instant,
-    ) -> Result<(), String> {
+    ) -> Result<(), Reason> {
         let device = self.sending.neighbour(edge).ok_or("no neighbour there")?;
         let device = device.clone();
         if self.lane_socket.is_none() {
@@ -819,6 +842,70 @@ mod tests {
         tokio::join!(service::run(rig.mgr, event_rx, ctl_rx, stop_rx, show), user);
     }
 
+    /// The clipboard of a Mac goes by this.
+    #[tokio::test]
+    async fn it_is_told_whether_this_computer_is_driven() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        let (_ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let mut driven = rig.mgr.driven.subscribe();
+        let tell = |event| assert!(event_tx.send(event).is_ok());
+        let ping = Packet::kvm(packet::TYPE_KVM_PING, 1, json!({}));
+        let device_id = PEER.to_owned();
+        let user = async {
+            tell(KvmEvent::IncomingPacket {
+                device_id: device_id.clone(),
+                packet: ping,
+            });
+            driven.changed().await.expect("open");
+            assert!(*driven.borrow_and_update());
+            tell(KvmEvent::LinkLost {
+                device_id,
+                may_control: false,
+            });
+            driven.changed().await.expect("open");
+            assert!(!*driven.borrow());
+            drop(stop_tx);
+        };
+        let pointer = service::Pointer::default();
+        tokio::join!(
+            service::run(rig.mgr, event_rx, ctl_rx, stop_rx, pointer),
+            user
+        );
+    }
+
+    /// Else the clipboard of a Mac would be looked at five times as often for nothing.
+    #[tokio::test]
+    async fn who_drives_another_computer_is_not_driven() {
+        let mut h = Home::new().await;
+        h.push(Edge::Right).await;
+        let driven = h.rig.mgr.driven.subscribe();
+        let (_ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let pointer = service::Pointer::default();
+        let user = async {
+            let packet = Packet::kvm(packet::TYPE_KVM_PING, 1, json!({}));
+            let device_id = PEER.to_owned();
+            assert!(
+                event_tx
+                    .send(KvmEvent::IncomingPacket { device_id, packet })
+                    .is_ok()
+            );
+            while pointer.borrow().0 != "driving" {
+                tokio::task::yield_now().await;
+            }
+            assert!(!*driven.borrow());
+            drop(stop_tx);
+        };
+        tokio::join!(
+            service::run(h.rig.mgr, event_rx, ctl_rx, stop_rx, pointer.clone()),
+            user
+        );
+    }
+
     #[tokio::test]
     async fn a_push_at_the_edge_starts_driving() {
         let mut h = Home::new().await;
@@ -873,11 +960,30 @@ mod tests {
     #[tokio::test]
     async fn without_the_grab_nothing_crosses() {
         let mut h = Home::new().await;
-        h.capture.busy.set(true);
+        for (reason, why) in [
+            ("busy".into(), Value::Null),
+            (
+                Reason::new("password_field", "typed"),
+                json!("password_field"),
+            ),
+        ] {
+            *h.capture.refuses.borrow_mut() = Some(reason);
+            h.push(Edge::Right).await;
+            assert_eq!(h.state(), "home");
+            assert_eq!(h.rig.sent(), []);
+            assert_eq!(h.capture.take()[0], "let go");
+            assert_eq!(h.last_end(), why, "only what the user can understand");
+        }
+        assert_eq!(h.rig.mgr.status_json()["lastEnd"]["device"], PEER);
+    }
+
+    // It was typed here while another computer controlled this one, and comes late.
+    #[tokio::test]
+    async fn at_home_only_scroll_lock_holds_the_pointer() {
+        let mut h = Home::new().await;
+        h.key(30, true).await;
         h.push(Edge::Right).await;
-        assert_eq!(h.state(), "home");
-        assert_eq!(h.rig.sent(), []);
-        assert_eq!(h.capture.take()[0], "let go");
+        assert_eq!(h.state(), "driving");
     }
 
     // Every reason in the plan's list, and `go_home()` runs once for each.
@@ -963,15 +1069,23 @@ mod tests {
 
         let mut h = Home::driving().await;
         for _ in 0..2 {
-            h.captured(Captured::Lost("another program took the input"))
+            h.captured(Captured::Lost("another program took the input".into()))
                 .await;
         }
         h.assert_home_once("input lost", true, right);
         assert_eq!(h.last_end(), "lost");
 
+        let mut h = Home::driving().await;
+        let typed = Reason::new("password_field", "typed");
+        h.captured(Captured::Lost(typed)).await;
+        h.assert_home_once("a password", true, right);
+        assert_eq!(h.last_end(), "password_field");
+
         // These also close the capture.
         let mut h = Home::driving().await;
-        h.captured(Captured::Closed("gone".to_owned())).await;
+        let gone = Reason::new("no_permission", "gone");
+        h.captured(Captured::Closed(gone)).await;
+        assert_eq!(h.rig.mgr.status_json()["captureWhy"], "no_permission");
         assert_eq!(h.capture.take(), [right, "close"], "capture ended");
         assert_eq!(h.sent_types(), ["leave"]);
         assert_eq!(h.rig.mgr.status_json()["captureReason"], "gone");
@@ -1181,6 +1295,11 @@ mod tests {
             h
         }
 
+        /// A Mac asks nobody and tries again by itself, but not again at once.
+        fn tried_just_now(&mut self) {
+            self.rig.mgr.sending.try_at = Some(Instant::now() + Duration::from_secs(60));
+        }
+
         fn assert_given_back(&mut self, case: &str, body: Value) {
             assert_eq!(self.rig.rec.take(), [key(false)], "{case}: released once");
             assert_eq!(self.rig.sent(), [("return".to_owned(), body)], "{case}");
@@ -1196,6 +1315,16 @@ mod tests {
         h.rig.mgr.shutdown().await;
         assert_eq!(h.rig.rec.take(), [key(false)], "but it lets the keys go");
         assert_eq!(h.rig.sent(), []);
+    }
+
+    /// Such as when macOS takes the permission away: then nobody drives this computer any more.
+    #[tokio::test]
+    async fn keys_that_cannot_be_let_go_end_the_driving() {
+        let mut h = Home::driven().await;
+        h.rig.rec.broken.set(true);
+        let silent = h.now + Duration::from_secs(4);
+        h.rig.mgr.tick(silent).await;
+        assert_eq!(h.state(), "home");
     }
 
     #[tokio::test]
@@ -1414,8 +1543,32 @@ mod tests {
 
     // Each try can be a question to the user, who has just said no.
     #[tokio::test]
+    async fn a_mac_tries_a_failed_capture_again_every_two_seconds() {
+        let mut h = Home::driven().await;
+        let sending = &mut h.rig.mgr.sending;
+        let start = Instant::now();
+        assert!(!sending.may_try(start), "nothing failed");
+        for (after, may) in [
+            (0, true),
+            (1900, false),
+            (2000, true),
+            (3900, false),
+            (4000, true),
+        ] {
+            sending.failed = true;
+            assert_eq!(
+                sending.may_try(start + Duration::from_millis(after)),
+                may,
+                "{after} ms"
+            );
+            assert_eq!(sending.failed, !may);
+        }
+    }
+
+    #[tokio::test]
     async fn a_refused_capture_is_not_asked_for_again() {
         let mut h = Home::driven().await;
+        h.tried_just_now();
         h.rig.mgr.sending.opening = true;
         h.rig.mgr.on_capture_opened(Capture::none("refused")).await;
         assert!(!h.rig.mgr.sending.opening);
@@ -1528,8 +1681,9 @@ mod tests {
     #[tokio::test]
     async fn a_capture_that_ended_is_not_asked_for_again() {
         let mut h = Home::driven().await;
+        h.tried_just_now();
         h.rig.mgr.sending.opening = false;
-        h.captured(Captured::Closed("gone".to_owned())).await;
+        h.captured(Captured::Closed("gone".into())).await;
         h.rig.hold_key(2).await;
         assert!(!h.rig.mgr.sending.opening);
     }

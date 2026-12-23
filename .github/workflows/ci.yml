@@ -75,9 +75,14 @@ jobs:
     if: fromJSON(needs.plan.outputs.todo)['features']
     strategy:
       matrix:
-        os: [ubuntu-24.04, macos-26-intel]
-    runs-on: ${{ matrix.os }}
+        target: [x86_64-unknown-linux-gnu, x86_64-apple-darwin]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # The code for the Mac is checked on Linux: Clippy links and runs nothing of it, and only five Macs can
+    # work at a time. `ring` has assembler, which nobody looks at here, so `true` stands in for its compiler.
+    env:
+      CC_x86_64_apple_darwin: "true"
+      AR_x86_64_apple_darwin: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -89,17 +94,18 @@ jobs:
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          key: ${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-hack@0.6.48
       - run: >-
           cargo hack --keep-going clippy -p deskweave --locked --feature-powerset --depth 2 --exclude-features default,full
-          --all-targets -- -D warnings
+          --all-targets --target ${{ matrix.target }} -- -D warnings
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
-          key: ${{ fromJSON(needs.plan.outputs.todo)['features'] }}-${{ matrix.os }}
+          key: ${{ fromJSON(needs.plan.outputs.todo)['features'] }}-${{ matrix.target }}
 
   # The smallest program one can build: its tests, its size and its memory.
   minimal:
@@ -130,6 +136,7 @@ jobs:
 
   # The window: a build of its own, so that the daemon never gets its libraries. Then the whole folder
   # that somebody needs to try it. As a `tar`, because an artifact forgets which files are programs.
+  # The folder for the Mac comes from `macos-intel`, at the same time: one after the other took 18 minutes.
   window:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['window']
@@ -177,7 +184,9 @@ jobs:
           sudo dpkg -i --force-unsafe-io /tmp/apt-cache-window/*.deb
       - run: cargo fmt -p deskweave-ui --check
       - run: cargo clippy -p deskweave-ui --all-targets --locked -- -D warnings
+        if: runner.os == 'Linux'
       - run: cargo build --release --locked
+        if: runner.os == 'Linux'
       # The pictures are the same on both systems, to the last byte. So only one writes them.
       - run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -197,15 +206,26 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       - run: cargo build -p deskweave-ui --bins --example look --profile window --locked
+        if: runner.os == 'Linux'
       - run: cp target/release/deskweave target/release/deskweaved target/window/
+        if: runner.os == 'Linux'
       - run: scripts/budget.sh target/window window
+        if: runner.os == 'Linux'
       - run: tar -czf deskweave.tar.gz -C target/window deskweave deskweaved deskweave-ui
+        if: runner.os == 'Linux'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
         with:
-          name: deskweave-with-window-${{ matrix.os }}
+          name: deskweave-with-window-ubuntu-24.04
           path: deskweave.tar.gz
           retention-days: 30
           if-no-files-found: error
+      # For the Mac, on Linux: see `features`.
+      - run: cargo clippy -p deskweave-ui --all-targets --locked --target x86_64-apple-darwin -- -D warnings
+        if: runner.os == 'Linux'
+        env:
+          CC_x86_64_apple_darwin: "true"
+          AR_x86_64_apple_darwin: "true"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
@@ -331,7 +351,7 @@ jobs:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['macos-intel']
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -353,6 +373,16 @@ jobs:
           path: |
             target/release/deskweaved
             target/release/deskweave
+          retention-days: 30
+          if-no-files-found: error
+      - run: cargo build -p deskweave-ui --bins --example look --profile window --locked
+      - run: cp target/release/deskweave target/release/deskweaved target/window/
+      - run: scripts/budget.sh target/window window
+      - run: tar -czf deskweave.tar.gz -C target/window deskweave deskweaved deskweave-ui
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deskweave-with-window-macos-26-intel
+          path: deskweave.tar.gz
           retention-days: 30
           if-no-files-found: error
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -390,7 +420,8 @@ jobs:
           failed=0
           DESKWEAVE_TEST_CLIPBOARD=macos cargo test --test clipboard --locked -- --nocapture --test-threads=1 || failed=1
           wait $! || failed=1
-          DESKWEAVE_TEST_KVM=macos cargo test --lib --locked events_leave_nothing_behind -- --exact daemon::tests::events_leave_nothing_behind || failed=1
+          DESKWEAVE_TEST_KVM=macos cargo test --test kvm --locked macos_text_copied -- --nocapture || failed=1
+          DESKWEAVE_TEST_KVM=macos cargo test --lib --locked -- --nocapture --test-threads=1 daemon::tests kvm::macos_capture || failed=1
           exit "$failed"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:

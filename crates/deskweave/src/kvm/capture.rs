@@ -27,9 +27,9 @@ pub enum Captured {
     /// The pointer touched the edge that leads back (Wayland).
     AtBackEdge,
     /// The input is no longer ours, for this reason.
-    Lost(&'static str),
+    Lost(Reason),
     /// The capture ended, and cannot be used any more.
-    Closed(String),
+    Closed(Reason),
 }
 
 /// Which edges matter at the moment.
@@ -49,6 +49,8 @@ pub enum Capture {
     X11(Box<super::x11_capture::X11Capture>),
     #[cfg(target_os = "linux")]
     Wayland(Box<super::wayland_capture::WaylandCapture>),
+    #[cfg(target_os = "macos")]
+    MacOs(Box<super::macos_capture::MacCapture>),
     None {
         reason: Reason,
     },
@@ -56,8 +58,6 @@ pub enum Capture {
     Recording(tests::Recorder),
 }
 
-// The Mac has no capture before plan 04c.
-#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 impl Capture {
     pub fn none(reason: impl Into<Reason>) -> Self {
         Self::None {
@@ -96,11 +96,14 @@ impl Capture {
             Self::None { reason }
         }
 
-        #[cfg(not(target_os = "linux"))]
-        Self::none(Reason::new(
-            "not_possible",
-            "not available on this system yet",
-        ))
+        #[cfg(target_os = "macos")]
+        match super::macos_capture::MacCapture::open() {
+            Ok(c) => Self::MacOs(Box::new(c)),
+            Err(reason) => {
+                log::warn!("kvm: no input capture: {}", reason.text);
+                Self::None { reason }
+            }
+        }
     }
 
     pub fn name(&self) -> &'static str {
@@ -109,6 +112,8 @@ impl Capture {
             Self::X11(_) => "x11",
             #[cfg(target_os = "linux")]
             Self::Wayland(_) => "wayland",
+            #[cfg(target_os = "macos")]
+            Self::MacOs(_) => "macos",
             Self::None { .. } => "none",
             #[cfg(test)]
             Self::Recording(_) => "recording",
@@ -118,7 +123,6 @@ impl Capture {
     pub fn reason(&self) -> Option<&Reason> {
         match self {
             Self::None { reason } => Some(reason),
-            #[cfg(any(target_os = "linux", test))]
             _ => None,
         }
     }
@@ -137,26 +141,30 @@ impl Capture {
     }
 
     /// Watches these edges from now on. An error means that the capture no longer works.
-    pub async fn watch(&mut self, watch: &Watch) -> Result<(), String> {
+    pub async fn watch(&mut self, watch: &Watch) -> Result<(), Reason> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::X11(c) => c.watch(watch),
+            Self::X11(c) => c.watch(watch).map_err(Reason::from),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.watch(watch).await,
+            Self::Wayland(c) => c.watch(watch).await.map_err(Reason::from),
+            #[cfg(target_os = "macos")]
+            Self::MacOs(c) => c.watch(watch),
             Self::None { .. } => Ok(()),
             #[cfg(test)]
-            Self::Recording(r) => r.watch(watch),
+            Self::Recording(r) => r.watch(watch).map_err(Reason::from),
         }
     }
 
     /// Takes all input, right after a push that crossed.
-    pub async fn start(&mut self) -> Result<(), String> {
+    pub async fn start(&mut self) -> Result<(), Reason> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::X11(c) => c.start().await,
+            Self::X11(c) => c.start().await.map_err(Reason::from),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.start(),
-            Self::None { reason } => Err(reason.text.clone()),
+            Self::Wayland(c) => c.start().map_err(Reason::from),
+            #[cfg(target_os = "macos")]
+            Self::MacOs(c) => c.start(),
+            Self::None { reason } => Err(reason.clone()),
             #[cfg(test)]
             Self::Recording(r) => r.start(),
         }
@@ -180,6 +188,8 @@ impl Capture {
             Self::X11(c) => c.stop(edge, position),
             #[cfg(target_os = "linux")]
             Self::Wayland(c) => c.release().await,
+            #[cfg(target_os = "macos")]
+            Self::MacOs(c) => c.stop(edge, position),
             Self::None { .. } => {}
             #[cfg(test)]
             Self::Recording(r) => r.log(format!("stop {edge:?} {position}")),
@@ -193,6 +203,8 @@ impl Capture {
             Self::X11(c) => c.next().await,
             #[cfg(target_os = "linux")]
             Self::Wayland(c) => c.next().await,
+            #[cfg(target_os = "macos")]
+            Self::MacOs(c) => c.next().await,
             _ => std::future::pending().await,
         }
     }
@@ -203,6 +215,8 @@ impl Capture {
             Self::X11(c) => c.close(),
             #[cfg(target_os = "linux")]
             Self::Wayland(c) => c.close().await,
+            #[cfg(target_os = "macos")]
+            Self::MacOs(c) => c.close(),
             Self::None { .. } => {}
             #[cfg(test)]
             Self::Recording(r) => r.log("close"),
@@ -212,18 +226,18 @@ impl Capture {
 
 #[cfg(test)]
 pub mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::rc::Rc;
 
-    use super::Watch;
+    use super::{Reason, Watch};
 
     /// Capture that writes down what it is asked to do.
     #[derive(Clone, Default)]
     pub struct Recorder {
         log: Rc<RefCell<Vec<String>>>,
         pub watched: Rc<RefCell<Watch>>,
-        /// Another program has the input.
-        pub busy: Rc<Cell<bool>>,
+        /// Why it does not begin.
+        pub refuses: Rc<RefCell<Option<Reason>>>,
     }
 
     impl Recorder {
@@ -240,9 +254,9 @@ pub mod tests {
             Ok(())
         }
 
-        pub fn start(&self) -> Result<(), String> {
-            if self.busy.get() {
-                return Err("busy".to_owned());
+        pub fn start(&self) -> Result<(), Reason> {
+            if let Some(reason) = self.refuses.borrow().clone() {
+                return Err(reason);
             }
             self.log("start");
             Ok(())

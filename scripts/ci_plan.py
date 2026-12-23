@@ -20,7 +20,7 @@ import sys
 # Each job, and the ends of its entry names: one for each system it runs on.
 JOBS = {
     "lint": [""],
-    "features": ["-ubuntu-24.04", "-macos-26-intel"],
+    "features": ["-x86_64-unknown-linux-gnu", "-x86_64-apple-darwin"],
     "minimal": [""],
     "window": ["-ubuntu-24.04", "-macos-26-intel"],
     "linux": [""],
@@ -47,7 +47,7 @@ RULES = [
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
     (r"crates/deskweave/src/((clipboard|kvm)/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "macos-tests"}),
-    (r"crates/deskweave-ui/|vendor/", {"window"}),
+    (r"crates/deskweave-ui/|vendor/", {"window", "macos-intel"}),  # that job builds it for the Mac
     (r"crates/deskweave/src/", ALL),
     (r"crates/deskweave/", DAEMON),
 ]
@@ -104,8 +104,8 @@ def self_test():
         "crates/deskweave/src/icon.rs": on_linux | {"window"}, "crates/deskweave/src/dbus.rs": on_linux | {"window"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
-        "crates/deskweave-ui/src/lib.rs": {"window"}, "crates/deskweave-ui/ui/app.slint": {"window"},
-        "vendor/icu_segmenter_data/Cargo.toml": {"window"},
+        "crates/deskweave-ui/src/lib.rs": {"window", "macos-intel"}, "crates/deskweave-ui/ui/app.slint": {"window", "macos-intel"},
+        "vendor/icu_segmenter_data/Cargo.toml": {"window", "macos-intel"},
         "crates/deskweave/src/README.md": ALL, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
@@ -125,9 +125,10 @@ def self_test():
         for change, files in changes.items():
             want = {"added": jobs_of(path + "2"), "renamed": jobs | jobs_of(path + "2")}.get(change, jobs)
             assert set(plan(files, passed)) == want, f"{path}: {change}"
-    for end in JOBS["features"]:
-        half = [name for name in passed if not name.endswith(end)]
-        assert set(plan(tree(), half)) == {"features", "window"}, "both systems must have passed"
+    for job in ("features", "window"):
+        for end in JOBS[job]:
+            half = [name for name in passed if not name.endswith(end)]
+            assert set(plan(tree(), half)) == {job}, "both systems must have passed"
 
     usual = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_RUN_ATTEMPT": "1", "SAME_REPO": "true"}
     assert not everything(usual)
@@ -148,7 +149,7 @@ def self_test():
         assert last.startswith("          key: ${{ fromJSON("), f"{job}: a step after the one that notes the pass"
         assert ("matrix:" in jobs[job]) == (len(ends) > 1), job
         if len(ends) > 1:
-            systems = re.search(r"os: \[(.*)\]", jobs[job])[1].split(", ")
+            systems = re.search(r"^        (?:os|target): \[(.*)\]", jobs[job], re.M)[1].split(", ")
             assert ["-" + system for system in systems] == ends, job
     assert set(re.search(r"needs: \[(.*)\]", jobs["all-checks"])[1].split(", ")) == ALL | {"plan", "deny"}
 

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Derived from TwinDesk (GPL-3.0-only) @ 1004343: mac-helper/Sources/macshare-helper/KeyCodes.swift, mac-helper/Sources/macshare-helper/Inject.swift
 
 //! What to post on a Mac for each operation: keys, flags, clicks, scrolling and where the pointer goes.
 //! No call into the system, so that it is tested on Linux, too. `macos.rs` posts the results.
-//! Key table, key flags and the double click: TwinDesk `KeyCodes.swift`, `Inject.swift`.
+//! Key table, media keys, key flags and the double click: TwinDesk `KeyCodes.swift`, `Inject.swift`.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -12,7 +13,7 @@ use super::lane::ScrollAxis;
 use super::receiver::ScreenRect;
 
 /// evdev code, Mac key. Where two share a Mac key, the first is the one a Mac keyboard means.
-const KEYS: [(u16, u16); 120] = [
+const KEYS: [(u16, u16); 122] = [
     (30, 0x00), // A
     (31, 0x01),
     (32, 0x02),
@@ -23,7 +24,7 @@ const KEYS: [(u16, u16); 120] = [
     (45, 0x07),
     (46, 0x08),
     (47, 0x09),
-    (86, 0x0A), // the key left of Z on ISO keyboards
+    (86, 0x0A), // the key left of Z on ISO keyboards, see `by_place`
     (48, 0x0B),
     (16, 0x0C),
     (17, 0x0D),
@@ -134,6 +135,25 @@ const KEYS: [(u16, u16); 120] = [
     (106, 0x7C),
     (108, 0x7D),
     (103, 0x7E),
+    // Some keyboards send brightness as an ordinary key. The volume above is the same case.
+    (225, 0x90),
+    (224, 0x91),
+];
+
+/// evdev code, `NX_KEYTYPE` of `ev_keymap.h`. A Mac acts on these and not on the ordinary key with the
+/// same meaning (TwinDesk #115). Where two have the same meaning, the first is posted.
+const MEDIA: [(u16, u8); 10] = [
+    (115, 0), // volume up, down, off
+    (114, 1),
+    (113, 7),
+    (225, 2), // brightness up, down
+    (224, 3),
+    (164, 16), // play and pause
+    (163, 17), // next
+    (165, 18), // previous
+    // Apple's own keyboards call the same two keys fast forward and rewind.
+    (163, 19),
+    (165, 20),
 ];
 
 const FLAG_CAPS_LOCK: u64 = 0x1_0000;
@@ -151,6 +171,48 @@ fn key_to_mac(code: u16) -> Option<u16> {
     KEYS.iter().find(|(c, _)| *c == code).map(|(_, mac)| *mac)
 }
 
+/// A media key as macOS has it: an `NX_SYSDEFINED` event of this subtype, with all of it in one number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaKey {
+    pub what: u8,
+    pub down: bool,
+    pub repeat: bool,
+}
+
+impl MediaKey {
+    pub const SUBTYPE: i16 = 8;
+
+    fn new(code: u16, down: bool, repeat: bool) -> Option<Self> {
+        let (_, what) = *MEDIA.iter().find(|(c, _)| *c == code)?;
+        Some(Self { what, down, repeat })
+    }
+
+    fn state(self) -> u16 {
+        if self.down { 0x0A00 } else { 0x0B00 }
+    }
+
+    pub fn data(self) -> isize {
+        isize::from(self.what) << 16 | self.state() as isize | isize::from(self.repeat)
+    }
+
+    /// `None`: another kind of event.
+    pub fn read(subtype: i16, data: isize) -> Option<Self> {
+        let down = match data & 0xFF00 {
+            0x0A00 => true,
+            0x0B00 => false,
+            _ => return None,
+        };
+        let what = u8::try_from(data >> 16).ok()?;
+        let repeat = data & 1 != 0;
+        (subtype == Self::SUBTYPE).then_some(Self { what, down, repeat })
+    }
+
+    /// `None`: a key that has no meaning on another computer, such as the one that ejects a disc.
+    pub fn code(self) -> Option<u16> {
+        MEDIA.iter().find(|(_, w)| *w == self.what).map(|(c, _)| *c)
+    }
+}
+
 /// The flag that all programs know, and the bit that tells left from right.
 fn modifier_flags(code: u16) -> Option<u64> {
     Some(match code {
@@ -164,6 +226,24 @@ fn modifier_flags(code: u16) -> Option<u64> {
         126 => 0x10_0010,
         _ => return None,
     })
+}
+
+pub fn key_from_mac(key: u16) -> Option<u16> {
+    KEYS.iter().find(|(_, mac)| *mac == key).map(|(c, _)| *c)
+}
+
+/// Whether this modifier is down, by the bit of its side. `None`: it is no modifier.
+pub fn is_down(code: u16, flags: u64) -> Option<bool> {
+    Some(flags & modifier_flags(code)? & 0xFFFF != 0)
+}
+
+/// `KEYS` has the places of an ANSI keyboard. On an ISO keyboard the key left of 1 and the one left of Z
+/// have each other's number. It is its own opposite: from a key of the Mac to its place, and back.
+pub fn by_place(key: u16, is_iso: impl FnOnce() -> bool) -> u16 {
+    if matches!(key, 0x0A | 0x32) && is_iso() {
+        return 0x0A + 0x32 - key;
+    }
+    key
 }
 
 /// What the keyboard of a Mac adds for some keys. Without it, shortcuts with arrows do not match.
@@ -217,6 +297,7 @@ pub enum Post {
         down: bool,
         repeat: bool,
     },
+    Media(MediaKey),
     /// A modifier, or Caps Lock.
     Flags {
         key: u16,
@@ -290,6 +371,7 @@ impl Hand {
         let of_key = match post {
             Post::Key { key, .. } => key_flags(*key),
             Post::Flags { .. } => FLAG_NOT_COALESCED,
+            Post::Media(key) => key.state().into(),
             _ => 0,
         };
         held.fold(caps_lock | of_key, |all, flags| all | flags)
@@ -373,6 +455,9 @@ impl Hand {
     }
 
     pub fn key(&mut self, code: u16, pressed: bool) -> Option<Post> {
+        if let Some(key) = MediaKey::new(code, pressed, false) {
+            return Some(Post::Media(key));
+        }
         let key = key_to_mac(code)?;
         if code == KEY_CAPS_LOCK {
             // Only the press counts: a Mac switches, it does not hold.
@@ -396,6 +481,9 @@ impl Hand {
 
     /// Without this a held key comes once: macOS repeats only those of a real keyboard.
     pub fn repeat(&self, code: u16) -> Option<Post> {
+        if let Some(key) = MediaKey::new(code, true, true) {
+            return Some(Post::Media(key));
+        }
         let key = key_to_mac(code).filter(|_| keys::repeats(code))?;
         Some(Post::Key {
             key,
@@ -501,6 +589,18 @@ mod tests {
         for (codes, keys) in rows {
             let found: Vec<_> = codes.iter().filter_map(|code| key_to_mac(*code)).collect();
             assert_eq!(found, keys);
+        }
+    }
+
+    // TwinDesk KeyCodes.swift `isoSwap`.
+    #[test]
+    fn iso_keyboards_have_two_keys_the_other_way_round() {
+        // Left of 1, left of Z, and one that is the same everywhere.
+        for (code, ansi, iso) in [(41, 0x32, 0x0A), (86, 0x0A, 0x32), (30, 0x00, 0x00)] {
+            for (is_iso, key) in [(false, ansi), (true, iso)] {
+                assert_eq!(by_place(key_to_mac(code).unwrap(), || is_iso), key);
+                assert_eq!(key_from_mac(by_place(key, || is_iso)), Some(code));
+            }
         }
     }
 
@@ -638,6 +738,51 @@ mod tests {
             [SHIFT, KEY_CAPS_LOCK, 0].map(|code| hand.repeat(code)),
             [None; 3]
         );
+    }
+
+    // TwinDesk KeyCodes.swift `system`, Inject.swift `systemKey`.
+    #[test]
+    fn media_keys_are_what_macos_acts_on() {
+        for (code, data) in [
+            (115, 0x00_0A00),
+            (114, 0x01_0A00),
+            (113, 0x07_0A00),
+            (225, 0x02_0A00),
+            (224, 0x03_0A00),
+            (164, 0x10_0A00),
+            (163, 0x11_0A00),
+            (165, 0x12_0A00),
+        ] {
+            let mut hand = Hand::default();
+            let presses = [
+                (hand.key(code, true), data, 0x0A00),
+                (hand.repeat(code), data | 1, 0x0A00),
+                (hand.key(code, false), data + 0x0100, 0x0B00),
+            ];
+            for (post, data, flags) in presses {
+                let Some(Post::Media(key)) = post else {
+                    panic!("{code}: {post:?}");
+                };
+                assert_eq!((key.data(), hand.flags(&Post::Media(key))), (data, flags));
+                assert_eq!(MediaKey::read(8, data), Some(key));
+                assert_eq!(key.code(), Some(code));
+            }
+        }
+        // With Shift and Option the volume changes in small steps.
+        let mut hand = Hand::default();
+        assert!(hand.key(SHIFT, true).is_some());
+        let volume = hand.key(115, true).unwrap();
+        assert_eq!(hand.flags(&volume), 0x2_0A02);
+
+        // The keys of an Apple keyboard, a key that stays here, and other events of the same kind.
+        let code = |data| MediaKey::read(8, data).map(MediaKey::code);
+        assert_eq!(code(0x13_0A00), Some(Some(163)));
+        assert_eq!(code(0x14_0B00), Some(Some(165)));
+        assert_eq!(code(0x0E_0A00), Some(None), "eject");
+        assert_eq!((code(0x10_0000), code(-1)), (None, None));
+        assert_eq!(MediaKey::read(7, 0x10_0A00), None, "a mouse button");
+        // Brightness as an ordinary key.
+        assert_eq!([0x90, 0x91].map(key_from_mac), [Some(225), Some(224)]);
     }
 
     #[test]

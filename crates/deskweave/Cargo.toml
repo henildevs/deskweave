@@ -21,7 +21,7 @@ kvm = [
     "dep:x11rb", "x11rb/xtest", "x11rb/randr", "x11rb/xfixes", "x11rb/xinput",
     "dep:wayland-client", "dep:input-event", "dep:input-emulation", "input-emulation/wlroots",
     "dep:input-capture", "input-capture/layer_shell", "dep:futures-core", "dep:core-graphics",
-    "dep:core-foundation",
+    "dep:core-foundation", "dep:objc2",
 ]
 # GNOME and KDE on Wayland. Does nothing on macOS.
 kvm-portal = ["kvm", "input-emulation/libei", "input-capture/libei"]
@@ -48,6 +48,7 @@ libc = "=0.2.192"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
+tokio = { version = "=1.55.0", default-features = false, features = ["test-util"] }  # a clock for tests
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # PLAN-QUESTION: Plan 03 lists x11rb features ["xfixes", "allow-unsafe-code"], but in x11rb 0.14.0

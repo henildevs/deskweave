@@ -89,6 +89,22 @@ pub enum InjectOp {
     },
 }
 
+impl InjectOp {
+    /// Control and Command (Super) change places, left and right each.
+    pub fn with_swapped_control(mut self) -> Self {
+        if let Self::Key { code, .. } | Self::KeyRepeat { code } = &mut self {
+            *code = match *code {
+                29 => 125,
+                125 => 29,
+                97 => 126,
+                126 => 97,
+                other => other,
+            };
+        }
+        self
+    }
+}
+
 /// Maps a Linux evdev button code (272..=276) to its X11 button number (1, 3, 2, 8, 9).
 pub fn evdev_button_to_x11(code: u16) -> Option<u8> {
     match code {
