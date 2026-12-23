@@ -1275,12 +1275,14 @@ fn kvm_x11_a_barrier_reports_injected_motion_and_can_be_released() {
     assert_eq!(x11_mouse_location().0, w / 2 + 29);
 }
 
-/// 60 motions of `step`, in 1.2 s or more.
+/// 60 motions of `step`, in 1.2 s or more. `before`: as many went before, and got here.
 #[cfg(target_os = "macos")]
-fn sweep(peer: &mut PairedPeer, route: u32, step: (i32, i32)) {
+fn sweep(peer: &mut PairedPeer, route: u32, before: Option<i32>, step: (i32, i32)) {
+    let (seq, at) = before.map_or((0, 0), |at| (60, at));
     for i in 1..=60 {
-        let (dx, dy) = (step.0 * i, step.1 * i);
-        let Value::Object(body) = json!({"route": route, "moveSeq": i, "dx": dx, "dy": dy}) else {
+        let (dx, dy) = (at + step.0 * i, step.1 * i);
+        let body = json!({"route": route, "moveSeq": seq + i, "dx": dx, "dy": dy});
+        let Value::Object(body) = body else {
             unreachable!()
         };
         peer.send_packet(&Packet::new(packet::TYPE_KVM_MOVE, body));
@@ -1301,12 +1303,14 @@ fn kvm_macos_a_push_at_the_edge_gives_the_pointer_back() {
     let status = get_kvm_status(&daemon);
     assert_eq!(status["backend"], "macos", "no permission? {status}");
 
-    // Across the screen, and 600 px away from the edge it came in at: it stays.
-    for (route, edge, step) in [(1, "left", (100, 100)), (2, "right", (-10, 0))] {
-        peer.enter_and_get_lane_port(route, edge, 0.5);
-        sweep(&mut peer, route, step);
-        assert_eq!(get_kvm_status(&daemon)["sessions"][0]["route"], route);
-    }
+    // Across the screen, and near the edge it came in at, but not at it: it stays.
+    peer.enter_and_get_lane_port(1, "left", 0.5);
+    sweep(&mut peer, 1, None, (100, 100));
+    assert_eq!(get_kvm_status(&daemon)["sessions"][0]["route"], 1);
+    peer.enter_and_get_lane_port(2, "left", 0.5);
+    sweep(&mut peer, 2, None, (10, 0));
+    sweep(&mut peer, 2, Some(600), (-8, 0));
+    assert_eq!(get_kvm_status(&daemon)["sessions"][0]["route"], 2);
     // Back out where it came in. That it is there at all shows that entering placed the pointer.
     for (route, edge, at, step) in [
         (3, "left", 0.25, (-100, 0)),
@@ -1314,7 +1318,7 @@ fn kvm_macos_a_push_at_the_edge_gives_the_pointer_back() {
         (5, "bottom", 0.4, (0, 100)),
     ] {
         peer.enter_and_get_lane_port(route, edge, at);
-        sweep(&mut peer, route, step);
+        sweep(&mut peer, route, None, step);
         let back = peer.read_packet();
         assert_eq!(back.packet_type, packet::TYPE_KVM_RETURN);
         assert_eq!(back.body["route"], route);
@@ -1335,6 +1339,9 @@ struct Seen {
     clicks: i64,
     lines: i64,
     pixels: i64,
+    button: i64,
+    delta: (i64, i64),
+    at: (f64, f64),
 }
 
 /// Listens to our own events, and to nothing else, while `act` runs and until `count` have come.
@@ -1355,6 +1362,10 @@ fn posted_while(count: usize, act: impl FnOnce()) -> Vec<Seen> {
         let kinds = vec![
             T::LeftMouseDown,
             T::LeftMouseUp,
+            T::RightMouseDown,
+            T::RightMouseUp,
+            T::MouseMoved,
+            T::RightMouseDragged,
             T::KeyDown,
             T::KeyUp,
             T::FlagsChanged,
@@ -1376,6 +1387,9 @@ fn posted_while(count: usize, act: impl FnOnce()) -> Vec<Seen> {
                         clicks: field(F::MOUSE_EVENT_CLICK_STATE),
                         lines: field(F::SCROLL_WHEEL_EVENT_DELTA_AXIS_1),
                         pixels: field(F::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1),
+                        button: field(F::MOUSE_EVENT_BUTTON_NUMBER),
+                        delta: (field(F::MOUSE_EVENT_DELTA_X), field(F::MOUSE_EVENT_DELTA_Y)),
+                        at: (event.location().x, event.location().y),
                     });
                 }
                 CallbackResult::Keep
@@ -1407,7 +1421,7 @@ fn posted_while(count: usize, act: impl FnOnce()) -> Vec<Seen> {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn kvm_macos_programs_see_keys_clicks_and_scrolling_like_those_of_a_mac() {
+fn kvm_macos_programs_see_input_like_that_of_a_mac() {
     if !require_specific("kvm_macos_programs_see", "macos") {
         return;
     }
@@ -1432,21 +1446,31 @@ fn kvm_macos_programs_see_keys_clicks_and_scrolling_like_those_of_a_mac() {
         EventKind::Scroll { axis, v120: 120 },
         EventKind::ScrollSmooth { axis, value: -25.0 },
     ];
-    let events = (1..).zip(kinds).map(|(seq, kind)| InputEvent {
+    // How far the pointer went before each of them. A lost motion comes with the event after it.
+    let right = |pressed| EventKind::Button { code: 273, pressed };
+    let kinds = kinds.map(|kind| ((0, 0.0, 0.0), kind));
+    let dragged = [
+        ((1, 10.0, 5.0), right(true)),
+        ((2, 30.0, 4.0), right(false)),
+    ];
+    let events = (1..).zip(kinds.into_iter().chain(dragged));
+    let events = events.map(|(seq, (fence, kind))| InputEvent {
         seq,
-        fence_move: 0,
-        fence_dx: 0.0,
-        fence_dy: 0.0,
+        fence_move: fence.0,
+        fence_dx: fence.1,
+        fence_dy: fence.2,
         kind,
     });
     let events: Vec<_> = events.collect();
-    let seen = posted_while(kinds.len(), || {
+    // The two motions count, too.
+    let count = events.len() + 2;
+    let seen = posted_while(count, || {
         for events in events.chunks(lane::MAX_EVENTS_PER_PACKET) {
             let events = events.to_vec();
             peer.send_lane(port, &LaneBody::Events { route: 1, events });
         }
     });
-    assert_eq!(seen.len(), kinds.len(), "{seen:#?}");
+    assert_eq!(seen.len(), count, "{seen:#?}");
 
     const SHIFT: u64 = 0x2_0002;
     const ARROW: u64 = 0xA0_0000;
@@ -1468,5 +1492,27 @@ fn kvm_macos_programs_see_keys_clicks_and_scrolling_like_those_of_a_mac() {
     assert_eq!(clicks, [(1, 1), (2, 1), (1, 2), (2, 2)], "a double click");
     assert_eq!((seen[9].kind, seen[9].lines), (22, -3), "three lines down");
     assert_eq!((seen[10].kind, seen[10].pixels), (22, 25), "up");
+    // Moved, pressed, dragged, released: the right button.
+    let mouse: Vec<_> = seen[11..]
+        .iter()
+        .map(|s| (s.kind, s.button, s.delta))
+        .collect();
+    assert_eq!(
+        mouse,
+        [
+            (5, 0, (10, 5)),
+            (3, 1, (0, 0)),
+            (7, 1, (20, -1)),
+            (4, 1, (0, 0)),
+        ]
+    );
+    let way = |from: usize, to: usize| {
+        let (from, to) = (seen[from].at, seen[to].at);
+        ((to.0 - from.0).round(), (to.1 - from.1).round())
+    };
+    assert_eq!(
+        [way(11, 12), way(11, 13), way(13, 14)],
+        [(0.0, 0.0), (20.0, -1.0), (0.0, 0.0)]
+    );
     let _ = daemon.stop();
 }
