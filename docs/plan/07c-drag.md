@@ -21,11 +21,12 @@ Nothing new uses the lan-mouse libraries. No new dependency.
 | Let go | "Sending 3 files" in the window | they arrive in the receive folder. Linux, from part 3 on: "3 files are in Downloads", with "Show in folder" |
 
 It is always a copy, never a move, and it goes to the receive folder (`docs/architecture.md`, section 5), not into the
-window under the pointer. Until the button is let go on the other side nothing is sent.
+window under the pointer. Until the button is let go on the other side no name and no content is sent; from part 3 on the
+other side learns how many files come.
 
 | What happens | Result |
 |---|---|
-| The button is let go before it crossed | an ordinary drop at home. On a Mac, in the last 0.6 s before it crosses: the file stays in its place, and nothing is sent |
+| The button is let go before it crossed | an ordinary drop at home. On a Mac, in the last 0.6 s before it crosses: nothing is sent, and the file almost always stays in its place. Let go within 5 ms after Escape it can still be an ordinary drop |
 | Escape on the other side | nothing is sent, the pointer stays there. The other computer does not get the Escape |
 | Back home with the button held: edge, keys, emergency keys, lost link | nothing is sent. The drag does not go on at home: start again |
 | Scroll Lock while carrying | the pointer stays on that computer, as always. Letting go sends |
@@ -39,12 +40,16 @@ window under the pointer. Until the button is let go on the other side nothing i
 ## How it works everywhere
 
 1. **Look only at the edge.** When a drag pushes at an edge, ask the system what is dragged. No watching, no timer.
-2. **Three answers.** *Nothing is dragged*: the pointer crosses as today. *These files*: go on. *Anything else*, a text, a
-   list that is too long, no answer in time: it does not cross. A doubt never counts as "nothing".
+2. **Three answers.** *Nothing is dragged*: as today. On a Mac that means: with the button held it stays at home. *These files*: go
+   on. *Anything else*, a text, a list that is too long, no answer in time: it does not cross. A doubt never counts as
+   "nothing". Each answer is good for one push. The next push asks again.
 3. **Ask everything that can say no:** may this device get them, is it linked, can they be read, can the input be taken,
    is a modifier held.
-4. **End the drag at home:** is the button still held? Escape. Wait until the drag **is seen to have ended**. Is the
-   button still held? Only then the pointer crosses. If the end is not seen, it stays at home and nothing is sent.
+4. **End the drag at home:** is the button still held? Escape. Wait until the drag **is seen to have ended**. Was the
+   button held all the time? Only then the pointer crosses. If the end is not seen, it stays at home and nothing is sent.
+   **Any press or release of the left button since the first question ends it:** nothing crosses, and the list is
+   forgotten. To ask only "is it held now?" is not enough: let go and pressed again, that was a drop. GNOME cannot be asked
+   for the button at all; what takes its place is under "GNOME".
 5. **Carry** the list of paths. The other computer does not hear of the held button: it would click there, and a held
    button blocks the way back.
 6. **On the release:** `Files::send`, once. It checks the paths again.
@@ -63,6 +68,10 @@ an answer to an older drag is thrown away. `Crossing` says once that the push is
 it, or its rest of 250 ms after `Cross` would hold the drag back. `kvm` does not import `files`: `daemon.rs` gives it two
 functions, "may these go to this device?" (a new `Files::check`, which also opens the first file, because on a Mac
 only that brings the question of the system) and "send them".
+
+**Nothing of this may stop the daemon.** The questions about the drag and `Files::check` run outside its loop, one at a
+time, 300 ms at most together (a first guess): opening a file can wait for the user's answer to macOS, and a pasteboard was seen that
+did not answer for 12 s. A late answer is thrown away: no Escape, no crossing. While one still hangs, no other is asked.
 
 ## macOS
 
@@ -98,10 +107,16 @@ Three things for the code:
   looks like "nothing". So the picture is asked first, and the count is read at the press, not at the first motion.
 
 **The order:**
-1. Is the button held, and is there a picture of a drag? Its owner is the program that gets the Escape.
-2. The list, and all that can say no.
-3. Escape to that owner, without flags. The pointer stays at the edge.
-4. Wait for the sign, 1 s at most. Is the button still held? Only then it crosses. Else it stays at home and nothing is sent.
+1. Is the button held, and is there a picture of a drag? **It is a drag of files only if all windows at that level have
+   one owner, not us, and the count differs from the one at the press.** A tool for screenshots may have a window there, too, and
+   the pasteboard may still hold the files of an older drag. The owner is the program that gets the Escape.
+2. The list, only the type for addresses of files and never a text, and all that can say no.
+3. Owner and count once more: the same as in 1? Else no Escape is sent, and it does not cross.
+4. Escape to that owner, without flags. We do not hold the pointer. If it leaves the edge before the sign, it stays at home and
+   nothing is sent.
+5. Wait for the sign, 1 s at most. Was the button held all the time? Only then it crosses. Else it stays at home and nothing is sent.
+6. While the capture starts, no release is reported. So ask for the button once more after `start()`. If it is up, or
+   `start()` or the link fails, go home and forget the list.
 
 **The other way, not needed now:** a nearly transparent window of our own at the edge takes the drop. It worked in 50 of 50, and
 the drag was over 0.17 s after showing it (0.12 to 0.42) instead of 0.60 s. But it needs a helper with AppKit, and we must post a
@@ -148,7 +163,9 @@ So the order is:
 3. Escape.
 4. Ask for the list until Mutter refuses it, 100 ms at most. **Not refused, or our capture saw the Escape: the pointer stays
    at home and nothing is sent.**
-5. Cross with the next motion that reaches the edge.
+5. Cross with the next motion that reaches the edge, **within 500 ms after the refusal, and only if Mutter refuses again
+   there**. Else the list is forgotten: Mutter refuses after an ordinary drop, too, and the old list would cross with whatever is
+   dragged next.
 
 Never `Disable` and `Enable`. Today's library always gives back 1 pixel inside, so this needs our own capture (#59).
 
@@ -195,11 +212,15 @@ Each is one PR and usable by itself. The numbers are changed lines without tests
 - `kvm/carry.rs` (new), `kvm/mod.rs`, `kvm/sending.rs`: as above. `files/send.rs`: `Files::check`. `daemon.rs`, `features.rs`,
   `Cargo.toml` (`drag`, and the pasteboard feature of `objc2-app-kit`, which is there).
 - `kvm/capture.rs`, `kvm/macos_capture.rs`: "a drag pushes", "end it", "it has ended". `why_not` is asked before Escape.
-- `kvm/mac_core.rs`: at home the tap also gets the press of the left button, only while a neighbour takes files. Still no key is
-  seen at home, and what was clicked is not known. The thread of the tap reads `changeCount` at the press, in place, without waking the daemon.
-  No picture and the same count at the edge: nothing is dragged.
+- `kvm/mac_core.rs`: while a neighbour takes files, the tap at home also gets press, release and motion with the left button, only
+  to look. Today it gets only motion without a button, so it would not see a drag push. Still no key is seen at home, and
+  what was clicked is not known. The thread of the tap reads `changeCount` at the press, outside the lock of `Core` and without
+  waking the daemon. If that fails, this drag does not cross. No picture at the edge: it stays at home, as today with a held button. If the count
+  has changed, the next push asks again.
 - `kvm/mac_drag.rs` (new): the count, the file URLs (Finder's `/.file/id=` form becomes a path), Escape without modifier
   flags and with our mark, only to the owner of the picture; the button; the sign of A5, which must hold for 50 ms.
+- 50 ms, 300 ms, 1 s and the wait for a late picture come from simulated input. They are constants in one place, and each try logs its
+  times, without names. The test by hand sets them before the switch is offered.
 - Why a drag did not cross, or was refused at the drop: in `lastEnd`, which the window shows already. New words in
   `words.rs`, the test list in `answers.rs` and `06-window.md`: `too_many`, `drag_keys`, `drag_no_end`, `drag_no_file`. The
   others are there (`is_folder`, `cannot_read`, `peer_refused`). The switch in the window.
@@ -212,7 +233,7 @@ about 95 MB until the user logs out. Without it nothing can be read, so nothing 
 gone, and here a refusal is what we wait for. So the connection and its window stay until the last question is answered, also when the
 push ends, the feature is turned off or the daemon stops; for a killed daemon `SetCloseDownMode(RETAIN_TEMPORARY)`, as in
 `wayland_held.rs` and `clipboard/x11.rs`, and at most 8 questions at a time. Use what is there, do not write it a third time.
-`kvm/sending.rs`: the first report of a push asks, then the order under "GNOME". Escape is an `InjectOp` of ours. One new word, `drag_needs_control`.
+`kvm/sending.rs`: the first report of a push asks for `TARGETS` only; `text/uri-list` is read when the push is complete. Then the order under "GNOME". Escape is an `InjectOp` of ours. One new word, `drag_needs_control`.
 
 **Part 3: the other computer says what happens (about 200).** Linux: one pop-up when files come in; the same one changes when
 they have arrived, or says why not. "Show in folder" asks `org.freedesktop.FileManager1`. It needs `icon`, which has the code
@@ -243,12 +264,13 @@ computer, or within 10 s after, counts as the drop.
   drag either. The answer of `allow <device> drag` says that `control` is missing, and the window shows the same.
 - So the rule "what a feature needs is in the same section" stays, and its test, too.
 - Devices with `files` and `control` do not get it by themselves. The window offers it once.
-- The administrator can lock it. Off: the tap at home sees no presses, and there is no X11 connection.
-- Documents: `docs/protocol.md`, `docs/architecture.md` (the tap sees that the button is pressed, the X11 connection), `docs/features.md`, wiki.
+- The administrator can lock it. Off: the tap at home sees no button, as today, and there is no X11 connection.
+- Documents: `docs/protocol.md`, `docs/architecture.md` (the tap sees the left button and motion with it, the X11 connection), `docs/features.md`, wiki.
 
 ## Budgets
 
-- At rest: no thread, timer or wake-up more. On a Mac the thread of the tap wakes once for each press of the button. Elsewhere nothing.
+- At rest: no thread, timer or wake-up more. On a Mac the thread of the tap wakes also for the left button, as it does for each motion today, and reads the
+  count at the press. The daemon is not woken. Elsewhere nothing.
 - GNOME: a push without files costs one question, and the bare pointer crosses no later: the push takes longer.
 - Looking for the end of a drag: only after Escape, for 1 s at most.
 - At most 2 MiB for 10 000 paths, given back at the drop. `deskweaved`: at most 25 KiB more for each part.
@@ -257,10 +279,10 @@ computer, or within 10 s after, counts as the drop.
 
 | Part | By automation |
 |---|---|
-| 1, pure | Every row of the table of obstacles. A press before the release sends nothing; one drop sends once; the release of another button is no drop. The held button and Escape never reach the other side. An answer that comes after the drag. The button let go before, during and after Escape. No sign of the end. A picture that is gone for 10 ms and comes back. A changed count without a picture. Each modifier. Emergency keys, Scroll Lock and a lost link while carrying. A second drop while 16 transfers wait. The 250 ms after `Cross` |
+| 1, pure | Every row of the table of obstacles. A press before the release sends nothing; one drop sends once; the release of another button is no drop. The held button and Escape never reach the other side. An answer that comes after the drag. The button let go before, during and after Escape. No sign of the end. A picture that is gone for 10 ms and comes back. A changed count without a picture. Let go and pressed again before the sign. A foreign window at the level of the picture with an old list. Another owner just before Escape. The pointer leaves the edge during the wait. A pasteboard that hangs: the daemon goes on. The link lost between Escape and the sign. The button let go while the capture starts. Each modifier. Emergency keys, Scroll Lock and a lost link while carrying. A second drop while 16 transfers wait. The 250 ms after `Cross` |
 | 1, switch | `allow files` grants neither `files-drag` nor `kvm-send`; `allow drag` grants no `kvm-send`, and nothing to a phone |
 | 1, GitHub's Mac | The Swift program drags a file and a folder to a test peer: the bytes arrive, the original stays, its drag ended without a drop, no other program got the Escape. Coming home, and `kill -9` while carrying: nothing is moved |
-| 2, pure | The order, Escape that comes back to us, no answer, a list over 4 MiB |
+| 2, pure | The order, Escape that comes back to us, an ordinary drop just before the refusal and then a dragged window, no answer, a list over 4 MiB |
 | 2, real | GNOME Shell without a screen: 1 file, 10 000 files, a text, a window, no drag, an old selection of an X11 program (a bare push crosses, no Escape is sent), a slow source. The dialog of the portal cannot be answered there, so the whole way is tried by hand |
 | 3 | A fake notification service: the texts, one pop-up only, nothing from a device that does not drive us, 100 drops in a second |
 
