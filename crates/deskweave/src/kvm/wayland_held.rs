@@ -300,6 +300,16 @@ async fn strip(
     // Not with a button held in an X11 program: that would see the pointer move. Nor does it matter
     // then, as the program keeps the pointer.
     let aside = aside(old, &strips, &monitors).filter(|_| u16::from(pointer.mask) & buttons() == 0);
+    if aside.is_some() && pointer.child != x11rb::NONE {
+        let under = conn.get_window_attributes(pointer.child).map_err(text)?;
+        answered(&conn, &socket, window).await?;
+        // GNOME has windows of its own there that only take input. In all others XWayland knows the
+        // buttons. If such a program hides the cursor, another place would even make XWayland hold
+        // on to the real pointer, and it could not leave the edge any more.
+        if under.reply().map_err(text)?.class == WindowClass::INPUT_OUTPUT {
+            return Ok(Home::Free);
+        }
+    }
 
     let mut depths = screen.allowed_depths.iter().filter(|d| d.depth == 32);
     let visual = depths.next().and_then(|d| {
@@ -310,41 +320,26 @@ async fn strip(
     let colors = conn.generate_id().map_err(text)?;
     conn.create_colormap(ColormapAlloc::NONE, colors, screen.root, visual)
         .map_err(text)?;
+    if let Some((x, y)) = aside {
+        let (x, y) = (x.try_into().map_err(text)?, y.try_into().map_err(text)?);
+        conn.warp_pointer(x11rb::NONE, screen.root, 0, 0, 0, 0, x, y)
+            .map_err(text)?;
+    }
     let aux = CreateWindowAux::new()
         .override_redirect(1)
         .background_pixel(0)
         .border_pixel(0)
-        .colormap(colors);
+        .colormap(colors)
+        .event_mask(EventMask::ENTER_WINDOW);
     let (class, root) = (WindowClass::INPUT_OUTPUT, screen.root);
-    let show = |s: &ScreenRect, aux: &CreateWindowAux| {
+    for s in &strips {
         let id = conn.generate_id().map_err(text)?;
         let (x, y) = (s.x.try_into().map_err(text)?, s.y.try_into().map_err(text)?);
         let (w, h) = (s.width.try_into(), s.height.try_into());
         let (w, h) = (w.map_err(text)?, h.map_err(text)?);
-        conn.create_window(32, id, root, x, y, w, h, 0, class, visual, aux)
+        conn.create_window(32, id, root, x, y, w, h, 0, class, visual, &aux)
             .map_err(text)?;
         conn.map_window(id).map_err(text)?;
-        Ok::<_, String>((x, y))
-    };
-    if let Some((x, y)) = aside {
-        // A window of ours is there first. In a program that hides the cursor XWayland would hold
-        // on to the real pointer, and it could not leave the edge any more.
-        let (width, height) = (1, 1);
-        let (x, y) = show(
-            &ScreenRect {
-                x,
-                y,
-                width,
-                height,
-            },
-            &aux,
-        )?;
-        conn.warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, x, y)
-            .map_err(text)?;
-    }
-    let aux = aux.event_mask(EventMask::ENTER_WINDOW);
-    for s in &strips {
-        show(s, &aux)?;
     }
     conn.flush().map_err(text)?;
     Ok(Home::NotEntered(Box::pin(async move {

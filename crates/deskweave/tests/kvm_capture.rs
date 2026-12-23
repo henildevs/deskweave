@@ -1277,11 +1277,16 @@ fn held_4_the_pointer_gets_into_the_strip_only_without_a_button() {
     assert!(matches!(ask(Edge::Right), Home::Free));
     gnome(b"50.1");
 
+    let (w, h) = (WIDTH - 1, HEIGHT - 1);
+    // Over the window of an X11 program XWayland knows the buttons, so nothing is shown.
+    screen.put_pointer(w, 0);
+    assert!(matches!(ask(Edge::Right), Home::Free));
+    conn.unmap_window(screen.pointer().child).expect("unmap");
+
     // Whoever takes a press keeps the pointer until the button is let go.
     let presses = xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::BUTTON_PRESS);
     conn.change_window_attributes(screen.root, &presses)
         .expect("attributes");
-    let (w, h) = (WIDTH - 1, HEIGHT - 1);
     for (edge, x, y) in [
         (Edge::Left, 0, h),
         (Edge::Right, w, 0),

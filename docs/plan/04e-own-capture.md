@@ -70,9 +70,10 @@ A trap: XWayland says "entered" at once from the *old* place of the pointer. Wit
 in the middle of the desktop. So if that old place is within 40 pixels of any strip:
 
 - A button is held in an X11 program: nothing is moved, or the program would see it. It keeps the pointer, so nothing "enters".
-- Else XWayland is told another place, the middle of a screen. This moves nothing on the screen. A window of ours, one pixel wide, is
-  put there first. Without it, an X11 program that hides the cursor, a film or a game over the whole screen, made XWayland hold on
-  to the real pointer, and it could not leave the edge any more: seen on GNOME 46 and 50.
+- It is over the window of an X11 program: XWayland knows the buttons there, so no strip is needed. With another place, a program that
+  hides the cursor, a film or a game over the whole screen, made XWayland hold on to the real pointer, and it could not leave
+  the edge any more: seen on GNOME 46 and 50.
+- Else XWayland is told another place, the middle of a screen. This moves nothing on the screen.
 
 **The whole program, with a second one as the other computer.** Seven kinds of drag (file, text, window, marking, scroll bar, and
 marking and a file in X11 programs), the button let go early (0.08 s at the edge) and late (0.6 s), 10 rounds each, while the hand
