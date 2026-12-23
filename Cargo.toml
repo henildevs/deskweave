@@ -51,19 +51,20 @@ opt-level = 1
 [profile.interop.package]
 "*".opt-level = 1
 
-# What draws the window in its tests, and writes the pictures: four times faster, for a few seconds more to
-# build. Not all libraries: that takes minutes to build and is no faster.
-[profile.dev.package]
-i-slint-renderer-software.opt-level = 1
-tiny-skia.opt-level = 1
-zeno.opt-level = 1
-png.opt-level = 1
-fdeflate.opt-level = 1
-miniz_oxide.opt-level = 1
-crc32fast.opt-level = 1
-simd-adler32.opt-level = 1
-i-slint-core.opt-level = 1
+# For the tests of the window: they draw hundreds of pictures. Optimised like this they need 40 % of the time.
+# The libraries take three minutes to build, once: then they are in the cache. Nobody steps through them.
+[profile.drawn]
+inherits = "dev"
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.drawn.package]
+"*".debug = false
+i-slint-core.opt-level = 2
+i-slint-renderer-software.opt-level = 2
 
 # Without its word lists, which are 3 MB. Only the window uses it. See vendor/icu_segmenter_data/README.md.
+# From a commit and not by its path: Cargo goes by the time of a file, and after each checkout all are new.
+# So GitHub built Slint again every time.
 [patch.crates-io]
-icu_segmenter_data = { path = "vendor/icu_segmenter_data" }
+icu_segmenter_data = { git = "https://github.com/henildevs/deskweave", rev = "f153d52ea6b26c847a3c6b4b19b730900a198bc2" }

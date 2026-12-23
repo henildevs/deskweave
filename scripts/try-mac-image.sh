@@ -35,7 +35,7 @@ opens() {
   for name in RUNTIME_DIR CONFIG_DIR DATA_DIR DISCOVERY_TARGETS UDP_PORT MDNS_PORT; do
     args+=(--env "DESKWEAVE_$name=$(printenv "DESKWEAVE_$name")")
   done
-  limit 60 open -n "${args[@]}" "$1"
+  limit 60 open -n "${args[@]}" "$1" || no "macOS does not open $1"
 }
 # within <seconds> <what> <command>...
 within() {
@@ -58,6 +58,10 @@ volume=$(sed -n 's,.*<string>\(/Volumes/.*\)</string>.*,\1,p' "$tmp/attached")
 apps=("$volume"/*.app)
 [ ${#apps[@]} = 1 ] && [ -d "${apps[0]}" ] || no "not one app in the image"
 
+signed() { codesign --verify --deep --strict --all-architectures "$1" || no "the signature is broken"; }
+# Before the start: macOS answers a broken one with a question on the screen, and waits.
+signed "${apps[0]}"
+
 echo "From the image: a window, and no daemon."
 opens "${apps[0]}"
 within 30 "the window from the image" runs -ui
@@ -74,13 +78,13 @@ app="$tmp/Applications/$(basename "${apps[0]}")"
 ditto "${apps[0]}" "$app"
 limit 60 hdiutil detach -quiet "$volume" || limit 60 hdiutil detach -quiet -force "$volume" || no "the image does not close"
 volume=""
-codesign --verify --deep --strict --all-architectures "$app" || no "the signature is broken"
+signed "$app"
 for program in deskweave deskweaved deskweave-ui; do
   its=$(lipo -archs "$app/Contents/MacOS/$program" | xargs -n 1 | sort | xargs)
   [ "$its" = "$kinds" ] || no "$program is for \"$its\", not for \"$kinds\""
   for kind in $kinds; do
-    signed=$(codesign -dv --arch "$kind" "$app/Contents/MacOS/$program" 2>&1)
-    grep -q '^CodeDirectory .*flags=.*(adhoc,runtime)' <<< "$signed" || no "$program for $kind has no hardened runtime"
+    says=$(codesign -dv --arch "$kind" "$app/Contents/MacOS/$program" 2>&1)
+    grep -q '^CodeDirectory .*flags=.*(adhoc,runtime)' <<< "$says" || no "$program for $kind has no hardened runtime"
     # No Mac at GitHub is that old, so nobody would notice.
     oldest=$(vtool -arch "$kind" -show-build "$app/Contents/MacOS/$program" | awk '$1 == "minos" || $1 == "version" { print $2; exit }')
     if [ -z "$oldest" ] || ! printf '%s\n' "$oldest" 13.0 | sort -V -C; then no "$program for $kind needs macOS \"$oldest\""; fi
