@@ -130,12 +130,19 @@ fn errno() -> *mut c_int {
     return unsafe { libc::__error() };
 }
 
+/// Not with the program `mkfifo`: until a new program runs, it holds the locks of all other tests.
+#[cfg(test)]
+pub fn make_pipe(path: &Path) {
+    let path = CString::new(path.as_os_str().as_encoded_bytes()).expect("no zero byte");
+    // SAFETY: `path` ends with a zero byte.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::symlink;
-    use std::process::Command;
 
     #[test]
     fn a_folder_and_what_is_in_it() {
@@ -146,8 +153,7 @@ mod tests {
         fs::write(at(".file"), b"123").expect("write");
         symlink("/etc", at("link")).expect("link");
         symlink(at(".file"), at("link to a file")).expect("link");
-        let made = Command::new("mkfifo").arg(at("pipe")).status();
-        assert!(made.expect("mkfifo").success());
+        make_pipe(&at("pipe"));
 
         let mut dir = Dir::open(tmp.path()).expect("open");
         let mut all = Vec::new();

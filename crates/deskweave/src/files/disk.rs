@@ -988,8 +988,19 @@ mod tests {
         sweep(tmp.path()).expect("sweep");
         assert!(path.exists());
         drop(file);
-        sweep(tmp.path()).expect("sweep");
-        assert!(!path.exists());
+        sweep_until_gone(&path);
+    }
+
+    /// A program that another test starts holds our locks until it runs.
+    fn sweep_until_gone(path: &Path) {
+        for _ in 0..200 {
+            sweep(path.parent().expect("a parent")).expect("sweep");
+            if !path.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("it stays");
     }
 
     #[test]
@@ -1143,10 +1154,7 @@ mod tests {
         std::os::unix::fs::symlink("/etc", t.at("out/etc")).expect("link");
         std::os::unix::fs::symlink("..", t.at("out/a/up")).expect("link");
         std::os::unix::fs::symlink("empty", t.at("out/also empty")).expect("link");
-        let pipe = std::process::Command::new("mkfifo")
-            .arg(t.at("out/pipe"))
-            .status();
-        assert!(pipe.expect("mkfifo").success());
+        crate::files::dir::make_pipe(&t.at("out/pipe"));
         t.write("out/.deskweave-0123456789abcdef.part/x", b"1");
 
         let counted = count_all(&mut t.walk()).expect("count");
@@ -1240,10 +1248,7 @@ mod tests {
         t.write("secret/file", b"secret");
         std::os::unix::fs::symlink(t.at("secret"), t.at("out/sub")).expect("link");
         std::os::unix::fs::symlink(t.at("secret/file"), t.at("out/file")).expect("link");
-        let pipe = std::process::Command::new("mkfifo")
-            .arg(t.at("out/pipe"))
-            .status();
-        assert!(pipe.expect("mkfifo").success());
+        crate::files::dir::make_pipe(&t.at("out/pipe"));
         let (mut walk, mut buffer) = (t.walk(), Vec::new());
         for (name, kind) in [(c"sub", Kind::Folder), (c"file", Kind::File(6))] {
             let e = walk.add(name, kind, Some(&mut buffer)).expect_err("a link");
@@ -1476,8 +1481,8 @@ mod tests {
             let dir = File::open(path).expect("open");
             dir.set_modified(old).expect("set time");
         }
-        sweep(&t.at("in")).expect("sweep");
-        assert!(running.exists() && !crashed.exists());
+        sweep_until_gone(&crashed);
+        assert!(running.exists());
     }
 
     #[test]

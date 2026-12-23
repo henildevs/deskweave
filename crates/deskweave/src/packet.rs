@@ -503,6 +503,10 @@ mod tests {
 
         let decoded = decode(&wire).expect("decode packet");
         assert_eq!(decoded.payload_size, Some(98));
+        for (size, sent) in [(None, Some(-1)), (Some(0), Some(0)), (Some(u64::MAX), None)] {
+            file_pkt.with_payload_info(size, 1739);
+            assert_eq!(file_pkt.payload_size, sent, "{size:?}");
+        }
         assert_eq!(decoded.payload_port(), Some(1739));
 
         let neg = decode(
