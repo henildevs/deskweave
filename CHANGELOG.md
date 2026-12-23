@@ -14,7 +14,7 @@ own network: there is no account and no server.
 - Copy text or a picture on one computer, and paste it on the other. What a password manager marks as secret stays
   where it is.
 - Send files and whole folders, by a button or by dropping them on the device in the window.
-  From a Mac, and from Linux with GNOME 46 to 50, you can also drag them over the edge of the screen, once you have
+  From a Mac, and from Linux with GNOME 46, 48, 49 or 50, you can also drag them over the edge of the screen, once you have
   turned that on for the device. A
   computer with Linux then says where they are, and shows them in their folder.
 - With an Android phone, through the free app KDE Connect: see its notifications on your computer and answer

@@ -14,7 +14,7 @@ deskweave feature off files                     # no device may use it any more
 |---|---|---|
 | `clipboard` | share copied text and images, both ways | all |
 | `files` | send it files, folders and links, and receive them | all |
-| `drag` | send it files by dragging them over the edge (from a Mac, or from Linux with GNOME 46 to 50) | computers |
+| `drag` | send it files by dragging them over the edge (from a Mac, or from Linux with GNOME 46, 48, 49 or 50) | computers |
 | `control` | use this mouse and keyboard on it | computers |
 | `be-controlled` | let it control the mouse and keyboard **here** | computers |
 | `notifications` | show its notifications here | phones |
@@ -249,7 +249,7 @@ the owner or administrator of the computer can allow `deskweaved`. After that, t
 
 ## Dragging files over the edge
 
-From a Mac, or from Linux with GNOME 46 to 50, to any computer with Weave. On the computer with the files:
+From a Mac, or from Linux with GNOME 46, 48, 49 or 50, to any computer with Weave. On the computer with the files:
 `deskweave allow <device> control drag`, and give the other computer its place. On the other one, the first needs
 `be-controlled` and `files`. The window offers it once, right after connecting, and later as a switch on the page of the device.
 
@@ -260,7 +260,7 @@ about a second at the edge, because the drag has to end there first.
 On GNOME, Weave ends the drag by pressing Esc, with what lets another computer control this one. So
 `be-controlled` must be allowed there, too, for at least one device; else the window says so. The pointer jumps back a
 little at the edge, that belongs to it. It does not work with files out of a program that runs under XWayland. XWayland itself has to run:
-GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops, dragged files stay
+GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops and on GNOME 47, dragged files stay
 where they are.
 
 If the other computer has Linux, a pop-up there says what happens, as long as the [icon](#the-icon-in-the-panel-linux)
