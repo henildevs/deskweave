@@ -197,7 +197,7 @@ pub const WORDS: &[Word] = &[
         features: &[FILES_RECEIVE, FILES_SEND],
         not_for: &[],
     },
-    // It does not bring `control` along: nobody gets more than he allowed.
+    // It does not bring `control` along: nobody gets more than was allowed.
     Word {
         word: "drag",
         text: "send it files by dragging them over the edge",
