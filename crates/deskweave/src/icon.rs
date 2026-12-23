@@ -423,10 +423,9 @@ impl Icon {
 
     /// If no panel shows icons, the bus drops this.
     fn register(&mut self) {
-        let call = Message::method_call("/StatusNotifierWatcher", "RegisterStatusNotifierItem")
-            .and_then(|m| m.with_flags(Flags::NoReplyExpected))
-            .and_then(|m| m.with_flags(Flags::NoAutoStart))
-            .and_then(|m| m.destination(WATCHER)?.interface(WATCHER));
+        let path = "/StatusNotifierWatcher";
+        let call = call(WATCHER, path, WATCHER, "RegisterStatusNotifierItem")
+            .and_then(|m| m.with_flags(Flags::NoAutoStart));
         self.send(build(call, vec![self.name.clone().into()]));
     }
 
@@ -567,9 +566,7 @@ impl Icon {
 
     /// The file manager comes by itself if it does not run yet. Nobody waits for it.
     fn show_files(&mut self, files: Vec<String>, token: String) {
-        let call = Message::method_call(FILE_MANAGER_PATH, "ShowItems")
-            .and_then(|m| m.with_flags(Flags::NoReplyExpected))
-            .and_then(|m| m.destination(FILE_MANAGER)?.interface(FILE_MANAGER));
+        let call = call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, "ShowItems");
         self.send(build(call, vec![files.into(), token.into()]));
     }
 
@@ -577,9 +574,8 @@ impl Icon {
         if let Some(pop_up) = self.pop_ups[kind].as_mut().filter(|p| p.shown.is_none()) {
             pop_up.is_over = true;
         } else if let Some((id, service)) = self.pop_ups[kind].take().and_then(|p| p.shown) {
-            let close = Message::method_call(NOTIFICATIONS_PATH, "CloseNotification")
-                .and_then(|m| m.with_flags(Flags::NoReplyExpected))
-                .and_then(|m| m.destination(service)?.interface(NOTIFICATIONS));
+            let (path, name) = (NOTIFICATIONS_PATH, NOTIFICATIONS);
+            let close = call(&service, path, name, "CloseNotification");
             self.send(build(close, vec![id.into()]));
         }
     }
@@ -830,6 +826,17 @@ impl Icon {
         }
         Some(all)
     }
+}
+
+/// A call that nobody answers.
+fn call<'a>(
+    to: &'a str,
+    path: &'a str,
+    interface: &'a str,
+    member: &'a str,
+) -> zbus::Result<Builder<'a>> {
+    let call = Message::method_call(path, member)?.with_flags(Flags::NoReplyExpected)?;
+    call.destination(to)?.interface(interface)
 }
 
 /// All messages have the same type of body: each other type is a kilobyte of code or more.
