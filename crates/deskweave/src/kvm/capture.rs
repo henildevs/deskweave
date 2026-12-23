@@ -33,8 +33,8 @@ pub enum Captured {
     /// The input is home again. The button of [`Self::MissedRelease`] may be let go there.
     GiveRelease(u16),
     /// The same as [`Self::MissedRelease`], but the input was given back a moment ago. The pointer
-    /// must be moved out through this edge once more.
-    TakeAgain(Edge),
+    /// must be moved out through this edge once more, by so many pixels.
+    TakeAgain(Edge, f64),
     /// The input is no longer ours, for this reason.
     Lost(Reason),
     /// The capture ended, and cannot be used any more.

@@ -4,7 +4,9 @@
 //! pressed before the pointer came to the edge. Two things can be asked through XWayland:
 //! it knows the buttons that are held in X11 programs, and GNOME offers what is dragged out of any
 //! other program as `XdndSelection`, and refuses it when nothing is dragged.
-//! What stays unknown: a window that is moved, and marking text, in Wayland programs.
+//! A window that is moved, and marking text, in Wayland programs shows in neither. There a strip
+//! tells: a see-through X11 window along the edge. A window can only be entered by a pointer that
+//! nobody holds, so with a button held the pointer does not get in.
 //!
 //! XWayland is only asked if it runs already: it takes about 95 MB, and GNOME keeps it until logout.
 //! While it is asked, the mouse and the keyboard are ours, so nothing here may block: a program can
@@ -14,6 +16,7 @@ use std::io::ErrorKind::WouldBlock;
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream as StdStream;
+use std::pin::Pin;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
@@ -21,13 +24,17 @@ use tokio::net::UnixStream;
 use tokio::sync::Semaphore;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
+use x11rb::protocol::randr::{ConnectionExt as _, MonitorInfo};
 use x11rb::protocol::sync::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    AtomEnum, CloseDown, ConnectionExt, CreateWindowAux, EventMask, KeyButMask, PropMode, Window,
-    WindowClass,
+    AtomEnum, CloseDown, ColormapAlloc, ConnectionExt, CreateWindowAux, EventMask, KeyButMask,
+    PropMode, QueryPointerReply, Screen, VisualClass, Window, WindowClass,
 };
 use x11rb::reexports::x11rb_protocol::{connect::Connect, parse_display::parse_display, xauth};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
+
+use super::crossing::outer_edges;
+use super::receiver::{Edge, ScreenRect};
 
 /// For all of it: to connect, to ask, and to get the answers. That takes 1 to 2 ms.
 pub const LIMIT: Duration = Duration::from_millis(50);
@@ -44,30 +51,69 @@ static PLACES: Semaphore = Semaphore::const_new(8);
 /// drag it gets each motion, until the pointer is at the edge.
 const FRESH: Duration = Duration::from_secs(2);
 
+/// How thick a strip is. The pointer is given back 1 pixel inside the edge, and with the largest
+/// scale of GNOME that can be 3 pixels of an X11 window.
+const THICK: i32 = 6;
+/// The pointer gets into a strip with the next picture or two, or not at all. What takes longer
+/// counts as held, and the caller sees the pointer get in later.
+const ENTER: Duration = Duration::from_millis(35);
+/// So far from every strip is the place where XWayland believes the pointer to be.
+const AWAY: i32 = 40;
+/// The versions of Mutter on which the strip was tried. On 51 the pointer gets in only after the
+/// input was given back, and some drags of a window hang then.
+const TRIED: [&str; 5] = ["46", "47", "48", "49", "50"];
+
+/// Ends with `true` when the pointer got into the strip: from then on no button is held. With
+/// `false` when XWayland has ended. The strip is there for as long as this is.
+pub type Entered = Pin<Box<dyn Future<Output = bool> + Send>>;
+
+/// Whether something is held at home.
+pub enum Home {
+    Free,
+    /// Free, and it was the strip that said so.
+    Entered,
+    Held,
+    /// Nothing else says so, but the pointer did not get into the strip.
+    NotEntered(Entered),
+}
+
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// `display`: the place of `DISPLAY`. An error if there is no answer within `limit`.
-pub async fn held_at_home(display: Option<&str>, limit: Duration) -> Result<bool, String> {
+/// `display`: the place of `DISPLAY`. `edge`: where a strip may be shown. An error if there is no
+/// answer within `limit`; a strip takes [`ENTER`] more.
+pub async fn held_at_home(
+    display: Option<&str>,
+    edge: Option<Edge>,
+    limit: Duration,
+) -> Result<Home, String> {
     let Ok(display) = parse_display(display) else {
-        return Ok(false);
+        return Ok(Home::Free);
     };
     let (number, screen) = (display.display, usize::from(display.screen));
     let sockets = std::fs::read_to_string("/proc/net/unix").map_err(text)?;
     if !runs(&sockets, number) {
-        return Ok(false);
+        return Ok(Home::Free);
     }
     let place = PLACES.try_acquire().map_err(text)?;
     // On its own: whoever gives up, here or by dropping this, does not end the question.
     let ask = tokio::spawn(async move {
         let _place = place;
-        tokio::time::timeout(LATE, ask(number, screen)).await
+        tokio::time::timeout(LATE, ask(number, screen, edge)).await
     });
-    match tokio::time::timeout(limit, ask).await {
-        Ok(Ok(Ok(held))) => held,
-        _ => Err("no answer in time".to_owned()),
-    }
+    let home = match tokio::time::timeout(limit, ask).await {
+        Ok(Ok(Ok(home))) => home?,
+        _ => return Err("no answer in time".to_owned()),
+    };
+    let Home::NotEntered(mut entered) = home else {
+        return Ok(home);
+    };
+    Ok(match tokio::time::timeout(ENTER, &mut entered).await {
+        Ok(true) => Home::Entered,
+        Ok(false) => return Err("it has ended".to_owned()),
+        Err(_) => Home::NotEntered(entered),
+    })
 }
 
 /// Whether a program is connected to the X server. GNOME itself listens before it starts XWayland,
@@ -138,9 +184,10 @@ async fn answered(
     }
 }
 
-async fn ask(number: u16, screen: usize) -> Result<bool, String> {
+async fn ask(number: u16, screen: usize, edge: Option<Edge>) -> Result<Home, String> {
     let (conn, socket) = connect(number).await?;
-    let root = conn.setup().roots.get(screen).ok_or("no screen")?.root;
+    let screen = conn.setup().roots.get(screen).ok_or("no screen")?.clone();
+    let root = screen.root;
     // Never shown. Answers come to it.
     let window = conn.generate_id().map_err(text)?;
     let aux = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
@@ -153,14 +200,18 @@ async fn ask(number: u16, screen: usize) -> Result<bool, String> {
     let selection = atom("XdndSelection")?;
     let targets = atom("TARGETS")?;
     let check = atom("_NET_SUPPORTING_WM_CHECK")?;
+    let version = atom("_MUTTER_VERSION")?;
     let pointer = conn.query_pointer(root).map_err(text)?;
     answered(&conn, &socket, window).await?;
     let selection = selection.reply().map_err(text)?.atom;
     let targets = targets.reply().map_err(text)?.atom;
     let check = check.reply().map_err(text)?.atom;
-    let mask = u16::from(pointer.reply().map_err(text)?.mask);
-    if mask & buttons() != 0 && idle(&conn, &socket, window).await? < FRESH.as_millis() {
-        return Ok(true);
+    let version = version.reply().map_err(text)?.atom;
+    let pointer = pointer.reply().map_err(text)?;
+    if u16::from(pointer.mask) & buttons() != 0
+        && idle(&conn, &socket, window).await? < FRESH.as_millis()
+    {
+        return Ok(Home::Held);
     }
 
     let owner = conn.get_selection_owner(selection).map_err(text)?;
@@ -173,8 +224,20 @@ async fn ask(number: u16, screen: usize) -> Result<bool, String> {
     // A program that owns it has the button, if it drags: that was the first question. Some may
     // keep it for long after. Only the desktop itself can answer for the others.
     let ids = conn.setup().resource_id_mask;
-    if owner == x11rb::NONE || !check.is_some_and(|check| same_client(check, owner, ids)) {
-        return Ok(false);
+    let Some(check) = check.filter(|check| *check != x11rb::NONE) else {
+        return Ok(Home::Free);
+    };
+    if !same_client(check, owner, ids) {
+        return strip(
+            conn,
+            socket,
+            &screen,
+            window,
+            (check, version),
+            edge,
+            &pointer,
+        )
+        .await;
     }
     // GNOME Shell 46 ends, and the whole session with it, if it refuses this and our window is gone
     // by then. So the window stays until there is an answer, even if this program is killed now. It
@@ -193,11 +256,144 @@ async fn ask(number: u16, screen: usize) -> Result<bool, String> {
                     .map_err(text)?;
                 // The server skips what it has not read when the connection ends.
                 answered(&conn, &socket, window).await?;
-                return Ok(e.property != x11rb::NONE);
+                if e.property != x11rb::NONE {
+                    return Ok(Home::Held);
+                }
+                let check = (check, version);
+                return strip(conn, socket, &screen, window, check, edge, &pointer).await;
             }
         }
         more(&socket).await?;
     }
+}
+
+/// Shows the strip, if this desktop was tried and an edge is given.
+async fn strip(
+    conn: RustConnection,
+    socket: UnixStream,
+    screen: &Screen,
+    window: Window,
+    (check, version): (Window, u32),
+    edge: Option<Edge>,
+    pointer: &QueryPointerReply,
+) -> Result<Home, String> {
+    let Some(edge) = edge else {
+        return Ok(Home::Free);
+    };
+    let version = conn.get_property(false, check, version, AtomEnum::ANY, 0, 8);
+    let version = version.map_err(text)?;
+    let monitors = conn.randr_get_monitors(screen.root, true).map_err(text)?;
+    answered(&conn, &socket, window).await?;
+    if !tried(&version.reply().map_err(text)?.value) {
+        return Ok(Home::Free);
+    }
+    let rect = |m: MonitorInfo| ScreenRect {
+        x: m.x.into(),
+        y: m.y.into(),
+        width: m.width.into(),
+        height: m.height.into(),
+    };
+    let monitors = monitors.reply().map_err(text)?.monitors;
+    let monitors: Vec<_> = monitors.into_iter().map(rect).collect();
+    let strips = strips(&monitors, edge);
+    let old = (pointer.root_x.into(), pointer.root_y.into());
+    // Not with a button held in an X11 program: that would see the pointer move. Nor does it matter
+    // then, as the program keeps the pointer.
+    let aside = aside(old, &strips, &monitors).filter(|_| u16::from(pointer.mask) & buttons() == 0);
+
+    let mut depths = screen.allowed_depths.iter().filter(|d| d.depth == 32);
+    let visual = depths.next().and_then(|d| {
+        let mut visuals = d.visuals.iter();
+        visuals.find(|v| v.class == VisualClass::TRUE_COLOR)
+    });
+    let visual = visual.ok_or("no see-through windows")?.visual_id;
+    let colors = conn.generate_id().map_err(text)?;
+    conn.create_colormap(ColormapAlloc::NONE, colors, screen.root, visual)
+        .map_err(text)?;
+    if let Some((x, y)) = aside {
+        let (x, y) = (x.try_into().map_err(text)?, y.try_into().map_err(text)?);
+        // Counted from our own window, which is never shown. Counted from the root, XWayland would hold
+        // on to the real pointer if a program hides the cursor, and it could not leave the edge.
+        conn.warp_pointer(x11rb::NONE, window, 0, 0, 0, 0, x, y)
+            .map_err(text)?;
+    }
+    let aux = CreateWindowAux::new()
+        .override_redirect(1)
+        .background_pixel(0)
+        .border_pixel(0)
+        .colormap(colors)
+        .event_mask(EventMask::ENTER_WINDOW);
+    let (class, root) = (WindowClass::INPUT_OUTPUT, screen.root);
+    for s in &strips {
+        let id = conn.generate_id().map_err(text)?;
+        let (x, y) = (s.x.try_into().map_err(text)?, s.y.try_into().map_err(text)?);
+        let (w, h) = (s.width.try_into(), s.height.try_into());
+        let (w, h) = (w.map_err(text)?, h.map_err(text)?);
+        conn.create_window(32, id, root, x, y, w, h, 0, class, visual, &aux)
+            .map_err(text)?;
+        conn.map_window(id).map_err(text)?;
+    }
+    conn.flush().map_err(text)?;
+    Ok(Home::NotEntered(Box::pin(async move {
+        let entered = entered(&conn, &socket).await;
+        entered
+            .inspect_err(|e| log::debug!("kvm: XWayland: {e}"))
+            .is_ok()
+    })))
+}
+
+async fn entered(conn: &RustConnection, socket: &UnixStream) -> Result<(), String> {
+    loop {
+        while let Some(event) = conn.poll_for_event().map_err(text)? {
+            // Any program can send one, and that has this bit.
+            if matches!(event, Event::EnterNotify(e) if e.response_type & 0x80 == 0) {
+                return Ok(());
+            }
+        }
+        more(socket).await?;
+    }
+}
+
+fn tried(version: &[u8]) -> bool {
+    let major = version.split(|b| *b == b'.').next();
+    major.is_some_and(|major| TRIED.iter().any(|tried| tried.as_bytes() == major))
+}
+
+/// One for each part of the edge where the desktop ends, inside of it.
+fn strips(monitors: &[ScreenRect], edge: Edge) -> Vec<ScreenRect> {
+    let mut strips = outer_edges(monitors, edge);
+    for s in &mut strips {
+        match edge {
+            Edge::Left => s.width = THICK as u32,
+            Edge::Top => s.height = THICK as u32,
+            Edge::Right => (s.x, s.width) = (s.x + 1 - THICK, THICK as u32),
+            Edge::Bottom => (s.y, s.height) = (s.y + 1 - THICK, THICK as u32),
+        }
+    }
+    strips
+}
+
+/// XWayland believes that the pointer is where an X11 window saw it last. In a strip it would say
+/// "entered" at once, so then it is told another place: the middle of a monitor. The pointer on the
+/// screen does not move.
+fn aside(old: (i32, i32), strips: &[ScreenRect], monitors: &[ScreenRect]) -> Option<(i32, i32)> {
+    let near = |at: i32, start: i32, len: u32| {
+        (start - AWAY..start + len.cast_signed() + AWAY).contains(&at)
+    };
+    let clear = |(x, y): &(i32, i32)| {
+        let mut strips = strips.iter();
+        !strips.any(|s| near(*x, s.x, s.width) && near(*y, s.y, s.height))
+    };
+    if clear(&old) {
+        return None;
+    }
+    let middle = |m: &ScreenRect| {
+        (
+            m.x + m.width.cast_signed() / 2,
+            m.y + m.height.cast_signed() / 2,
+        )
+    };
+    monitors.iter().map(middle).find(clear)
 }
 
 /// How many milliseconds ago XWayland got input.
@@ -255,6 +451,49 @@ mod tests {
         assert!(!runs(&waits, 0));
         assert!(runs(&waits, 10));
         assert!(runs(&line("03", "@/tmp/.X11-unix/X0"), 0));
+    }
+
+    #[test]
+    fn the_strip_is_only_for_tried_versions() {
+        for version in ["46.0", "48.7", "50", "50.1", "50.rc"] {
+            assert!(tried(version.as_bytes()), "{version}");
+        }
+        for version in ["", "4", "5", "45.9", "460.1", "51.0", "52", "x50", "\u{ff}"] {
+            assert!(!tried(version.as_bytes()), "{version}");
+        }
+    }
+
+    #[test]
+    fn the_old_place_of_the_pointer_is_never_near_a_strip() {
+        let rect = |x, y, width, height| ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        // Beside a lower monitor, above and below its neighbour, the desktop ends in the middle.
+        let two = [rect(0, 0, 1920, 1080), rect(1920, 200, 1280, 720)];
+        let right = strips(&two, Edge::Right);
+        let ends = [(1914, 0, 200), (1914, 920, 160), (3194, 200, 720)];
+        assert_eq!(right, ends.map(|(x, y, long)| rect(x, y, 6, long)));
+        assert_eq!(aside((1917, 100), &right, &two), Some((960, 540)));
+        assert_eq!(aside((3199, 500), &right, &two), Some((960, 540)));
+        assert_eq!(aside((1917, 500), &right, &two), None, "no strip there");
+        assert_eq!(aside((1000, 500), &right, &two), None);
+        for (edge, at) in [
+            (Edge::Left, rect(0, 0, 6, 1080)),
+            (Edge::Bottom, rect(0, 1074, 1920, 6)),
+            (Edge::Top, rect(0, 0, 1920, 6)),
+        ] {
+            assert!(strips(&two, edge).contains(&at), "{edge:?}");
+            for old in [(0, 0), (1919, 1079), (1920, 200), (3199, 919), (5, 5)] {
+                let strips = strips(&two, edge);
+                let place = aside(old, &strips, &two).unwrap_or(old);
+                assert_eq!(aside(place, &strips, &two), None, "{edge:?} {old:?}");
+            }
+        }
+        assert_eq!(strips(&[], Edge::Left), []);
+        assert_eq!(aside((0, 0), &[], &[]), None);
     }
 
     #[test]
