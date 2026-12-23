@@ -170,8 +170,10 @@ def arrange():
        ".find(w => w.title === t).raise(); return 1; })()")
     # A window that was let go at the edge fills half the screen.
     js("(() => { const w = global.get_window_actors().map(a => a.meta_window).find(w => w.title === 'target');"
-       "w.move_resize_frame(true, 820, 40, 360, 260); return 1; })()")
+       "w.unmaximize(3); w.move_resize_frame(true, 820, 40, 360, 260); return 1; })()")
     pump(0.2)
+    if frame("target")[:2] != [820, 40]:
+        log("target is at", frame("target"))
 
 
 def at_edge():
@@ -197,6 +199,7 @@ def one(a, kind, when):
         mouse.stop()
         pump(0.3)
     out = a.count("kvm: driving") > crossed
+    at, fixed = mouse.where(), a.count("home still holds")
     mouse.button(False)
     pump(0.1)
     mouse.stop()
@@ -205,6 +208,8 @@ def one(a, kind, when):
     go_home(a)
     pump(0.4)
     dropped = target.count("DROP") > drops
+    log("   pointer let go at", at, "| repairs", a.count("home still holds") - fixed,
+        "| gave up", a.count("did not take the input again"))
     hung = hangs(kind)
     pressed = app.count("raw-press") > presses
     mouse.to(*middle("target"))
@@ -297,6 +302,8 @@ if PART == "before":
         n = later = 0
         for _ in range(3):
             n += control(kind)
+            if kind == "window":
+                arrange()
             mouse.to(*middle("target"))
             drops = target.count("DROP")
             mouse.button(True)
@@ -311,4 +318,4 @@ if PART == "before":
 elif PART == "after":
     measure("after", True, 6)
 else:
-    measure("after", False, 5)
+    measure("after", False, 4)
