@@ -6,6 +6,8 @@ pub mod drive;
 pub mod keys;
 pub mod lane;
 #[cfg(any(target_os = "macos", test))]
+mod mac_core;
+#[cfg(any(target_os = "macos", test))]
 mod mac_events;
 #[cfg(target_os = "macos")]
 pub mod macos;

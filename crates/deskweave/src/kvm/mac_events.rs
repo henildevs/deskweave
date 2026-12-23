@@ -166,6 +166,15 @@ fn modifier_flags(code: u16) -> Option<u64> {
     })
 }
 
+pub fn key_from_mac(key: u16) -> Option<u16> {
+    KEYS.iter().find(|(_, mac)| *mac == key).map(|(c, _)| *c)
+}
+
+/// Whether this modifier is down, by the bit of its side. `None`: it is no modifier.
+pub fn is_down(code: u16, flags: u64) -> Option<bool> {
+    Some(flags & modifier_flags(code)? & 0xFFFF != 0)
+}
+
 /// What the keyboard of a Mac adds for some keys. Without it, shortcuts with arrows do not match.
 fn key_flags(mac: u16) -> u64 {
     match mac {
@@ -473,6 +482,35 @@ mod tests {
             [0x00, 0x06, 0x24, 0x35].map(Some)
         );
         assert_eq!([0, 464, u16::MAX].map(key_to_mac), [None; 3]);
+        // TwinDesk KeyCodes.swift: where a swap would be easy to miss.
+        let rows: [(&[u16], &[u16]); 6] = [
+            // Up, Left, Right, Down. Home, End, Page Up, Page Down.
+            (&[103, 105, 106, 108], &[0x7E, 0x7B, 0x7C, 0x7D]),
+            (&[102, 107, 104, 109], &[0x73, 0x77, 0x74, 0x79]),
+            // 1 to 0.
+            (
+                &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+                &[0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19, 0x1D],
+            ),
+            // F1 to F12.
+            (
+                &[59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88],
+                &[
+                    0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F,
+                ],
+            ),
+            // Keypad: + - * / .
+            (&[78, 74, 55, 98, 83], &[0x45, 0x4E, 0x43, 0x4B, 0x41]),
+            // Shift, Control, Alt, Super: left, right.
+            (
+                &[42, 54, 29, 97, 56, 100, 125, 126],
+                &[0x38, 0x3C, 0x3B, 0x3E, 0x3A, 0x3D, 0x37, 0x36],
+            ),
+        ];
+        for (codes, keys) in rows {
+            let found: Vec<_> = codes.iter().filter_map(|code| key_to_mac(*code)).collect();
+            assert_eq!(found, keys);
+        }
     }
 
     // TwinDesk mac-helper/test/key-flags.swift
@@ -482,6 +520,27 @@ mod tests {
         let cases = [
             (103, arrow),       // Up
             (105, arrow),       // Left
+            (106, arrow),       // Right
+            (108, arrow),       // Down
+            (107, FLAG_FN),     // End
+            (104, FLAG_FN),     // Page Up
+            (61, FLAG_FN),      // F3
+            (65, FLAG_FN),      // F7
+            (68, FLAG_FN),      // F10
+            (87, FLAG_FN),      // F11
+            (183, FLAG_FN),     // F13
+            (184, FLAG_FN),     // F15
+            (186, FLAG_FN),     // F16
+            (187, FLAG_FN),     // F17
+            (78, FLAG_KEYPAD),  // +
+            (74, FLAG_KEYPAD),  // -
+            (55, FLAG_KEYPAD),  // *
+            (98, FLAG_KEYPAD),  // /
+            (83, FLAG_KEYPAD),  // .
+            (69, FLAG_KEYPAD),  // Num Lock
+            (2, 0),             // 1
+            (1, 0),             // Escape
+            (15, 0),            // Tab
             (102, FLAG_FN),     // Home
             (109, FLAG_FN),     // Page Down
             (111, FLAG_FN),     // Delete
@@ -499,7 +558,9 @@ mod tests {
             (127, 0), // Menu
         ];
         for (code, flags) in cases {
-            assert_eq!(key_flags(key_to_mac(code).unwrap()), flags, "{code}");
+            let mut hand = Hand::default();
+            let post = hand.key(code, true).unwrap();
+            assert_eq!(hand.flags(&post), flags, "{code}");
         }
     }
 
@@ -547,6 +608,25 @@ mod tests {
         assert_eq!(hand.key(SHIFT, false), None);
     }
 
+    /// `NX_DEVICE…KEYMASK` and the flag without a side, as numbers.
+    #[test]
+    fn each_modifier_has_its_own_bit() {
+        for (code, flags) in [
+            (42, 0x2_0002),
+            (54, 0x2_0004),
+            (29, 0x4_0001),
+            (97, 0x4_2000),
+            (56, 0x8_0020),
+            (100, 0x8_0040),
+            (125, 0x10_0008),
+            (126, 0x10_0010),
+        ] {
+            let mut hand = Hand::default();
+            let post = hand.key(code, true).unwrap();
+            assert_eq!(hand.flags(&post), flags | FLAG_NOT_COALESCED, "{code}");
+        }
+    }
+
     #[test]
     fn a_held_key_repeats_and_a_held_modifier_does_not() {
         let mut hand = Hand::default();
@@ -571,6 +651,7 @@ mod tests {
     fn caps_lock_switches_with_each_press() {
         let mut hand = Hand::default();
         let post = hand.key(KEY_CAPS_LOCK, true).unwrap();
+        assert!(matches!(post, Post::Flags { down: true, .. }));
         assert_eq!(hand.flags(&post), FLAG_CAPS_LOCK | FLAG_NOT_COALESCED);
         assert_eq!(hand.key(KEY_CAPS_LOCK, false), None);
         let letter = hand.key(30, true).unwrap();
@@ -597,7 +678,13 @@ mod tests {
         // Slow motion adds up. The place needs no whole points.
         assert_eq!(moved(&mut hand, (50.0, 50.0), 0.4, 0.0).2, (0, 0));
         assert_eq!(moved(&mut hand, (50.4, 50.0), 0.7, 0.0).2, (1, 0));
+        assert_eq!(moved(&mut hand, (50.0, 50.0), 0.0, -0.6).2, (0, 0));
+        assert_eq!(moved(&mut hand, (50.0, 50.0), 0.0, -0.6).2, (0, -1));
         assert_eq!(hand.motion(&[], (1.0, 1.0), f64::NAN, 0.0), None);
+        assert_eq!(hand.motion(&[], (1.0, 1.0), 0.0, f64::INFINITY), None);
+        // The display ends before its width: at the edge itself the way back must open.
+        let edge = moved(&mut hand, (99.0, 99.0), 1.0, 1.0).1;
+        assert_eq!(edge, (99.99, 99.99));
         hand.clear_rests();
         assert_eq!(moved(&mut hand, (50.0, 50.0), 0.95, 0.0).2, (0, 0));
     }
@@ -643,6 +730,10 @@ mod tests {
         assert_eq!(click(LEFT, (17.0, 7.0), 1400), 1, "too far");
         assert_eq!(click(273, (17.0, 7.0), 1500), 1, "another button");
         assert_eq!(click(LEFT, (17.0, 7.0), 1600), 1, "one in between");
+        assert_eq!(click(LEFT, (17.0, 7.0), 2099), 2, "just in time");
+        assert_eq!(click(LEFT, (17.0, 7.0), 2599), 1, "just too late");
+        assert_eq!(click(LEFT, (13.0, 11.0), 2600), 2, "just near");
+        assert_eq!(click(LEFT, (13.0, 15.1), 2700), 1, "too far down");
     }
 
     #[test]
@@ -662,6 +753,33 @@ mod tests {
             })
         ));
         assert_eq!(moved(&mut hand, at, 1.0, 0.0).0, Mouse::Moved);
+        // The left button goes before another one, and a double click stays one while it drags.
+        let mouse = |what, at, delta, button, clicks| {
+            Some(Post::Mouse {
+                what,
+                at,
+                delta,
+                button,
+                clicks,
+            })
+        };
+        let still = (0, 0);
+        for (clicks, what) in [(1, Mouse::Down), (2, Mouse::Down)] {
+            let down = hand.button(LEFT, true, at, now);
+            assert_eq!(down, mouse(what, at, still, 0, clicks));
+            if clicks == 1 {
+                let up = hand.button(LEFT, false, at, now);
+                assert_eq!(up, mouse(Mouse::Up, at, still, 0, 1));
+            }
+        }
+        let displays = [screen(0, 0, 100, 100)];
+        let to = (12.0, 10.0);
+        let drag = |button, clicks| mouse(Mouse::Dragged, to, (2, 0), button, clicks);
+        assert!(hand.button(273, true, at, now).is_some());
+        assert_eq!(hand.motion(&displays, at, 2.0, 0.0), drag(0, 2));
+        assert!(hand.button(LEFT, false, at, now).is_some());
+        assert_eq!(hand.motion(&displays, at, 2.0, 0.0), drag(1, 1));
+        assert!(hand.button(273, false, at, now).is_some());
         // Back and forward, and what is no button or was not pressed.
         for (code, number) in [(275, 3), (276, 4)] {
             let down = hand.button(code, true, at, now);
@@ -689,6 +807,15 @@ mod tests {
         assert_eq!(hand.smooth(Horizontal, -7.25), pixels(0, -7));
         assert_eq!(hand.smooth(Vertical, f64::INFINITY), None);
         assert_eq!(hand.smooth(Vertical, 1e300), pixels(10_000, 0));
+        assert_eq!(hand.smooth(Vertical, -1e300), pixels(-10_000, 0));
+        // Each axis has its own rest, and nothing overflows.
+        assert_eq!(hand.wheel(Vertical, 39), None);
+        assert_eq!(hand.wheel(Horizontal, 1), None);
+        assert_eq!(hand.wheel(Vertical, i32::MAX), lines(i32::MAX / 40, 0));
+        hand.clear_rests();
+        assert_eq!(hand.smooth(Vertical, 0.9), None);
+        hand.clear_rests();
+        assert_eq!(hand.smooth(Vertical, 0.9), None);
         // A new session begins without the rest of the last one.
         assert_eq!(hand.wheel(Vertical, 39), None);
         hand.clear_rests();
