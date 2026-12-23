@@ -552,6 +552,8 @@ jobs:
     if: fromJSON(needs.plan.outputs.todo)['gnome']
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      PKGS: gnome-shell xwayland xvfb dbus procps python3-gi gir1.2-gtk-4.0 xdg-desktop-portal-gnome xdg-desktop-portal-gtk pipewire wireplumber dconf-gsettings-backend libgl1-mesa-dri adwaita-icon-theme fonts-dejavu-core
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -565,28 +567,30 @@ jobs:
         with:
           key: gnome
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Cache apt packages
+      - name: Load apt packages
         id: apt-cache
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: /tmp/apt-cache
-          key: ubuntu-24.04-apt-v1-gnome-shell
+          key: ubuntu-24.04-apt-v1-${{ env.PKGS }}
+      - name: Download GNOME
+        if: steps.apt-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/apt-cache/partial
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --download-only --no-install-recommends \
+            -o Acquire::Retries=3 -o Dir::Cache::archives=/tmp/apt-cache $PKGS
+          sudo rm -rf /tmp/apt-cache/partial /tmp/apt-cache/lock
+          sudo chown -R "$(id -u):$(id -g)" /tmp/apt-cache
+      # Now, so that they are there next time even if something below fails.
+      - if: steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: /tmp/apt-cache
+          key: ${{ steps.apt-cache.outputs.cache-primary-key }}
       - name: Install GNOME
         run: |
           sudo rm -f /var/lib/man-db/auto-update
-          mkdir -p /tmp/apt-cache/partial
-          PKGS="gnome-shell xwayland xvfb dbus procps python3-gi gir1.2-gtk-4.0 xdg-desktop-portal-gnome xdg-desktop-portal-gtk
-            pipewire wireplumber dconf-gsettings-backend libgl1-mesa-dri adwaita-icon-theme fonts-dejavu-core"
-          if [[ "${{ steps.apt-cache.outputs.cache-hit }}" != "true" ]]; then
-            sudo apt-get update -o Acquire::Retries=3
-            sudo apt-get install -y --download-only --no-install-recommends \
-              -o Acquire::Retries=3 \
-              -o Dpkg::Options::=--force-unsafe-io \
-              -o Dir::Cache::archives=/tmp/apt-cache \
-              $PKGS
-            sudo rm -rf /tmp/apt-cache/partial /tmp/apt-cache/lock
-            sudo chown -R "$(id -u):$(id -g)" /tmp/apt-cache
-          fi
           sudo dpkg -i --force-unsafe-io /tmp/apt-cache/*.deb
       - run: cargo build --profile interop --locked -p deskweave
       # A held window stays at home, and the bare pointer crosses. GNOME 46.
