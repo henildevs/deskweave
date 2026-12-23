@@ -23,6 +23,12 @@ jobs:
           <key>LSUIElement</key><true/></dict></plist>
           P
           codesign -s - --force "$D/Reader.app"
+          for app in Source Third; do
+            cp -R "$D/Reader.app" "$D/$app.app"; mv "$D/$app.app/Contents/MacOS/Reader" "$D/$app.app/Contents/MacOS/$app"
+            sed -i '' -e "s/reader/$app/;s/Reader/$app/;/LSUIElement/d" "$D/$app.app/Contents/Info.plist"
+            printf '</dict></plist>\n' >> "$D/$app.app/Contents/Info.plist"
+            codesign -s - --force "$D/$app.app"; plutil -lint "$D/$app.app/Contents/Info.plist"
+          done
           "$D/drag" run "$D" $(cat try/what)
       - if: always()
         run: mkdir -p out && cp ~/dragtry/*.png out/ || true

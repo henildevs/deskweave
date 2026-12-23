@@ -196,7 +196,8 @@ final class Child {
     init(_ name: String, _ frame: CGRect) {
         self.name = name
         let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: args[0])
+        let bundled = "\(args[2])/\(name).app/Contents/MacOS/\(name)"
+        process.executableURL = URL(fileURLWithPath: FileManager.default.fileExists(atPath: bundled) ? bundled : args[0])
         process.arguments = ["app", name] + [frame.minX, frame.minY, frame.width, frame.height].map { "\(Int($0))" }
         process.standardInput = input
         process.standardOutput = output
@@ -277,6 +278,7 @@ struct Case {
     var name: String
     var own = false            // the drag comes from our program, else from Finder
     var other = false          // a third program is in front when the button goes down
+    var tab = false            // ahead by Cmd and Tab, else by `open`, as a program that comes up by itself
     var ahead: String? = nil   // brought to the front during the drag: "third" or "source"
     var toPid = false          // Escape goes to the program that owns the picture of the drag
     var caught = false         // edge: no Escape, a window of ours comes up there and takes the drop
@@ -389,25 +391,38 @@ func running() {
             for p in [thirdPad, CGPoint(x: w - 1, y: 300), CGPoint(x: w - 1, y: h - 160), CGPoint(x: 400, y: h - 160), ownPad, goal] { glide(.leftMouseDragged, p); rest(60) }
         }
         if let who = c.ahead {
-            // As a user can do it: Cmd and Tab to the program before, up to four times.
-            for _ in 0..<4 {
+            for k in 0..<(c.tab ? 4 : 0) {
+                if k == 1, let shot { shell("screencapture -x \(root)/\(shot)-tab.png") }
                 for n in 0..<15 { jiggle(n); rest(20) }
                 if front() == who { break }
                 key(55, true); rest(40); key(48, true, flags: .maskCommand); key(48, false, flags: .maskCommand); rest(40); key(55, false)
                 for n in 0..<15 { jiggle(n); rest(20) }
             }
         }
+        if let who = c.ahead, !c.tab {
+            for _ in 0..<3 {
+                if front() == who { break }
+                shell("open '\(root)/\(who == "third" ? "Third" : "Source").app'")
+                for n in 0..<30 { if front() == who { break }; jiggle(n); rest(20) }
+            }
+            for n in 0..<10 { jiggle(n); rest(20) }
+        }
         if let m = c.modifier { key(m.0, true); rest(60) }
         let dragging = eyes.now()
         if let shot { shell("screencapture -x \(root)/\(shot)-before.png") }
         let ahead2 = front()
+        let flags = CGEventSource.flagsState(.hidSystemState).rawValue & 0xff0000, flagsAll = CGEventSource.flagsState(.combinedSessionState).rawValue & 0xff0000
 
         // Escape
         var tUp = 0.0
         if c.early { tUp = ms(); mouse(.leftMouseUp, goal) }
         let pid = dragging.pid
         func escape(_ down: Bool) {
-            if c.toPid { CGEvent(keyboardEventSource: hidSource, virtualKey: 53, keyDown: down)!.postToPid(pid) }
+            if c.toPid {
+                let e = CGEvent(keyboardEventSource: hidSource, virtualKey: 53, keyDown: down)!
+                if c.bare { e.flags = [] }
+                e.postToPid(pid)
+            }
             else { key(53, down, flags: c.bare ? CGEventFlags() : nil) }
         }
         let held0 = leftDown()
@@ -476,7 +491,7 @@ func running() {
         let cost = eyes.cost()
         print("R \(c.name) \(i) file=\(there ? (here && !c.own ? "copied" : "moved") : "home") front=\(ahead)/\(ahead2) dragged=\(dragging.level)/\(dragging.count - before.count)"
             + " level=\(on.map(f) ?? "-")..\(off.map(f) ?? "never") ends=\(gaps) board=[\(counts.joined(separator: " "))] held=\(held0)/\(held1) wrong=\(bad) up=\(f(tUp - zero))"
-            + (c.edge ? " sign=\(f(sign))" : "") + (c.caught ? " catcher=[\(words(catcher))]" : "") + " left=\(left.map(f) ?? "-") owner=\(names[pid] ?? "Finder?\(pid)")" + " cost=\(f(cost.0))/\(f(cost.1)) source=[\(words(own))] third=[\(words(third))]")
+            + (c.edge ? " sign=\(f(sign))" : "") + (c.caught ? " catcher=[\(words(catcher))]" : "") + " left=\(left.map(f) ?? "-") flags=\(String(flags, radix: 16))/\(String(flagsAll, radix: 16)) owner=\(names[pid] ?? "Finder?\(pid)")" + " cost=\(f(cost.0))/\(f(cost.1)) source=[\(words(own))] third=[\(words(third))]")
         if i == 1 {
             var last = ""
             for x in log { let bare = "\(x.1.level) " + x.1.others.replacingOccurrences(of: "\\[[^\\]]*\\]", with: "", options: .regularExpression); if bare != last { print("RAW \(c.name) \(f(x.0 - zero)) \(x.1.others)"); last = bare } }
@@ -513,11 +528,12 @@ func running() {
         pause = 5000
         }
         if want("c") {
-        many(Case(name: p + "-edge-third", own: own, other: true, ahead: "third", edge: true), n)
-        many(Case(name: p + "-edge-third-pid", own: own, other: true, ahead: "third", toPid: true, edge: true), 2 * n)
-        many(Case(name: p + "-caught", own: own, other: true, ahead: "third", caught: true, escape: false, edge: true), n, shot: p + "-caught")
-        many(Case(name: p + "-over-third-ahead", own: own, other: true, ahead: "third", overThird: true), n)
-        many(Case(name: p + "-over-third-ahead-pid", own: own, other: true, ahead: "third", toPid: true, overThird: true), n)
+        many(Case(name: p + "-edge-third", own: own, other: true, ahead: "third", edge: true), n, shot: p + "-edge-third")
+        many(Case(name: p + "-edge-third-pid", own: own, other: true, ahead: "third", toPid: true, edge: true), n)
+        many(Case(name: p + "-edge-third-pid-bare", own: own, other: true, ahead: "third", toPid: true, bare: true, edge: true), n)
+        many(Case(name: p + "-caught", own: own, other: true, ahead: "third", caught: true, escape: false, edge: true), n)
+        many(Case(name: p + "-edge-tab-pid", own: own, other: true, tab: true, ahead: "third", toPid: true, edge: true), n / 2, shot: p + "-edge-tab")
+        many(Case(name: p + "-edge-tab-pid-bare", own: own, other: true, tab: true, ahead: "third", toPid: true, bare: true, edge: true), n / 2)
         }
         if want("b") {
         many(Case(name: p + "-edge-none", own: own, escape: false, edge: true), n)
