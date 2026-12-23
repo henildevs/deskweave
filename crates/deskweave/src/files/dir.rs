@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! An open folder. Everything in it is reached through the open folder and not by its path: a link
-//! that takes the place of a subfolder meanwhile would lead a path out of what the user chose.
+//! Open folders. Everything in them is reached through the open folder and not by its path: a link that
+//! takes the place of a folder meanwhile would lead a path to somewhere else.
 
 use std::ffi::{CStr, CString};
 use std::fs::{File, OpenOptions};
@@ -37,26 +37,35 @@ impl Dir {
         Self::list(options.open(path)?.into())
     }
 
+    /// The listing of an open folder, from its beginning.
+    pub fn of(folder: &File) -> io::Result<Self> {
+        Self::list(open_at(folder.as_raw_fd(), c".", libc::O_DIRECTORY)?)
+    }
+
     /// A folder in this one, never through a link.
     pub fn child(&self, name: &CStr) -> io::Result<Self> {
-        Self::list(self.open_at(name, libc::O_DIRECTORY)?)
+        Self::list(open_at(self.fd(), name, libc::O_DIRECTORY)?)
     }
 
     /// A file in this folder, never through a link. Whether it is one has to be asked then. Does not
     /// wait, should it be a pipe by now.
     pub fn file(&self, name: &CStr) -> io::Result<File> {
-        Ok(self.open_at(name, libc::O_NONBLOCK)?.into())
+        Ok(open_at(self.fd(), name, libc::O_NONBLOCK)?.into())
     }
 
-    fn open_at(&self, name: &CStr, flags: c_int) -> io::Result<OwnedFd> {
-        let flags = flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: the folder is open, and `name` ends with a zero byte.
-        let fd = unsafe { libc::openat(self.fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
+    /// Deletes all that is in it, but not what has the name `keep`, and follows no link.
+    pub fn clear(&mut self, keep: &CStr) -> io::Result<()> {
+        while let Some(name) = self.next()? {
+            if *name == *keep {
+                continue;
+            }
+            let is_folder = self.kind(&name)? == Kind::Folder;
+            if is_folder {
+                self.child(&name)?.clear(c"")?;
+            }
+            remove_at(self.fd(), &name, is_folder)?;
         }
-        // SAFETY: the system just gave it to us, and to nobody else.
-        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        Ok(())
     }
 
     fn list(folder: OwnedFd) -> io::Result<Self> {
@@ -83,7 +92,8 @@ impl Dir {
             if entry.is_null() {
                 let e = io::Error::last_os_error();
                 return match e.raw_os_error() {
-                    Some(0) => Ok(None),
+                    // A Mac may say the second one if the folder was deleted meanwhile.
+                    Some(0 | libc::ENOENT) => Ok(None),
                     _ => Err(e),
                 };
             }
@@ -119,6 +129,63 @@ impl Drop for Dir {
         // SAFETY: it is open, and nobody can use it after this.
         unsafe { libc::closedir(self.0.as_ptr()) };
     }
+}
+
+/// Opens a folder, but not if the name is a link.
+pub fn open_folder(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    let options = options.read(true);
+    options
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// Makes a new folder in this one, and opens it.
+pub fn make_folder(folder: &File, name: &CStr) -> io::Result<File> {
+    let fd = folder.as_raw_fd();
+    // SAFETY: the folder is open, and `name` ends with a zero byte.
+    if unsafe { libc::mkdirat(fd, name.as_ptr(), 0o777) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(open_at(fd, name, libc::O_DIRECTORY)?.into())
+}
+
+/// Makes a new file in this folder. A link is not followed, wherever it leads: the name is taken.
+pub fn make_file(folder: &File, name: &CStr) -> io::Result<File> {
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+    Ok(open_at(folder.as_raw_fd(), name, flags)?.into())
+}
+
+/// Deletes a file, or an empty folder, in this folder.
+pub fn remove(folder: &File, name: &CStr, is_folder: bool) -> io::Result<()> {
+    remove_at(folder.as_raw_fd(), name, is_folder)
+}
+
+fn remove_at(folder: c_int, name: &CStr, is_folder: bool) -> io::Result<()> {
+    let flags = if is_folder { libc::AT_REMOVEDIR } else { 0 };
+    // SAFETY: the folder is open, and `name` ends with a zero byte.
+    if unsafe { libc::unlinkat(folder, name.as_ptr(), flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Without a flag for writing it is opened for reading.
+fn open_at(folder: c_int, name: &CStr, flags: c_int) -> io::Result<OwnedFd> {
+    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: the folder is open, and `name` ends with a zero byte. The mode counts only for a new file.
+    let fd = unsafe { libc::openat(folder, name.as_ptr(), flags, 0o666 as libc::c_uint) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the system just gave it to us, and to nobody else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// The user that this program runs as.
+pub fn this_user() -> u32 {
+    // SAFETY: it has no arguments and cannot fail.
+    unsafe { libc::geteuid() }
 }
 
 fn errno() -> *mut c_int {
@@ -184,6 +251,16 @@ mod tests {
         assert_eq!(raw(gone), Some(libc::ENOENT));
         let pipe = dir.file(c"pipe").expect("does not wait");
         assert!(!pipe.metadata().expect("metadata").is_file());
+
+        // An error in the middle is not the end: the folder would arrive short.
+        #[cfg(target_os = "linux")]
+        {
+            let broken = File::open(at(".file")).expect("open");
+            let mut dir = Dir::open(tmp.path()).expect("open");
+            // SAFETY: both are open, and the listing goes on owning its number.
+            assert!(unsafe { libc::dup2(broken.as_raw_fd(), dir.fd()) } >= 0);
+            assert_eq!(raw(dir.next().expect_err("no folder")), Some(libc::ENOTDIR));
+        }
 
         // The chosen one may be a link.
         symlink(at("sub"), at("chosen")).expect("link");

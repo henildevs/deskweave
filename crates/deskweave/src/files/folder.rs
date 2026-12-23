@@ -3,8 +3,6 @@
 //! The payload of a whole folder: a row of records (`docs/protocol.md`). Only the format, no disk and
 //! no network. What is read comes from another computer, so nothing in it is trusted.
 
-use std::error::Error;
-use std::fmt;
 use std::io::{self, ErrorKind};
 
 /// Folders in each other, below the chosen one.
@@ -17,29 +15,17 @@ const MAX_NAME: usize = 1024;
 pub const MAX_RECORD: usize = 1 + 2 + MAX_NAME + 8 + 8;
 
 /// One of the limits above, or a path that is too long. On both sides.
-#[derive(Debug)]
-pub struct TooBig;
-
-impl TooBig {
-    pub fn is(e: &io::Error) -> bool {
-        e.get_ref().is_some_and(|e| e.is::<Self>())
-    }
-}
-
-impl fmt::Display for TooBig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "the folder is too big. There may be {MAX_ENTRIES} items, {MAX_DEPTH} folders in each \
-             other and 16 TiB, and no path may be too long"
-        )
-    }
-}
-
-impl Error for TooBig {}
-
 pub fn too_big() -> io::Error {
-    io::Error::other(TooBig)
+    let text = format!(
+        "the folder is too big. There may be {MAX_ENTRIES} items, {MAX_DEPTH} folders in each other \
+         and 16 TiB, and no path may be too long"
+    );
+    io::Error::new(ErrorKind::FileTooLarge, text)
+}
+
+/// A disk can say something like it about one file, but then with a number of the system.
+pub fn is_too_big(e: &io::Error) -> bool {
+    e.kind() == ErrorKind::FileTooLarge && e.raw_os_error().is_none()
 }
 
 fn broken() -> io::Error {
@@ -61,17 +47,9 @@ pub fn put_file(to: &mut Vec<u8>, name: &str, size: u64, time: i64) {
     to.extend(time.to_le_bytes());
 }
 
-/// What follows is in this folder.
+/// What follows is in this folder, until a `U`. An `E` ends the whole stream.
 pub fn put_folder(to: &mut Vec<u8>, name: &str) {
     put_name(to, b'D', name);
-}
-
-pub fn put_up(to: &mut Vec<u8>) {
-    to.push(b'U');
-}
-
-pub fn put_end(to: &mut Vec<u8>) {
-    to.push(b'E');
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -223,11 +201,10 @@ mod tests {
         put_folder(&mut stream, "\u{fc}ber");
         put_file(&mut stream, "empty", 0, i64::MAX);
         put_folder(&mut stream, "x");
-        put_up(&mut stream);
-        put_up(&mut stream);
+        stream.extend(b"UU");
         put_file(&mut stream, &"n".repeat(MAX_NAME), 3, 0);
         stream.extend(b"abc");
-        put_end(&mut stream);
+        stream.push(b'E');
         stream
     }
 
@@ -282,9 +259,11 @@ mod tests {
     fn folders_in_each_other_have_a_limit() {
         let deep = |depth: usize| b"D\x01\0a".repeat(depth);
         assert!(read(&deep(MAX_DEPTH), 100).is_ok());
-        assert!(TooBig::is(
+        assert!(is_too_big(
             &read(&deep(MAX_DEPTH + 1), 100).expect_err("too deep")
         ));
+        // A stick can say so about a file.
+        assert!(!is_too_big(&io::Error::from_raw_os_error(libc::EFBIG)));
         // Beside each other they are fine.
         assert!(read(&b"D\x01\0aU".repeat(100), 100).is_ok());
     }

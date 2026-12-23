@@ -204,12 +204,12 @@ impl DaemonGuard {
         } else {
             cmd.env_remove("DESKWEAVE_PAYLOAD_PORT_MAX");
         }
-        cmd.envs(opts.env);
         if let Some(ms) = opts.payload_timeout_ms {
             cmd.env("DESKWEAVE_PAYLOAD_TIMEOUT_MS", ms.to_string());
         } else {
             cmd.env_remove("DESKWEAVE_PAYLOAD_TIMEOUT_MS");
         }
+        cmd.envs(opts.env);
 
         if let Some(display) = opts.wayland_display {
             cmd.env("WAYLAND_DISPLAY", display)

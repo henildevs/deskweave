@@ -514,6 +514,8 @@ mod tests {
         )
         .expect("negative payloadSize parses");
         assert_eq!(neg.payload_size, Some(-1));
+        let over_i64 = br#"{"id":1,"type":"x","body":{},"payloadSize":9223372036854775808}"#;
+        assert!(decode(over_i64).is_err());
         assert_eq!(neg.payload_port(), Some(1740));
 
         let bad_port = decode(

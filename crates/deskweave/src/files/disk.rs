@@ -8,20 +8,21 @@ use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, DirBuilder, File, FileTimes, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use log::debug;
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc::Sender, oneshot};
 
-use super::dir::{Dir, Kind};
+use super::dir::{self, Dir, Kind};
 use super::folder::{self, MAX_BYTES, MAX_DEPTH, MAX_ENTRIES, MAX_RECORD, Reader, Record, too_big};
 use super::name::{clean_name, numbered};
+use crate::memory::release_memory;
 
 /// This much of the disk stays free, whatever another device sends.
 const RESERVE_BYTES: u64 = 100 * 1024 * 1024;
@@ -33,11 +34,17 @@ const CHECK_EVERY_ENTRIES: u64 = 1000;
 /// So many files and folders of one folder are handled in one job. So a cancel, or turning off, never
 /// waits long for a slow disk.
 const TRIP: usize = 256;
+/// Or for so long, if the disk is even slower. The other side gives up after 30 s without a byte, and
+/// turning the feature off waits only 2 s.
+const TRIP_TIME: Duration = Duration::from_millis(500);
 const MAX_NUMBER: u32 = 999;
 const PART_PREFIX: &str = ".deskweave-";
 const PART_SUFFIX: &str = ".part";
 const PART_RANDOM_BYTES: usize = 8;
 const PART_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
+/// An empty file in each hidden folder. Only this user can put one into a folder with the mode 0700, so
+/// [`sweep`] knows it from a private folder that somebody else gave our kind of name.
+const MARKER: &CStr = c".deskweave-partial";
 
 /// What a test can change about the disk.
 #[derive(Debug, Default)]
@@ -311,9 +318,20 @@ impl Drop for Partial {
 /// Something that the user chose.
 pub struct Item {
     pub path: PathBuf,
-    pub name: String,
     /// For a folder: how many files and folders are in it, and their bytes. 0 until that is counted.
     pub folder: Option<(u64, u64)>,
+}
+
+impl Item {
+    pub fn name(&self) -> String {
+        shown_name(&self.path)
+    }
+}
+
+/// The last part of the path, or all of it if there is none.
+fn shown_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
 }
 
 /// Checks that all of them are files, and returns them with the sum of their sizes. Folders are fine,
@@ -325,43 +343,34 @@ pub fn check_files(
     enter();
     let (mut items, mut bytes) = (Vec::with_capacity(paths.len()), 0_u64);
     for path in paths {
-        let name = path.file_name().map(|name| name.to_string_lossy().into());
         // `..` has no name of its own.
-        let real_name = || {
-            Some(
-                path.canonicalize()
-                    .ok()?
-                    .file_name()?
-                    .to_string_lossy()
-                    .into(),
-            )
+        let path = match path.file_name() {
+            Some(_) => path,
+            None => path.canonicalize().unwrap_or(path),
         };
-        let shown = || path.to_string_lossy().into_owned();
-        let (kind, name, problem) = match (fs::metadata(&path), takes_no_folders) {
+        let (kind, problem) = match (fs::metadata(&path), takes_no_folders) {
             (Ok(meta), _) if meta.is_file() => {
                 bytes = bytes.saturating_add(meta.len());
-                let name = name.unwrap_or_default();
-                let folder = None;
-                items.push(Item { path, name, folder });
+                items.push(Item { path, folder: None });
                 continue;
             }
             (Ok(meta), Some(device)) if meta.is_dir() => {
                 let problem = format!(" is a folder, and {device} cannot take folders");
-                (ErrorKind::IsADirectory, name, problem)
+                (ErrorKind::IsADirectory, problem)
             }
             (Ok(meta), None) if meta.is_dir() => {
-                if let Some(name) = name.or_else(real_name) {
+                if path.file_name().is_some() {
                     let folder = Some((0, 0));
-                    items.push(Item { path, name, folder });
+                    items.push(Item { path, folder });
                     continue;
                 }
                 let problem = " is the whole disk. Choose a folder in it".to_owned();
-                (ErrorKind::Other, None, problem)
+                (ErrorKind::Other, problem)
             }
-            (Ok(_), _) => (ErrorKind::Other, name, " is not a file".to_owned()),
-            (Err(e), _) => (ErrorKind::Other, name, format!(": {e}")),
+            (Ok(_), _) => (ErrorKind::Other, " is not a file".to_owned()),
+            (Err(e), _) => (ErrorKind::Other, format!(": {e}")),
         };
-        let name = name.unwrap_or_else(shown);
+        let name = shown_name(&path);
         return Err(io::Error::new(kind, format!("'{name}'{problem}")));
     }
     Ok((items, bytes))
@@ -472,9 +481,13 @@ impl Walk {
 
     /// Only counts, for one trip. `true`: that was all.
     pub fn count(&mut self) -> io::Result<bool> {
+        let start = Instant::now();
         for _ in 0..TRIP {
             if self.next(None)? {
                 return Ok(true);
+            }
+            if start.elapsed() > TRIP_TIME {
+                break;
             }
         }
         Ok(false)
@@ -485,7 +498,7 @@ impl Walk {
     pub fn read(&mut self, buffer: &mut Vec<u8>) -> io::Result<(u64, bool)> {
         enter();
         buffer.clear();
-        let mut content = 0;
+        let (mut content, start) = (0, Instant::now());
         for _ in 0..TRIP {
             if let Some((file, left)) = &mut self.file {
                 content += read_exactly(file, left, buffer)?;
@@ -500,6 +513,9 @@ impl Walk {
             }
             if self.next(Some(buffer))? {
                 return Ok((content, true));
+            }
+            if start.elapsed() > TRIP_TIME {
+                break;
             }
         }
         Ok((content, false))
@@ -519,11 +535,7 @@ impl Walk {
                 self.at.pop();
             }
             if let Some(to) = to {
-                (if is_end {
-                    folder::put_end
-                } else {
-                    folder::put_up
-                })(to);
+                to.push(if is_end { b'E' } else { b'U' });
             }
             return Ok(is_end);
         };
@@ -533,15 +545,7 @@ impl Walk {
         match kind.and_then(|kind| self.add(&name, kind, to)) {
             Ok(true) => {}
             Ok(false) => self.skipped += 1,
-            // It went away, or something else has its name now.
-            Err(e)
-                if matches!(
-                    e.raw_os_error(),
-                    Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR)
-                ) =>
-            {
-                self.skipped += 1;
-            }
+            Err(e) if has_gone(&e) => self.skipped += 1,
             Err(e) => return Err(e),
         }
         if self.file.is_none() && self.dirs.len() == depth {
@@ -593,29 +597,45 @@ impl Walk {
     }
 }
 
+/// It went away, or something else has its name now.
+fn has_gone(e: &io::Error) -> bool {
+    let code = e.raw_os_error();
+    matches!(code, Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR))
+}
+
 impl Drop for Walk {
     fn drop(&mut self) {
         let open = (std::mem::take(&mut self.dirs), self.file.take());
         let guard = self.guard.clone();
         run_off_daemon_thread(&self.pool, move || {
             enter();
-            drop((open, guard));
+            drop(open);
+            // Its listings are up to 1 MiB. The next walk can run on another thread, and would take as
+            // much again there.
+            release_memory();
+            drop(guard);
         });
     }
 }
 
 /// A folder that is still arriving, under a hidden name. Unless it is finished, all of it is deleted
 /// when dropped.
+///
+/// Other users may be allowed to write into the folder for received files, and so to rename the hidden
+/// one and to put something else in its place. So everything goes through the open folders, and nothing
+/// that our path leads to by now is changed or deleted.
 pub struct Tree {
     reader: Reader,
-    /// The hidden folder. It is locked, so that [`sweep`] leaves it alone.
-    lock: Option<File>,
+    /// The open folders, each in the one before it. The first one is the hidden folder. It is locked, so
+    /// that [`sweep`] leaves it alone. Empty: it has its name.
+    dirs: Vec<File>,
     path: PathBuf,
     folder: PathBuf,
     name: String,
-    /// Its final name can be so much longer than the hidden one.
+    /// The final path can be so much longer than the hidden one, both without links: a Mac counts what
+    /// they lead to.
     longer: usize,
-    /// Where the next file or folder goes.
+    /// The path of the last one of `dirs`. Only its length counts.
     at: PathBuf,
     /// What has to be made next. A trip can end before its name was free.
     new: Option<New>,
@@ -657,21 +677,21 @@ impl Tree {
         check_space(&folder, bytes, entries)?;
         let path = part_path(&folder)?;
         DirBuilder::new().mode(0o700).create(&path)?;
-        let lock = File::open(&path).inspect_err(|_| {
-            let _ = fs::remove_dir(&path);
+        let hidden_folder = take_hidden(&path).inspect_err(|_| {
+            let _ = fs::remove_dir(&path); // only if it is empty
         })?;
-        // Not every file system can. There `sweep` leaves it alone for ever.
-        let _ = lock.try_lock();
         let hidden = path.as_os_str().len() - folder.as_os_str().len();
         let longest = 1 + numbered(&name, MAX_NUMBER, true).len();
+        let real = folder.canonicalize()?.as_os_str().len();
+        let by_links = real.saturating_sub(folder.as_os_str().len());
         Ok(Self {
             reader: Reader::default(),
-            lock: Some(lock),
+            dirs: vec![hidden_folder],
             at: path.clone(),
             path,
             folder,
             name,
-            longer: longest.saturating_sub(hidden),
+            longer: longest.saturating_sub(hidden) + by_links,
             new: None,
             file: None,
             entries: 0,
@@ -687,9 +707,10 @@ impl Tree {
     pub fn write(&mut self, buffer: &mut Vec<u8>) -> io::Result<u64> {
         enter();
         let (mut rest, mut tries, before) = (&buffer[..], 0, self.written);
+        let start = Instant::now();
         loop {
             if self.new.is_some() {
-                if tries == TRIP {
+                if tries == TRIP || tries > 0 && start.elapsed() > TRIP_TIME {
                     break;
                 }
                 tries += 1;
@@ -719,6 +740,7 @@ impl Tree {
                 }
                 Some(Record::Up) => {
                     self.at.pop();
+                    self.dirs.pop();
                 }
                 Some(Record::End) => {}
             }
@@ -745,22 +767,25 @@ impl Tree {
         if self.entries.is_multiple_of(CHECK_EVERY_ENTRIES) {
             check_space(&self.folder, 0, 0)?;
         }
-        self.at.push(numbered(&new.name, new.n, new.time.is_none()));
+        let name = numbered(&new.name, new.n, new.time.is_none());
+        self.at.push(&name);
         // With the zero byte at its end, also after it got its name.
         if self.at.as_os_str().len() + self.longer + 1 > libc::PATH_MAX as usize {
             return Err(too_big());
         }
+        let (name, dir) = (CString::new(name)?, self.dirs.last().ok_or_else(finished)?);
         let made = match new.time {
-            None => fs::create_dir(&self.at),
-            Some(time) => File::create_new(&self.at).map(|file| {
-                mark_as_received(&file);
-                self.file = Some((file, time));
-            }),
+            None => dir::make_folder(dir, &name),
+            Some(_) => dir::make_file(dir, &name),
         };
         match made {
-            Ok(()) => {
-                if new.time.is_some() {
+            Ok(made) => {
+                mark_as_received(&made);
+                if let Some(time) = new.time {
+                    self.file = Some((made, time));
                     self.at.pop();
+                } else {
+                    self.dirs.push(made);
                 }
                 self.new = None;
                 self.close_complete_file(); // an empty one
@@ -801,6 +826,12 @@ impl Tree {
     /// Gives the complete folder its name, or the next free one. Never replaces anything.
     pub fn finish(mut self) -> io::Result<PathBuf> {
         enter();
+        let hidden = self.dirs.first().ok_or_else(finished)?;
+        dir::remove(hidden, MARKER, false)?;
+        // It shall get the mode of every other new folder. Not that of the one that is claimed below:
+        // somebody else can put another one in its place.
+        let mode = dir::make_folder(hidden, MARKER)?.metadata()?.permissions();
+        dir::remove(hidden, MARKER, true)?;
         for n in 1..=MAX_NUMBER {
             let dest = self.folder.join(numbered(&self.name, n, true));
             // `rename` alone would replace an empty folder of the user.
@@ -809,9 +840,17 @@ impl Tree {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
+            #[cfg(test)]
+            if self.name == "somebody fills it" && n == 1 {
+                fs::write(dest.join("theirs"), b"1")?;
+            }
             match self.replace(&dest) {
                 Ok(()) => {
-                    self.lock = None;
+                    // Only now, or others could move something into what we may still have to delete.
+                    if let Err(e) = hidden.set_permissions(mode) {
+                        debug!("files: a folder keeps its mode: {}", e.kind());
+                    }
+                    self.dirs.clear();
                     return Ok(dest);
                 }
                 Err(e) => {
@@ -831,29 +870,101 @@ impl Tree {
 
     /// Puts the folder in the place of `claimed`, which is ours and empty.
     fn replace(&self, claimed: &Path) -> io::Result<()> {
-        // The hidden one is only for this user. The new one shall be like every other new folder.
-        let mode = fs::metadata(claimed).map(|meta| meta.permissions());
-        if let Err(e) = mode.and_then(|mode| fs::set_permissions(&self.path, mode)) {
-            debug!("files: a folder keeps its mode: {}", e.kind());
+        if !self.dirs.first().is_some_and(|dir| is_at(&self.path, dir)) {
+            return Err(somebody_else());
         }
         fs::rename(&self.path, claimed)
     }
 }
 
+fn finished() -> io::Error {
+    io::Error::other("already finished")
+}
+
+fn somebody_else() -> io::Error {
+    io::Error::other("somebody else changes the folder for received files")
+}
+
+/// Whether this path is this very folder, and not something else that has its name by now.
+fn is_at(path: &Path, dir: &File) -> bool {
+    let same = |a: fs::Metadata, b: fs::Metadata| (a.dev(), a.ino()) == (b.dev(), b.ino());
+    let there = fs::symlink_metadata(path);
+    there.is_ok_and(|there| dir.metadata().is_ok_and(|dir| same(there, dir)))
+}
+
+/// Opens the hidden folder that we just made, and locks it. Between the two, another user can have put
+/// something else in its place: then this is an error, and what is there stays as it is.
+fn take_hidden(path: &Path) -> io::Result<File> {
+    let hidden = dir::open_folder(path)?;
+    // Not every file system can. There `sweep` leaves it alone for ever.
+    let _ = hidden.try_lock();
+    let check_empty = || match Dir::of(&hidden)?.next()? {
+        None => Ok(()),
+        Some(_) => Err(somebody_else()),
+    };
+    check_empty()?;
+    let meta = hidden.metadata()?;
+    if meta.mode() & 0o777 != 0o700 {
+        // This does nothing on a disk without rights, where everybody may do everything anyway.
+        let _ = hidden.set_permissions(fs::Permissions::from_mode(0o700));
+    }
+    // Some disks of a network give all that is new to one user of theirs. So this does not ask for our
+    // user, but for the one that something of ours belongs to.
+    let ours = dir::make_folder(&hidden, MARKER)?.metadata()?;
+    dir::remove(&hidden, MARKER, true)?;
+    if ours.uid() != meta.uid() {
+        return Err(somebody_else());
+    }
+    check_empty()?; // from here on nobody else can put anything into it
+    dir::make_file(&hidden, MARKER)?;
+    mark_as_received(&hidden);
+    Ok(hidden)
+}
+
+/// Deletes all that is in our hidden folder, wherever it is by now, and the folder itself if it still has
+/// its name.
+fn delete_hidden(hidden: &File, path: &Path) -> io::Result<()> {
+    Dir::of(hidden)?.clear(MARKER)?;
+    // The last one, or `sweep` would not take what is left if this breaks off. It can be gone already.
+    let _ = dir::remove(hidden, MARKER, false);
+    if is_at(path, hidden) {
+        fs::remove_dir(path)?; // never more than an empty folder
+    }
+    Ok(())
+}
+
+/// Whether this open folder is a hidden one of ours that nobody has filled for a day.
+fn is_left_over(folder: &File) -> io::Result<bool> {
+    let meta = folder.metadata()?;
+    Ok(meta.uid() == dir::this_user()
+        && meta.mode() & 0o777 == 0o700
+        && is_old(&meta)
+        && Dir::of(folder)?.kind(MARKER)? == Kind::File(0))
+}
+
+fn is_old(meta: &fs::Metadata) -> bool {
+    let age = meta
+        .modified()
+        .map(|time| SystemTime::now().duration_since(time));
+    age.is_ok_and(|age| age.unwrap_or_default() >= PART_MAX_AGE)
+}
+
 impl Drop for Tree {
     fn drop(&mut self) {
-        let Some(lock) = self.lock.take() else {
+        if self.dirs.is_empty() {
             return;
-        };
+        }
+        let mut dirs = std::mem::take(&mut self.dirs);
         let (path, guard) = (std::mem::take(&mut self.path), self.guard.clone());
         let file = self.file.take();
         run_off_daemon_thread(&self.pool, move || {
             enter();
             drop(file);
-            if let Err(e) = fs::remove_dir_all(&path) {
+            dirs.truncate(1);
+            if let Err(e) = delete_hidden(&dirs[0], &path) {
                 debug!("files: a partial folder could not be deleted: {}", e.kind());
             }
-            drop((lock, guard));
+            drop((dirs, guard)); // locked until here
         });
     }
 }
@@ -937,11 +1048,6 @@ pub fn sweep(folder: &Path) -> io::Result<()> {
         let Ok(meta) = entry.metadata() else {
             continue; // of a link, not of its target
         };
-        let Ok(modified) = meta.modified() else {
-            continue;
-        };
-        let age = SystemTime::now().duration_since(modified);
-        let is_old = age.unwrap_or_default() >= PART_MAX_AGE;
         let lock = || {
             // Others may write into the folder too: no link by now, and no waiting for a pipe.
             let mut options = OpenOptions::new();
@@ -952,12 +1058,11 @@ pub fn sweep(folder: &Path) -> io::Result<()> {
             file.try_lock().is_ok().then_some(file)
         };
         if meta.is_dir() {
-            // Held until all of it is gone.
-            if is_old && let Some(_lock) = lock() {
-                let _ = fs::remove_dir_all(entry.path());
+            if let Some(folder) = lock().filter(|folder| is_left_over(folder).unwrap_or(false)) {
+                let _ = delete_hidden(&folder, &entry.path());
             }
         // An empty file may have been made just now, and is not locked yet.
-        } else if meta.is_file() && (is_old || meta.len() > 0 && lock().is_some()) {
+        } else if meta.is_file() && (is_old(&meta) || meta.len() > 0 && lock().is_some()) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -978,7 +1083,6 @@ fn is_part_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn an_arriving_file_is_not_swept() {
@@ -1121,12 +1225,12 @@ mod tests {
         let mut stream = Vec::new();
         for name in names {
             match name.strip_suffix('/') {
-                Some("..") => folder::put_up(&mut stream),
+                Some("..") => stream.push(b'U'),
                 Some(name) => folder::put_folder(&mut stream, name),
                 None => folder::put_file(&mut stream, name, 0, 0),
             }
         }
-        folder::put_end(&mut stream);
+        stream.push(b'E');
         stream
     }
 
@@ -1143,9 +1247,15 @@ mod tests {
             t.write(path, content);
         }
         fs::create_dir(t.at("out/empty folder")).expect("mkdir");
-        for (path, time) in [("out/empty", 1_600_000_000_u64), ("out/a/b/c/long", 5)] {
+        let epoch = SystemTime::UNIX_EPOCH;
+        for (path, time) in [
+            (
+                "out/empty",
+                epoch + Duration::from_millis(1_600_000_000_123),
+            ),
+            ("out/a/b/c/long", epoch - Duration::from_millis(1500)),
+        ] {
             let file = File::options().write(true).open(t.at(path)).expect("open");
-            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(time);
             file.set_modified(time).expect("set time");
         }
         let expected = list(&t.at("out"));
@@ -1171,8 +1281,11 @@ mod tests {
         assert_eq!(list(&arrived), expected);
         assert!(fs::read(arrived.join("a/b/c/long")).expect("read") == long);
         for path in ["empty", "a/b/c/long", ".git/config"] {
-            let time = |dir: &str| fs::metadata(t.at(dir).join(path)).expect("meta").mtime();
-            assert_eq!(time("in/Photos"), time("out"), "{path}");
+            let ms = |dir: &str| {
+                let meta = fs::metadata(t.at(dir).join(path)).expect("meta");
+                meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000
+            };
+            assert_eq!(ms("in/Photos"), ms("out"), "{path}");
         }
     }
 
@@ -1195,7 +1308,8 @@ mod tests {
             let none = fs::Permissions::from_mode(0o000);
             fs::set_permissions(t.at(locked), none).expect("chmod");
             if File::open(t.at(locked)).is_ok() {
-                return; // root may read everything
+                eprintln!("skipped: root may read everything");
+                return;
             }
             let mut walk = t.walk();
             let e = read_all(&mut walk).expect_err("locked");
@@ -1252,9 +1366,14 @@ mod tests {
         let (mut walk, mut buffer) = (t.walk(), Vec::new());
         for (name, kind) in [(c"sub", Kind::Folder), (c"file", Kind::File(6))] {
             let e = walk.add(name, kind, Some(&mut buffer)).expect_err("a link");
-            let left_out = [Some(libc::ELOOP), Some(libc::ENOTDIR)];
-            assert!(left_out.contains(&e.raw_os_error()), "{e}");
+            assert!(has_gone(&e), "{e}");
         }
+        // Which of them it is depends on the system. All are left out, and nothing else is.
+        let error = io::Error::from_raw_os_error;
+        for gone in [libc::ENOENT, libc::ELOOP, libc::ENOTDIR] {
+            assert!(has_gone(&error(gone)));
+        }
+        assert!(!has_gone(&error(libc::EACCES)) && !has_gone(&error(libc::EIO)));
         let pipe = walk.add(c"pipe", Kind::File(0), Some(&mut buffer));
         assert!(!pipe.expect("does not wait"));
         assert!(buffer.is_empty() && walk.file.is_none() && walk.dirs.len() == 1);
@@ -1269,7 +1388,7 @@ mod tests {
         let (stream, ..) = read_all(&mut t.walk()).expect("fits");
         t.receive("deep", stream).expect("fits");
         fs::create_dir(t.at("out").join(deep(MAX_DEPTH + 1))).expect("mkdir");
-        let is_too_big = |e: io::Error| folder::TooBig::is(&e);
+        let is_too_big = |e: io::Error| folder::is_too_big(&e);
         assert!(is_too_big(count_all(&mut t.walk()).expect_err("too deep")));
 
         fs::remove_dir_all(t.at("out/d")).expect("remove");
@@ -1306,7 +1425,11 @@ mod tests {
         let t = Try::new();
         let (short, long) = ("x", "x".repeat(200));
         let max = libc::PATH_MAX as usize;
-        let hidden = t.tree(short).path.as_os_str().len();
+        // The path is longer than it looks, like that of everything below `/tmp` on a Mac.
+        fs::rename(t.at("in"), t.at("the real folder")).expect("rename");
+        std::os::unix::fs::symlink("the real folder", t.at("in")).expect("link");
+        let real = t.at("in").canonicalize().expect("a path").join("");
+        let hidden = real.as_os_str().len() + ".deskweave-.part".len() + 16;
         // Folders of 240 bytes, and one that fills the rest up to `len`, all under the hidden name.
         let stream = |len: usize| {
             let rest = len - hidden;
@@ -1335,7 +1458,7 @@ mod tests {
                     let deepest = arrived.join(deepest.expect("folders"));
                     assert!(fs::metadata(deepest).is_ok());
                 }
-                Err(e) => assert!(folder::TooBig::is(&e), "{e}"),
+                Err(e) => assert!(folder::is_too_big(&e), "{e}"),
             }
         }
     }
@@ -1382,24 +1505,30 @@ mod tests {
         let folders: Vec<String> = (0..25_000).map(|n| format!("{n}/")).collect();
         let folders: Vec<&str> = folders.iter().flat_map(|n| [n.as_str(), "../"]).collect();
         // Each one tries all numbers before its own.
-        let same = vec!["same"; 900];
+        let same = vec!["same"; 999];
         for (names, made, tries) in [
             (&files, 13_000, 13_000_u64),
             (&folders, 25_000, 25_000),
-            (&same, 900, 900 * 901 / 2),
+            (&same, 999, 999 * 1000 / 2),
         ] {
             let (mut tree, mut stream) = (t.tree("x"), put(names));
             tree.write(&mut stream).expect("write");
-            assert_eq!(tree.entries, TRIP as u64);
+            assert!(tree.entries <= TRIP as u64);
             let mut trips = 1;
             while !stream.is_empty() {
+                let before = tree.entries;
                 tree.write(&mut stream).expect("write");
+                assert!(tree.entries - before <= TRIP as u64);
                 trips += 1;
             }
             assert!(tree.is_complete());
-            assert_eq!((tree.entries, trips), (tries, tries.div_ceil(TRIP as u64)));
-            assert_eq!(fs::read_dir(&tree.path).expect("read").count(), made);
+            // More of them if this computer is busy: they end after a second, too.
+            assert!(tree.entries == tries && trips >= tries.div_ceil(TRIP as u64));
+            let all = fs::read_dir(&tree.path).expect("read").count();
+            assert_eq!(all, made + 1, "and the marker");
         }
+        let e = t.receive("x", put(&["same"; 1000])).expect_err("one more");
+        assert_eq!(e.to_string(), name_is_taken().to_string());
         assert!(t.received().is_empty(), "nothing is left");
 
         for n in 0..600 {
@@ -1407,9 +1536,9 @@ mod tests {
         }
         let (mut count, mut walk) = (t.walk(), t.walk());
         assert!(!count.count().expect("count"));
-        assert_eq!(count.entries, TRIP as u64);
+        assert!(count.entries <= TRIP as u64);
         let (.., trips) = read_all(&mut walk).expect("read");
-        assert_eq!((walk.entries, trips), (600, 3));
+        assert!(walk.entries == 600 && trips >= 3);
     }
 
     #[test]
@@ -1444,8 +1573,13 @@ mod tests {
         let next = [ErrorKind::DirectoryNotEmpty, ErrorKind::AlreadyExists];
         assert!(next.contains(&e.kind()), "{e}");
         assert_eq!(list(&t.at("in/full")), ["x"]);
+        let filled = t.receive("somebody fills it", put(&["new"]));
+        let filled = filled.expect("the next name");
+        assert_eq!(filled, t.at("in/somebody fills it 2"));
+        assert_eq!(list(&filled), ["new"]);
+        assert_eq!(list(&t.at("in/somebody fills it")), ["theirs"]);
         // Another error: the claimed folder does not stay.
-        fs::remove_dir(&tree.path).expect("remove");
+        fs::rename(&tree.path, t.at("moved")).expect("rename");
         assert!(tree.finish().is_err());
         assert!(!t.at("in/x").exists());
     }
@@ -1472,7 +1606,7 @@ mod tests {
             fs::create_dir(path.join("deep")).expect("mkdir");
         }
         let [_running, mut tree] = trees;
-        tree.lock = None; // like a program that is gone
+        tree.dirs.clear(); // like a program that is gone
         drop(tree);
         sweep(&t.at("in")).expect("sweep");
         assert!(running.exists() && crashed.exists(), "both are new");
@@ -1483,6 +1617,107 @@ mod tests {
         }
         sweep_until_gone(&crashed);
         assert!(running.exists());
+    }
+
+    /// Another user may write into the receive folder: moves our hidden folder away, and puts something
+    /// else in its place. Played with renames.
+    #[test]
+    fn what_somebody_puts_in_our_place_stays_as_it_is() {
+        let mode = |path: &Path| fs::metadata(path).expect("metadata").mode() & 0o777;
+        for is_link in [true, false] {
+            let t = Try::new();
+            t.write("mine/sub/letter", b"1");
+            let private = fs::Permissions::from_mode(0o700);
+            fs::set_permissions(t.at("mine"), private).expect("chmod");
+            let mut tree = t.tree("x");
+            tree.write(&mut b"D\x01\0d".to_vec()).expect("write");
+            let hidden = tree.path.clone();
+            fs::rename(&hidden, t.at("moved")).expect("rename");
+            if is_link {
+                std::os::unix::fs::symlink(t.at("mine"), &hidden).expect("link");
+            } else {
+                fs::rename(t.at("mine"), &hidden).expect("rename");
+            }
+            let mut rest = put(&["keys", "../", "e/", "../", "last"]);
+            while !rest.is_empty() {
+                tree.write(&mut rest).expect("write");
+            }
+            assert_eq!(list(&hidden), ["sub/", "sub/letter"], "nothing went there");
+            let came = [".deskweave-partial", "d/", "d/keys", "e/", "last"];
+            assert_eq!(list(&t.at("moved")), came);
+            assert!(tree.finish().is_err());
+            assert_eq!(mode(&hidden), 0o700);
+            assert_eq!(list(&hidden), ["sub/", "sub/letter"], "nothing was deleted");
+            assert!(list(&t.at("moved")).is_empty(), "ours was");
+            assert!(!t.at("in/x").exists());
+        }
+    }
+
+    #[test]
+    fn the_claimed_folder_says_nothing_about_the_mode() {
+        let t = Try::new();
+        fs::create_dir(t.at("ordinary")).expect("mkdir");
+        let mode = |path: &str| fs::metadata(t.at(path)).expect("metadata").mode() & 0o777;
+        let tree = t.tree("x");
+        let all = fs::Permissions::from_mode(0o777);
+        fs::create_dir(t.at("in/open")).expect("mkdir");
+        fs::set_permissions(t.at("in/open"), all).expect("chmod");
+        tree.replace(&t.at("in/open"))
+            .expect("empty, so it is replaced");
+        assert_eq!(mode("in/open"), 0o700, "still only for this user");
+        drop(tree);
+        t.receive("y", put(&[])).expect("receive");
+        assert_eq!(mode("in/y"), mode("ordinary"));
+    }
+
+    /// The same between making the hidden folder and opening it.
+    #[test]
+    fn only_a_new_folder_is_taken() {
+        let t = Try::new();
+        t.write("mine/letter", b"1");
+        fs::create_dir(t.at("empty")).expect("mkdir");
+        std::os::unix::fs::symlink(t.at("empty"), t.at("link")).expect("link");
+        crate::files::dir::make_pipe(&t.at("pipe"));
+        let old = fs::Permissions::from_mode(0o750);
+        fs::set_permissions(t.at("mine"), old).expect("chmod");
+        for wrong in ["mine", "link", "pipe", "gone"] {
+            assert!(take_hidden(&t.at(wrong)).is_err(), "{wrong}");
+        }
+        assert_eq!(list(&t.at("mine")), ["letter"]);
+        assert_eq!(
+            fs::metadata(t.at("mine")).expect("meta").mode() & 0o777,
+            0o750
+        );
+        assert!(list(&t.at("empty")).is_empty());
+        assert!(take_hidden(&t.at("empty")).is_ok());
+        assert_eq!(list(&t.at("empty")), [".deskweave-partial"]);
+    }
+
+    #[test]
+    fn a_folder_of_the_user_with_our_kind_of_name_is_not_swept() {
+        let t = Try::new();
+        let old = SystemTime::now() - 2 * PART_MAX_AGE;
+        let make = |n: u8, mode, marker: Option<&str>| {
+            let name = format!("in/.deskweave-{n:016x}.part");
+            t.write(&format!("{name}/letter"), b"1");
+            if let Some(content) = marker {
+                t.write(&format!("{name}/.deskweave-partial"), content);
+            }
+            let dir = File::open(t.at(&name)).expect("open");
+            dir.set_permissions(fs::Permissions::from_mode(mode))
+                .expect("chmod");
+            dir.set_modified(old).expect("set time");
+            t.at(&name)
+        };
+        let theirs = [
+            make(1, 0o700, None),
+            make(2, 0o755, Some("")),
+            make(3, 0o700, Some("something")),
+        ];
+        sweep_until_gone(&make(4, 0o700, Some("")));
+        for path in theirs {
+            assert!(path.join("letter").exists(), "{path:?}");
+        }
     }
 
     #[test]
@@ -1497,7 +1732,7 @@ mod tests {
                 let item = &items[1];
                 assert_eq!((bytes, items.len()), (3, 2), "a folder is counted later");
                 assert_eq!(item.folder, Some((0, 0)));
-                item.name.clone()
+                item.name()
             })
         };
         for (path, name) in [

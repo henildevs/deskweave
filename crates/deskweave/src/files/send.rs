@@ -11,14 +11,14 @@ use std::time::Duration;
 use deskweave_core::ipc::ErrorCode;
 use log::{info, warn};
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, mpsc};
 use tokio_rustls::server::TlsStream;
 
 use super::disk::{self, Item, Source, Walk};
-use super::folder::TooBig;
+use super::folder::is_too_big;
 use super::{BUFFER_BYTES, Files, Out, Progress, ReleaseMemory, Task, What, is_link, new_batch};
 use crate::devices::LinkMsg;
 use crate::features::{self, Reason, Refusal};
@@ -209,16 +209,15 @@ impl Files {
             batch.bytes = Some(bytes);
         }
         let mut buffer = Vec::with_capacity(BUFFER_BYTES);
-        let mut wait = self.limits.timeout;
         let mut items = items.into_iter();
         let mut next = open_next(&mut items, guard).await;
         while let Some((item, content)) = next {
-            self.now_at(id, item.name.clone());
+            self.now_at(id, item.name());
             let content = content.map_err(cannot_read)?;
             let mut packet = match item.folder {
-                None => share_packet(json!({ "filename": item.name })),
+                None => share_packet(json!({ "filename": item.name() })),
                 Some((entries, bytes)) => {
-                    let body = json!({ "name": item.name, "entries": entries, "bytes": bytes });
+                    let body = json!({ "name": item.name(), "entries": entries, "bytes": bytes });
                     let body = body.as_object().cloned().unwrap_or_default();
                     Packet::new(packet::TYPE_FOLDER, body)
                 }
@@ -226,7 +225,7 @@ impl Files {
             let mut say = |key: &str, value| packet.body.insert(key.to_owned(), value);
             say("numberOfFiles", json!(files));
             say("totalPayloadSize", json!(bytes));
-            let mut is_empty = false;
+            let (mut is_empty, mut wait) = (false, self.limits.timeout);
             match &content {
                 Content::File(file) => {
                     is_empty = file.size == 0;
@@ -234,7 +233,6 @@ impl Files {
                         say("lastModified", json!(ms));
                     }
                 }
-                // For what comes behind it, too: the other side can still be busy with it.
                 Content::Folder(_) => wait = self.folder_wait,
             }
             // The phone waits only 1 s for the next file, but longer for the end of this one. So
@@ -249,10 +247,21 @@ impl Files {
                 let mut stream;
                 (stream, buffer) = content.await?;
                 next = open_next(&mut items, guard).await;
-                // Whether it was saved, nobody says: KDE Connect has no answer for that. How the
+                // Whether a file was saved, nobody says: KDE Connect has no answer for that. How the
                 // device closes tells nothing either. A desktop that saved the file may close with
                 // a reset, because it has not read our end yet.
                 in_time(wait, stream.shutdown()).await?;
+                // A folder is of our own: the other side closes properly when it is saved under its
+                // name. So nothing behind it has to wait for that disk.
+                if item.folder.is_some() {
+                    let is_saved = async {
+                        match stream.read(&mut [0]).await {
+                            Ok(0) => Ok(()),
+                            _ => Err(io::Error::other("the folder was not saved")),
+                        }
+                    };
+                    in_time(wait, is_saved).await?;
+                }
             }
             if let Some(batch) = self.state.borrow_mut().batch(id) {
                 batch.files_done += 1;
@@ -275,7 +284,7 @@ impl Files {
         item: &Item,
         guard: &mpsc::Sender<()>,
     ) -> Result<(u64, u64), Reason> {
-        self.now_at(id, item.name.clone());
+        self.now_at(id, item.name());
         let mut walk = open_walk(item, guard).await.map_err(cannot_read)?;
         loop {
             let counted;
@@ -323,20 +332,18 @@ impl Files {
         let mut stream = accept.await.map_err(|e| match (e, target()) {
             (PayloadError::Timeout, Err(refusal)) => gone(refusal),
             (PayloadError::Timeout, Ok(_)) => {
-                let text = "the device did not fetch the file. A firewall on this computer may \
-                            block deskweaved. Or receiving files is off there.";
+                let what = if size.is_some() { "file" } else { "folder" };
+                let text = format!(
+                    "the device did not fetch the {what}. A firewall on this computer may block \
+                     deskweaved. Or receiving files is off there."
+                );
                 Reason::new("no_answer", text)
             }
             (e, _) => Reason::new("broken_off", e.to_string()),
         })?;
         #[cfg(target_os = "linux")]
         if wait > self.limits.timeout {
-            // With it, Linux ends a connection that takes nothing for a minute, also if the other side
-            // answers. Then `wait` alone counts.
-            let socket = socket2::SockRef::from(stream.get_ref().0);
-            if let Err(e) = socket.set_tcp_user_timeout(None) {
-                warn!("files: the limit of the system stays: {e}");
-            }
+            only_our_limit(socket2::SockRef::from(stream.get_ref().0));
         }
         loop {
             let result;
@@ -352,19 +359,14 @@ impl Files {
                 Content::File(_) => cannot_read(e),
                 Content::Folder(walk) => self.cannot_walk(id, walk, e),
             })?;
-            // Only what is in the files counts, not the records of a folder. They are spread over the
-            // buffer, so the bar moves when all of it is sent.
-            let is_file = size.is_some();
             let mut rest = &buffer[..];
             while !rest.is_empty() {
                 let sent = in_time(wait, stream.write(rest)).await?;
                 rest = &rest[sent..];
-                if is_file {
-                    self.add_done(id, sent as u64);
-                }
             }
-            if !is_file {
-                self.add_done(id, in_files);
+            // Not the records of a folder.
+            if let Some(batch) = self.state.borrow_mut().batch(id) {
+                batch.bytes_done += in_files;
             }
             if is_last {
                 break;
@@ -376,11 +378,14 @@ impl Files {
         }
         Ok((stream, buffer))
     }
+}
 
-    fn add_done(&self, id: u64, bytes: u64) {
-        if let Some(batch) = self.state.borrow_mut().batch(id) {
-            batch.bytes_done += bytes;
-        }
+/// Linux has a limit of its own (`link.rs`): it ends a connection that takes nothing for a minute, also if
+/// the other side answers.
+#[cfg(target_os = "linux")]
+fn only_our_limit(socket: socket2::SockRef<'_>) {
+    if let Err(e) = socket.set_tcp_user_timeout(None) {
+        warn!("files: the limit of the system stays: {e}");
     }
 }
 
@@ -407,8 +412,7 @@ fn gone(refusal: Refusal) -> Reason {
 }
 
 fn cannot_read(e: io::Error) -> Reason {
-    let is_too_big = TooBig::is(&e);
-    let why = if is_too_big {
+    let why = if is_too_big(&e) {
         "folder_too_big"
     } else {
         "cannot_read"
@@ -444,8 +448,26 @@ async fn open_next(
 }
 
 async fn open_walk(item: &Item, guard: &mpsc::Sender<()>) -> io::Result<Walk> {
-    let (path, name) = (item.path.clone(), item.name.clone());
+    let (path, name) = (item.path.clone(), item.name());
     let (pool, held) = (Handle::current(), guard.clone());
     let open = move || Walk::open(&path, &name, pool, held);
     disk::run(Some(guard.clone()), open).await
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limit_of_the_system_is_taken_away() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let to = listener.local_addr().expect("address");
+        let stream = std::net::TcpStream::connect(to).expect("connect");
+        let socket = socket2::SockRef::from(&stream);
+        let minute = Some(Duration::from_secs(60));
+        socket.set_tcp_user_timeout(minute).expect("set");
+        assert_eq!(socket.tcp_user_timeout().expect("get"), minute);
+        only_our_limit(socket2::SockRef::from(&stream));
+        assert_eq!(socket.tcp_user_timeout().expect("get"), None);
+    }
 }

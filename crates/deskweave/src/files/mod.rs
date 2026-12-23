@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 use deskweave_core::ipc::ErrorCode;
 use log::{debug, info, warn};
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -43,7 +43,7 @@ use crate::payload::{self, PayloadError, PayloadLimits};
 #[cfg(target_os = "linux")]
 use crate::trust::TrustedDevice;
 use disk::{Partial, Tree};
-use folder::TooBig;
+use folder::is_too_big;
 
 const BUFFER_BYTES: usize = 256 * 1024;
 /// TwinDesk's `FILE_MAX_BYTES`.
@@ -57,8 +57,8 @@ const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_URL_BYTES: usize = 8 * 1024;
 /// A batch ends when its next file does not come for this long.
 const BATCH_GAP: Duration = Duration::from_secs(10);
-/// How long a device may take nothing once a batch has come to a folder. A slow stick there needs
-/// long for many small files, and until then nothing more fits into the connection.
+/// How long a device may take nothing while a folder is sent, and until it has saved it. A slow stick
+/// there needs long for many small files, and until then nothing more fits into the connection.
 const FOLDER_WAIT: Duration = Duration::from_secs(5 * 60);
 /// How long turning off, or the end of the program, waits for the disk.
 const OFF_WAIT: Duration = Duration::from_secs(2);
@@ -753,7 +753,7 @@ impl Files {
             let result = self.receive(&device, entry, &guard).await;
             match &result {
                 Ok(file) => info!("files: received {} bytes from {device}", file.bytes),
-                Err(e) => warn!("files: a file from {device} failed: {}", e.text),
+                Err(e) => warn!("files: a file or folder from {device} failed: {}", e.text),
             }
             let mut state = self.state.borrow_mut();
             state.file_ended(id, result);
@@ -851,9 +851,13 @@ impl Files {
             Arriving::File(partial) => partial.finish(&name, modified),
             Arriving::Folder(tree) => tree.finish(),
         };
-        let path = disk::run(Some(guard.clone()), finish).await;
+        let path = disk::run(Some(guard.clone()), finish).await?;
+        if is_folder {
+            // The sender waits for this. Without it, it hears that something went wrong here.
+            let _ = tokio::time::timeout(self.limits.timeout, stream.shutdown()).await;
+        }
         Ok(Received {
-            path: path?,
+            path,
             bytes,
             size_unknown: entry.size.is_none() && !is_folder,
         })
@@ -1010,7 +1014,7 @@ fn to_json(t: &Transfer) -> Value {
 
 fn why_not_saved(e: io::Error) -> Reason {
     match e.kind() {
-        _ if TooBig::is(&e) => Reason::new("folder_too_big", e.to_string()),
+        _ if is_too_big(&e) => Reason::new("folder_too_big", e.to_string()),
         io::ErrorKind::InvalidData => Reason::new("broken_off", e.to_string()),
         _ => e.into(),
     }
