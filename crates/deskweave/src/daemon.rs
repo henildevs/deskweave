@@ -820,7 +820,7 @@ pub fn run() -> i32 {
 ))]
 mod tests {
     use std::ffi::c_void;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use crate::kvm::macos::MacosBackend;
     use crate::kvm::receiver::InjectOp;
@@ -851,18 +851,30 @@ mod tests {
             unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut heap) };
             i64::from(heap.blocks)
         };
+        let mut still = || {
+            let still = InjectOp::Move { dx: 0.0, dy: 0.0 };
+            mac.apply(still).expect("permission");
+        };
         let mut round = || {
             let before = blocks();
-            for _ in 0..200 {
-                let still = InjectOp::Move { dx: 0.0, dy: 0.0 };
-                mac.apply(still).expect("permission");
-                rt.block_on(tokio::time::sleep(Duration::from_millis(1)));
+            for _ in 0..100 {
+                still();
+                rt.block_on(async { tokio::time::sleep(Duration::from_millis(1)).await });
             }
             blocks() - before
         };
         round();
-        // Each leaves 400 if only `once_a_second` empties the pool: it does not come in every round.
+        // Each leaves 200 if only `once_a_second` empties the pool: it does not come in every round.
         let rounds: Vec<_> = (0..6).map(|_| round()).collect();
         assert!(rounds.iter().all(|grown| *grown < 100), "{rounds:?}");
+        // Input without a pause: the loop never sleeps, and at most a second of it stays.
+        let (before, begin, mut events) = (blocks(), Instant::now(), 0);
+        while begin.elapsed() < Duration::from_secs(3) {
+            still();
+            events += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let grown = blocks() - before;
+        assert!(grown < events, "{grown} of {events} events");
     }
 }

@@ -28,6 +28,10 @@ pub const MARK: i64 = 0x4457_4b56;
 /// Input that a program posts does not keep the display on. The permission is looked at as often.
 const AWAKE_EVERY: Duration = Duration::from_secs(1);
 
+/// For so long after an event of ours the pointer is where that put it. macOS tells the place before
+/// it for a moment, and the next event would take the motion back.
+const PLACED: Duration = Duration::from_millis(100);
+
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: CFStringRef;
@@ -80,6 +84,8 @@ fn displays() -> Vec<ScreenRect> {
 pub struct MacosBackend {
     source: CGEventSource,
     hand: Hand,
+    /// Where our last mouse event put the pointer.
+    placed: Option<((f64, f64), Instant)>,
     awake: Option<Instant>,
     awake_id: u32,
 }
@@ -100,12 +106,18 @@ impl MacosBackend {
         Ok(Self {
             source,
             hand: Hand::default(),
+            placed: None,
             awake: None,
             awake_id: 0,
         })
     }
 
     fn pointer(&self) -> Option<(f64, f64)> {
+        if let Some((at, since)) = self.placed
+            && since.elapsed() < PLACED
+        {
+            return Some(at);
+        }
         let event = CGEvent::new(self.source.clone()).ok()?;
         Some((event.location().x, event.location().y))
     }
@@ -145,8 +157,12 @@ impl MacosBackend {
             InjectOp::ScrollSmooth { axis, value } => self.hand.smooth(axis, value),
         };
         // One event that macOS does not create is lost. The next one counts again: it may be a release.
-        if post.is_some_and(|post| self.post(&post).is_err()) {
-            debug!("kvm: macOS did not create an event");
+        if let Some(post) = post {
+            if self.post(&post).is_err() {
+                debug!("kvm: macOS did not create an event");
+            } else if let Post::Mouse { at, .. } = post {
+                self.placed = Some((at, Instant::now()));
+            }
         }
         Ok(())
     }
