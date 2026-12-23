@@ -97,6 +97,9 @@ it once more, as at the first start. *(not tried)* Without a certificate from Ap
 you share the mouse and keyboard: in System Settings, "Privacy & Security", "Accessibility", take Weave out of the list with "-",
 then turn sharing on again in Weave. The switch in that list can look on and still do nothing.
 
+**From an external disk** Weave works too, but not "When you log in". It goes on when its window is closed, so press "Quit Weave" before
+you eject the disk. *(not tried)*
+
 **Remove:** first the two steps below. Then press "Quit Weave" in the settings, and move Weave from Applications to the Trash.
 
 ## Before you remove it

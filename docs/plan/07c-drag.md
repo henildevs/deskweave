@@ -212,7 +212,7 @@ owner's Mac is left for the test of part 1, from the window.
 
 Each is one PR and usable by itself. The numbers are changed lines without tests, estimated.
 
-**Part 1: from a Mac (about 450).**
+**Part 1: from a Mac (built, about 1 000 lines without tests; 450 were planned).**
 - `kvm/carry.rs` (new), `kvm/mod.rs`, `kvm/sending.rs`: as above. `files/send.rs`: `Files::check`. `daemon.rs`, `features.rs`,
   `Cargo.toml` (`drag`, and the pasteboard feature of `objc2-app-kit`, which is there).
 - `kvm/capture.rs`, `kvm/macos_capture.rs`: "a drag pushes", "end it", "it has ended". `why_not` is asked before Escape.
@@ -228,7 +228,8 @@ Each is one PR and usable by itself. The numbers are changed lines without tests
 - 50 ms, 300 ms, 1 s and the wait for a late picture come from simulated input. They are constants in one place, and each try logs its
   times, without names. The test by hand sets them before the switch is offered.
 - Why a drag did not cross, or was refused at the drop: in `lastEnd`, which the window shows already. New words in
-  `words.rs`, the test list in `answers.rs` and `06-window.md`: `too_many`, `drag_keys`, `drag_no_end`, `drag_no_file`. The
+  `words.rs`, the test list in `answers.rs` and `06-window.md`: `too_many`, `drag_keys`, `drag_cross_key`,
+  `drag_no_end`, `drag_no_file`, `drag_off`. The
   others are there (`is_folder`, `cannot_read`, `peer_refused`). The switch in the window.
 
 **Part 2: from GNOME (about 350).** It needs our own capture (#59). `kvm/x_drag.rs` (new) asks for `XdndSelection` with `x11rb`, outside the
@@ -288,6 +289,7 @@ computer, or within 10 s after, counts as the drop.
 | 1, pure | Every row of the table of obstacles. A press before the release sends nothing; one drop sends once; the release of another button is no drop. The held button and Escape never reach the other side. An answer that comes after the drag. The button let go before, during and after Escape. No sign of the end. A picture that is gone for 10 ms and comes back. A changed count without a picture. Let go and pressed again before the sign. A foreign window at the level of the picture with an old list. A drag that began before the link, with an older count from a press. Another owner just before Escape. The pointer leaves the edge during the wait. A pasteboard that hangs: the daemon goes on. The link lost between Escape and the sign. The button let go while the capture starts. Each modifier. Emergency keys, Scroll Lock and a lost link while carrying. A second drop while 16 transfers wait. The 250 ms after `Cross` |
 | 1, switch | `allow files` grants neither `files-drag` nor `kvm-send`; `allow drag` grants no `kvm-send`, and nothing to a phone |
 | 1, GitHub's Mac | The Swift program drags a file and a folder to a test peer: the bytes arrive, the original stays, its drag ended without a drop, no other program got the Escape. Coming home, and `kill -9` while carrying: nothing is moved |
+| 1, what runs where | In CI: what the real pasteboard, button and tap say of a drag, and one file from Finder to a test peer. Tried only by hand on a branch, before the review: 10 files and 5 folders in a row, letting go early, coming home with the button held, a window at the edge, `kill -9` |
 | 2, pure | The order, Escape that comes back to us, an ordinary drop just before the refusal and then a dragged window, no answer, a list over 4 MiB |
 | 2, real | GNOME Shell without a screen: 1 file, 10 000 files, a text, a window, no drag, an old selection of an X11 program (a bare push crosses, no Escape is sent), a slow source. The dialog of the portal cannot be answered there, so the whole way is tried by hand |
 | 3 | A fake notification service: the texts, one pop-up only, nothing from a device that does not drive us, 100 drops in a second |

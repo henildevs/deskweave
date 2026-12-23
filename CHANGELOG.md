@@ -14,6 +14,7 @@ own network: there is no account and no server.
 - Copy text or a picture on one computer, and paste it on the other. What a password manager marks as secret stays
   where it is.
 - Send files and whole folders, by a button or by dropping them on the device in the window.
+  From a Mac you can also drag them over the edge of the screen, once you have turned that on for the device.
 - With an Android phone, through the free app KDE Connect: see its notifications on your computer and answer
   them, share what you copy, and send files.
 - Turn everything off for now with one press. An administrator can lock features off.
@@ -21,7 +22,7 @@ own network: there is no account and no server.
 **What is not there yet**
 
 - Windows, and Linux on ARM.
-- Dragging a file with the mouse from one computer to the other.
+- Dragging a file with the mouse from Linux to the other computer.
 - The screen or the sound of the other computer.
 - An icon in the menu bar of a Mac. "Quit Weave" is in the settings of the window.
 - Updates by itself. A new version is installed over the old one, see

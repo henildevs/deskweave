@@ -387,7 +387,7 @@ fn a_device_shows_what_the_other_side_allows() {
         entry["theyAllow"].clone()
     };
     let share = "kdeconnect.share.request";
-    assert_eq!(connect(&[share], &[]), json!(["files-send"]));
+    assert_eq!(connect(&[share], &[]), json!(["files-send", "files-drag"]));
     assert_eq!(connect(&[], &[share]), json!(["files-receive"]));
     assert_eq!(connect(&["kdeconnect.ping"], &["of.the.future"]), json!([]));
 }

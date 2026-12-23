@@ -94,6 +94,8 @@ struct Desk {
     /// Forgotten here, but the daemon may not know it yet.
     hidden: Vec<String>,
     bar: Option<Problem>,
+    /// An update has replaced this program while it runs.
+    updated: bool,
     /// The window has just been opened. That takes a moment, and nobody has pressed anything.
     opens: bool,
     /// When it was said. `None`: it stays until somebody has read it.
@@ -231,6 +233,7 @@ fn release_later() {
 
 /// The window stays hidden until it is clear that there is no other one.
 fn open() -> Result<App, slint::PlatformError> {
+    daemon::was_replaced(); // the first call remembers which file this is
     let app = window()?;
     let (start, wanted) = channel();
     DESK.set(Some(Desk::new(app.as_weak(), start)));
@@ -263,6 +266,7 @@ fn open() -> Result<App, slint::PlatformError> {
             }),
             // Draws again: "2 minutes ago" may be an hour ago by now.
             WindowEvent::Focused(true) => in_window(|desk| {
+                desk.updated = daemon::was_replaced();
                 // The disk with the folder may be there again.
                 if desk.all["files"]["why"] == "folder_missing" {
                     desk.look_at("files");
@@ -599,6 +603,7 @@ impl Desk {
             moved: Instant::now(),
             hidden: Vec::new(),
             bar: None,
+            updated: false,
             said: None,
             covered: false,
             failed: HashMap::new(),
@@ -634,6 +639,7 @@ impl Desk {
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        self.updated = daemon::was_replaced();
         match news {
             News::Elsewhere => return quit(),
             News::Front => {
@@ -2031,6 +2037,8 @@ impl Desk {
             // Somebody waits there. What was said waits under it.
             None if on_top.is_some() => on_top,
             None if self.bar.is_some() => self.bar.clone(),
+            // First of all these: the daemon may be the new one.
+            None if self.updated => Some(bar(w::UPDATED.into(), "", "")),
             None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
                 Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
             }
@@ -2461,6 +2469,13 @@ mod tests {
             let bar = desk.known().bar.map(|bar| (bar.text, bar.press.of));
             let other = (w::OTHER_VERSION.into(), "restart".into());
             assert_eq!(bar, is_other.then_some(other), "{version}");
+        }
+        // Then this window is the old one, whatever version the daemon has.
+        desk.updated = true;
+        for version in ["99.0.0", env!("CARGO_PKG_VERSION")] {
+            desk.all["status"] = json!({ "version": version });
+            let bar = desk.known().bar.expect("a line");
+            assert_eq!((&*bar.text, &*bar.press.text), (w::UPDATED, ""));
         }
     }
 

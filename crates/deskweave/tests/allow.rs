@@ -262,8 +262,8 @@ fn a_change_while_a_link_starts_is_not_lost() {
     wait_until("nothing runs any more", || {
         state(&d, "files-receive") == "off"
     });
+    // The look a second after the first change may end this link, too. Then it has ended already below.
     peer.pair(&d);
-    assert!(!peer.is_closed());
     assert_eq!(d.saved_choice(ID), json!([]), "it starts with nothing");
     choose(&d, "allow", ID, &["files"]);
     wait_until("the link ends", || peer.is_closed());
@@ -485,6 +485,25 @@ fn allow_says_if_the_other_side_does_not_allow_it_yet() {
     });
     let list = says(&d, &["allow", ID, "files"]);
     assert!(!list.contains(hint), "unknown while it is away: {list}");
+}
+
+/// It brings what it needs of `files`, and never the pointer: without that, nothing is dragged there.
+#[test]
+#[cfg(all(feature = "drag", target_os = "macos"))]
+fn allow_drag_says_that_control_is_missing() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    let mut lists = capabilities();
+    lists.incoming.retain(|t| t.starts_with("deskweave.kvm."));
+    let _peer = RawLinkPeer::connect_and_pair_as(&d, ID, "One", lists);
+    let list = says(&d, &["allow", ID, "drag"]);
+    assert!(list.contains("Allow control, too."), "{list}");
+    assert!(list.contains("with the word files."), "{list}");
+    let features = &d.find_device(ID).expect("it")["features"];
+    assert_eq!(features["files-drag"], "on");
+    assert_eq!(features["files-send"], "on");
+    assert_eq!(features["kvm-send"], "off");
+    let list = says(&d, &["allow", ID, "control"]);
+    assert!(!list.contains("Allow control, too."), "{list}");
 }
 
 /// The word is the other half there.

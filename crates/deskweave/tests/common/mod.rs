@@ -12,11 +12,11 @@ pub mod watcher;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, UdpSocket};
-use std::os::unix::net::UnixStream;
+use std::os::unix::{fs::FileExt, net::UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -96,8 +96,8 @@ impl Default for DaemonOptions {
 
 pub struct DaemonGuard {
     child: Option<Child>,
-    stderr_lines: Arc<Mutex<Vec<String>>>,
-    stderr_thread: Option<thread::JoinHandle<()>>,
+    /// A file and no pipe: on a Mac of GitHub, what is in a pipe was sometimes read many seconds late.
+    log: fs::File,
     pub tmp: TempDir,
     pub runtime_dir: PathBuf,
     pub config_dir: PathBuf,
@@ -145,6 +145,7 @@ impl DaemonGuard {
             fs::write(file, body).expect("write config.json");
         }
 
+        let log = tempfile::tempfile().expect("a file for the log");
         let log_filter = opts.log_filter.as_deref().unwrap_or("debug");
         let mut cmd = Command::new(opts.program.unwrap_or_else(|| DAEMON_BIN.into()));
         cmd.env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
@@ -154,7 +155,7 @@ impl DaemonGuard {
             .env("DESKWEAVE_UDP_PORT", &opts.udp_port)
             .env("DESKWEAVE_LOG", log_filter)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(log.try_clone().expect("the log twice"));
 
         // Nor their files: received ones go to a Downloads folder below the test's own home.
         cmd.env("HOME", tmp.path())
@@ -224,38 +225,7 @@ impl DaemonGuard {
         }
 
         let mut child = spawn(&mut cmd);
-        let stderr = child.stderr.take().expect("capture stderr");
-        let stderr_lines = Arc::new(Mutex::new(Vec::new()));
-        let lines_clone = Arc::clone(&stderr_lines);
-        let (tx, rx) = mpsc::channel();
-
-        let stderr_thread = thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines() {
-                match line {
-                    Ok(l) => {
-                        let is_ready = l.contains("ready socket=");
-                        lines_clone.lock().expect("lock stderr").push(l.clone());
-                        if is_ready {
-                            let _ = tx.send(l);
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
-        let ready_line = match rx.recv_timeout(READY_TIMEOUT) {
-            Ok(l) => l,
-            Err(_) => {
-                let logs = stderr_lines.lock().expect("lock stderr").join("\n");
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stderr_thread.join();
-                panic!("deskweaved did not log ready within 5 s. stderr:\n{logs}");
-            }
-        };
-
+        let ready_line = ready_line(&mut child, &log);
         let device_id = parse_kv(&ready_line, "device").expect("device id in ready line");
         let tcp_port = parse_kv(&ready_line, "tcp")
             .expect("tcp port in ready line")
@@ -268,8 +238,7 @@ impl DaemonGuard {
 
         Self {
             child: Some(child),
-            stderr_lines,
-            stderr_thread: Some(stderr_thread),
+            log,
             tmp,
             runtime_dir,
             config_dir,
@@ -315,12 +284,11 @@ impl DaemonGuard {
     }
 
     pub fn stderr_text(&self) -> String {
-        self.stderr_lines.lock().expect("lock stderr").join("\n")
+        whole_log(&self.log)
     }
 
-    /// Waits for a line in the log. The daemon writes it before it does the next thing, but a thread
-    /// here reads it, and that one can be behind. The log is complete after [`Self::stop`]: only then
-    /// it is certain that a line is not there.
+    /// Waits for a line in the log. The log is complete after [`Self::stop`]: only then it is certain that
+    /// a line is not there.
     pub fn wait_for_log(&self, text: &str) {
         wait_until(&format!("a line with {text:?}"), || {
             self.stderr_text().contains(text)
@@ -401,11 +369,7 @@ impl DaemonGuard {
     pub fn stop(&mut self) -> ExitStatus {
         let _ = self.run_cli(&["stop"]);
         let mut child = self.child.take().expect("child still owned");
-        let status = child.wait().expect("wait for daemon");
-        if let Some(h) = self.stderr_thread.take() {
-            let _ = h.join();
-        }
-        status
+        child.wait().expect("wait for daemon")
     }
 }
 
@@ -414,9 +378,6 @@ impl Drop for DaemonGuard {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
-        }
-        if let Some(h) = self.stderr_thread.take() {
-            let _ = h.join();
         }
         // The only way to see why a test failed on a computer of GitHub.
         if thread::panicking() {
@@ -447,6 +408,32 @@ fn parse_kv(line: &str, key: &str) -> Option<String> {
     let prefix = format!("{key}=");
     line.split_whitespace()
         .find_map(|tok| tok.strip_prefix(&prefix).map(str::to_owned))
+}
+
+/// The line in which a daemon says that it is ready.
+pub fn ready_line(daemon: &mut Child, log: &fs::File) -> String {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    loop {
+        let has_ended = daemon.try_wait().expect("look at the daemon").is_some();
+        let text = whole_log(log);
+        let mut lines = text.split_inclusive('\n').filter(|l| l.ends_with('\n'));
+        if let Some(line) = lines.find(|l| l.contains("ready socket=")) {
+            return line.to_owned();
+        }
+        if has_ended || Instant::now() > deadline {
+            let _ = daemon.kill();
+            let _ = daemon.wait();
+            panic!("deskweaved did not log ready. Has it ended: {has_ended}. stderr:\n{text}");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The daemon writes on at the place of this file, so it is read without moving that.
+pub fn whole_log(log: &fs::File) -> String {
+    let mut text = vec![0; usize::try_from(log.metadata().expect("size").len()).expect("small")];
+    log.read_exact_at(&mut text, 0).expect("read the log");
+    String::from_utf8_lossy(&text).into_owned()
 }
 
 pub fn wait_until<F: FnMut() -> bool>(desc: &str, mut cond: F) {

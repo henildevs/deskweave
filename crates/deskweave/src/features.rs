@@ -21,6 +21,7 @@ pub const CLIPBOARD: &str = "clipboard";
 pub const CLIPBOARD_IMAGES: &str = "clipboard-images";
 pub const FILES_RECEIVE: &str = "files-receive";
 pub const FILES_SEND: &str = "files-send";
+pub const FILES_DRAG: &str = "files-drag";
 pub const KVM_RECEIVE: &str = "kvm-receive";
 pub const KVM_SEND: &str = "kvm-send";
 pub const NOTIFICATIONS_RECEIVE: &str = "notifications-receive";
@@ -123,6 +124,16 @@ pub(crate) static FEATURES: &[Feature] = &[
         switch: |c| &mut c.files.send,
     },
     Feature {
+        id: FILES_DRAG,
+        section: "files",
+        built: cfg!(all(feature = "drag", target_os = "macos")),
+        global: false,
+        needs: &[FILES_SEND],
+        incoming: &[],
+        outgoing: &[packet::TYPE_SHARE, packet::TYPE_FOLDER],
+        switch: |c| &mut c.files.drag,
+    },
+    Feature {
         id: KVM_RECEIVE,
         section: "kvm",
         built: cfg!(feature = "kvm"),
@@ -185,6 +196,13 @@ pub const WORDS: &[Word] = &[
         text: "send it files, folders and links, and receive them",
         features: &[FILES_RECEIVE, FILES_SEND],
         not_for: &[],
+    },
+    // It does not bring `control` along: nobody gets more than was allowed.
+    Word {
+        word: "drag",
+        text: "send it files by dragging them over the edge",
+        features: &[FILES_DRAG],
+        not_for: PHONES,
     },
     Word {
         word: "control",
@@ -358,6 +376,8 @@ impl Features {
         }
         let may_control = |id: &str| trust.get(id).is_some_and(|d| self.allows(d, KVM_SEND));
         config.kvm.neighbours.retain(|_, id| may_control(id));
+        let may_drag = trust.iter().filter(|d| self.allows(d, FILES_DRAG));
+        config.kvm.drags = may_drag.map(|d| d.device_id.clone()).collect();
         config
     }
 
@@ -461,8 +481,14 @@ impl Features {
         let is_allowed = |f: &&Feature| device.is_some_and(|device| self.allows(device, f.id));
         let types = |list: fn(&Feature) -> &'static [&'static str]| {
             let allowed = FEATURES.iter().filter(is_allowed);
-            let types = allowed.flat_map(|f| list(f).iter().copied());
-            std::iter::once(packet::TYPE_PING).chain(types).collect()
+            let mut types = vec![packet::TYPE_PING];
+            for new in allowed.flat_map(list) {
+                // Two features may send the same.
+                if !types.contains(new) {
+                    types.push(new);
+                }
+            }
+            types
         };
         packet::Capabilities {
             incoming: types(|f| f.incoming),
@@ -622,8 +648,8 @@ mod tests {
         assert_eq!(err.0, ErrorCode::NotFound);
         assert_eq!(
             err.1,
-            "unknown feature 'nope'; there are: clipboard, files, control, be-controlled, \
-             notifications"
+            "unknown feature 'nope'; there are: clipboard, files, drag, control, \
+             be-controlled, notifications"
         );
     }
 
@@ -739,6 +765,41 @@ mod tests {
         assert_eq!(f.stored().kvm.neighbours.len(), 3, "the places are kept");
     }
 
+    /// Nobody gets more than he allowed.
+    #[test]
+    fn dragged_files_are_a_choice_of_their_own() {
+        let ids = |word: &str| {
+            let word = WORDS.iter().find(|w| w.word == word).expect("a word");
+            let needs = |id: &&'static str| find(id).expect("known").needs.iter().copied();
+            let all = word.features.iter().flat_map(|id| needs(id).chain([*id]));
+            all.collect::<Vec<_>>()
+        };
+        assert_eq!(ids("files"), [FILES_RECEIVE, FILES_SEND]);
+        assert_eq!(ids("drag"), [FILES_SEND, FILES_DRAG]);
+        assert!(!ids("control").contains(&FILES_DRAG));
+
+        let f = features(&[]);
+        if f.usable(FILES_DRAG).is_err() {
+            return;
+        }
+        assert_eq!(f.choose("drag", true), Ok(vec![FILES_SEND, FILES_DRAG]));
+        assert_eq!(f.choose("drag", false), Ok(vec![FILES_DRAG]));
+        let trust = paired(&[
+            ("a", &[FILES_SEND, FILES_DRAG]),
+            ("b", &[FILES_DRAG]),
+            ("c", &[FILES_SEND, FILES_RECEIVE, KVM_SEND]),
+        ]);
+        assert_eq!(f.config(&trust).kvm.drags, ["a"]);
+        let mut phone = device("p", &[]);
+        assert!(f.offers(&phone).contains(&"drag"));
+        "phone".clone_into(&mut phone.device_type);
+        assert!(!f.offers(&phone).contains(&"drag"));
+        // The administrator can lock it by itself.
+        let f = features(&[FILES_DRAG]);
+        assert!(f.config(&trust).kvm.drags.is_empty());
+        assert!(f.choose("drag", true).is_err() && f.choose("files", true).is_ok());
+    }
+
     #[test]
     #[cfg(feature = "clipboard")]
     fn words_and_ids() {
@@ -781,7 +842,9 @@ mod tests {
     fn a_device_is_offered_what_fits_it() {
         let phone = &["clipboard", "files", "notifications"][..];
         let computer = &["clipboard", "files", "control", "be-controlled"][..];
-        let all: Vec<&str> = WORDS.iter().map(|w| w.word).collect();
+        // `drag` is only on a Mac.
+        let all = WORDS.iter().map(|w| w.word).filter(|w| *w != "drag");
+        let all: Vec<&str> = all.collect();
         let offers = |f: &Features, kind: &str, allow: &[&str]| {
             let mut device = device("a", allow);
             kind.clone_into(&mut device.device_type);

@@ -82,6 +82,10 @@ signed "$app"
 for program in deskweave deskweaved deskweave-ui; do
   its=$(lipo -archs "$app/Contents/MacOS/$program" | xargs -n 1 | sort | xargs)
   [ "$its" = "$kinds" ] || no "$program is for \"$its\", not for \"$kinds\""
+  # What is built at home could carry somebody's name. This says only that there is one.
+  # Read byte by byte: `strings` leaves out the part for another Mac, and names with an accent.
+  homes=$(LC_ALL=C grep -aoE '/Users/[^/[:cntrl:]]+/' "$app/Contents/MacOS/$program" | sort -u || true)
+  [ -z "$homes" ] || [ "$homes" = /Users/runner/ ] || no "$program contains the path of a home folder, and not GitHub's"
   for kind in $kinds; do
     says=$(codesign -dv --arch "$kind" "$app/Contents/MacOS/$program" 2>&1)
     grep -q '^CodeDirectory .*flags=.*(adhoc,runtime)' <<< "$says" || no "$program for $kind has no hardened runtime"

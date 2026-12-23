@@ -15,6 +15,7 @@ pub fn known() -> Known {
             ("control", On),
             ("clipboard", On),
             ("files", On),
+            ("drag", Off),
             ("be-controlled", Off),
         ],
         folders: kind != Kind::Phone,

@@ -38,7 +38,8 @@ Three downloads. Their names are the same in every release, so a link to the new
   such a package, and that 22.04 may open it as an archive.
 - **After an update on Linux the old daemon goes on running,** so no transfer breaks off. The new window says "Another version of Weave still runs",
   with the button "Start again". That exists already. If the old window is still open, the new one only brings that one to the front, so it has to be
-  closed first.
+  closed first. It says so itself: "Weave was updated. Close this window and open it again." It looks whether its file is another one when it hears
+  from the daemon or gets the focus.
 - **What stays after removing:** settings, keys and paired devices; a package must not touch anybody's home folder. The page names the folders. It
   also says: first turn off "When you log in" and forget the devices, which takes the entries out of the file manager's menu.
 
@@ -189,7 +190,7 @@ app: the three programs in `Contents/MacOS`, each for both kinds of processor, a
   receives, and the window closes when the daemon has ended. A transfer is not asked about, but the line says "Also stops files on their way". What
   was forgotten just before is forgotten first. If the daemon hangs, the window stays and says so. For this line the window is 672 high at first, not
   640, and "Turn off for now" says it shorter.
-- **Not from the disk image.** If the window lies in `/Volumes/` or where macOS puts an app that was not moved (`AppTranslocation`), it starts no
+- **Not from the disk image.** If the window lies on a disk in `/Volumes/` that cannot be written, or where macOS puts an app that was not moved (`AppTranslocation`), it starts no
   daemon and says "Move Weave to Applications, and open it there." If the installed one runs already, it shows that one. The check exists in `login.rs` and moves to `deskweave-core`.
 - **One line in the entry for the login** of a Mac, `AssociatedBundleIdentifiers`. Apple asks for it, so that macOS counts the daemon to the app for
   the permission of the local network.
@@ -234,7 +235,8 @@ that belongs to the owner of the computer. The window already names the firewall
   "Start again"; after a press on it the daemon answers with the new version. (Changing the number in a finished program does not work: tried.)
   `try-package.sh` does it by itself when the higher version is another build.
 - **`scripts/try-mac-image.sh <image> <processors>`, on each Mac:** open the image, copy the app; the signature is whole, with the hardened runtime;
-  both kinds of processor are in each program; it starts, the daemon answers, and it ends. From the image itself it starts no daemon. The press on
+  both kinds of processor are in each program; it starts, the daemon answers, and it ends. From the image itself it starts no daemon. No program
+  may contain the path of a home folder other than GitHub's. The press on
   "Quit Weave" is tried on Linux, with a real window and a real daemon.
 - **Not possible on GitHub:** the last step after the warning of macOS, which needs a password; macOS 13, 14 and 27, which GitHub does not offer. All
   before that was seen there, on 15.8 and 26.7, and stands in `docs/install.md`.
