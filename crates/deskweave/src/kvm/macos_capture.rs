@@ -745,6 +745,124 @@ mod tests {
         assert!(matches!(next, Captured::Lost(_)), "{next:?}");
     }
 
+    /// The left button, which is let go also when a test fails.
+    #[cfg(feature = "drag")]
+    struct Hand;
+
+    #[cfg(feature = "drag")]
+    impl Hand {
+        fn post(kind: CGEventType, (x, y): (f64, f64)) {
+            let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).expect("source");
+            let at = CGPoint::new(x, y);
+            let event = CGEvent::new_mouse_event(source, kind, at, CGMouseButton::Left);
+            let event = event.expect("event");
+            event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, 5);
+            event.post(CGEventTapLocation::HID);
+        }
+    }
+
+    #[cfg(feature = "drag")]
+    impl Drop for Hand {
+        fn drop(&mut self) {
+            Self::post(CGEventType::LeftMouseUp, (300.0, 200.0));
+        }
+    }
+
+    /// A program that drags files writes them to the pasteboard after the press, and so does this test.
+    #[cfg(feature = "drag")]
+    #[test]
+    fn what_a_drag_at_the_edge_tells() {
+        use objc2_app_kit::{
+            NSPasteboard, NSPasteboardNameDrag, NSPasteboardTypeFileURL, NSPasteboardTypeString,
+        };
+        use objc2_foundation::NSString;
+
+        let Some((mut capture, rt)) = open() else {
+            return;
+        };
+        let watch = Watch {
+            open: vec![Edge::Right],
+            drags: vec![Edge::Right],
+            ..Watch::default()
+        };
+        capture.watch(&watch).map_err(|e| e.text).expect("watch");
+        let system = capture.drags();
+        let shared = Arc::clone(&capture.shared);
+        // GitHub's Macs stand still for more than a second at times.
+        let wait = |what: &str, is_done: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !is_done() {
+                assert!(Instant::now() < end, "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let write = |kind: &NSString, text: &str| {
+            // SAFETY: a constant `NSString` of AppKit.
+            let board = NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag });
+            board.clearContents();
+            assert!(board.setString_forType(&NSString::from_str(text), kind));
+        };
+        let middle = (300.0, 200.0);
+        let hand = Hand;
+        let mut tries = 0;
+        let clicks = loop {
+            let (_, clicks) = system.button();
+            Hand::post(CGEventType::LeftMouseDown, middle);
+            // The tap has seen it, and the system has counted it.
+            wait("a press", &|| system.button() == (true, clicks + 2));
+            // If the Mac stood still just then, the count is not known, and no file may cross.
+            if system.counts().is_some() {
+                break clicks;
+            }
+            tries += 1;
+            assert!(tries < 5, "the count at the press is never known");
+            Hand::post(CGEventType::LeftMouseUp, middle);
+            wait("a release", &|| system.button() == (false, clicks + 4));
+        };
+        let changed = || {
+            system
+                .counts()
+                .is_some_and(|(at_press, now)| at_press != now)
+        };
+        assert!(!changed(), "nothing is dragged yet");
+
+        let file = tempfile::NamedTempFile::new().expect("a file");
+        let path = file.path().to_str().expect("a path");
+        // SAFETY: constants of AppKit.
+        let (file_url, string) = unsafe { (NSPasteboardTypeFileURL, NSPasteboardTypeString) };
+        write(file_url, &format!("file://{path}"));
+        assert!(changed());
+        assert_eq!(system.files(), [path]);
+
+        let edge = CGDisplay::main().bounds().size.width - 1.0;
+        let push = async {
+            loop {
+                Hand::post(CGEventType::LeftMouseDragged, (edge, 200.0));
+                let a_moment = Duration::from_millis(20);
+                if let Ok(captured) = tokio::time::timeout(a_moment, capture.next()).await {
+                    return captured;
+                }
+            }
+        };
+        let push = rt.block_on(async { tokio::time::timeout(Duration::from_secs(10), push).await });
+        let Ok(Captured::Push {
+            edge,
+            position,
+            held,
+            ..
+        }) = push
+        else {
+            panic!("{push:?}");
+        };
+        assert!(edge == Edge::Right && position.is_some() && held.button);
+
+        write(string, "a text");
+        assert!(system.files().is_empty());
+        drop(hand);
+        wait("the release", &|| system.button() == (false, clicks + 4));
+        assert!(shared.core().count.is_none());
+    }
+
     /// Needs no permission, so it runs on every Mac.
     #[test]
     fn a_key_is_read_by_its_place_on_the_keyboard() {
