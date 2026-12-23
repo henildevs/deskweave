@@ -212,7 +212,7 @@ that belongs to the owner of the computer. The window already names the firewall
 
 | When | What |
 |---|---|
-| Each PR that builds the window | the packages are made in the job `window`; the `.deb` is tried in a container of Ubuntu 22.04, the oldest, the `.rpm` in Fedora, at the same time: about a minute and a half more. On the Intel Mac a disk image is made from the programs that are built anyway, so for Intel only, and tried whole with `scripts/try-mac-image.sh`: together about a minute |
+| Each PR that builds the window | the packages are made in the job `window`; the `.deb` is tried in a container of Ubuntu 22.04, the oldest, the `.rpm` in Fedora, at the same time: about a minute and a half more. On the Intel Mac a disk image is made from the programs that are built anyway, so for Intel only, and tried whole with `scripts/try-mac-image.sh`: one to two and a half minutes |
 | Only for a release | the packages in Ubuntu 22.04, 24.04, 26.04, Debian 12 and 13, Fedora and openSUSE Leap; the image on macOS 15 and 26 with Intel, and on Apple silicon |
 
 - **`scripts/try-package.sh <image> <packages> <the same, higher version>`, in each container:** install with the tool of the system; start `deskweave-ui` as an ordinary user under Xvfb: its
@@ -237,7 +237,7 @@ that belongs to the owner of the computer. The window already names the firewall
 |---|---|---|
 | **18a1** | the name: texts, `name.rs`, `Weave.app` in `mac-app.sh`, tests, README, wiki. Nothing else | 200 |
 | **18a2** | the Linux packages: `packaging/`, `scripts/package-linux.sh`, `scripts/try-package.sh`, icon, licences, `ci.yml`, `ci_plan.py` | 300 |
-| **18a3** | the Mac: image for both kinds from `mac-app.sh`, icon, "Quit Weave", not from the image, the line for the login; `aarch64-apple-darwin` in `rust-toolchain.toml`; `mac-app.sh` in `ci_plan.py` belongs to `macos-intel` now, or its test is skipped | 230 |
+| **18a3** | the Mac: image for both kinds from `mac-app.sh`, icon, "Quit Weave", not from the image, the line for the login; `rustup target add aarch64-apple-darwin` only where the release is built (18a4), as every job would load 30 MB more for nothing; `mac-app.sh` in `ci_plan.py` belongs to `macos-intel` now, or its test is skipped | 230 |
 | **18a4** | `release.yml`, `CHANGELOG.md`, `docs/install.md` (word for word what a Mac shows, with pictures), `architecture.md` (Apple silicon is supported) | 280 |
 
 18a2 and 18a3 can be written side by side; 18a2 is merged first, because both need the icon, `ci.yml` and `ci_plan.py`. Then a rehearsal, the tests by hand, and 0.1.0.
