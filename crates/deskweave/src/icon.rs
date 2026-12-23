@@ -2,12 +2,13 @@
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/traymenu.js
 
 //! The icon in the Linux panel (`org.kde.StatusNotifierItem`) and its menu
-//! (`com.canonical.dbusmenu`), on a D-Bus connection of their own. Over the same one goes the pop-up
-//! when somebody wants to connect.
+//! (`com.canonical.dbusmenu`), on a D-Bus connection of their own. Over the same one go two pop-ups:
+//! when somebody wants to connect, and about files that are dragged over the edge.
 
 use deskweave_core::name;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use log::info;
@@ -32,6 +33,8 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
+const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
+const FILE_MANAGER_PATH: &str = "/org/freedesktop/FileManager1";
 const RULES: [&str; 3] = [
     "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',\
      arg0='org.kde.StatusNotifierWatcher'",
@@ -49,7 +52,7 @@ const AGAIN: Duration = Duration::from_secs(30);
 pub const TIME_TO_LEAVE: Duration = Duration::from_millis(1500);
 /// What a panel sends is far smaller. A larger one would need a hundred times its size to read.
 const MAX_BODY: u32 = 16 * 1024;
-/// So that nobody in the network can fill the screen.
+/// So that nobody in the network can fill the screen. For each of the two kinds.
 const BETWEEN_POP_UPS: Duration = Duration::from_secs(10);
 
 /// What there is to see.
@@ -66,6 +69,33 @@ pub struct View {
     pub window: bool,
     /// Those who want to connect now.
     pub requests: Vec<Request>,
+    /// About dragged files.
+    pub note: Option<Note>,
+    /// When there will be something else to see, if nothing changes before.
+    pub again: Option<Instant>,
+}
+
+/// What a pop-up says about dragged files.
+pub struct Note {
+    /// Another drag has a higher one.
+    pub number: u64,
+    pub stage: Stage,
+    pub title: String,
+    pub body: String,
+    /// What "Show in folder" shows.
+    pub files: Vec<PathBuf>,
+}
+
+/// A pop-up goes only on from one to the next, so each drag changes it twice at most.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// The button is still held.
+    #[default]
+    Held,
+    #[cfg_attr(not(feature = "drag"), expect(dead_code))]
+    OnTheWay,
+    /// It stays until the user closes it. All others go when there is nothing more to say.
+    End,
 }
 
 pub struct Request {
@@ -282,6 +312,9 @@ async fn show(
     let mut changed = changes.subscribe();
     // Before anything is read: else a panel that comes now gets an empty menu.
     let Some(first) = view() else { return Ok(()) };
+    // How a drag ended before this connection may have been told long ago.
+    let ended = first.note.as_ref().filter(|n| n.stage == Stage::End);
+    icon.said = ended.map_or_else(Default::default, |n| (n.number, n.stage));
     icon.update(first);
     icon.register();
     icon.send(to_bus("NameHasOwner", &WATCHER));
@@ -292,11 +325,17 @@ async fn show(
         }
         icon.wishes.drain(..).for_each(press);
         icon.has_panel.into_iter().for_each(shown);
+        let again = icon.view.again;
         let look = async {
             tokio::time::sleep_until(next_look.into()).await;
-            let _ = changed.changed().await;
+            let change = changed.changed();
+            match again {
+                Some(at) => _ = tokio::time::timeout_at(at.into(), change).await,
+                None => _ = change.await,
+            }
         };
-        let turn = icon.next_pop_up();
+        let turn = [icon.next_request(), icon.next_note()];
+        let turn = turn.into_iter().flatten().min();
         tokio::select! {
             message = dbus::next(&mut stream) => icon.read(&message?),
             () = look => {
@@ -305,17 +344,19 @@ async fn show(
                 next_look = Instant::now() + PAUSE;
             }
             () = tokio::time::sleep_until(turn.unwrap_or_else(Instant::now).into()),
-                if turn.is_some() => icon.show_pop_up(),
+                if turn.is_some() => icon.show_pop_ups(),
         }
     }
     // A pop-up would stay with a button that does nothing.
-    icon.close_pop_up();
+    for kind in [REQUEST, FILES] {
+        icon.close_pop_up(kind);
+    }
     let leave = async {
         loop {
             for message in std::mem::take(&mut icon.out) {
                 dbus::send(&stream, &message).await?;
             }
-            if icon.pop_up.is_none() {
+            if icon.pop_ups.iter().all(Option::is_none) {
                 return Ok(());
             }
             icon.read(&dbus::next(&mut stream).await?);
@@ -339,16 +380,24 @@ struct Icon {
     items: Vec<Item>,
     /// Of the menu.
     revision: u32,
-    pop_up: Option<PopUp>,
+    /// One [`REQUEST`] and one about [`FILES`].
+    pop_ups: [Option<PopUp>; 2],
+    /// The request that has the pop-up.
+    asks: (String, String),
     /// The requests that had their pop-up.
     told: Vec<(String, String)>,
-    last_pop_up: Option<Instant>,
+    /// What the pop-up about files said last, and of which drag.
+    said: (u64, Stage),
+    /// When the last ones came, not counting their changes.
+    last: [Option<Instant>; 2],
     between_pop_ups: Duration,
 }
 
-/// The one on the screen.
+const REQUEST: usize = 0;
+const FILES: usize = 1;
+
+/// One on the screen.
 struct PopUp {
-    request: (String, String),
     /// Of our last call for it.
     serial: NonZeroU32,
     /// Its number, and the unique name of the program that shows it.
@@ -357,6 +406,9 @@ struct PopUp {
     is_sure: bool,
     /// It is closed as soon as we know its number.
     is_over: bool,
+    /// What its button shows, and what lets the file manager come to the front.
+    files: Vec<PathBuf>,
+    token: String,
 }
 
 impl Icon {
@@ -367,10 +419,9 @@ impl Icon {
 
     /// If no panel shows icons, the bus drops this.
     fn register(&mut self) {
-        let call = Message::method_call("/StatusNotifierWatcher", "RegisterStatusNotifierItem")
-            .and_then(|m| m.with_flags(Flags::NoReplyExpected))
-            .and_then(|m| m.with_flags(Flags::NoAutoStart))
-            .and_then(|m| m.destination(WATCHER)?.interface(WATCHER));
+        let path = "/StatusNotifierWatcher";
+        let call = call(WATCHER, path, WATCHER, "RegisterStatusNotifierItem")
+            .and_then(|m| m.with_flags(Flags::NoAutoStart));
         self.send(build(call, vec![self.name.clone().into()]));
     }
 
@@ -391,21 +442,72 @@ impl Icon {
         }
         let waits = |key: &(String, String)| self.view.requests.iter().any(|r| r.key == *key);
         self.told.retain(waits);
-        if self.pop_up.as_ref().is_some_and(|p| !waits(&p.request)) {
-            self.close_pop_up();
+        if !waits(&self.asks) {
+            self.close_pop_up(REQUEST);
+        }
+        let now = self.view.note.as_ref().map(|note| note.number);
+        if self.said.1 != Stage::End && now != Some(self.said.0) {
+            self.close_pop_up(FILES);
         }
     }
 
+    fn after_a_pause(&self, kind: usize) -> Instant {
+        self.last[kind].map_or_else(Instant::now, |last| last + self.between_pop_ups)
+    }
+
     /// When the next request may show itself. One pop-up at a time.
-    fn next_pop_up(&self) -> Option<Instant> {
+    fn next_request(&self) -> Option<Instant> {
         let is_new = |r: &Request| !self.told.contains(&r.key);
-        let waits = self.pop_up.is_none() && self.view.requests.iter().any(is_new);
-        let last = self.last_pop_up;
-        waits.then(|| last.map_or_else(Instant::now, |last| last + self.between_pop_ups))
+        let waits = self.pop_ups[REQUEST].is_none() && self.view.requests.iter().any(is_new);
+        waits.then(|| self.after_a_pause(REQUEST))
+    }
+
+    /// When the news about dragged files may show itself. A change of the same drag does not wait, except
+    /// for the number of the pop-up.
+    fn next_note(&self) -> Option<Instant> {
+        let note = self.view.note.as_ref()?;
+        let has_number = self.pop_ups[FILES]
+            .as_ref()
+            .is_none_or(|p| p.shown.is_some());
+        let is_new = (note.number, note.stage) > self.said;
+        (has_number && is_new).then(|| match note.number == self.said.0 {
+            true => Instant::now(),
+            false => self.after_a_pause(FILES),
+        })
+    }
+
+    fn show_pop_ups(&mut self) {
+        let is_due = |at: Option<Instant>| at.is_some_and(|at| at <= Instant::now());
+        if is_due(self.next_request()) {
+            self.show_request();
+        }
+        if is_due(self.next_note()) {
+            self.show_note();
+        }
+    }
+
+    /// The one about files is always the same one, as long as it is there: so its button never belongs to
+    /// something that is forgotten.
+    fn show_note(&mut self) {
+        let Some(note) = self.view.note.take() else {
+            return;
+        };
+        if note.number != self.said.0 {
+            self.last[FILES] = Some(Instant::now());
+        }
+        self.said = (note.number, note.stage);
+        let actions = match note.files.is_empty() {
+            true => Vec::new(),
+            false => vec!["show", "Show in folder"],
+        };
+        self.notify(FILES, note.title, note.body, actions);
+        if let Some(pop_up) = &mut self.pop_ups[FILES] {
+            pop_up.files = note.files;
+        }
     }
 
     /// There is no "Yes" in it: that is worth nothing before the user has seen the code.
-    fn show_pop_up(&mut self) {
+    fn show_request(&mut self) {
         let mut requests = self.view.requests.iter();
         let Some(request) = requests.find(|r| !self.told.contains(&r.key)) else {
             return;
@@ -423,13 +525,22 @@ impl Icon {
         } else {
             ("To see the code, type:  deskweave devices", Vec::new())
         };
+        self.asks = request.key.clone();
+        self.told.push(request.key.clone());
+        self.last[REQUEST] = Some(Instant::now());
+        self.notify(REQUEST, title, body.to_owned(), actions);
+    }
+
+    /// Shows a pop-up, or changes the one of this kind that is there.
+    fn notify(&mut self, kind: usize, title: String, body: String, actions: Vec<&'static str>) {
+        let before = self.pop_ups[kind].take().and_then(|p| p.shown);
         // Resident: else one click makes GNOME close all of ours.
         let hints = vec![("urgency", Value::U8(1)), ("resident", true.into())];
         let notify = Message::method_call(NOTIFICATIONS_PATH, "Notify")
             .and_then(|m| m.destination(NOTIFICATIONS)?.interface(NOTIFICATIONS));
         let arguments = vec![
             name!().into(),
-            0u32.into(),
+            before.map_or(0, |shown| shown.0).into(),
             "".into(),
             title.into(),
             body.into(),
@@ -438,25 +549,30 @@ impl Icon {
             (-1i32).into(),
         ];
         let notify = build(notify, arguments);
-        self.told.push(request.key.clone());
-        self.last_pop_up = Some(Instant::now());
-        self.pop_up = notify.as_ref().ok().map(|notify| PopUp {
-            request: request.key.clone(),
+        self.pop_ups[kind] = notify.as_ref().ok().map(|notify| PopUp {
             serial: notify.primary_header().serial_num(),
             shown: None,
             is_sure: false,
             is_over: false,
+            files: Vec::new(),
+            token: String::new(),
         });
         self.send(notify);
     }
 
-    fn close_pop_up(&mut self) {
-        if let Some(pop_up) = self.pop_up.as_mut().filter(|p| p.shown.is_none()) {
+    /// The file manager comes by itself if it does not run yet. Nobody waits for it.
+    fn show_files(&mut self, files: &[PathBuf], token: String) {
+        let files: Vec<String> = files.iter().map(|path| uri(path)).collect();
+        let call = call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, "ShowItems");
+        self.send(build(call, vec![files.into(), token.into()]));
+    }
+
+    fn close_pop_up(&mut self, kind: usize) {
+        if let Some(pop_up) = self.pop_ups[kind].as_mut().filter(|p| p.shown.is_none()) {
             pop_up.is_over = true;
-        } else if let Some((id, service)) = self.pop_up.take().and_then(|pop_up| pop_up.shown) {
-            let close = Message::method_call(NOTIFICATIONS_PATH, "CloseNotification")
-                .and_then(|m| m.with_flags(Flags::NoReplyExpected))
-                .and_then(|m| m.destination(service)?.interface(NOTIFICATIONS));
+        } else if let Some((id, service)) = self.pop_ups[kind].take().and_then(|p| p.shown) {
+            let (path, name) = (NOTIFICATIONS_PATH, NOTIFICATIONS);
+            let close = call(&service, path, name, "CloseNotification");
             self.send(build(close, vec![id.into()]));
         }
     }
@@ -466,8 +582,11 @@ impl Icon {
     fn read_answer(&mut self, message: &Message, fields: &[Value]) {
         let header = message.header();
         let sender = header.sender().map_or("", |s| s.as_str());
-        let answers = |pop_up: &&mut PopUp| header.reply_serial() == Some(pop_up.serial);
-        let Some(pop_up) = self.pop_up.as_mut().filter(answers) else {
+        let answers = |p: &Option<PopUp>| p.as_ref().map(|p| p.serial) == header.reply_serial();
+        let Some(kind) = self.pop_ups.iter().position(answers) else {
+            return;
+        };
+        let Some(pop_up) = &mut self.pop_ups[kind] else {
             return;
         };
         let is_answer = message.message_type() == Type::MethodReturn;
@@ -480,13 +599,13 @@ impl Icon {
             (None, [Value::U32(id)]) if is_answer => {
                 pop_up.shown = Some((*id, sender.to_owned()));
                 if pop_up.is_over {
-                    self.close_pop_up();
+                    self.close_pop_up(kind);
                 } else if let Ok(ask) = to_bus("GetNameOwner", &NOTIFICATIONS) {
                     pop_up.serial = ask.primary_header().serial_num();
                     self.out.push(ask);
                 }
             }
-            (None, _) => self.pop_up = None,
+            (None, _) => self.pop_ups[kind] = None,
         }
     }
 
@@ -512,22 +631,42 @@ impl Icon {
                     }
                 }
                 // What it has shown went with it.
-                let shown = self.pop_up.as_ref().and_then(|p| p.shown.as_ref());
-                if name == NOTIFICATIONS && shown.is_some_and(|s| s.1 == old.as_str()) {
-                    self.pop_up = None;
+                for pop_up in &mut self.pop_ups {
+                    let shown = pop_up.as_ref().and_then(|p| p.shown.as_ref());
+                    if name == NOTIFICATIONS && shown.is_some_and(|s| s.1 == old.as_str()) {
+                        *pop_up = None;
+                    }
                 }
             }
             (Type::Signal, [Value::U32(id), what]) => {
-                let shown = self.pop_up.as_ref().filter(|pop_up| pop_up.is_sure);
-                let shown = shown.and_then(|pop_up| pop_up.shown.as_ref());
-                if !shown.is_some_and(|(i, service)| i == id && sender == Some(service)) {
+                let is_it = |pop_up: &Option<PopUp>| {
+                    let pop_up = pop_up.as_ref().filter(|pop_up| pop_up.is_sure);
+                    let shown = pop_up.and_then(|pop_up| pop_up.shown.as_ref());
+                    shown.is_some_and(|(i, service)| i == id && sender == Some(service))
+                };
+                let Some(kind) = self.pop_ups.iter().position(is_it) else {
                     return;
-                }
-                if member == "ActionInvoked" && *what == "look".into() {
-                    self.close_pop_up();
-                    self.wishes.push(Press::Open);
-                } else if member == "NotificationClosed" {
-                    self.pop_up = None;
+                };
+                let Some(pop_up) = &mut self.pop_ups[kind] else {
+                    return;
+                };
+                match (member, what) {
+                    ("ActionInvoked", Value::Str(key)) if kind == REQUEST && key == "look" => {
+                        self.close_pop_up(kind);
+                        self.wishes.push(Press::Open);
+                    }
+                    ("ActionInvoked", Value::Str(key)) if key == "show" => {
+                        let (files, token) = (&mut pop_up.files, &mut pop_up.token);
+                        let (files, token) = (std::mem::take(files), std::mem::take(token));
+                        if !files.is_empty() {
+                            self.close_pop_up(kind);
+                            self.show_files(&files, token);
+                        }
+                    }
+                    // It comes before the press.
+                    ("ActivationToken", Value::Str(token)) => pop_up.token = token.to_string(),
+                    ("NotificationClosed", _) => self.pop_ups[kind] = None,
+                    _ => {}
                 }
             }
             (Type::Signal, _) => {}
@@ -684,6 +823,30 @@ impl Icon {
         }
         Some(all)
     }
+}
+
+fn uri(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = "file://".to_owned();
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            uri.push(char::from(b));
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
+}
+
+/// A call that nobody answers.
+fn call<'a>(
+    to: &'a str,
+    path: &'a str,
+    interface: &'a str,
+    member: &'a str,
+) -> zbus::Result<Builder<'a>> {
+    let call = Message::method_call(path, member)?.with_flags(Flags::NoReplyExpected)?;
+    call.destination(to)?.interface(interface)
 }
 
 /// All messages have the same type of body: each other type is a kilobyte of code or more.
@@ -947,5 +1110,11 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), view.menu().len());
+    }
+
+    #[test]
+    fn a_strange_name_is_still_one_address() {
+        let strange = uri(Path::new("/a b/\u{e4}#?%.txt"));
+        assert_eq!(strange, "file:///a%20b/%C3%A4%23%3F%25.txt");
     }
 }

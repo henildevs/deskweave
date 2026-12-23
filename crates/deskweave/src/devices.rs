@@ -62,6 +62,8 @@ pub enum FilesEvent {
         device_id: String,
         peer_ip: IpAddr,
         packet: Packet,
+        /// When it came: before or after files were let go here.
+        at: Instant,
     },
     /// The device may not send us files any more, or not get any. Also when it is unpaired.
     NotAllowed {
@@ -69,6 +71,9 @@ pub enum FilesEvent {
         feature: &'static str,
     },
     Renamed,
+    /// It lets files go here, and sends them next.
+    #[cfg(feature = "drag")]
+    Dropped(String),
 }
 
 pub enum KvmEvent {
@@ -92,6 +97,8 @@ pub enum KvmEvent {
     IncomingPacket {
         device_id: String,
         packet: Packet,
+        /// When it came. Files that come right after it may be handled earlier.
+        at: Instant,
     },
 }
 
@@ -897,6 +904,7 @@ impl Registry {
                         device_id: device_id.to_owned(),
                         peer_ip,
                         packet: pkt,
+                        at: Instant::now(),
                     });
                 } else {
                     debug!("files: ignoring a packet from {device_id}, files are off");
@@ -909,10 +917,18 @@ impl Registry {
                     .on_packet(device_id, peer_ip, peer_cert_der, is_phone, pkt);
             }
             other if other.starts_with(packet::KVM_PREFIX) => {
+                #[cfg(feature = "drag")]
+                if other == packet::TYPE_KVM_PING
+                    && pkt.body_i64("files") > Some(0)
+                    && let Some(tx) = &self.files_tx
+                {
+                    let _ = tx.send(FilesEvent::Dropped(device_id.to_owned()));
+                }
                 if let Some(ref tx) = self.kvm_tx {
                     let _ = tx.send(KvmEvent::IncomingPacket {
                         device_id: device_id.to_owned(),
                         packet: pkt,
+                        at: Instant::now(),
                     });
                 }
             }

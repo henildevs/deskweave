@@ -20,7 +20,7 @@ unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS XDG_SESSION_TYPE
 
 desktop_test=(cargo test -p deskweave --locked)
 one_at_a_time=(-- --nocapture --test-threads=1)
-cargo test -p deskweave --test clipboard --test kvm --test kvm_capture --locked --no-run
+cargo test -p deskweave --test clipboard --test kvm --test kvm_capture --test icon --locked --no-run
 
 printf 'xwayland disable\noutput * resolution 640x480\n' > "${OUT}/sway.conf"
 XDG_RUNTIME_DIR="$OUT" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
@@ -51,6 +51,9 @@ group clipboard-x11 env DESKWEAVE_TEST_CLIPBOARD=x11 \
   xvfb-run -a -n 91 "${desktop_test[@]}" --test clipboard "${one_at_a_time[@]}"
 group kvm-x11 env DESKWEAVE_TEST_KVM=x11 \
   xvfb-run -a -n 101 -s "-screen 0 640x480x24" "${desktop_test[@]}" --test kvm "${one_at_a_time[@]}"
+# The daemons share the display: nobody looks at the pointer.
+group drag-pop-up-x11 env DESKWEAVE_TEST_KVM=x11 \
+  xvfb-run -a -n 111 "${desktop_test[@]}" --test icon dragged -- --nocapture --test-threads=4
 # Each of these tests starts its own two displays, so they do not have to wait for each other.
 group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
   "${desktop_test[@]}" --test kvm_capture -- --nocapture --test-threads=4
