@@ -59,10 +59,6 @@ const MAX_EVENTS_PER_TLS_PACKET: usize = 256;
 #[cfg(target_os = "macos")]
 const TRY_AGAIN: Duration = Duration::from_secs(2);
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
-/// After a capture of a Mac failed.
-#[cfg(target_os = "macos")]
-const TRY_AGAIN: Duration = Duration::from_secs(2);
-
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
 /// Requests to the task that owns the [`KvmManager`].
