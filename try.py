@@ -61,6 +61,7 @@ ei.ei_device_has_capability.restype = C.c_bool
 ei.ei_device_start_emulating.argtypes = [C.c_void_p, C.c_uint32]
 ei.ei_device_keyboard_key.argtypes = [C.c_void_p, C.c_uint32, C.c_bool]
 ei.ei_device_pointer_motion.argtypes = [C.c_void_p, C.c_double, C.c_double]
+ei.ei_device_button_button.argtypes = [C.c_void_p, C.c_uint32, C.c_bool]
 ei.ei_device_frame.argtypes = [C.c_void_p, C.c_uint64]
 POINTER, KEYBOARD, SCROLL, BUTTON = 1, 4, 16, 32
 
@@ -71,7 +72,7 @@ class Ei:
         self.ctx = (ei.ei_new_sender if sender else ei.ei_new_receiver)(None)
         ei.ei_configure_name(self.ctx, b"try")
         assert ei.ei_setup_backend_fd(self.ctx, fd) == 0
-        self.keyboard = self.pointer = None
+        self.keyboard = self.pointer = self.buttons = None
         self.seen = []
 
     def dispatch(self):
@@ -79,7 +80,7 @@ class Ei:
         while ev := ei.ei_get_event(self.ctx):
             kind = ei.ei_event_get_type(ev)
             if kind == 3:  # seat added
-                caps = [KEYBOARD, POINTER] if self.sender else [KEYBOARD, POINTER, BUTTON, SCROLL]  # Mutter wants all three for a pointer
+                caps = [KEYBOARD, POINTER, BUTTON] if self.sender else [KEYBOARD, POINTER, BUTTON, SCROLL]  # Mutter wants all three for a pointer
                 ei.ei_seat_bind_capabilities(ei.ei_event_get_seat(ev), *[C.c_int(c) for c in caps], C.c_void_p(None))
             elif kind == 8 and self.sender:  # device resumed
                 device = ei.ei_event_get_device(ev)
@@ -102,6 +103,12 @@ class Ei:
             elif kind == 2:
                 log("  libei: disconnected")
             ei.ei_event_unref(ev)
+
+    def click(self, down):
+        ei.ei_device_button_button(self.pointer, LEFT, down)
+        ei.ei_device_frame(self.pointer, ei.ei_now(self.ctx))
+        ei.ei_dispatch(self.ctx)
+        log("libei hand: button", "down" if down else "up")
 
     def step(self, dx):
         ei.ei_device_pointer_motion(self.pointer, dx, 0.0)
@@ -614,6 +621,180 @@ def s2z():
     answer("2Q", "  owner 1 s after a cancelled drag", owners)
 
 
+def mask():
+    p = lister.d.screen().root.query_pointer()
+    return "%#x at %d,%d" % (p.mask & 0x1f00, p.root_x, p.root_y)
+
+
+def mark_text(app):
+    x, y, _w, _h = frame(app.name)
+    mouse.to(x + 60, y + 80)
+    mouse.button(True)
+    for _ in range(6):
+        mouse.by(10, 5)
+        pump(0.02)
+
+
+def scroll_bar(app):
+    x, y, w, _h = frame(app.name)
+    mouse.to(x + w - 7, y + 62)
+    mouse.button(True)
+    for _ in range(6):
+        mouse.by(0, 5)
+        pump(0.02)
+
+
+def lone_release():
+    """The hand has let go while we captured. Press now, so that only we get it, give back, release."""
+    edge.ei.seen.clear()
+    hand.click(True)
+    wait("our own press", lambda: "press" in edge.ei.seen, 1)
+    edge.release()
+    pump(0.02)
+    hand.click(False)
+    pump(0.2)
+
+
+def still(app, what):
+    """Does the program go on marking or scrolling with no button held?"""
+    n = app.count(what)
+    x, y, _w, _h = frame(app.name)
+    for dx, dy in ((100, 90), (200, 200), (90, 120)):
+        mouse.to(x + dx, y + dy)
+    pump(0.1)
+    return app.count(what) > n
+
+
+def m1():
+    for repair in (False, True):
+        for name, start, what in (("marking text", mark_text, "marked"), ("a scroll bar", scroll_bar, "scrolled")):
+            for app in (marks, x11marks):
+                place(app.name, 640, 40)
+                seen = dict.fromkeys(("began", "goes on without a button", "press", "release", "x mask"), 0)
+                for _ in range(5):
+                    n = app.count(what)
+                    start(app)
+                    seen["began"] += app.count(what) > n
+                    edge.push()
+                    seen["x mask"] = mask()
+                    mouse.button(False)
+                    presses, releases = app.count("raw-press"), app.count("raw-release")
+                    if repair:
+                        lone_release()
+                    else:
+                        pump(0.3)
+                        edge.release()
+                    seen["release"] += app.count("raw-release") - releases
+                    seen["press"] += app.count("raw-press") - presses
+                    seen["goes on without a button"] += still(app, what)
+                    clean()
+                    mouse.button(True)
+                    mouse.button(False)
+                    pump(0.1)
+                answer("7", "%s, %s, repair %s" % (name, app.name, repair), seen)
+
+
+def m2():
+    """The same repair for a window, a file at the edge, and a plain click after it."""
+    seen = 0
+    for _ in range(5):
+        place("target", 500, 300)
+        x, y, w, _h = frame("target")
+        mouse.to(x + w // 2 - 60, y + 20)
+        mouse.button(True)
+        for _ in range(8):
+            mouse.by(10, 5)
+            pump(0.02)
+        edge.push()
+        mouse.button(False)
+        lone_release()
+        before = frame("target")
+        for _ in range(10):
+            mouse.by(-30, 0)
+            pump(0.02)
+        seen += before == frame("target")
+        clean()
+    answer("7w", "a window: stays where it was let go, of 5", seen)
+    place("target", 640, 300)
+    ends = drops = 0
+    for _ in range(5):
+        start_drag()
+        n, d = source.count("drag-end"), target.count("DROP")
+        edge.push()
+        mouse.button(False)
+        lone_release()
+        ends += source.count("drag-end") > n
+        drops += target.count("DROP") > d
+        clean()
+    answer("7f", "a file let go at the edge: the drag is over, of 5", "%d, dropped on the target %d" % (ends, drops))
+    n = target.count("click-released")
+    mouse.to(*middle("target"))
+    mouse.button(True)
+    mouse.button(False)
+    pump(0.2)
+    answer("7c", "the next click of the hand works", target.count("click-released") - n)
+    # the lone release without the captured press
+    place("target", 500, 300)
+    x, y, w, _h = frame("target")
+    mouse.to(x + w // 2 - 60, y + 20)
+    mouse.button(True)
+    for _ in range(8):
+        mouse.by(10, 5)
+        pump(0.02)
+    edge.push()
+    mouse.button(False)
+    edge.release()
+    hand.click(False)
+    pump(0.2)
+    before = frame("target")
+    mouse.by(-100, 0)
+    pump(0.1)
+    answer("7l", "counter-check: a release without that press ends it", before == frame("target"))
+    clean()
+    mouse.button(True)
+    mouse.button(False)
+
+
+def m3():
+    """What XWayland says of held buttons: during a drag, a window, and when all is over."""
+    log("mask at rest", mask())
+    start_drag(x11)
+    answer("8a", "X mask during a file drag of an X11 program", mask())
+    edge.push()
+    answer("8b", "  and at the edge", mask())
+    mouse.button(False)
+    pump(0.1)
+    edge.release()
+    pump(0.1)
+    answer("8c", "  let go while captured, given back", mask())
+    clean()
+    mouse.button(True)
+    mouse.button(False)
+    pump(0.2)
+    answer("8d", "  after the next click", mask() + ", owner " + who())
+    place("x11", 60, 420)
+    x, y, w, _h = frame("x11")
+    mouse.to(x + w // 2 - 60, y + 20)
+    mouse.button(True)
+    for _ in range(8):
+        mouse.by(10, -5)
+        pump(0.02)
+    answer("8e", "X mask while an X11 window is moved (it is at %s)" % frame("x11")[:2], mask())
+    edge.push()
+    answer("8f", "  and at the edge", mask())
+    edge.release()
+    mouse.button(False)
+    mouse.to(1000, 650)
+    pump(0.2)
+    answer("8g", "  let go at home, pointer on the desktop", mask())
+    mouse.to(*middle("target"))
+    answer("8h", "  pointer on a Wayland window", mask())
+    place("x11", 60, 420)
+    mouse.to(*middle("x11"))
+    pump(0.1)
+    answer("8i", "  pointer on an X11 window again", mask())
+
+
 def s9():
     """Escape while a key is held that changes its meaning."""
     for name, code, at_edge in (("Alt", 56, False), ("Alt", 56, True), ("Ctrl", 29, True), ("Shift", 42, True)):
@@ -956,6 +1137,16 @@ try:
     run("s2y XWayland", s2y)
     run("s2z XWayland, how it ends", s2z)
     run("s9 Alt", s9)
+    marks = App("marks", ["/usr/bin/python3", HERE + "/app.py", "marks", FILE], env)
+    x11marks = App("x11marks", ["/usr/bin/python3", HERE + "/app.py", "x11marks", FILE],
+                   dict(env, GDK_BACKEND="x11", DISPLAY=x11_name, XAUTHORITY=os.environ["XAUTHORITY"]))
+    wait("the windows", lambda: frame("marks") and frame("x11marks"), 20)
+    pump(1)
+    run("m1 marking and scrolling", m1)
+    place("marks", 60, 400)
+    place("x11marks", 60, 400)
+    run("m2 the repair", m2)
+    run("m3 XWayland and buttons", m3)
 
     scene("Nautilus")
     place("target", 900, 420)

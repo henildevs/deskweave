@@ -25,7 +25,7 @@ jobs:
       - name: Try
         run: exec sh ./run.sh
         env:
-          ONLY: s0 s1 s2z  # empty: all
+          ONLY: s0 s1 m1 m2 m3  # empty: all
       - name: Pictures and full logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
