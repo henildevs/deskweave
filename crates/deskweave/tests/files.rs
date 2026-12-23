@@ -2546,11 +2546,11 @@ fn a_device_that_is_still_busy_gets_more_time() {
     );
 }
 
-/// A folder of 700 files of one byte: some seconds of work for the slow disk of the other computer.
-fn many_files(computer: &DaemonGuard) -> String {
+/// A folder with so many files of one byte: some seconds of work for the slow disk of the other computer.
+fn many_files(computer: &DaemonGuard, files: usize) -> String {
     let many = computer.tmp.path().join("many");
     fs::create_dir(&many).expect("mkdir");
-    for n in 0..700 {
+    for n in 0..files {
         fs::write(many.join(n.to_string()), b"1").expect("write");
     }
     many.display().to_string()
@@ -2558,10 +2558,11 @@ fn many_files(computer: &DaemonGuard) -> String {
 
 #[test]
 fn a_disk_that_needs_longer_than_the_sender_waits() {
-    let wait = ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "4000");
-    let [a, b] = two_different_computers(&[wait], &[wait, ("DESKWEAVE_DISK_DELAY_MS", "10")]);
+    // Also for 256 files: without a sign of life after half a second it would fail.
+    let wait = ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "3000");
+    let [a, b] = two_different_computers(&[wait], &[wait, ("DESKWEAVE_DISK_DELAY_MS", "13")]);
     let start = Instant::now();
-    let out = a.run_cli(&["send", &b.device_id, &many_files(&a)]);
+    let out = a.run_cli(&["send", &b.device_id, &many_files(&a, 400)]);
     assert!(out.status.success(), "{out:?}");
     assert!(start.elapsed() > Duration::from_secs(5), "it was not slow");
     assert_eq!(names_in(&b.tmp.path().join("Downloads")), ["many"]);
@@ -2571,7 +2572,7 @@ fn a_disk_that_needs_longer_than_the_sender_waits() {
 #[test]
 fn a_folder_that_is_stopped_after_its_end_leaves_nothing() {
     let [a, b] = two_different_computers(&[], &[("DESKWEAVE_DISK_DELAY_MS", "10")]);
-    let many = many_files(&a);
+    let many = many_files(&a, 700);
     let newest = |daemon: &DaemonGuard| {
         let status = daemon.ipc_call("files", Map::new()).result.expect("files");
         status["transfers"][0].clone()
@@ -2626,20 +2627,23 @@ fn a_folder_that_may_not_be_read_is_named_but_not_in_the_log() {
     assert!(!computer.daemon.stderr_text().contains("secret"));
 }
 
-/// Both disks need longer for 256 files than the other side waits. And what comes behind a folder does
-/// not have to wait for its disk, also not with the next command.
+/// Each disk needs longer for 256 files than the other side waits, so both have to give a sign of life
+/// before that. And what comes behind a folder does not have to wait for its disk, also not with the next
+/// command.
 #[test]
 fn slow_disks_stop_neither_a_folder_nor_what_is_behind_it() {
-    // Not less: a busy Mac can stand still for more than a second, and that is silence, too.
+    // A file is one step for each disk: 256 of them take 3.3 s. The limits are not shorter, because a busy
+    // Mac can stand still for almost two seconds, and that is silence, too.
     let [a, b] = two_computers(&[
-        ("DESKWEAVE_DISK_DELAY_MS", "17"),
-        ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "4000"),
+        ("DESKWEAVE_DISK_DELAY_MS", "13"),
+        ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000"),
+        ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "3000"),
     ]);
     let at = |name: &str| a.tmp.path().join(name);
     // Empty files: others fill the buffer long before 256 of them are read.
-    let [p1, p2] = ["p1", "p2"].map(|name| {
+    let [p1, p2] = [("p1", 260), ("p2", 40)].map(|(name, files)| {
         fs::create_dir(at(name)).expect("mkdir");
-        for n in 0..300 {
+        for n in 0..files {
             fs::write(at(name).join(n.to_string()), b"").expect("write");
         }
         at(name).display().to_string()
@@ -2648,14 +2652,14 @@ fn slow_disks_stop_neither_a_folder_nor_what_is_behind_it() {
         fs::write(at(name), b"1").expect("write");
         at(name).display().to_string()
     });
-    for paths in [&[&p1, &p2, &one, &two][..], &[&p1], &[&one, &two]] {
+    for paths in [&[&p1, &p2, &one, &two][..], &[&p2], &[&one, &two]] {
         let paths: Vec<&str> = paths.iter().map(|path| path.as_str()).collect();
         let out = a.run_cli(&[&["send", &b.device_id][..], &paths].concat());
         assert!(out.status.success(), "{paths:?}: {out:?}");
-        if paths == [p1.as_str()] {
+        if paths == [p2.as_str()] {
             // "Sent" means that it is there.
             let there = names_in(&b.tmp.path().join("Downloads"));
-            assert!(there.contains(&"p1 2".into()), "{there:?}");
+            assert!(there.contains(&"p2 2".into()), "{there:?}");
         }
     }
 }
