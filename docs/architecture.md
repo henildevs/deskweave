@@ -290,6 +290,7 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | Integration tests | `crates/*/tests/`, starting real binaries with separate temp folders and loopback ports | Linux and macOS Intel |
 | Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
 | Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless` | Linux |
+| A real GNOME | `scripts/gnome-desktop-test.sh`: GNOME Shell without a screen; the bare pointer crosses, a held window stays at home | Linux (`ubuntu-24.04`, GNOME 46), if `kvm` changes |
 | KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session` | Linux (`ubuntu-26.04`), from milestone 2 |
 | Linux packages | `scripts/try-package.sh`: install, start, update while it runs and remove, in clean containers. Only installing uses the internet, for the libraries of the system | Ubuntu 22.04 and Fedora; seven systems for a release (`release.yml`) |
 | Disk image for the Mac | `scripts/try-mac-image.sh`: open it, copy the app, its signature and parts, start and end it; from the image no daemon starts | macOS Intel; for a release also macOS 15 and Apple silicon |
@@ -330,13 +331,16 @@ holds changed copies of other people's packages, each with its licence and the r
     next touch of the edge. Until then a key that was held can go on repeating on the other one.
   - On Wayland the desktop does not say that a mouse button is held when the pointer comes to the
     edge. On GNOME, Deskweave asks XWayland, but only if that runs already: with a file or a text
-    that is dragged, or with anything held in an X11 program, the pointer does not cross. All else
-    crosses, and comes back when the button is let go: a window that is moved, marking text or a
-    scroll bar in a Wayland program, and without XWayland a dragged file, too. Home has missed that
-    release, and gets it again through what injects input. **So this needs a device that may control
-    this computer** (`be-controlled`). Without one, what is let go at the edge can hang on the
-    pointer until the next click. If XWayland does not answer within 50 ms, the pointer stays here
-    at this push, and for the next 5 seconds it crosses without asking.
+    that is dragged, or with anything held in an X11 program, the pointer does not cross. On GNOME
+    46 to 50 a window that is moved, marking text and a scroll bar stay at home, too: for a moment
+    there is a see-through X11 window along the edge, which only a pointer without a button gets
+    into (`docs/plan/04e-own-capture.md`). An open menu counts as a held button there.
+  - What crosses all the same comes back when the button is let go: anything held while XWayland
+    does not run, and a window, marking or a scroll bar on other versions of GNOME. Home has missed
+    that release, and gets it again through what injects input. **So this needs a device that may
+    control this computer** (`be-controlled`). Without one, what is let go at the edge can hang on
+    the pointer until the next click. If XWayland does not answer within 50 ms, the pointer stays
+    here at this push, and for the next 5 seconds it crosses without asking.
   - On KDE and sway a held button is not noticed at all: what is held may hang until the next click.
     This was not tried there.
   - On X11 a pointer that reports places instead of motion (a tablet, the mouse of a virtual
