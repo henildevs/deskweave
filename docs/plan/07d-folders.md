@@ -132,7 +132,7 @@ transfer is one job: nobody waits for it.)
 - `name.rs`: `clean_name` can keep a dot at the start; `numbered` for folders. `features.rs`: the packet in both lists, and the text of
   the word `files` (line 182): "send it files, folders and links, and receive them". `devices.rs:891`: it goes where the share
   packets go.
-- `bin/deskweave.rs`: "sent Photos, 3 items were not sent".
+- `bin/deskweave.rs`: "sent Photos, 3 items were not sent". With other things in the batch: "sent 5 items, ...".
 - **The window, as far as part 1 needs it:** the two `is_file` in `chooser.rs` (lines 41 and 140) become `exists`, or a received folder is
   "not there". The new word `folder_too_big` in `words.rs`, in the test list of `answers.rs` and in `06-window.md`: "This folder is too
   big. More than 1 000 000 items, more than 32 folders in each other, or a path that is too long."
@@ -182,7 +182,7 @@ transfer is one job: nobody waits for it.)
 | Receiving | `a` and `A` where the disk does not tell them apart, `a:b` and `a_b`, `v1.2` twice, a name over 240 bytes, 32 levels and 33, a path that fits only with one of the two names, more entries and bytes than announced |
 | **Slow disk** (the one of 07) | One trip makes at most 256: 13 000 empty files, 25 000 pairs of `D` and `U`, 900 equal names. Turning off waits for one trip only, also while counting. Well over 8 MiB of small files (less fits into the buffers of the connection) with a short `DESKWEAVE_PAYLOAD_TIMEOUT_MS`: the sender waits (`DESKWEAVE_FILES_FOLDER_WAIT_MS` in tests), and ends when that is over, too |
 | The final name | taken by a file, a full folder, an **empty** folder, a dangling link; filled between claim and `rename`; `rename` fails for another reason: the claimed folder is gone. The mode is that of an ordinary new folder |
-| Two daemons | files and folders in one batch, a count of more than 10 s before the first packet; the bar with empty files; cancel on each side, unpairing, feature off, full disk, no inodes: nothing is left. Killed half-way: the next start removes it once the test has set its time back by a day. `sweep` leaves a younger one and a locked one alone |
+| Two daemons | files and folders in one batch, a count of more than 10 s before the first packet; the bar with empty files; cancel on each side, unpairing, feature off, full disk, no inodes: nothing is left. What a killed program leaves: `sweep` removes it once the test has set its time back by a day, and leaves a younger one and a locked one alone |
 | Other devices | KDE Connect and a phone: refused, nothing was sent, files still go. The peer stops listing the packet while the folder waits. `-1`, a size and a size over `i64` in the packet |
 | Window | the button, the texts, "Show in folder" for a folder, the rest after a broken folder. Menus: a folder, and both together |
 | Mac on GitHub | names, quarantine on a file deep inside, the lock on a folder, `dir.rs` |
