@@ -1326,6 +1326,21 @@ fn held_5_the_list_of_dragged_files_is_read_to_its_end() {
     });
     assert_eq!(answer, Err("no list".to_owned()));
     goes(to.requestor);
+
+    // The program ends while GNOME still owes the answer.
+    let mut ends = tokio::runtime::Builder::new_current_thread();
+    let ends = ends.enable_all().build().expect("runtime");
+    let list = wayland_held::dragged_list(Some(&screen.display), ms(1500));
+    let to = std::thread::scope(|scope| {
+        let owner = scope.spawn(request);
+        assert_eq!(ends.block_on(list), Err("no answer in time".to_owned()));
+        owner.join().expect("the desktop")
+    });
+    drop(ends);
+    // The end of the connection comes to the X server before what is asked on a new one.
+    let (after, _) = x11rb::connect(Some(&screen.display)).expect("connect");
+    after.sync().expect("sync");
+    assert!(is_there(to.requestor), "GNOME Shell crashes");
 }
 
 #[test]

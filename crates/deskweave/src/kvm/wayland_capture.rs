@@ -465,7 +465,7 @@ impl WaylandCapture {
         let Mode::Pushing(edge, _) = self.mode else {
             return;
         };
-        if is_over.load(Ordering::Relaxed) || !self.held.button || self.asking.is_some() {
+        if is_over.load(Ordering::Relaxed) || !self.held.button {
             return;
         }
         // With Alt it would not end the drag, but open the switcher of windows.
@@ -1451,7 +1451,10 @@ mod tests {
                 };
                 c.watch.drags.push(edge);
                 assert_eq!(c.begin(Edge::Right).await, None);
-                assert_eq!(c.settles().await, Some(held_push(Edge::Right)), "{case}");
+                let push = c.settles().await;
+                assert_eq!(push, Some(held_push(Edge::Right)), "{case}");
+                // The pushes before it do not count either.
+                assert!(matches!(push, Some(Captured::Push { outward, .. }) if outward < 0.0));
             }
         }
 
