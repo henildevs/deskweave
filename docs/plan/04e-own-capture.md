@@ -94,6 +94,8 @@ crossed 15 of 15 times after 0.19 s in each line.
 | 49.0 | **part 1** | **0 of 140** | 0 |
 | 50.1 | today (4 rounds, also at rest) | 24 of 84 | 0 |
 | 50.1 | **part 1** | **0 of 140** | 0 |
+| 46.0 | **part 2** | **0 of 280** | 1, marking in an X11 program |
+| 50.1 | **part 2** | **0 of 280** | 0 |
 | 51.0 | today, and part 1, which shows no strip there | 30 of 140 | 4, no window |
 | 51.0 | part 1, if it did show the strip | 0 of 140 | 10, of them 6 of 20 windows |
 | 51.0 | our own portal capture, without the strip | 30 of 140 | **19: files and texts** |
@@ -308,7 +310,7 @@ At rest there is no strip and no connection to the X server. Switched off: no se
 | Part 1, pure: the strips of two unequal screens at each edge, and that the old place of the pointer is near none of them; the versions; the strip answers until the button is let go; it goes after the last push and with the capture; a strip that never works does not close the edge for ever, and one release brings it back, once; it answers only for its own edge, and goes with XWayland | `cargo test`, every pull request |
 | Part 1, on a private X server (Xvfb): at each edge the pointer gets in without a button, not with one, and does when it is let go. "Not" is known after two round trips to the server, not after a time. An unknown and an untried desktop get no strip. Whoever gives up takes it away. After GNOME refuses `XdndSelection` there is a strip. What an X11 program holds at the edge does not move. An X11 window at the old place of the pointer changes nothing | every pull request that touches the daemon |
 | **A real GNOME Shell**, `scripts/gnome-desktop-test.sh`: the bare pointer crosses; a window, marked text, a scroll bar and dragged text stay at home and are let go | a CI job, if `kvm` or the script changes: GNOME 46, about 2 minutes, of them 30 s for the test itself. With today's code it fails, as it should |
-| Part 2, a **pretended portal**: the test plays the bus, GNOME Shell and the portal, with a pair of sockets as the input. Late, hung, dead, refused, closed; `Deactivated` and new screens before and after `Release`; `next()` polled once and dropped at every step: the same calls in the same order, none twice; which barrier is which edge; the place in `Release`; "activated" and events in both orders; a release that is read with the giving back; a stranger on the bus. 22 planted faults, all noticed | `cargo test`, every pull request |
+| Part 2, a **pretended portal**: the test plays the bus, GNOME Shell and the portal, with a pair of sockets as the input. Late, hung, dead, refused, closed; `Deactivated` and new screens before and after `Release`; `next()` polled once and dropped at every step: the same calls in the same order, none twice; which barrier is which edge; the place in `Release`; "activated" and events in both orders; a release that is read with the giving back; a stranger on the bus. 26 planted faults, all noticed | `cargo test`, every pull request |
 | All kinds of drags, scales, two screens, top bar, dock, GNOME 46 to 51, 10 rounds each | by hand, on the branch `try/own-capture` of the fork, about 15 minutes for each version side by side. For every part of this plan |
 | A real mouse, a touchpad, a locked and a suspended computer | by hand, from the window |
 
