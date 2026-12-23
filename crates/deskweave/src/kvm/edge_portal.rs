@@ -77,15 +77,15 @@ pub struct Portal {
     barriers: Vec<(Edge, Line)>,
     /// The barriers have to be set.
     stale: bool,
+    /// `Enable` was sent on this session.
+    enabled: bool,
     step: Option<Waiting>,
     requests: u32,
     /// The input is ours: the number of this capture, and where it began.
     active: Option<(u32, Edge, (f64, f64))>,
     given_back: u32,
-    /// The call that gives it back, and its limit.
+    /// The call that gives it back, and until when the input must have stopped.
     release: Option<(u32, Instant)>,
-    /// GNOME still has to stop sending the input to us.
-    is_leaving: bool,
     /// The capture that the input belongs to.
     sending: u32,
     /// The portal must have said by then that this one began.
@@ -119,11 +119,12 @@ fn serial(message: &Message) -> u32 {
 /// Whether the portal has ended. It is started on demand, so it may also begin only now.
 fn has_ended(message: &Message) -> bool {
     let header = message.header();
-    let from_bus = header.sender().is_some_and(|s| s.as_str() == BUS_NAME);
     let changed = header.member().is_some_and(|m| m == "NameOwnerChanged");
     let body = message.body();
     let names = body.deserialize::<(&str, &str, &str)>();
-    from_bus && changed && names.is_ok_and(|(name, old, _)| name == PORTAL && !old.is_empty())
+    is_from(message, BUS_NAME)
+        && changed
+        && names.is_ok_and(|(name, old, _)| name == PORTAL && !old.is_empty())
 }
 
 async fn read(bus: &mut MessageStream) -> Result<Message, String> {
@@ -134,16 +135,28 @@ async fn read(bus: &mut MessageStream) -> Result<Message, String> {
     }
 }
 
-/// The reply to a call.
+fn is_from(message: &Message, name: &str) -> bool {
+    message
+        .header()
+        .sender()
+        .is_some_and(|s| s.as_str() == name)
+}
+
+/// The reply to a call. If it went to the bus or to one program, nobody else can answer it.
 async fn ask(
     bus: &mut MessageStream,
     message: &Message,
     limit: Duration,
 ) -> Result<Message, String> {
+    let to = message.header().destination().map(ToString::to_string);
+    let to = to.filter(|to| to == BUS_NAME || to.starts_with(':'));
     let reply = async {
         dbus::send(bus, message).await?;
         loop {
             let reply = read(bus).await?;
+            if to.as_ref().is_some_and(|to| !is_from(&reply, to)) {
+                continue;
+            }
             let header = reply.header();
             if header.reply_serial().map(std::num::NonZero::get) == Some(serial(message)) {
                 return match header.error_name() {
@@ -185,11 +198,12 @@ impl Portal {
         let get = ("org.freedesktop.DBus.Properties", "Get");
         let version = ("org.gnome.Shell", "ShellVersion");
         let version = call(version.0, "/org/gnome/Shell", get.0, get.1, &version);
-        let version = ask(&mut bus, &version, CALL).await.map(|v| v.body());
-        let version = version
-            .as_ref()
-            .map(|v| v.deserialize::<Value>().map(String::try_from));
-        let Ok(Ok(Ok(version))) = version else {
+        let version = match ask(&mut bus, &version, CALL).await {
+            Ok(version) => version.body(),
+            Err(e) if e == SILENT => return Err(e.into()),
+            Err(_) => return Ok(None),
+        };
+        let Ok(Ok(version)) = version.deserialize::<Value>().map(String::try_from) else {
             return Ok(None);
         };
         let major = version.split('.').next().and_then(|v| v.parse().ok());
@@ -201,17 +215,23 @@ impl Portal {
             format!("type='signal',sender='{BUS_NAME}',member='NameOwnerChanged',arg0='{PORTAL}'");
         let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
         ask(&mut bus, &watch, CALL).await?;
+        let start = dbus::to_bus("StartServiceByName", &(PORTAL, 0_u32)).map_err(text)?;
+        ask(&mut bus, &start, CALL).await?;
+        let owner = dbus::to_bus("GetNameOwner", &PORTAL).map_err(text)?;
+        let owner = ask(&mut bus, &owner, CALL).await?.body();
+        let portal: String = owner.deserialize().map_err(text)?;
         let options = Options::from([
             ("handle_token", "weave".into()),
             ("session_handle_token", "weave".into()),
             ("capabilities", 3_u32.into()), // keyboard and pointer
         ]);
-        let create = call(PORTAL, PATH, CAPTURE, "CreateSession", &("", options));
-        let reply = ask(&mut bus, &create, CALL).await?;
-        let portal = reply.header().sender().map(ToString::to_string);
+        let create = call(&portal, PATH, CAPTURE, "CreateSession", &("", options));
+        ask(&mut bus, &create, CALL).await?;
         let session = loop {
             let message = read(&mut bus).await?;
-            if let Some(answer) = response(&message, "/weave") {
+            if is_from(&message, &portal)
+                && let Some(answer) = response(&message, "/weave")
+            {
                 let refused = |()| Reason::new("portal_refused", "the desktop or the user said no");
                 // A text by the specification, but every portal sends a path.
                 break take::<OwnedObjectPath>(&mut answer.map_err(refused)?, "session_handle");
@@ -219,7 +239,7 @@ impl Portal {
         };
         let session = session.ok_or("the desktop gave no session")?;
         let connect = call(
-            PORTAL,
+            &portal,
             PATH,
             CAPTURE,
             "ConnectToEIS",
@@ -234,7 +254,7 @@ impl Portal {
         Ok(Some(Self {
             bus,
             out: None,
-            portal: portal.unwrap_or_default(),
+            portal,
             session,
             again: major == 50,
             context,
@@ -243,12 +263,12 @@ impl Portal {
             edges: Vec::new(),
             barriers: Vec::new(),
             stale: false,
+            enabled: false,
             step: None,
             requests: 0,
             active: None,
             given_back: 0,
             release: None,
-            is_leaving: false,
             sending: 0,
             silent: None,
             early: Vec::new(),
@@ -302,9 +322,18 @@ impl Portal {
                 let barriers: Vec<_> = (1..).zip(&self.barriers).map(barrier).collect();
                 self.call("SetPointerBarriers", &(session, options, barriers, zones))
             }
-            Step::Enable => self.call("Enable", &(session, Options::new())),
+            Step::Enable => {
+                self.enabled = true;
+                self.call("Enable", &(session, Options::new()))
+            }
         };
         self.step = Some((step, serial, request, Instant::now() + CALL));
+    }
+
+    fn is_home(&mut self) {
+        if self.release.take().is_some() {
+            self.ready.push_back(Told::Home);
+        }
     }
 
     /// Gives the input back, with the pointer so many pixels inside the edge.
@@ -314,7 +343,7 @@ impl Portal {
         let Some((id, edge, (x, y))) = self.active.take() else {
             return;
         };
-        (self.given_back, self.is_leaving) = (id, true);
+        self.given_back = id;
         let at = match edge {
             Edge::Left => (x + inside, y),
             Edge::Right => (x - inside, y),
@@ -343,7 +372,7 @@ impl Portal {
             }
             if self.stale && self.step.is_none() && self.active.is_none() {
                 self.stale = false;
-                if !self.barriers.is_empty() {
+                if self.enabled {
                     // Else GNOME takes the new ones, and they do nothing.
                     self.call("Disable", &(self.session.clone(), Options::new()));
                 }
@@ -385,19 +414,15 @@ impl Portal {
 
     fn message(&mut self, message: &Message) -> Result<(), String> {
         let header = message.header();
-        if header.sender().is_none_or(|s| s.as_str() != self.portal) {
+        if !is_from(message, &self.portal) {
             return Ok(());
         }
         let failed = message.message_type() == Type::Error;
         if let Some(to) = header.reply_serial() {
             let to = to.get();
-            if self.release.is_some_and(|(serial, _)| serial == to) {
-                self.release = None;
-                return if failed {
-                    Err("the desktop does not take the input back".into())
-                } else {
-                    Ok(())
-                };
+            // A good answer says nothing: the portal gives it before GNOME has done it.
+            if failed && self.release.is_some_and(|(serial, _)| serial == to) {
+                return Err("the desktop does not take the input back".into());
             }
             return match &self.step {
                 Some((_, serial, ..)) if failed && *serial == to => self.no_edges(),
@@ -445,9 +470,10 @@ impl Portal {
                     self.active = None;
                     self.given_back = id;
                     self.ready.push_back(Told::Lost);
+                    // After the keys that end each capture, GNOME 50 has no barriers any more.
+                    self.stale |= self.again;
                 } else if id == self.given_back {
-                    // Home has it, whatever becomes of our call.
-                    self.release = None;
+                    self.is_home(); // Whatever becomes of our call.
                 }
             }
             "ZonesChanged" => self.set(false),
@@ -483,13 +509,14 @@ impl Portal {
         self.barriers.clear();
         for &edge in &self.edges {
             for s in outer_edges(&screens, edge) {
-                let (w, h) = (s.width.cast_signed(), s.height.cast_signed());
+                let right = s.x.saturating_add_unsigned(s.width - 1);
+                let bottom = s.y.saturating_add_unsigned(s.height - 1);
                 // A barrier lies between two pixels, at the outer side of the last one.
                 let line = match edge {
-                    Edge::Left => (s.x, s.y, s.x, s.y + h - 1),
-                    Edge::Right => (s.x + 1, s.y, s.x + 1, s.y + h - 1),
-                    Edge::Top => (s.x, s.y, s.x + w - 1, s.y),
-                    Edge::Bottom => (s.x, s.y + 1, s.x + w - 1, s.y + 1),
+                    Edge::Left => (s.x, s.y, s.x, bottom),
+                    Edge::Right => (s.x.saturating_add(1), s.y, s.x.saturating_add(1), bottom),
+                    Edge::Top => (s.x, s.y, right, s.y),
+                    Edge::Bottom => (s.x, s.y.saturating_add(1), right, s.y.saturating_add(1)),
                 };
                 self.barriers.push((edge, line));
             }
@@ -522,9 +549,8 @@ impl Portal {
             }
             EiEvent::DeviceStopEmulating(_) => {
                 self.silent = None;
-                // The portal answers the call before GNOME has done it. What was pressed then came to us.
-                if std::mem::take(&mut self.is_leaving) {
-                    self.ready.push_back(Told::Home);
+                if self.sending == self.given_back {
+                    self.is_home();
                 }
                 return Ok(());
             }
@@ -620,7 +646,7 @@ impl Portal {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -657,11 +683,17 @@ mod tests {
         pointer: Option<(eis::Context, request::Device)>,
         /// The other end of the input has been closed.
         let_go: bool,
+        /// GNOME's part of the portal stands still. The portal answers all the same.
+        stuck: bool,
+        /// The barrier that the pointer touches.
+        barrier: u32,
+        /// Another program answers all that concerns the portal, and is quicker.
+        stranger: bool,
     }
 
     /// The bus, GNOME Shell and the portal, played by the test.
     #[derive(Clone)]
-    struct Desk {
+    pub struct Desk {
         bus: zbus::Connection,
         world: Rc<RefCell<World>>,
     }
@@ -679,7 +711,7 @@ mod tests {
         timeout(Duration::from_secs(20), wait).await.expect(what);
     }
 
-    async fn soon<T>(what: impl Future<Output = T>) -> T {
+    pub async fn soon<T>(what: impl Future<Output = T>) -> T {
         let what = timeout(Duration::from_secs(20), what).await;
         what.expect("nothing came")
     }
@@ -707,7 +739,7 @@ mod tests {
         })
     }
 
-    fn try_all(test: impl Future<Output = ()>) {
+    pub fn try_all(test: impl Future<Output = ()>) {
         let mut runtime = tokio::runtime::Builder::new_current_thread();
         let runtime = runtime.enable_all().build().expect("runtime");
         LocalSet::new().block_on(&runtime, test);
@@ -721,11 +753,11 @@ mod tests {
             self.bus.send(&signal.expect("signal")).await.expect("send");
         }
 
-        async fn says(&self, name: &str, id: u32, at: (f64, f64)) {
+        pub async fn says(&self, name: &str, id: u32, at: (f64, f64)) {
             let more = Options::from([
                 ("activation_id", id.into()),
                 ("cursor_position", at.into()),
-                ("barrier_id", 1_u32.into()),
+                ("barrier_id", self.world.borrow().barrier.into()),
             ]);
             let session = ObjectPath::try_from(SESSION).expect("path");
             self.signal(CAPTURE, name, &(session, more)).await;
@@ -753,6 +785,11 @@ mod tests {
             if silent {
                 return;
             }
+            if self.world.borrow().stranger && to.as_deref() == Some(THEM) {
+                let error = Message::error(&header, "org.example.No").expect("error");
+                let error = error.sender(":1.9").expect("sender").build(&());
+                self.bus.send(&error.expect("error")).await.expect("send");
+            }
             let from = if to.as_deref() == Some(BUS_NAME) {
                 BUS_NAME
             } else {
@@ -774,6 +811,8 @@ mod tests {
                         .expect("error")
                 }
                 "Hello" => reply(&|m| m.build(&US)),
+                "StartServiceByName" => reply(&|m| m.build(&1_u32)),
+                "GetNameOwner" => reply(&|m| m.build(&THEM)),
                 "Get" => {
                     let version = self.world.borrow().version;
                     reply(&|m| m.build(&Value::from(version)))
@@ -822,6 +861,16 @@ mod tests {
                 _ => reply(&|m| m.build(&())),
             };
             self.bus.send(&reply).await.expect("send");
+            if self.world.borrow().stranger && name == "CreateSession" {
+                let path = format!("{REQUEST}weave");
+                let no = Message::signal(path, "org.freedesktop.portal.Request", "Response");
+                let no = no.expect("signal").sender(":1.9").expect("sender");
+                let no = no.build(&(1_u32, Options::new())).expect("signal");
+                self.bus.send(&no).await.expect("send");
+            }
+            if name == "Release" && !refuses && !self.world.borrow().stuck {
+                self.stops();
+            }
             if name == "Disable" {
                 self.says("Disabled", 0, (0.0, 0.0)).await;
             }
@@ -873,7 +922,7 @@ mod tests {
         }
 
         /// The input of this capture, and then these events.
-        fn sends(&self, id: Option<u32>, events: &[Event]) {
+        pub fn sends(&self, id: Option<u32>, events: &[Event]) {
             let world = self.world.borrow();
             let (context, device) = world.pointer.as_ref().expect("a pointer");
             if let Some(id) = id {
@@ -881,9 +930,28 @@ mod tests {
             }
             for event in events {
                 match *event {
-                    Event::Pointer(PointerEvent::Motion { dx, .. }) => {
+                    Event::Pointer(PointerEvent::Motion { dx, dy, .. }) => {
                         let pointer = device.interface::<eis::Pointer>().expect("pointer");
-                        pointer.motion_relative(dx as f32, 0.0);
+                        pointer.motion_relative(dx as f32, dy as f32);
+                    }
+                    Event::Pointer(PointerEvent::Axis { axis, value, .. }) => {
+                        let scroll = device.interface::<eis::Scroll>().expect("scroll");
+                        let v = value as f32;
+                        let (x, y) = if axis == 0 { (0.0, v) } else { (v, 0.0) };
+                        scroll.scroll(x, y);
+                    }
+                    Event::Pointer(PointerEvent::AxisDiscrete120 { axis, value }) => {
+                        let scroll = device.interface::<eis::Scroll>().expect("scroll");
+                        let (x, y) = if axis == 0 { (0, value) } else { (value, 0) };
+                        scroll.scroll_discrete(x, y);
+                    }
+                    Event::Keyboard(KeyboardEvent::Key { key, state, .. }) => {
+                        let state = match state {
+                            0 => eis::keyboard::KeyState::Released,
+                            _ => eis::keyboard::KeyState::Press,
+                        };
+                        let keyboard = device.interface::<eis::Keyboard>().expect("keyboard");
+                        keyboard.key(key, state);
                     }
                     Event::Pointer(PointerEvent::Button { button, state, .. }) => {
                         let state = match state {
@@ -893,7 +961,7 @@ mod tests {
                         let device = device.interface::<eis::Button>().expect("button");
                         device.button(button, state);
                     }
-                    _ => panic!("not made for {event:?}"),
+                    Event::Keyboard(KeyboardEvent::Modifiers { .. }) => panic!("not made"),
                 }
                 device.frame(0);
             }
@@ -901,11 +969,15 @@ mod tests {
         }
 
         /// GNOME has taken the input back.
-        fn stops(&self) {
+        pub fn stops(&self) {
             let world = self.world.borrow();
             let (context, device) = world.pointer.as_ref().expect("a pointer");
             device.stop_emulating();
             context.flush().expect("flush");
+        }
+
+        pub fn stuck(&self, stuck: bool) {
+            self.world.borrow_mut().stuck = stuck;
         }
 
         /// It has been asked so often.
@@ -923,18 +995,29 @@ mod tests {
         }
 
         /// The portal, as far as it goes by itself.
-        async fn settles(&self, portal: &mut Portal) {
+        /// Returns how often it said that home has the input again.
+        async fn settles(&self, portal: &mut Portal) -> usize {
+            let mut home = 0;
             let settled = async {
-                while portal.step.is_some() || portal.release.is_some() || portal.stale {
+                while portal.step.is_some()
+                    || portal.release.is_some()
+                    || portal.stale
+                    || !portal.ready.is_empty()
+                {
                     let told = timeout(ms(1), portal.next()).await;
-                    assert!(told.is_err(), "{told:?}");
+                    home += usize::from(told == Ok(Ok(Told::Home)));
+                    assert!(matches!(told, Err(_) | Ok(Ok(Told::Home))), "{told:?}");
                 }
             };
             soon(settled).await;
+            home
         }
     }
 
-    async fn desk(version: &'static str, code: u32) -> (Desk, Result<Option<Portal>, Reason>) {
+    async fn desk(
+        version: &'static str,
+        change: impl FnOnce(&mut World),
+    ) -> (Desk, Result<Option<Portal>, Reason>) {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("bus");
         let socket = UnixListener::bind(&path).expect("socket");
@@ -943,18 +1026,22 @@ mod tests {
         let bus = Builder::unix_stream(stream).server(zbus::Guid::generate());
         let bus = bus.expect("server").p2p().build_message_stream();
         let mut calls = bus.await.expect("bus");
-        let world = World {
+        let mut world = World {
             version,
             asked: Vec::new(),
             silent: "",
             refuses: "",
-            code,
+            code: 0,
             zones: vec![(1920, 1080, 0, 0)],
             barriers: Vec::new(),
             given_back: Vec::new(),
             pointer: None,
             let_go: false,
+            stuck: false,
+            barrier: 1,
+            stranger: false,
         };
+        change(&mut world);
         let desk = Desk {
             bus: zbus::Connection::from(&calls),
             world: Rc::new(RefCell::new(world)),
@@ -971,8 +1058,8 @@ mod tests {
     }
 
     /// With an edge at the right.
-    async fn ready(version: &'static str) -> (Desk, Portal) {
-        let (desk, portal) = desk(version, 0).await;
+    pub async fn ready(version: &'static str) -> (Desk, Portal) {
+        let (desk, portal) = desk(version, |_| ()).await;
         let mut portal = portal.expect("a session").expect("GNOME");
         portal.watch(vec![Edge::Right]);
         desk.settles(&mut portal).await;
@@ -996,7 +1083,7 @@ mod tests {
     fn only_versions_that_were_tried_are_asked() {
         try_all(async {
             for version in ["45.9", "51.0", "nonsense"] {
-                let (desk, portal) = desk(version, 0).await;
+                let (desk, portal) = desk(version, |_| ()).await;
                 assert!(matches!(portal, Ok(None)), "{version}");
                 assert!(!desk.world.borrow().asked.contains(&"CreateSession".into()));
             }
@@ -1006,7 +1093,7 @@ mod tests {
     #[test]
     fn a_no_is_a_no() {
         try_all(async {
-            let (_desk, portal) = desk("46.0", 1).await;
+            let (_desk, portal) = desk("46.0", |w| w.code = 1).await;
             assert_eq!(portal.err().expect("no").why, Some("portal_refused"));
         });
     }
@@ -1014,7 +1101,7 @@ mod tests {
     #[test]
     fn a_question_that_is_dropped_at_each_step_goes_on_and_is_not_asked_twice() {
         try_all(async {
-            let (desk, portal) = desk("46.0", 0).await;
+            let (desk, portal) = desk("46.0", |_| ()).await;
             let mut portal = portal.expect("a session").expect("GNOME");
             portal.watch(vec![Edge::Right, Edge::Bottom]);
             let polls = async {
@@ -1043,11 +1130,7 @@ mod tests {
             for (id, inside, x) in [(1, 1.0, 1919.0), (2, 200.0, 1720.0)] {
                 takes(&desk, &mut portal, id).await;
                 portal.release(inside);
-                // The answer of the portal says nothing about it.
-                desk.settles(&mut portal).await;
-                desk.stops();
-                assert_eq!(soon(portal.next()).await, Ok(Told::Home));
-                assert!(once(&mut portal).await.is_none(), "said once");
+                assert_eq!(desk.settles(&mut portal).await, 1);
                 let given_back = desk.world.borrow().given_back.last().copied();
                 assert_eq!(given_back, Some((id, (x, 300.0))));
             }
@@ -1105,15 +1188,20 @@ mod tests {
     #[test]
     fn a_portal_that_does_not_give_back_is_left_and_gnome_ends_the_session() {
         try_all(async {
-            for (silent, refuses) in [("Release", ""), ("", "Release")] {
+            // The last one: GNOME's part stands still, and the portal says that all is well.
+            for (silent, refuses, why) in [
+                ("Release", "", SILENT),
+                ("", "Release", "the desktop does not take the input back"),
+                ("", "", SILENT),
+            ] {
                 let (desk, mut portal) = ready("46.0").await;
                 takes(&desk, &mut portal, 1).await;
                 {
                     let mut world = desk.world.borrow_mut();
-                    (world.silent, world.refuses) = (silent, refuses);
+                    (world.silent, world.refuses, world.stuck) = (silent, refuses, true);
                 }
                 portal.release(1.0);
-                assert!(soon(portal.next()).await.is_err());
+                assert_eq!(soon(portal.next()).await, Err(why.into()));
                 {
                     let mut world = desk.world.borrow_mut();
                     (world.silent, world.refuses) = ("", "Close");
@@ -1146,6 +1234,7 @@ mod tests {
                 let signal = signal.expect("signal").sender(BUS_NAME).expect("sender");
                 signal.build(&(PORTAL, old, new)).expect("signal")
             };
+            desk.asked("AddMatch", 1).await;
             // One that only begins is not one that has ended.
             desk.bus.send(&changed("", THEM)).await.expect("send");
             // And nobody else on the bus speaks for it.
@@ -1181,13 +1270,16 @@ mod tests {
             takes(&desk, &mut portal, 1).await;
             desk.says("Deactivated", 1, (0.0, 0.0)).await;
             assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
+            // After its emergency keys GNOME has no barriers any more.
+            desk.settles(&mut portal).await;
+            desk.asked("SetPointerBarriers", 2).await;
 
             takes(&desk, &mut portal, 2).await;
             desk.world.borrow_mut().silent = "Release";
             portal.release(1.0);
             desk.says("Deactivated", 2, (0.0, 0.0)).await;
             // It is home, so it does not matter that the call is never answered.
-            desk.settles(&mut portal).await;
+            assert_eq!(desk.settles(&mut portal).await, 1);
             takes(&desk, &mut portal, 3).await;
         });
     }
@@ -1247,6 +1339,142 @@ mod tests {
             desk.world.borrow_mut().refuses = "";
             desk.settles(&mut portal).await;
             desk.asked("Enable", 2).await;
+            desk.says("Disabled", 0, (0.0, 0.0)).await;
+            let again = async {
+                let asked = |a: &&String| *a == "GetZones";
+                while desk.world.borrow().asked.iter().filter(asked).count() < 4 {
+                    assert!(timeout(ms(1), portal.next()).await.is_err());
+                }
+            };
+            soon(again).await;
+        });
+    }
+
+    #[test]
+    fn a_step_that_is_not_answered_ends_it() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            desk.world.borrow_mut().silent = "GetZones";
+            portal.set(false);
+            assert!(once(&mut portal).await.is_none());
+            portal.step.as_mut().expect("a step").3 = Instant::now();
+            assert_eq!(soon(portal.next()).await, Err(SILENT.into()));
+        });
+    }
+
+    #[test]
+    fn a_shell_that_does_not_answer_is_not_another_desktop() {
+        try_all(async {
+            tokio::time::pause();
+            let (_desk, portal) = desk("46.0", |w| w.silent = "Get").await;
+            assert_eq!(portal.err().expect("silent").why, Some("not_possible"));
+        });
+    }
+
+    #[test]
+    fn nobody_else_answers_for_the_portal_while_it_opens() {
+        try_all(async {
+            let (desk, portal) = desk("46.0", |w| w.stranger = true).await;
+            assert_eq!(portal.expect("open").expect("GNOME").portal, THEM);
+            desk.asked("ConnectToEIS", 1).await;
+        });
+    }
+
+    #[test]
+    fn without_a_screen_there_is_no_edge_until_one_comes() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            let zones = std::mem::take(&mut desk.world.borrow_mut().zones);
+            for (zones, disabled) in [(Vec::new(), 1), (zones, 2)] {
+                let edges = zones.len();
+                desk.world.borrow_mut().zones = zones;
+                portal.set(false);
+                desk.settles(&mut portal).await;
+                desk.asked("Disable", disabled).await;
+                assert_eq!(desk.world.borrow().barriers.len(), edges);
+            }
+        });
+    }
+
+    #[test]
+    fn each_edge_has_its_barrier_and_its_place() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            desk.world.borrow_mut().zones = vec![(1920, 1080, 100, 50)];
+            portal.watch(vec![Edge::Left, Edge::Right, Edge::Top, Edge::Bottom]);
+            desk.settles(&mut portal).await;
+            for (id, edge, line, at, back) in [
+                (
+                    1,
+                    Edge::Left,
+                    (100, 50, 100, 1129),
+                    (100., 300.),
+                    (101., 300.),
+                ),
+                (
+                    2,
+                    Edge::Right,
+                    (2020, 50, 2020, 1129),
+                    (2020., 300.),
+                    (2019., 300.),
+                ),
+                (3, Edge::Top, (100, 50, 2019, 50), (500., 50.), (500., 51.)),
+                (
+                    4,
+                    Edge::Bottom,
+                    (100, 1130, 2019, 1130),
+                    (500., 1130.),
+                    (500., 1129.),
+                ),
+            ] {
+                assert_eq!(desk.world.borrow().barriers[id as usize - 1], (id, line));
+                desk.world.borrow_mut().barrier = id;
+                desk.says("Activated", id, at).await;
+                assert_eq!(soon(portal.next()).await, Ok(Told::Begin(edge)));
+                desk.sends(Some(id), &[]);
+                portal.release(1.0);
+                desk.settles(&mut portal).await;
+                let given_back = desk.world.borrow().given_back.last().copied();
+                assert_eq!(given_back, Some((id, back)), "{edge:?}");
+            }
+            // A screen at the end of all numbers. Such a line is refused, but nothing breaks.
+            desk.world.borrow_mut().zones = vec![(9, 9, i32::MAX - 8, i32::MAX - 8)];
+            portal.set(false);
+            desk.settles(&mut portal).await;
+        });
+    }
+
+    #[test]
+    fn all_input_arrives_as_it_was() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            takes(&desk, &mut portal, 1).await;
+            let time = 0;
+            let key = |state| {
+                Event::Keyboard(KeyboardEvent::Key {
+                    time,
+                    key: 30,
+                    state,
+                })
+            };
+            let axis = |axis, value| Event::Pointer(PointerEvent::Axis { time, axis, value });
+            let wheel = |axis, value| Event::Pointer(PointerEvent::AxisDiscrete120 { axis, value });
+            let (dx, dy) = (3.0, -5.0);
+            let events = [
+                Event::Pointer(PointerEvent::Motion { time, dx, dy }),
+                button(1),
+                button(0),
+                axis(0, 10.0),
+                axis(1, -7.0),
+                wheel(0, 120),
+                wheel(1, -120),
+                key(1),
+                key(0),
+            ];
+            desk.sends(None, &events);
+            for event in events {
+                assert_eq!(soon(portal.next()).await, Ok(Told::Input(event)));
+            }
         });
     }
 
