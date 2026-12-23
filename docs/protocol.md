@@ -269,6 +269,43 @@ Sending:
   connection closes without a `close_notify`, so the receiver deletes its part.
 - An empty file is a packet without `payloadSize` and without a connection.
 
+### Folder packets (`deskweave.files.folder`)
+
+A whole folder in one connection. Of our own: KDE Connect has nothing for it. The same two features and the
+same queue as for files, and only to a device that lists the packet as incoming.
+
+| Field | Meaning |
+|---|---|
+| `name` | of the folder, made harmless like `filename` |
+| `entries`, `bytes` | how many files and folders are in it, and the bytes of the files. Only for a first check of the free space |
+| `numberOfFiles`, `totalPayloadSize` | of all that is sent together. The folder counts as one file |
+| `payloadSize`, `payloadTransferInfo` | `-1`, and the port. The receiver does not look at the size |
+
+The payload is a row of records. Numbers are little-endian. A name is a `u16` length (1 to 1024) and UTF-8.
+
+| First byte | Then | Meaning |
+|---|---|---|
+| `F` | name, `u64` size, `i64` time in ms (0: unknown), the bytes | a file here |
+| `D` | name | a folder here, and go into it |
+| `U` | | go up |
+| `E` | | the end, only at the top |
+
+- **Complete** is only a stream with `E`, nothing after it, and then a TLS `close_notify`. Everything else is
+  deleted. There is no version: a new kind of record needs a new packet.
+- **The receiver believes nothing.** It ends the transfer at a name that is empty, `.` or `..`, or has a `/` or
+  a zero byte, at an unknown record, `U` at the top, `E` further down, more than 32 folders in each other,
+  1 000 000 files and folders, 16 TiB, or a path that is too long for its system. The names are cleaned like those of files,
+  but a dot at the start stays. A name that is taken gets a number.
+- It writes into a hidden folder of its own, with the mode 0700, and never into a file or folder that is there
+  already. No record makes a link. The free space is checked with what was announced, then every 16 MiB and
+  every 1000 files and folders.
+- 30 s of silence from the sender end it. The sender waits up to 5 minutes until the receiver takes more,
+  because a slow disk needs long for many small files.
+- The sender counts all folders of a batch before its first packet. It follows no link in a folder, and leaves
+  out what is not a file or folder.
+- Accepted: a `.git` arrives with its configuration, and git runs commands that stand in it. It is like an
+  archive that somebody unpacks.
+
 ### Notification packets
 
 Received only, from paired devices that may use `notifications-receive`.

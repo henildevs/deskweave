@@ -15,8 +15,8 @@ Five small PRs, one after the other, because all change `daemon.rs`, `payload.rs
 Both need plan 05 (05a and 05b) merged. Neither needs 04b.
 
 **Not in this task:**
-- **Whole folders, and dragging across the edge.** The drag needs the capture side (04b, 04c), and
-  a drag carries folders, so both go into a later plan, 07c. KDE Connect has no folder transfer.
+- **Whole folders, and dragging across the edge.** KDE Connect has no folder transfer, so folders have a plan of
+  their own, `07d-folders.md`. The drag needs the capture side (04b, 04c) and carries folders: 07c.
 - **Sending to a device that is away** (TwinDesk's outbox, and the 30 s its menus wait) and pausing.
   `send` fails at once.
 - **Copied files on the clipboard.** `kdeconnect.clipboard.file` still takes only images (03b).
@@ -262,7 +262,7 @@ other devices do not. The user can cancel.
 
 **Left-overs:** when the feature starts, delete regular files matching our exact partial name in
 the receive folder that nobody has open, by their lock, or that were not written to for a day
-(`sweepParts`). Links and folders stay. Known limit: two computers that receive into one network
+(`sweepParts`). Links stay. Partial folders: `07d-folders.md`. Known limit: two computers that receive into one network
 folder, on a file system that keeps locks to each computer. One that starts can delete a file that is
 just arriving at the other.
 
@@ -328,8 +328,7 @@ the browser or another program on any page or file it likes, with no one at the 
 1. What starts with exactly `http://` or `https://` is a link. The CLI makes the paths absolute; the
    daemon opens the files. Both run as the same user.
 2. Every path is checked first (exists, is a regular file, at most 10 000 files). One bad path fails
-   the command, and nothing is sent. A folder says
-   `'<name>' is a folder; folders cannot be sent yet`. The type is checked **before** opening and
+   the command, and nothing is sent. Folders: `07d-folders.md`. The type is checked **before** opening and
    again on the open file, because opening a named pipe would block. A link to a file is followed.
 3. Links go out at once as `url` packets. Files become one batch. A device has one running batch;
    others wait, at most 16, because the menus cannot show "busy".
