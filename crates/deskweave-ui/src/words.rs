@@ -443,6 +443,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "Choose another folder in the settings.",
         ),
         "is_folder" => ("A folder cannot be sent", "Choose the files in it."),
+        "folder_too_big" => (
+            "This folder is too big",
+            "More than 1 000 000 items, more than 32 folders in each other, or a path that is too long.",
+        ),
         "cannot_read" => (
             "A file cannot be read",
             "Is it still there, and may you open it?",

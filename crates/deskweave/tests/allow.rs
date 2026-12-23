@@ -98,8 +98,10 @@ fn each_device_sees_only_what_it_may_use() {
         (&json!("on"), &json!("off"))
     );
     other.connect_again(&d);
-    let share = [packet::TYPE_SHARE, packet::TYPE_SHARE_UPDATE].map(str::to_owned);
-    assert_eq!(lists(&other.listed), (share.to_vec(), share[..1].to_vec()));
+    let (share, folder) = (packet::TYPE_SHARE, packet::TYPE_FOLDER);
+    let incoming = [share, packet::TYPE_SHARE_UPDATE, folder].map(str::to_owned);
+    let outgoing = [share, folder].map(str::to_owned);
+    assert_eq!(lists(&other.listed), (incoming.to_vec(), outgoing.to_vec()));
 
     // A device keeps its link while another one changes, and when nothing changes for it.
     choose(&d, "allow", ID, &["clipboard"]);
@@ -459,11 +461,12 @@ fn a_phone_and_a_computer_are_offered_what_fits() {
 fn allow_says_if_the_other_side_does_not_allow_it_yet() {
     let d = DaemonGuard::start(DaemonOptions::default());
     let mut lists = capabilities();
-    lists.incoming.retain(|t| *t != packet::TYPE_SHARE);
+    let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
+    lists.incoming.retain(|t| !files.contains(t));
     let mut peer = RawLinkPeer::connect_and_pair_as(&d, ID, "One", lists);
     let hint = "One does not allow this yet. If it has Deskweave, allow it there too, with the word files.";
     let list = says(&d, &["allow", ID, "clipboard", "files"]);
-    let files = "files         send it files and links, and receive them";
+    let files = "files         send it files, folders and links, and receive them";
     let expected = format!(
         "One may now:\n  clipboard     share copied text and images, both ways\n  {files}\n    {hint}\n"
     );
