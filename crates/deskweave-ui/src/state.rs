@@ -880,6 +880,9 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             let mut presses = vec![main(w::TRY_AGAIN, Act::Look)];
             if address.is_none() {
                 presses.push(press(w::BACK_ONE, Act::Cancel));
+            } else if what == w::NOTHING {
+                // Who waits for a phone would look for it here in vain.
+                presses.push(press(w::PHONE_INSTEAD, Act::Phone));
             }
             other = it;
             (

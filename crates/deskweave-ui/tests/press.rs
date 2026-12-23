@@ -240,8 +240,8 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("try", &[BACK, ("Skip", "Done ")]),
     ("worked", &[BACK, ("Done", "Done ")]),
     ("back", &[BACK, ("Done", "Done ")]),
-    ("not-found", &[BACK, ("Try again", "Look ")]),
-    ("typed", &[BACK, ("Try again", "Look ")]),
+    ("not-found", &[BACK, ("Try again", "Look "), A_PHONE]),
+    ("typed", &[BACK, ("Try again", "Look "), A_PHONE]),
     ("no-answer", &[BACK, ("Try again", "Look ")]),
     ("clocks", &[BACK, ("Try again", "Look ")]),
     (
@@ -250,15 +250,15 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "asked-typing",
-        &[BACK, ("Look", "Look "), ("Try again", "Look ")],
+        &[BACK, ("Look", "Look "), ("Try again", "Look "), A_PHONE],
     ),
     (
         "another-there",
-        &[BACK, ("Look", "Look "), ("Try again", "Look ")],
+        &[BACK, ("Look", "Look "), ("Try again", "Look "), A_PHONE],
     ),
     (
         "another-clock",
-        &[BACK, ("Look", "Look "), ("Try again", "Look ")],
+        &[BACK, ("Look", "Look "), ("Try again", "Look "), A_PHONE],
     ),
     ("old-version", &[("Start again", "Resume ")]),
     ("differs", &[BACK, ("Try again", "Look ")]),
@@ -399,6 +399,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         &[ALL, ("Forget", "ForgetNow mac"), ("Keep it", "Open mac")],
     ),
 ];
+const A_PHONE: (&str, &str) = ("Connect a phone instead", "Phone ");
 const SEND: (&str, &str) = ("Send files", "Send ");
 const FOLDER: (&str, &str) = ("Send a folder", "SendFolder ");
 const ALL: (&str, &str) = ("All devices", "Map ");

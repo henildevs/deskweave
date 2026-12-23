@@ -1006,6 +1006,12 @@ fn a_press_answers_only_what_was_asked() {
             ("code", "differs", "No", "Differ "),
             ("waiting", "what", "Cancel", "Cancel "),
             ("looking", "found", "Connect a phone instead", "Phone "),
+            (
+                "not-found",
+                "phone-steps",
+                "Connect a phone instead",
+                "Phone ",
+            ),
             ("what", "there", "Turn on all three", "All mac"),
             ("what", "device", "Let me choose", "Choose mac"),
             ("there", "map-5", "Later", "Done "),
