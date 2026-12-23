@@ -72,7 +72,8 @@ in the middle of the desktop. So if that old place is within 40 pixels of any st
 - A button is held in an X11 program: nothing is moved, or the program would see it. It keeps the pointer, so nothing "enters".
 - It is over the window of an X11 program: XWayland knows the buttons there, so no strip is needed. With another place, a program that
   hides the cursor, a film or a game over the whole screen, made XWayland hold on to the real pointer, and it could not leave
-  the edge any more: seen on GNOME 46 and 50.
+  the edge any more: seen on GNOME 46 and 50. The old place can be out of date: if a window of another kind lies over the X11 window
+  right there, what is held in it crosses as before, and `Repair` lets it go. Not tried.
 - Else XWayland is told another place, the middle of a screen. This moves nothing on the screen.
 
 **The whole program, with a second one as the other computer.** Seven kinds of drag (file, text, window, marking, scroll bar, and
@@ -151,14 +152,14 @@ sway, and Hyprland, which goes through its own portal or the layer shell, as the
 
 | | Bytes | Under the limit of 5,767,168 |
 |---|---|---|
-| Today | 5,602,776 | 164,392 |
-| **Part 1, the strip** | **5,616,104** | **151,064** |
-| Own portal on GNOME, library for all others | about 5,761,000 | **about 6,000** |
-| Later, when KDE has been tried with our own part and the library's portal part goes | about 5,430,000, calculated | 337,000 |
-| At the end of #59, own layer shell too | about 5,510,000 | 257,000 |
+| Today | 5,611,560 | 155,608 |
+| **Part 1, the strip** | **5,625,872** | **141,296** |
+| Own portal on GNOME, library for all others | about 5,771,000, calculated | **about 4,000 too many** |
+| Later, when KDE has been tried with our own part and the library's portal part goes | about 5,440,000, calculated | 327,000 |
+| At the end of #59, own layer shell too | about 5,520,000 | 247,000 |
 
-**So part 2 fits only just, and nothing else fits after it** until KDE goes the same way or something else gets smaller. That is the
-first thing to look at in part 2. Our own portal part takes 140 KB while both are there, the library's 331 KB.
+**So part 2 does not fit any more, by a little,** until KDE goes the same way or something else gets smaller: the rest of Weave has grown since
+the tries. That is the first thing to look at in part 2. Our own portal part takes 140 KB while both are there, the library's 331 KB.
 
 `ashpd` and `reis` become direct dependencies in part 2. They are in the tree already, through `input-emulation`. No new package.
 
@@ -276,7 +277,7 @@ is answered with "held", the pointer gets in later, and the next touch crosses, 
 
 | | Today | Part 1 | With part 2 |
 |---|---|---|---|
-| `deskweaved`, limit 5,767,168 | 5,602,776 | 5,616,104 | about 5,761,000, see "The way" |
+| `deskweaved`, limit 5,767,168 | 5,611,560 | 5,625,872 | about 5,771,000, see "The way" |
 | At rest: threads, wake-ups in 10 s | 1, 0 | 1, 0 | 1, 0 |
 | At rest: memory of its own | 844 to 908 KB | the same | 900 to 960 KB |
 | The bare pointer crosses | 0.19 s | 0.19 s | 0.19 s |
@@ -311,7 +312,7 @@ Each is a pull request of its own, and useful alone. Lines without tests.
 ## Not proven yet
 
 - GNOME 51: why drags hang there, more with our own capture than with the library.
-- Marking in an X11 program hangs now and then on GNOME 46 and 48, until the next click: 4 of 220 with today's code, 5 of 180 with part 1.
+- Marking in an X11 program hangs now and then on GNOME 46 and 48, until the next click: 4 of 220 with today's code, 8 of 300 with part 1.
   The strip has no part in it, as the first question finds that button. Not looked into.
 - KDE: nothing was tried. KWin can run without a screen, but the question of its portal is a window of KDE, and its input goes over an
   interface of its own, so the tries need a harness of their own: not little work. Until then the library stays there.
@@ -338,5 +339,6 @@ Each is a pull request of its own, and useful alone. Lines without tests.
 - The tries: branch `try/own-capture` of a fork, runs 51385893851 (questions, race), 51390528507 and 51391695429
   (the strip on 46, 50 and 51), 51392926706 (what goes wrong), 51400217157 and 51402929517 (the whole program), 51408286012 and 51409833044 (part 1 as it
   is, scales, unequal screens, unusual places, GNOME 47 to 49), 51412137802 (hot corner), 51416519346 and 51418994728 (letting go and going away, a daemon that stands still), 51420810471
-  and 51422114311 (part 1 with the quicker `Repair`: 46 whole, 50 until its time was over, 100 rounds; the short test 10 times each), 51396885943 (at rest)
+  and 51422114311 (part 1 with the quicker `Repair`: 46 whole, 50 until its time was over, 100 rounds; the short test 10 times each), 51396885943 (at rest),
+  51434876955 and 51437662898 (after the review: a hidden cursor before and after the repair; 46 and 50 whole, and the check `gnome`)
 - 04b ("A button held at home"), 07c ("GNOME"), issue #59
