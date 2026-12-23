@@ -842,6 +842,15 @@ mod tests {
         assert_eq!(known(&all, NOW).at_login, Some(false));
     }
 
+    #[test]
+    fn without_files_there_is_no_folder_to_choose() {
+        let mut all = all();
+        all["files"] = json!({ "folder": "/home/me/Downloads" });
+        assert!(!known(&all, NOW).no_files);
+        all["files"] = Value::Null;
+        assert!(known(&all, NOW).no_files);
+    }
+
     /// An older Deskweave does not say it.
     #[test]
     fn a_desktop_without_a_panel_for_the_icon() {
@@ -881,7 +890,7 @@ mod tests {
     fn every_why() {
         for why in
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
-            not_possible bad_name bad_place not_got policy_locked policy_unreadable paused disk_full folder_missing is_folder \
+            not_possible bad_name bad_place not_got policy_locked policy_unreadable paused disk_full folder_missing cannot_write is_folder \
             cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()
         {
