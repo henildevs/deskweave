@@ -169,6 +169,8 @@ pub struct X11Backend {
     image_cfg: SharedImageConfig,
     owned: Option<OwnedSelection>,
     incoming: Option<IncomingRead>,
+    /// Questions to the owner of the clipboard.
+    unanswered: u32,
     outgoing_incr: HashMap<(Window, Atom), OutgoingIncr>,
     pub closed: bool,
 }
@@ -262,6 +264,7 @@ impl X11Backend {
             image_cfg,
             owned: None,
             incoming: None,
+            unanswered: 0,
             outgoing_incr: HashMap::new(),
             closed: false,
         })
@@ -369,6 +372,19 @@ impl X11Backend {
         }
     }
 
+    /// GNOME Shell before 49.3 crashes, and the session ends, if it refuses this and our window is
+    /// gone by then. So until all is answered the X server keeps the window, even if this program is
+    /// killed. Nobody sees what is left then.
+    fn ask(&mut self, target: Atom, property: Atom) {
+        self.unanswered += 1;
+        let (window, clipboard) = (self.window, self.atoms.clipboard);
+        let now = x11rb::CURRENT_TIME;
+        let _ = self.conn.set_close_down_mode(CloseDown::RETAIN_TEMPORARY);
+        let _ = self
+            .conn
+            .convert_selection(window, clipboard, target, property, now);
+    }
+
     fn start_read(&mut self) {
         let _ = self.conn.delete_property(self.window, self.atoms.prop_data);
         let _ = self
@@ -377,17 +393,7 @@ impl X11Backend {
         let _ = self.conn.delete_property(self.window, self.atoms.prop_hint);
 
         self.incoming = Some(IncomingRead::new());
-        // GNOME Shell before 49.3 crashes, and the session ends, if it refuses what we ask for and
-        // our window is gone by then. So until the read is done the X server keeps the window, even
-        // if this program is killed. Nobody sees what is left then.
-        let _ = self.conn.set_close_down_mode(CloseDown::RETAIN_TEMPORARY);
-        let _ = self.conn.convert_selection(
-            self.window,
-            self.atoms.clipboard,
-            self.atoms.targets,
-            self.atoms.prop_targets,
-            x11rb::CURRENT_TIME,
-        );
+        self.ask(self.atoms.targets, self.atoms.prop_targets);
         let _ = self.conn.flush();
     }
 
@@ -412,6 +418,11 @@ impl X11Backend {
     fn handle_selection_notify(&mut self, ev: SelectionNotifyEvent) -> Option<Change> {
         if ev.requestor != self.window || ev.selection != self.atoms.clipboard {
             return None;
+        }
+        self.unanswered = self.unanswered.saturating_sub(1);
+        if self.unanswered == 0 {
+            let _ = self.conn.set_close_down_mode(CloseDown::DESTROY_ALL);
+            let _ = self.conn.flush();
         }
         self.incoming.as_ref()?;
 
@@ -452,13 +463,7 @@ impl X11Backend {
                 if let Some(ref mut read) = self.incoming {
                     read.hint_pending = true;
                 }
-                let _ = self.conn.convert_selection(
-                    self.window,
-                    self.atoms.clipboard,
-                    self.atoms.kde_password_hint,
-                    self.atoms.prop_hint,
-                    x11rb::CURRENT_TIME,
-                );
+                self.ask(self.atoms.kde_password_hint, self.atoms.prop_hint);
             }
 
             let has_text_target = has_utf8 || has_string || has_other_text;
@@ -490,13 +495,7 @@ impl X11Backend {
                         read.kind = kind;
                         read.max_bytes = max_bytes;
                     }
-                    let _ = self.conn.convert_selection(
-                        self.window,
-                        self.atoms.clipboard,
-                        atom,
-                        self.atoms.prop_data,
-                        x11rb::CURRENT_TIME,
-                    );
+                    self.ask(atom, self.atoms.prop_data);
                     let _ = self.conn.flush();
                 }
                 None => {
@@ -542,13 +541,7 @@ impl X11Backend {
                         read.kind = ReadKind::Text(TextFormat::Latin1);
                         read.max_bytes = MAX_TEXT_BYTES;
                     }
-                    let _ = self.conn.convert_selection(
-                        self.window,
-                        self.atoms.clipboard,
-                        self.atoms.string,
-                        self.atoms.prop_data,
-                        x11rb::CURRENT_TIME,
-                    );
+                    self.ask(self.atoms.string, self.atoms.prop_data);
                     let _ = self.conn.flush();
                     return None;
                 }
@@ -659,8 +652,6 @@ impl X11Backend {
             .is_some_and(|r| r.data_done && !r.hint_pending);
         if ready {
             let read = self.incoming.take()?;
-            let _ = self.conn.set_close_down_mode(CloseDown::DESTROY_ALL);
-            let _ = self.conn.flush();
             Some(read.into_change())
         } else {
             None
