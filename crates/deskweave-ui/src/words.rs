@@ -97,7 +97,7 @@ pub const ANOTHER_COMPUTER: &str = "Another computer";
 pub const WITH_COMPUTER: &str = "With Linux or macOS.";
 pub const COMPUTER: &str = "Computer";
 pub const A_PHONE: &str = "A phone";
-pub const WITH_PHONE: &str = "With Android.";
+pub const WITH_PHONE: &str = "With Android and the free app KDE\u{a0}Connect.";
 pub const PHONE: &str = "Phone";
 pub const ON_PHONE: &str = "On your phone";
 pub const THREE_STEPS: &str = "Three steps, one minute.";
@@ -150,10 +150,16 @@ pub fn phone_steps(me: &str) -> [(&'static str, String); 3] {
     [
         (
             "Install",
-            "The app KDE Connect, from Google Play or F-Droid.".into(),
+            "The free app KDE Connect, from F-Droid or Google\u{a0}Play.".into(),
         ),
         ("Open", "In the same Wi-Fi as this computer.".into()),
-        ("Choose", format!("Tap “{}”, then Pair.", apart(me))),
+        (
+            "Pair",
+            format!(
+                "Tap “{}”, then Pair. The code to compare comes up here.",
+                apart(me)
+            ),
+        ),
     ]
 }
 
@@ -374,8 +380,8 @@ pub fn choice(
         "files without folders" => ("Files", "Send and receive, no folders"),
         "drag" => ("Files over the edge", "Drag them there and let go"),
         "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
-        "be-controlled" if on => ("Its own mouse", "It can control this computer"),
-        "be-controlled" => ("Its own mouse", "Let it control this computer"),
+        "be-controlled" if on => ("Its mouse and keyboard", "It can control this computer"),
+        "be-controlled" => ("Its mouse and keyboard", "Let it control this computer"),
         "notifications" => ("Notifications", "See them on this computer"),
         _ => return None,
     };
@@ -615,6 +621,8 @@ pub const REMOVE: &str = "Remove";
 pub const ANSWERED: &str = "Your answer is on its way.";
 pub const CHANGED: &str = "Too late: this has changed meanwhile. Nothing was done.";
 pub const DONE_BUT: &str = "Done. Your answer is still here.";
+/// Its device is away, and the field for the answer is missing.
+pub const WHEN_BACK: &str = "You can answer when it is back.";
 pub const NOT_NOW: &str = "The other device does not take this right now. Nothing was done.";
 pub const IS_GONE: &str = "This message is gone";
 pub const COPIED: &str = "Last copied";

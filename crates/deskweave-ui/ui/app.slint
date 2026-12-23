@@ -40,6 +40,8 @@ export component App inherits Window {
     in property <Page> page;
     in property <[Device]> devices;
     in property <[Device]> shelf;
+    in property <int> leans-x;
+    in property <int> leans-y;
     in property <string> said;
     in property <Problem> bar;
     in property <Part> left;
@@ -127,6 +129,8 @@ export component App inherits Window {
                 height: parent.height - self.y;
                 devices: root.devices;
                 shelf: root.shelf;
+                leans-x: root.leans-x;
+                leans-y: root.leans-y;
                 said: root.said;
                 m: root.m;
                 narrow: root.narrow;

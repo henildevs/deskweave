@@ -205,7 +205,7 @@ and button starts on the left margin of its area and ends on its right margin. N
 |---|---|
 | Window | 1060 by 640 at first, at least 380 by 480. The size is not remembered. |
 | Header | 56 high. Left the title, right the buttons 32 by 32, the last one with its drawn edge on the margin. |
-| Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. |
+| Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. What is there stands in the middle, also two computers; while one is held, the map makes room for all five places. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. |
 | Shelf | Under a line at the bottom of the map: phones and computers without a place. |
 | Side | 380 wide (340 under 860), in the colour of the open device, grey if it is not here. |
 | Under 640 | One thing at a time: the map, or the side over the whole window, with "All devices" to go back. |
@@ -283,6 +283,9 @@ All of these are drawn and have a test in `state.rs`. The words are in `words.rs
   found", not a state.
 - **After a no to the desktop** nothing asks again by itself. "Ask again" sends `deny` and `allow`.
 - **"Try it"** ends by itself when `kvm` says `driving`.
+- **Files over the edge** (07c) are offered on the page "What should work between them?", only by a computer that can
+  do it. They have a switch there, and "Turn on all three" does not turn it on. The page comes once for each device, so
+  nothing has to remember a no. Who was connected before this has the switch on the page of the device.
 - **The code** is shown in large signs through both halves and is never cut or wrapped.
 - **Why there is no answer** is said only as far as we know it. "No yes from the MacBook" covers a refusal and a
   time-out.
