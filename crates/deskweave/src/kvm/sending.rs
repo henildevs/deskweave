@@ -274,6 +274,12 @@ impl KvmManager {
     pub async fn on_captured(&mut self, captured: Captured, now: Instant) {
         match captured {
             Captured::Closed(reason) => self.capture_failed(reason).await,
+            Captured::Anew => {
+                let reason = "the screens or the edges have changed";
+                self.go_home(reason, None).await;
+                self.close_capture(reason.into()).await;
+                self.update_capture().await;
+            }
             Captured::Lost(reason) => {
                 self.remember_end(reason.why.unwrap_or("lost"));
                 self.go_home(&reason.text, None).await;

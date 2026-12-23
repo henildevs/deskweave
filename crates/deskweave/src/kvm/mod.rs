@@ -5,6 +5,8 @@ pub mod capture;
 pub mod carry;
 pub mod crossing;
 pub mod drive;
+#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+mod edge_portal;
 pub mod keys;
 pub mod lane;
 #[cfg(any(target_os = "macos", test))]
