@@ -516,6 +516,8 @@ func running() {
         many(Case(name: p + "-edge-third", own: own, other: true, ahead: "third", edge: true), n)
         many(Case(name: p + "-edge-third-pid", own: own, other: true, ahead: "third", toPid: true, edge: true), 2 * n)
         many(Case(name: p + "-caught", own: own, other: true, ahead: "third", caught: true, escape: false, edge: true), n, shot: p + "-caught")
+        many(Case(name: p + "-over-third-ahead", own: own, other: true, ahead: "third", overThird: true), n)
+        many(Case(name: p + "-over-third-ahead-pid", own: own, other: true, ahead: "third", toPid: true, overThird: true), n)
         for d in [0.0, 5] { many(Case(name: p + "-pid-up-after-\(Int(d))", own: own, toPid: true, hold: d), n) }
         for d in [0.0, 5, 20, 50] { many(Case(name: p + "-up-after-\(Int(d))", own: own, ahead: own ? "source" : nil, hold: d), n) }
         many(Case(name: p + "-up-first", own: own, other: true, ahead: "third", early: true), n)
