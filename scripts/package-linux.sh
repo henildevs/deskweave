@@ -27,6 +27,19 @@ for program in deskweave deskweaved; do
   its=$("$from/$program" --version)
   [ "$its" = "$program $version" ] || no "$from/$program says \"$its\", and Cargo.toml says \"$version\""
 done
+# A licence with a blank where its authors belong. These libraries have no file that names them (looked up by
+# hand), so their line must. For every other one there is a file, and about.toml has to point to it.
+known='lyon_(algorithms|extra|geom|path)|taffy|vtable(-macro)?|const-field-offset(-macro)?'
+nameless=$(awk '/^=== Licence: / { users = ""; head = 1; next }
+  head && /^  / { users = users $0 "\n"; next }
+  { head = 0 }
+  /Copyright \(c\) </ { printf "%s", users }' "$from/licences.txt" | grep -vE "^  ($known) .* by ." || true)
+[ -z "$nameless" ] || no "licences.txt does not name the authors of these, see packaging/about.toml:"$'\n'"$nameless"
+# These two have a licence without any line for names, and the names in a second file.
+for who in "2016-2026 Frank Denis" "2014-2020 The Rust Project Developers"; do
+  grep -q "^Copyright $who" "$from/licences.txt" || no "licences.txt misses \"$who\", see siphasher and parking in packaging/about.toml"
+done
+grep -q '^=== Licence: ' "$from/licences.txt" || no "licences.txt is not made with packaging/licences.hbs"
 version=${3:-$version}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || no "\"$version\" is no version like 1.2.3, which both kinds of packages sort alike"
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then SOURCE_DATE_EPOCH=$(git log -1 --format=%ct); fi

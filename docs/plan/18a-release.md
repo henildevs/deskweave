@@ -144,11 +144,15 @@ nightly:** no nightly compiler, and no builds of `main` among the releases.
   on a grey one). One file for all systems, `packaging/icon.png`, 512 pixels; `sips` and `iconutil` of the Mac make its format from it. A new icon is
   a change of this file.
 - **Licences.** Most libraries ask for their text to go along. `cargo-about` (pinned, only in the workflow) collects them, by
-  `packaging/about.toml`. 14 libraries bring no file with their licence. For them it writes the usual text of it, without the
-  names of the authors, beside the address of their code. GitHub offers the source
+  `packaging/about.toml`. By itself it loses the names of the authors of seven libraries, because it does not recognise their
+  file or chooses another. MIT asks for these names, so `about.toml` points to the files. Five libraries bring no file with their
+  licence (four `lyon_*`, `taffy`), and four of Slint one with a blank for the name: there the authors stand beside the name
+  of the library. `package-linux.sh` stops if a licence has a blank for the name and the library is not one of these nine. GitHub offers the source
   beside the files, as the GPL asks, and `Cargo.lock` names the exact version of each library.
 - **Made with `dpkg-deb` and `rpmbuild`,** which GitHub's Ubuntu has already, from one folder and a short text for each. Other tools would have to be
-  built and trusted. The packages have no signature of their own, as that needs a key; openSUSE may ask about it.
+  built and trusted. The packages have no signature of their own, as that needs a key. openSUSE may ask about it, and on
+  Fedora 45 a plain `rpm -i` refuses such a package (tried), so the page says `sudo dnf install ./<file>`, which works.
+- **Only packages that GitHub built are published.** Those made on somebody's computer contain the names of its folders.
 - **The same lines in both,** before removing and not before an update, each with its own condition (`dpkg` says `remove`, `rpm` says 0): it ends the window and the daemon, of all users. A program that can use the mouse
   must not go on after somebody removed it. It goes by `/proc/*/exe`, which must be `/usr/bin/deskweaved` or `/usr/bin/deskweave-ui`; after an update
   "(deleted)" stands behind it. By name it would end somebody's own copy, and a small Debian has no `pkill`. The root folder of the process must be ours,
@@ -211,8 +215,8 @@ that belongs to the owner of the computer. The window already names the firewall
 - **On each Mac:** open the image, copy the app; the signature is whole; both kinds of processor are in each program; it starts, the daemon answers,
   it quits. From the image itself it starts no daemon.
 - **Not possible on GitHub:** the warning of macOS, which needs a hand; macOS 13, 14 and 27, which GitHub does not offer.
-- **By hand, before the owner approves:** install, update and remove with a double click on Ubuntu 22.04, 24.04 and 26.04, Debian and Fedora, and
-  write down where a command is needed; the image on a Mac, downloaded with a browser; connect two computers. On the Mac also: does it ask for the
+- **By hand, before the owner approves:** install, update and remove with a double click on Ubuntu 22.04, 24.04 and 26.04, Debian and Fedora
+  (there above all: does it take a package without a signature?), and write down where a command is needed; the image on a Mac, downloaded with a browser; connect two computers. On the Mac also: does it ask for the
   local network and *Accessibility* again after an update, and are the permissions the same if the window or the login started the daemon?
 
 ## Small PRs
