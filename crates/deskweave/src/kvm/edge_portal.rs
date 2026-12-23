@@ -88,8 +88,9 @@ pub struct Portal {
     /// The input is ours: the number of this capture, and where it began.
     active: Option<(u32, Edge, (f64, f64))>,
     given_back: u32,
-    /// The call that gives it back, and until when the input must have stopped.
-    release: Option<(u32, Instant)>,
+    /// It was given back: until when GNOME must have stopped sending it. The answer to the call says
+    /// nothing about that, as the portal does not wait for GNOME.
+    release: Option<Instant>,
     /// The capture that the input belongs to.
     sending: u32,
     /// The portal must have said by then that this one began.
@@ -211,7 +212,8 @@ impl Portal {
             return Ok(None);
         };
         let major = version.split('.').next().and_then(|v| v.parse().ok());
-        let Some(major @ 46..=50) = major else {
+        // GNOME Shell 47 stands still when a second session begins; with the library it does not.
+        let Some(major @ (46 | 48..=50)) = major else {
             return Ok(None);
         };
 
@@ -367,8 +369,8 @@ impl Portal {
             Edge::Bottom => (x, y - inside),
         };
         let options = Options::from([("activation_id", id.into()), ("cursor_position", at.into())]);
-        let serial = self.call("Release", &(self.session.clone(), options));
-        self.release = Some((serial, Instant::now() + RELEASE));
+        self.call("Release", &(self.session.clone(), options));
+        self.release = Some(Instant::now() + RELEASE);
     }
 
     /// The input is home again. A button that was let go before is not forgotten: home may still hold it.
@@ -396,7 +398,7 @@ impl Portal {
             }
             let limits = [
                 self.step.as_ref().map(|step| step.3),
-                self.release.map(|release| release.1),
+                self.release,
                 self.silent,
             ];
             let limit = limits.into_iter().flatten().min();
@@ -424,7 +426,7 @@ impl Portal {
                     }
                 }
                 () = wait_deadline(limit) => {
-                    let stuck = self.release.is_some_and(|(_, limit)| limit <= Instant::now());
+                    let stuck = self.release.is_some_and(|limit| limit <= Instant::now());
                     return Err(if stuck { STUCK } else { SILENT }.into());
                 }
             }
@@ -439,10 +441,6 @@ impl Portal {
         let failed = message.message_type() == Type::Error;
         if let Some(to) = header.reply_serial() {
             let to = to.get();
-            // A good answer says nothing: the portal gives it before GNOME has done it.
-            if failed && self.release.is_some_and(|(serial, _)| serial == to) {
-                return Err(STUCK.into());
-            }
             return match &self.step {
                 Some((_, serial, ..)) if failed && *serial == to => self.no_edges(),
                 Some((Step::Enable, serial, ..)) if *serial == to => {
@@ -1106,7 +1104,7 @@ pub(super) mod tests {
     #[test]
     fn only_versions_that_were_tried_are_asked() {
         try_all(async {
-            for version in ["45.9", "51.0", "nonsense"] {
+            for version in ["45.9", "47.0", "51.0", "nonsense"] {
                 let (desk, portal) = desk(version, |_| ()).await;
                 assert!(matches!(portal, Ok(None)), "{version}");
                 assert!(!desk.world.borrow().asked.contains(&"CreateSession".into()));
@@ -1301,6 +1299,25 @@ pub(super) mod tests {
             // It is home, so it does not matter that the call is never answered.
             assert_eq!(desk.settles(&mut portal).await, 1);
             takes(&desk, &mut portal, 3).await;
+        });
+    }
+
+    #[test]
+    fn the_end_of_an_older_capture_is_not_the_end_of_this_one() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            takes(&desk, &mut portal, 1).await;
+            desk.says("Deactivated", 1, (0.0, 0.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
+            desk.says("Activated", 2, (1920.0, 300.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Begin(Edge::Right)));
+            desk.stuck(true);
+            portal.release(1.0);
+            desk.stops();
+            desk.sends(Some(2), &[button(0)]);
+            assert_eq!(soon(portal.next()).await, Ok(Told::Input(button(0))));
+            desk.stops();
+            assert_eq!(soon(portal.next()).await, Ok(Told::Home));
         });
     }
 
