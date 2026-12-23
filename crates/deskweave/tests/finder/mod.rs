@@ -207,9 +207,9 @@ fn a_file_from_finder_crosses_the_edge() {
             if !is_sent {
                 let last_end = kvm(json!({}))["lastEnd"].clone();
                 println!("{last_end}");
-                // Only a Mac that stood still may need another try. Without a reason the button was let go before the yes.
+                // Only a Mac that stood still may need another try.
                 let is_accepted = is_there && route.load(Ordering::Relaxed) != 0;
-                assert!(!is_accepted || last_end.is_null() || last_end["why"] == "lost", "{last_end}");
+                assert!(!is_accepted || last_end["why"] == "lost", "{last_end}");
                 if is_there {
                     go_home();
                 }
