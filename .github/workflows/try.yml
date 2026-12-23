@@ -16,7 +16,7 @@ jobs:
         env:
           RUST: ${{ matrix.rust }}
         run: |
-          if [ "$RUST" = missing ]; then rustup self uninstall -y; brew uninstall --ignore-dependencies rust rustup 2>/dev/null || true; hash -r; ! command -v cargo; fi
+          if [ "$RUST" = missing ]; then while c=$(command -v cargo); do sudo rm -f "$c"; hash -r; done; rm -rf ~/.cargo ~/.rustup; fi; command -v cargo || echo "no Rust here"
           mkdir -p /Applications/Deskweave.app/old; touch /Applications/Deskweave.app/old/file
           cd ~; git clone -q -b mac-app https://github.com/henildevs/deskweave deskweave; time deskweave/scripts/mac-app.sh
           ls /Applications/Deskweave.app; xattr -lr /Applications/Deskweave.app | head -5; codesign --verify --deep --strict /Applications/Deskweave.app && echo "app whole"
