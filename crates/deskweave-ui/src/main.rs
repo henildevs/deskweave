@@ -171,21 +171,6 @@ fn without_menu() -> Result<(), slint::PlatformError> {
     backend.select()
 }
 
-/// After a frame, and at most this often.
-#[cfg(target_os = "macos")]
-const REST: Duration = Duration::from_secs(1);
-
-/// Each frame is a new picture of the whole window, and macOS keeps the memory of the old ones for the
-/// next. That is a third of all memory of this program.
-#[cfg(target_os = "macos")]
-fn release_frames() {
-    unsafe extern "C" {
-        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-    }
-    // SAFETY: null means all zones, and 0 as much as possible. It only gives free memory back.
-    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
-}
-
 /// The window stays hidden until it is clear that there is no other one.
 fn open() -> Result<App, slint::PlatformError> {
     let app = window()?;
@@ -195,14 +180,7 @@ fn open() -> Result<App, slint::PlatformError> {
         .on_act(|act, of| with(|desk| desk.act(act, &of)));
     app.global::<Do>()
         .on_placed(|id, place| with(|desk| desk.put(&id, place)));
-    #[cfg(target_os = "macos")]
-    let rest = slint::Timer::default();
-    app.window().on_winit_window_event(move |_, event| {
-        // Each frame is an event, too. A timer that runs goes on: a blinking cursor must not put it off.
-        #[cfg(target_os = "macos")]
-        if !rest.running() {
-            rest.start(slint::TimerMode::SingleShot, REST, release_frames);
-        }
+    app.window().on_winit_window_event(|_, event| {
         // Whoever looks at another window does not look at the text.
         match event {
             WindowEvent::Focused(false) => in_window(Desk::hide),
