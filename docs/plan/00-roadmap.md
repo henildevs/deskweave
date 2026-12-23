@@ -113,8 +113,8 @@ of a Mac comes with 18b.
 Parts: 07a, 07b, 07c, 07d
 
 Split into 07a (receiving files, links and text), 07b (sending, and the file manager menus), 07c
-(drag across the edge between computers) and 07d (whole folders, before 07c). Plan for 07a and 07b:
-`07-files.md`, for 07d: `07d-folders.md`.
+(drag across the edge between computers) and 07d (whole folders, before 07c). Plans:
+[07a and 07b](07-files.md), [07c](07c-drag.md), [07d](07d-folders.md).
 Send and receive (`kdeconnect.share` and payload transfer), Send to, the receive folder, drag
 across the edge between computers, progress and cancel.
 - Behaviour: `linux/filedrop.js`, `linux/filerecv.js`, `linux/dragrecv.js`, `linux/sendto.js`,
