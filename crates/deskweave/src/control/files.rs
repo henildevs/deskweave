@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::io::ErrorKind;
+
 use deskweave_core::ipc::{self, ErrorCode};
 use serde_json::{Value, json};
 
 use super::missing;
 use crate::app::{AppState, change_section};
-use crate::features::{self, Refusal};
+use crate::features::{self, Reason, Refusal};
 use crate::files::Files;
 
 /// The `files` command: changes the folder or cancels a transfer if asked to, and returns the status.
@@ -33,9 +35,14 @@ pub async fn change_folder(app: &AppState, folder: &Value) -> Result<(), Refusal
         let msg = "'folder' must be an absolute path".to_owned();
         Refusal(ErrorCode::BadArgs, msg, None)
     })?;
-    if !folder.is_empty() && !Files::is_folder(folder).await {
-        let msg = "there is no such folder".to_owned();
-        return Err(Refusal(ErrorCode::BadArgs, msg, Some("folder_missing")));
+    if !folder.is_empty()
+        && let Err(e) = Files::check_folder(folder).await
+    {
+        let is_missing = e.kind() == ErrorKind::NotFound;
+        let Reason { text, why } = e.into();
+        let why = is_missing.then_some("folder_missing").or(why);
+        let msg = format!("files cannot be saved there: {text}");
+        return Err(Refusal(ErrorCode::BadArgs, msg, why));
     }
     change_section(app, "files", true, &|config| {
         folder.clone_into(&mut config.files.folder);

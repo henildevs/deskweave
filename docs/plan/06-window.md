@@ -133,7 +133,7 @@ only once.
 shows gets an optional string `why` beside the text. `error.code` stays as it is: it is a closed list, and a new word
 there would make the whole answer unreadable for an older CLI. The words: `no_answer`, `clock`, `bad_address`,
 `no_network`, `portal_asks`, `portal_refused`, `no_permission`, `not_possible`, `policy_locked`, `policy_unreadable`,
-`paused`, `disk_full`, `folder_missing`, `is_folder`, `cannot_read`, `left_out`, `peer_refused`, `broken_off`,
+`paused`, `disk_full`, `folder_missing`, `cannot_write`, `is_folder`, `cannot_read`, `left_out`, `peer_refused`, `broken_off`,
 `timeout`, `image_failed`, `not_saved`, `window_open`, `bad_name`, `bad_place`. An unknown one is shown with the text of the daemon. A test
 goes through all.
 

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use log::warn;
@@ -118,6 +118,8 @@ pub struct Config {
     pub files: FilesConfig,
     pub kvm: KvmConfig,
     pub notifications: NotificationsConfig,
+    /// The file, if it cannot be read. Then these are the defaults, and nothing can be saved.
+    pub unread: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -133,6 +135,7 @@ impl Default for Config {
             files: FilesConfig::default(),
             kvm: KvmConfig::default(),
             notifications: NotificationsConfig::default(),
+            unread: None,
         }
     }
 }
@@ -296,6 +299,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<Config, IdentityError> {
     let unread = |paused| Config {
         name: default_device_name(),
         paused,
+        unread: Some(cfg_path.clone()),
         ..Config::default()
     };
     let content = match fs::read_to_string(&cfg_path) {
@@ -342,6 +346,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<Config, IdentityError> {
         files: parsed.files.clone(),
         kvm: parsed.kvm,
         notifications: parsed.notifications,
+        unread: None,
     };
     if config.name.is_empty() {
         warn!(
@@ -405,6 +410,15 @@ pub fn save_section(
     Ok(())
 }
 
+/// Never replaced by itself: with new keys, every device that knows this computer is lost.
+fn damaged(file: &Path, what: &str) -> IdentityError {
+    let (file, dir) = (file.display(), file.parent().unwrap_or(file).display());
+    IdentityError(format!(
+        "{file} is damaged: {what}. Put it back from a backup. Or delete the folder {dir}: then \
+         this computer gets a new identity, and every device has to be connected again."
+    ))
+}
+
 pub fn load_or_create_with_config(
     data_dir: &Path,
     config_dir: &Path,
@@ -439,33 +453,21 @@ pub fn load_or_create_with_config(
             (key_pem, cert_pem)
         }
         (true, false) | (false, true) => {
-            return Err(IdentityError(format!(
-                "incomplete identity in {}: both key.pem and cert.pem must exist",
-                id_dir.display()
-            )));
+            let missing = if key_exists { &cert_path } else { &key_path };
+            return Err(damaged(missing, "it is missing"));
         }
     };
 
-    let cert_der = parse_cert_pem(&cert_pem)?;
-    let key_der = parse_key_pem(&key_pem)?;
-    let device_id = tls::cert_device_id(cert_der.as_ref()).ok_or_else(|| {
-        IdentityError(format!(
-            "certificate {} has no valid subject CN",
-            cert_path.display()
-        ))
-    })?;
+    let cert_der = parse_cert_pem(&cert_pem).map_err(|e| damaged(&cert_path, &e.0))?;
+    let key_der = parse_key_pem(&key_pem).map_err(|e| damaged(&key_path, &e.0))?;
+    let device_id = tls::cert_device_id(cert_der.as_ref())
+        .ok_or_else(|| damaged(&cert_path, "no valid subject CN"))?;
     if !packet::is_valid_device_id(&device_id) {
-        return Err(IdentityError(format!(
-            "certificate {} subject CN is not a valid device ID",
-            cert_path.display()
-        )));
+        return Err(damaged(&cert_path, "its subject CN is not a device ID"));
     }
     let spki_der = tls::cert_spki_der(cert_der.as_ref());
     if spki_der.is_empty() {
-        return Err(IdentityError(format!(
-            "failed to extract public key from {}",
-            cert_path.display()
-        )));
+        return Err(damaged(&cert_path, "no public key"));
     }
     let config = load_or_create_config(config_dir)?;
 
@@ -544,6 +546,29 @@ mod tests {
     }
 
     #[test]
+    fn damaged_keys_name_the_file_and_stay() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (data, cfg) = (tmp.path().join("data"), tmp.path().join("config"));
+        load_or_create(&data, &cfg).expect("create");
+        for name in ["cert.pem", "key.pem"] {
+            let path = data.join("identity").join(name);
+            let good = fs::read(&path).expect("read");
+            for bad in ["", "partial"] {
+                fs::write(&path, bad).expect("write");
+                let error = load_or_create(&data, &cfg)
+                    .map(|_| ())
+                    .expect_err("damaged")
+                    .0;
+                assert!(error.contains(&*path.to_string_lossy()), "{error}");
+                assert!(error.contains("connected again"), "{error}");
+                assert_eq!(fs::read_to_string(&path).expect("read"), bad);
+            }
+            fs::write(&path, good).expect("write");
+        }
+        load_or_create(&data, &cfg).expect("whole again");
+    }
+
+    #[test]
     fn only_one_file_is_an_error() {
         let tmp = tempfile::Builder::new()
             .prefix("dw-id-half")
@@ -584,8 +609,9 @@ mod tests {
         fs::create_dir_all(&cfg).expect("mkdir");
         fs::write(cfg.join("config.json"), "{not json").expect("write bad cfg");
 
-        let id = load_or_create(&data, &cfg).expect("load with bad config");
+        let (id, config) = load_or_create_with_config(&data, &cfg).expect("load with bad config");
         assert!(!id.device_name.is_empty());
+        assert_eq!(config.unread, Some(cfg.join("config.json")));
         assert_eq!(
             fs::read_to_string(cfg.join("config.json")).expect("read"),
             "{not json"

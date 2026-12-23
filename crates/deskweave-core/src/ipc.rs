@@ -70,6 +70,9 @@ pub struct Status {
     pub paused: bool,
     pub announce_targets: usize,
     pub clipboard: ClipboardStatus,
+    /// The file with the settings, if it cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_unread: Option<String>,
 }
 
 pub fn ok(id: u64, result: serde_json::Value) -> Response {

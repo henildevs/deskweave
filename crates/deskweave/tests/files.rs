@@ -739,9 +739,20 @@ fn a_chosen_folder_is_used_while_it_exists() {
         let why = (wrong != "relative").then_some("folder_missing");
         assert_eq!(error.expect("an error").why.as_deref(), why, "{wrong}");
     }
+    // Nobody can make a file there, not even root.
+    let locked = if cfg!(target_os = "macos") {
+        "/System"
+    } else {
+        "/sys"
+    };
+    let args = Map::from_iter([("folder".to_owned(), json!(locked))]);
+    let error = computer.daemon.ipc_call("files", args).error;
+    let error = error.expect("an error");
+    assert_eq!(error.why.as_deref(), Some("cannot_write"), "{error:?}");
     fs::create_dir(&chosen).expect("mkdir");
     let shown = computer.cli(&["files", "folder", &chosen.to_string_lossy()]);
     assert!(shown.contains(&*chosen.to_string_lossy()));
+    assert!(names_in(&chosen).is_empty(), "the try leaves nothing");
     phone.send_file("a", b"1");
     computer.wait_for("done");
     assert_eq!(names_in(&chosen), ["a"]);
@@ -767,7 +778,7 @@ fn a_chosen_folder_is_used_while_it_exists() {
 }
 
 #[test]
-fn only_old_partial_files_of_our_own_are_swept() {
+fn only_partial_files_that_nobody_writes_are_swept() {
     let computer = Computer::start(&[]);
     let downloads = computer.downloads();
     fs::create_dir(&downloads).expect("mkdir");
@@ -777,7 +788,16 @@ fn only_old_partial_files_of_our_own_are_swept() {
         file.set_modified(time).expect("set time");
     };
     make(".deskweave-0123456789abcdef.part", old);
+    // Made just now, before its lock.
     make(".deskweave-aaaaaaaaaaaaaaaa.part", SystemTime::now());
+    let write = |name: &str| {
+        let mut file = fs::File::create(downloads.join(name)).expect("create");
+        file.write_all(b"a part").expect("write");
+        file
+    };
+    drop(write(".deskweave-1111111111111111.part"));
+    let running = write(".deskweave-cccccccccccccccc.part");
+    running.lock().expect("lock");
     make(".deskweave-xyz.part", old);
     make("other.part", old);
     let link = downloads.join(".deskweave-bbbbbbbbbbbbbbbb.part");
@@ -793,6 +813,7 @@ fn only_old_partial_files_of_our_own_are_swept() {
     let kept = [
         ".deskweave-aaaaaaaaaaaaaaaa.part",
         ".deskweave-bbbbbbbbbbbbbbbb.part",
+        ".deskweave-cccccccccccccccc.part",
         ".deskweave-xyz.part",
         "other.part",
     ];

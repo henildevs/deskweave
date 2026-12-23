@@ -202,6 +202,9 @@ impl Files {
                 let mut stream;
                 (stream, buffer) = content.await?;
                 next = open_next(&mut paths, guard).await;
+                // Whether it was saved, nobody says: KDE Connect has no answer for that. How the
+                // device closes tells nothing either. A desktop that saved the file may close with
+                // a reset, because it has not read our end yet.
                 self.in_time(stream.shutdown()).await?;
             }
             if let Some(batch) = self.state.borrow_mut().batch(id) {
@@ -263,7 +266,7 @@ impl Files {
     async fn in_time<T>(&self, io: impl Future<Output = io::Result<T>>) -> Result<T, Reason> {
         match tokio::time::timeout(self.limits.timeout, io).await {
             Ok(result) => result.map_err(|e| {
-                let text = format!("the device stopped it ({e})");
+                let text = format!("the device stopped it ({e}). Look there for the reason.");
                 Reason::new("broken_off", text)
             }),
             Err(_) => Err(Reason::new("timeout", "the device does not answer")),
