@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::app::AppState;
 use crate::changes;
 use crate::features::{self, Reason};
-use crate::files::{Dropped, Progress};
+use crate::files::{DROP_WAIT, Dropped, Progress};
 use crate::icon::{Note, Stage};
 use crate::kvm::news::Coming;
 use crate::packet::is_harmful;
@@ -18,8 +18,6 @@ use crate::packet::is_harmful;
 /// After the button was let go: what is here in this time needs no word in between. GNOME shows each
 /// change like something new.
 const AT_ONCE: Duration = Duration::from_secs(1);
-/// So long after the button was let go, and after the pointer has left, the files can still begin to come.
-const LATE: Duration = Duration::from_secs(10);
 
 /// What there is to say now, and when to look again if nothing else happens.
 pub fn note(app: &AppState) -> (Option<Note>, Option<Instant>) {
@@ -37,13 +35,7 @@ pub fn note(app: &AppState) -> (Option<Note>, Option<Instant>) {
     if !registry.allows(device, features::FILES_RECEIVE) {
         return (None, None);
     }
-    let dropped = coming.let_go.and_then(|begin| {
-        let last = coming.left.map(|left| left + LATE);
-        files.dropped(device, begin, last, coming.transfer)
-    });
-    if let Some(dropped) = &dropped {
-        coming.transfer = Some(dropped.transfer);
-    }
+    let dropped = coming.let_go.and_then(|at| files.dropped(device, at));
     let (stage, again) = stage(coming.let_go, dropped.as_ref(), Instant::now());
     let from = registry.shown_name(device).unwrap_or("?");
     let note = match (stage, &coming.folder, dropped) {
@@ -89,8 +81,8 @@ fn stage(
         (Some(Stage::Held), Some(let_go + AT_ONCE))
     } else if dropped.is_some() {
         (Some(Stage::OnTheWay), None)
-    } else if now < let_go + LATE {
-        (Some(Stage::OnTheWay), Some(let_go + LATE))
+    } else if now < let_go + DROP_WAIT {
+        (Some(Stage::OnTheWay), Some(let_go + DROP_WAIT))
     } else {
         (None, None)
     }
@@ -200,7 +192,6 @@ mod tests {
     fn dropped(files: u64, done: u64, progress: Progress) -> Dropped {
         let path = |n: u64| PathBuf::from(format!("/home/me/Down loads/{n}"));
         Dropped {
-            transfer: 1,
             progress,
             error: None,
             files,
@@ -245,9 +236,7 @@ mod tests {
             device: String::new(),
             files,
             let_go: None,
-            left: None,
             folder: None,
-            transfer: None,
         };
         let say = |files, stage| {
             let note = under_way(1, stage, "Studio", &coming(files), "Bilder");

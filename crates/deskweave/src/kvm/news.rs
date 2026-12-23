@@ -18,28 +18,23 @@ pub struct News {
 pub struct Coming {
     pub device: String,
     pub files: u64,
-    /// When the button was let go: only what the device sends after that is the drop.
+    /// When the button was let go. Only what begins soon after that is the drop.
     pub let_go: Option<Instant>,
-    /// When the pointer left again, if the button was let go before.
-    pub left: Option<Instant>,
     /// The name of the receive folder, as soon as the disk has said it.
     pub folder: Option<String>,
-    pub transfer: Option<u64>,
 }
 
 impl News {
     /// The pointer of `device` came in. `files`: how many it says that it brings.
-    pub fn entered(&mut self, device: &str, files: Option<u64>, now: Instant) {
-        self.left(now);
+    pub fn entered(&mut self, device: &str, files: Option<u64>) {
+        self.left();
         if let Some(files) = files.filter(|n| (1..=super::carry::MAX_FILES as u64).contains(n)) {
             self.number += 1;
             self.coming = Some(Coming {
                 device: device.to_owned(),
                 files,
                 let_go: None,
-                left: None,
                 folder: None,
-                transfer: None,
             });
         }
     }
@@ -47,7 +42,7 @@ impl News {
     /// `device` says what became of its files: they were let go here, or (0) none will come.
     pub fn let_go(&mut self, device: &str, files: u64, now: Instant) {
         match &mut self.coming {
-            Some(c) if c.device == device && c.left.is_none() => match files {
+            Some(c) if c.device == device => match files {
                 0 => self.coming = None,
                 _ => _ = c.let_go.get_or_insert(now),
             },
@@ -56,12 +51,8 @@ impl News {
     }
 
     /// Nobody drives this computer any more. What was not let go here goes home with the pointer.
-    pub fn left(&mut self, now: Instant) {
-        match &mut self.coming {
-            Some(c) if c.let_go.is_none() => self.coming = None,
-            Some(c) => _ = c.left.get_or_insert(now),
-            None => {}
-        }
+    pub fn left(&mut self) {
+        self.coming.take_if(|c| c.let_go.is_none());
     }
 }
 
@@ -74,11 +65,11 @@ mod tests {
     use super::*;
     use crate::packet;
 
-    /// The files of the drag that is known, whether they were let go here, and whether the pointer has left.
-    fn coming(rig: &Rig) -> Option<(u64, bool, bool)> {
+    /// The files of the drag that is known, and whether they were let go here.
+    fn coming(rig: &Rig) -> Option<(u64, bool)> {
         let news = rig.mgr.news.borrow();
         let coming = news.coming.as_ref();
-        coming.map(|c| (c.files, c.let_go.is_some(), c.left.is_some()))
+        coming.map(|c| (c.files, c.let_go.is_some()))
     }
 
     async fn enter(rig: &mut Rig, route: u32, files: Value) {
@@ -109,7 +100,7 @@ mod tests {
         }
         for (route, files) in [(11, 1), (12, 10_000)] {
             enter(&mut rig, route, json!(files)).await;
-            assert_eq!(coming(&rig), Some((files, false, false)));
+            assert_eq!(coming(&rig), Some((files, false)));
         }
         assert_eq!(rig.mgr.news.borrow().number, 2);
         // The bare pointer comes in.
@@ -134,7 +125,7 @@ mod tests {
                 if is_let_go {
                     says(&mut rig, 1, json!(3)).await;
                 }
-                assert_eq!(coming(&rig), Some((3, is_let_go, false)), "{case}");
+                assert_eq!(coming(&rig), Some((3, is_let_go)), "{case}");
                 match case {
                     "leave" => {
                         rig.packet(packet::TYPE_KVM_LEAVE, json!({ "route": 1 }))
@@ -158,7 +149,7 @@ mod tests {
                     _ => says(&mut rig, 1, json!(0)).await,
                 }
                 // What was let go can still be on its way, unless the other computer says no.
-                let after = (is_let_go && case != "none come").then_some((3, true, true));
+                let after = (is_let_go && case != "none come").then_some((3, true));
                 assert_eq!(coming(&rig), after, "{case}");
             }
         }
@@ -170,10 +161,10 @@ mod tests {
         enter(&mut rig, 5, json!(3)).await;
         says(&mut rig, 4, json!(3)).await;
         says(&mut rig, 5, json!("3")).await;
-        assert_eq!(coming(&rig), Some((3, false, false)));
+        assert_eq!(coming(&rig), Some((3, false)));
         let now = Instant::now();
         rig.mgr.news.borrow_mut().let_go("other", 0, now);
-        assert_eq!(coming(&rig), Some((3, false, false)));
+        assert_eq!(coming(&rig), Some((3, false)));
         // The first time counts.
         let mut news = rig.mgr.news.borrow_mut();
         news.let_go(PEER, 3, now);

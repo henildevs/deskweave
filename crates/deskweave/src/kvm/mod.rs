@@ -729,7 +729,7 @@ impl KvmManager {
                 #[cfg(feature = "drag")]
                 {
                     let files = pkt.body.get("files").and_then(Value::as_u64);
-                    self.news.borrow_mut().entered(device_id, files, now);
+                    self.news.borrow_mut().entered(device_id, files);
                 }
                 let port = peer.lane.as_ref().map_or(0, |_| self.lane_port);
                 let body = json!({ "lanePort": port });

@@ -62,6 +62,9 @@ const BATCH_GAP: Duration = Duration::from_secs(10);
 const FOLDER_WAIT: Duration = Duration::from_secs(5 * 60);
 /// While a device works on a folder, it says so this many times in that time: every 10 s.
 const BUSY_PER_WAIT: u32 = 30;
+/// So long after files were let go here, they can still begin to come. What comes later is something else.
+#[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+pub const DROP_WAIT: Duration = Duration::from_secs(10);
 /// How long turning off, or the end of the program, waits for the disk.
 const OFF_WAIT: Duration = Duration::from_secs(2);
 const EXIT_WAIT: Duration = Duration::from_secs(1);
@@ -161,7 +164,6 @@ struct Received {
 /// What became of files that were dragged over the edge.
 #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
 pub struct Dropped {
-    pub transfer: u64,
     pub progress: Progress,
     pub error: Option<Reason>,
     /// How many the sender has said, and how many are here.
@@ -363,6 +365,30 @@ impl State {
             let error = error.map(|text| Reason::new("broken_off", text));
             self.end(id, progress, error);
         }
+    }
+
+    /// See [`Files::dropped`].
+    #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+    fn dropped(&self, device: &str, let_go: Instant) -> Option<Dropped> {
+        let is_it = |t: &&Transfer| {
+            let is_from = t.direction == In && t.device == device;
+            is_from && t.begin >= let_go && t.begin < let_go + DROP_WAIT
+        };
+        // Those that have ended are behind the others.
+        let found = self.transfers.iter().filter(is_it);
+        let found = found.filter_map(|t| match &t.what {
+            What::Files(batch) => Some((t, batch)),
+            _ => None,
+        });
+        let (t, batch) = found.min_by_key(|(t, _)| t.id)?;
+        Some(Dropped {
+            progress: t.progress,
+            error: t.error.clone(),
+            files: batch.files,
+            done: batch.files_done,
+            paths: batch.received.iter().map(|r| r.path.clone()).collect(),
+            has_folder: batch.received.iter().any(|r| r.is_folder),
+        })
     }
 
     /// One file of a batch has ended.
@@ -1004,41 +1030,12 @@ impl Files {
         active.map(about).collect()
     }
 
-    /// The files that this device began to send first after `begin`, and before `end`. `known`: it is this
-    /// transfer.
+    /// The files that were let go here at `let_go`: what this device began to send first after that.
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
-    pub fn dropped(
-        &self,
-        device: &str,
-        begin: Instant,
-        end: Option<Instant>,
-        known: Option<u64>,
-    ) -> Option<Dropped> {
+    pub fn dropped(&self, device: &str, let_go: Instant) -> Option<Dropped> {
         let mut state = self.state.borrow_mut();
         state.end_overdue(self.batch_gap);
-        let is_it = |t: &&Transfer| match known {
-            Some(id) => t.id == id,
-            None => {
-                let in_time = t.begin >= begin && end.is_none_or(|end| t.begin <= end);
-                t.direction == In && t.device == device && in_time
-            }
-        };
-        // Those that have ended are behind the others.
-        let found = state.transfers.iter().filter(is_it);
-        let found = found.filter_map(|t| match &t.what {
-            What::Files(batch) => Some((t, batch)),
-            _ => None,
-        });
-        let (t, batch) = found.min_by_key(|(t, _)| t.id)?;
-        Some(Dropped {
-            transfer: t.id,
-            progress: t.progress,
-            error: t.error.clone(),
-            files: batch.files,
-            done: batch.files_done,
-            paths: batch.received.iter().map(|r| r.path.clone()).collect(),
-            has_folder: batch.received.iter().any(|r| r.is_folder),
-        })
+        state.dropped(device, let_go)
     }
 
     /// Where received files go now. It asks the disk.

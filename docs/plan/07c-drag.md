@@ -259,8 +259,8 @@ plan 18; Finder does not come up by itself, it could take the keys that somebody
 ## On the wire
 
 A drop is a normal `kdeconnect.share.request`, or `deskweave.files.folder` of 07d. Part 3 adds one optional field, which others
-ignore: `files` in `deskweave.kvm.enter`, how many come along, 1 to 10 000. What this device then sends while it drives this
-computer, or within 10 s after, counts as the drop.
+ignore: `files` in `deskweave.kvm.enter`, how many come along, 1 to 10 000. What this device begins to
+send within 10 s after the button was let go counts as the drop.
 
 That was not enough: after Escape the pointer stays there, and nobody would have told that computer that nothing comes any more. So the
 sender says it with the same field in a `deskweave.kvm.ping`: 0 for "none will come", else how many were let go now.

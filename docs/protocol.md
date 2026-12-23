@@ -468,8 +468,8 @@ file and gives no right.
 - In `enter`: so many files or folders come along, 1 to 10 000. Any other value counts as missing.
 - In `ping`, at most twice for a drag: more than 0 means that the button was let go, and so many files are sent now. 0 means
   that none will come: Escape, or they cannot be sent after all. A receiver that does not know the field answers `pong`, as always.
-- The receiver takes what the same device begins to send first after that for the dropped files, while it drives
-  this computer or within 10 s after. If nothing has come 10 s after the button was let go, it stops waiting.
+- The receiver takes what the same device begins to send first after that for the dropped files, if it begins within
+  10 s. Then it stops waiting.
 - Without the feature `files-receive` for that device, nothing is shown.
 
 JSON `Event` form (codes are Linux evdev codes on every platform, e.g. `BTN_LEFT = 272`,

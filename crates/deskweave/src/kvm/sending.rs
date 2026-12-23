@@ -822,7 +822,7 @@ impl KvmManager {
                 self.sending.ended = self.sending.driven.take().map(|driven| (driven, now));
                 self.sending.crossing.arrived(None, now);
                 #[cfg(feature = "drag")]
-                self.news.borrow_mut().left(now);
+                self.news.borrow_mut().left();
                 self.mark();
                 self.update_capture().await;
             }
