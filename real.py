@@ -309,6 +309,7 @@ def measure(version, may_inject, times):
 
 def crash():
     """Does GNOME Shell live on if the window is gone when it refuses the selection?"""
+    arrange()
     start_drag(source)
     mouse.to(1150, 650)
     mouse.button(False)
