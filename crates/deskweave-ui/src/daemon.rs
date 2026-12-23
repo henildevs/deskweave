@@ -173,7 +173,13 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
         let mut told = None;
         loop {
             match watch(&tell) {
-                Ok(()) => (wanted, why, told) = (false, Away::Stopped, None),
+                Ok(()) => {
+                    (wanted, why, told) = (start.try_recv().is_ok(), Away::Stopped, None);
+                    // Somebody has already pressed "Start again".
+                    if wanted {
+                        continue;
+                    }
+                }
                 Err(no) if no.why == "window_open" => return tell(News::Elsewhere),
                 Err(no) if no.why == "unknown_cmd" => why = Away::Old,
                 Err(no) if no.why == "silent" => why = Away::Silent,

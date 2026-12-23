@@ -89,8 +89,12 @@ struct Desk {
     /// Forgotten here, but the daemon may not know it yet.
     hidden: Vec<String>,
     bar: Option<Problem>,
-    /// When it was said.
-    said: Instant,
+    /// The window has just been opened. That takes a moment, and nobody has pressed anything.
+    opens: bool,
+    /// When it was said. `None`: it stays until somebody has read it.
+    said: Option<Instant>,
+    /// Whose files did not arrive, and when that was said last.
+    failed: Option<(String, Instant)>,
     /// We asked the other computer, not it us.
     asked: bool,
     /// The code that the user said yes to.
@@ -180,6 +184,9 @@ fn open() -> Result<App, slint::PlatformError> {
                 // The disk with the folder may be there again.
                 if desk.all["files"]["why"] == "folder_missing" {
                     desk.look_at("files");
+                }
+                if desk.all["kvm"]["why"] == "no_permission" {
+                    desk.look_at("kvm");
                 }
             }),
             _ => {}
@@ -352,6 +359,7 @@ impl Desk {
             start,
             all: json!({}),
             away: Some(Away::Starting),
+            opens: true,
             open: Open::Map,
             pending: 0,
             since: Instant::now(),
@@ -368,7 +376,8 @@ impl Desk {
             moved: Instant::now(),
             hidden: Vec::new(),
             bar: None,
-            said: Instant::now(),
+            said: None,
+            failed: None,
             asked: false,
             yes: String::new(),
             turned: Instant::now(),
@@ -403,8 +412,11 @@ impl Desk {
             }
             News::Away(away) => self.lose(away),
             News::Answers(answers) => {
+                self.opens = false;
                 if self.away.take().is_some() {
-                    self.bar = None;
+                    self.unsay();
+                    // The numbers of the transfers may begin again.
+                    self.all["files"] = Value::Null;
                 }
                 let is_first = self.all["devices"].is_null();
                 self.take(answers);
@@ -430,24 +442,24 @@ impl Desk {
             self.sent.extend(rest);
         }
         if away != Away::Starting {
-            self.bar = None;
-        } else if self.away != Some(Away::Starting) {
-            self.starts();
+            self.opens = false;
+            self.unsay();
         }
         self.away = Some(away);
         self.hide();
         self.all["notifications"] = Value::Null;
     }
 
-    /// Not when the window opens: there it takes a moment, and nobody has pressed anything.
     fn starts(&mut self) {
         self.away = Some(Away::Starting);
-        self.bar = Some(bar(w::STARTING.into(), "", ""));
+        self.opens = false;
     }
 
     /// Asks again, but not for the user: no press waits for it.
     fn look_at(&self, command: &'static str) {
-        if self.app.upgrade().is_some() {
+        // Nobody waits for it at a window that is put away; it asks when it comes back.
+        let app = self.app.upgrade();
+        if app.is_some_and(|app| !app.window().is_minimized()) {
             daemon::look(command, |answers| {
                 in_window(|desk| {
                     desk.take(answers);
@@ -466,7 +478,7 @@ impl Desk {
             .map(|d| answers::other(&self.all, &answers::text(&d["id"])))
             .map(|it| (it.id, it.name))
             .collect();
-        let coming = answers::coming(&self.all);
+        let (coming, newest) = (answers::coming(&self.all), answers::newest(&self.all));
         for (command, answer) in answers {
             let is_old = asked < self.since
                 && ["devices", "kvm", "notifications"].contains(&command)
@@ -481,7 +493,7 @@ impl Desk {
         }
         if !id.is_empty() && side(&self.open) && entry(&self.all, &id)["paired"] != true {
             self.open = Open::Map;
-            self.say_for(w::forgot_us(&was), WARNED);
+            self.say_for(w::forgot_us(&was), Some(WARNED));
         } else if self.open == Open::Map {
             // Nobody has its page open, but it does not go without a word.
             let is_gone = |(id, _): &&(String, String)| {
@@ -489,7 +501,7 @@ impl Desk {
             };
             if let Some((_, name)) = paired.iter().find(is_gone) {
                 let says = w::forgot_us(name);
-                self.say_for(says, WARNED);
+                self.say_for(says, Some(WARNED));
             }
         }
         // The switch is in the settings of macOS, and nobody tells when it is turned.
@@ -507,13 +519,8 @@ impl Desk {
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
         self.sending();
-        for number in coming {
-            let transfer = answers::transfer_of(&self.all, &number);
-            if let Some(failed) = transfer.filter(|t| t["state"] == "failed") {
-                let [why, said] = ["why", "error"].map(|key| answers::text(&failed[key]));
-                let why = if why == "no_answer" { "not_got" } else { &why };
-                self.explain(why, &said);
-            }
+        if let Some(failed) = answers::not_got(&self.all, &coming, newest) {
+            self.not_got(failed.clone());
         }
         // Without the switch the daemon forgets the messages, and so does this window.
         let mut messages = self.all["notifications"]["items"].take();
@@ -787,7 +794,7 @@ impl Desk {
                 if desk.since > before && entry(&desk.all, &it.id)["paired"] != true {
                     desk.open = Open::Pair(Differs(it, true));
                 } else {
-                    desk.say(w::DIFFER_UNKNOWN.into());
+                    desk.say_for(w::DIFFER_UNKNOWN.into(), None);
                     desk.open = Open::Map;
                 }
             });
@@ -885,7 +892,9 @@ impl Desk {
     fn explain(&mut self, why: &str, said: &str) {
         let problem = answers::explain(why, said);
         let text = format!("{}. {}", problem.title, problem.text);
-        self.say_for(text.trim_end().into(), WARNED);
+        // A right that was taken away may come back.
+        let time = (why != "not_saved").then_some(WARNED);
+        self.say_for(text.trim_end().into(), time);
     }
 
     /// The same for files that were sent.
@@ -894,7 +903,7 @@ impl Desk {
         match (why, names.find(|name| said.contains(name))) {
             ("cannot_read", Some(name)) => {
                 let text = w::why(why).map_or("", |why| why.1);
-                self.say_for(format!("{}. {text}", w::cannot_read(&name)), WARNED);
+                self.say_for(format!("{}. {text}", w::cannot_read(&name)), Some(WARNED));
             }
             ("no_answer", _) => self.explain("not_fetched", said),
             _ => self.explain(why, said),
@@ -902,18 +911,56 @@ impl Desk {
     }
 
     fn say(&mut self, text: String) {
-        self.say_for(text, SAID);
+        self.say_for(text, Some(SAID));
     }
 
-    fn say_for(&mut self, text: String, time: Duration) {
+    /// Another device can cause this at any time: it takes no place away, and comes once a minute.
+    // ponytail: while another line is there, this one is lost; a queue if somebody misses it.
+    fn not_got(&mut self, failed: Value) {
+        let [from, why, said] = ["device", "why", "error"].map(|key| answers::text(&failed[key]));
+        let is_new =
+            |last: &(String, Instant)| last.0 != from || last.1.elapsed() > Duration::from_secs(60);
+        if self.bar.is_some() || !self.failed.as_ref().is_none_or(is_new) {
+            return;
+        }
+        let mut text = w::not_all_from(&answers::other(&self.all, &from).name);
+        if why != "broken_off" {
+            let why = if why == "no_answer" { "not_got" } else { &why };
+            let problem = answers::explain(why, &said);
+            text = format!("{text} {}. {}", problem.title, problem.text);
+        }
+        self.failed = Some((from, Instant::now()));
+        self.say_for(text.trim_end().into(), Some(WARNED));
+    }
+
+    /// What is over with a new state of Deskweave. A warning is not.
+    fn unsay(&mut self) {
+        if self.said.is_some() {
+            self.bar = None;
+        }
+    }
+
+    /// Without a time it stays until it is pressed.
+    fn say_for(&mut self, text: String, time: Option<Duration>) {
         self.bar = Some(Problem {
             press: answers::press(w::OK, Act::None, ""),
             ..bar(text, "", "")
         });
-        self.said = Instant::now();
-        let at = self.said;
+        self.said = time.map(|_| Instant::now());
+        if let (Some(time), Some(at)) = (time, self.said) {
+            self.unsay_after(time, at);
+        }
+    }
+
+    fn unsay_after(&self, time: Duration, at: Instant) {
         later(time, move |desk| {
-            if desk.said == at {
+            if desk.said != Some(at) {
+                return;
+            }
+            // Nobody could read it while something else stood over it.
+            if desk.on_top().is_some() {
+                desk.unsay_after(time, at);
+            } else {
                 desk.bar = None;
             }
         });
@@ -932,7 +979,10 @@ impl Desk {
         if self.turned.elapsed() < wait || !still_asked(&self.open, act, of) {
             return;
         }
-        self.bar = None;
+        // Looking at who asks is no answer to what it said before.
+        if (act, of) != (Act::Look, "asks") {
+            self.bar = None;
+        }
         match act {
             Act::None if of == "lost" => self.lost = self.all["kvm"]["lastEnd"].clone(),
             Act::None => {}
@@ -1076,6 +1126,8 @@ impl Desk {
                     self.press(vec![("shutdown", json!({}))], |desk, said| {
                         // It hangs, so nothing starts either.
                         if matches!(said.first(), Some(Err(no)) if no.why == "silent") {
+                            // The listener hangs with it otherwise, and never looks again.
+                            daemon::leave();
                             desk.lose(Away::Silent);
                         }
                     });
@@ -1591,7 +1643,7 @@ impl Desk {
         let is_alone = known.paused || matches!(known.undo, Some(Undo::Forgot(_)));
         let on_top = self.on_top().filter(|_| !is_alone);
         known.bar = match &self.away {
-            Some(Away::Starting) => self.bar.clone(),
+            Some(Away::Starting) => (!self.opens).then(|| bar(w::STARTING.into(), "", "")),
             Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
             Some(Away::NotStarted(why)) => {
                 let why = why.split(" (os error").next().unwrap_or_default();
@@ -1600,7 +1652,7 @@ impl Desk {
             }
             Some(Away::Silent) => Some(bar(format!("{}.", w::SILENT), w::TRY_AGAIN, "start")),
             Some(Away::Old) => Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart")),
-            // It waits only for a moment, so it goes before everything that was said.
+            // Somebody waits there. What was said waits under it.
             None if on_top.is_some() => on_top,
             None if self.bar.is_some() => self.bar.clone(),
             None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
@@ -2294,15 +2346,35 @@ mod tests {
             desk.take(Answers(Instant::now(), vec![("files", files)]));
             desk.bar.take().map(|bar| bar.text.to_string())
         };
-        for (why, says) in [
-            ("disk_full", "The disk is full"),
-            ("no_answer", "The files could not be fetched"),
-        ] {
-            assert!(go("running", "").is_none());
-            assert!(go("failed", why).expect("it says so").starts_with(says));
-            assert!(go("failed", why).is_none(), "only once");
-        }
         assert!(go("running", "").is_none() && go("cancelled", "").is_none());
+        assert!(go("running", "").is_none());
+        let says = go("failed", "disk_full").expect("it says so");
+        assert!(says.contains("laptop") && says.contains("The disk is full"));
+        // It may be a device that wants to be a nuisance.
+        for _ in 0..2 {
+            assert!(go("failed", "disk_full").is_none() && go("running", "").is_none());
+        }
+    }
+
+    #[test]
+    fn files_that_fail_at_once_do_not_fail_without_a_word() {
+        let failed = |id: u64| {
+            json!({ "id": id, "direction": "in", "device": "b", "kind": "file",
+                "state": "failed", "why": "disk_full" })
+        };
+        let hear = |desk: &mut Desk, ids: &[u64]| {
+            let transfers: Vec<_> = ids.iter().map(|id| failed(*id)).collect();
+            let files = json!({ "transfers": transfers });
+            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            desk.bar.take().is_some()
+        };
+        let mut desk = beside();
+        assert!(!hear(&mut desk, &[7]), "it was so before the window opened");
+        assert!(hear(&mut desk, &[8, 7]), "it never was seen on its way");
+        desk.failed = None;
+        assert!(!hear(&mut desk, &[8, 7]), "only once");
+        let mut desk = beside();
+        assert!(!hear(&mut desk, &[]) && hear(&mut desk, &[1]), "the first");
     }
 
     #[test]
@@ -2332,6 +2404,50 @@ mod tests {
         assert!(is_there());
         after(11);
         assert!(!is_there());
+        // While somebody asks nobody can read it, so it waits.
+        with(|desk| {
+            desk.explain("disk_full", "");
+            desk.all["devices"]["devices"] = json!([asks("9B4F21C7")]);
+        });
+        after(31);
+        assert!(is_there());
+        with(|desk| desk.act(Act::Look, "asks"));
+        assert!(is_there(), "looking at who asks does not answer it");
+        with(|desk| {
+            desk.open = Open::Map;
+            desk.all["devices"]["devices"] = json!([]);
+        });
+        after(31);
+        assert!(!is_there());
+    }
+
+    #[test]
+    fn a_warning_stays_until_it_is_read() {
+        on_the_clock(beside());
+        let says = || DESK.with_borrow(|desk| desk.as_ref().and_then(|d| d.known().bar));
+        let unknown = |desk: &mut Desk| {
+            // They differ, and the daemon ends before it has said that it refused.
+            desk.open = Open::Pair(Step::Differs(other_one(), false));
+            let was = Open::Pair(Step::Code(other_one(), "9B4F".into(), "21C7".into()));
+            desk.entered(&was);
+            let (why, text) = ("gone".into(), String::new());
+            answer(desk, Err(No { why, text }));
+        };
+        let not_saved = |desk: &mut Desk| desk.explain("not_saved", "");
+        for warn in [unknown as fn(&mut Desk), not_saved] {
+            with(warn);
+            let warning = says().expect("a warning").text;
+            with(|desk| desk.lose(Away::Stopped));
+            assert_eq!(says().expect("another line").text, w::NOT_RUNNING);
+            with(|desk| {
+                desk.away = None;
+                desk.unsay();
+            });
+            after(60);
+            assert_eq!(says().expect("still there").text, warning);
+            with(|desk| desk.act(Act::None, ""));
+            assert!(says().is_none());
+        }
     }
 
     #[test]
@@ -2354,6 +2470,8 @@ mod tests {
         desk.lose(Away::Stopped);
         desk.lose(Away::Starting);
         assert_eq!(says(&desk).as_deref(), Some(w::STARTING));
+        desk.act(Act::Settings, "");
+        assert_eq!(says(&desk).as_deref(), Some(w::STARTING), "it still does");
         let (why, text) = ("silent".into(), String::new());
         answer(&mut desk, Err(No { why, text }));
         assert!(desk.away == Some(Away::Silent));

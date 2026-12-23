@@ -522,6 +522,12 @@ fn a_silent_sender_is_reported() {
         let is_its = status["notesOf"][0] == "77770000777700007777000077770000";
         note.starts_with("SilentPeer sent an image") && note.contains("firewall") && is_its
     });
+    // The next copy of the same device ends it.
+    peer.send(&Packet::clipboard("later"));
+    wait_until("no note any more", || {
+        let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
+        status["notes"] == serde_json::json!([])
+    });
 }
 
 #[test]

@@ -310,6 +310,9 @@ pub fn cannot_read(name: &str) -> String {
 pub fn sent_to(it: &str) -> String {
     format!("Sent to {}.", the(it))
 }
+pub fn not_all_from(it: &str) -> String {
+    format!("Not everything from {} has arrived.", the(it))
+}
 pub const STOPPED: &str = "Stopped. Not everything has arrived.";
 
 /// Name and line of a choice. `None`: this version does not know the word.
@@ -414,7 +417,8 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             if cfg!(target_os = "macos") {
                 "Move Deskweave to Applications, and open it there."
             } else {
-                "Move the folder of Deskweave to a place that stays, and open it there."
+                "Move the folder of Deskweave to a place that stays, without special characters \
+                 in its path, and open it there."
             },
         ),
         "policy_locked" => ("Your administrator turned this off", ""),

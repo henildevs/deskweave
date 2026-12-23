@@ -298,7 +298,11 @@ impl ClipboardController {
     fn handle_event(&self, ev: ClipboardEvent, link_ctx: &Rc<LinkContext>) {
         match ev {
             ClipboardEvent::Incoming { device_id, content } => {
-                let to_set = self.sync.borrow_mut().on_remote(&content);
+                let mut sync = self.sync.borrow_mut();
+                // It works again, and the image that did not arrive is no longer the last copy.
+                sync.note(&device_id, None);
+                let to_set = sync.on_remote(&content);
+                drop(sync);
                 if let Some(text) = to_set {
                     self.send_to_backend(device_id, text);
                 }
@@ -422,6 +426,7 @@ fn handle_local_change(
                 .on_local_image(&png, change.concealed, packet::now_millis());
         if let Some((pkt, bytes)) = offered {
             sync.borrow_mut().forget_notes();
+            let copied = sync.borrow().last_change_ms();
             let peers = link_ctx
                 .registry
                 .borrow()
@@ -445,8 +450,11 @@ fn handle_local_change(
                             sync.borrow_mut().note(&peer_id, None);
                             clipboard::log_sent_image(byte_len, &[peer_id]);
                         }
-                        // A newer image may have arrived meanwhile.
-                        Err(PayloadError::Timeout) if sync.borrow().is_last_image(&offered) => {
+                        // Something newer may have been copied or arrived meanwhile.
+                        Err(PayloadError::Timeout)
+                            if sync.borrow().is_last_image(&offered)
+                                && sync.borrow().last_change_ms() == copied =>
+                        {
                             info!("clipboard: {peer_id} did not fetch an image");
                             let note = format!(
                                 "{name} did not fetch the last image. A firewall on this computer \

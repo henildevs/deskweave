@@ -36,12 +36,12 @@ impl Login {
         }
     }
 
-    /// Writes or removes the file. The error is a text for the user.
     /// Whether this program lies where it can be started from at login.
     pub fn has_program(&self) -> bool {
         self.program.is_ok()
     }
 
+    /// Writes or removes the file. The error is a text for the user.
     pub fn set(&self, on: bool) -> Result<(), String> {
         let file = self.file.as_ref().ok_or("there is no home folder")?;
         let result = if on {
