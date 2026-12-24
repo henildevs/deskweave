@@ -262,7 +262,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | the core as it is built (19a), with `mdns`, `notifications`, `icon` | 1.97 MB; private 1.4 to 1.5 MB, 8.1 to 8.6 MB with shared pages after a minute; 0 ms | |
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
 | the same with half of the C runtime inside (19c1) | 2.02 MB, 21 KB more | 2.10 MB until the next part |
-| the same with the icon (19d) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | 2.16 MB, 64 KB more: the icon needs SIZE KB, rounded up; private 2.4 MB, 13 MB; with the icon off as before |
+| the same with the icon (19d) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | 2.16 MB: 64 KB more, because the icon needs 60 (2,078,208 bytes instead of 2,017,280); private 2.4 MB, 13 MB; with the icon off as before |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with its service (19c2) | 5.94 MB; private 6.9 MB, 25 MB with shared pages; 0 or 16 ms at rest | 6.3 MB; private 8 MB, 28 MB; 35 ms |
