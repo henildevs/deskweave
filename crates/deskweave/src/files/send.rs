@@ -132,10 +132,7 @@ impl Files {
         }
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         let no_folders = self.target(device, packet::TYPE_FOLDER).is_err();
-        let no_folders = no_folders.then(|| match cfg!(windows) {
-            true => concat!(deskweave_core::name!(), " on Windows").to_owned(), // until plan 19f2
-            false => self.shown_name(device),
-        });
+        let no_folders = no_folders.then(|| self.shown_name(device));
         let check = move || {
             let checked = disk::check_files(paths, no_folders.as_deref())?;
             if let Some(first) = checked.0.first().filter(|_| opens_first) {
@@ -310,10 +307,15 @@ impl Files {
                 // Whether a file was saved, nobody says: KDE Connect has no answer for that. How the
                 // device closes tells nothing either. A desktop that saved the file may close with
                 // a reset, because it has not read our end yet.
-                in_time(wait, stream.shutdown()).await?;
-                // A folder is of our own: the other side closes properly when it is saved under its
-                // name. So nothing behind it has to wait for that disk.
-                if item.folder.is_some() {
+                if item.folder.is_none() {
+                    in_time(wait, stream.shutdown()).await?;
+                } else {
+                    // A folder is of our own: the other side closes properly when it is saved under its
+                    // name. So nothing behind it has to wait for that disk.
+                    // Only the end of TLS, and not that of the connection: with that, Windows would not hear
+                    // any more that the folder was stopped after all.
+                    stream.get_mut().1.send_close_notify();
+                    in_time(wait, stream.flush()).await?;
                     self.set_saving(id, true);
                     is_saved(&mut stream, wait).await?;
                     self.set_saving(id, false);

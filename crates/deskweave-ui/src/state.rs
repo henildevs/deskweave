@@ -2,7 +2,9 @@
 //! What the window shows, made from what is known and what is open. Plain data: the types from the
 //! `.slint` files used here are structs and words without any drawing.
 use crate::words as w;
-pub use crate::{Act, Device as Screen, File, Kind, Line, LineKind, Page, Place, Press, Problem};
+pub use crate::{
+    Act, Course, Device as Screen, File, Kind, Line, LineKind, Page, Place, Press, Problem,
+};
 pub use crate::{Part as Said, Switch, Theme, Tone};
 use std::mem::discriminant;
 
@@ -307,10 +309,18 @@ fn page(known: &Known, open: &Open) -> View {
     }
     view.shelf.sort_by_key(|s| !s.here);
     let at = |place| i32::from(view.devices.iter().any(|d| d.place == place));
+    let beside = at(Place::Left) + at(Place::Right) > 0;
+    let upright = at(Place::Above) + at(Place::Below) > 0;
     view.leans = (
         at(Place::Right) - at(Place::Left),
         at(Place::Below) - at(Place::Above),
     );
+    // This computer. Alone it has a ribbon, too.
+    view.devices[0].runs = match (beside, upright) {
+        (true, true) => Course::Both,
+        (false, true) => Course::Upright,
+        _ => Course::Beside,
+    };
     view.said = known.moved();
     if let Some(sending) = &known.sending {
         view.sent = sending.part;
@@ -474,6 +484,11 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         tone: device.tone,
         kind: device.kind,
         place,
+        runs: match (place, device.kind) {
+            (Place::Above | Place::Below, _) => Course::Upright,
+            (Place::Nowhere, Kind::Phone) => Course::Phone,
+            _ => Course::Beside,
+        },
         here,
         gone: !device.here && !known.paused && !known.away,
         needs_you,
@@ -1021,6 +1036,45 @@ mod tests {
                 device("phone", Place::Nowhere, true),
             ],
             ..Known::default()
+        }
+    }
+
+    #[test]
+    fn the_ribbon_runs_as_the_computers_stand() {
+        use Course::{Beside, Both, Upright};
+        use Place::{Above, Below, Left, Right};
+        for (places, this) in [
+            (&[][..], Beside),
+            (&[Left], Beside),
+            (&[Right], Beside),
+            (&[Above], Upright),
+            (&[Below], Upright),
+            (&[Above, Below], Upright),
+            (&[Left, Below], Both),
+            (&[Right, Above], Both),
+            (&[Left, Right, Above, Below], Both),
+        ] {
+            let mut known = known();
+            known.devices[2].kind = Kind::Phone;
+            let first = known.devices.remove(0);
+            for place in places {
+                let id = format!("{place:?}");
+                // Who is away still stands there.
+                known.devices.push(Device {
+                    id,
+                    place: *place,
+                    here: false,
+                    ..first.clone()
+                });
+            }
+            let view = view(&known, &Open::Map);
+            assert_eq!(view.devices[0].runs, this, "{places:?}");
+            for (screen, place) in view.devices[1..].iter().zip(places) {
+                let is_beside = [Left, Right].contains(place);
+                assert_eq!(screen.runs, if is_beside { Beside } else { Upright });
+            }
+            let shelf: Vec<_> = view.shelf.iter().map(|s| (s.id.as_str(), s.runs)).collect();
+            assert_eq!(shelf, [("phone", Course::Phone), ("old", Beside)]);
         }
     }
 
