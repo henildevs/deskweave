@@ -1,7 +1,8 @@
 # 19: Windows
 
-Revision 2, after a review, before gate 0. Starts after the first release for Mac and Linux (18a). Written after eleven runs on GitHub's Windows machines in a fork;
-numbers in brackets such as (R4) name the run, see "Tried". What was not tried says so.
+Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c1, 19c2, 19d1 to 19d4 and 19f1. **Open:** all others. **Next:** 19e, its exact scope is at the end of "The parts".
+Written after eleven runs on GitHub's Windows machines in a fork; numbers in brackets such as (R4) name the run, see "Tried". What was not tried says so. Revision 3 adds what
+other programs of this kind learned the hard way, from their documentation and from reports of their users. No code of them is used (#60).
 
 ## Goal
 
@@ -50,9 +51,15 @@ as on Linux, and it never asks for more rights than an ordinary program has.
 | What | What we do |
 |---|---|
 | **A program that runs as administrator is in front** (Task Manager, an installer) | Windows keeps an ordinary program away from it. `SendInput` even reports success while nothing happens, and neither the hooks nor raw input hear a key or the mouse (R4, R10). So Weave looks at the program in front, which it may (R4). Driving: the pointer does not cross, or comes home. Driven: control goes back. The window: "A program with administrator rights is in front. Windows does not let Weave work there." |
-| **"Do you want to allow this app …" and the lock screen** | They are on a desktop that only Windows itself may use. The pointer comes home, and all keys are let go. "This computer is locked or asks for permission. Answer there, with its own mouse." |
+| **"Do you want to allow this app …" and the lock screen** | They are on a desktop that only Windows itself may use. The pointer comes home, and all keys that we pressed are let go. "This computer is locked or asks for permission. Answer there, with its own mouse." |
 | Ctrl+Alt+Del, Win+L | always act on the computer with the keyboard. Win+L locks it, so the pointer comes home |
 | Remote desktop into this computer | clipboard and files work. Mouse and keyboard say "not while somebody uses this computer from far away" |
+| Windows keeps the port of the search (UDP 1716) for itself, or another program has it | Weave runs without hearing the search of others, and the window says so (19a3). Today the daemon ends |
+| No mouse at this computer | Windows may show no pointer while Weave moves it. Weave makes it visible, if the try in 19g3 shows that this can be done. Else the window says what to do |
+
+**Who says it.** The window of the computer that drives, because there somebody is waiting: it hears the reason in `return` (part 5). The other one writes it into its log and shows it in its
+window. No pop-up. Afterwards nothing comes back by itself: whoever wants to go on pushes over the edge again. If the reason still holds, the pointer stays at home and the
+sentence stands there again.
 
 **Decided: nothing here gets around that.** No administrator rights, no service that runs as the system, no driver, no `uiAccess` (Microsoft keeps
 that for assistive programs), no advice to turn a protection off.
@@ -72,23 +79,32 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19d2** Icon and pop-up | closing the window leaves an icon; logging out ends it cleanly | `windows_{thread,icon,start}.rs`, `tray.rs`, `features.rs` | `Shell_NotifyIconW`, a hidden window, `WM_ENDSESSION`, `CreateProcessW` | 800, tests 600 | 65 KB |
 | **19d3** Start at login | the switch works | `windows_login.rs`, `login.rs` | `RegSetKeyValueW`, `RegGetValueW` | 170, tests 100 | 2 KB |
 | **19d4** After sleep | all is connected again | `windows_netwatch.rs`, `netwatch.rs`, `devices.rs` | `PowerRegisterSuspendResumeNotification` | 80, tests 70 | 1 KB |
-| **19e** Clipboard | text and pictures both ways, secrets left out | `clipboard/{mod,windows}.rs` | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550 | 150 KB |
+| **19a3** A port that is refused | UDP 1716 is taken: the daemon runs, says so, and is found all the same | `daemon.rs`, `control/settings.rs`, `words.rs`. All systems | none | 60, tests 60 | 1 KB |
+| **19e** Clipboard | text and pictures both ways, secrets left out | see "The next part: 19e" | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550, tests 450 | 200 KB |
 | **19f1** Files | send and receive single files | `files/{disk,name,windows}.rs` | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
-| **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{dir_windows,folder,disk}.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 150 KB |
-| **19g** Being driven | a Linux computer moves, clicks and types here | `kvm/{mod,windows,windows_keys,windows_watch}.rs` | `SendInput`, `EnumDisplayMonitors`, raw input, `GetTokenInformation`, `SetWinEventHook`, `WTSRegisterSessionNotification` | 550 | 40 KB |
-| **19h1** Driving, the rules | the pure part decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 500 | 20 KB |
-| **19h2** Driving others | the pointer leaves over the edge and comes home; killed and hanging programs free the mouse. **Still turned off for people** | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 600 | 25 KB |
-| **19h3** Always home | a lost hook, more rights, lock, sleep, our own menu, fast mice; then it is turned on | `kvm/{windows_capture,windows_watch}.rs` | none new: the news of 19g | 450 | 10 KB |
+| **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{windows,folder,disk}.rs`, `features.rs`, `words.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 60 KB |
+| **19f3** Files and a short break | several files arrive although the link was new for a moment | `files/{send,mod}.rs`. All systems | none | 60, tests 80 | 1 KB |
+| **19g1** Being driven | a Linux computer moves, clicks and types here. **Still turned off for people** | `kvm/{mod,windows,windows_keys}.rs` | `SendInput`, `EnumDisplayMonitors`, `GetSystemMetrics` | 400, tests 250 | 100 KB, most of it shared code that Windows does not have yet |
+| **19g2** Who is here comes first | a hand here takes over; more rights, lock and remote desktop give a reason; then it is turned on | `kvm/{windows_watch,mod,sending}.rs`, `protocol.md`, `words.rs` | raw input, `GetTokenInformation`, `SetWinEventHook`, `WTSRegisterSessionNotification` | 400, tests 200 | 20 KB |
+| **19g3** Seen and in step | the pointer can be seen without a mouse; Caps Lock and Num Lock agree | `kvm/{windows,windows_watch}.rs`; for the locks also `kvm/{sending,receiver,x11,x11_capture,macos}.rs`, `protocol.md` | `SystemParametersInfoW`, `GetKeyState` | 250, tests 150 | 5 KB |
+| **19h0** One core for "we hold the keyboard" | nothing new for people; Mac and Windows share the rules | `kvm/hold_core.rs` (new), `kvm/{mac_core,macos_capture}.rs` | none | 350, about as many go | 0 |
+| **19h1** Driving, the rules | the part of Windows without Windows: decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 250, tests 200 | 10 KB |
+| **19h2** Driving others | the pointer leaves over the edge and comes home; no old step goes across; killed and hanging programs free the mouse. **Still turned off for people** | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 600 | 25 KB |
+| **19h3** Always home | a lost hook, more rights, lock, sleep, our own menu, fast mice; then it is turned on | `kvm/{windows_capture,windows_watch}.rs` | none new: the news of 19g2 | 450 | 10 KB |
 | **19i** Installer and release | a double click installs, updates and removes it | `packaging/windows.nsi`, `scripts/try-windows.ps1`, `release.yml`, `release.py`, `install.md` | none | 400 | 0 |
 | **19j** Dragging files over the edge | later, after the first Windows release; begins with a try, like 07c | `kvm/windows_drag.rs` | `RegisterDragDrop` | 450 | 20 KB |
 
-**19a is two PRs:** 19a1 the control pipe with its tests, 19a2 the daemon and all the rest.
+**19a was two PRs:** 19a1 the control pipe with its tests, 19a2 the daemon and all the rest.
 
-**Order.** 19a, 19b, then 19c, so that everything after it can be tried without a terminal. 19f can be written beside 19d; 19e needs the hidden window of
-19d. 19g to 19h3 one after the other. The first Windows release follows 19i.
+**Order.** 19e, then 19f2, 19g1, 19g2, 19g3, 19h0, 19h1, 19h2, 19h3, 19i. Then the first Windows release, and 19j after it. In parallel, because they touch other files: 19a3 and 19f3
+beside 19e, 19h0 beside 19f2 or 19g1. What has to be true: 19h0 before 19h1; 19g2 before 19h2, which uses its news; 19a3 and 19f3 before the release.
 
-**Why 19f and 19h2 are split.** `disk.rs` has 1100 lines without its tests, and 200 more in `dir.rs` are calls of Unix. What is shared stays; new are `dir.rs` and
-the places in `disk.rs` that use it, mostly for folders. The capture of the Mac has 590 lines without tests, and Windows needs more guards than a Mac.
+**What was split in revision 3, and why.**
+- **19g into three.** 550 lines were planned before the lessons came. 19g1 is what Windows does with input, 19g2 what ends it, 19g3 what is missing for comfort. 19g1 alone would
+  leave a person at this computer without a way to take the mouse back, so it stays turned off until 19g2.
+- **19h0 out of 19h1.** Mac and Windows need the same rules for "we hold the keyboard". Written twice, each mistake is repaired twice. See part 6.
+- **19a3 and 19f3** are small, belong to all systems and hold up nobody.
+- The files on Windows are in `files/windows.rs`, where 19f1 left the empty places `Walk` and `Tree` for folders. 19h2 and 19h3 stay two: Windows needs more guards than a Mac.
 
 **Crates.** `windows-sys` 0.61.2, already in the tree through tokio and `socket2`: only declarations, so it costs nothing by itself. The window has the
 crate `windows` 0.62.2 through Slint, and uses that for the file dialog. New in the daemon, only on Windows: `png` 0.18.1, which the tests of the window use
@@ -97,8 +113,67 @@ without Visual Studio or a game may lack it. The rest (`ucrt`) is a part of Wind
 something into Downloads. `budget.ps1` checks both. `if-addrs`, `ring`, `rustls`, `rcgen`,
 `socket2` build as they are.
 
-**How far away are we?** `deskweave-core` builds today. The daemon stops at 25 errors in five files, with `files` at 42 in seven, the window at 12 (R2). They
-come in layers, so there are more behind them. With about 40 changed lines, a throwaway build of the core started, answered on a pipe and ended (R5).
+### The next part: 19e, the clipboard
+
+**Done when:** on Windows, "Clipboard" can be turned on in the window. Text and pictures that are copied here arrive at a Linux computer, and the other way round. Passwords marked as such stay here. A
+program that hangs, or that blocks the clipboard, stops nothing for longer than itself. All limits below hold in CI.
+
+**Not in it:** copied files, formatted text, the news of crossing for driving from here (19h2 calls the same function).
+
+| File | What |
+|---|---|
+| `clipboard/windows.rs` (new, about 420 lines without tests) | the thread, its window, reading, writing |
+| `clipboard/dib.rs` (new, about 130 lines) | bitmap to PNG and back, on plain bytes, safe Rust. No call of Windows, so its tests run on Linux, too |
+| `clipboard/mod.rs` | `Backend::Windows` in the functions of `Backend`; `look_again()`, which does nothing elsewhere |
+| `clipboard/controller.rs` | on Windows the loop of Linux, and `look_again()` at each change of `registry.driven`. The Mac does the same there already |
+| `windows_library.rs` (new, moved) | `has_all` out of `windows_thread.rs`, with the list of libraries as it is today; the clipboard asks only for `user32.dll` |
+| `build.rs`, `Cargo.toml`, `lib.rs` | `/DELAYLOAD` also for `clipboard` alone; `png` 0.18.1 only on Windows and only with `clipboard` (elsewhere only for the tests of `dib.rs`); `Win32_System_DataExchange`, `Win32_System_Memory` |
+| `words.rs` | the clipboard comes back into the sentences that leave it out on Windows today (`JUST_CONNECTED` and what stands beside it) |
+| `ci.yml`, `ci_plan.py`, `budget.ps1` | `clipboard` in `WINDOWS_FEATURES`; `clipboard/windows.rs` starts only the Windows jobs, `dib.rs` also `linux-tests`; `tests/clipboard.rs` starts the Windows jobs, too; the new measurements |
+| `architecture.md` | the thread `clipboard` in exception 5; section 8, the row of the clipboard; section 9, the numbers |
+
+**The functions of `clipboard/windows.rs`:**
+
+| Function | What it does |
+|---|---|
+| `WindowsBackend::open(images, limit)` | starts the thread and waits for it, at most 2 s. While an old thread still hangs there is no second one: "the clipboard does not answer" |
+| `next_change`, `has_ended`, `close` | as on X11. `close` waits 1.5 s at most, then the thread is left alone |
+| `set_text`, `set_image`, `look_again` | the first two put the content into a slot, where a newer one replaces the older one, and post a message. `look_again` only posts a message of its own |
+| `run` | the window (`HWND_MESSAGE`), `AddClipboardFormatListener`, the loop of messages; at the end `RemoveClipboardFormatListener` and `DestroyWindow` |
+| `look` | the one way to a change: `GetClipboardSequenceNumber`; the same as last time: nothing. The owner is our window: only remember the number. Else `read` |
+| `open_clipboard` | five tries in 100 ms, then once more after 1 s by `SetTimer`; then give up with one line in the log, until the next change |
+| `read` | marks of secrets first, then text, then `PNG`, then `CF_DIBV5`. Copies while the clipboard is open, works on it when it is closed. Afterwards the number is read again: if it is another one, `look` once more |
+| `write` | `OpenClipboard` **with our window**, else [the content has no owner and is refused](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openclipboard); `EmptyClipboard`; the content; the mark "not to the cloud" |
+| `render` | `WM_RENDERFORMAT` for the bitmap; `WM_RENDERALLFORMATS` before the window goes, only if we still are the owner |
+
+**Limits.** The sizes are guesses until the first build; CI then gets the measured value with the rule of "Features and budgets".
+
+| | Limit |
+|---|---|
+| Size of the daemon | the limit today is 2,293,760 bytes. A guess: 200 KB more, for the shared part that Windows did not have, our own and `png`. **More than 300 KB: stop and look what it is,** before the limit is raised |
+| Memory, clipboard on for a device that is away, icon off | nothing starts, so the limits of "icon off" stay: 2,048 KiB private, 10,240 KiB with shared pages, and user32 is not loaded |
+| Memory, thread at work, icon off | a guess: 300 KiB private more. To be measured with a device that is connected, in a test and not in `budget.ps1`, which has none |
+| Processor time | the thread sleeps: 0 ms in 30 s. In CI 20 ms, as in the other rows |
+| Text | 262,144 bytes in UTF-8, as elsewhere. `GlobalSize` is looked at first: beyond 1,052,672 bytes nothing is copied (four times that, because letters have two bytes and line ends two letters there, and 4 KB, because Windows rounds up) |
+| Picture as PNG | `maxImageMB`, 10 at first |
+| Picture unpacked | new: 40 million pixels, four bytes each, so 160 MB for a moment. Three screens with 4K have 25 million. Without a limit, a PNG of a few KB could ask for gigabytes. Beyond it: from here nothing is sent; to here only `PNG` is offered, no bitmap |
+| Memory for a picture | one unpacked copy, no more: `png` reads and writes row by row. Two seconds later the daemon has it no longer |
+
+**Tests.**
+- *Everywhere (`dib.rs`):* 24 and 32 bits, rows from below and from above, the short and the newest header, colour masks, a width whose rows need filling, numbers that lie (width 0, 2^31, more rows than
+  bytes), 40 million pixels and one more. 32 bits that call the fourth byte unused: if it is 0 everywhere, the picture is opaque; if not, it is transparency (a guess from reports; by hand with real programs).
+- *In CI on Windows,* in `tests/clipboard.rs` with a mode `windows` that uses the calls of Windows itself, and what only Windows has in `tests/windows_clipboard.rs`: text both ways with line ends and characters outside the first 65,536; a picture both ways; each of
+  the four marks; the largest text and picture; 50 copies in a row, the last one arrives; what came from a device does not go back; what is the same is not written again.
+- *Two programs of our own in the test:* one holds the clipboard open for 300 ms (the change arrives with the try after 1 s) and one for ever (the daemon answers, the icon too, and the next copy after its end arrives). One
+  that owns the clipboard and never answers: the same.
+- *A change that Windows does not tell:* the test takes the listening away and copies: nothing comes. After `look_again` it comes, once.
+- *The end:* a bitmap of us can be pasted after `deskweave stop`. Off and on 100 times: as many handles (`GetProcessHandleCount`) and windows as before.
+- *Off:* with the clipboard off, and the icon too, user32 is not loaded (`budget.ps1`).
+- *By hand, in the window, few steps:* a screenshot with Win+Shift+S to the other computer and back into Paint and an Office program; a password manager; Win+V shows what came, once; a large picture while the
+  mouse moves.
+
+**First, in this order:** the shared part builds with `clipboard` on Windows and its size is measured; one try whether a window that only gets messages hears of the clipboard (widely done, not promised by
+Microsoft; else a hidden one like that of the icon); then text, then `dib.rs`, then pictures.
 
 ## The hard points
 
@@ -130,42 +205,116 @@ Started "as administrator" it refuses to run: every ordinary program of the user
   owners and rights is needed, as a file would. Something of a wrong kind in it turns everything off, as today.
 - **Ports:** on Windows `SO_REUSEADDR` lets another program take a port over. So the TCP port gets `SO_EXCLUSIVEADDRUSE`. Only the two UDP sockets for
   discovery stay shared; what comes in there is not trusted anyway.
+- **A port that Windows refuses (19a3).** Today: for TCP the daemon tries 1716 to 1764 and takes the first free one. But if UDP 1716 is refused, it writes one line into the log and **ends**, on
+  every system. The icon never comes, and nobody learns why. This happens when another program holds the port for itself, or when Windows has set it aside. People report the
+  second for computers with Hyper-V, WSL or Docker, which set aside whole blocks, and other ones after each restart.
+  - *What people notice:* Weave runs. The window says under "No device found": "Another program or Windows itself uses port 1716. This computer does not hear when others search. It can
+    still be found, or connect by address." Found, because it goes on announcing itself, and mDNS (port 5353) still hears.
+  - *How:* if `bind_listen_socket` fails, take `bind_send_only_socket`, which is there already for port 0, with one warning in the log. `status` gets `udpBlocked: true`. No second port and no new try by
+    a timer: others only call 1716. The next start tries again.
+  - *If all 49 TCP ports are refused,* the daemon ends with a line in the log, and that stays: others do not accept a port outside of 1716 to 1764. No report of this was found.
+  - *Test:* another socket holds the UDP port with `SO_EXCLUSIVEADDRUSE` (on Linux: without `SO_REUSEADDR`); the daemon starts, says `udpBlocked`, and a second daemon finds and pairs it. *By hand:* nothing. On a
+    computer with Hyper-V, `netsh int ipv4 show excludedportrange protocol=udp` shows what is set aside.
+  - Two people logged in at once: both daemons may open UDP 1716, because both share it. Which one hears a call is [not certain, says Microsoft](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse); mDNS makes up for it.
 
 ### 4. Threads
 
-tokio sleeps in one call of Windows, and a message loop in another. They cannot share a thread without polling. So, two named exceptions in `architecture.md`:
+tokio sleeps in one call of Windows, and a message loop in another. They cannot share a thread without polling. So, named exceptions in `architecture.md`, today with `windows` and `input`; 19e adds `clipboard` there:
 
 | Thread | Lives while | Does |
 |---|---|---|
-| `windows` | clipboard, icon, or mouse and keyboard are in use | a hidden window: news of the clipboard, icon and its menu, end of the session, change of screens. It only wakes the daemon |
-| `input` | a neighbour is open or this computer is driven | raw input, the hooks, and all news that brings the mouse home: program in front, desktop, lock, sleep. Nothing else, because all input of the computer waits for it |
+| `windows` (19d2) | the icon is on | a hidden window: icon and its menu, end of the session. It only wakes the daemon |
+| `clipboard` (19e) | the clipboard is on for a device that is connected | a window that only gets messages: hears of changes, reads, writes, makes pictures |
+| `input` (19g2) | a neighbour is open or this computer is driven | raw input, the hooks, and all news that brings the mouse home: program in front, desktop, lock, sleep, change of screens. Nothing else, because all input of the computer waits for it |
 
-They are two, because the shell can be slow to answer about the icon. Meanwhile the mouse would stand still, and the news would come too late. All of this
-worked together on one thread, with a window that only gets messages; the news was there in the same moment (R9). Both sleep. A thread with both hooks
+`SendInput` is called on the thread of the daemon, never on `input` and never inside a hook: all input of the computer would wait for our own.
+
+**Why three.** The shell can be slow to answer about the icon: meanwhile the mouse would stand still, and the news would come too late. The clipboard can hang: the program that copied has to
+answer, and it may not. Revision 2 had the clipboard on `windows`, and reading in the blocking pool. With a thread of its own the icon never waits for it, a program that pastes never waits for the
+shell, no pool is needed, and with the icon off shell32 is not loaded. What `input` does
+worked together on one thread, with a window that only gets messages; the news was there in the same moment (R9). All three sleep. A thread with both hooks
 costs about 30 KB (R1). Without these features the daemon has **one** thread (R5). A few threads of Windows itself come at the start and go after a while.
 The window of `windows` is a real one, because a "message-only" window gets no broadcasts.
 
 ### 5. Being driven (19g)
 
+**19g1: input**
+
 - **Keys** go in by place, as scan codes, so the layout of this computer decides, as everywhere. The codes come from [Microsoft's table](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-keyboard-input). Each repeat of the sender is sent.
+  The traps in it, one line each in the test: Num Lock is `0x45` and not extended, Pause is a chain of three bytes, Print Screen is `0xE037`; the extra keys of Japanese (`0x70`, `0x73`, `0x79`, `0x7B`, `0x7D`) and Korean keyboards
+  (`0x72`, `0x71`), which report only being let go there.
 - **Motion:** Windows applies its own acceleration to injected steps: 10 became 8, and 50 became 88 (R1). The sender has done that already. So we add up the
-  place ourselves and send it as an absolute position on the whole desktop. CI checks that each pixel is hit.
+  place ourselves and send it as an absolute position on the whole desktop (`MOUSEEVENTF_VIRTUALDESK`). CI checks that each pixel is hit. Fine and sideways steps of the wheel and the two buttons at the side go in, too.
 - **Our mark** is a number in `dwExtraInfo`. The hook sees it (R1), and it arrives in raw input for keys, motion and buttons (R9). So our own input never takes control back. What does not carry it is the hand of somebody here, and takes control back. "No device" is no
   sign for that: a touchpad may have none either, says Microsoft.
+- **Swapped buttons.** *Noticed:* somebody has the mouse of this computer set for the left hand, and a click from far away opens the menu instead. People report that of two other programs. *Rule:* the main button
+  of the one who holds the mouse is the main button here. It is swapped once, by whoever holds the mouse. *How:* Windows seems to swap injected buttons as well (reports; [Microsoft's page](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput) does not say it). So the
+  first try of 19g1 measures it. If it is so: ask `GetSystemMetrics(SM_SWAPBUTTON)` at each press, and send the other button. The release uses what the press used, because the setting can change in
+  between. *Test:* `SwapMouseButton`, a click, and our test window gets the main button; then the setting is put back.
+- **Only our own keys are let go.** `receiver.rs` does that already: it remembers what it pressed, and releases exactly these. The Windows side must not add a "let go of Shift, Ctrl and Alt to be safe": somebody
+  here may be holding them. *Test:* the test holds Shift with input without our mark, the session ends, and Shift is still down (`GetAsyncKeyState`). *Limit:* Windows has one state for each key. If both hold the same Shift, it is up when we
+  let go.
+- **One failed step does not end the link.** *Noticed otherwise:* the mouse stops for good because Windows refused one step. `apply_ops` ends all sessions if the backend reports an error. So the
+  Windows side reports none for a step that [`SendInput`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) did not take (it returns how many it took): it drops and counts it, one line in the log each minute at most. A release that failed is
+  tried again, see 19g2. *Test:* one call is made to fail (a wrong size for the step), then one more step, and the second arrives.
+- The first try of 19g1 (R12), one run: are injected buttons swapped; which program counts, the one in front or the one under the pointer; what `GetKeyState` says on a thread without messages; what `SM_MOUSEPRESENT` is there.
+
+**19g2: who is here comes first**
+
 - **Who notices local use?** Raw input of mouse and keys, only while driven. It reports and holds nothing up.
 - **The program in front** is looked at when it changes (`EVENT_SYSTEM_FOREGROUND`), not by a timer. The news comes to an ordinary
   program also when the other one has more rights (R9, R10). If it has more rights than we do, `return` is sent, with a new
-  optional word `why`, so that the other window can say it. Older versions ignore it.
+  optional word `why`, so that the other window can say it. Older versions ignore it. The words: `raised`, `locked`, `remote`; the sentences are under "What does not work".
+- **An `enter` while the reason holds** is answered at once with `return` and the same word. So nobody has a pointer that is nowhere.
+- **What was pressed before.** An administrator's program comes to the front while the other computer holds Shift: our release goes nowhere, and `SendInput` does not tell. Shift could stay down here. So we
+  keep the list, and when an ordinary program is in front or the lock is gone, each key that `GetAsyncKeyState` still shows as down is released. Not tried; the first try of 19g2. *Test:* with the program of R4.
+- *Tests:* a hand here, the program with more rights, the lock (as in R9), each with its word in `return`; an unknown word shows the general sentence. *By hand:* the real "Do you want to allow this app" and the real lock
+  screen: the sentence stands on the other computer, and after the answer the pointer can cross again without touching this mouse; the screen of this computer is dark: does the first motion wake it?
+
+**19g3: seen and in step**
+
+- **No mouse here, no pointer.** *Noticed:* a small computer without a mouse is driven: windows react, but no pointer is seen. Windows hides it when there is no mouse. Microsoft's own program of this kind tells
+  people to [plug in an unused mouse or to turn on Mouse Keys](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders).
+  - *How:* only while driven, and only if `GetSystemMetrics(SM_MOUSEPRESENT)` is 0: Mouse Keys on, with `SystemParametersInfoW(SPI_SETMOUSEKEYS)` and `fWinIni` 0, so that nothing is saved in the settings of the user.
+    [`MKF_REPLACENUMBERS`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mousekeys) is set the opposite way of Num Lock, so that the number pad goes on doing what it does. No sound, no picture beside the clock.
+  - *Put back* when nobody drives, when a mouse is plugged in (`WM_INPUT_DEVICE_CHANGE`), and at the end. The old value stands in a small file as long as ours is set; after a crash the next start puts it back.
+    If somebody already uses Mouse Keys, we touch nothing.
+  - *Test:* set, put back, and put back after the daemon was killed. GitHub's machine has a mouse, so the question "is there one" gets a made-up answer. *By hand, before the code is written:* a computer without a mouse. Does the
+    pointer appear, does it stay when Mouse Keys goes off, does the number pad write numbers? Reports do not agree. **If it does not work, none of this is built,** and the window of the other computer says: "Its pointer may be
+    invisible, because it has no mouse. Plug one in, or turn on Mouse Keys there, in Settings, Accessibility."
+- **Caps Lock and Num Lock agree.** *Noticed:* Caps Lock is on at home and off there, so capitals come out the wrong way round. *How:* `enter` gets an optional `"locks": {"caps": bool, "num": bool}`. Before the first key the driven computer
+  taps a lock that differs. It says nothing back, and coming home changes nothing at home. Who does not know its locks leaves the field out: Wayland, and older versions. Num Lock is left out by a Mac, which has none. Told by: the state of the pointer on X11, the flags of an event on a Mac,
+  `GetKeyState` on Windows (19h2). Used by: Windows and X11; the Mac keeps its own count.
+  - *Test:* both locks, on and off, on both sides: 8 cases without Windows, one with it. *By hand:* the lights of a real keyboard.
+  - It touches three systems and the protocol. **If 19g3 grows beyond 400 lines, the locks become a PR of their own.**
 
 ### 6. Driving others (19h), and never losing the mouse
 
 **At home** there is no hook. Raw input tells of motion, and only motion; it works in the background (R3). At the edge the pointer stands still, and the step
 still says how hard somebody pushes (R3). So a hanging Weave cannot slow the mouse down at home, and no key is seen.
+If `GetCursorPos` does not say where the pointer is, nothing crosses.
 Each step wakes the thread, with a fast mouse 8000 times a second. So after a wake it reads all steps at once and then waits 8 ms. Limit in 19h2: **at most 2 % of one
 processor core** with 8000 steps a second, nothing while the mouse is still, and the daemon is only woken at an edge.
 
+**19h0: one core for "we hold the keyboard".** `mac_core.rs` decides for the Mac: when we take over, what is passed on, what is held back at the end, and when everything is given back because the daemon is silent. Windows needs
+the same. So before 19h1 these rules get a file of their own, `kvm/hold_core.rs`, that knows only "key down", "button up", "moved", "a sign of life" and the time.
+- *What people notice:* nothing.
+- *How:* written new from the rules in 04c and in this part, not moved (#59). `mac_core.rs` keeps the numbers of the Mac and translates. Two things may differ by system and are asked for once each: what happens to a
+  key from home when it is let go, and how long "leaving" lasts. About 350 lines, and about as many go.
+- *Test:* the tests of `mac_core.rs` stay as they are, word for word: they are the measure. Then `macos-tests`, and **on a real Mac by hand, before the merge:** cross and come back 20 times, a key held while crossing, killing the daemon.
+- *When to stop:* if the shared file needs a third difference, or more than 450 lines, both keep a core of their own, and 19h1 is as large as planned before (500). The risk is high, because the Mac works today. That is why it is one PR with nothing else in it.
+
+**Steps from before the crossing (19h2).** *Noticed otherwise:* the pointer jumps on the other computer, or comes home and leaves again at once. A fast mouse has more steps waiting when we decide to cross, and they were meant for
+the old place. *How:* when both hooks are in and the pointer is in the middle, the time is taken (`GetTickCount`). What the hooks report with an [earlier time](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-msllhookstruct) is not sent. The
+numbers start again at 0 after 49 days, so the difference is taken without looking at overflow. The same millisecond counts as new. Raw input that is read many steps at once has no time for each; so when coming home, what is waiting there is read and thrown away before the edge counts again. *Test:* in the pure part, with times before, equal, after and across the zero; in CI 200 steps are sent
+at once over the edge, and the first one there starts at the entry. *By hand:* a mouse with 1000 steps a second or more.
+
+**Clipboard at the crossing (19h2).** When the pointer leaves, `look_again` of 19e is called, before `enter` goes out. So what was copied a moment ago is there.
+
+**Swapped buttons (19h2).** The same rule as in 19g1: the meaning goes out. Whether the hook reports the button or its meaning is measured with `SwapMouseButton`, in the first test.
+
 **Keys held while crossing.** Ctrl is pressed at home, the pointer crosses, Ctrl is released: a hook that keeps this release leaves Ctrl pressed at home until somebody presses it again (R10). So
-19h1 takes the states of the Mac from [04c](04c-kvm-macos.md), with "leaving": at the crossing it reads which keys are held; the release of a key from home is passed on at home, too;
+19h1 takes the states that 19h0 has made common, with "leaving" of [04c](04c-kvm-macos.md): at the crossing it reads which keys are held; the release of a key from home is passed on at home, too;
 after coming home the releases of what was pressed while driving are still kept, until nothing is held or for 3 s. With a mouse button held nothing crosses.
 
 **While driving:** both hooks keep all input. The pointer goes to the middle of its screen, as on a Mac. A step is "where it would be" minus "where it is" (R1), so it feels
@@ -181,11 +330,15 @@ pixels, nearly transparent, stands under it and shows no pointer: it is gone, th
 | Windows throws out only the hook of the keyboard | typing would land in the program here. With keys it is the other way round: raw input hears a key **only if no hook kept it**. So while driving a key in raw input means: come home. Not counted: the release of a key from home, which our hook lets through and remembers; the code for "too many keys" and key 255, which are no real keys. Not tried: whether arrows with Num Lock, Print Screen, Pause or AltGr send such records past the hook. By hand, on a real keyboard, in 19h3. At most that one key lands here | R9, R10, both systems |
 | A window of the daemon itself is in front (the menu of the icon) | its own keyboard hook then hears nothing, as long as it listens to raw keys (R10). To close its menu properly, the daemon puts its hidden window in front, and that may stay in front afterwards. So the question is not "is the menu open?" but "is the program in front our own process?". If it is, nothing crosses. When its menu closes, the daemon gives the front back, else nothing would cross until somebody clicks elsewhere. Test in 19h3: open the menu, close it, and the pointer does cross. The window of Weave is another program and does no harm | R10 |
 | A program with more rights comes to the front | the hook is blind, so typing would go to the wrong place. Look before crossing, and at each change: come home. The news comes, also from there; raw input would not tell | R4, R9, R10 |
-| Lock, another desktop | `EVENT_SYSTEM_DESKTOPSWITCH`, for the lock also the news of the session: come home, let go of all keys. Both came at once | R9 |
+| Lock, another desktop | `EVENT_SYSTEM_DESKTOPSWITCH`, for the lock also the news of the session: come home, let go of all keys that are down on the other computer. Both came at once | R9 |
 | "Do you want to allow", sleep, other user | the same, and see part 11 | not tried, by hand |
 
 - The callback only takes one lock, decides in `windows_core.rs` and wakes the daemon. No log, no disk, no call into the shell.
-- On layouts with AltGr, Windows adds a left Ctrl that nobody pressed. It must not reach the other computer. Known from others, a test in 19h3.
+- On layouts with AltGr, Windows adds a left Ctrl that nobody pressed. It must not reach the other computer. Known from others, a test in 19h3. For the same reason no key combination of ours has Ctrl with Alt.
+- While the pointer is away, the wheel scrolls nothing here. The daemon does not raise its own priority.
+- 19h3, by hand, besides the table: "Do you want to allow" is answered with this computer's mouse, and then the pointer crosses again; an old black console in front, with capitals; a film that fills the screen, and the bar at the bottom does not
+  come up; one screen at 100 and one at 200 percent; sleep 20 times, and then mouse, keys and clipboard work; `powercfg /requests` does not name Weave.
+- 19h3, in CI: after 1000 crossings as many handles as before.
 - A mouse that reports places instead of steps (tablets, virtual machines, remote desktop) does not cross, as on X11.
 - All of this was seen with injected input. 19h3 begins by repeating it with a real mouse and keyboard, by hand.
 
@@ -197,11 +350,15 @@ All three programs say in their manifest that they know each screen's scale. The
 ### 8. Clipboard
 
 - **No polling.** Windows tells of each change. But one copy from PowerShell gave **three** messages (R1): the number of the clipboard is compared and the content read once.
-- **Reading can wait for the program that copied,** and that one may hang. So it runs in the blocking pool, one at a time. If another program holds the clipboard open: five
-  tries in 100 ms. This becomes part of the exceptions for the blocking pool.
+- **A second look at each crossing.** *Noticed otherwise:* something was copied, and the other computer pastes the one before. People of other programs report that the news sometimes does not come. *How:* when the pointer
+  comes or goes, [`GetClipboardSequenceNumber`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboardsequencenumber) is compared once more. It does not open the clipboard, so it costs nothing. 19e builds it and uses it when this
+  computer is driven; 19h2 uses it when this computer drives.
+- **Reading can wait for the program that copied,** and that one may hang. So it has a thread of its own, see part 4. If another program holds the clipboard open: five
+  tries in 100 ms, and once more after 1 s. A copy that could not be read is lost, never the listening.
+- **Our own content** is known by the owner (`GetClipboardOwner` is our window) and is not read. It needs no mark. What a clipboard program saves again is caught by the comparison that all systems have.
 - **Text:** `\r\n` there, `\n` on the wire, and the comparison against echoes uses the second form.
 - **Pictures:** the format `PNG` if it is there, else the bitmap that Windows always offers, made into PNG with the crate `png`. When we write: `PNG`, and a bitmap only when
-  a program asks for it. Before the daemon ends, Windows asks for what is still missing (`WM_RENDERALLFORMATS`). We answer it, else the bitmap is gone with the daemon. Written in safe Rust, because the picture comes from another device. The limits for size and pixels stay.
+  a program asks for it. Before the daemon ends, Windows asks for what is still missing (`WM_RENDERALLFORMATS`). We answer it, else the bitmap is gone with the daemon. Written in safe Rust, because the picture comes from another device. The limit for the size of the file stays; one for pixels is new.
 - **Secrets:** with `ExcludeClipboardContentFromMonitorProcessing`, or a zero in `CanIncludeInClipboardHistory` or `CanUploadToCloudClipboard`, nothing is sent, as on the other
   systems. The marks can be read (R1). Also the older `Clipboard Viewer Ignore`, which some password managers set.
 - **What we write is marked "not to the cloud",** so that Windows does not send text of another device to Microsoft. The history on this computer stays the user's choice.
@@ -220,6 +377,12 @@ All three programs say in their manifest that they know each screen's scale. The
   protected, and programs are checked. Disks without such marks (FAT) go without, with a line in the log.
 - **No way out of the folder.** Unix opens everything through the open folder. Windows has no simple call for that. Instead each folder on the way is opened, never through a link, and
   held so that nobody can rename or replace it until the work is done. A test tries exactly that swap.
+- **Files and a short break (19f3).** After each sleep all links are closed, also after one second (part 11). *Noticed today, on every system:* somebody sends ten files, the laptop sleeps for a moment; the file on its way
+  often arrives, because it has a connection of its own that nobody closes. But the next one finds no link, and **the rest of the ten fails** with "the device is not connected", although the link is back after about 2 s.
+  - *How:* before each next file, the sender (`target` in `send.rs`) and the receiver (`receive` in `mod.rs`) wait up to 8 s for the link of the same device. 8, because the first call comes after about 2 s, and because a
+    receiver gives up on a group of files after 10 s (`BATCH_GAP`), also in older versions. "Cancel" works meanwhile. A device that was removed is not waited for. The first file of a group does not wait.
+  - *Not in it:* going on in the middle of a file. If the connection of the file itself dies, that file fails, and nothing half stays behind.
+  - *Test:* three files, `end_links` during the first one; all three arrive, once each. The device stays away: after 8 s the message of today. *By hand:* ten large files, close the lid for a moment, and for two minutes.
 - Sending: the button and dropping on the window. An entry in Explorer's menu is under "Later".
 
 ### 10. The window, icon and pop-ups
@@ -236,16 +399,20 @@ All three programs say in their manifest that they know each screen's scale. The
 
 ### 11. Sleep, end, login
 
-- Before sleep: come home, let go of all keys. New laptops sleep in another way ("Modern Standby"). There ordinary programs may never hear of it, and what people report
+- Before sleep: come home, let go of all keys that we pressed. New laptops sleep in another way ("Modern Standby"). There ordinary programs may never hear of it, and what people report
   about it does not agree. So three things: we ask for the news (`PowerRegisterSuspendResumeNotification`, which needs no window, so it also comes without the icon); the lock, which mostly comes with sleep, brings the mouse home, too; and
   if both fail, the other computer lets go of all keys after 2 s without a word from us (04b). By hand, on such a laptop. After sleep each link is
-  closed, because it only looks alive, and then we announce again. Each device that was connected is also called alone, up to three times in about 75 s, until it is back (02e). This also cuts healthy links after a sleep of one second; they are back in about 2 s. What that does to files on their way
-  and to the pointer is looked at again in 19f and 19g. If the news does not come, a dead link ends by itself, only later.
-- End of the session and the installer: the hidden window hears it and the daemon ends as with `stop`, in at most 2 s. While no feature runs there is no window, and nothing to clean up.
+  closed, because it only looks alive, and then we announce again. Each device that was connected is also called alone, up to three times in about 75 s, until it is back (02e). This also cuts healthy links after a sleep of one second; they are back in about 2 s. If the news does not come, a dead link ends by itself, only later.
+- **What this does to a file on its way:** the one that is running goes on if its own connection has survived; the ones behind it fail. 19f3 repairs that, see part 9.
+- **What this does to the pointer:** the code that all systems share handles it, nothing is missing. If a link ends, the driving computer has its pointer back, and the driven one lets go of what was pressed. Nobody is driven again by
+  itself after waking. 19g2 and 19h2 have a test each with `end_links` during a session.
+- End of the session and the installer: the hidden window of the icon hears it and the daemon ends as with `stop`, in at most 2 s. With the icon off there is no such window: Windows ends the daemon, and the others notice that by the link.
 - **Login:** one value in `HKCU\…\CurrentVersion\Run`. It stands in Settings, Apps, Startup. If somebody turns it off there, Windows notes that in `Explorer\StartupApproved\Run`. Microsoft does not describe
   this place, so we only read it: then the switch in Weave is off, and turning it on says where to do it. We never write there. The uninstaller deletes the value (R8).
 - **The installer and an open window:** it runs `deskweave stop`, then asks the window to close with `taskkill`, which belongs to Windows, only for this user and without force. The
   window was gone after 39 ms, everything after 1.5 s (R11). With the daemon running this was not tried: the throwaway build did not start there without a variable. A test in 19i.
+- **19i, also in the test:** installing over an older version keeps settings, keys and paired devices, and the old and the new version still talk to each other. **Also on the page:** a network that Windows calls "public" blocks us; other firewalls; with a
+  VPN, enter the address; on a computer of an employer, ask first, as a protection program may raise an alarm; the rule of the firewall stays after removing; two programs of this kind at once fight for the mouse. **No release waits for a signature.**
 
 ## Features and budgets
 
@@ -253,7 +420,7 @@ All three programs say in their manifest that they know each screen's scale. The
 |---|---|
 | `mdns`, `clipboard` (with images), `files`, `kvm`, `icon` | yes |
 | `notifications` (of a phone) | list in the window, pop-ups without buttons |
-| `drag` | receiving from a Mac: with 19f and 19g. From Windows: 19j |
+| `drag` | receiving from a Mac: with 19f2 and 19g2. From Windows: 19j |
 | `kvm-portal` | does nothing, as on a Mac |
 
 A build without a feature has none of its code, calls or crates. The switches, the choice for each device and the policy work as they are.
@@ -270,7 +437,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | and with `files` for single files (19f1) | 2.18 MB, 163 KB more; private 1.4 MB, 8 MB with shared pages; 0 ms | 2.20 MB until the icon: the measured size, rounded up to the next 32 KiB |
 | a daemon that may receive files (19f1) | private 2.0 to 2.5 MB, 10.7 to 13.6 MB with shared pages; 0 ms; the higher values on ARM | private 2,304 KiB, 12,928 KiB with shared pages: the highest of the measurements on x64, where CI looks (2,064 and 11,700 KiB), plus 10 percent, rounded up to the next 128 KiB. Only shell32 knows where Downloads is, and it takes this memory. A daemon with files off does not load it and keeps its 2 MB. The registry would be lighter, but [Microsoft advises against it](https://devblogs.microsoft.com/oldnewthing/20031103-00/?p=41973), and the icon loads shell32 anyway |
 | with the icon, too (19d, measured without `files`) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | 2.29 MB with files, start at login and waking from sleep: these add 84 KB (2,101,248 bytes instead of 2,017,280), rounded up to the next 32 KiB; private 2.4 MB, 13 MB; with the icon off as before |
-| Everything | about 3.0 MB, a guess | 3.5 MB |
+| Everything | 2.7 to 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with its service (19c2) | 5.94 MB; private 6.9 MB, 25 MB with shared pages; 0 or 16 ms at rest | 6.3 MB; private 8 MB, 28 MB; 35 ms |
 | Window, from the start until it stands there | 27 to 73 ms, six starts, until Windows knows the window (R7); 57 and 74 ms with the start of the service (19c2) | 500 ms |
@@ -305,14 +472,15 @@ permission, so everything runs with high rights; a program with a lower label sh
 |---|---|
 | names, keys, core of the capture (also on Linux) | the warnings at the first start, the firewall, Smart App Control |
 | pipe: another user, a second daemon, a stolen name | real mouse, touchpad, fast mouse; does it feel right |
-| clipboard: text, picture, marks of secrets, a program that hangs | screens with different scale, plugged in and out |
+| clipboard: text, picture, marks of secrets, a program that hangs, news that does not come | screens with different scale, plugged in and out |
 | files: forbidden names, swap of a folder, mark of the web, full disk | lock, "Do you want to allow", sleep, change of user, remote desktop |
-| driven: each pixel, keys, wheel, a hand here takes over | after a real login: the icon is there once, the window stays closed; the icon at 100 to 200 percent; sleep 20 times, short and long, and all is connected again; log out, restart and shut down without being held up |
-| driving: cross, 150 times home, killed, hanging daemon, hanging thread, each hook gone, administrator in front, Ctrl held while crossing | AltGr and other layouts, arrows with Num Lock, Print Screen, Pause, a password manager, Office and Paint for pictures |
+| driven: each pixel, keys, wheel, swapped buttons, Shift of a hand here stays down, a refused step, a hand here takes over, the reason in `return` | after a real login: the icon is there once, the window stays closed; the icon at 100 to 200 percent; sleep 20 times, short and long, and all is connected again; log out, restart and shut down without being held up |
+| driving: cross, old steps stay here, 150 times home, killed, hanging daemon, hanging thread, each hook gone, administrator in front, Ctrl held while crossing | AltGr and other layouts, arrows with Num Lock, Print Screen, Pause, a password manager, Office and Paint for pictures |
 | icon: menu, clicks, Explorer killed, a thread that hangs or ends, end of the session, no icon left after quitting; the news after sleep; a pop-up, once "do not disturb" is off (seen in 19d2) | "Turn off" in the Task Manager and what the window says then |
 | installer: install; update and remove **while daemon and window run**; the login value is gone | Windows 10 |
+| a refused port 1716; several files over a short break (all systems) | a computer without a mouse; the lights of Caps Lock and Num Lock |
 
-By hand only from 19c on, with a double click, and with a list of few steps for each part.
+By hand only with a double click, and with a list of few steps for each part.
 
 | Job | Runs for | Minutes |
 |---|---|---|
@@ -338,7 +506,9 @@ By hand only from 19c on, with a double click, and with a list of few steps for 
 | **Virus scanners** may dislike a new, unsigned program that has a keyboard hook and starts at login | hooks only while driving helps. If one reports it: tell the maker, and say it on the page. Signing helps most |
 | **SignPath may say no** | then it stays unsigned, or the Store |
 | Games and full screen | some read the mouse in their own way or hold it. Scroll Lock keeps the pointer here. Injected places instead of steps may not turn the view in a game |
-| Is the mouse blocked only when an administrator's program is in front, or also when it lies under the pointer? | tried only with both. A try at the start of 19g |
+| Is the mouse blocked only when an administrator's program is in front, or also when it lies under the pointer? | tried only with both. In R12, at the start of 19g1 |
+| Does Windows swap injected buttons, too? Is the pointer visible with Mouse Keys, and what happens when it goes off? | only reports, and they do not agree about the second. R12 and a try by hand, before the code |
+| Windows sets port 1716 aside | only reports about blocks of ports. 19a3 makes it harmless for UDP |
 | How Windows names network adapters | `vEthernet (WSL (Hyper-V firewall))` and `vEthernet (nat)` were found, and `netif.rs` leaves both out. Other programs have names of their own |
 | Port 5353 beside Windows' own mDNS | works: Windows heard a Linux computer in each of 17 rounds (19a). But mDNS is sent through one adapter only, the one that Windows picks, by the same code as on Linux and Mac. A computer behind another adapter is found by the broadcasts, which go to all |
 | Dragging from Windows | the plan: our own window at the edge is asked by Windows what is dragged, only then. Whether the drag then ends without dropping has to be tried |
@@ -348,7 +518,7 @@ By hand only from 19c on, with a double click, and with a list of few steps for 
 ## Later
 
 Signing with SignPath; the Store (needs an MSIX, which also gives updates); pop-ups with buttons; "Send with Weave" in Explorer; dragging (19j); ARM (the small tries of R1 ran there unchanged); touchpad
-gestures; saying for sure that the firewall blocks us; `winget`; automatic updates (20).
+gestures; "stay here while a program fills the screen" and "lock all computers with Win+L", both as a choice; saying for sure that the firewall blocks us; `winget`; automatic updates (20).
 
 ## Tried
 
@@ -369,14 +539,14 @@ there the start menu lay over the windows of R9 and R10, so "more rights" and "o
 | R10 | 51446225564 | the same with three programs: our own window, an ordinary one, one with more rights; Ctrl held while crossing |
 | R11 | 51447308708 | removing once more, each step timed |
 
-**Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds,
+**Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds, a computer without a mouse, swapped buttons, ports that are set aside,
 a hook that Windows itself throws out (we took it away ourselves), all of it with a real mouse and keyboard.
 
 ## Sources
 
-- Input: [keyboard hook](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc), [mouse hook, time limit](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc), [`SendInput`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput), [raw input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input), [its header](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputheader), [events](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants), [how they arrive](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook)
+- Input: [keyboard hook](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc), [mouse hook, time limit](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc), [`SendInput`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput), [raw input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input), [its header](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputheader), [events](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants), [how they arrive](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook), [is there a mouse, are its buttons swapped](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetrics), [settings such as Mouse Keys](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow), [is a key down](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate), [state of the locks](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getkeystate)
 - Rights: [the question for permission](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works), [`uiAccess`](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview), [pipes](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights), [shared ports](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse), [session news](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change)
 - First start: [SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation), [Smart App Control](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions), [firewall](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules), [ways to publish](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/choose-distribution-path), [Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart), [free Store account](https://blogs.windows.com/windowsdeveloper/2025/09/10/free-developer-registration-for-individual-developers-on-microsoft-store/)
-- Clipboard and files: [formats and marks](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats), [owner](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata), [before the owner ends](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderallformats), [names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file), [long paths](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)
+- Clipboard and files: [formats and marks](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats), [owner](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata), [news](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-addclipboardformatlistener), [when a format is asked for](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderformat), [before the owner ends](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderallformats), [names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file), [long paths](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)
 - Sleep: [news](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registersuspendresumenotification), [Modern Standby](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/prepare-software-for-modern-standby), [reports that do not agree](https://learn.microsoft.com/en-us/answers/questions/48395/cannot-receive-wm-powerbroadcast-message-on-win10)
 - Rest: [`taskkill`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/taskkill), [stored builds](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching), [icon and pop-ups](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw), [start at login](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys), [network changes](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-notifyunicastipaddresschange), [Unix sockets in Rust](https://github.com/rust-lang/rust/pull/147335), [GitHub's machines](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
