@@ -8,7 +8,6 @@ mod common;
 
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,6 +15,7 @@ use std::time::{Duration, Instant};
 use common::desktop::{A_MOMENT, Desktop, During, PLASMA, ask_bus, connect, runtime};
 use common::panel::{ITEM, ITEM_PATH, MENU, MENU_PATH, Panel, WATCHER, text};
 use common::peer::*;
+use common::put_program::put_program;
 use common::watcher::Watcher;
 use common::{DAEMON_BIN, DaemonGuard, DaemonOptions, wait_until};
 use deskweave::packet::{self, Packet};
@@ -296,12 +296,11 @@ fn each_part_of_the_menu_can_be_asked_for() {
 fn with_window(desktop: &Desktop) -> (DaemonGuard, PathBuf) {
     let tmp = DaemonGuard::new_temp();
     let program = tmp.path().join("deskweaved");
-    fs::copy(DAEMON_BIN, &program).expect("copy");
+    put_program(&program, fs::read(DAEMON_BIN).expect("read"));
     let window = tmp.path().join("deskweave-ui");
     let script =
         "#!/bin/sh\necho start >> \"$0.log\"\nwhile [ -e \"$0.stay\" ]; do sleep 0.1; done\n";
-    fs::write(&window, script).expect("write");
-    fs::set_permissions(&window, fs::Permissions::from_mode(0o755)).expect("chmod");
+    put_program(&window, script);
     let options = DaemonOptions {
         program: Some(program),
         ..options(desktop)
