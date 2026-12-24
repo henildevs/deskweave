@@ -71,6 +71,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19d1** One menu for two systems | nothing new | `icon_view.rs` (out of `icon.rs`), `tray.rs` | none | 60 | 0 |
 | **19d2** Icon and pop-up | closing the window leaves an icon; logging out ends it cleanly | `windows_{thread,icon,start}.rs`, `tray.rs`, `features.rs` | `Shell_NotifyIconW`, a hidden window, `WM_ENDSESSION`, `CreateProcessW` | 800, tests 600 | 65 KB |
 | **19d3** Start at login | the switch works | `windows_login.rs`, `login.rs` | `RegSetKeyValueW`, `RegGetValueW` | 170, tests 100 | 2 KB |
+| **19d4** After sleep | all is connected again | `windows_netwatch.rs`, `netwatch.rs`, `devices.rs` | `PowerRegisterSuspendResumeNotification`, `QueryUnbiasedInterruptTime` | 100, tests 80 | 1 KB |
 | **19e** Clipboard | text and pictures both ways, secrets left out | `clipboard/{mod,windows}.rs` | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550 | 150 KB |
 | **19f1** Files | send and receive single files | `files/{disk,name}.rs`, `files/dir_windows.rs` begun | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
 | **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{dir_windows,folder,disk}.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 150 KB |
@@ -231,8 +232,11 @@ All three programs say in their manifest that they know each screen's scale. The
 ### 11. Sleep, end, login
 
 - Before sleep: come home, let go of all keys. New laptops sleep in another way ("Modern Standby"). There ordinary programs may never hear of it, and what people report
-  about it does not agree. So three things: we ask for the news (`RegisterSuspendResumeNotification`); the lock, which mostly comes with sleep, brings the mouse home, too; and
-  if both fail, the other computer lets go of all keys after 2 s without a word from us (04b). By hand, on such a laptop. After sleep: announce again, as after a change of the network.
+  about it does not agree. So three things: we ask for the news (`PowerRegisterSuspendResumeNotification`, which needs no window, so it also comes without the icon); the lock, which mostly comes with sleep, brings the mouse home, too; and
+  if both fail, the other computer lets go of all keys after 2 s without a word from us (04b). By hand, on such a laptop. After sleep each link is
+  closed, because it only looks alive, and then we announce again. Signs of it are that news, the same news to the hidden window, a new time on the clock, and a change of the
+  network. The first two are sure. After the others Windows is asked how long it has slept in all: it has one clock that goes on in sleep and one that does not. So setting
+  the time by hand closes nothing.
 - End of the session and the installer: the hidden window hears it and the daemon ends as with `stop`, in at most 2 s. While no feature runs there is no window, and nothing to clean up.
 - **Login:** one value in `HKCU\…\CurrentVersion\Run`. It stands in Settings, Apps, Startup. If somebody turns it off there, Windows notes that in `Explorer\StartupApproved\Run`. Microsoft does not describe
   this place, so we only read it: then the switch in Weave is off, and turning it on says where to do it. We never write there. The uninstaller deletes the value (R8).
@@ -297,9 +301,9 @@ permission, so everything runs with high rights; a program with a lower label sh
 | pipe: another user, a second daemon, a stolen name | real mouse, touchpad, fast mouse; does it feel right |
 | clipboard: text, picture, marks of secrets, a program that hangs | screens with different scale, plugged in and out |
 | files: forbidden names, swap of a folder, mark of the web, full disk | lock, "Do you want to allow", sleep, change of user, remote desktop |
-| driven: each pixel, keys, wheel, a hand here takes over | after a real login: the icon is there once, the window stays closed; the icon at 100 to 200 percent; log out, restart and shut down without being held up |
+| driven: each pixel, keys, wheel, a hand here takes over | after a real login: the icon is there once, the window stays closed; the icon at 100 to 200 percent; sleep 20 times, short and long, and all is connected again; log out, restart and shut down without being held up |
 | driving: cross, 150 times home, killed, hanging daemon, hanging thread, each hook gone, administrator in front, Ctrl held while crossing | AltGr and other layouts, arrows with Num Lock, Print Screen, Pause, a password manager, Office and Paint for pictures |
-| icon: menu, clicks, Explorer killed, a thread that hangs or ends, end of the session, no icon left after quitting; a pop-up, once "do not disturb" is off (seen in 19d2) | "Turn off" in the Task Manager and what the window says then |
+| icon: menu, clicks, Explorer killed, a thread that hangs or ends, end of the session, no icon left after quitting; the news after sleep; a pop-up, once "do not disturb" is off (seen in 19d2) | "Turn off" in the Task Manager and what the window says then |
 | installer: install; update and remove **while daemon and window run**; the login value is gone | Windows 10 |
 
 By hand only from 19c on, with a double click, and with a list of few steps for each part.

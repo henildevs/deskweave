@@ -477,10 +477,13 @@ async fn serve(
 
     {
         let app_watch = Rc::clone(&app);
-        tokio::task::spawn_local(netwatch::watch(initial_key_set, move |new_adapters| {
+        tokio::task::spawn_local(netwatch::watch(initial_key_set, move |adapters, slept| {
             let app_inner = Rc::clone(&app_watch);
             async move {
-                *app_inner.adapters.borrow_mut() = new_adapters;
+                *app_inner.adapters.borrow_mut() = adapters;
+                if slept {
+                    app_inner.link_ctx.registry.borrow_mut().end_links();
+                }
                 (app_inner.link_ctx.registry.borrow().changes).mark(changes::SETTINGS);
                 let targets = current_targets(&app_inner);
                 if !targets.is_empty() {

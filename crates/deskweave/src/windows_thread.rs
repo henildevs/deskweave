@@ -34,13 +34,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu,
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
     EndMenu, GetForegroundWindow, GetMessageW, GetSystemMetrics, HICON, LR_DEFAULTCOLOR, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SM_MENUDROPALIGNMENT, SYSTEM_METRICS_INDEX,
-    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN,
-    TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WNDCLASSW,
+    MF_SEPARATOR, MF_STRING, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SM_MENUDROPALIGNMENT,
+    SYSTEM_METRICS_INDEX, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
+    WM_ENDSESSION, WM_POWERBROADCAST, WM_TIMECHANGE, WNDCLASSW,
 };
 
 use crate::icon_view::{Item, OPEN, State, draw};
+use crate::netwatch::perhaps_woken;
 use crate::packet::is_harmful;
 
 /// From the daemon: there is a new [`Look`].
@@ -273,6 +275,9 @@ impl Here {
                     thread::sleep(TIME_TO_END);
                 }
             }
+            // One more way to hear of the end of sleep. Twice does no harm.
+            WM_POWERBROADCAST if wparam as u32 == PBT_APMRESUMEAUTOMATIC => perhaps_woken(true),
+            WM_TIMECHANGE => perhaps_woken(false),
             new if new == self.new_panel => {
                 self.is_added.set(false);
                 self.show(window);

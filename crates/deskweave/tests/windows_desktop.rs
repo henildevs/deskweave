@@ -31,9 +31,9 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetMenuItemCount, GetMenuStringW, GetWindowTextW, GetWindowThreadProcessId,
-    HMENU, IsWindowVisible, MF_BYPOSITION, MN_GETHMENU, PostMessageW, PostThreadMessageW,
-    SMTO_NORMAL, SendMessageTimeoutW, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_KEYDOWN,
-    WM_QUERYENDSESSION, WM_QUIT,
+    HMENU, IsWindowVisible, MF_BYPOSITION, MN_GETHMENU, PBT_APMRESUMEAUTOMATIC, PostMessageW,
+    PostThreadMessageW, SMTO_NORMAL, SendMessageTimeoutW, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
+    WM_ENDSESSION, WM_KEYDOWN, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT, WM_TIMECHANGE,
 };
 
 const OFF: &str = "Turn off for now";
@@ -304,6 +304,32 @@ fn who_asks_it_to_close_gets_a_clean_end() {
         assert_eq!(code, Some(0));
         assert!(took < AT_THE_END, "{took:?}");
     }
+}
+
+/// Nobody can send a computer of CI to sleep. So the test says what Windows says after it.
+#[test]
+fn after_sleep_the_connections_are_made_anew() {
+    let _desk = desk();
+    let daemon = start();
+    let mut peer = RawLinkPeer::connect_and_pair(&daemon, &"b".repeat(32), "Desk");
+    let window = hidden(&daemon);
+    // A new time on the clock is no sleep. The daemon looks after two quiet seconds, and says so.
+    post(window, WM_TIMECHANGE, 0, 0);
+    daemon.wait_for_log("network event did not change adapter set");
+    assert!(!peer.is_closed());
+    post(
+        window,
+        WM_POWERBROADCAST,
+        PBT_APMRESUMEAUTOMATIC as WPARAM,
+        0,
+    );
+    wait_until("the old link is closed", || peer.is_closed());
+    peer.connect_again(&daemon);
+    let status = daemon.run_cli(&["devices"]);
+    assert!(
+        String::from_utf8_lossy(&status.stdout).contains("Desk"),
+        "{status:?}"
+    );
 }
 
 /// The thread of a window that stands still until this goes.
