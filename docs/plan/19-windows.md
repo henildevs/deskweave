@@ -78,6 +78,8 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19i** Installer and release | a double click installs, updates and removes it | `packaging/windows.nsi`, `scripts/try-windows.ps1`, `release.yml`, `release.py`, `install.md` | none | 400 | 0 |
 | **19j** Dragging files over the edge | later, after the first Windows release; begins with a try, like 07c | `kvm/windows_drag.rs` | `RegisterDragDrop` | 450 | 20 KB |
 
+**19a is two PRs:** 19a1 the control pipe with its tests, 19a2 the daemon and all the rest.
+
 **Order.** 19a, 19b, then 19c, so that everything after it can be tried without a terminal. 19f can be written beside 19d; 19e needs the hidden window of
 19d. 19g to 19h3 one after the other. The first Windows release follows 19i.
 

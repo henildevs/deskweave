@@ -1303,6 +1303,10 @@ mod tests {
             desk.sends(None, &[button(LEFT, 1)]);
             let early = tokio::time::timeout(3 * QUIET, c.next()).await;
             assert!(early.is_err(), "{early:?}");
+            let Mode::Repairing(repair) = &mut c.mode else {
+                panic!("{:?}", c.mode);
+            };
+            repair.until += Duration::from_secs(3600); // So only this can end it:
             desk.stops();
             assert_eq!(soon(c.next()).await, Captured::GiveRelease(LEFT));
         });

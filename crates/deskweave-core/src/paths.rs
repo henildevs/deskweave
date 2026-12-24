@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathError {
@@ -13,9 +13,13 @@ pub enum PathError {
 impl fmt::Display for PathError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(windows)]
+            _ => f.write_str("no folder for the data of programs: LOCALAPPDATA is not set"),
+            #[cfg(not(windows))]
             PathError::NoRuntimeDir => f.write_str(
                 "no runtime folder: set XDG_RUNTIME_DIR (Linux) or TMPDIR (macOS), or DESKWEAVE_RUNTIME_DIR",
             ),
+            #[cfg(not(windows))]
             PathError::NoHome => f.write_str(
                 "no home folder: set HOME, or DESKWEAVE_CONFIG_DIR and DESKWEAVE_DATA_DIR",
             ),
@@ -33,6 +37,12 @@ fn non_empty_env(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(val))
 }
 
+/// The one folder on Windows, for keys and settings.
+#[cfg(windows)]
+fn local_folder() -> Option<PathBuf> {
+    Some(non_empty_env("LOCALAPPDATA")?.join("deskweave"))
+}
+
 pub fn runtime_dir() -> Result<PathBuf, PathError> {
     if let Some(dir) = non_empty_env("DESKWEAVE_RUNTIME_DIR") {
         return Ok(dir);
@@ -46,6 +56,11 @@ pub fn runtime_dir() -> Result<PathBuf, PathError> {
     #[cfg(target_os = "macos")]
     if let Some(tmp) = non_empty_env("TMPDIR") {
         return Ok(tmp.join("deskweave"));
+    }
+
+    #[cfg(windows)]
+    if let Some(folder) = local_folder() {
+        return Ok(folder);
     }
 
     Err(PathError::NoRuntimeDir)
@@ -74,6 +89,11 @@ pub fn config_dir() -> Result<PathBuf, PathError> {
             .join("deskweave"));
     }
 
+    #[cfg(windows)]
+    if let Some(folder) = local_folder() {
+        return Ok(folder);
+    }
+
     Err(PathError::NoHome)
 }
 
@@ -100,11 +120,29 @@ pub fn data_dir() -> Result<PathBuf, PathError> {
             .join("deskweave"));
     }
 
+    #[cfg(windows)]
+    if let Some(folder) = local_folder() {
+        return Ok(folder);
+    }
+
     Err(PathError::NoHome)
 }
 
 pub fn socket_path() -> Result<PathBuf, PathError> {
-    Ok(runtime_dir()?.join("ctl.sock"))
+    Ok(socket_in(&runtime_dir()?))
+}
+
+#[cfg(not(windows))]
+pub fn socket_in(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("ctl.sock")
+}
+
+/// No file: the pipes have a place of their own.
+#[cfg(windows)]
+pub fn socket_in(runtime_dir: &Path) -> PathBuf {
+    let usual = local_folder();
+    // A program always may ask who runs it. Without an answer there is no pipe with this name.
+    crate::pipe::path(runtime_dir, usual.as_deref()).unwrap_or_default()
 }
 
 /// On a Mac: a disk image or another disk, which may be missing at the next login, or the place where macOS
@@ -127,6 +165,36 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn one_folder_and_a_pipe_for_each_user() {
+        let names = ["DESKWEAVE_RUNTIME_DIR", "LOCALAPPDATA"];
+        let before = names.map(std::env::var_os);
+        let pipe = format!(r"\\.\pipe\deskweave-{}", crate::pipe::user().expect("user"));
+        // SAFETY: On Windows no other unit test in deskweave-core reads or changes these.
+        unsafe {
+            std::env::remove_var(names[0]);
+            std::env::set_var(names[1], r"C:\Local");
+            let folder = Ok(PathBuf::from(r"C:\Local\deskweave"));
+            assert_eq!(runtime_dir(), folder);
+            assert_eq!((config_dir(), data_dir()), (folder.clone(), folder));
+            assert_eq!(socket_path(), Ok(PathBuf::from(&pipe)));
+
+            std::env::set_var(names[0], r"C:\one test");
+            let own = PathBuf::from(format!("{pipe}-C__one_test"));
+            assert_eq!(socket_path(), Ok(own));
+
+            std::env::remove_var(names[0]);
+            std::env::set_var(names[1], "");
+            let error = socket_path().expect_err("no folder").to_string();
+            assert!(error.contains("LOCALAPPDATA"), "{error}");
+        }
+        for (name, value) in names.into_iter().zip(before) {
+            restore_env(name, value);
+        }
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn runtime_dir_respects_env() {
         let orig_dw = std::env::var_os("DESKWEAVE_RUNTIME_DIR");
