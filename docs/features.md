@@ -191,7 +191,7 @@ that both have Weave, in a version that knows folders. KDE Connect cannot take f
 the command says so, and nothing is sent. The window has no "Send a folder" there. Choose the files in it instead.
 
 - It arrives complete or not at all. If something breaks off, nothing of it is left on the other side.
-- **Not sent:** links, pipes and devices in the folder, and what goes away meanwhile. At the end you see
+- **Not sent:** links (on Windows also junctions), pipes and devices in the folder, and what goes away meanwhile. At the end you see
   `sent Photos, 3 items were not sent`. If a file or folder in it may not be read, all of it ends, and the
   message names it.
 - **What gets lost:** programs and scripts lose the right to run, as every received file does. So a program
@@ -200,6 +200,9 @@ the command says so, and nothing is sent. The window has no "Send a folder" ther
 - Characters that some disks refuse (`:`, `?`, `*`, `"`, `<`, `>`, `|` and `\`) become `_`, dots and spaces at
   the end of a name go away, and a very long name is cut. If two names are the same after that, the second
   one gets a number.
+- On Windows the names are changed as for single files, except that `.local` at the end of a name stays: `.env.local`
+  belongs to the folder. Files of OneDrive or another cloud drive that are not on your computer are downloaded for
+  sending, as if you copied them. If that is not possible, the folder is not sent, and the message names the file.
 - At most 1 000 000 files and folders, 32 folders in each other and 16 TiB.
 - **Open only what you trust.** A project folder brings its `.git` with it, and git runs commands that stand
   in the configuration there. It is like an archive that you unpack.
