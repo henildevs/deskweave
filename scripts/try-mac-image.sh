@@ -57,6 +57,7 @@ volume=$(sed -n 's,.*<string>\(/Volumes/.*\)</string>.*,\1,p' "$tmp/attached")
 [ "$(readlink "$volume/Applications")" = /Applications ] || no "no way to Applications in the image"
 apps=("$volume"/*.app)
 [ ${#apps[@]} = 1 ] && [ -d "${apps[0]}" ] || no "not one app in the image"
+python3 "$(dirname "$0")/../packaging/mac-image/layout.py" check "$volume" || no "the image would open without its look"
 
 # RELEASED=true: signed with our certificate. By its fingerprint macOS knows each version as the same app, so it never
 # changes. All else is signed "ad hoc".
