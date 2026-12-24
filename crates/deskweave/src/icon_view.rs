@@ -415,7 +415,8 @@ pub fn draw(state: State, side: usize) -> Vec<u8> {
 fn fill(shapes: &[Vec<(f32, f32)>], side: usize) -> Vec<u8> {
     const STEPS: usize = 8;
     let mut covered = vec![0.0; side * side];
-    let mut cuts = Vec::new();
+    // Kept in order while it fills: the sorting of the library would make the program 7 KB larger.
+    let mut cuts: Vec<f32> = Vec::new();
     for step in 0..side * STEPS {
         let y = (step as f32 + 0.5) / STEPS as f32;
         let row = &mut covered[step / STEPS * side..][..side];
@@ -424,10 +425,11 @@ fn fill(shapes: &[Vec<(f32, f32)>], side: usize) -> Vec<u8> {
             for (i, &(x, from)) in shape.iter().enumerate() {
                 let (end, to) = shape[(i + 1) % shape.len()];
                 if (from <= y) != (to <= y) {
-                    cuts.push(x + (y - from) * (end - x) / (to - from));
+                    let cut = x + (y - from) * (end - x) / (to - from);
+                    let at = cuts.partition_point(|&other| other < cut);
+                    cuts.insert(at, cut);
                 }
             }
-            cuts.sort_unstable_by(f32::total_cmp);
             for &[from, to] in cuts.as_chunks().0 {
                 let first = from as usize;
                 for (i, pixel) in row[first..to.ceil() as usize].iter_mut().enumerate() {
