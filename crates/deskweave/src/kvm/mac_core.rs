@@ -976,4 +976,40 @@ mod tests {
         core.event(&pressed(KEY_UP, LETTER), Instant::now());
         assert_eq!(said(&mut core), [typed(30, false)]);
     }
+
+    #[test]
+    fn a_daemon_that_hangs_does_not_keep_the_keyboard_of_somebody_who_types_on() {
+        let start = Instant::now();
+        let mut core = driving();
+        let home_after = |ms| {
+            let now = start + Duration::from_millis(ms);
+            core.event(&pressed(KEY_DOWN, LETTER), now).home.is_some()
+        };
+        // The oldest that waits counts, not the newest.
+        let is_home = [0, 700, 1500, 1501].map(home_after);
+        assert_eq!(is_home, [false, false, false, true]);
+    }
+
+    #[test]
+    fn leaving_twice_does_not_take_longer() {
+        let now = Instant::now();
+        let mut core = driving();
+        core.event(&pressed(KEY_DOWN, LETTER), now);
+        assert!(core.leave(now));
+        assert!(!core.leave(now + Duration::from_secs(2)));
+        assert!(core.has_left(now + RELEASE_WAIT));
+    }
+
+    #[test]
+    fn a_click_stays_between_the_steps_before_and_after_it() {
+        let now = Instant::now();
+        let mut core = driving();
+        let step = moved(500.0, 250.0, (2, 0));
+        for input in [step, pressed(LEFT_DOWN, 0), step] {
+            core.event(&input, now);
+        }
+        let motion = Captured::Motion { dx: 2.0, dy: 0.0 };
+        let told = said(&mut core);
+        assert!(matches!(&told[..], [a, Captured::Event(_), b] if *a == motion && *b == motion));
+    }
 }
