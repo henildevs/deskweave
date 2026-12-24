@@ -34,7 +34,7 @@ Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
 |---|---|---|---|
 | `deskweaved` | `crates/deskweave` | Always, started at login | Network, pairing, input, clipboard, files, notifications, phone link, tray icon |
 | `deskweave` | `crates/deskweave` | When run | Command-line control. Talks to the daemon over the control socket. |
-| `deskweave-ui` | `crates/deskweave-ui` | Only while the window is open | Slint UI, always built by itself (`-p deskweave-ui`). Exits when the window closes. It does not talk to the daemon yet (plan 06). |
+| `deskweave-ui` | `crates/deskweave-ui` | Only while the window is open | Slint UI, always built by itself (`-p deskweave-ui`). Exits when the window closes. Talks to the daemon over the control socket. |
 | `deskweave-media` | `crates/deskweave-media` (later) | Only during a screen, audio or phone-view session | Capture, codecs, WebRTC, rendering. One process per session. |
 
 Rules:
@@ -151,6 +151,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   4. macOS, while a drag pushes at an edge that files may cross: one job in the same pool asks what
      is dragged and ends the drag, for 1.3 s at most, unless macOS itself does not answer. Then no other
      one is asked. Whether the files may be sent is asked as in 3 (plan 07c).
+  5. Windows, from plan 19 on: `windows` (a hidden window for news of the clipboard, icon, session and screens) and `input` (hooks,
+     only while a neighbour is open or this computer is driven). Both sleep; why they are two stands in plan 19, part 4.
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread. The blocking
@@ -208,8 +210,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   Messages of the input crates that can hold typed keys are always left out. `WAYLAND_DEBUG=1` is a
   switch of the Wayland library itself, and it does show typed keys: never set it for `deskweaved`.
 - **Serialisation:** `serde` and `serde_json` only. Config files are JSON.
-- **Errors:** plain enums with `std::fmt::Display` and `std::error::Error`. No `anyhow` or
-  `thiserror`.
+- **Errors:** `Refusal` or `Reason` for what a person will read, a plain enum where the code decides by it, `String` only
+  for what goes to the log. No `anyhow` or `thiserror`.
 - Any new dependency must appear in the plan of the task that adds it, with its exact version
   and features.
 
@@ -237,11 +239,11 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 
 ## 7. Files and folders
 
-| | Linux | macOS |
-|---|---|---|
-| Config | `$XDG_CONFIG_HOME/deskweave`, else `~/.config/deskweave` | `~/Library/Application Support/deskweave` |
-| Data (keys, trust) | `$XDG_DATA_HOME/deskweave`, else `~/.local/share/deskweave` | `~/Library/Application Support/deskweave` |
-| Runtime (socket) | `$XDG_RUNTIME_DIR/deskweave` (must be set) | `$TMPDIR/deskweave` |
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Config | `$XDG_CONFIG_HOME/deskweave`, else `~/.config/deskweave` | `~/Library/Application Support/deskweave` | `%LOCALAPPDATA%\deskweave` |
+| Data (keys, trust) | `$XDG_DATA_HOME/deskweave`, else `~/.local/share/deskweave` | `~/Library/Application Support/deskweave` | `%LOCALAPPDATA%\deskweave` |
+| Runtime (socket) | `$XDG_RUNTIME_DIR/deskweave` (must be set) | `$TMPDIR/deskweave` | the pipe `\\.\pipe\deskweave-<SID of the user>` |
 
 `DESKWEAVE_CONFIG_DIR`, `DESKWEAVE_DATA_DIR` and `DESKWEAVE_RUNTIME_DIR` override each folder.
 Tests always set all three. Paths are worked out by hand in `deskweave-core::paths`; no `dirs`

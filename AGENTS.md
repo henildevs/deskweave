@@ -18,9 +18,10 @@ something") instead of deciding.
 - Read the TwinDesk files the plan lists before you write code. They show the behaviour users
   expect, including edge cases that the plan summarises.
 - Always use the pinned commit in `docs/twindesk-reference.md`. Never read TwinDesk `main`.
-- **Port the tests.** Each plan lists TwinDesk test files. For every test case in them (every
-  `assert`, block or `test(...)`), either write an equivalent Rust test, or mark it not
-  applicable with a one-line reason. Put the full mapping in the PR body (see the template).
+- **Cover the same cases.** Each plan lists TwinDesk test files. They say which cases matter. For every case
+  in them (every `assert`, block or `test(...)`), write a test of your own that would notice the same mistake, or
+  mark it not applicable with a one-line reason. Do not translate the test. Put the full list in the PR body
+  (see the template).
 - **Write your own code.** Take from TwinDesk what a feature does: behaviour, edge cases, limits. Do
   not copy, translate or reword its code, comments or tables, and design the structure yourself.
   Take key codes, formats and protocols from their official documents. The project must become free
@@ -30,7 +31,29 @@ something") instead of deciding.
   `// Derived from TwinDesk (GPL-3.0-only) @ <short sha>: <path>[, <path>]`
   Never remove such a line without a rewrite.
 - Copy no code from other GPL projects, and add no dependency under the GPL.
+- **Learn how mature programs do it.** Before a hard part, somebody who does not write our code reads how others solve it, and
+  notes the method in our own words, with the project and its licence: no code, no names, no comments, no tables. The author
+  gets these notes and not the source. Take the method only if it is better than ours, and light.
 - TwinDesk features the plan does not ask for are out of scope, however easy they look.
+
+## Patterns to copy
+
+Look here before you invent something. If it is already there, use it.
+
+1. **One table, one gate:** a row for each feature in `features.rs`, and `Features::allows` is the only question about rights.
+2. **Rules without the system:** `kvm/crossing.rs`, `receiver.rs`, `drive.rs`, `carry.rs` get the time passed in and call no
+   system, so every computer can test them. What talks to the system stays thin.
+3. **An enum of systems, with one that only records**, for tests: `Backend` in `kvm/mod.rs`, `Capture` in `kvm/capture.rs`.
+4. **One task owns the state:** `kvm/service.rs`.
+5. **One way to change rights:** `change_rights` in `app.rs`.
+6. **Errors:** `Refusal` or `Reason` for what a person will read: a word for the program and a sentence for the person. An
+   enum where the code decides by it. `String` only for what goes to the log.
+7. **The window first reads, then decides, then draws:** `answers.rs`, `state.rs`, then the drawing.
+8. **A limit is a named constant**, with its reason beside it.
+9. **A new answer of the daemon is a struct** in `deskweave-core/src/ipc.rs`, like `Status`, and not a loose `json!`.
+
+A new feature touches: `Cargo.toml`, `features.rs`, `packet.rs`, `identity.rs`, `devices.rs`, `daemon.rs`, `lib.rs`, the command,
+the window, `docs/features.md`, `docs/architecture.md` and `CHANGELOG.md`.
 
 ## Hard rules
 
@@ -63,10 +86,9 @@ something") instead of deciding.
 
 ## When the plan does not cover something
 
-Do not guess. Implement everything else, then list the problem under **Questions for the
-architect** in the PR body: what you hit, the options you see, and what you did for now (only
-the most conservative option, or nothing). Mark the spot in code with
-`// PLAN-QUESTION: <short text>`. The architect answers in the review and may update the plan.
+Do not guess. Implement everything else, then list the problem under **Different from the plan** in the PR body: what you
+hit, the options you see, and what you did for now (only the most conservative option, or nothing). The architect answers
+in the review and may update the plan.
 
 ## Branches, commits and pull requests
 
