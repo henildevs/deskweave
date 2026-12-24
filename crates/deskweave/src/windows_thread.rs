@@ -385,8 +385,8 @@ impl Here {
 
     /// Until something is chosen, or it is closed. Meanwhile `on_message` still hears everything.
     fn show_menu(&self, window: HWND, (x, y): (i16, i16)) {
-        // Windows says Enter twice. A second menu does not open, but at its end the keyboard would go back to the
-        // panel, away from the first.
+        // Windows says Enter twice. It refuses a second menu, but then the panel would be told to take the keyboard
+        // back, although the first is still open.
         if self.has_menu.replace(true) {
             return;
         }

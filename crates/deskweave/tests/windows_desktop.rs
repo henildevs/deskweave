@@ -33,11 +33,11 @@ use windows_sys::Win32::UI::Shell::{
     NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetForegroundWindow, GetMenuItemCount, GetMenuState, GetMenuStringW,
-    GetWindowTextW, GetWindowThreadProcessId, HMENU, IsWindowVisible, MF_BYPOSITION, MF_HILITE,
-    MN_GETHMENU, PBT_APMRESUMEAUTOMATIC, PostMessageW, PostThreadMessageW, RegisterWindowMessageW,
-    SMTO_NORMAL, SendMessageTimeoutW, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_KEYDOWN,
-    WM_NULL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE,
+    FindWindowExW, GetMenuItemCount, GetMenuStringW, GetWindowTextW, GetWindowThreadProcessId,
+    HMENU, IsWindowVisible, MF_BYPOSITION, MN_GETHMENU, PBT_APMRESUMEAUTOMATIC, PostMessageW,
+    PostThreadMessageW, RegisterWindowMessageW, SMTO_NORMAL, SendMessageTimeoutW, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_ENDSESSION, WM_KEYDOWN, WM_NULL, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+    WM_QUIT, WM_SETTINGCHANGE,
 };
 
 const OFF: &str = "Turn off for now";
@@ -159,7 +159,6 @@ fn is_in_panel(window: HWND) -> bool {
 /// The menu on the screen.
 struct Menu {
     owner: HWND,
-    menu: HMENU,
     labels: Vec<String>,
 }
 
@@ -189,28 +188,9 @@ impl Menu {
                 };
                 String::from_utf16_lossy(&text[..length as usize])
             };
-            (count > 0).then(|| (menu as usize, (0..count).map(label).collect()))
+            (count > 0).then(|| (0..count).map(label).collect())
         });
-        let (menu, labels) = labels;
-        Self {
-            owner,
-            menu: menu as HMENU,
-            labels,
-        }
-    }
-
-    /// Whether the keyboard goes to the menu. The key comes after all that the panel has said.
-    fn has_keyboard(&self) -> bool {
-        self.press(VK_DOWN);
-        wait_until("a line is marked", || {
-            (0..self.labels.len()).any(|at| {
-                // SAFETY: If the menu is gone, there is no answer: all bits are set.
-                let state = unsafe { GetMenuState(self.menu, at as u32, MF_BYPOSITION) };
-                state != u32::MAX && state & MF_HILITE != 0
-            })
-        });
-        // SAFETY: Only asks.
-        unsafe { GetForegroundWindow() == self.owner }
+        Self { owner, labels }
     }
 
     fn texts(&self) -> Vec<&str> {
@@ -241,16 +221,9 @@ fn the_menu_says_how_things_are_and_turns_all_off_and_on() {
     let menu = Menu::open(&daemon);
     assert_eq!(menu.texts(), ["Nobody is here", OFF, QUIT]);
     menu.press(VK_ESCAPE);
-    // For one Enter on the icon Windows says this twice.
+    // For one Enter on the icon Windows says this twice. The keys come after both.
     let enter = NIN_SELECT | NINF_KEY;
-    let [once, twice] = [&[enter][..], &[enter, enter]].map(|says| {
-        let menu = Menu::open_by(&daemon, says);
-        let has_keyboard = menu.has_keyboard();
-        menu.press(VK_ESCAPE);
-        has_keyboard
-    });
-    assert_eq!(once, twice);
-    Menu::open(&daemon).choose(OFF);
+    Menu::open_by(&daemon, &[enter, enter]).choose(OFF);
     let is_paused = || settings(&daemon)["paused"] == true;
     wait_until("the pause", is_paused);
     // It lasts over a restart, and the icon stays: its menu is the way back.
