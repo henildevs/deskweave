@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux/clip.js
 
-use std::cell::{Cell, RefCell};
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
-use log::{debug, warn};
+use log::debug;
+#[cfg(not(windows))]
+use log::warn;
 use ring::digest;
 use serde_json::{Value, json};
 use tokio::task::{AbortHandle, JoinSet};
@@ -16,10 +21,14 @@ use crate::identity::DEFAULT_MAX_IMAGE_MB;
 use crate::packet::{self, Packet};
 
 pub mod controller;
+#[cfg(any(windows, test))]
+mod dib;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(windows)]
+pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
@@ -31,8 +40,8 @@ const MAX_SHOWN_CHARS: usize = 500;
 const SAVED_AGAIN: Duration = Duration::from_secs(2);
 pub const PNG_SIGNATURE: &[u8; 8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// Shared single-thread image config `(enabled, max_image_bytes)` read by platform backends.
-pub type SharedImageConfig = Rc<Cell<(bool, usize)>>;
+/// The largest image that the backends read, in bytes, and 0 for none. On Windows another thread reads this.
+pub type SharedImageConfig = Arc<AtomicUsize>;
 
 /// Running tasks that end together when the feature is turned off. The set keeps the ones that
 /// are done, small as they are then, until the next one starts.
@@ -513,12 +522,13 @@ impl Sync {
             debug!("clipboard: ignoring incoming packet (sync off)");
             return None;
         }
+        let content = one_letter_ends_a_line(content);
         self.copies = self.copies.wrapping_add(1); // also a known text: it is newer than an image on its way
-        if self.last.as_deref() == Some(content) && self.last_image.is_none() {
+        if self.last.as_deref() == Some(&*content) && self.last_image.is_none() {
             return None;
         }
-        self.set_last_text(content.to_owned(), Some(Instant::now()));
-        Some(content.to_owned())
+        self.set_last_text(content.to_string(), Some(Instant::now()));
+        Some(content.into_owned())
     }
 
     /// Process an incoming `kdeconnect.clipboard.connect` packet.
@@ -534,7 +544,7 @@ impl Sync {
             return None;
         }
         // Weave 0.1.0 sends its last text at each new link, also after an image, and with its time.
-        if self.last.as_deref() == Some(content) {
+        if self.last.as_deref() == Some(&*one_letter_ends_a_line(content)) {
             return None;
         }
         self.on_remote(content)
@@ -549,6 +559,15 @@ impl Sync {
         self.last
             .as_ref()
             .map(|text| Packet::clipboard_connect(text, self.last_text_ms))
+    }
+}
+
+/// Another Windows computer may send two letters for the end of a line. What is copied here again has
+/// one, and would go back as something new.
+fn one_letter_ends_a_line(content: &str) -> Cow<'_, str> {
+    match cfg!(windows) {
+        true => content.replace("\r\n", "\n").into(),
+        false => content.into(),
     }
 }
 
@@ -614,6 +633,8 @@ pub enum Backend {
     Wayland(Box<wayland::WaylandBackend>),
     #[cfg(target_os = "macos")]
     Macos(macos::MacosBackend),
+    #[cfg(windows)]
+    Windows(windows::WindowsBackend),
     None {
         reason: String,
     },
@@ -626,15 +647,17 @@ impl Backend {
         }
     }
 
-    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     pub fn open(image_cfg: SharedImageConfig, writes: Tasks) -> Self {
+        // On Linux the tests take away the display. A Mac and Windows have only one clipboard, and it belongs
+        // to whoever runs them.
+        #[cfg(not(target_os = "linux"))]
+        if std::env::var_os("DESKWEAVE_TEST_NO_CLIPBOARD").is_some() {
+            return Self::none("in a test");
+        }
+
         #[cfg(target_os = "macos")]
         {
-            // Elsewhere the tests take away the display. A Mac has only one clipboard, and it belongs
-            // to whoever runs them.
-            if std::env::var_os("DESKWEAVE_TEST_NO_CLIPBOARD").is_some() {
-                return Self::none("in a test");
-            }
             match macos::MacosBackend::open(image_cfg) {
                 Ok(b) => Self::Macos(b),
                 Err(reason) => {
@@ -648,7 +671,7 @@ impl Backend {
         {
             let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
             if has_wayland {
-                match wayland::WaylandBackend::open(Rc::clone(&image_cfg), writes) {
+                match wayland::WaylandBackend::open(Arc::clone(&image_cfg), writes) {
                     Ok(b) => return Self::Wayland(Box::new(b)),
                     Err(e) => {
                         debug!("clipboard: Wayland data-control unavailable ({e}); trying X11");
@@ -677,18 +700,17 @@ impl Backend {
             Self::None { reason }
         }
 
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let _ = image_cfg;
-            let reason = "no display".to_owned();
-            warn!("clipboard: {reason}");
-            Self::None { reason }
-        }
+        #[cfg(windows)]
+        Self::Windows(windows::WindowsBackend::open(image_cfg))
     }
 
     pub async fn close(self) {
         #[cfg(target_os = "linux")]
         if let Self::X11(backend) = self {
+            backend.close().await;
+        }
+        #[cfg(windows)]
+        if let Self::Windows(backend) = self {
             backend.close().await;
         }
     }
@@ -701,6 +723,8 @@ impl Backend {
             Self::Wayland(b) => b.backend_name(),
             #[cfg(target_os = "macos")]
             Self::Macos(_) => "macos",
+            #[cfg(windows)]
+            Self::Windows(_) => "windows",
             Self::None { .. } => "none",
         }
     }
@@ -720,6 +744,8 @@ impl Backend {
             Self::Wayland(b) => b.next_change().await,
             #[cfg(target_os = "macos")]
             Self::Macos(b) => b.next_change().await,
+            #[cfg(windows)]
+            Self::Windows(b) => b.next_change().await,
             Self::None { .. } => std::future::pending().await,
         }
     }
@@ -733,6 +759,8 @@ impl Backend {
             Self::Wayland(b) => b.has_ended(),
             #[cfg(target_os = "macos")]
             Self::Macos(_) => false,
+            #[cfg(windows)]
+            Self::Windows(b) => b.has_ended,
             Self::None { .. } => false,
         }
     }
@@ -745,6 +773,8 @@ impl Backend {
             Self::Wayland(b) => b.set_text(text),
             #[cfg(target_os = "macos")]
             Self::Macos(b) => b.set_text(text),
+            #[cfg(windows)]
+            Self::Windows(b) => b.set_text(text),
             Self::None { .. } => {}
         }
     }
@@ -757,7 +787,18 @@ impl Backend {
             Self::Wayland(b) => b.set_image(png),
             #[cfg(target_os = "macos")]
             Self::Macos(b) => b.set_image(png),
+            #[cfg(windows)]
+            Self::Windows(b) => b.set_image(png),
             Self::None { .. } => {}
+        }
+    }
+
+    /// Windows sometimes does not tell of a copy. Whoever goes to another computer wants to paste it there.
+    #[cfg(not(target_os = "macos"))]
+    pub fn look_again(&self) {
+        #[cfg(windows)]
+        if let Self::Windows(backend) = self {
+            backend.look_again();
         }
     }
 
@@ -910,6 +951,23 @@ mod tests {
         assert_eq!(s.on_remote_connect("newer", 6000).as_deref(), Some("newer"));
         // Echo from applying connect packet is suppressed.
         assert!(s.on_local_change("newer", false, 6001).is_none());
+    }
+
+    #[test]
+    fn a_text_with_other_line_ends_is_the_same_on_windows() {
+        let mut s = Sync::new(true, false);
+        s.set_images(true);
+        s.on_local_change("one\ntwo", false, 1000).expect("new");
+        let (sent, at_a_link) = (
+            s.on_remote("one\r\ntwo"),
+            s.on_remote_connect("one\r\ntwo", 3000),
+        );
+        // Elsewhere it is another text, once.
+        let expected = (!cfg!(windows)).then(|| "one\r\ntwo".to_owned());
+        assert_eq!((sent, at_a_link), (expected, None));
+        // An image was copied since: the old text at a new link stays old.
+        s.on_local_image(PNG, false, 2000).expect("new");
+        assert!(s.on_remote_connect("one\r\ntwo", 3000).is_none());
     }
 
     #[test]

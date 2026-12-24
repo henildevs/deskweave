@@ -754,7 +754,7 @@ fn who_was_unpaired_while_away_hears_it_at_the_next_link() {
     not_paired(&a, &b.device_id);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, feature = "clipboard"))]
 fn connect_again(a: &DaemonGuard, b: &DaemonGuard) {
     let addr = format!("127.0.0.1:{}", b.tcp_port);
     wait_until("the next link", || {
