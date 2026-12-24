@@ -304,7 +304,7 @@ Added later (issue 119). While driven, `Begin` gave the input back at once, so t
   computer still held while its pointer went back through the edge hung in 12 of 12 tries, now 0. A key later than that is from
   a hand here, which gets the input back with its first key, as at home.
 - **What remains:** motion of that moment is lost, a few pixels. If a hand here pushes without a pause while somebody types over there, and the computer is fully busy,
-  letters can get lost or come twice (7 to 15 places in 90 letters; not when it is calm). With the library (KDE, sway) nothing says when the input is home, so
+  letters can get lost or come twice (7 to 15 places in 90 letters; when it is calm, about 1 letter in 300 comes twice). With the library (KDE, sway) nothing says when the input is home, so
   there the first motion or key can still get lost, and a key can hang until it is pressed again.
 - When it crosses, the session ends first (`return`), and only then `enter` goes out, if the edge leads to a computer that may be
   controlled. Both packets are old, so the other computer needs no new version. For a second it cannot come in again.
