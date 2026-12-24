@@ -79,6 +79,14 @@ pub enum Capture {
     Recording(tests::Recorder),
 }
 
+#[cfg_attr(
+    windows,
+    allow(
+        unreachable_patterns,
+        unused_variables,
+        reason = "no kind of its own before plan 19h2"
+    )
+)]
 impl Capture {
     pub fn none(reason: impl Into<Reason>) -> Self {
         Self::None {
@@ -125,6 +133,9 @@ impl Capture {
                 Self::None { reason }
             }
         }
+
+        #[cfg(windows)] // plan 19h2
+        Self::none("this program cannot control others from Windows yet")
     }
 
     pub fn name(&self) -> &'static str {

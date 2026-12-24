@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The libraries of Windows that come with the first use, see `build.rs`: only the icon and the clipboard need
-//! them, and they cost memory.
+//! The libraries of Windows that come with the first use, see `build.rs`: only the icon, the clipboard and being
+//! driven need them, and they cost memory.
 
 use std::ffi::CStr;
 use std::ptr::null_mut;

@@ -90,6 +90,13 @@ pub enum InjectOp {
 }
 
 impl InjectOp {
+    pub fn lets_go(self) -> bool {
+        matches!(
+            self,
+            Self::Key { pressed: false, .. } | Self::Button { pressed: false, .. }
+        )
+    }
+
     /// Control and Command (Super) change places, left and right each.
     pub fn with_swapped_control(mut self) -> Self {
         if let Self::Key { code, .. } | Self::KeyRepeat { code } = &mut self {

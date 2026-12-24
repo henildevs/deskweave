@@ -84,6 +84,8 @@ try {
         }
         $null = Start-Program files 17170
         Wait-Answer 'receive: on' 'files'
+        # Until a hand here can take the mouse back (plan 19g2), nobody may be able to turn this on.
+        Wait-Answer 'control +\(not built in\)\s+be-controlled +\(not built in\)' 'features'
         $null = Start-Program clipboard 17190
         Wait-Answer 'sync on, .* backend windows' 'clipboard'
     }
@@ -99,7 +101,7 @@ try {
         @('`deskweave-ui` file size', (Get-Item $program).Length, 6291456, 'bytes'),
         @('Window: time until it shows', $start, 250, 'ms')
     ) : @(
-        @('`deskweaved` file size', (Get-Item $daemon).Length, 2498560, 'bytes'),
+        @('`deskweaved` file size', (Get-Item $daemon).Length, 2719744, 'bytes'),
         @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes')
     )
     foreach ($name in $processes.Keys) {

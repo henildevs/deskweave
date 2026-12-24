@@ -3,6 +3,7 @@
 //! The task that owns the [`KvmManager`], and the daemon's handle to it.
 
 use std::cell::RefCell;
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -20,6 +21,10 @@ use crate::identity::KvmConfig;
 const START_WAIT: Duration = Duration::from_secs(2);
 /// Longer than a backend may take to close, so that all is closed when "off" is answered.
 const STOP_WAIT: Duration = Duration::from_secs(3);
+/// So that an error of the lane that lasts does not keep the processor busy. Meanwhile all goes over TLS.
+const LANE_REST: Duration = Duration::from_millis(100);
+/// `WSAEMSGSIZE`: Windows calls it an error if a datagram does not fit. Other systems cut it off.
+const TOO_LARGE: i32 = 10040;
 
 /// The task runs from start to end, also while receiving is off: it holds each link's lane keys
 /// and counters, which exist once per link.
@@ -124,6 +129,8 @@ pub(super) async fn run(
 ) {
     let mut buf = vec![0u8; lane::MAX_DATAGRAM_LEN + 1];
     loop {
+        // A step can take long, and there may be hundreds in the queue: who asks to stop gets a turn after each.
+        tokio::task::yield_now().await;
         let sock = mgr.lane_socket.clone();
         let deadline = mgr.next_timer_deadline();
         tokio::select! {
@@ -158,8 +165,9 @@ pub(super) async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
             lane_keys,
             takes_enter,
             tx,
+            may,
         } => {
-            mgr.on_peer_ready(device_id, peer_ip, lane_keys, tx, takes_enter)
+            mgr.on_peer_ready(device_id, peer_ip, lane_keys, tx, may, takes_enter)
                 .await;
         }
         KvmEvent::LinkLost {
@@ -183,7 +191,15 @@ pub(super) async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
 
 async fn recv_lane(sock: &Option<Rc<UdpSocket>>, buf: &mut [u8]) -> Option<(usize, SocketAddr)> {
     match sock {
-        Some(s) => s.recv_from(buf).await.ok(),
+        Some(s) => loop {
+            match s.recv_from(buf).await {
+                Ok(got) => return Some(got),
+                // On Windows each costs one datagram: one that is too large, or a computer that did not take an answer.
+                Err(e) if e.raw_os_error() == Some(TOO_LARGE) => {}
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
+                Err(_) => tokio::time::sleep(LANE_REST).await,
+            }
+        },
         None => std::future::pending().await,
     }
 }

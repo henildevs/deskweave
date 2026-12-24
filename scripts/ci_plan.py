@@ -61,11 +61,11 @@ RULES = [
     (r"scripts/budget\.ps1$", {"windows", "windows-app"}),
     (r"scripts/windows-tests\.ps1$", {"windows-tests"}),
     # `windows` looks at their format, too.
-    (r"crates/deskweave/src/((clipboard|files)/)?windows[^/]*\.rs$|crates/deskweave-core/src/pipe\.rs$", WINDOWS),
-    (r"crates/deskweave/tests/(clipboard/)?windows[^/]*\.rs$|crates/deskweave-core/tests/pipe\.rs$", WINDOWS - {"windows-app"}),
+    (r"crates/deskweave/src/((clipboard|files|kvm)/)?windows[^/]*\.rs$|crates/deskweave-core/src/pipe\.rs$", WINDOWS),
+    (r"crates/deskweave/tests/((clipboard|kvm)/)?windows[^/]*\.rs$|crates/deskweave-core/tests/pipe\.rs$", WINDOWS - {"windows-app"}),
     (r"crates/deskweave-ui/src/windows[^/]*\.rs$", {"windows-app"}),
     (r"crates/deskweave/src/clipboard/dib\.rs$", WINDOWS | {"linux-tests"}),  # only Windows uses it
-    (r"crates/deskweave/tests/(kvm|kvm_capture)\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
+    (r"crates/deskweave/tests/kvm_capture\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
     # The tests of the window use this helper, too.
     (r"crates/deskweave/tests/common/put_program\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "app"} | WINDOWS),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS - {"windows-app"}),
@@ -76,7 +76,8 @@ RULES = [
     (r"crates/deskweave/(Cargo\.toml|build\.rs)$", ALL),
     (r"crates/deskweave/src/(bin/|login\.rs$)", ALL),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
-    (r"crates/deskweave/src/kvm/", ALL - {"mac-image"} - WINDOWS),
+    (r"crates/deskweave/src/kvm/(edge_portal|macos|mac_drag|wayland|x)", ALL - {"mac-image"} - WINDOWS),
+    (r"crates/deskweave/src/kvm/", ALL - {"mac-image"}),
     (r"crates/deskweave/src/", ALL - {"mac-image", "gnome"}),
     (r"crates/deskweave/", DAEMON),
 ]
@@ -160,11 +161,13 @@ def self_test():
         "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": {"windows", "windows-tests"},
         "crates/deskweave-ui/src/windows_shell.rs": {"windows-app"}, "packaging/windows.rs": {"windows", "windows-app"},
-        "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": other_ends | {"gnome"},
+        "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": ALL - {"mac-image"},
+        "crates/deskweave/src/kvm/mac_core.rs": ALL - {"mac-image"}, "crates/deskweave/src/kvm/mac_drag.rs": other_ends | {"gnome"},
+        "crates/deskweave/src/kvm/windows_keys.rs": WINDOWS, "crates/deskweave/tests/kvm/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave/src/files/mod.rs": ALL - {"mac-image", "gnome"}, "crates/deskweave/src/files/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/mod.rs": ALL - {"mac-image", "gnome"},
         "crates/deskweave/src/clipboard/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/dib.rs": WINDOWS | {"linux-tests"},
         "crates/deskweave/tests/clipboard.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/clipboard/windows.rs": {"windows", "windows-tests"},
-        "crates/deskweave/tests/kvm.rs": tests, "crates/deskweave/tests/files.rs": tests | {"windows", "windows-tests"},
+        "crates/deskweave/tests/kvm.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/files.rs": tests | {"windows", "windows-tests"},
         "crates/deskweave/tests/common/put_program.rs": tests | {"app"} | WINDOWS,
         "crates/deskweave/tests/common/mod.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/pairing.rs": tests | {"windows", "windows-tests"},
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},

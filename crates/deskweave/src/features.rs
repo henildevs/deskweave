@@ -143,7 +143,9 @@ pub(crate) static FEATURES: &[Feature] = &[
     Feature {
         id: KVM_RECEIVE,
         section: "kvm",
-        built: cfg!(feature = "kvm"),
+        // On Windows not yet in the program that people get: until plan 19g2 a person at this computer could not
+        // take the mouse back.
+        built: cfg!(all(feature = "kvm", any(not(windows), debug_assertions))),
         global: false,
         needs: &[],
         incoming: KVM_DRIVE_TYPES,
@@ -153,7 +155,8 @@ pub(crate) static FEATURES: &[Feature] = &[
     Feature {
         id: KVM_SEND,
         section: "kvm",
-        built: cfg!(feature = "kvm"),
+        // Windows cannot do it before plan 19h3. Its tests see both, because the lists of packets are pairs.
+        built: cfg!(all(feature = "kvm", any(not(windows), debug_assertions))),
         global: false,
         needs: &[],
         incoming: KVM_DRIVEN_TYPES,
@@ -736,10 +739,12 @@ mod tests {
         assert!(!config.clipboard.images && !config.kvm.send && !config.notifications.receive);
         // What is in no feature never passes, and the list for each has only its own types.
         assert!(!f.may_receive(b, "kdeconnect.runcommand") && !f.may_send(b, "kdeconnect.sms"));
-        let mut files = vec![packet::TYPE_PING, share, packet::TYPE_SHARE_UPDATE];
-        if !cfg!(windows) {
-            files.push(packet::TYPE_FOLDER); // no folders there until plan 19f2
-        }
+        let files = [
+            packet::TYPE_PING,
+            share,
+            packet::TYPE_SHARE_UPDATE,
+            packet::TYPE_FOLDER,
+        ];
         assert_eq!(f.capabilities(Some(a)).incoming, files);
         assert_eq!(f.capabilities(Some(a)).outgoing, [packet::TYPE_PING]);
         let nobody = f.capabilities(None);

@@ -26,7 +26,7 @@ env:
   CARGO_HTTP_TIMEOUT: 10
   CARGO_NET_RETRY: 10
   # What works on Windows so far. scripts/ci_plan.py knows which files the others need.
-  WINDOWS_FEATURES: mdns,notifications,icon,files,clipboard
+  WINDOWS_FEATURES: mdns,notifications,icon,files,clipboard,kvm
 
 jobs:
   # Which jobs have something new to check? See scripts/ci_plan.py. The last step of each job notes
@@ -584,6 +584,7 @@ jobs:
       - run: cargo clippy -p deskweave -p deskweave-core --all-targets --locked --no-default-features --features $env:WINDOWS_FEATURES -- -D warnings
       # Alone, because it must name all parts of Windows that it uses.
       - run: cargo clippy -p deskweave --all-targets --locked --no-default-features --features clipboard -- -D warnings
+      - run: cargo clippy -p deskweave --all-targets --locked --no-default-features --features kvm -- -D warnings
       - run: cargo build -p deskweave --release --locked --no-default-features --features $env:WINDOWS_FEATURES
       - run: ./scripts/budget.ps1 target/release
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
