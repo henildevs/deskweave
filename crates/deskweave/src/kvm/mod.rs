@@ -30,6 +30,10 @@ pub mod wayland;
 pub mod wayland_capture;
 #[cfg(target_os = "linux")]
 pub mod wayland_held;
+#[cfg(windows)]
+pub mod windows;
+#[cfg(any(windows, test))]
+mod windows_keys;
 #[cfg(target_os = "linux")]
 pub mod x11;
 #[cfg(target_os = "linux")]
@@ -138,6 +142,8 @@ pub enum Backend {
     Wayland(wayland::WaylandBackend),
     #[cfg(target_os = "macos")]
     Macos(Box<macos::MacosBackend>),
+    #[cfg(windows)]
+    Windows(windows::WindowsBackend),
     None {
         reason: Reason,
     },
@@ -209,10 +215,13 @@ impl Backend {
             Self::None { reason }
         }
 
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            warn!("kvm: no display");
-            Self::none(Reason::new("not_possible", "no display"))
+        #[cfg(windows)]
+        match windows::WindowsBackend::open() {
+            Ok(b) => Self::Windows(b),
+            Err(reason) => {
+                warn!("kvm: {}", reason.text);
+                Self::None { reason }
+            }
         }
     }
 
@@ -224,6 +233,8 @@ impl Backend {
             Self::Wayland(b) => b.backend_name(),
             #[cfg(target_os = "macos")]
             Self::Macos(_) => "macos",
+            #[cfg(windows)]
+            Self::Windows(_) => "windows",
             Self::None { .. } => "none",
             #[cfg(test)]
             Self::Recording(_) => "recording",
@@ -246,6 +257,11 @@ impl Backend {
             Self::Wayland(b) => b.apply(op).await,
             #[cfg(target_os = "macos")]
             Self::Macos(b) => b.apply(op),
+            #[cfg(windows)]
+            Self::Windows(b) => {
+                b.apply(op);
+                Ok(())
+            }
             Self::None { .. } => Ok(()),
             #[cfg(test)]
             Self::Recording(r) => r.apply(op),
@@ -257,6 +273,10 @@ impl Backend {
     pub fn at_edge(&self, edge: Edge) -> Option<Option<f64>> {
         #[cfg(target_os = "macos")]
         if let Self::Macos(b) = self {
+            return b.at_edge(edge);
+        }
+        #[cfg(windows)]
+        if let Self::Windows(b) = self {
             return b.at_edge(edge);
         }
         #[cfg(test)]
@@ -276,6 +296,10 @@ impl Backend {
         if let Self::Macos(b) = self {
             b.clear_scroll();
         }
+        #[cfg(windows)]
+        if let Self::Windows(b) = self {
+            b.clear_rests();
+        }
     }
 
     pub async fn shutdown(self) {
@@ -285,6 +309,8 @@ impl Backend {
                 Self::X11(b) => b.shutdown(),
                 #[cfg(target_os = "linux")]
                 Self::Wayland(b) => b.shutdown().await,
+                #[cfg(windows)]
+                Self::Windows(b) => b.shutdown().await,
                 #[cfg(test)]
                 Self::Recording(r) => r.shutdown().await,
                 _ => {}

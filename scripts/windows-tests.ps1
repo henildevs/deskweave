@@ -14,6 +14,9 @@ $env:DESKWEAVE_TEST_USER = "other:$password"
 $env:DESKWEAVE_TEST_ADMIN = '1'
 $env:DESKWEAVE_TEST_MULTICAST = '1'
 
+# Windows 11 asks about each program that listens, in front of the windows of the tests.
+Set-NetFirewallProfile -All -NotifyOnListen False
+
 # A new user of Windows 11 is asked about privacy first, and has no icons beside the clock until then.
 if (Get-Process UserOOBEBroker, WWAHost, CloudExperienceHost* -ErrorAction SilentlyContinue) {
     $null = New-Item -Force HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE
@@ -30,6 +33,14 @@ $untested = $said -match 'nothing tested|^skipped: '
 $missing = 'another_user_is_refused', 'a_change_of_the_network_is_noticed' |
     Where-Object { !($said -match "^test $_ \.\.\. ok$") }
 if ($missing -or $untested) { throw "not everything was tested: $missing $untested" }
+
+# These move the real pointer and type, so they run alone, one after the other.
+$env:DESKWEAVE_TEST_KVM = 'windows'
+cargo test -p deskweave --locked --no-default-features --features $Features --test kvm -- --show-output --test-threads=1 |
+    Tee-Object -Variable driven
+if ($LASTEXITCODE) { exit 1 }
+Remove-Item env:DESKWEAVE_TEST_KVM
+if ($driven -match 'skipped \(' -or !($driven -match '^test by_windows::\S+ \.\.\. ok$')) { throw 'not everything was tested' }
 
 # The tests run as an administrator. Most people are none: so once the whole way as the second user, first
 # without a folder for keys and settings, then with it.

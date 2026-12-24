@@ -1,0 +1,737 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Another computer moves, clicks and types on a real Windows desktop, through the whole daemon. A window of our own
+//! says what programs get. It moves the real pointer, so it runs only when asked: in CI, alone.
+
+use std::collections::VecDeque;
+use std::mem::{size_of, zeroed};
+use std::ptr::{null, null_mut};
+use std::sync::{Mutex, mpsc};
+use std::thread::JoinHandle;
+
+use deskweave::kvm::windows::MARK;
+use windows_sys::Win32::Foundation::{GENERIC_ALL, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, CreateDesktopW, DESKTOP_SWITCHDESKTOP, HDESK, OpenInputDesktop, SwitchDesktop,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use super::*;
+
+const LEFT: u16 = 272;
+const RIGHT: u16 = 273;
+const SHIFT: u16 = 42;
+const ALT_GR: u16 = 100;
+const A: u16 = 30;
+
+/// What the window got: key and character with their numbers, buttons, and turns of the wheel.
+static GOT: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+const SET_LAYOUT: u32 = WM_APP;
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+unsafe extern "system" fn on_message(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let units = (wparam >> 16) as i16;
+    let key = |what| format!("{what} {wparam:02X}");
+    let seen = match message {
+        WM_KEYDOWN | WM_SYSKEYDOWN if lparam & (1 << 30) != 0 => key("again"),
+        WM_KEYDOWN | WM_SYSKEYDOWN => key("down"),
+        WM_KEYUP | WM_SYSKEYUP => key("up"),
+        WM_CHAR => key("char"),
+        WM_LBUTTONDOWN => "main down".to_owned(),
+        WM_LBUTTONUP => "main up".to_owned(),
+        WM_RBUTTONDOWN => "menu down".to_owned(),
+        WM_RBUTTONUP => "menu up".to_owned(),
+        WM_MBUTTONDOWN => "middle down".to_owned(),
+        WM_XBUTTONDOWN => format!("side {units}"),
+        WM_MOUSEWHEEL => format!("wheel {units}"),
+        WM_MOUSEHWHEEL => format!("sideways {units}"),
+        // SAFETY: the number of a layout that the test has loaded, on the thread of the window.
+        SET_LAYOUT => return unsafe { ActivateKeyboardLayout(wparam as HKL, 0) } as LRESULT,
+        // SAFETY: the message as it came.
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    };
+    // SAFETY: takes nothing. Windows makes characters itself, and the Ctrl of AltGr: those carry no mark.
+    let ours = message == WM_CHAR || unsafe { GetMessageExtraInfo() } as usize == MARK;
+    let note = if ours { "" } else { " without the mark" };
+    GOT.lock().unwrap().push_back(seen + note);
+    0
+}
+
+/// A window in front, with a thread of its own. It goes when this is dropped.
+struct Screen {
+    window: isize,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Screen {
+    fn open() -> Self {
+        let (tell, told) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            // SAFETY: the texts and the class live as long as the calls, and everything belongs to this thread.
+            unsafe {
+                let name = wide("WeaveTestDriven");
+                let class = WNDCLASSW {
+                    lpfnWndProc: Some(on_message),
+                    hInstance: GetModuleHandleW(null()),
+                    lpszClassName: name.as_ptr(),
+                    ..zeroed()
+                };
+                RegisterClassW(&class);
+                let window = CreateWindowExW(
+                    WS_EX_TOPMOST,
+                    name.as_ptr(),
+                    name.as_ptr(),
+                    WS_POPUP | WS_VISIBLE,
+                    100,
+                    100,
+                    400,
+                    400,
+                    null_mut(),
+                    null_mut(),
+                    class.hInstance,
+                    null(),
+                );
+                SetForegroundWindow(window);
+                tell.send(window as isize).expect("the test waits");
+                let mut message = zeroed();
+                while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                    if IsWindow(window) == 0 {
+                        break;
+                    }
+                }
+            }
+        });
+        let window = told.recv().expect("a window");
+        let screen = Self {
+            window,
+            thread: Some(thread),
+        };
+        // Windows often does not let a program come to the front by itself, but by a click. The start menu may lie over
+        // all: Esc closes it.
+        wait_until("the window is in front", || {
+            // SAFETY: only numbers go over.
+            unsafe {
+                let front = GetForegroundWindow() as isize == window;
+                if !front {
+                    by_hand(VK_ESCAPE, 0);
+                    by_hand(VK_ESCAPE, KEYEVENTF_KEYUP);
+                }
+                if !front && WindowFromPoint(POINT { x: 300, y: 300 }) as isize == window {
+                    SetCursorPos(300, 300);
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                }
+                front
+            }
+        });
+        screen.settle();
+        screen
+    }
+
+    /// Forgets what came so far. When this key has come, all that was before it has come, too.
+    fn settle(&self) {
+        by_hand(VK_F24, 0);
+        by_hand(VK_F24, KEYEVENTF_KEYUP);
+        wait_until("the window gets keys", || {
+            let got = GOT.lock().unwrap();
+            got.iter().any(|text| text.starts_with("up 87"))
+        });
+        GOT.lock().unwrap().clear();
+    }
+
+    fn set_layout(&self, name: &str) {
+        let name = wide(name);
+        // SAFETY: the name ends with a zero. The window takes the message on its thread, within 5 s.
+        let done = unsafe {
+            let layout = LoadKeyboardLayoutW(name.as_ptr(), 0);
+            assert!(!layout.is_null(), "no such layout");
+            let (window, wait) = (self.window as HWND, SMTO_ABORTIFHUNG);
+            let mut before = 0;
+            SendMessageTimeoutW(
+                window,
+                SET_LAYOUT,
+                layout as usize,
+                0,
+                wait,
+                5000,
+                &mut before,
+            );
+            before
+        };
+        assert_ne!(done, 0, "the layout is not set");
+        // Coming from a layout with AltGr, Windows lets go of the Ctrl that belongs to it.
+        self.settle();
+    }
+
+    /// All that is in `want` has come, in this order, and nothing else.
+    #[track_caller]
+    fn gets(&self, want: &[&str]) {
+        let deadline = Instant::now() + common::WAIT_TIMEOUT;
+        while GOT.lock().unwrap().len() < want.len() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let got: Vec<String> = GOT.lock().unwrap().drain(..).collect();
+        assert_eq!(got, want);
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        // SAFETY: only a number goes over; `WM_CLOSE` ends the window on its own thread.
+        unsafe { PostMessageW(self.window as HWND, WM_CLOSE, 0, 0) };
+        let _ = self.thread.take().map(JoinHandle::join);
+    }
+}
+
+fn is_down(key: u16) -> bool {
+    // SAFETY: only asks.
+    unsafe { GetAsyncKeyState(key.into()) < 0 }
+}
+
+fn pointer() -> (i32, i32) {
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: the place is ours to write.
+    assert_ne!(unsafe { GetCursorPos(&mut at) }, 0);
+    (at.x, at.y)
+}
+
+fn size() -> (i32, i32) {
+    // SAFETY: only asks. GitHub's machines have one screen.
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+/// Somebody at this computer presses a key, or lets it go: input without the mark.
+fn by_hand(key: u16, flags: u32) {
+    // SAFETY: zero is a valid value for each number in it, and one event of the size that is named is sent.
+    unsafe {
+        let mut input: INPUT = zeroed();
+        input.r#type = INPUT_KEYBOARD;
+        input.Anonymous.ki.wVk = key;
+        input.Anonymous.ki.dwFlags = flags;
+        assert_eq!(SendInput(1, &input, size_of::<INPUT>() as i32), 1);
+    }
+}
+
+/// The other computer.
+struct Driver {
+    peer: PairedPeer,
+    route: u32,
+    seq: u32,
+    moves: u32,
+    way: (f64, f64),
+}
+
+impl Driver {
+    fn new(daemon: &DaemonGuard) -> Self {
+        let peer = PairedPeer::connect_and_pair(daemon, "7123456789abcdef0123456789abcdef");
+        let driver = Self {
+            peer,
+            route: 0,
+            seq: 0,
+            moves: 0,
+            way: (0.0, 0.0),
+        };
+        driver.may_drive(daemon);
+        driver
+    }
+
+    fn may_drive(&self, daemon: &DaemonGuard) {
+        wait_until("the backend is open", || {
+            get_kvm_status(daemon)["backend"] == "windows"
+        });
+    }
+
+    /// Over a new link, where the numbers of the routes start again.
+    fn connect_again(&mut self, daemon: &DaemonGuard) {
+        self.peer.connect_again(daemon);
+        self.route = 0;
+        self.may_drive(daemon);
+    }
+
+    fn enter(&mut self, edge: &str, position: f64) {
+        self.route += 1;
+        (self.seq, self.moves, self.way) = (0, 0, (0.0, 0.0));
+        self.peer
+            .enter_and_get_lane_port(self.route, edge, position);
+        self.done();
+    }
+
+    fn say(&mut self, packet_type: &str, mut body: Value) {
+        body["route"] = json!(self.route);
+        let Value::Object(body) = body else {
+            unreachable!()
+        };
+        self.peer.send_packet(&Packet::new(packet_type, body));
+    }
+
+    /// The answer comes when everything before it was injected.
+    fn done(&mut self) {
+        self.say(packet::TYPE_KVM_PING, json!({}));
+        assert_eq!(self.peer.read_packet().packet_type, packet::TYPE_KVM_PONG);
+    }
+
+    fn step(&mut self, dx: f64, dy: f64) {
+        self.moves += 1;
+        self.way = (self.way.0 + dx, self.way.1 + dy);
+        let body = json!({"moveSeq": self.moves, "dx": self.way.0, "dy": self.way.1});
+        self.say(packet::TYPE_KVM_MOVE, body);
+    }
+
+    fn event(&mut self, name: &str, what: Value) {
+        self.seq += 1;
+        let mut event =
+            json!({"seq": self.seq, "moveSeq": self.moves, "fence": [self.way.0, self.way.1]});
+        event[name] = what;
+        self.say(packet::TYPE_KVM_EVENTS, json!({"events": [event]}));
+    }
+
+    fn key(&mut self, code: u16, pressed: bool) {
+        self.event("key", json!({"code": code, "pressed": pressed}));
+    }
+
+    fn button(&mut self, code: u16, pressed: bool) {
+        self.event("button", json!({"code": code, "pressed": pressed}));
+    }
+
+    fn click(&mut self, code: u16) {
+        self.button(code, true);
+        self.button(code, false);
+    }
+
+    /// Presses all, and lets go in the other order.
+    fn chord(&mut self, codes: &[u16]) {
+        codes.iter().for_each(|code| self.key(*code, true));
+        codes.iter().rev().for_each(|code| self.key(*code, false));
+    }
+
+    /// From the middle of the left edge into the window.
+    fn enter_window(&mut self) {
+        self.enter("left", 0.5);
+        self.step(299.0, f64::from(300 - pointer().1));
+        self.done();
+        assert_eq!(pointer(), (300, 300));
+    }
+
+    fn holds(&mut self, held: &[u16]) {
+        self.key(SHIFT, true);
+        self.key(A, true);
+        self.button(LEFT, true);
+        self.done();
+        assert!(held.iter().all(|key| is_down(*key)), "not all is pressed");
+    }
+}
+
+const HELD: [u16; 3] = [VK_LSHIFT, VK_A, VK_LBUTTON];
+
+/// `None`: not asked for.
+fn on_windows(test: &str) -> Option<std::sync::MutexGuard<'static, ()>> {
+    let asked = require_specific(test, "windows");
+    asked.then(|| KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+#[test]
+fn the_pointer_gets_to_each_pixel_and_back_home() {
+    let Some(_guard) = on_windows("windows_pixels") else {
+        return;
+    };
+    let mut daemon = start_daemon();
+    let mut driver = Driver::new(&daemon);
+    let (width, height) = size();
+    driver.enter("top", 0.25);
+    assert_eq!(pointer(), (((width - 1) as f64 * 0.25).round() as i32, 1));
+    driver.step(f64::from(-pointer().0), -1.0);
+    driver.done();
+    let mut wrong = Vec::new();
+    for i in 1..width.max(height) {
+        // It walks to the last pixel, and stays there.
+        driver.step(1.0, 1.0);
+        driver.done();
+        let want = (i.min(width - 1), i.min(height - 1));
+        if pointer() != want {
+            wrong.push((pointer(), want));
+        }
+    }
+    assert_eq!(wrong, []);
+
+    // Parts of a pixel are not lost, in both directions, and there is no acceleration.
+    driver.enter("left", 0.5);
+    let start = pointer();
+    for (count, by, want) in [
+        (6, 0.25, 1),
+        (6, 0.25, 3),
+        (8, -0.25, 1),
+        (1, 88.0, 89),
+        (1, 10.0, 99),
+    ] {
+        for _ in 0..count {
+            driver.step(by, 0.0);
+        }
+        driver.done();
+        assert_eq!(pointer().0 - start.0, want, "{count} times {by}");
+    }
+    // Back out where it came in.
+    for (edge, at, step) in [
+        ("left", 0.25, (-9.0, 0.0)),
+        ("right", 0.75, (9.0, 0.0)),
+        ("bottom", 0.4, (0.0, 9.0)),
+    ] {
+        driver.enter(edge, at);
+        let back = common::until_some("the pointer comes home", || {
+            driver.step(step.0, step.1);
+            driver.say(packet::TYPE_KVM_PING, json!({}));
+            Some(driver.peer.read_packet()).filter(|p| p.packet_type == packet::TYPE_KVM_RETURN)
+        });
+        assert_eq!(back.body["route"], driver.route);
+        let position = back.body["position"].as_f64().expect("a position");
+        assert!((position - at).abs() < 0.01, "{edge}: {position}");
+    }
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+#[test]
+fn programs_get_the_buttons_and_the_wheel() {
+    let Some(_guard) = on_windows("windows_buttons") else {
+        return;
+    };
+    let mut daemon = start_daemon();
+    let mut driver = Driver::new(&daemon);
+    let screen = Screen::open();
+    driver.enter_window();
+    // SAFETY: takes a number. Put back below, and by `Drop` if the test fails.
+    let swap = |on: i32| unsafe { SwapMouseButton(on) };
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            // SAFETY: takes a number.
+            unsafe { SwapMouseButton(0) };
+        }
+    }
+    let _back = Back;
+    let both = ["main down", "main up", "menu down", "menu up"];
+    for swapped in [0, 1] {
+        swap(swapped);
+        driver.click(LEFT);
+        driver.click(RIGHT);
+        screen.gets(&both);
+    }
+    swap(0);
+    driver.click(274);
+    driver.click(275);
+    driver.click(276);
+    screen.gets(&["middle down", "side 1", "side 2"]);
+    let turn = |axis: &str, v120: i32| json!({"axis": axis, "v120": v120});
+    driver.event("scroll", turn("vertical", 120));
+    driver.event("scroll", turn("vertical", -7));
+    driver.event("scroll", turn("horizontal", 40));
+    // Fine steps of a touchpad: 40 of them are one notch, and a part of a unit waits.
+    for value in [10.0, 0.1, 0.1, 0.1, 0.1] {
+        driver.event("scrollSmooth", json!({"axis": "vertical", "value": value}));
+    }
+    driver.done();
+    screen.gets(&[
+        "wheel -120",
+        "wheel 7",
+        "sideways 40",
+        "wheel -30",
+        "wheel -1",
+    ]);
+
+    // The setting changes while a button is down: nothing stays down.
+    for (code, before) in [(LEFT, 0), (LEFT, 1), (RIGHT, 0), (RIGHT, 1)] {
+        swap(before);
+        driver.button(code, true);
+        driver.done();
+        assert!(is_down(VK_LBUTTON) || is_down(VK_RBUTTON));
+        swap(1 - before);
+        driver.button(code, false);
+        driver.done();
+        let held = is_down(VK_LBUTTON) || is_down(VK_RBUTTON);
+        assert!(!held, "{code}, swapped {before} before");
+    }
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+#[test]
+fn programs_get_the_keys_of_the_layout_here() {
+    let Some(_guard) = on_windows("windows_keys") else {
+        return;
+    };
+    let mut daemon = start_daemon();
+    let mut driver = Driver::new(&daemon);
+    let screen = Screen::open();
+    driver.enter_window();
+    screen.set_layout("00000409");
+    // Held: each repeat of the other keyboard counts.
+    driver.key(A, true);
+    driver.key(A, true);
+    driver.key(A, false);
+    screen.gets(&["down 41", "char 61", "again 41", "char 61", "up 41"]);
+    // Num Lock twice, Pause, Break (Ctrl+Pause), an arrow and the same place on the number pad with Shift.
+    driver.chord(&[69]);
+    driver.chord(&[69]);
+    driver.chord(&[119]);
+    screen.gets(&["down 90", "up 90", "down 90", "up 90", "down 13", "up 13"]);
+    driver.key(119, true);
+    driver.key(119, true);
+    driver.key(119, false);
+    screen.gets(&["down 13", "up 13"]);
+    driver.chord(&[29, 119]);
+    screen.gets(&["down 11", "down 03", "char 03", "up 03", "up 11"]);
+    driver.chord(&[105]);
+    driver.chord(&[183]);
+    screen.gets(&["down 25", "up 25", "down 7C", "up 7C"]);
+
+    // A layout, keys, and the characters that come of them.
+    let typed: [(&str, &[&[u16]], &str); 5] = [
+        ("00000407", &[&[21], &[SHIFT, 21], &[12], &[86]], "zZß<"),
+        (
+            "00000407",
+            &[&[ALT_GR, 16], &[ALT_GR, 18], &[41], &[A]],
+            "@€â",
+        ),
+        (
+            "0000040C",
+            &[&[16], &[2], &[SHIFT, 2], &[ALT_GR, 11], &[26], &[18]],
+            "a&1@ê",
+        ),
+        // Letters outside of the first 65,536 characters.
+        ("00140C00", &[&[A], &[16]], "\u{1E922}\u{1E93B}"),
+        ("00000419", &[&[A], &[16]], "фй"),
+    ];
+    for (layout, keys, want) in typed {
+        screen.set_layout(layout);
+        keys.iter().for_each(|chord| driver.chord(chord));
+        driver.done();
+        let want: Vec<u16> = want.encode_utf16().collect();
+        let mut got = Vec::new();
+        wait_until("all characters", || {
+            for text in GOT.lock().unwrap().drain(..) {
+                let hex = text
+                    .strip_prefix("char ")
+                    .map(|hex| u16::from_str_radix(hex, 16));
+                got.extend(hex.map(|unit| unit.expect("a number")));
+            }
+            got.len() >= want.len()
+        });
+        assert_eq!(got, want, "{layout}");
+        // Windows adds a Ctrl to AltGr.
+        assert!(!is_down(VK_CONTROL) && !is_down(VK_MENU), "{layout}");
+    }
+    // Nothing of what was typed is in the log.
+    let log = daemon.stderr_text();
+    assert!(!log.contains("\"key\"") && !log.contains("code"), "{log}");
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+/// However it ends, all that the other computer held here is let go, and nothing else.
+#[test]
+fn everything_pressed_from_there_is_let_go() {
+    let Some(_guard) = on_windows("windows_releases") else {
+        return;
+    };
+    let mut daemon = start_daemon();
+    let mut driver = Driver::new(&daemon);
+    let _screen = Screen::open();
+    // Somebody here holds the other Shift all the time.
+    by_hand(VK_RSHIFT, 0);
+    let is_free = || HELD.iter().all(|key| !is_down(*key));
+
+    driver.enter_window();
+    driver.holds(&HELD);
+    driver.say(packet::TYPE_KVM_LEAVE, json!({}));
+    wait_until("released by leaving", is_free);
+
+    // The other computer hangs: its link stays, but no word comes.
+    driver.enter_window();
+    driver.holds(&HELD);
+    let since = Instant::now();
+    wait_until("released by silence", is_free);
+    assert!(since.elapsed() > Duration::from_secs(2), "too soon");
+
+    // Its link is gone. A new one starts at route 1.
+    driver.enter_window();
+    driver.holds(&HELD);
+    driver.connect_again(&daemon);
+    wait_until("released by the end of the link", is_free);
+
+    // The user takes the right back.
+    driver.enter_window();
+    driver.holds(&HELD);
+    let id = driver.peer.id.clone();
+    daemon.choose("deny", &id, daemon.allow);
+    wait_until("released by the setting", is_free);
+    daemon.choose("allow", &id, daemon.allow);
+    driver.connect_again(&daemon);
+
+    driver.enter_window();
+    driver.holds(&HELD);
+    assert_eq!(daemon.stop().code(), Some(0));
+    assert!(is_free(), "released by stopping");
+
+    assert!(is_down(VK_RSHIFT), "the key of the person here");
+    by_hand(VK_RSHIFT, KEYEVENTF_KEYUP);
+}
+
+/// Another desktop is shown, as while the computer is locked. It goes back when this is dropped.
+struct Away(HDESK, HDESK);
+
+impl Away {
+    fn new() -> Self {
+        let name = wide("WeaveTestAway");
+        // SAFETY: the name ends with a zero, and both desktops are closed by `Drop`.
+        unsafe {
+            let here = OpenInputDesktop(0, 0, DESKTOP_SWITCHDESKTOP);
+            let away = CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
+            assert!(!here.is_null() && !away.is_null());
+            let away = Self(here, away);
+            assert_ne!(SwitchDesktop(away.1), 0);
+            away
+        }
+    }
+}
+
+impl Drop for Away {
+    fn drop(&mut self) {
+        // SAFETY: both are open, and not used any more.
+        unsafe {
+            SwitchDesktop(self.0);
+            CloseDesktop(self.1);
+            CloseDesktop(self.0);
+        }
+    }
+}
+
+const REFUSED: &str = "Windows did not take 1 steps of input";
+
+#[test]
+fn a_locked_computer_holds_no_key_and_the_session_goes_on() {
+    let Some(_guard) = on_windows("windows_locked") else {
+        return;
+    };
+    let mut daemon = start_daemon();
+    let mut driver = Driver::new(&daemon);
+    let _screen = Screen::open();
+    driver.enter_window();
+    driver.holds(&HELD);
+    let away = Away::new();
+    driver.step(5.0, 5.0);
+    driver.key(SHIFT, false);
+    driver.done();
+    drop(away);
+    wait_until("the desktop is back", || {
+        let mut at = POINT { x: 0, y: 0 };
+        // SAFETY: the place is ours to write.
+        unsafe { GetCursorPos(&mut at) != 0 }
+    });
+    wait_until("nothing is held", || HELD.iter().all(|key| !is_down(*key)));
+    daemon.wait_for_log(REFUSED);
+    // Refused steps are lost, but the next ones count.
+    let before = pointer();
+    driver.step(7.0, 0.0);
+    driver.done();
+    assert_eq!(pointer(), (before.0 + 7, before.1));
+    assert_eq!(
+        get_kvm_status(&daemon)["sessions"][0]["route"],
+        driver.route
+    );
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+/// All input is blocked until this is dropped, on the same thread.
+struct Blocked;
+
+impl Blocked {
+    fn new() -> Self {
+        // SAFETY: takes a number.
+        assert_ne!(unsafe { BlockInput(1) }, 0, "an administrator may do that");
+        Self
+    }
+}
+
+impl Drop for Blocked {
+    fn drop(&mut self) {
+        // SAFETY: takes a number.
+        unsafe { BlockInput(0) };
+    }
+}
+
+#[test]
+fn a_refused_release_is_made_up_for() {
+    let Some(_guard) = on_windows("windows_refused") else {
+        return;
+    };
+    let mut daemon = start_daemon();
+    let mut driver = Driver::new(&daemon);
+    let _screen = Screen::open();
+    let is_free = || HELD.iter().all(|key| !is_down(*key));
+    driver.enter_window();
+    driver.holds(&HELD);
+    let blocked = Blocked::new();
+    driver.say(packet::TYPE_KVM_LEAVE, json!({}));
+    daemon.wait_for_log(REFUSED);
+    assert!(HELD.iter().any(|key| is_down(*key)), "it was not refused");
+    drop(blocked);
+    // Who has pressed Shift again meanwhile keeps it.
+    driver.enter_window();
+    driver.key(SHIFT, true);
+    driver.done();
+    wait_until("let go after the block", || {
+        !is_down(VK_A) && !is_down(VK_LBUTTON)
+    });
+    assert!(is_down(VK_LSHIFT), "a new press was let go");
+    driver.key(SHIFT, false);
+    driver.done();
+    assert!(is_free());
+
+    // The same if being driven is turned off meanwhile.
+    driver.enter_window();
+    driver.holds(&HELD);
+    let blocked = Blocked::new();
+    let id = driver.peer.id.clone();
+    daemon.choose("deny", &id, daemon.allow);
+    assert_eq!(get_kvm_status(&daemon)["backend"], "none");
+    assert!(!is_free(), "it was not blocked");
+    drop(blocked);
+    wait_until("let go although it is off", is_free);
+    daemon.choose("allow", &id, daemon.allow);
+    driver.connect_again(&daemon);
+
+    // The daemon ends while it is blocked: it waits, but not for ever.
+    for in_time in [true, false] {
+        driver.enter_window();
+        driver.key(SHIFT, true);
+        driver.done();
+        let blocked = Blocked::new();
+        let since = Instant::now();
+        std::thread::scope(|scope| {
+            let ends = scope.spawn(|| daemon.stop());
+            if in_time {
+                std::thread::sleep(Duration::from_millis(500));
+                drop(blocked);
+                assert_eq!(ends.join().expect("no panic").code(), Some(0));
+                assert!(!is_down(VK_LSHIFT), "it did not wait");
+            } else {
+                assert_eq!(ends.join().expect("no panic").code(), Some(0));
+                drop(blocked);
+                by_hand(VK_LSHIFT, KEYEVENTF_KEYUP);
+            }
+        });
+        assert!(since.elapsed() < Duration::from_secs(4), "too long");
+        if in_time {
+            daemon = start_daemon();
+            driver = Driver::new(&daemon);
+        }
+    }
+}

@@ -264,7 +264,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `x509-cert` | Subject CN and the public key, for pinning and the verification code |
-| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; on GNOME 46 and 48 to 50 our own capture with `zbus` and `reis` (plan 04e); `x11rb` on X11; `core-graphics` on macOS | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
+| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; on GNOME 46 and 48 to 50 our own capture with `zbus` and `reis` (plan 04e); `x11rb` on X11; `core-graphics` on macOS; `SendInput` on Windows, through `windows-sys` (plan 19g1) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS until there is an `.app` | The version that `input-emulation` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). None on macOS yet. |
@@ -312,7 +312,7 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | The window with a real daemon | `crates/deskweave-ui/src/real.rs` (Linux) and `windows_real.rs`: starting, pairing, settings, and a daemon that ends or hangs | Linux and Windows |
 | Integration tests | `crates/*/tests/`, starting real binaries with separate temp folders and loopback ports | the same systems; on Windows with `scripts/windows-tests.ps1`, for what is built there so far |
 | Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
-| Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless` | Linux |
+| Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless`; on Windows being driven on the desktop of the machine (`tests/kvm/windows.rs`) | Linux and Windows |
 | A real GNOME | `scripts/gnome-desktop-test.sh`: GNOME Shell without a screen; the bare pointer crosses, a held window stays at home | Linux (`ubuntu-24.04`, GNOME 46), if `kvm` changes |
 | KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session` | Linux (`ubuntu-26.04`), from milestone 2 |
 | Linux packages | `scripts/try-package.sh`: install, start, update while it runs and remove, in clean containers. Only installing uses the internet, for the libraries of the system | Ubuntu 22.04 and Fedora; seven systems for a release (`release.yml`) |

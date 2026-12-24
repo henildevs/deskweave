@@ -84,7 +84,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19f1** Files | send and receive single files | `files/{disk,name,windows}.rs` | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
 | **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{windows,folder,disk}.rs`, `features.rs`, `words.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 60 KB |
 | **19f3** Files and a short break | several files arrive although the link was new for a moment | `files/{send,mod}.rs`. All systems | none | 90, tests 100 | 1 KB |
-| **19g1** Being driven | a Linux computer moves, clicks and types here, in the tests. In the program that people can try, **neither switch for the mouse is there** | `kvm/{mod,windows,windows_keys}.rs`, `features.rs` | `SendInput`, `EnumDisplayMonitors`, `GetSystemMetrics` | 400, tests 250 | 100 KB, most of it shared code that Windows does not have yet |
+| **19g1** Being driven | a Linux computer moves, clicks and types here, in the tests. In the program that people can try, **neither switch for the mouse is there** | `kvm/{mod,windows,windows_keys}.rs`, `windows_library.rs` (moved, see 19e), `features.rs` | `SendInput`, `EnumDisplayMonitors`, `GetSystemMetrics`, `GetAsyncKeyState` | 540, tests 760 | 173 KB (measured), most of it shared code that Windows did not have |
 | **19g2** Who is here comes first | a hand here takes over; more rights, lock and remote desktop give a reason; Caps Lock agrees. **Then the switch for being driven appears,** the one for driving not yet | `kvm/{windows_watch,windows,mod,sending,receiver,x11,x11_capture,macos}.rs`, `features.rs`, `protocol.md`, `words.rs` | raw input, `GetTokenInformation`, `SetWinEventHook`, `WTSRegisterSessionNotification` | 520, tests 300 | 20 KB |
 | **19h0** One core for "we hold the keyboard" | nothing new for people; Mac and Windows share the rules | `kvm/hold_core.rs` (new), `kvm/{mac_core,macos_capture}.rs` | none | 350, about as many go | 0 |
 | **19h1** Driving, the rules | the part of Windows without Windows: decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 250, tests 200 | 10 KB |
@@ -248,22 +248,39 @@ The window of `windows` is a real one, because a "message-only" window gets no b
 
 - **Keys** go in by place, as scan codes, so the layout of this computer decides, as everywhere. The codes come from [Microsoft's table](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-keyboard-input). Each repeat of the sender is sent.
   The traps in it, one line each in the test: Num Lock is `0x45` and not extended, Pause is a chain of three bytes, Print Screen is `0xE037`; the extra keys of Japanese (`0x70`, `0x73`, `0x79`, `0x7B`, `0x7D`) and Korean keyboards
-  (`0x72`, `0x71`), which report only being let go there.
+  (`0x72`, `0x71`), which report only being let go there. `SendInput` has no form for the chain of Pause: it goes in by its number in Windows, down and up at once like the real key, and with Ctrl as Break (R12). The keys for power, sleep and
+  waking do nothing here: the computer of the keyboard acts on them.
 - **Motion:** Windows applies its own acceleration to injected steps: 10 became 8, and 50 became 88 (R1). The sender has done that already. So we add up the
   place ourselves and send it as an absolute position on the whole desktop (`MOUSEEVENTF_VIRTUALDESK`). CI checks that each pixel is hit. Fine and sideways steps of the wheel and the two buttons at the side go in, too.
 - **Our mark** is a number in `dwExtraInfo`. The hook sees it (R1), and it arrives in raw input for keys, motion and buttons (R9). So our own input never takes control back. What does not carry it is the hand of somebody here, and takes control back. "No device" is no
   sign for that: a touchpad may have none either, says Microsoft.
 - **Swapped buttons.** *Noticed:* somebody has the mouse of this computer set for the left hand, and a click from far away opens the menu instead. People report that of two other programs. *Rule:* the main button
-  of the one who holds the mouse is the main button here. It is swapped once, by whoever holds the mouse. *How:* Windows seems to swap injected buttons as well (reports; [Microsoft's page](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput) does not say it). So the
-  first try of 19g1 measures it. If it is so: ask `GetSystemMetrics(SM_SWAPBUTTON)` at each press, and send the other button. The release uses what the press used, because the setting can change in
-  between. *Test:* `SwapMouseButton`, a click, and our test window gets the main button; then the setting is put back.
+  of the one who holds the mouse is the main button here. It is swapped once, by whoever holds the mouse. *How:* Windows swaps injected buttons as well (R12). So `GetSystemMetrics(SM_SWAPBUTTON)` is asked at each press **and at each
+  release**, and the other button is sent. The setting can change in between, and after a change from the left hand to the right one Windows takes the first release for the other button, and only the next one for the right one (R12).
+  So after each release we look, and send the same again if the button is still down. *Test:* `SwapMouseButton`, clicks, and our test window gets the main button; a change while a button is down, in both directions; then the setting is put back.
 - **Only our own keys are let go.** `receiver.rs` does that already: it remembers what it pressed, and releases exactly these. The Windows side must not add a "let go of Shift, Ctrl and Alt to be safe": somebody
   here may be holding them. *Test:* the test holds Shift with input without our mark, the session ends, and Shift is still down (`GetAsyncKeyState`). *Limit:* Windows has one state for each key. If both hold the same Shift, it is up when we
   let go.
 - **One failed step does not end the link.** *Noticed otherwise:* the mouse stops for good because Windows refused one step. `apply_ops` ends all sessions if the backend reports an error. So the
-  Windows side reports none for a step that [`SendInput`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) did not take (it returns how many it took): it drops and counts it, one line in the log each minute at most. A release that failed is
-  tried again, see 19g2. *Test:* one call is made to fail (a wrong size for the step), then one more step, and the second arrives.
-- The first try of 19g1 (R12), one run: are injected buttons swapped; which program counts, the one in front or the one under the pointer; what `GetKeyState` says on a thread without messages; what `SM_MOUSEPRESENT` is there.
+  Windows side reports none for a step that [`SendInput`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) did not take (it returns how many it took): it drops and counts it, one line in the log each minute at most.
+- **A release that had no effect is tried again,** once a second, until the key is up. `SendInput` does not tell: while a program blocks all input (`BlockInput`) it reports success and does nothing (R12), although Microsoft's page says
+  otherwise. So after each release `GetAsyncKeyState` is asked whether the key is still down. This goes on when being driven is turned off meanwhile; when the daemon ends, it waits 2 s for it. *Limit:* keys of the number pad are not found
+  with Num Lock on. *Test:* `BlockInput`, all is let go from there, and it is up after the block; the desktop is changed (as with the lock), one step is refused, and the next one after it arrives.
+- **What R12 said:**
+
+| Question | Answer |
+|---|---|
+| Are injected buttons swapped? | yes, also the state of the buttons |
+| Which program counts, the one in front or the one under the pointer? | the one **in front**. If it has more rights, nothing at all works, wherever the pointer is: no step, no key, no wheel, and `SetCursorPos` fails, too. `SendInput` says "done". If such a program is only under the pointer, the pointer moves, keys go to the program in front, the wheel turns there, and a click is lost |
+| `GetKeyState` on a thread without messages | is right, at once, for Caps Lock: with and without a message queue, and on a new thread |
+| `SM_MOUSEPRESENT` | 1. GitHub's machines have a "HID-compliant mouse". A computer without one is tried by hand |
+| When is a step done? | when `SendInput` returns: 400 keys and 200 places were there at once |
+| Which place hits a pixel? | the middle of the pixel, `(2 * pixel + 1) * 32768 / width`: all right at 13 sizes of the screen from 640 by 480 to 1920 by 1080. Without the middle, almost all were one too low |
+| Another desktop is shown, as by the lock | `SendInput` takes nothing (error 5), `GetCursorPos` fails, and Windows lets go of all keys and buttons itself: after coming back, nothing is down |
+| A program blocks input | see above |
+| The hook of another program hangs | each step takes 300 ms, of our steps as of those of the real mouse, and Windows did not throw that hook out in 14 steps |
+| Does it count as use of the computer? | yes, `GetLastInputInfo` starts at 0 again, so nothing more is needed to keep the screen on |
+| Print Screen | programs hear only that it is let go. After it another window was in front, probably that for screenshots |
 
 **19g2: who is here comes first**
 
@@ -272,8 +289,9 @@ The window of `windows` is a real one, because a "message-only" window gets no b
   program also when the other one has more rights (R9, R10). If it has more rights than we do, `return` is sent, with a new
   optional word `why`, so that the other window can say it. Older versions ignore it. The words: `raised`, `locked`, `remote`; the sentences are under "What does not work".
 - **An `enter` while the reason holds** is answered at once with `return` and the same word. So nobody has a pointer that is nowhere.
-- **What was pressed before.** An administrator's program comes to the front while the other computer holds Shift: our release goes nowhere, and `SendInput` does not tell. Shift could stay down here. So we
-  keep the list, and when an ordinary program is in front or the lock is gone, each key that `GetAsyncKeyState` still shows as down is released. Not tried; the first try of 19g2. *Test:* with the program of R4.
+- **What was pressed before.** An administrator's program comes to the front while the other computer holds Shift: our release goes nowhere, and `SendInput` does not tell. Shift could stay down here. 19g1
+  tries again each second while `GetAsyncKeyState` shows the key as down. Whether it tells the truth while such a program is in front is not known: in R12 it showed no key then, and that window did not come to the front while a key
+  was held. The first try of 19g2: if it does not, the list is kept until an ordinary program is in front. *Test:* with the program of R4.
 - **No mouse here, no pointer.** Windows hides the pointer when there is no mouse. If `GetSystemMetrics(SM_MOUSEPRESENT)` is 0, the answer to `enter` (`deskweave.kvm.lane`) says so with an optional `"mouse": false`, and the window of the other computer
   says: "Its pointer may be invisible, because it has no mouse. Plug one in, or turn on Mouse Keys there: Settings, Accessibility, Mouse." Microsoft
   [advises the same](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders) for its own program. We do not turn Mouse Keys on ourselves: it is a setting of the user, and reports about what it does do not agree.
@@ -439,6 +457,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | and with `files` for single files (19f1) | 2.18 MB, 163 KB more; private 1.4 MB, 8 MB with shared pages; 0 ms | 2.20 MB until the icon: the measured size, rounded up to the next 32 KiB |
 | a daemon that may receive files (19f1) | private 2.0 to 2.5 MB, 10.7 to 13.6 MB with shared pages; 0 ms; the higher values on ARM | private 2,304 KiB, 12,928 KiB with shared pages: the highest of the measurements on x64, where CI looks (2,064 and 11,700 KiB), plus 10 percent, rounded up to the next 128 KiB. Only shell32 knows where Downloads is, and it takes this memory. A daemon with files off does not load it and keeps its 2 MB. The registry would be lighter, but [Microsoft advises against it](https://devblogs.microsoft.com/oldnewthing/20031103-00/?p=41973), and the icon loads shell32 anyway |
 | with the icon, too (19d, measured without `files`) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | 2.29 MB with files, start at login and waking from sleep: these add 84 KB (2,101,248 bytes instead of 2,017,280), rounded up to the next 32 KiB; private 2.4 MB, 13 MB; with the icon off as before |
+| with being driven (19g1) | 2.43 MB: 173 KB more (2,425,344 bytes instead of 2,252,288); memory as before. While a device may drive it (tried in a program of our own, because the switch is not there yet; icon off): private 1.6 MB instead of 1.4, 9.4 MB with shared pages instead of 8.3; 0 ms | 2.46 MB: the measured size, rounded up to the next 32 KiB |
 | Everything | 2.7 to 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with its service (19c2) | 5.94 MB; private 6.9 MB, 25 MB with shared pages; 0 or 16 ms at rest | 6.3 MB; private 8 MB, 28 MB; 35 ms |
@@ -508,8 +527,6 @@ By hand only with a double click, and with a list of few steps for each part.
 | **Virus scanners** may dislike a new, unsigned program that has a keyboard hook and starts at login | hooks only while driving helps. If one reports it: tell the maker, and say it on the page. Signing helps most |
 | **SignPath may say no** | then it stays unsigned, or the Store |
 | Games and full screen | some read the mouse in their own way or hold it. Scroll Lock keeps the pointer here. Injected places instead of steps may not turn the view in a game |
-| Is the mouse blocked only when an administrator's program is in front, or also when it lies under the pointer? | tried only with both. In R12, at the start of 19g1 |
-| Does Windows swap injected buttons, too? | only reports. R12, before the code |
 | Windows sets port 1716 aside | only reports about blocks of ports. 19a3 makes it harmless for UDP |
 | How Windows names network adapters | `vEthernet (WSL (Hyper-V firewall))` and `vEthernet (nat)` were found, and `netif.rs` leaves both out. Other programs have names of their own |
 | Port 5353 beside Windows' own mDNS | works: Windows heard a Linux computer in each of 17 rounds (19a). But mDNS is sent through one adapter only, the one that Windows picks, by the same code as on Linux and Mac. A computer behind another adapter is found by the broadcasts, which go to all |
@@ -540,8 +557,9 @@ there the start menu lay over the windows of R9 and R10, so "more rights" and "o
 | R9 | 51445736486 | our mark in raw input, a lost keyboard hook, a hanging input thread, news of the program in front, of the desktop and of the lock |
 | R10 | 51446225564 | the same with three programs: our own window, an ordinary one, one with more rights; Ctrl held while crossing |
 | R11 | 51447308708 | removing once more, each step timed |
+| R12 | 51591548202, 51592071001, 51592343645, 51594634485, 51596215103 | injected input: the table in part 5. The answers are of the server; on ARM the start menu lay over the window again, and the places of the keys and pixels were the same |
 
-**Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds, a computer without a mouse, swapped buttons, ports that are set aside,
+**Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds, a computer without a mouse, ports that are set aside,
 a hook that Windows itself throws out (we took it away ourselves), all of it with a real mouse and keyboard.
 
 ## Sources
