@@ -21,7 +21,7 @@ from statistics import median
 from urllib.parse import quote
 
 REPO = "henildevs/deskweave"
-AT_ONCE = 5
+AT_ONCE = 3
 STEP = re.compile(r"^(\d\d[a-z]?\d*):")
 # The CI jobs that measure each system. The job of the app was called "window" once.
 JOBS = {
@@ -127,9 +127,11 @@ def merged_steps(saved, now):
     """The steps, and (when, title, lines) of each change of any kind that was merged."""
     fields = "number,title,createdAt,mergedAt,mergeCommit,isCrossRepository,headRefName"
     prs = json.loads(run("gh", "pr", "list", "-R", REPO, "--state", "merged", "--base", "main",
-                         "-L", "500", "--json", fields))
+                         "-L", "9999", "--json", fields))
     ours = {pr["number"]: pr for pr in sorted(prs, key=lambda p: p["mergedAt"])
             if not pr["isCrossRepository"] and STEP.match(pr["title"])}
+    if lost := set(saved) - {str(n) for n in ours}:
+        sys.exit(f"saved steps that GitHub does not name any more: {sorted(lost)}")  # rather an old page than a wrong one
     # A step costs about 50 questions, and GitHub allows 1000 an hour. If the saved numbers are ever lost,
     # each run asks for the newest steps that are missing, until all are there again.
     waiting = [n for n in reversed(ours) if not saved.get(str(n), {}).get("asked")][:AT_ONCE]
@@ -143,9 +145,17 @@ def merged_steps(saved, now):
         age = now - when(pr["mergedAt"])
         if age > timedelta(days=80):  # GitHub deletes logs after 90 days; what was saved stays
             step["asked"] = True
-        elif number in waiting and (new := measured_for(commit, pr["headRefName"], age)) is not None:
-            step["systems"].update(new)
-            step["asked"] = True
+        elif number in waiting:
+            try:
+                new = measured_for(commit, pr["headRefName"], age)
+            except subprocess.CalledProcessError as error:
+                print(f"step {number} has to wait: {error.stderr or error}", file=sys.stderr)
+                new = None
+            for system, one in (new or {}).items():
+                old = step["systems"].get(system, {"rows": {}, "tests": {}, "log": ""})
+                step["systems"][system] = {"rows": old["rows"] | one["rows"], "tests": old["tests"] | one["tests"], "log": one["log"] or old["log"]}
+            if new is not None:
+                step["asked"] = True
         hours = (when(pr["mergedAt"]) - when(pr["createdAt"])).total_seconds() / 3600
         step.update(number=number, id=STEP.match(pr["title"])[1], merged=pr["mergedAt"], hours=round(hours, 1), **code_at(commit))
         for old in ("title", "opened", "tests", "main"):
@@ -479,6 +489,8 @@ def self_test():
 
     def fake(*cmd, check=True):
         if "--log" in cmd:
+            if cmd[-2] not in logs:
+                raise subprocess.CalledProcessError(1, "gh", stderr="gone")
             return logs[cmd[-2]]
         if cmd[0] == "git":
             return {"log": "\0c1\n\n1\t1\ta.rs\n\0c4\n\n5\t0\tb\n", "grep": "c1:a.rs:7\nc1:b.rs:3\n", "show": "[[package]]\nname = 1\n" + "[[package]]\nsource = 2\n" * 4}[cmd[1]]
@@ -490,9 +502,28 @@ def self_test():
         saved = {"3": {"budget": {"rss": [1, 2]}, "title": "x", "main": "failed"}}
         steps, merged = merged_steps(saved, when("2026-01-05T09:00:00Z"))
         again, _ = merged_steps({str(s["number"]): dict(s, systems={}) for s in steps}, when("2026-01-05T09:00:00Z"))
+        half = {"rows": {"Size, command": [1, 2, "bytes"]}, "tests": {"service": 9}, "log": "L"}
+        joined, _ = merged_steps({"1": {"systems": {"Linux": half, "Mac": half}}}, when("2026-01-05T09:00:00Z"))
+        try:
+            merged_steps({"77": {}}, now=when("2026-01-05T09:00:00Z"))
+            raise AssertionError("a saved step is gone without a word")
+        except SystemExit as stop:
+            assert "77" in str(stop)
         forgotten, _ = merged_steps({"3": {"budget": {"rss": [1, 2]}}}, when("2026-06-01T00:00:00Z"))
+        # Seven steps are missing: the newest are asked first. One without a run on main waits a day, a lost log stops nothing.
+        answers[0] = ("pr list", [pull(n, f"0{n}: x") for n in range(1, 8)])
+        answers[1] = ("head_sha=c5", {"workflow_runs": []})
+        few, _ = merged_steps({}, when("2026-01-07T09:00:00Z"))
+        later, _ = merged_steps({str(s["number"]): dict(s) for s in few}, when("2026-01-20T00:00:00Z"))
+        early, _ = merged_steps({"6": {"asked": True}, "7": {"asked": True}}, when("2026-01-05T09:00:00Z"))
+        logs.pop("10")
+        broken, _ = merged_steps({}, when("2026-01-07T09:00:00Z"))
     finally:
         run = real
+    assert [[s["number"] for s in some if s.get("asked")] for some in (few, later, early, broken)] == [
+        [5, 6, 7], [2, 3, 4, 5, 6, 7], [3, 4, 6, 7], []]
+    one = joined[0]["systems"]
+    assert one["Mac"] == half and one["Linux"]["tests"] == {"service": 9, "app": 2} and len(one["Linux"]["rows"]) == 5
     assert [s["id"] for s in steps] == ["01", "03", "05"] and [m[2] for m in merged] == [2, 0, 0, 5, 0]
     first, third, last = steps
     assert (first["hours"], first["lines"], first["libraries"], first["asked"]) == (6, 10, 4, True)
