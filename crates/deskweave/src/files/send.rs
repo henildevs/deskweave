@@ -256,14 +256,15 @@ impl Files {
         let mut buffer = Vec::with_capacity(BUFFER_BYTES);
         let mut items = items.into_iter();
         let mut next = open_next(&mut items, guard).await;
-        let mut after_empty = None; // `None`: nothing before it
+        let mut is_first = true;
+        let mut empty_link: Option<mpsc::UnboundedSender<LinkMsg>> = None;
         while let Some((item, content)) = next {
             self.now_at(id, item.name());
             let content = content.map_err(cannot_read)?;
             // Nobody says that an empty file has arrived. Only the fetching of the next one shows it, if both were
-            // announced on the same link. So that one fails with its link.
-            let may_repeat = after_empty != Some(true);
-            if after_empty == Some(false) {
+            // announced on the same link. So the next one fails with that link.
+            let may_repeat = empty_link.is_none();
+            if !std::mem::take(&mut is_first) && may_repeat {
                 self.wait_for_link(device).await;
             }
             let mut packet = match item.folder {
@@ -291,10 +292,15 @@ impl Files {
             // the next one is open before this one ends.
             if is_empty {
                 next = open_next(&mut items, guard).await;
-                let target = self.target(device, packet::TYPE_SHARE);
-                let sent = target.and_then(|to| send_packet(&to, packet));
-                sent.map_err(gone)?;
+                let to = self.target(device, packet::TYPE_SHARE).map_err(gone)?;
+                if empty_link.is_some_and(|link| !link.same_channel(&to.tx)) {
+                    return Err(gone(not_connected()));
+                }
+                send_packet(&to, packet).map_err(gone)?;
+                empty_link = Some(to.tx);
             } else {
+                // Since the empty file nothing was awaited, so it is still the same link.
+                empty_link = None;
                 let to = (device, may_repeat);
                 let content = self.send_content(id, to, packet, content, buffer, wait, guard);
                 let mut stream;
@@ -315,7 +321,6 @@ impl Files {
             if let Some(batch) = self.state.borrow_mut().batch(id) {
                 batch.files_done += 1;
             }
-            after_empty = Some(is_empty);
         }
         Ok(())
     }
