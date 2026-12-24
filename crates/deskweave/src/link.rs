@@ -882,10 +882,9 @@ mod tests {
             let always = [packet::TYPE_PING, packet::TYPE_COLOUR];
             assert_eq!(incoming, always);
             let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
-            let files = match (cfg!(feature = "files"), cfg!(windows)) {
-                (false, _) => &files[..0],
-                (true, true) => &files[..1], // plan 19f2
-                (true, false) => &files[..],
+            let files = match cfg!(feature = "files") {
+                false => &files[..0],
+                true => &files[..],
             };
             assert_eq!(outgoing, [&always, files].concat());
 

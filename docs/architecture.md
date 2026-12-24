@@ -205,7 +205,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 
   The core cannot be switched off: identity, discovery broadcast, links, pairing and the
   control socket. Payload transfer is built when a feature that uses it is built.
-  Received files go to Downloads or the folder that the user chose, and nowhere else.
+  Received files go to Downloads or the folder that the user chose, and nowhere else. Everything in a folder that is
+  sent or received is reached through open folders and never through a link: `files/dir.rs`, and `files/windows_dir.rs` on Windows.
 - **Direction of the imports.** `daemon.rs` starts and stops everything. `control/` answers the
   commands of the control socket. `app.rs` holds the state that both use, and changes it. These three
   import the feature modules. A feature module (`clipboard`, `files`, `kvm`, `mdns`, `notify`,
@@ -357,6 +358,9 @@ holds changed copies of other people's packages, each with its licence and the r
     came in either. Its own protocols allow neither.
   - On Wayland, keys that are held when control returns go to the program in front, because input
     cannot be held back after the capture ends.
+  - Caps Lock becomes the same at a crossing only where the system tells and takes it: a computer with X11 or a Mac
+    tells it, one with X11 or Windows follows. A driven Mac follows for what is typed from there; its own light stays
+    as it is. With Wayland nobody does.
   - On Wayland, a driven computer does not see its own mouse and keyboard. Using them does not
     take control back, as it does on X11.
   - On Wayland without our own capture (all but GNOME 46 and 48 to 50), losing the capture to the

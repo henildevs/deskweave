@@ -40,6 +40,9 @@ if [[ -z "$WL_SOCK" || -z "$SWAY_SOCK" ]]; then
   exit 1
 fi
 
+# Else the first displays all try to make it at once, and one of them may end up without its socket.
+mkdir -p -m 1777 /tmp/.X11-unix
+
 pids=()
 names=()
 group() {  # group <name> <command...>

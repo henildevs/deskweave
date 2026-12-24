@@ -686,6 +686,134 @@ fn kvm_x11_denying_works_even_if_it_cannot_be_saved() {
     let _ = daemon.stop();
 }
 
+/// Another computer enters with this `capsLock`, and what it says before has been done.
+#[cfg(any(target_os = "linux", windows))]
+fn enter_with_caps_lock(peer: &mut PairedPeer, route: u32, caps_lock: &Value) {
+    let enter = json!({"edge": "left", "position": 0.5, "capsLock": caps_lock});
+    for (name, mut body, answer) in [
+        (packet::TYPE_KVM_ENTER, enter, packet::TYPE_KVM_LANE),
+        (packet::TYPE_KVM_PING, json!({}), packet::TYPE_KVM_PONG),
+    ] {
+        body["route"] = json!(route);
+        let body = body.as_object().expect("an object").clone();
+        peer.send_packet(&Packet::new(name, body));
+        assert_eq!(peer.read_packet().packet_type, answer);
+    }
+}
+
+/// With the settings that people really have for this key.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_caps_lock_becomes_as_at_the_other_computer() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{Allow, ConnectionExt as _, GrabMode, GrabStatus, KeyButMask};
+    use x11rb::protocol::xtest::ConnectionExt as _;
+    use x11rb::wrapper::ConnectionExt as _;
+    const CAPS_LOCK: u8 = 58 + 8;
+    const ESCAPE: u8 = 1 + 8;
+
+    if !require_specific("kvm_x11_caps_lock", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let (conn, _) = x11rb::rust_connection::RustConnection::connect(None).expect("x11");
+    let root = conn.setup().roots[0].root;
+    let is_on = || {
+        let pointer = conn.query_pointer(root).expect("ask").reply();
+        pointer.expect("answer").mask.contains(KeyButMask::LOCK)
+    };
+    let by_hand = |key: u8, pressed: bool| {
+        conn.xtest_fake_input(3 - u8::from(pressed), key, 0, root, 0, 0, 0)
+            .expect("press");
+        conn.sync().expect("sync");
+    };
+    // Every key comes here.
+    let mode = GrabMode::ASYNC;
+    let grab = conn.grab_keyboard(false, root, x11rb::CURRENT_TIME, mode, mode);
+    let grab = grab.expect("ask").reply().expect("answer");
+    assert_eq!(grab.status, GrabStatus::SUCCESS);
+    let presses = || {
+        conn.sync().expect("sync");
+        let events = std::iter::from_fn(|| conn.poll_for_event().expect("x11"));
+        let press = |event| match event {
+            Event::KeyPress(e) => Some(e.detail),
+            _ => None,
+        };
+        events.filter_map(press).collect::<Vec<u8>>()
+    };
+    let settings = |options: &str| {
+        let mut command = Command::new("setxkbmap");
+        command.args(["-layout", "us,ru", "-option", "", "-option", options]);
+        assert!(command.status().expect("setxkbmap").success());
+        presses();
+    };
+
+    let mut daemon = start_daemon();
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "8123456789abcdef0123456789abcdef");
+    let mut route = 0;
+    let mut enter = |caps_lock: Value| {
+        route += 1;
+        enter_with_caps_lock(&mut peer, route, &caps_lock);
+        (is_on(), presses())
+    };
+    let (on, off) = (|| json!(true), || json!(false));
+    settings("");
+    assert!(!is_on());
+    assert_eq!(enter(off()), (false, vec![]));
+    assert_eq!(enter(on()), (true, vec![CAPS_LOCK]));
+    for unknown in [Value::Null, json!(0), json!("false"), on()] {
+        assert_eq!(enter(unknown), (true, vec![]));
+    }
+    assert_eq!(enter(off()), (false, vec![CAPS_LOCK]));
+
+    // Somebody here holds it: that is up to them.
+    by_hand(CAPS_LOCK, true);
+    assert_eq!((is_on(), presses()), (true, vec![CAPS_LOCK]));
+    assert_eq!(enter(off()), (true, vec![]));
+    assert!(x11_key_pressed(58), "it was let go");
+    by_hand(CAPS_LOCK, false);
+    assert_eq!(enter(off()), (false, vec![CAPS_LOCK]));
+
+    // Escape and Caps Lock have changed places.
+    settings("caps:swapescape");
+    assert_eq!(enter(on()), (true, vec![ESCAPE]));
+    assert_eq!(enter(off()), (false, vec![ESCAPE]));
+    // It is Escape or Ctrl, or it switches between two keyboards. No other key is Caps Lock.
+    for options in ["caps:escape", "ctrl:nocaps", "grp:caps_toggle"] {
+        settings(options);
+        assert_eq!(enter(on()), (false, vec![]), "{options}");
+    }
+    settings("");
+    assert_eq!(enter(on()), (true, vec![CAPS_LOCK]), "as before");
+    assert_eq!(enter(off()), (false, vec![CAPS_LOCK]));
+    // A program holds all keys back for a moment, as a menu may do it. Our tap comes late, and then it is wrong.
+    let grab = conn.grab_keyboard(false, root, x11rb::CURRENT_TIME, mode, GrabMode::SYNC);
+    let grab = grab.expect("ask").reply().expect("answer");
+    assert_eq!(grab.status, GrabStatus::SUCCESS);
+    assert_eq!(enter(on()), (false, vec![]));
+    assert_eq!(enter(off()), (false, vec![]));
+    conn.allow_events(Allow::ASYNC_KEYBOARD, x11rb::CURRENT_TIME)
+        .expect("go on");
+    assert_eq!((presses(), is_on()), (vec![CAPS_LOCK], true));
+    assert_eq!(enter(off()), (false, vec![CAPS_LOCK]));
+    assert_eq!(enter(on()), (true, vec![CAPS_LOCK]));
+    assert_eq!(enter(off()), (false, vec![CAPS_LOCK]));
+
+    // It has its name and does what Ctrl does. Nobody can see that, so it is tried once.
+    settings("caps:ctrl_modifier");
+    assert_eq!(enter(on()), (false, vec![CAPS_LOCK]));
+    assert_eq!(enter(on()), (false, vec![]));
+
+    // Switched by hand, that is over, and it is tried again.
+    settings("");
+    by_hand(CAPS_LOCK, true);
+    by_hand(CAPS_LOCK, false);
+    assert_eq!((is_on(), presses()), (true, vec![CAPS_LOCK]));
+    assert_eq!(enter(off()), (false, vec![CAPS_LOCK]));
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
 #[cfg(target_os = "linux")]
 fn hold_key_a(peer: &mut PairedPeer, route: u32) {
     let Value::Object(evs) = json!({"route": route, "events": [

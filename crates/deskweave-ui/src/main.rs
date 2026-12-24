@@ -3432,11 +3432,7 @@ mod tests {
             (
                 "is_folder",
                 "'photos' is a folder, and Phone cannot take folders",
-                if cfg!(windows) {
-                    "Folders cannot be sent from Windows yet. Choose the files in it."
-                } else {
-                    "This device cannot take folders. Choose the files in it."
-                },
+                "This device cannot take folders. Choose the files in it.",
             ),
             (
                 "cannot_read",

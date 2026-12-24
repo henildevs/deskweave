@@ -101,13 +101,10 @@ fn each_device_sees_only_what_it_may_use() {
     );
     other.connect_again(&d);
     let (share, folder) = (packet::TYPE_SHARE, packet::TYPE_FOLDER);
-    let mut incoming = [share, packet::TYPE_SHARE_UPDATE, folder]
+    let incoming = [share, packet::TYPE_SHARE_UPDATE, folder]
         .map(str::to_owned)
         .to_vec();
-    let mut outgoing = [share, folder].map(str::to_owned).to_vec();
-    if cfg!(windows) {
-        let _ = (incoming.pop(), outgoing.pop()); // no folders until plan 19f2
-    }
+    let outgoing = [share, folder].map(str::to_owned).to_vec();
     assert_eq!(lists(&other.listed), (incoming, outgoing));
 
     // A device keeps its link while another one changes, and when nothing changes for it.

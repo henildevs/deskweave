@@ -25,6 +25,7 @@ const RIGHT: u16 = 273;
 const SHIFT: u16 = 42;
 const ALT_GR: u16 = 100;
 const A: u16 = 30;
+const CAPS_LOCK: u16 = 58;
 const PAD_4: u16 = 75;
 
 /// What the window got: key and character with their numbers, buttons, and turns of the wheel.
@@ -206,9 +207,13 @@ fn all_down() -> Vec<u16> {
     (1..=254).filter(|key| is_down(*key)).collect()
 }
 
-fn num_lock(on: bool) {
+fn is_on(lock: u16) -> bool {
     // SAFETY: only asks.
-    if (unsafe { GetKeyState(VK_NUMLOCK.into()) } & 1 != 0) != on {
+    unsafe { GetKeyState(lock.into()) & 1 != 0 }
+}
+
+fn num_lock(on: bool) {
+    if is_on(VK_NUMLOCK) != on {
         by_hand(VK_NUMLOCK, KEYEVENTF_EXTENDEDKEY);
         by_hand(VK_NUMLOCK, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
     }
@@ -293,6 +298,12 @@ impl Driver {
         self.peer
             .enter_and_get_lane_port(self.route, edge, position);
         self.done();
+    }
+
+    fn enter_with_caps_lock(&mut self, on: impl Into<Value>) {
+        self.route += 1;
+        (self.seq, self.moves, self.way) = (0, 0, (0.0, 0.0));
+        enter_with_caps_lock(&mut self.peer, self.route, &on.into());
     }
 
     fn say(&mut self, packet_type: &str, mut body: Value) {
@@ -588,6 +599,77 @@ fn programs_get_the_keys_of_the_layout_here() {
     // Nothing of what was typed is in the log.
     let log = daemon.stderr_text();
     assert!(!log.contains("\"key\"") && !log.contains("code"), "{log}");
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+#[test]
+fn caps_lock_becomes_as_at_the_other_computer() {
+    let Some(_guard) = on_windows("windows_caps_lock") else {
+        return;
+    };
+    let by_hand = |flags| by_hand(VK_CAPITAL, flags);
+    let set = |on| {
+        if is_on(VK_CAPITAL) != on {
+            by_hand(0);
+            by_hand(KEYEVENTF_KEYUP);
+        }
+        assert_eq!(is_on(VK_CAPITAL), on);
+    };
+    const TAP: [&str; 2] = ["down 14", "up 14"];
+    let mut daemon = start_daemon();
+    let mut driver = Driver::new(&daemon);
+    let screen = Screen::open();
+    for layout in ["00000409", "00000407"] {
+        screen.set_layout(layout);
+        for (there, here) in [(false, false), (true, false), (false, true), (true, true)] {
+            // From the second time on, while the other computer drives this one.
+            set(here);
+            screen.settle();
+            driver.enter_with_caps_lock(there);
+            driver.chord(&[A]);
+            driver.done();
+            let taps = if there == here { &[][..] } else { &TAP };
+            let letter = if there { "char 41" } else { "char 61" };
+            screen.gets(&[taps, &["down 41", letter, "up 41"]].concat());
+            assert_eq!(is_on(VK_CAPITAL), there, "{layout}: {there} {here}");
+        }
+    }
+    for unknown in [Value::Null, json!(0), json!("false")] {
+        driver.enter_with_caps_lock(unknown);
+        assert!(is_on(VK_CAPITAL));
+    }
+
+    // The key was held when the other computer came anew: let go first, and only then it counts.
+    driver.chord(&[CAPS_LOCK]);
+    driver.key(CAPS_LOCK, true);
+    driver.enter_with_caps_lock(false);
+    screen.gets(&[TAP, TAP, TAP].concat());
+    assert!(!is_on(VK_CAPITAL) && all_down().is_empty());
+
+    // Somebody here holds it: that is up to them.
+    by_hand(0);
+    screen.settle();
+    driver.enter_with_caps_lock(false);
+    assert!(is_on(VK_CAPITAL) && is_down(VK_CAPITAL));
+    screen.gets(&[]);
+    by_hand(KEYEVENTF_KEYUP);
+    set(false);
+
+    // A tap without an effect is the last one, but the key itself still works, and then this does, too.
+    let blocked = Blocked::new();
+    driver.enter_with_caps_lock(true);
+    drop(blocked);
+    screen.settle();
+    driver.enter_with_caps_lock(true);
+    assert!(!is_on(VK_CAPITAL));
+    driver.chord(&[CAPS_LOCK]);
+    driver.done();
+    screen.gets(&TAP);
+    assert!(is_on(VK_CAPITAL));
+    for on in [false, true, false] {
+        driver.enter_with_caps_lock(on);
+        assert_eq!(is_on(VK_CAPITAL), on);
+    }
     assert_eq!(daemon.stop().code(), Some(0));
 }
 

@@ -1233,10 +1233,11 @@ fn who_is_pulled_keeps_a_name_that_can_be_read() {
             "Mac",
             "A computer with a really long name, longer than its screen",
         ] {
-            let (mut known, open) = made_up::situation("sending").unwrap();
+            let (mut known, _) = made_up::situation("sending").unwrap();
             known.devices.iter_mut().for_each(|d| d.here = true);
             known.devices[0].name = name.into();
-            let c = open_this("sending", &known, &open, theme, (1060, 640));
+            // The side is closed: only then has a long name more room than its screen.
+            let c = open_this("sending", &known, &Open::Map, theme, (1060, 640));
             c.draw();
             let glasses: Vec<_> = c.any("Glass").iter().map(Rect::of).collect();
             let named = |c: &Case| {
@@ -1287,16 +1288,28 @@ fn who_is_pulled_keeps_a_name_that_can_be_read() {
 fn no_ribbon_is_drawn_again() {
     let c = open("sending", Theme::Light, (1060, 640));
     let pictures = c.app.global::<deskweave_ui::Pictures>();
-    let draw = |runs| {
-        let shades = c.app.global::<Look>().invoke_shades(Tone::Sky);
-        let image = pictures.invoke_ribbon(shades, 90, 60, 0.0, 0.0, 90.0, 60.0, runs);
+    let draw_at = |tone, x, runs| {
+        let shades = c.app.global::<Look>().invoke_shades(tone);
+        let image = pictures.invoke_ribbon(shades, 90, 60, x, 0.0, 90.0, 60.0, runs);
         image.to_rgb8().unwrap()
     };
+    let draw = |runs| draw_at(Tone::Sky, 0.0, runs);
     let place = |p: &SharedPixelBuffer<Rgb8Pixel>| p.as_bytes().as_ptr();
     let (one, two) = (draw(Course::Both), draw(Course::Both));
     assert_eq!(place(&one), place(&two), "it is kept");
-    let other = draw(Course::Beside);
-    assert_ne!(one.as_bytes(), other.as_bytes(), "another is another");
+    let others = [
+        draw(Course::Beside),
+        draw_at(Tone::Coral, 0.0, Course::Both),
+        draw_at(Tone::Sky, 40.0, Course::Both),
+    ];
+    for other in others {
+        assert_ne!(one.as_bytes(), other.as_bytes(), "another is another");
+    }
+    // Only the last few are kept. `one` still has its memory, so a new one lies elsewhere.
+    for x in 1..=12 {
+        draw_at(Tone::Sky, x as f32, Course::Both);
+    }
+    assert_ne!(place(&one), place(&draw(Course::Both)), "the oldest goes");
 
     let asked = Rc::new(RefCell::new(Vec::new()));
     let list = asked.clone();

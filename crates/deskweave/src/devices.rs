@@ -1107,9 +1107,7 @@ impl Registry {
             let there = features::allowed_there(&d.incoming_capabilities, &d.outgoing_capabilities);
             entry["theyAllow"] = json!(there);
             // A phone and KDE Connect cannot. The window says so before somebody chooses one.
-            // Nor can Windows send them yet (plan 19f2).
-            let takes = d.incoming_capabilities.contains(packet::TYPE_FOLDER);
-            entry["takesFolders"] = json!(takes && !cfg!(windows));
+            entry["takesFolders"] = json!(d.incoming_capabilities.contains(packet::TYPE_FOLDER));
         }
         let waits = d.pairing.pending_code().and(d.request_ends);
         if let Some(ends) = waits {

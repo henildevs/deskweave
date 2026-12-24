@@ -8,6 +8,7 @@
 mod common;
 
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -38,7 +39,9 @@ const TAKEN: (bool, bool) = (true, true);
 const KEY_ESC: u16 = 1;
 const KEY_CTRL: u16 = 29;
 const KEY_A: u16 = 30;
+const KEY_SHIFT: u16 = 42;
 const KEY_ALT: u16 = 56;
+const KEY_CAPS_LOCK: u16 = 58;
 const KEY_SUPER: u16 = 125;
 
 fn mode_is(test: &str, mode: &str) -> bool {
@@ -81,7 +84,9 @@ impl Screen {
             let mut line = String::new();
             let stdout = server.stdout.take().expect("stdout");
             let _ = BufReader::new(stdout).read_line(&mut line);
-            if line.trim() == number.to_string() {
+            // Two that start at once in a new system can fail to make the folder, and then one has no socket in it.
+            let socket = format!("/tmp/.X11-unix/X{number}");
+            if line.trim() == number.to_string() && Path::new(&socket).exists() {
                 return Self::connect(server, display);
             }
             let _ = server.kill();
@@ -149,6 +154,15 @@ impl Screen {
 
     fn button_held(&self) -> bool {
         u16::from(self.pointer().mask) & 0x100 != 0
+    }
+
+    fn caps_lock(&self) -> bool {
+        self.pointer().mask.contains(xproto::KeyButMask::LOCK)
+    }
+
+    fn tap(&self, code: u16) {
+        self.key(code, true);
+        self.key(code, false);
     }
 
     fn keys_held(&self) -> Vec<u16> {
@@ -681,6 +695,43 @@ fn capture_a_click_on_the_driven_computer_takes_it_back() {
     desk.wait_home(ms(500));
     assert_eq!(status(&desk.driven)["state"], "home");
     assert_eq!(desk.a.grabbed(), FREE);
+}
+
+#[test]
+fn capture_9_caps_lock_agrees() {
+    if !mode_is("capture_9_caps_lock_agrees", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let (a, b) = (&desk.a, &desk.b);
+    let states = || (a.caps_lock(), b.caps_lock());
+    for (home, there) in [(false, false), (true, false), (false, true), (true, true)] {
+        for (screen, on) in [(a, home), (b, there)] {
+            if screen.caps_lock() != on {
+                screen.tap(KEY_CAPS_LOCK);
+            }
+        }
+        assert_eq!(states(), (home, there));
+        a.presses();
+        b.presses();
+        // Held at the crossing, it stays at home.
+        a.key(KEY_SHIFT, true);
+        desk.drive();
+        assert_eq!(states(), (home, home), "after {there}");
+        let taps = usize::from(home != there);
+        assert_eq!(b.presses(), (0, taps), "{home} {there}");
+        a.key(KEY_SHIFT, false);
+
+        // The key itself still goes there, and counts here, too.
+        a.tap(KEY_CAPS_LOCK);
+        wait_until("it arrives", || states() == (!home, !home));
+        desk.push_back();
+        wait_until("B is home", || status(&desk.driven)["state"] == "home");
+        assert_eq!(states(), (!home, !home), "coming home changes nothing");
+        assert_eq!((a.grabbed(), a.presses().1), (FREE, 1), "only Shift");
+        // The arrival guard.
+        sleep(ms(600));
+    }
 }
 
 #[test]
