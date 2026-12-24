@@ -58,10 +58,7 @@ tokio = { version = "=1.55.0", default-features = false, features = ["test-util"
 zbus = { version = "=5.19.0", default-features = false, features = ["bus-impl", "tokio"] }  # a test plays the bus
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# PLAN-QUESTION: Plan 03 lists x11rb features ["xfixes", "allow-unsafe-code"], but in x11rb 0.14.0
-# allow-unsafe-code compiles xcb_ffi with #[link(name = "xcb")] unless dl-libxcb is enabled, which
-# breaks linking on runners without libxcb1-dev. x11.rs uses pure-Rust RustConnection only, so
-# allow-unsafe-code is omitted here (no new feature added).
+# Without "allow-unsafe-code": it would link the C library libxcb, and we only use the connection written in Rust.
 x11rb = { version = "=0.14.0", optional = true, default-features = false }
 wayland-client = { version = "=0.31.15", optional = true }
 wayland-protocols = { version = "=0.32.13", optional = true, features = ["client", "staging"] }

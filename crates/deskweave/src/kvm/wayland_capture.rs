@@ -561,6 +561,10 @@ impl WaylandCapture {
         None
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one loop that waits for everything at once"
+    )]
     pub async fn next(&mut self) -> Captured {
         if self.ended {
             return std::future::pending().await;

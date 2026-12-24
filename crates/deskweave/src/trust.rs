@@ -77,6 +77,10 @@ pub struct TrustStore {
 }
 
 impl TrustStore {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one check of a file after the other, each with its own line in the log"
+    )]
     pub fn load(data_dir: &Path) -> io::Result<Self> {
         let dir = data_dir.join("trusted");
         fsutil::ensure_private_dir(&dir)?;

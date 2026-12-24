@@ -4,221 +4,20 @@ mod common;
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use common::peer::{
+    RawLinkPeer, make_cert_with_cn, make_mismatched_certified_key, raw_client_cfg, raw_server_cfg,
+    raw_server_cfg_with,
+};
 use common::{DaemonGuard, DaemonOptions, WAIT_TIMEOUT, wait_until};
 use deskweave::packet::{self, Packet};
-use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
-use rustls::client::ResolvesClientCert;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::server::{ClientHello, ResolvesServerCert};
-use rustls::sign::CertifiedKey;
-use rustls::{
-    ClientConfig, DigitallySignedStruct, Error as TlsError, ServerConfig, SignatureScheme,
-};
+use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
-
-#[derive(Debug)]
-struct AcceptAnyCert(Arc<rustls::crypto::CryptoProvider>);
-
-impl ServerCertVerifier for AcceptAnyCert {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, TlsError> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-impl ClientCertVerifier for AcceptAnyCert {
-    fn offer_client_auth(&self) -> bool {
-        true
-    }
-
-    fn client_auth_mandatory(&self) -> bool {
-        true
-    }
-
-    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
-        &[]
-    }
-
-    fn verify_client_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _now: UnixTime,
-    ) -> Result<ClientCertVerified, TlsError> {
-        Ok(ClientCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-/// Resolver that bypasses rustls's certificate-matches-key check so tests can
-/// present a victim's certificate with an attacker's unrelated private key.
-#[derive(Debug)]
-struct RawCertResolver(Arc<CertifiedKey>);
-
-impl ResolvesServerCert for RawCertResolver {
-    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        Some(Arc::clone(&self.0))
-    }
-}
-
-impl ResolvesClientCert for RawCertResolver {
-    fn resolve(
-        &self,
-        _root_hint_subjects: &[&[u8]],
-        _sigschemes: &[SignatureScheme],
-    ) -> Option<Arc<CertifiedKey>> {
-        Some(Arc::clone(&self.0))
-    }
-
-    fn has_certs(&self) -> bool {
-        true
-    }
-}
-
-fn make_cert_with_cn(cn: &str) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-    let kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).expect("gen key");
-    let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
-    let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, cn);
-    dn.push(DnType::OrganizationName, "KDE");
-    dn.push(DnType::OrganizationalUnitName, "KDE Connect");
-    params.distinguished_name = dn;
-    params.is_ca = IsCa::NoCa;
-    let cert = params.self_signed(&kp).expect("self sign");
-    let cert_der = CertificateDer::from_pem_slice(cert.pem().as_bytes()).expect("cert der");
-    let key_der = PrivateKeyDer::from_pem_slice(kp.serialize_pem().as_bytes()).expect("key der");
-    (cert_der, key_der)
-}
-
-fn ring_provider() -> rustls::crypto::CryptoProvider {
-    // Plan 02 mandates rustls with the `ring` provider (no aws-lc-rs).
-    #[allow(deprecated)]
-    rustls::crypto::ring::default_provider()
-}
-
-fn make_mismatched_certified_key(cert_der: CertificateDer<'static>) -> Arc<CertifiedKey> {
-    let provider = ring_provider();
-    let other_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).expect("gen attacker key");
-    let other_key_der =
-        PrivateKeyDer::from_pem_slice(other_kp.serialize_pem().as_bytes()).expect("attacker key");
-    let signing_key = provider
-        .key_provider
-        .load_private_key(other_key_der)
-        .expect("load attacker signing key");
-    Arc::new(CertifiedKey::new(vec![cert_der], signing_key))
-}
-
-fn raw_server_cfg(ck: Arc<CertifiedKey>) -> Arc<ServerConfig> {
-    let provider = Arc::new(ring_provider());
-    let verifier = Arc::new(AcceptAnyCert(Arc::clone(&provider)));
-    Arc::new(
-        ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-            .expect("versions")
-            .with_client_cert_verifier(verifier)
-            .with_cert_resolver(Arc::new(RawCertResolver(ck))),
-    )
-}
-
-fn raw_client_cfg(ck: Arc<CertifiedKey>) -> Arc<ClientConfig> {
-    let provider = Arc::new(ring_provider());
-    let verifier = Arc::new(AcceptAnyCert(Arc::clone(&provider)));
-    Arc::new(
-        ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-            .expect("versions")
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_client_cert_resolver(Arc::new(RawCertResolver(ck))),
-    )
-}
-
-fn matching_ck(cert: CertificateDer<'static>, key: PrivateKeyDer<'static>) -> Arc<CertifiedKey> {
-    let provider = ring_provider();
-    let sk = provider
-        .key_provider
-        .load_private_key(key)
-        .expect("load key");
-    Arc::new(CertifiedKey::new(vec![cert], sk))
-}
 
 fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -274,7 +73,7 @@ fn setup_paired() -> (DaemonGuard, String, CertificateDer<'static>) {
 fn stolen_cert_daemon_as_tls_client_fails_handshake() {
     let (a, b_id, b_cert_der) = setup_paired();
     let ck = make_mismatched_certified_key(b_cert_der);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(ck));
+    let acceptor = TlsAcceptor::from(raw_server_cfg_with(ck));
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
     let a_id = a.device_id.clone();
 
@@ -357,7 +156,7 @@ fn stolen_cert_daemon_as_tls_server_fails_handshake() {
 fn changed_certificate_is_refused() {
     let (a, b_id, _b_cert_der) = setup_paired();
     let (new_cert, new_key) = make_cert_with_cn(&b_id);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(matching_ck(new_cert, new_key)));
+    let acceptor = TlsAcceptor::from(raw_server_cfg(new_cert, new_key));
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
     let a_id = a.device_id.clone();
 
@@ -393,7 +192,7 @@ fn cn_mismatch_closes_connection() {
     let claimed_id = "11111111111111111111111111111111";
     let cert_id = "22222222222222222222222222222222";
     let (cert, key) = make_cert_with_cn(cert_id);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(matching_ck(cert, key)));
+    let acceptor = TlsAcceptor::from(raw_server_cfg(cert, key));
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
     let a_id = a.device_id.clone();
 
@@ -513,7 +312,7 @@ fn identity_switch_across_tls_closed() {
     let id_x = "11111111111111111111111111111111";
     let id_y = "22222222222222222222222222222222";
     let (cert_y, key_y) = make_cert_with_cn(id_y);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(matching_ck(cert_y, key_y)));
+    let acceptor = TlsAcceptor::from(raw_server_cfg(cert_y, key_y));
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
     let a_id = a.device_id.clone();
 
@@ -545,7 +344,7 @@ fn unpaired_peer_ping_is_dropped() {
     let a = DaemonGuard::start(DaemonOptions::default());
     let peer_id = "33333333333333333333333333333333";
     let (cert, key) = make_cert_with_cn(peer_id);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(matching_ck(cert, key)));
+    let acceptor = TlsAcceptor::from(raw_server_cfg(cert, key));
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
     let a_id = a.device_id.clone();
 
@@ -583,7 +382,7 @@ fn pair_request_lockout_after_five_rejections() {
     let a = DaemonGuard::start(DaemonOptions::default());
     let peer_id = "44444444444444444444444444444444";
     let (cert, key) = make_cert_with_cn(peer_id);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(matching_ck(cert, key)));
+    let acceptor = TlsAcceptor::from(raw_server_cfg(cert, key));
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
     let a_id = a.device_id.clone();
     let a_rt = a.runtime_dir.clone();
@@ -685,7 +484,7 @@ fn a_locked_feature_is_not_advertised() {
     let data = tmp.path().join("data");
     let (cert, key) = common::peer::write_trusted(&data, peer_id, "desktop", Some(all));
     let a = DaemonGuard::start_in(tmp, opts);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(matching_ck(cert, key)));
+    let acceptor = TlsAcceptor::from(raw_server_cfg(cert, key));
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
     let line = rt().block_on(async move {
         let mut tcp = TcpStream::connect(target).await.expect("connect");
@@ -714,8 +513,6 @@ fn a_locked_feature_is_not_advertised() {
 /// The log goes to a terminal, and people and programs read it line by line.
 #[test]
 fn a_device_cannot_write_lines_or_terminal_codes_in_the_log() {
-    use common::peer::{RawLinkPeer, make_cert_with_cn};
-
     let daemon = DaemonGuard::start(DaemonOptions::default());
     let id = "5".repeat(32);
     let own = make_cert_with_cn(&id);
