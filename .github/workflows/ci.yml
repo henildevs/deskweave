@@ -147,9 +147,9 @@ jobs:
   # The window: a build of its own, so that the daemon never gets its libraries. Then the whole folder
   # that somebody needs to try it. As a `tar`, because an artifact forgets which files are programs.
   # The folder for the Mac comes from `macos-intel`, at the same time: one after the other took 18 minutes.
-  window:
+  app:
     needs: plan
-    if: fromJSON(needs.plan.outputs.todo)['window']
+    if: fromJSON(needs.plan.outputs.todo)['app']
     strategy:
       fail-fast: false
       matrix:
@@ -220,7 +220,7 @@ jobs:
         if: runner.os == 'Linux' && (success() || failure())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: window-pictures-${{ matrix.os }}
+          name: app-pictures-${{ matrix.os }}
           path: target/pictures
           retention-days: 14
           if-no-files-found: warn
@@ -235,7 +235,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'Linux'
         with:
-          name: deskweave-with-window-ubuntu-24.04
+          name: deskweave-app-ubuntu-24.04
           path: deskweave.tar.gz
           retention-days: 30
           if-no-files-found: error
@@ -282,7 +282,7 @@ jobs:
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
-          key: ${{ fromJSON(needs.plan.outputs.todo)['window'] }}-${{ matrix.os }}
+          key: ${{ fromJSON(needs.plan.outputs.todo)['app'] }}-${{ matrix.os }}
 
   deny:
     runs-on: ubuntu-24.04
@@ -479,7 +479,7 @@ jobs:
       - run: tar -czf deskweave.tar.gz -C target/window deskweave deskweaved deskweave-ui
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: deskweave-with-window-macos-26-intel
+          name: deskweave-app-macos-26-intel
           path: deskweave.tar.gz
           retention-days: 30
           if-no-files-found: error
@@ -613,9 +613,9 @@ jobs:
           path: rust-toolchain.toml
           key: ${{ fromJSON(needs.plan.outputs.todo)['windows-tests'] }}
 
-  windows-window:
+  windows-app:
     needs: plan
-    if: fromJSON(needs.plan.outputs.todo)['windows-window']
+    if: fromJSON(needs.plan.outputs.todo)['windows-app']
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -650,7 +650,7 @@ jobs:
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
-          key: ${{ fromJSON(needs.plan.outputs.todo)['windows-window'] }}
+          key: ${{ fromJSON(needs.plan.outputs.todo)['windows-app'] }}
 
   # Like `macos-arm-tests`: only in a full run. It stores no builds, because all together have 10 GB.
   windows-arm-tests:
@@ -810,10 +810,10 @@ jobs:
           path: rust-toolchain.toml
           key: ${{ fromJSON(needs.plan.outputs.todo)['android'] }}
 
-  # `main` must require this check: `plan`, `features`, `minimal`, `window` and the two for Windows count only
+  # `main` must require this check: `plan`, `features`, `minimal`, `app` and the two for Windows count only
   # through it. A new job goes into this list, and into scripts/ci_plan.py.
   all-checks:
-    needs: [plan, deny, lint, features, minimal, window, linux, linux-tests, macos-intel, mac-image, macos-tests, gnome, interop, android, windows, windows-tests, windows-window]
+    needs: [plan, deny, lint, features, minimal, app, linux, linux-tests, macos-intel, mac-image, macos-tests, gnome, interop, android, windows, windows-tests, windows-app]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

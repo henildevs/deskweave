@@ -233,7 +233,7 @@ that belongs to the owner of the computer. The window already names the firewall
 
 | When | What |
 |---|---|
-| Each PR that builds the window | the packages are made in the job `window`; the `.deb` is tried in a container of Ubuntu 22.04, the oldest, the `.rpm` in Fedora, at the same time: about a minute and a half more. On the Intel Mac a disk image is made from the programs that are built anyway, so for Intel only, and tried whole with `scripts/try-mac-image.sh`: one to two and a half minutes |
+| Each PR that builds the window | the packages are made in the job `app`; the `.deb` is tried in a container of Ubuntu 22.04, the oldest, the `.rpm` in Fedora, at the same time: about a minute and a half more. On the Intel Mac a disk image is made from the programs that are built anyway, so for Intel only, and tried whole with `scripts/try-mac-image.sh`: one to two and a half minutes |
 | Only for a release | the packages in Ubuntu 22.04, 24.04, 26.04, Debian 12 and 13, Fedora and openSUSE Leap; the image on macOS 15 and 26 with Intel, and on Apple silicon |
 
 - **`scripts/try-package.sh <image> <packages> <the same, higher version>`, in each container:** install with the tool of the system; start `deskweave-ui` as an ordinary user under Xvfb: its
