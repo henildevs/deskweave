@@ -303,21 +303,73 @@ def chart(tiles, start, end, mode, same=True):
     return drawing(900, high, "Weave in numbers", out)
 
 
+SHORT = [(r"^(clipboard|files|notifications) (?:for|of) a device that is away$", r"\1 on, device away"),
+         (r"^a connected computer may control this one$", "may be controlled"), (r"^this one may control a connected.*", "may control a neighbour"),
+         (r"with the daemon", "with background part")]
+
+
+def blocks(rows):
+    """[(title, [(name, [(label, row or None)])])]: "Memory, at rest" is the row "At rest" in the column "Memory"."""
+    parts, cells = {"Size": [], "App": [], "Other": []}, {}
+
+    def first_up(text):
+        for old, new in SHORT:
+            text = re.sub(old, new, text)
+        return text[:1].upper() + text[1:]
+
+    for row in rows:
+        what, _, where = row[0].partition(", ")
+        if what.startswith("App: "):
+            parts["App"].append((first_up(row[0][5:]), row))
+        elif where == "app" and what != "Size":
+            parts["App"].insert(sum(", app" in r[0] for _, r in parts["App"]), (what, row))
+        elif what == "Size" or not where:
+            parts["Size" if what == "Size" else "Other"].append((first_up(where or what), row))
+        else:
+            cells.setdefault(first_up(where), {})[what] = row
+    found = [(title, [("", some[n:n + 3]) for n in range(0, len(some), 3)]) for title, some in parts.items() if some]
+    columns = sorted({what for row in cells.values() for what in row})
+    for n in range(0, len(columns), 3):
+        some = [(name, [(what, row.get(what)) for what in columns[n:n + 3]]) for name, row in sorted(cells.items(), key=lambda c: (c[0] != "At rest", c[0]))]
+        found.insert(bool(parts["Size"]) + n // 3, ("Background part", some))
+    return found
+
+
 def table(rows, start, end, mode):
-    """Every measurement of one system: its name, its way until today, its value, its limit and its trend."""
+    """Every measurement of one system. All charts are drawn against their limit, so they can be compared."""
     ink, soft, back, line = COLORS[mode]
-    step, top = 30, 40
-    high = top + step * len(rows) + 10
-    out = [f'<rect width="900" height="{high}" rx="14" fill="{back}"/>',
-           *(words(x, 26, text, soft, 12, 'text-anchor="end"') for x, text in ((680, "now"), (770, "limit"), (882, "trend")))]
-    for n, (name, points, limit, unit) in enumerate(rows):
-        y = top + (n + .5) * step
-        way, _, y_end = line_of(points, start, end, (480, 590, y + 9, 18), max(v for _, v in points) or 1)
-        out += [words(18, y + 5, textwrap.shorten(name, 74, placeholder="..."), ink, 13),
-                f'<path d="{way}" fill="none" stroke="{line}" stroke-width="1.5"/>', f'<circle cx="590" cy="{y_end:.1f}" r="2.5" fill="{line}"/>',
-                words(680, y + 5, shown(points[-1][1], unit), ink, 13, 'font-weight="700" text-anchor="end"'),
-                words(770, y + 5, shown(limit, unit), soft, 13, 'text-anchor="end"'), words(882, y + 5, trend(points).replace(" in 10 steps", "").replace(" steps", ""), soft, 13, 'text-anchor="end"')]
-    return drawing(900, high, "Every measurement", out)
+    places, y = (240, 462, 684), 58
+    out = [f'<path d="M18 22.5h24" stroke="{soft}" stroke-dasharray="3 2"/>',
+           words(50, 27, "is the limit. Percent: the change in 10 steps, or since the first measurement.", soft, 12)]
+    for title, lines in blocks(rows):
+        grid = any(name for name, _ in lines)
+        out.append(words(18, y + 12, title, ink, 15, 'font-weight="700"'))
+        if grid:
+            out += [words(x, y + 12, label, soft, 12) for x, (label, _) in zip(places, lines[0][1])]
+            y += 24
+        for name, cells in lines:
+            y += 0 if grid else 18
+            wrapped = textwrap.wrap(name, 31, max_lines=2, placeholder="...")
+            out += [words(18, y + 20 - 8 * (len(wrapped) - 1) + 16 * n, part, ink, 13) for n, part in enumerate(wrapped)]
+            for x, (label, row) in zip(places, cells):
+                if not grid:
+                    out.append(words(x, y - 6, textwrap.shorten(label, 38, placeholder="..."), soft, 12))
+                if not row:
+                    continue
+                _, points, limit, unit = row
+                most = max([limit, 1, *(v for _, v in points)])
+                way, x_start, y_end = line_of(points, start, end, (x, x + 84, y + 30, 26), most)
+                high = y + 30 - limit / most * 26
+                change = re.sub(" in .*|steady", "", trend(points))
+                out += [f'<path d="M{x} {high:.1f}h84" stroke="{soft}" stroke-dasharray="3 2"/>',
+                        f'<path d="{way}V{y + 30}H{x_start:.1f}Z" fill="{line}" fill-opacity=".25"/>',
+                        f'<path d="{way}" fill="none" stroke="{line}" stroke-width="1.5"/>',
+                        f'<circle cx="{x + 84}" cy="{y_end:.1f}" r="2.5" fill="{line}"/>',
+                        words(x + 96, y + 14, shown(points[-1][1], unit), ink, 14, 'font-weight="700"'),
+                        words(x + 96, y + 30, f"of {shown(limit, unit)}" + f", {change}" * bool(change), soft, 12)]
+            y += 46
+        y += 16
+    return drawing(900, y, "Every measurement", [f'<rect width="900" height="{y}" rx="14" fill="{back}"/>', *out])
 
 
 def history(steps, system, names, field="rows"):
@@ -410,6 +462,7 @@ def page(steps, merged, entries, releases, now):
               "- \"Background\" is the part that always runs. \"Everything\" is that, the app and the command.",
               "- \"App open\" adds two measurements, the background part and the app. Pages that both share count twice.",
               "- Each system counts memory in its own way. Compare a system with its own past, not with the others.",
+              "- \"Own memory\" leaves out what a program shares with others.",
               "- Processor time comes in small steps, on Linux 10 ms. 0 ms means less than one of them.",
               "- A change over a limit does not go in. We have raised limits when a feature was worth it; that is a decision, never an accident.",
               f"- The newest logs, for people with an account at GitHub: {', '.join(logs) or 'none yet'}."), "",
@@ -456,6 +509,21 @@ def self_test():
     assert trend([(0, 1), (1, 100)] + [(n, 110) for n in range(10)]) == "+10 % in 10 steps"
     assert (trend([(0, 5), (1, 5)]), trend([(0, 4), (1, 2)]), trend([(0, 0), (1, 9)]), trend([(0, 0), (1, 0)])) == (
         "steady", "-50 % in 1 step", "from 0 in 1 step", "steady")
+    # Each measurement has one place in the grid, and a new kind gets one, too.
+    names = ["Size, app", "Memory, app", "Own memory, app", "App: a", "App: b", "Memory, at rest", "Own memory, at rest", "Memory, icon off",
+             "Time, at rest", "Wakeups, at rest", "Memory, files for a device that is away", "New"]
+    places = [(title, [(name, [(label, row and row[0]) for label, row in cells]) for name, cells in lines]) for title, lines in blocks([(n,) for n in names])]
+    assert sorted(row for _, lines in places for _, cells in lines for _, row in cells if row) == sorted(names)
+    assert [title for title, _ in places] == ["Size", "Background part", "Background part", "App", "Other"]
+    assert places[1][1] == [("At rest", [(what, f"{what}, at rest") for what in ("Memory", "Own memory", "Time")]),
+                            ("Files on, device away", [("Memory", "Memory, files for a device that is away"), ("Own memory", None), ("Time", None)]),
+                            ("Icon off", [("Memory", "Memory, icon off"), ("Own memory", None), ("Time", None)])]
+    assert places[2][1][0] == ("At rest", [("Wakeups", "Wakeups, at rest")]) and places[3][1][0][1][1] == ("Own memory", "Own memory, app")
+    day = when("2026-01-01T00:00:00Z")
+    over = table([("Memory, app", [(day, 5), (day + timedelta(days=1), 30)], 10, "KiB")], day, day + timedelta(days=1), "dark")
+    half = table([("Memory, app", [(day, 5)], 10, "KiB")], day, day + timedelta(days=1), "dark")
+    assert 'cy="93.0"' in half  # 5 of 10 is half as high as the limit
+    assert "of 10 KB, +500 %" in over and '<path d="M240 ' in over
     # A job that is called differently now would be missing without a word.
     jobs = re.findall(r"^  ([\w-]+):$", (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(), flags=re.M)
     for name in (name.split(" ")[0] for names in JOBS.values() for name in names):
