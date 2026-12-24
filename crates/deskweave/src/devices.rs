@@ -109,7 +109,7 @@ pub struct ActiveLink {
     pub tx: UnboundedSender<LinkMsg>,
     pub addr: SocketAddr,
     /// The address of this computer that it began with.
-    ours: SocketAddr,
+    pub ours: SocketAddr,
     /// The lists that this link was sent. `None`: they count no more, the device was unpaired, or
     /// its choice changed while the link was starting.
     listed: Option<Capabilities>,

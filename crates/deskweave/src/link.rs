@@ -814,7 +814,8 @@ mod tests {
         let mut trust = TrustStore::load(tmp.path()).expect("load");
         trust.keep(record).expect("save");
 
-        let (server, client, addr) = connected(our_credentials(), theirs).await;
+        let (server, client, _) = connected(our_credentials(), theirs).await;
+        let addr = server.get_ref().0.peer_addr().expect("their address");
         let (cert, key) = our_credentials();
         let server_cfg = tls::build_server_config(cert, key).expect("server");
         let (cert, key) = our_credentials();
@@ -864,6 +865,7 @@ mod tests {
 
         let it = paired().await;
         let (ctx, id) = (it.ctx, it.id);
+        let ours = it.ours.get_ref().0.local_addr().expect("our address");
         let local = tokio::task::LocalSet::new();
         let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None);
         local.spawn_local(link);
@@ -889,6 +891,8 @@ mod tests {
             write.write_all(&hello(&id)).await.expect("write");
             write.flush().await.expect("flush");
             let link = sender(&ctx, &id).await;
+            let began_with = (ctx.registry.borrow().devices[&id].link.as_ref()).map(|l| l.ours);
+            assert_eq!(began_with, Some(ours), "not the other side's");
             for expected in [files, &[]] {
                 // `files-drag` sends the same as `files-send`.
                 let features = FEATURES.iter().filter(|f| f.id != "files-drag");
