@@ -113,6 +113,7 @@ pub const NAMES: &[&str] = &[
     "looking",
     "found",
     "not-found",
+    "port-taken",
     "typed",
     "no-answer",
     "clocks",
@@ -204,14 +205,15 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             typed,
         ))
     };
-    let nothing = (w::NOTHING, w::NOTHING_WHY);
+    let why = w::nothing_why(name == "port-taken");
+    let nothing = (w::NOTHING, why.as_str());
     let mac = || Open::Device("mac".into());
     let keep =
         |known: &mut Known, ids: &[&str]| known.devices.retain(|d| ids.contains(&d.id.as_str()));
     let open = match name {
         "looking" => Open::Pair(Step::Looking),
         "found" => Open::Pair(Step::Found(other())),
-        "not-found" => not_found(nothing, ""),
+        "not-found" | "port-taken" => not_found(nothing, ""),
         "typed" => not_found(nothing, "studio-computer.example.org:17160"),
         "no-answer" => not_found(w::why("no_answer")?, "192.168.178.140:1716"),
         "clocks" => not_found(w::why("clock")?, ""),

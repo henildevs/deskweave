@@ -469,6 +469,7 @@ fn status_json_reports_ipc_version_device_id_and_tcp_port() {
     assert_eq!(val["device_id"], a.device_id);
     assert_eq!(val["tcp_port"], a.tcp_port);
     assert_eq!(val["udp_port"], a.udp_port);
+    assert_eq!(val["udp_blocked"], false, "port 0 was asked for");
 }
 
 // Review fix, PR #6: `connect` to an address we already have a link with is refused, so no

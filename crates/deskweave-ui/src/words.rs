@@ -103,13 +103,21 @@ pub const ON_PHONE: &str = "On your phone";
 pub const THREE_STEPS: &str = "Three steps, one minute.";
 
 pub const NOTHING: &str = "Nothing found yet";
-pub const NOTHING_WHY: &str = if cfg!(target_os = "macos") {
+const NOTHING_WHY: &str = if cfg!(target_os = "macos") {
     "Both have to be in the same network, and allowed to use it: System Settings, Privacy, Local Network."
 } else if cfg!(windows) {
     "Both have to be in the same network, and allowed to use it: Windows Security, Firewall."
 } else {
     "Both have to be in the same network."
 };
+/// Why a search has found nothing. `port_taken`: this computer cannot hear when others search.
+pub fn nothing_why(port_taken: bool) -> String {
+    let port = "Something else uses port 1716 here, so always search from this computer.";
+    match port_taken {
+        true => format!("{NOTHING_WHY} {port}"),
+        false => NOTHING_WHY.into(),
+    }
+}
 pub const ITS_ADDRESS: &str = "Address of the other computer";
 pub const TYPE_IT: &str = "Its settings show it under Help, or Keys and help.";
 pub const EXAMPLE: &str = "192.168.1.20";
