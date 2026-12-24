@@ -264,8 +264,11 @@ The window of `windows` is a real one, because a "message-only" window gets no b
 - **One failed step does not end the link.** *Noticed otherwise:* the mouse stops for good because Windows refused one step. `apply_ops` ends all sessions if the backend reports an error. So the
   Windows side reports none for a step that [`SendInput`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) did not take (it returns how many it took): it drops and counts it, one line in the log each minute at most.
 - **A release that had no effect is tried again,** once a second, until the key is up. `SendInput` does not tell: while a program blocks all input (`BlockInput`) it reports success and does nothing (R12), although Microsoft's page says
-  otherwise. So after each release `GetAsyncKeyState` is asked whether the key is still down. This goes on when being driven is turned off meanwhile; when the daemon ends, it waits 2 s for it. *Limit:* keys of the number pad are not found
-  with Num Lock on. *Test:* `BlockInput`, all is let go from there, and it is up after the block; the desktop is changed (as with the lock), one step is refused, and the next one after it arrives.
+  otherwise. So after each release `GetAsyncKeyState` is asked whether the key is still down. This goes on when being driven is turned off meanwhile; when the daemon ends, it waits 2 s for it. The list of these is one for the program, so
+  that a new press counts also after being driven was turned off and on.
+- **A key is let go by the number that went down.** *Noticed:* Num Lock is on, somebody holds Shift and 4 on the number pad, and lets go of Shift first: the arrow stayed down for ever. The same place has another number then, and also after a
+  change of the layout. *How:* at the press we note which number went down: that of the layout, or the digit of the number pad, and with AltGr the left Ctrl. After the release by place, each of them that is still down is let go by its number.
+  *Test:* `BlockInput`, all is let go from there, and it is up after the block; the desktop is changed (as with the lock), one step is refused, and the next one after it arrives.
 - **What R12 said:**
 
 | Question | Answer |
@@ -278,7 +281,7 @@ The window of `windows` is a real one, because a "message-only" window gets no b
 | Which place hits a pixel? | the middle of the pixel, `(2 * pixel + 1) * 32768 / width`: all right at 13 sizes of the screen from 640 by 480 to 1920 by 1080. Without the middle, almost all were one too low |
 | Another desktop is shown, as by the lock | `SendInput` takes nothing (error 5), `GetCursorPos` fails, and Windows lets go of all keys and buttons itself: after coming back, nothing is down |
 | A program blocks input | see above |
-| The hook of another program hangs | each step takes 300 ms, of our steps as of those of the real mouse, and Windows did not throw that hook out in 14 steps |
+| The hook of another program hangs | each step takes 300 ms, of our steps as of those of the real mouse, and Windows did not throw that hook out in 14 steps. It probably does after about 16, or 5 s: not measured. So a step that took more than 100 ms is the last one of its packet; only what lets something go still follows |
 | Does it count as use of the computer? | yes, `GetLastInputInfo` starts at 0 again, so nothing more is needed to keep the screen on |
 | Print Screen | programs hear only that it is let go. After it another window was in front, probably that for screenshots |
 
