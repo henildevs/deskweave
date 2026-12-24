@@ -178,10 +178,10 @@ pub async fn call_again(
     let turn = if *ctx.identity.device_id < *id { 2 } else { 1 };
     tokio::time::sleep(CALL_AGAIN_AFTER * turn).await;
     let may_call = {
-        let mut reg = ctx.registry.borrow_mut();
-        let claim = (id.to_owned(), sender);
-        let is_calling = reg.device_id_limiter.limited(claim, Instant::now());
-        !is_calling && !reg.has_link(id)
+        let (reg, claim) = (ctx.registry.borrow(), (id.to_owned(), sender));
+        // This call does not count for the limit itself. No further one follows it, so an
+        // announcement that comes meanwhile must not be ignored.
+        !reg.device_id_limiter.recent(&claim, Instant::now()) && !reg.has_link(id)
     };
     if may_call {
         call(ctx, sender, addr, id, version).await;

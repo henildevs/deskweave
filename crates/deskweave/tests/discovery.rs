@@ -332,6 +332,19 @@ fn a_call_without_an_answer_is_tried_once_more() {
     drop(Pair::answer(&listener));
 }
 
+/// Nothing else would bring it back before it announces itself once more, and that may take hours.
+#[test]
+fn a_device_that_announces_itself_during_a_second_call_that_fails_is_called() {
+    let pair = Pair::new('0');
+    let listener = pair.announce();
+    drop(Pair::answer(&listener));
+    let second = Pair::answer(&listener);
+    let again = pair.announce();
+    thread::sleep(Duration::from_millis(50)); // the daemon hears it before the call ends
+    drop(second);
+    drop(Pair::answer(&again));
+}
+
 /// Else two devices that both cannot be called would ask each other for ever.
 #[test]
 fn a_request_to_call_back_is_not_answered_with_another_one() {
@@ -748,9 +761,15 @@ fn gets_in(pair: &Pair, mut attack: impl FnMut() + Send) -> (bool, bool) {
         let accepted = pair.is_accepted(&mut pair.connect(), true);
         thread::sleep(Duration::from_millis(1200));
         let listener = pair.announce();
-        thread::sleep(Duration::from_millis(1000));
+        // The daemon first gives the other one 500 ms, and a busy computer adds to that.
+        let start = Instant::now();
+        let mut called = listener.accept().is_ok();
+        while !called && start.elapsed() < common::WAIT_TIMEOUT {
+            thread::sleep(Duration::from_millis(25));
+            called = listener.accept().is_ok();
+        }
         done.store(true, Ordering::Relaxed);
-        (accepted, listener.accept().is_ok())
+        (accepted, called)
     })
 }
 
@@ -788,11 +807,14 @@ fn somebody_who_uses_the_id_of_a_device_cannot_keep_it_out() {
     assert_eq!(gets_in(&pair, announces), (true, true), "announcements");
 
     let identity = packet::encode(&Packet::connection_identity(&pair.id, "False", None));
-    let mut open = Vec::new();
+    let mut open = std::collections::VecDeque::new();
     let calls = || {
         let mut call = connect_from_elsewhere(&pair);
         let _ = call.write_all(&identity);
-        open.push(call);
+        open.push_back(call);
+        if open.len() > 500 {
+            open.pop_front(); // a test may have 1024 files open
+        }
     };
     assert_eq!(gets_in(&pair, calls), (true, true), "calls");
 }
