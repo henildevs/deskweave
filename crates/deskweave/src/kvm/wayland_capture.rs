@@ -699,7 +699,9 @@ impl WaylandCapture {
                 // Soon after something was injected it can be from there, also when the other computer has just
                 // left with a key held. Later it is a hand, which gets the input back with its first key.
                 Ok(Told::Input(Event::Keyboard(KeyboardEvent::Key { key, state, .. })))
-                    if self.injected.is_some_and(|at| at.elapsed() < OURS) && self.is_away() =>
+                    if self.mode != Mode::Driving
+                        && self.injected.is_some_and(|at| at.elapsed() < OURS)
+                        && self.is_away() =>
                 {
                     let pressed = state != 0;
                     let code = u16::try_from(key).ok();
@@ -1483,6 +1485,23 @@ mod tests {
                 }
                 assert_eq!(soon(c.next()).await, Captured::Home);
             }
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn a_key_for_the_other_computer_is_never_one_that_did_not_get_home() {
+        use crate::kvm::edge_portal::tests::{ready, soon, takes, try_all};
+        try_all(async {
+            let (desk, mut portal) = ready("46.0").await;
+            takes(&desk, &mut portal, 1).await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            c.mode = Mode::Driving;
+            c.injected = Some(Instant::now());
+            let (time, key, state) = (0, 30, 1);
+            let key = Event::Keyboard(KeyboardEvent::Key { time, key, state });
+            desk.sends(None, std::slice::from_ref(&key));
+            assert_eq!(Some(soon(c.next()).await), captured(key));
         });
     }
 

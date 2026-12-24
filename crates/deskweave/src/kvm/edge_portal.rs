@@ -577,7 +577,10 @@ impl Portal {
                 return Ok(());
             }
             EiEvent::DeviceStopEmulating(_) => {
-                self.silent = None;
+                // Else what waits for the input to be home waits without end if the portal never says a word.
+                if !self.is_early() {
+                    self.silent = None;
+                }
                 if self.sending == self.given_back {
                     self.is_home();
                 }
@@ -1203,6 +1206,16 @@ pub(super) mod tests {
                 assert_eq!(soon(portal.next()).await, Ok(told));
             }
             assert!(portal.silent.is_none());
+        });
+    }
+
+    #[test]
+    fn a_capture_that_is_over_before_the_word_of_the_portal_is_not_waited_for_without_end() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            desk.sends(Some(1), &[motion(4.0)]);
+            desk.stops();
+            assert_eq!(soon(portal.next()).await, Err(SILENT.into()));
         });
     }
 

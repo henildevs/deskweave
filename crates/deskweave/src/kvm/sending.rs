@@ -270,6 +270,8 @@ impl KvmManager {
         self.sending.carry.looks_anew();
         capture.close().await;
         self.give_release().await;
+        // That can take seconds. Nothing is typed so late, but no key stays pressed.
+        self.sending.waiting.retain(|op| op.lets_go());
         self.apply_waiting().await;
     }
 
@@ -2300,6 +2302,17 @@ mod tests {
         h.capture.is_away.set(false);
         h.captured(Captured::Home).await;
         let (code, pressed) = (125, true);
+        assert_eq!(h.rig.rec.take(), [InjectOp::Key { code, pressed }]);
+    }
+
+    #[tokio::test]
+    async fn nothing_that_waits_is_typed_when_the_capture_closes() {
+        let mut h = Home::driven_from("left").await;
+        h.capture.is_away.set(true);
+        h.peer_types(3, 30, true).await;
+        h.peer_types(4, 30, false).await;
+        h.rig.mgr.close_capture("test".into()).await;
+        let (code, pressed) = (30, false);
         assert_eq!(h.rig.rec.take(), [InjectOp::Key { code, pressed }]);
     }
 
