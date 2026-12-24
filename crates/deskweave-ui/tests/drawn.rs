@@ -8,7 +8,7 @@ use deskweave_ui::{Act, App, Do, Drag, Look, Page, Place, Switch, show, window, 
 use i_slint_backend_testing::{ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 
 /// The last one is the smallest window there is.
 const SIZES: [(u32, u32); 6] = [
@@ -268,6 +268,60 @@ fn nothing_leaves_the_window() {
 #[test]
 fn no_text_is_cut_and_none_lies_on_another() {
     each(&[Theme::Light], |c| c.texts_are_whole(|_| false));
+}
+
+/// A screen of 1920x1080 at 225 percent, without the taskbar.
+#[test]
+fn on_a_low_screen_the_map_scrolls() {
+    let mut scrolled = 0;
+    for name in made_up::NAMES {
+        // What of the map, or of connecting, is whole in the window. The side scrolls itself.
+        let seen = |c: &Case| {
+            let of = |text: String, e: &ElementHandle| (text, Rect::of(e));
+            let label = |e: &ElementHandle| of(format!("{:?}", e.accessible_label()), e);
+            let all = c.any("Pressable").into_iter().chain(c.any("Glass"));
+            let all = all.map(|e| label(&e));
+            let texts = c.texts().into_iter().map(|(text, e)| of(text, &e));
+            all.chain(texts)
+                .filter(|(_, r)| c.app.get_page() != Page::Side || r.x < c.side())
+                .filter(|(_, r)| r.y >= 0.0 && r.bottom <= c.h + 0.1)
+                .map(|(text, _)| text)
+                .collect::<HashSet<_>>()
+        };
+        let higher = open(name, Theme::Light, (853, 480));
+        let expected = seen(&higher);
+        let is_cut = |e: &ElementHandle| {
+            e.accessible_description()
+                .is_some_and(|e| e.contains("cut"))
+        };
+        let texts = higher.texts().into_iter();
+        let cut: Vec<_> = texts
+            .filter(|(_, e)| is_cut(e))
+            .map(|(text, _)| text)
+            .collect();
+        let c = open(name, Theme::Light, (853, 432));
+        c.texts_are_whole(|text| cut.iter().any(|cut| cut == text));
+        let mut found = seen(&c);
+        scrolled += expected.difference(&found).count();
+        // It can be undone only for a moment.
+        if !c.app.get_said().is_empty() {
+            for toast in c.by_id("Map::toast") {
+                assert!(Rect::of(&toast).bottom <= c.h, "{}", c.what);
+            }
+        }
+        for delta_y in [500.0, -500.0] {
+            c.app.window().dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(200.0, 300.0),
+                delta_x: 0.0,
+                delta_y,
+            });
+            mock_elapsed_time(Duration::from_millis(600));
+            found.extend(seen(&c));
+        }
+        let never: Vec<_> = expected.difference(&found).collect();
+        assert!(never.is_empty(), "{}: {never:?}", c.what);
+    }
+    assert!(scrolled > 0, "there was nothing to scroll");
 }
 
 #[test]

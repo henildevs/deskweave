@@ -57,10 +57,10 @@ try {
     # The threads are not counted: Windows adds some of its own, and takes them away again.
     $rows = $Window ? @(
         @('`deskweave-ui` file size', (Get-Item $program).Length, 6291456, 'bytes'),
-        @('Window: time to start, with the daemon', $start, 500, 'ms'),
+        @('Window: time to start, with the daemon', $start, 250, 'ms'),
         @('Window: CPU time over 30 s, at rest', ($process.TotalProcessorTime.TotalMilliseconds - $before), 35, 'ms'),
-        @('Window: total memory (working set)', ($process.WorkingSet64 / 1KB), 28672, 'KiB'),
-        @('Window: own memory (private)', ($process.PrivateMemorySize64 / 1KB), 8192, 'KiB')
+        @('Window: total memory (working set)', ($process.WorkingSet64 / 1KB), 27648, 'KiB'),
+        @('Window: own memory (private)', ($process.PrivateMemorySize64 / 1KB), 7680, 'KiB')
     ) : @(
         @('`deskweaved` file size', (Get-Item $daemon).Length, 2097152, 'bytes'),
         @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes'),

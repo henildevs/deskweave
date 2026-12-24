@@ -245,6 +245,8 @@ fn release_later() {
 
 /// The window stays hidden until it is clear that there is no other one.
 fn open() -> Result<App, slint::PlatformError> {
+    #[cfg(windows)]
+    windows_shell::load_only_from_windows();
     daemon::was_replaced(); // the first call remembers which file this is
     let app = window()?;
     let (start, wanted) = channel();
@@ -675,6 +677,7 @@ impl Desk {
             // Its last changes. They must not look as if it went on.
             News::Answers(_) if self.away == Some(Away::Ending) => {}
             News::Away(away) => self.lose(away),
+            News::Slow => self.slow(),
             News::Answers(answers) => {
                 self.opens = false;
                 if self.away.take().is_some() {
@@ -697,6 +700,11 @@ impl Desk {
             app.show()
                 .expect("the display is there: the loop runs on it");
         }
+    }
+
+    /// It is not there after a moment, as it should be.
+    fn slow(&mut self) {
+        self.opens = false;
     }
 
     /// Without Deskweave this window knows nothing of the others any more.
@@ -1215,6 +1223,9 @@ impl Desk {
         // The window says that it is off, and how that ends.
         if known.paused || known.away {
             return;
+        }
+        if cfg!(windows) {
+            return self.say(w::gets_none("")); // until 19f
         }
         let Some(device) = known.device(&to) else {
             let is_alone = known.devices.is_empty();
@@ -2920,6 +2931,18 @@ mod tests {
             (desk.tried.len(), said.unwrap_or_default(), desk.open)
         };
         let (map, side) = (Open::Map, Open::Device("b".into()));
+        if cfg!(windows) {
+            let away = |device: &mut Value| device["connected"] = json!(false);
+            for (change, to) in [
+                (&takes as &dyn Fn(&mut Value), "b"),
+                (&takes, ""),
+                (&away, "b"),
+            ] {
+                let expected = (0, w::gets_none(""), map.clone());
+                assert!(give(new(change), to, file()) == expected);
+            }
+            return;
+        }
         let sent = (1, String::new(), map.clone());
         assert!(give(new(&|_| ()), "b", file()) == sent);
         assert!(give(new(&takes), "b", folder()) == sent);
@@ -3303,6 +3326,8 @@ mod tests {
         desk.lose(Away::Starting);
         assert_eq!(says(&desk), None, "the window has just been opened");
         assert!(!desk.known().away, "nothing goes away for a moment");
+        desk.slow();
+        assert_eq!(says(&desk).as_deref(), Some(w::STARTING));
         let not_started = Away::NotStarted("no such file (os error 2)".into());
         for away in [Away::Stopped, Away::Silent, not_started] {
             desk.lose(away.clone());

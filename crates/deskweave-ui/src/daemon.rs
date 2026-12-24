@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 pub enum News {
     Answers(Answers),
     Away(Away),
+    /// It was started, and still does not answer.
+    Slow,
     /// The window was started once more: this one comes to the front.
     Front,
     /// Another window is open, and it has come to the front.
@@ -176,6 +178,11 @@ pub fn look(command: &'static str, then: impl FnOnce(Answers) + Send + 'static) 
 /// none runs; later only `start` does.
 pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
     thread::spawn(move || {
+        // Also if one runs already: what an administrator opens gets more rights than it needs.
+        #[cfg(windows)]
+        if is_raised() {
+            return tell(News::Away(Away::NotStarted(w::NOT_RAISED.into())));
+        }
         let (mut wanted, mut child, mut why) = (true, None, Away::Stopped);
         let mut told = None;
         loop {
@@ -195,12 +202,14 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
                     wanted = false;
                     tell(News::Away(Away::Starting));
                     told = None;
-                    match begin(&mut child) {
+                    match begin(&mut child, &tell) {
                         Ok(()) => continue,
                         Err(away) => why = away,
                     }
                 }
-                Err(_) if matches!(why, Away::Old | Away::Silent) => why = Away::Stopped,
+                Err(_) if why == Away::Old || why == Away::Silent && !lives(&mut child) => {
+                    why = Away::Stopped;
+                }
                 Err(_) => {}
             }
             if told.as_ref() != Some(&why) {
@@ -214,9 +223,7 @@ pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if let Some(child) = &mut child {
-                let _: io::Result<_> = child.try_wait();
-            }
+            lives(&mut child); // the system forgets one that has ended only after somebody has asked
         }
     });
 }
@@ -321,23 +328,57 @@ fn is_read_only(path: &Path) -> bool {
     unsafe { disk.assume_init() }.f_flag & libc::ST_RDONLY != 0
 }
 
-/// Starts that daemon, and waits until it answers.
-fn begin(child: &mut Option<Child>) -> Result<(), Away> {
+#[cfg(windows)]
+fn is_raised() -> bool {
+    let is_played = cfg!(test) && std::env::var_os("DESKWEAVE_TEST_RAISED").is_some();
+    is_played || deskweave_core::pipe::is_raised().is_ok_and(|raised| raised)
+}
+
+fn lives(child: &mut Option<Child>) -> bool {
+    matches!(child.as_mut().map(Child::try_wait), Some(Ok(None)))
+}
+
+/// Starts that daemon, and waits until it answers. If the one from before still lives, it is still
+/// starting, or just ending.
+fn begin(child: &mut Option<Child>, tell: &impl Fn(News)) -> Result<(), Away> {
+    /// A virus scanner may look at the whole program first.
+    const LONGEST: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
     let program = beside().map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
     #[cfg(unix)]
     if cfg!(target_os = "macos") && must_move(&program, is_read_only) {
         return Err(Away::NotStarted(w::MOVE_FIRST.into()));
     }
-    #[cfg(windows)]
-    if deskweave_core::pipe::is_raised().is_ok_and(|raised| raised) {
-        return Err(Away::NotStarted(w::NOT_RAISED.into()));
+    let begun = Instant::now();
+    let (mut is_new, mut is_slow) = (false, false);
+    while begun.elapsed() < LONGEST {
+        // First how it is, then whether it answers: another one may have been faster.
+        let lives = lives(child);
+        if Line::open().is_ok() {
+            return Ok(());
+        }
+        if !lives && is_new {
+            return Err(Away::NotStarted(last_words(&program).unwrap_or_default()));
+        }
+        if !lives {
+            *child = Some(spawn(&program)?);
+            is_new = true;
+        }
+        if !is_slow && begun.elapsed() > Duration::from_secs(1) {
+            is_slow = true;
+            tell(News::Slow);
+        }
+        thread::sleep(Duration::from_millis(50));
     }
-    let mut command = Command::new(&program);
+    Err(Away::Silent)
+}
+
+fn spawn(program: &Path) -> Result<Child, Away> {
+    let mut command = Command::new(program);
     // No folder is held that somebody may want to remove. On Windows a program holds its own anyway.
     #[cfg(unix)]
     command.current_dir("/");
     #[cfg(windows)]
-    command.current_dir(program.parent().unwrap_or(&program));
+    command.current_dir(program.parent().unwrap_or(program));
     command.stdin(Stdio::null());
     command.stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
@@ -348,24 +389,12 @@ fn begin(child: &mut Option<Child>) -> Result<(), Away> {
             _ => Ok(()),
         });
     }
-    let started = command.spawn().map_err(|e| {
-        let is_there = e.kind() != io::ErrorKind::NotFound;
-        Away::NotStarted(if is_there { "" } else { w::NOT_BESIDE }.into())
-    })?;
-    let child = child.insert(started);
-    let end = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < end {
-        // First how it is, then whether it answers: another one may have been faster.
-        let ended = child.try_wait();
-        if Line::open().is_ok() {
-            return Ok(());
-        }
-        if !matches!(ended, Ok(None)) {
-            return Err(Away::NotStarted(last_words(&program).unwrap_or_default()));
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    Err(Away::Silent)
+    command.spawn().map_err(|e| {
+        Away::NotStarted(match e.kind() {
+            io::ErrorKind::NotFound => w::NOT_BESIDE.into(),
+            _ => e.to_string(),
+        })
+    })
 }
 
 /// Why it ends at once. It gets nobody who listens when it starts for real: it lives longer than
@@ -467,6 +496,87 @@ mod tests {
         let said = said.expect("started");
         let text = String::from_utf8_lossy(&said.stdout);
         assert!(said.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    /// Runs itself once more, beside a daemon that lives and never answers.
+    #[test]
+    fn one_that_starts_slowly_is_waited_for_and_not_started_twice() {
+        const AGAIN: &str = "DESKWEAVE_TEST_SLOW";
+        let me = std::env::current_exe().expect("a path");
+        let log = me.with_file_name("deskweaved.log");
+        // The numbers of the processes, one for each start.
+        let started = |expected: usize| {
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                if text.lines().count() >= expected || Instant::now() > end {
+                    assert_eq!(text.lines().count(), expected);
+                    return text.lines().map(str::to_owned).collect::<Vec<_>>();
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let end = |number: &str| {
+            let ended = Command::new("kill").arg(number).status();
+            assert!(ended.expect("kill").success());
+        };
+        if std::env::var_os(AGAIN).is_some() {
+            let (press, start) = std::sync::mpsc::channel();
+            let (tell, hear) = std::sync::mpsc::channel();
+            listen(start, move |news| {
+                let _ = tell.send(match news {
+                    News::Slow => None,
+                    News::Away(away) => Some(away),
+                    _ => panic!("nobody answers"),
+                });
+            });
+            let next = || hear.recv_timeout(Duration::from_secs(20)).expect("news");
+            for _ in 0..2 {
+                assert_eq!(next(), Some(Away::Starting));
+                assert_eq!(next(), None, "it takes long");
+                assert_eq!(next(), Some(Away::Silent));
+                // It looks once a second.
+                let more = hear.recv_timeout(Duration::from_millis(2500));
+                assert_eq!(more, Err(RecvTimeoutError::Timeout), "it still lives");
+                press.send(()).expect("it listens");
+            }
+            end(&started(1)[0]);
+            // The press comes to one that has ended: a new one is started.
+            while next() != Some(Away::Silent) {}
+            end(&started(2)[1]);
+            assert_eq!(next(), Some(Away::Stopped));
+            return;
+        }
+        let folder = me.with_file_name(format!("slow-{}", std::process::id()));
+        std::fs::create_dir(&folder).expect("a folder");
+        std::fs::hard_link(&me, folder.join("window")).expect("a second name");
+        let script = "#!/bin/sh\necho $$ >> \"$0.log\"\nexec sleep 60\n";
+        put_program(&folder.join("deskweaved"), script);
+        let mut again = Command::new(folder.join("window"));
+        again.args([
+            "--exact",
+            "daemon::tests::one_that_starts_slowly_is_waited_for_and_not_started_twice",
+        ]);
+        again.env("DESKWEAVE_RUNTIME_DIR", &folder).env(AGAIN, "1");
+        let said = again.output();
+        std::fs::remove_dir_all(&folder).expect("removed");
+        let said = said.expect("started");
+        let text = String::from_utf8_lossy(&said.stdout);
+        assert!(said.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    #[test]
+    fn a_program_that_the_system_refuses_says_why() {
+        let program = std::env::temp_dir().join(format!("deskweave-ui-no-{}", std::process::id()));
+        let why = || match spawn(&program) {
+            Err(Away::NotStarted(why)) => why,
+            _ => panic!("it cannot start"),
+        };
+        assert_eq!(why(), w::NOT_BESIDE);
+        std::fs::write(&program, "").expect("written"); // nobody may run it
+        let said = why();
+        std::fs::remove_file(&program).expect("removed");
+        assert!(said.starts_with("Permission denied"), "{said}");
     }
 
     /// The image itself is tried by `scripts/try-mac-image.sh`.

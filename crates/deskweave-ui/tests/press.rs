@@ -820,6 +820,10 @@ fn the_first_and_the_smallest_window() {
     };
     use i_slint_core::items::Orientation::{Horizontal, Vertical};
     assert_eq!((least(Horizontal), least(Vertical)), (380.0, 480.0));
+    for (room, expected) in [(432.0, 432.0), (1032.0, 480.0)] {
+        app.set_room(room);
+        assert_eq!(least(Vertical), expected);
+    }
 }
 
 /// The curves have their true size and place. Slint fits a path into its size minus the stroke, so a

@@ -405,6 +405,8 @@ pub fn choice(
         "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
         "be-controlled" if on => ("Its mouse and keyboard", "It can control this computer"),
         "be-controlled" => ("Its mouse and keyboard", "Let it control this computer"),
+        // Pop-ups come to Windows with 19d.
+        "notifications" if cfg!(windows) => ("Notifications", "See them in this window"),
         "notifications" => ("Notifications", "See them on this computer"),
         _ => return None,
     };
@@ -431,7 +433,11 @@ pub const OK: &str = "OK";
 pub const NOT_RUNNING: &str = concat!(name!(), " does not run. Nothing is shared.");
 pub const START: &str = "Start it";
 pub const SILENT: &str = concat!(name!(), " does not answer");
-pub const NOT_BESIDE: &str = "The program deskweaved does not lie beside this one.";
+pub const NOT_BESIDE: &str = if cfg!(windows) {
+    "Unpack the whole zip first, and open it from the new folder."
+} else {
+    "The program deskweaved does not lie beside this one."
+};
 pub const MOVE_FIRST: &str = concat!("Move ", name!(), " to Applications, and open it there.");
 #[cfg(windows)]
 pub const NOT_RAISED: &str = concat!(

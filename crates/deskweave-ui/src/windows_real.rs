@@ -10,6 +10,7 @@ use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CDS_TYPE, ChangeDisplaySettingsW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_PELSHEIGHT, DM_PELSWIDTH,
 };
+use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -18,9 +19,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, mouse_event,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetWindowRect, GetWindowTextW, IDOK, PostMessageW, SPI_GETWORKAREA,
-    SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION, SetCursorPos, SetDlgItemTextW,
-    SystemParametersInfoW, WM_CLOSE, WM_COMMAND,
+    FindWindowExW, FindWindowW, GetWindowRect, GetWindowTextW, IDOK, MINMAXINFO, PostMessageW,
+    SPI_GETWORKAREA, SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION, SendMessageW, SetCursorPos,
+    SetDlgItemTextW, SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETMINMAXINFO,
 };
 use windows::core::{HSTRING, w as wide};
 
@@ -94,6 +95,10 @@ fn there(args: &[&str]) -> String {
 fn first() {
     window_that(|| {
         until("the daemon runs, and the window started it", runs);
+        // It is there, but only those of Windows count.
+        let name = windows::core::w!("beside.dll");
+        // SAFETY: The name ends with a zero, and the library is one of Windows.
+        assert!(unsafe { LoadLibraryW(name) }.is_err());
 
         the_hand();
         the_dialog();
@@ -196,7 +201,9 @@ fn the_hand() {
     let held = at_last("a button is held", || look(hand));
     // SAFETY: See above.
     unsafe { mouse_event(MOUSEEVENTF_MIDDLEUP, 0, 0, 0, 0) };
-    assert_eq!(held, (200, 100));
+    let scale = look(|d| d.app.upgrade().expect("a window").window().scale_factor());
+    let expected = [200.0, 100.0].map(|n: f32| (n / scale) as i32);
+    assert_eq!(held, expected.into());
     at_last("it is let go", || look(hand).is_none().then_some(()));
 }
 
@@ -295,6 +302,17 @@ fn refused() {
     });
 }
 
+/// The daemon already runs: also then it is not used with the rights of an administrator.
+#[test]
+#[ignore = "started by a_window_on_windows"]
+fn raised() {
+    window_that(|| {
+        until("it says why not", |d| bar_text(d) == w::NOT_RAISED);
+        let path = deskweave_core::paths::socket_path().expect("a path");
+        assert!(deskweave_core::pipe::Pipe::connect(path).is_ok(), "it runs");
+    });
+}
+
 /// The window was closed a moment ago. This one is not taken for a second one.
 #[test]
 #[ignore = "started by first"]
@@ -324,6 +342,10 @@ fn placed() {
         until("the daemon runs", runs);
         let at = rect();
         assert!(is_inside(&at, &free), "{at:?} {free:?}");
+        // Whoever pulls at its edge cannot make it larger than the screen by that.
+        at_last("it may be as low as the screen", || {
+            (least_height() <= free.bottom).then_some(())
+        });
         if !is_double {
             // As large as it wants to be, and not larger than the room.
             let wants = |size: i32, room: i32| (size * (4 + step) / 4).min(room);
@@ -350,6 +372,15 @@ fn rect() -> RECT {
     // SAFETY: The window lives, and Windows writes one `RECT`.
     unsafe { GetWindowRect(HWND(handle() as _), &raw mut rect) }.expect("an answer");
     rect
+}
+
+/// How low somebody can make the window by hand.
+fn least_height() -> i32 {
+    let mut sizes = MINMAXINFO::default();
+    let to = LPARAM(&raw mut sizes as isize);
+    // SAFETY: The window is one of this process, and `sizes` lives until it has answered.
+    unsafe { SendMessageW(HWND(handle() as _), WM_GETMINMAXINFO, None, Some(to)) };
+    sizes.ptMinTrackSize.y
 }
 
 fn is_inside(a: &RECT, b: &RECT) -> bool {
@@ -419,6 +450,8 @@ fn a_window_on_windows() {
     let me = std::env::current_exe().expect("a path");
     fs::copy(&program, home.join("deskweaved.exe")).expect("copied");
     fs::copy(me, home.join("window.exe")).expect("copied");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("set")).join("System32");
+    fs::copy(system.join("version.dll"), home.join("beside.dll")).expect("copied");
     let for_one = |command: &mut Command, home: &Path, port: &str, theirs: &str| {
         for (name, value) in [
             ("RUNTIME_DIR", "run"),
@@ -457,11 +490,26 @@ fn a_window_on_windows() {
     let mut first = start("windows_real::first", None);
     let first = first.wait().expect("a child");
 
+    let mut window = Command::new(home.join("window.exe"));
+    for_one(&mut window, &home, "17161", "17162");
+    window.args([
+        "--exact",
+        "windows_real::raised",
+        "--ignored",
+        "--nocapture",
+    ]);
+    window.env("DESKWEAVE_TEST_RAISED", "1");
+    ends_well(window.spawn().expect("a window"), "raised");
+
     // Not on the desk of somebody who works there. The last one is the screen of CI.
     if std::env::var_os("CI").is_some() {
         const EACH: &str = "1920x1080+0 1920x1080+1 1920x1080+2 1920x1080+3 1920x1080+0";
         let alone = EACH.split(' ').chain(["1366x768+0", EACH]);
-        let double = [("1920x1080+0", "2"), ("1024x768+0", "1")];
+        let double = [
+            ("1920x1080+0", "2"),
+            ("1920x1080+0", "2.25"),
+            ("1024x768+0", "1"),
+        ];
         for (screens, scale) in alone.map(|screens| (screens, "")).chain(double) {
             let mut window = Command::new(home.join("window.exe"));
             for_one(&mut window, &home, "17161", "17162");
