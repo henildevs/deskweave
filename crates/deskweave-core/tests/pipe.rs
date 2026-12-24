@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use deskweave_core::pipe::{self, Pipe, Rights};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::ServerOptions;
 use tokio::sync::oneshot;
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -187,24 +187,51 @@ fn a_reader_does_not_hold_the_writer_up() {
 fn a_reader_without_a_limit_ends_when_we_hang_up() {
     let path = name("hang-up");
     let _daemon = daemon(&path, false);
-    for is_early in [true, false] {
-        let pipe = connect(&path);
-        let mut reader = pipe.try_clone().expect("clone");
-        reader.set_read_timeout(None).expect("limit");
-        if is_early {
-            pipe.shutdown(Shutdown::Both).expect("hang up");
-        }
-        let (tell, told) = mpsc::channel();
-        std::thread::spawn(move || {
-            let ends: Vec<_> = (0..2).map(|_| reader.read(&mut [0; 8])).collect();
-            let _ = tell.send(ends.iter().all(Result::is_err));
+    let pipe = connect(&path);
+    let mut reader = pipe.try_clone().expect("clone");
+    reader.set_read_timeout(None).expect("limit");
+    let (tell, told) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(reader.read(&mut [0; 8]).map_err(|e| e.kind()));
+    });
+    assert!(told.recv_timeout(SHORT).is_err(), "nobody hung up");
+    pipe.shutdown(Shutdown::Both).expect("hang up");
+    let ended = told.recv_timeout(LONG).expect("it ends");
+    assert_eq!(ended, Err(ErrorKind::ConnectionAborted));
+}
+
+/// Also if the other side still talks. And it sees the end, and nothing of what comes too late.
+#[test]
+fn after_we_hang_up_nothing_is_heard_or_said() {
+    let path = name("over");
+    let (ready, is_ready) = mpsc::channel();
+    let (tell, told) = mpsc::channel();
+    let there = path.clone();
+    std::thread::spawn(move || {
+        run(async {
+            let mut listener = UnixListener::bind(&there).expect("bind");
+            ready.send(()).expect("the test waits");
+            let (mut stream, ()) = listener.accept().await.expect("accept");
+            stream.write_all(b"unread").await.expect("write");
+            let mut heard = Vec::new();
+            let _ = stream.read_to_end(&mut heard).await;
+            let _ = tell.send(heard);
         });
-        if !is_early {
-            assert!(told.recv_timeout(SHORT).is_err(), "nobody hung up");
-            pipe.shutdown(Shutdown::Both).expect("hang up");
-        }
-        assert_eq!(told.recv_timeout(LONG), Ok(true));
+    });
+    is_ready.recv_timeout(LONG).expect("the daemon starts");
+    let mut pipe = connect(&path);
+    pipe.write_all(b"in time").expect("write");
+    pipe.read_exact(&mut [0]).expect("the rest is waiting");
+    let mut clone = pipe.try_clone().expect("clone");
+    clone.shutdown(Shutdown::Both).expect("hang up");
+    for pipe in [&mut pipe, &mut clone] {
+        let said = pipe.write(b"too late").map_err(|e| e.kind());
+        assert_eq!(said, Err(ErrorKind::ConnectionAborted));
+        let heard = pipe.read(&mut [0; 8]).map_err(|e| e.kind());
+        assert_eq!(heard, Err(ErrorKind::ConnectionAborted));
     }
+    drop((pipe, clone));
+    assert_eq!(told.recv_timeout(LONG).as_deref(), Ok(&b"in time"[..]));
 }
 
 fn clear_existing(path: &Path) -> Result<(), i32> {

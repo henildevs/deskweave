@@ -34,6 +34,7 @@ use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects,
+    WaitForSingleObject,
 };
 
 /// How long [`Pipe::connect`] waits while the daemon talks to others.
@@ -278,6 +279,10 @@ impl Pipe {
         limit: Option<Duration>,
         start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
     ) -> io::Result<usize> {
+        // SAFETY: The handle is open.
+        if unsafe { WaitForSingleObject(self.over.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
         let pipe = self.file.as_raw_handle();
         let mut state = OVERLAPPED {
             hEvent: self.done.as_raw_handle(),
@@ -309,9 +314,10 @@ impl Pipe {
             (why, ended)
         };
         match ended {
-            // Also if something came: a side that talks on and on would never see the end.
-            _ if why == WAIT_OBJECT_0 => Err(io::ErrorKind::ConnectionAborted.into()),
-            Err(e) if e.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => Err(late()),
+            Err(e) if e.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => match why {
+                WAIT_OBJECT_0 => Err(io::ErrorKind::ConnectionAborted.into()),
+                _ => Err(late()),
+            },
             ended => ended.map(|()| length as usize),
         }
     }
