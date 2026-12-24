@@ -393,7 +393,7 @@ size, with `zeno`, which the renderer uses too. A transfer takes 50 to 60 ms in 
 **Connected**, measured with the real window beside a daemon on Linux: 9.2 MiB, 14.4 MiB of memory, nothing at rest.
 The limits stay.
 
-**CI.** One new job, `window`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
+**CI.** One new job, `app`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
 `crates/deskweave-ui`, `vendor`, `crates/deskweave-core`, `crates/deskweave/src` or `Cargo.lock` changes, because it
 also tests the window with a real daemon. Its artifact is the folder to try: the window, the daemon and the CLI. `ci_plan.py` gets this row, and `crates/deskweave-ui/` runs no other job. The
 other jobs never build Slint, so they stay as fast as they are.

@@ -241,7 +241,7 @@ pub fn the(name: &str) -> String {
 // One device
 // On Windows each part takes its word out of these two when it comes (docs/plan/19-windows.md).
 pub const JUST_CONNECTED: &str = if cfg!(windows) {
-    "Connected. Mouse, keyboard and clipboard do not work on Windows yet."
+    "Connected. Mouse and keyboard do not work on Windows yet."
 } else {
     "Connected."
 };

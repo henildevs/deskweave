@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use log::{debug, warn};
@@ -552,7 +553,7 @@ impl X11Backend {
             }
 
             let has_text_target = has_utf8 || has_string || has_other_text;
-            let (images_enabled, max_image_bytes) = self.image_cfg.get();
+            let max_image_bytes = self.image_cfg.load(Relaxed);
             let next_target = if has_utf8 || !got_targets {
                 Some((
                     self.atoms.utf8_string,
@@ -568,7 +569,7 @@ impl X11Backend {
                     ReadKind::Text(TextFormat::Latin1),
                     MAX_TEXT_BYTES,
                 ))
-            } else if !has_text_target && has_image_png && images_enabled && max_image_bytes > 0 {
+            } else if !has_text_target && has_image_png && max_image_bytes > 0 {
                 Some((self.atoms.image_png, ReadKind::ImagePng, max_image_bytes))
             } else {
                 None

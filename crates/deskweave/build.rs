@@ -8,9 +8,15 @@ fn main() {
     {
         describe("deskweaved", Some("windows.ico"));
         describe("deskweave", None);
-        // What only the icon needs costs memory. It comes with the first use, see `has_all`.
-        if std::env::var_os("CARGO_FEATURE_ICON").is_some() {
-            for library in ["imm32", "shell32", "user32"] {
+        // What only the icon and the clipboard need costs memory. It comes with the first use, see `has_all`.
+        let has = |feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
+        let late: &[&str] = match (has("ICON"), has("CLIPBOARD")) {
+            (true, _) => &["user32", "imm32", "shell32"],
+            (false, true) => &["user32"],
+            (false, false) => &[],
+        };
+        if !late.is_empty() {
+            for library in late {
                 println!("cargo:rustc-link-arg-bin=deskweaved=/DELAYLOAD:{library}.dll");
             }
             println!("cargo:rustc-link-arg-bin=deskweaved=delayimp.lib");

@@ -3,6 +3,7 @@
 
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::atomic::Ordering::Relaxed;
 
 use log::{debug, warn};
 use tokio::io::unix::AsyncFd;
@@ -297,11 +298,8 @@ impl WaylandBackend {
         let mimes = offer.mimes();
         let has_hint = mimes.iter().any(|m| m == KDE_PASSWORD_HINT_MIME);
         let text_mime = choose_text_mime(mimes);
-        let (images_enabled, max_image_bytes) = self.image_cfg.get();
-        let read_image = text_mime.is_none()
-            && images_enabled
-            && max_image_bytes > 0
-            && should_read_image_png(mimes);
+        let max_image_bytes = self.image_cfg.load(Relaxed);
+        let read_image = text_mime.is_none() && max_image_bytes > 0 && should_read_image_png(mimes);
         if text_mime.is_none() && !read_image {
             offer.destroy();
             return Change {

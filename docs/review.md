@@ -116,7 +116,7 @@ commit: `gh workflow run ci.yml --ref main`.
 ## 6. Hands-on checkpoints
 
 CI cannot test real hardware. The owner tests on real devices at the checkpoints in the wiki
-(Testing checkpoints page). A failure there becomes a fix PR that goes through gates 1 to 5.
+(page Workflow, "Tried by hand"). A failure there becomes a fix PR that goes through gates 1 to 5.
 The owner may also hold any PR, or ask to approve one personally.
 
 ## Parallel work
