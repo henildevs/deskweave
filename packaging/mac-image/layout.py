@@ -70,6 +70,8 @@ def check(folder):
     icons = plistlib.loads(entry(".", b"icvp"))
     assert f"/{PICTURE}".encode() in icons.pop("backgroundImageAlias"), "the layout names another picture"
     assert icons == ICONS, "the icons have another size"
+    for name, size in {"background.png": (640, 400), "background@2x.png": (1280, 800)}.items():
+        assert struct.unpack_from(">II", (HERE / name).read_bytes(), 16) == size, f"{name} has another size"
     assert (folder / PICTURE).read_bytes()[:4] in (b"MM\0*", b"II*\0"), "the picture is no TIFF"
 
 

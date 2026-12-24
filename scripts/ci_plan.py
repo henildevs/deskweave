@@ -292,7 +292,8 @@ def self_test():
     # The same for the pictures of the documents, but for those with a rule of their own.
     for source in [*(root / "crates").rglob("*"), *(root / "packaging").rglob("*")]:
         for picture in re.findall(rb"docs/images[\w./-]*", source.read_bytes()) if source.is_file() else []:
-            assert jobs_of(picture.decode()), f"{source} names {picture}"
+            needed = jobs_of(source.relative_to(root).as_posix())
+            assert (root / picture.decode()).is_file() and needed <= jobs_of(picture.decode()), f"{source} names {picture}"
     print("ok")
 
 

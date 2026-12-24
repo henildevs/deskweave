@@ -201,7 +201,7 @@ app: the three programs in `Contents/MacOS`, each for both kinds of processor, a
   for sharp screens. `layout.py` there says what is where; it wrote `DS_Store`, and it checks each image in `try-mac-image.sh`. A program that makes
   such images (`dmgbuild`) would have been the other way, but it would run with its libraries in the job that has the key for signing.
 - **To change it:** the numbers in `layout.py`, then `layout.py write`. The ribbon meets the bands in the icon only at this place and size, so a new icon
-  needs a new picture. It has to stay light below the icons: over a picture Finder writes the names in black, also on a dark Mac (seen on macOS 15
+  needs a new picture: `background.svg`, drawn at 640 x 400 by a browser, once and twice as sharp. It has to stay light below the icons: over a picture Finder writes the names in black, also on a dark Mac (seen on macOS 15
   and 26). Then look at it on a real screen, light and dark: no check sees whether it is beautiful.
 
 ## Changes in the program
