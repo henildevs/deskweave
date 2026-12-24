@@ -45,7 +45,7 @@ mod x_drag;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
@@ -415,6 +415,8 @@ struct PeerState {
     /// Its edge opens only then: else each push there would hold the pointer until it is clear that
     /// nobody answers.
     takes_enter: bool,
+    /// Gone: it may not drive any more, and the news of that waits behind these packets.
+    may: Weak<()>,
     /// The route of the last `enter` that we sent on this link.
     last_sent_route: u32,
 }
@@ -673,6 +675,7 @@ impl KvmManager {
         takes_enter: bool,
     ) {
         if self.is_driving_device(&device_id) {
+        may: Weak<()>,
             self.remember_end("lost");
         }
         self.on_link_lost(&device_id).await;
@@ -684,6 +687,7 @@ impl KvmManager {
             takes_enter,
             last_sent_route: 0,
         };
+            may,
         self.peers.insert(device_id, peer);
         self.update_capture().await;
         // Without a window nobody asks.
@@ -734,6 +738,9 @@ impl KvmManager {
         let Some(route) = body_u32(&pkt, "route") else {
             debug!("kvm: ignoring {} without a valid route", pkt.packet_type);
             return;
+        if peer.may.strong_count() == 0 {
+            return;
+        }
         };
         let now = Instant::now();
         peer.receiver.heard(now);
@@ -846,7 +853,7 @@ impl KvmManager {
         let Some((device, receiver, lane, (seq, body))) = self
             .peers
             .iter_mut()
-            .filter(|(_, peer)| peer.peer_ip == src_ip)
+            .filter(|(_, peer)| peer.peer_ip == src_ip && peer.may.strong_count() > 0)
             .find_map(|(device, peer)| {
                 let lane = peer.lane.as_mut()?;
                 let opened = lane.rx_key.open_body(data)?;
@@ -991,6 +998,8 @@ pub(crate) mod tests {
     pub struct Recorder {
         ops: Rc<RefCell<Vec<InjectOp>>>,
         pub broken: Rc<Cell<bool>>,
+    use crate::devices::KvmEvent;
+
         hangs: Rc<Cell<bool>>,
         pub place: Rc<RefCell<Option<Place>>>,
     }
@@ -1049,6 +1058,8 @@ pub(crate) mod tests {
             // So that none is opened when it is driven.
             mgr.sending.opening = true;
             mgr.on_backend_opened(Backend::Recording(rec.clone())).await;
+        /// The devices may drive as long as this is there.
+        pub may: Rc<()>,
             assert!(mgr.is_active());
             let peer_sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
             let mut rig = Self {
@@ -1069,13 +1080,14 @@ pub(crate) mod tests {
 
         pub async fn link_with(
             &mut self,
+                may: Rc::new(()),
             device: &str,
             keys: Option<RawLaneKeys>,
             takes_enter: bool,
         ) {
             let tx = self.link_tx.downgrade();
             self.mgr
-                .on_peer_ready(device.to_owned(), LOCALHOST, keys, tx, takes_enter)
+                .on_peer_ready(device.to_owned(), LOCALHOST, keys, tx, may, takes_enter)
                 .await;
         }
 
@@ -1087,6 +1099,7 @@ pub(crate) mod tests {
                 sent.push((name, Value::Object(packet.body)));
             }
             sent
+            let may = Rc::downgrade(&self.may);
         }
 
         pub async fn packet(&mut self, packet_type: &str, body: Value) {
@@ -1230,6 +1243,105 @@ pub(crate) mod tests {
     async fn a_new_link_or_a_lost_one_releases_held_keys() {
         let mut rig = Rig::new().await;
         rig.hold_key(1).await;
+    /// So many moves, in one packet each.
+    fn moves(from: u32, count: u32) -> Vec<KvmEvent> {
+        let step = |n: u32| {
+            let body = json!({"route": 1, "moveSeq": n, "dx": n, "dy": 0});
+            let body = body.as_object().expect("an object").clone();
+            KvmEvent::IncomingPacket {
+                device_id: PEER.to_owned(),
+                packet: Packet::new(packet::TYPE_KVM_MOVE, body),
+                at: Instant::now(),
+            }
+        };
+        (from..from + count).map(step).collect()
+    }
+
+    #[tokio::test]
+    async fn after_a_no_nothing_that_waited_drives_and_the_keys_go_up() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        for event in moves(1, 3) {
+            service::on_event(&mut rig.mgr, event).await;
+        }
+        assert_eq!(rig.rec.take().len(), 3);
+
+        rig.may = Rc::new(());
+        let mut queue = moves(4, 200);
+        queue.push(KvmEvent::LinkLost {
+            device_id: PEER.to_owned(),
+            may_control: false,
+        });
+        let (route, move_seq, event_seq) = (1, 900, 0);
+        let (dx, dy) = (900.0, 0.0);
+        let lane = LaneBody::Move {
+            route,
+            move_seq,
+            event_seq,
+            dx,
+            dy,
+        };
+        rig.lane(1, &lane).await;
+        for event in queue {
+            service::on_event(&mut rig.mgr, event).await;
+        }
+        assert_eq!(rig.rec.take(), [key(false)]);
+    }
+
+    #[tokio::test]
+    async fn a_slow_step_is_the_last_one_but_keys_go_up() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        rig.rec.slow.set(SLOW_STEP * 5 / 4);
+        let event = |seq: u32, name: &str, code: u16, pressed: bool| {
+            let mut event = json!({"seq": seq, "moveSeq": 0, "fence": [0, 0]});
+            event[name] = json!({"code": code, "pressed": pressed});
+            event
+        };
+        let events = [
+            event(2, "key", 31, true),
+            event(3, "key", 32, true),
+            event(4, "key", 30, false),
+            event(5, "button", 272, true),
+            event(6, "key", 31, false),
+        ];
+        let body = json!({"route": 1, "events": events});
+        rig.packet(packet::TYPE_KVM_EVENTS, body).await;
+        let press = |code, pressed| InjectOp::Key { code, pressed };
+        assert_eq!(
+            rig.rec.take(),
+            [press(31, true), key(false), press(31, false)]
+        );
+
+        // The next packet counts again. At the end all goes up, also what was never pressed.
+        rig.rec.slow.set(Duration::ZERO);
+        let body = json!({"route": 1, "events": [event(7, "key", 33, true)]});
+        rig.packet(packet::TYPE_KVM_EVENTS, body).await;
+        assert_eq!(rig.rec.take(), [press(33, true)]);
+        rig.mgr.on_link_lost(PEER).await;
+        assert_eq!(rig.rec.take().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn others_get_a_turn_while_the_queue_is_full() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        let (event_tx, event_rx) = unbounded_channel();
+        let (_ctl_tx, ctl_rx) = unbounded_channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        for event in moves(1, 100) {
+            event_tx.send(event).expect("open");
+        }
+        let run = service::run(rig.mgr, event_rx, ctl_rx, stop_rx, Rc::default());
+        let stop = async {
+            drop(stop_tx);
+        };
+        // The first one is polled first.
+        tokio::join!(biased; run, stop);
+        let steps = rig.rec.take().len();
+        assert!(steps < 50, "{steps} steps although it was told to stop");
+    }
+
         rig.link(PEER, keys()).await;
         assert_eq!(rig.rec.take(), [key(false)], "replaced link");
         rig.hold_key(1).await;
