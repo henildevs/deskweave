@@ -278,9 +278,15 @@ its own and goes on. For what comes behind it:
 - Before each file but the first of a batch, both sides wait up to 8 s for a link with the device. That is less than the 10 s
   after which a batch ends, so older versions keep it open, too. Nobody waits for a device that was unpaired.
 - If the link is replaced while nobody has fetched the announced file, the sender sends the packet once more on the new
-  link: the same `id`, port, name and size, and `again`. The port stays open all the time, for 30 s in all.
-- The receiver ignores a packet with `again` if the last file that this device announced has the same `id` (not 0), port, name and size,
-  unless it could not connect for that one. An older receiver takes it for another file and may report a failure, although the file is there.
+  link: the same `id` and port, and `again`. The port stays open all the time, for 30 s in all. The next file gets another port.
+- The receiver ignores a packet with `again` if the last file that this device announced has the same `id` and port. If it could not
+  connect for that one, or has taken the permission away since then, the packet is a new try. It is ignored, too, while the first try still runs. An older receiver
+  takes it for another file and may report a failure, although the file is there: nobody listens on that port any more.
+- Nobody says that an empty file has arrived. When the file behind it is fetched, that shows it, if both were announced on the same
+  link. So the sender does not wait before that file
+  and does not announce it again: if the link ends, the transfer fails.
+- "Cancel" at the receiver ends what is there now. During a break the sender does not hear of it, and offers the next file when
+  the link is back. A second "Cancel" ends that, too.
 - If the connection of a file itself breaks, that file fails. Nothing goes on in the middle.
 
 ### Folder packets (`deskweave.files.folder`)
