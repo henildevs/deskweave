@@ -49,6 +49,7 @@ pub mod policy;
 #[path = "../tests/common/put_program.rs"]
 mod put_program;
 pub mod tls;
+mod tray;
 pub mod trust;
 #[cfg(windows)]
 pub mod windows_log;
