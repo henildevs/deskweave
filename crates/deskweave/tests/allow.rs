@@ -346,29 +346,33 @@ fn the_device_is_called_once_after_a_change() {
 #[test]
 fn a_lost_device_is_called_more_than_once() {
     let (d, mut peer, ear) = lost_device();
-    let calls_within = |time: u64| {
-        let start = Instant::now();
-        let calls = std::iter::from_fn(|| {
-            (start.elapsed() < Duration::from_secs(time)).then(|| ear.recv(&mut [0; 8192]).is_ok())
-        });
-        calls.filter(|is_call| *is_call).count()
-    };
-    // The calls for the first loss are over when the device is back, also if it is lost again.
+    // It is back and lost again: this loss has its own calls, and those for the first one end.
     peer.connect_again(&d);
     lose(&peer);
-    assert_eq!(calls_within(20), 2);
+    assert_eq!(calls_within(20, &ear), 2);
+}
+
+#[test]
+fn a_lost_device_that_is_back_is_not_called_again() {
+    let (d, mut peer, ear) = lost_device();
     peer.connect_again(&d);
-    assert_eq!(calls_within(15), 0, "it is back");
+    assert_eq!(calls_within(15, &ear), 0);
 }
 
 #[test]
 fn a_lost_device_that_is_unpaired_is_not_called_again() {
     let (d, _peer, ear) = lost_device();
     assert!(d.run_cli(&["unpair", ID]).status.success());
+    assert_eq!(calls_within(15, &ear), 0);
+}
+
+fn calls_within(seconds: u64, ear: &UdpSocket) -> usize {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(15) {
-        assert!(ear.recv(&mut [0; 8192]).is_err(), "a call");
+    let mut calls = 0;
+    while start.elapsed() < Duration::from_secs(seconds) {
+        calls += usize::from(ear.recv(&mut [0; 8192]).is_ok());
     }
+    calls
 }
 
 /// It has been called once.
