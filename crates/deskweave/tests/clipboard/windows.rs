@@ -9,11 +9,15 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::SeqCst;
 
 use png::{ColorType, Decoder};
-use windows_sys::Win32::Foundation::{GlobalFree, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    CBM_INIT, CreateDIBitmap, DIB_RGB_COLORS, GetDC, ReleaseDC,
+};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
@@ -31,6 +35,8 @@ pub const TEXT: u32 = 13;
 /// Bitmaps with the short header. Windows makes them from those with the newest.
 const BITMAP: u32 = 8;
 /// So much longer than `GetClipboardData` waits for a program that hangs.
+/// A bitmap that only the screen of this computer knows.
+const OF_THE_SCREEN: u32 = 2;
 const HANGS: Duration = Duration::from_secs(60);
 
 pub fn format(name: &str) -> u32 {
@@ -258,6 +264,28 @@ impl Test {
     fn last(&self) -> String {
         let status = self.daemon.ipc_call("clipboard", Map::new()).result;
         status.expect("status")["last"]["kind"]
+    /// The next one, which was copied here.
+    fn gets_a_picture(&mut self) -> Vec<u8> {
+        let is_picture = |p: &Packet| p.packet_type == packet::TYPE_CLIPBOARD_FILE;
+        let packet = self.peer.recv_matching(common::WAIT_TIMEOUT, is_picture);
+        let limits = deskweave::payload::PayloadLimits {
+            port_min: self.ports.0,
+            port_max: self.ports.1,
+            timeout: Duration::from_secs(5),
+        };
+        self.peer
+            .fetch_payload(&packet.expect("a picture"), &limits)
+    }
+
+    /// The daemon has this text of a device. It may not be in the clipboard yet.
+    fn shows(&self, text: &str) {
+        let args = || Map::from_iter([("show".to_owned(), json!(true))]);
+        let status = || self.daemon.ipc_call("clipboard", args()).result;
+        wait_until("the daemon has it", || {
+            status().expect("status")["text"] == text
+        });
+    }
+
             .as_str()
             .expect("a kind")
             .to_owned()
@@ -437,7 +465,7 @@ fn bitmap(width: u32, height: u32) -> Vec<u8> {
     let count = width as usize * height as usize;
     bitmap.resize(40 + count * 4, 0);
     for (n, pixel) in bitmap[40..].as_chunks_mut().0.iter_mut().enumerate() {
-        *pixel = u32::to_le_bytes(n as u32 % 0xff_ffff);
+        *pixel = u32::to_le_bytes((n as u32).wrapping_mul(0x04_2f11) & 0xff_ffff);
     }
     bitmap
 }
@@ -449,17 +477,7 @@ fn a_bitmap_goes_out_as_png_and_a_png_can_be_pasted_as_bitmap() {
     };
     let sent = bitmap(3, 2);
     copy(&[(BITMAP, &sent)]);
-    let is_picture = |p: &Packet| p.packet_type == packet::TYPE_CLIPBOARD_FILE;
-    let packet = test.peer.recv_matching(common::WAIT_TIMEOUT, is_picture);
-    let limits = deskweave::payload::PayloadLimits {
-        port_min: test.ports.0,
-        port_max: test.ports.1,
-        timeout: Duration::from_secs(5),
-    };
-    let png = test
-        .peer
-        .fetch_payload(&packet.expect("a picture"), &limits);
-    assert_eq!(decoded(&png), pixels(&sent, 3));
+    assert_eq!(decoded(&test.gets_a_picture()), pixels(&sent, 3));
 
     // More pixels than allowed.
     copy(&[(BITMAP, &bitmap(1, 40_000_001))]);
@@ -486,6 +504,51 @@ fn memory(daemon: &DaemonGuard) -> usize {
     // SAFETY: The process is ours, and `memory` has this size.
     unsafe { K32GetProcessMemoryInfo(process, &raw mut memory, size) };
     memory.PagefileUsage / 1024
+}
+
+/// Windows makes the kind that the daemon reads from these, and then the masks stand there twice.
+#[test]
+fn a_bitmap_of_the_screen_and_one_with_masks_have_the_right_pixels() {
+    let Some(mut test) = Test::start("a_bitmap_of_the_screen") else {
+        return;
+    };
+    let sent = bitmap(5, 3);
+    {
+        let program = Program::new();
+        let open = program.open();
+        open.copy(&[]);
+        // SAFETY: The header says how many pixels follow it. The clipboard is open and takes the bitmap over.
+        unsafe {
+            let screen = GetDC(null_mut());
+            let (header, pixels) = (sent.as_ptr(), sent[40..].as_ptr());
+            let bitmap = CreateDIBitmap(
+                screen,
+                header.cast(),
+                CBM_INIT as u32,
+                pixels.cast(),
+                header.cast(),
+                DIB_RGB_COLORS,
+            );
+            ReleaseDC(null_mut(), screen);
+            assert!(!SetClipboardData(OF_THE_SCREEN, bitmap).is_null());
+        }
+    }
+    assert_eq!(decoded(&test.gets_a_picture()), pixels(&sent, 5));
+
+    for (width, is_from_below) in [(6, true), (7, false)] {
+        let mut sent = bitmap(width, 3);
+        sent[16] = 3;
+        let masks = [0x00ff_0000_u32, 0xff00, 0xff].map(u32::to_le_bytes);
+        sent.splice(40..40, masks.concat());
+        let mut expected = pixels(&sent, width as usize);
+        if !is_from_below {
+            sent[8..12].copy_from_slice(&(-3_i32).to_le_bytes());
+            let rows = expected.chunks(width as usize).rev();
+            expected = rows.flatten().copied().collect();
+        }
+        copy(&[(BITMAP, &sent)]);
+        assert_eq!(decoded(&test.gets_a_picture()), expected, "{width}");
+    }
 }
 
 #[test]

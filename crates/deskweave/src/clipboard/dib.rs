@@ -99,6 +99,7 @@ impl<'a> Bitmap<'a> {
         };
         let mut start = header;
         let mut masks = MASKS;
+        let row = (width * bytes_a_pixel).next_multiple_of(4);
         match (number(16)?, bytes_a_pixel) {
             (0, _) => {}
             (BITFIELDS, 4) => {
@@ -113,10 +114,18 @@ impl<'a> Bitmap<'a> {
                 }
             }
             _ => return None,
+                // Windows puts them behind the longer header a second time, when it makes this kind from another
+                // one. The first pixels of a picture can look the same, and a program can leave bytes at the end:
+                // only both together say it.
+                let has_twice = header >= SHORT + 12
+                    && dib.get(header..)?.starts_with(&dib[40..52])
+                    && dib.len() - header >= 12 + row * height;
+                if has_twice {
+                    start += 12;
+                }
         }
         // A list of colours for old screens can be there, although nothing here needs one.
         start = start.checked_add((number(32)? as usize).checked_mul(4)?)?;
-        let row = (width * bytes_a_pixel).next_multiple_of(4);
         let bits = dib.get(start..)?.get(..row * height)?;
         Some(Self {
             width,
@@ -346,6 +355,32 @@ mod tests {
         let good = || {
             let mut dib = header(SHORT, 2, 2, 32, 0);
             dib.resize(SHORT + 16, 1);
+    /// As Windows makes it from a bitmap of the screen. Without the second masks, their place has pixels that look
+    /// like them, or there are only spare bytes at the end.
+    #[test]
+    fn the_masks_can_stand_there_twice() {
+        let mut head = header(NEWEST, 4, -1, 32, BITFIELDS);
+        let masks: Vec<u8> = MASKS[..3].iter().flat_map(|m| m.to_le_bytes()).collect();
+        head[40..52].copy_from_slice(&masks);
+        let white = [255, 255, 255, 0];
+        let colours = COLOURS.map(|[r, g, b]| [b, g, r, 0]).concat();
+        let like_masks = [&masks[..], &white].concat();
+        assert_eq!(colours, like_masks, "red, green and blue are the masks");
+        for (twice, rest, expected) in [
+            (true, &colours[..], opaque()),
+            (false, &colours, opaque()),
+            (
+                false,
+                &[white.repeat(4), vec![7; 12]].concat(),
+                Some(vec![[255; 4]; 4]),
+            ),
+        ] {
+            let second = if twice { &masks[..] } else { &[] };
+            let dib = [&head, second, rest].concat();
+            assert_eq!(read(&dib), expected, "{twice}, {}", rest.len());
+        }
+    }
+
             dib
         };
         assert!(read(&good()).is_some());
