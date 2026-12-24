@@ -1862,7 +1862,8 @@ fn a_file_that_could_not_be_fetched_can_come_again() {
 /// A slow disk still has the file before it when the news comes again.
 #[test]
 fn a_waiting_file_is_called_again() {
-    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "700")]);
+    // Windows alone needs 2 s until it says that nobody is at a port.
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "1000")]);
     let mut phone = computer.device(0);
     phone.offer(1, "a", 1, false);
     finish(phone.accept(), b"1");
@@ -1883,6 +1884,9 @@ fn a_waiting_file_is_called_again() {
         "too late to see it"
     );
     finish(second, b"2");
+    wait_until("the first file", || {
+        computer.names().contains(&"a".to_owned())
+    });
     wait_until("both files", || computer.names() == ["a", "b"]);
     assert_eq!(computer.transfers().len(), 1);
 }
@@ -2200,6 +2204,20 @@ fn two_computers_send_to_each_other() {
     });
 }
 
+/// While the third one is opened, the link is replaced. Nobody knows if the second one has arrived.
+#[test]
+fn a_link_that_is_replaced_between_two_empty_files_ends_the_transfer() {
+    let computer = Computer::sending(&[("DESKWEAVE_DISK_DELAY_MS", "1500")]);
+    let mut phone = computer.device(0);
+    let paths = ["e", "f", "g"].map(|name| computer.file(name, b""));
+    let transfer = computer.send(&phone.peer.id, &paths.each_ref().map(String::as_str));
+    phone.share_number(0);
+    phone.peer.connect_again(&computer.daemon);
+    let error = computer.wait_for_failure(transfer);
+    assert_eq!(error, "'f': device is not connected");
+    assert!(phone.shares().is_empty());
+}
+
 /// Their link ends again and again, and comes back by itself.
 #[test]
 fn all_files_arrive_although_the_link_breaks() {
@@ -2233,10 +2251,11 @@ fn all_files_arrive_although_the_link_breaks() {
     let deadline = Instant::now() + Duration::from_secs(60);
     while files(&a)[0]["state"] == "running" {
         assert!(Instant::now() < deadline, "{:?}", files(&a));
-        // From both sides.
+        // From both sides, each time with a right that nobody needs here.
         let (one, other) = [(&a, &b), (&b, &a)][breaks % 2];
         let verb = ["allow", "deny"][breaks / 2 % 2];
-        one.choose(verb, &other.device_id, &["control"]);
+        let right = ["files-receive", "files-send"][breaks % 2];
+        one.choose(verb, &other.device_id, &[right]);
         breaks += 1;
         thread::sleep(Duration::from_millis(100 * (breaks as u64 % 7)));
     }
