@@ -317,6 +317,7 @@ the same. So before 19h1 these rules get a file of their own, `kvm/hold_core.rs`
 - *What people notice:* nothing.
 - *How:* written new from the rules in 04c and in this part, not moved (#59). `mac_core.rs` keeps the numbers of the Mac and translates. Two things may differ by system and are asked for once each: what happens to a
   key from home when it is let go, and how long "leaving" lasts. About 350 lines, and about as many go.
+  *As built:* neither is asked for, because this part gives the same answer to both as the Mac. The hook of Windows does not mark a repeated key, so `windows_core.rs` has to tell a repeat from a press by itself.
 - *Test:* the tests of `mac_core.rs` stay as they are, word for word: they are the measure. Then `macos-tests`, and **on a real Mac by hand, before the merge:** cross and come back 20 times, a key held while crossing, killing the daemon.
 - *When to stop:* if the shared file needs a third difference, or more than 450 lines, both keep a core of their own, and 19h1 is as large as planned before (500). The risk is high, because the Mac works today. That is why it is one PR with nothing else in it.
 
