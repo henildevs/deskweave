@@ -1056,4 +1056,97 @@ mod tests {
         assert!(core.has_left(Instant::now()));
         assert_eq!(core.tap(), None);
     }
+
+    #[test]
+    fn the_daemon_is_woken_only_for_something_new() {
+        let now = Instant::now();
+        let mut core = driving();
+        let mut wakes = |input: Input| core.event(&input, now).wake;
+        assert!(wakes(moved(0.0, 0.0, (1, 0))));
+        // It joins what waits already.
+        assert!(!wakes(moved(0.0, 0.0, (1, 0))));
+        assert!(!wakes(pressed(FLAGS_CHANGED, 0x3F)), "nothing is told");
+        assert!(wakes(shift(true)));
+        assert!(wakes(volume_up(false, true)), "a release is never a repeat");
+        core.leave(now);
+        let answer = core.event(&moved(0.0, 0.0, (1, 0)), now);
+        assert!(answer.pass && !answer.wake, "something is still held");
+    }
+
+    #[test]
+    fn while_leaving_only_what_was_pressed_there_is_held_back() {
+        let now = Instant::now();
+        let mut core = driving();
+        core.event(&shift(true), now);
+        // Number 0, as the letter.
+        core.event(&pressed(LEFT_DOWN, 0), now);
+        core.leave(now);
+        let repeat = Input {
+            repeat: true,
+            ..pressed(KEY_DOWN, LETTER)
+        };
+        let wheel = Input {
+            scroll: (1.0, 0.0),
+            ..pressed(SCROLL, 0)
+        };
+        let caps_lock = pressed(FLAGS_CHANGED, 0x39);
+        let no_key = pressed(MEDIA, 0);
+        let release = pressed(KEY_UP, LETTER);
+        for input in [repeat, wheel, caps_lock, no_key, release] {
+            assert!(core.event(&input, now).pass, "{input:?}");
+        }
+        assert_eq!(said(&mut core), []);
+        assert!(!core.event(&shift(false), now).pass);
+    }
+
+    #[test]
+    fn a_new_wish_does_not_hide_that_the_input_was_lost() {
+        let now = Instant::now();
+        let mut core = driving();
+        core.event(&pressed(0xFFFF_FFFE, 0), now);
+        core.watch(&Watch::default());
+        assert!(matches!(said(&mut core)[..], [Captured::Lost(_)]));
+    }
+
+    #[test]
+    fn what_only_looks_like_a_hand_is_told_while_driving_only() {
+        let now = Instant::now();
+        let runs_out = Input {
+            scroll: (4.0, 0.0),
+            smooth: true,
+            runs_out: true,
+            ..pressed(SCROLL, 0)
+        };
+        let caps_lock = pressed(FLAGS_CHANGED, 0x39);
+        for (mut core, told) in [(driving(), 3), (core(&[], true), 0)] {
+            core.event(&runs_out, now);
+            core.event(&caps_lock, now);
+            assert_eq!(said(&mut core).len(), told);
+        }
+    }
+
+    #[test]
+    fn only_motion_pushes_against_an_edge() {
+        let now = Instant::now();
+        let mut core = core(&[], false);
+        core.watch(&Watch {
+            drags: vec![Edge::Right],
+            ..Watch::default()
+        });
+        for kind in [LEFT_DOWN, LEFT_UP] {
+            let click = Input {
+                kind,
+                ..moved(999.0, 250.0, (30, 0))
+            };
+            let answer = core.event(&click, now);
+            assert!(answer.pass && !answer.wake && said(&mut core).is_empty());
+        }
+    }
+
+    #[test]
+    fn while_driven_a_release_is_told_too() {
+        let mut core = core(&[], true);
+        core.event(&pressed(KEY_UP, LETTER), Instant::now());
+        assert_eq!(said(&mut core), [typed(30, false)]);
+    }
 }
