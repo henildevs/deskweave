@@ -392,6 +392,31 @@ fn a_copied_picture_is_whole() {
     );
 }
 
+/// The one that is there is as wide as the side was. It says when another one is needed.
+#[test]
+fn a_copied_picture_stays_in_its_row_when_the_side_changes() {
+    let (mut known, open) = made_up::situation("picture").expect("it is in the list");
+    let small = deskweave_ui::picture::small(&made_up::a_picture(1200, 400)[..], (347, 165));
+    known.picture = slint::Image::from_rgb8(small.expect("it is whole"));
+    let c = open_this("picture", &known, &open, Theme::Light, (413, 1100));
+    let resized = Rc::new(RefCell::new(0));
+    let count = resized.clone();
+    c.app.on_resized(move || *count.borrow_mut() += 1);
+    let seen = || Rect::of(&c.by_id("PictureView::seen")[0]);
+    let width = || seen().right - seen().x;
+    let window = c.app.window();
+    assert_eq!((width(), *resized.borrow()), (347.0, 0));
+    window.set_size(PhysicalSize::new(1060, 1100));
+    mock_elapsed_time(Duration::from_millis(600));
+    assert_eq!((width(), *resized.borrow()), (294.0, 1));
+    // One of its pixels is one of the screen.
+    let scale_factor = 2.0;
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+    window.set_size(PhysicalSize::new(2120, 2200));
+    mock_elapsed_time(Duration::from_millis(600));
+    assert_eq!((width(), *resized.borrow()), (173.5, 2));
+}
+
 #[test]
 fn everything_stands_on_the_margin() {
     each(&[Theme::Light], |c| {

@@ -823,7 +823,7 @@ impl Backend {
         match self {
             #[cfg(target_os = "linux")]
             Self::X11(b) => b.read_again().then_some(asked),
-            // `ClipboardController::read_again` does not ask it.
+            // There we always have it, also when a clipboard manager has taken it over.
             #[cfg(target_os = "linux")]
             Self::Wayland(_) => None,
             #[cfg(target_os = "macos")]

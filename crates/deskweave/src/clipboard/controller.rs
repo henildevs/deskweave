@@ -236,16 +236,12 @@ impl ClipboardController {
         // Meanwhile something else may have been copied, or the right was taken away.
         let sync = self.sync.borrow();
         let is_still = sync.current == current && sync.has_picture_from_device(may);
-        (sync.current_json(), png.filter(|_| is_still))
+        let is_it = |png: &Rc<Vec<u8>>| is_still && clipboard::image_pixels(png) == current.pixels;
+        (sync.current_json(), png.filter(is_it))
     }
 
     /// Asks whoever has the picture now: the system, or a clipboard manager.
     async fn read_again(&self) -> Option<Vec<u8>> {
-        // There we still have it, also when a clipboard manager has taken it over. A question would break off what is
-        // being read just now.
-        if self.backend_name.borrow().starts_with("wayland") {
-            return None;
-        }
         let (asked, answer) = oneshot::channel();
         let sent = (self.cmd_tx.borrow().as_ref()?).send(ClipboardCmd::ReadAgain(asked));
         sent.ok()?;
@@ -791,6 +787,15 @@ mod tests {
             };
             ctrl.handle_event(offer, &ctx);
             assert_eq!(ctrl.fetches.borrow().contains_key(ID), on);
+        }
+        // Now it has the right. A picture of another size than the last one is an older one.
+        for size in [1_u8, 2] {
+            let png = |size: u8| Rc::new([&[0; 16][..], &[size; 8]].concat());
+            let (last, found) = (png(1), png(size));
+            (ctrl.sync.borrow_mut()).is_from(ID.to_owned(), None, Some(&last));
+            ctrl.sync.borrow_mut().picture = Rc::downgrade(&found);
+            let (_, given) = ctrl.picture_from_device(&ctx.registry).await;
+            assert_eq!(given.is_some(), size == 1);
         }
     }
 

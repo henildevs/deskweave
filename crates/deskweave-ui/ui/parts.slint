@@ -383,13 +383,16 @@ component Field inherits Rectangle {
 }
 
 // A small picture, one of its pixels on each of the screen. A narrow or a tiny one stands in a field of its own.
-component PictureView inherits HorizontalLayout {
+// When the row gets narrower, it is too wide until the next one is here.
+component PictureView inherits Rectangle {
     in property <image> picture;
     in property <Ink> ink;
-    alignment: start;
-    padding-top: 6px;
-    padding-bottom: 8px;
+    min-width: 0px;
+    preferred-width: 0px;
+    height: field.height + 14px;
     field := Rectangle {
+        x: 0px;
+        y: 6px;
         width: Math.max(seen.width, 56px);
         height: Math.max(seen.height, 40px);
         border-radius: 6px;
@@ -397,7 +400,8 @@ component PictureView inherits HorizontalLayout {
         background: root.ink.hover;
         seen := Image {
             source: root.picture;
-            width: root.picture.width * 1phx;
+            image-fit: contain;
+            width: Math.min(root.picture.width * 1phx, root.width);
             height: root.picture.height * 1phx;
         }
     }

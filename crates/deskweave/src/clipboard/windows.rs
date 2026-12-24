@@ -501,8 +501,10 @@ impl Here {
     /// Somebody wants to see it. If another program keeps the clipboard just now, there is nothing to see.
     fn read_again(&self) {
         // SAFETY: Nothing goes in.
-        let is_known =
+        let is_last =
             self.is_ours() || unsafe { GetClipboardSequenceNumber() } == self.number.get();
+        // Else what is there is older than what a device has sent.
+        let is_known = is_last && self.to_write.borrow().is_none();
         let mut change = Change {
             again: true,
             ..Change::default()
@@ -519,7 +521,11 @@ impl Here {
                 }
             }
         }
-        let _ = self.tell.send(change);
+        // What a device has sent meanwhile is newer, and nobody waits for this any more.
+        let slot = self.shared.slot();
+        if slot.is_none() {
+            let _ = self.tell.send(change);
+        }
     }
 
     /// The clipboard is open. Only copies, because everybody else waits. Whether it is a secret, and the first of

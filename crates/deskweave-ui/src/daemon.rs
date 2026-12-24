@@ -188,13 +188,16 @@ pub fn look(command: &'static str, then: impl FnOnce(Answers) + Send + 'static) 
     });
 }
 
-/// Fetches the picture of which the daemon said `last`, and makes it as small as `fit`.
+/// Fetches the picture of which the daemon said `last`, and makes it as small as `fit`. `None`: it cannot be shown.
 pub fn see(
     last: Value,
     fit: (u32, u32),
-    then: impl FnOnce(SharedPixelBuffer<Rgb8Pixel>) + Send + 'static,
+    then: impl FnOnce(Option<SharedPixelBuffer<Rgb8Pixel>>) + Send + 'static,
 ) {
-    thread::spawn(move || copied_picture(short().ok()?, &last, fit).map(then));
+    thread::spawn(move || {
+        let line = short().ok();
+        then(line.and_then(|line| copied_picture(line, &last, fit)));
+    });
 }
 
 /// Tells how things are, for as long as the window is open. Opening the window starts the daemon if
