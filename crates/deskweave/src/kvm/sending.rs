@@ -2352,6 +2352,24 @@ mod tests {
             .await;
         }
 
+        /// The push has ended before the answer. That matters only if the drag is lost, too.
+        #[tokio::test]
+        async fn a_late_refusal_is_told_only_after_escape() {
+            local(async {
+                for (why, told) in [
+                    ("drag_no_end", "drag_no_end".into()),
+                    ("is_folder", Value::Null),
+                ] {
+                    let mut drags = Drags::new().await;
+                    let answer = Err(Reason::new(why, "a test"));
+                    let answer = KvmCtl::DragAnswered(PEER.to_owned(), answer);
+                    drags.home.rig.mgr.handle_ctl(answer).await;
+                    assert_eq!(drags.home.last_end(), told, "{why}");
+                }
+            })
+            .await;
+        }
+
         /// With it nobody could drag files there: macOS takes a held key for something else.
         #[tokio::test]
         async fn with_a_key_for_crossing_no_file_crosses() {

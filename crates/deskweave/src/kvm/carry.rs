@@ -618,6 +618,13 @@ pub mod tests {
         let is_over = AtomicBool::new(true);
         assert!(end(&*fake, drag, by, &is_over).is_err());
         assert!(fake.world().escapes.is_empty());
+
+        // It comes after Escape, so the drag is lost.
+        static IS_OVER: AtomicBool = AtomicBool::new(false);
+        let ends: Change = |_| IS_OVER.store(true, Ordering::Relaxed);
+        fake.world().then.insert(0, (100, ends));
+        let lost = end(&*fake, drag, by, &IS_OVER).expect_err("over");
+        assert_eq!(lost.why, Some("drag_no_end"));
     }
 
     #[test]

@@ -703,7 +703,6 @@ impl WaylandCapture {
                 let _ = done.send(Err("the button was let go".into()));
             }
         }
-        self.push_ends();
         self.trust.was_right();
         if matches!(self.mode, Mode::Repairing(_)) {
             self.missed.push(button);
@@ -1651,7 +1650,13 @@ mod tests {
             };
             let home = || async { Ok(Home::Files) };
             for edge in [Edge::Right, Edge::Top] {
-                for case in ["rest", "pulled back", "let go", "the button"] {
+                for case in [
+                    "rest",
+                    "pulled back",
+                    "let go",
+                    "the button",
+                    "another push",
+                ] {
                     let (mut c, mut carry) = (WaylandCapture::at_edge().await, Carry::default());
                     c.watch.open.push(Edge::Top);
                     c.watch.drags.push(Edge::Top);
@@ -1665,6 +1670,7 @@ mod tests {
                         })
                     });
                     let is_over = carry.ask(Edge::Right, Some(0.5)).expect("asked");
+                    let has_ended = Arc::clone(&is_over);
                     let device = "peer".to_owned();
                     let mut first = c.take_from(list("a"), home(), Ok(slow), device, is_over);
                     let waits = tokio::time::timeout(Duration::from_millis(5), &mut first);
@@ -1684,16 +1690,20 @@ mod tests {
                             c.release().await;
                         }
                         "let go" => c.release().await,
-                        _ => {
+                        "the button" => {
                             let missed = c.button(&button(LEFT, 0)).await;
                             assert_eq!(missed, Some(Captured::MissedRelease(LEFT)));
                             c.cannot_repair().await;
                         }
+                        _ => {}
                     }
+                    let has_ended = || has_ended.load(Ordering::Relaxed);
+                    assert_eq!(has_ended(), case != "another push", "{case}");
                     // The second drag, before the first answer is there.
                     assert_eq!(c.begin(edge).await, None);
                     c.settles().await;
                     assert!(c.held.button, "files at the edge");
+                    assert!(has_ended(), "{case}");
                     carry.moved(edge, Some(0.5), true);
                     let _ = wakes.send(());
                     let both = async { tokio::join!(first, c.settles()) };
