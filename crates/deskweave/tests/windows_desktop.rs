@@ -742,7 +742,10 @@ fn a_click_on_the_pop_up_opens_the_window() {
 
 #[test]
 fn starting_at_login_is_one_value_that_the_command_reads_back() {
-    let root = format!(r"Software\deskweave-daemon-{}", std::process::id());
+    let root = r"Software\deskweave-daemon-test".to_owned();
+    let clean =
+        || common::output(Command::new("reg").args(["delete", &format!(r"HKCU\{root}"), "/f"]));
+    clean(); // of a run that failed
     let daemon = DaemonGuard::start(DaemonOptions {
         env: vec![("DESKWEAVE_TEST_REGISTRY", root.clone())],
         ..DaemonOptions::default()
@@ -763,5 +766,5 @@ fn starting_at_login_is_one_value_that_the_command_reads_back() {
     assert!(text.contains(&format!("\"{DAEMON_BIN}\"")), "{text}");
     assert_eq!(login(&["off"]), "start at login: off\n");
     assert_eq!(value(), "");
-    let _ = common::output(Command::new("reg").args(["delete", &format!(r"HKCU\{root}"), "/f"]));
+    clean();
 }
