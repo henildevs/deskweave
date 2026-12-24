@@ -488,11 +488,11 @@ By hand only with a double click, and with a list of few steps for each part.
 |---|---|---|
 | `windows`: clippy, build, limits, installer from 19i on | everything that can change the daemon | 4 without stored builds, 2 with (measured in 19b) |
 | `windows-tests` | the same, and tests | 4 without stored builds, 3 with, at the same time as `windows` |
-| `windows-window` | the window, 19c on | 20 without stored builds, 7 with (measured in 19c2) |
+| `windows-app` | the window, 19c on | 20 without stored builds, 7 with (measured in 19c2) |
 
 - **Stored builds:** GitHub keeps 10 GB for a repository and then throws out the oldest. 7.4 are used, 8.3 with the window on Windows. Stored, from `main` only: Rust itself, and the
-  libraries for `windows`, `windows-tests` and `windows-window`. Not stored: anything of `windows-11-arm`, installers, NSIS, our own crates. 19b measured 691 MB: Rust itself 278,
-  `windows` 213, `windows-tests` 200. 19c2 measured 894 MB for `windows-window`. If all this gets near 10 GB, that one goes first.
+  libraries for `windows`, `windows-tests` and `windows-app`. Not stored: anything of `windows-11-arm`, installers, NSIS, our own crates. 19b measured 691 MB: Rust itself 278,
+  `windows` 213, `windows-tests` 200. 19c2 measured 894 MB for `windows-app`. If all this gets near 10 GB, that one goes first.
 - The stored builds do not notice a changed `[profile]`: `rust-cache` reads the `Cargo.toml` of each crate, and ours has the profiles in the one above them. So the Windows jobs put
   `hashFiles('Cargo.toml')` into its `key`. The jobs we have share this gap; a small PR of its own.
 

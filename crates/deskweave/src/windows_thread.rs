@@ -488,7 +488,12 @@ fn bits(state: State, side: usize, [strong, quiet]: [u32; 2]) -> Vec<u32> {
         _ => strong,
     };
     for row in draw(state, side).chunks(side).rev() {
-        bits.extend(row.iter().map(|&on| if on { colour } else { 0 }));
+        // The full colour also where a pixel is partly covered: Windows multiplies by itself.
+        let pixel = |&covered: &u8| match covered {
+            0 => 0,
+            _ => u32::from(covered) << 24 | colour & 0xff_ffff,
+        };
+        bits.extend(row.iter().map(pixel));
     }
     bits.resize(bits.len() + side.div_ceil(32) * side, 0);
     bits
@@ -572,6 +577,13 @@ mod tests {
             let bits = bits(State::Off, side, ON_DARK);
             assert_eq!(bits.len(), 10 + side * side + side.div_ceil(32) * side);
             assert!(bits[10..].contains(&ON_DARK[1]));
+            let soft = super::bits(State::Nobody, side, ON_DARK);
+            let covered = draw(State::Nobody, side);
+            let lines = soft[10..].chunks(side).zip(covered.chunks(side).rev());
+            for (pixel, &part) in lines.flat_map(|(pixels, parts)| pixels.iter().zip(parts)) {
+                let meant = u32::from(part) << 24 | ON_DARK[1] & 0xff_ffff;
+                assert_eq!(*pixel, if part == 0 { 0 } else { meant });
+            }
             // SAFETY: As in `picture`; the icon is destroyed once.
             unsafe {
                 let length = size_of_val(&bits[..]) as u32;

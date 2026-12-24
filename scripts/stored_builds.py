@@ -44,8 +44,8 @@ def self_test():
         ("3", f"v0-rust-{a}-linux-tests-Linux-x64{end}", "2026-12-24T07:00:00Z"),
         ("4", f"v0-rust-interop-profile-{a}-interop-Linux-x64{end}", "2026-12-24T07:00:00Z"),
         ("5", f"v0-rust-interop-profile-{a}-android-Linux-x64{end}", "2026-12-24T09:00:00Z"),
-        ("6", f"passed-window-{a}-ubuntu-24.04", "2026-12-24T06:00:00Z"),
-        ("7", f"passed-window-{b}-ubuntu-24.04", "2026-12-24T09:00:00Z"),
+        ("6", f"passed-app-{a}-ubuntu-24.04", "2026-12-24T06:00:00Z"),
+        ("7", f"passed-app-{b}-ubuntu-24.04", "2026-12-24T09:00:00Z"),
         ("8", f"stored-{a}", "2026-12-24T08:10:00Z"),
         ("9", f"stored-{b}", "2026-12-24T09:10:00Z"),
     ]
