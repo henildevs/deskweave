@@ -442,16 +442,17 @@ fn parse_kv(line: &str, key: &str) -> Option<String> {
 pub fn ready_line(daemon: &mut Child, log: &fs::File) -> String {
     let deadline = Instant::now() + READY_TIMEOUT;
     loop {
-        let has_ended = daemon.try_wait().expect("look at the daemon").is_some();
+        let ended = daemon.try_wait().expect("look at the daemon");
         let text = whole_log(log);
         let mut lines = text.split_inclusive('\n').filter(|l| l.ends_with('\n'));
         if let Some(line) = lines.find(|l| l.contains("ready socket=")) {
             return line.to_owned();
         }
-        if has_ended || Instant::now() > deadline {
+        if ended.is_some() || Instant::now() > deadline {
             let _ = daemon.kill();
             let _ = daemon.wait();
-            panic!("deskweaved did not log ready. Has it ended: {has_ended}. stderr:\n{text}");
+            // How it ended: with a code, or killed by a signal.
+            panic!("deskweaved did not log ready. Its end: {ended:?}. stderr:\n{text}");
         }
         thread::sleep(Duration::from_millis(5));
     }

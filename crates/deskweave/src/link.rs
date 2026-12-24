@@ -576,7 +576,7 @@ async fn run_after_tls(
     // Lives outside the loop: `select!` may drop the read future halfway through a line.
     let mut line_buf = Vec::new();
 
-    let ended_there = loop {
+    let is_lost = loop {
         tokio::select! {
             res = read_line_limited(&mut reader, &mut line_buf, packet::MAX_PACKET_LEN) => {
                 match res {
@@ -597,7 +597,7 @@ async fn run_after_tls(
                     Ok(ReadLine::Eof) => break true,
                     Err(e) => {
                         debug!("read error on link {device_id}: {e}");
-                        break is_end(&e);
+                        break true;
                     }
                 }
             }
@@ -615,7 +615,8 @@ async fn run_after_tls(
                             write_half.flush().await
                         };
                         if let Err(e) = sent.await {
-                            break is_end(&e);
+                            debug!("write error on link {device_id}: {e}");
+                            break true;
                         }
                     }
                     Some(LinkMsg::Close) | None => break false,
@@ -625,16 +626,10 @@ async fn run_after_tls(
     };
 
     let mut registry = ctx.registry.borrow_mut();
-    if ended_there {
-        registry.link_ended_there(&device_id, link_id);
+    if is_lost {
+        registry.link_lost(&device_id, link_id);
     }
     registry.remove_link(&device_id, link_id);
-}
-
-/// Whether the other side ended the link. It is still there then, unlike after a timeout.
-fn is_end(e: &std::io::Error) -> bool {
-    use std::io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
-    matches!(e.kind(), UnexpectedEof | ConnectionReset | BrokenPipe)
 }
 
 #[cfg(test)]
@@ -642,16 +637,6 @@ mod tests {
     use super::*;
     use crate::identity;
     use tokio::io::AsyncWriteExt;
-
-    /// After a timeout the device may be in another network, and a stranger may have its address.
-    #[test]
-    fn a_timeout_is_not_the_other_side_ending_the_link() {
-        use std::io::{Error, ErrorKind};
-        assert!(is_end(&Error::from(ErrorKind::UnexpectedEof)));
-        for gone in [ErrorKind::TimedOut, ErrorKind::HostUnreachable] {
-            assert!(!is_end(&Error::from(gone)));
-        }
-    }
 
     type Credentials = (
         rustls::pki_types::CertificateDer<'static>,
