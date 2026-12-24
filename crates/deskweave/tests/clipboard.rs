@@ -2103,12 +2103,13 @@ fn a_slow_image_does_not_cover_what_is_newer() {
         wait_for_clipboard(&mode, "same", long);
     });
     assert_eq!(read_system_clipboard(&mode), "same");
-    // Nothing shows when the text that is known already was read, only that the daemon went on after it.
+    // Nothing shows when the text that is known already was read. So one comes after it that the daemon only logs.
     while_it_comes(&|| {
         slow.send(&Packet::clipboard("same"));
-        for _ in 0..5 {
-            d.ipc_call("clipboard", Map::new());
-        }
+        slow.send(&Packet::clipboard_connect("too old", 0));
+        wait_until("the text was read", || {
+            d.stderr_text().contains("ignoring connect packet")
+        });
     });
     assert_eq!(read_system_clipboard(&mode), "same");
     // Another device offers an image meanwhile, which needs even longer.

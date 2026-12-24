@@ -64,7 +64,8 @@ try {
     if ($LASTEXITCODE) { throw 'not with the segment heap' }
     if (!($part -match '^heap of the daemon: segment$')) { throw 'the segment heap was not tried' }
 } finally {
-    Remove-Item $options
+    # An error here must not hide the first one.
+    Remove-Item $options -ErrorAction Continue
 }
 Remove-Item env:DESKWEAVE_TEST_CLIPBOARD
 $untested = $said -match 'skipped \('

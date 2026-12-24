@@ -612,7 +612,7 @@ fn what_other_programs_do_to_it_does_not_end_the_daemon() {
     let numbers = [
         0x7ffe_0100,
         0x7ffe_0108,
-        0x7ffe_0102,
+        0x7ffe_0030, // no zeros: as a mark it would say "yes"
         0x10,
         0x18,
         library,
