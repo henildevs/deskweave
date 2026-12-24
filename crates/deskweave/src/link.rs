@@ -886,6 +886,7 @@ mod tests {
     }
 
     /// What the device does after it was checked.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum After {
         Answers,
