@@ -5,6 +5,8 @@
 //! doubt nothing crosses and nothing is sent. No call into the system, so that it is tested
 //! everywhere: `mac_drag.rs` has those of a Mac.
 
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -81,6 +83,51 @@ pub type Files =
 /// [`System::button`] since the first question.
 pub type Taken = (Vec<String>, u64);
 
+/// Who goes on pushing asks again within this time, and has heard it already.
+const AGAIN: Duration = Duration::from_secs(2);
+
+pub fn too_slow() -> Reason {
+    Reason::new("drag_slow", "their disk takes too long to answer")
+}
+
+/// The folders whose disk has not answered yet, and when somebody asked about them last. A disk may sleep, or
+/// never answer. Until it does, one job waits for it and not one for each push. Files of other folders
+/// are not held up.
+#[derive(Clone, Default)]
+pub struct Slow(Rc<RefCell<Vec<(PathBuf, tokio::time::Instant)>>>);
+
+impl Slow {
+    /// The answer of `check` about `paths`, if it comes in time.
+    // ponytail: goes by the folder of the first path, and a dead disk gets a job for each of its folders.
+    pub async fn ask(
+        &self,
+        paths: &[String],
+        check: Pin<Box<dyn Future<Output = Result<(), Reason>>>>,
+    ) -> Result<(), Reason> {
+        let folder = paths.first().and_then(|path| Path::new(path).parent());
+        let folder = folder.unwrap_or(Path::new("/")).to_owned();
+        let now = tokio::time::Instant::now();
+        if let Some((_, last)) = self.0.borrow_mut().iter_mut().find(|(f, _)| *f == folder) {
+            return Err(match now - std::mem::replace(last, now) < AGAIN {
+                true => "their disk still does not answer".into(),
+                false => too_slow(),
+            });
+        }
+        self.0.borrow_mut().push((folder.clone(), now));
+        let (tx, rx) = oneshot::channel();
+        let waiting = Rc::clone(&self.0);
+        spawn(Box::pin(async move {
+            let answer = check.await;
+            waiting.borrow_mut().retain(|(f, _)| *f != folder);
+            let _ = tx.send(answer);
+        }));
+        match tokio::time::timeout(ASK_WAIT, rx).await {
+            Ok(Ok(answer)) => answer,
+            _ => Err(too_slow()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Drag {
     clicks: u64,
@@ -137,7 +184,7 @@ fn end(system: &dyn System, drag: Drag, by: Instant, is_over: &AtomicBool) -> Re
         return Err("the push has ended".into());
     }
     if system.now() > by {
-        return Err("the answers came too late".into());
+        return Err(too_slow());
     }
     system.escape(drag.program);
     // From here on they hear why, unless they let go themselves.
@@ -148,11 +195,12 @@ fn end(system: &dyn System, drag: Drag, by: Instant, is_over: &AtomicBool) -> Re
         gone = if is_gone { gone + 1 } else { 0 };
         // Before the button and the time are looked at: these may take long.
         let sign = (gone == LOOKS).then(|| (no_modifier(system), system.counts()));
-        if is_over.load(Ordering::Relaxed) {
-            return no_end("the push has ended");
-        }
+        // First: letting go ends the push, too.
         if system.button() != (true, drag.clicks) {
             return Err("the button was let go".into());
+        }
+        if is_over.load(Ordering::Relaxed) {
+            return no_end("the push has ended");
         }
         if system.now() > by {
             return no_end("the drag did not end here");
@@ -201,7 +249,7 @@ pub async fn take(
     let asked = after();
     // Else macOS may ask about the folder, long after the drag.
     if system.now() > by {
-        return Err("the list of files came too late".into());
+        return Err(too_slow());
     }
     files?(device, paths.clone(), false).await?;
     let checked = after();
@@ -558,7 +606,7 @@ pub mod tests {
                 w.why_not = Some(Reason::new("password_field", ""));
             }),
             // Nothing is asked about the files any more. That would let go, which is told first.
-            ("the list of files came too late", |w| {
+            ("drag_slow", |w| {
                 w.listing = Duration::from_millis(301);
                 w.when_asked = World::let_go;
             }),
@@ -574,7 +622,7 @@ pub mod tests {
                 w.when_asked = |w| w.count += 1;
             }),
             ("drag_keys", |w| w.when_asked = |w| w.flags = 0x2_0000),
-            ("the answers came too late", |w| {
+            ("drag_slow", |w| {
                 w.when_asked = |w| w.now += Duration::from_millis(301);
             }),
         ];
@@ -625,6 +673,60 @@ pub mod tests {
         fake.world().then.insert(0, (100, ends));
         let lost = end(&*fake, drag, by, &IS_OVER).expect_err("over");
         assert_eq!(lost.why, Some("drag_no_end"));
+
+        // They let go, which ends the push, too. That is no news for them.
+        static LET_GO: AtomicBool = AtomicBool::new(false);
+        let fake = Fake::new();
+        let lets_go: Change = |w| {
+            w.let_go();
+            LET_GO.store(true, Ordering::Relaxed);
+        };
+        fake.world().then.insert(0, (100, lets_go));
+        let done = end(&*fake, drag, by, &LET_GO).expect_err("let go");
+        assert_eq!(done.why, None, "{}", done.text);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_disk_that_does_not_answer_holds_up_only_its_folder() {
+        let test = async {
+            let slow = Slow::default();
+            let ask = async |path: &str, job: oneshot::Receiver<()>| {
+                let check = Box::pin(async move { job.await.map_err(|_| "a refusal".into()) });
+                let begin = tokio::time::Instant::now();
+                let answer = slow.ask(&[path.to_owned()], check).await;
+                assert!(begin.elapsed() <= ASK_WAIT + Duration::from_millis(1));
+                answer.map_err(|e| (e.why, e.text))
+            };
+            let says = |answer: Result<(), (Option<&'static str>, String)>| answer.unwrap_err().0;
+            let job = || oneshot::channel::<()>();
+            let good = || {
+                let (done, job) = job();
+                done.send(()).expect("open");
+                job
+            };
+            let (answers, sleeps) = job();
+            assert_eq!(says(ask("/nas/a", sleeps).await), Some("drag_slow"));
+            // Somebody goes on pushing: one job, and it was told.
+            for _ in 0..5 {
+                let (unused, asked) = job();
+                assert_eq!(says(ask("/nas/b", asked).await), None);
+                assert!(unused.is_closed(), "one more job waits");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            assert_eq!(ask("/home/a", good()).await, Ok(()), "another folder");
+            // A new try hears of it again.
+            tokio::time::sleep(AGAIN).await;
+            assert_eq!(says(ask("/nas/a", good()).await), Some("drag_slow"));
+            answers.send(()).expect("it still waits");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert_eq!(ask("/nas/a", good()).await, Ok(()), "it is awake");
+            let (gone, refuses) = job();
+            drop(gone);
+            let refused = ask("/nas/a", refuses).await;
+            assert_eq!(refused, Err((None, "a refusal".to_owned())));
+            assert!(slow.0.borrow().is_empty());
+        };
+        tokio::task::LocalSet::new().run_until(test).await;
     }
 
     #[test]

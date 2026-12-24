@@ -35,9 +35,9 @@ use super::keys::KEY_ESC;
 use super::keys::repeats;
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::Edge;
-#[cfg(feature = "drag")]
-use super::wayland_held::dragged_list;
 use super::wayland_held::{Entered, Home, LIMIT, held_at_home};
+#[cfg(feature = "drag")]
+use super::wayland_held::{READ_WAIT, dragged_list};
 #[cfg(feature = "drag")]
 use super::x_drag::{self, End, Ending, Seen as DragSeen, Todo as DragTodo};
 use crate::features::Reason;
@@ -467,7 +467,7 @@ impl WaylandCapture {
         device: String,
         is_over: Arc<AtomicBool>,
     ) -> Taking {
-        let list = dragged_list(None, x_drag::READ_WAIT);
+        let list = dragged_list(None, READ_WAIT);
         let home = held_at_home(None, None, LIMIT);
         self.take_from(list, home, files, device, is_over)
     }
@@ -1486,6 +1486,8 @@ mod tests {
             Event::Pointer(PointerEvent::Motion { time, dx, dy })
         }
 
+        use crate::kvm::capture::Capture;
+
         type Ended = oneshot::Receiver<Result<(), Reason>>;
 
         impl WaylandCapture {
@@ -1808,7 +1810,10 @@ mod tests {
             let missed = c.button(&button(LEFT, 0)).await;
             assert_eq!(missed, Some(Captured::MissedRelease(LEFT)));
             assert_eq!(why(ended), None, "they did it themselves");
-            assert!(c.is_let_go() && c.drag.ending.is_none());
+            assert!(c.drag.ending.is_none());
+            assert!(!Capture::Wayland(Box::new(c)).still_held(0));
+            let c = Capture::Wayland(Box::new(WaylandCapture::at_edge().await));
+            assert!(c.still_held(0) && !c.still_held(1));
         }
 
         #[tokio::test]

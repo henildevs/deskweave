@@ -1266,7 +1266,6 @@ fn held_5_the_list_of_dragged_files_is_read_to_its_end() {
             conn.sync().expect("sync");
         };
         let limit = if ends { PATIENCE } else { ms(1500) };
-        let begin = Instant::now();
         let (answer, to) = std::thread::scope(|scope| {
             let owner = scope.spawn(|| {
                 let to = request();
@@ -1304,8 +1303,6 @@ fn held_5_the_list_of_dragged_files_is_read_to_its_end() {
                 let answer = answer.expect("a list");
                 if list.len() > max {
                     assert!((max..max + PART).contains(&answer.len()));
-                    // Three parts more, and it takes its time for them.
-                    assert!(begin.elapsed() >= ms(200), "it reads at full speed");
                 } else {
                     assert!(answer == list.as_bytes(), "{} bytes", answer.len());
                 }
@@ -1328,6 +1325,40 @@ fn held_5_the_list_of_dragged_files_is_read_to_its_end() {
         (read(PATIENCE), owner.join().expect("the desktop"))
     });
     assert_eq!(answer, Err("no list".to_owned()));
+    goes(to.requestor);
+
+    // One byte after another, without an end.
+    let begin = Instant::now();
+    let (answer, (to, late)) = std::thread::scope(|scope| {
+        let owner = scope.spawn(|| {
+            let (to, mut late) = (request(), 0);
+            let aux = xproto::ChangeWindowAttributesAux::new();
+            let aux = aux.event_mask(EventMask::PROPERTY_CHANGE);
+            conn.change_window_attributes(to.requestor, &aux)
+                .expect("window");
+            conn.change_property32(replace, to.requestor, to.property, incr, &[1])
+                .expect("property");
+            notify(&to, to.property);
+            loop {
+                while !matches!(conn.wait_for_event().expect("event"),
+                    Event::PropertyNotify(e) if e.atom == to.property
+                        && e.state == xproto::Property::DELETE)
+                {}
+                late += u32::from(begin.elapsed() > ms(500));
+                let ends = begin.elapsed() > ms(1500);
+                let part: &[u8] = if ends { &[] } else { b"x" };
+                conn.change_property8(replace, to.requestor, to.property, any, part)
+                    .expect("property");
+                conn.sync().expect("sync");
+                if ends {
+                    return (to, late);
+                }
+            }
+        });
+        (read(ms(2500)), owner.join().expect("the desktop"))
+    });
+    assert!(answer.expect("its end").iter().all(|b| *b == b'x'));
+    assert!((1..=11).contains(&late), "{late} parts in 1 s");
     goes(to.requestor);
 
     // The program ends while GNOME still owes the answer.

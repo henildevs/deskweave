@@ -14,13 +14,11 @@ use log::info;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time;
 
-use super::carry::{ASK_WAIT, Files, MAX_FILES, Taken};
+use super::carry::{ASK_WAIT, Files, MAX_FILES, Taken, too_slow};
 use super::receiver::Edge;
 use super::wayland_held::{Home, MAX_LIST};
 use crate::features::Reason;
 
-/// To read the list. It takes about 1 ms, and a program that has to write 10 000 files longer.
-pub const READ_WAIT: Duration = Duration::from_millis(100);
 /// How far inside the pointer is given back.
 pub const INSIDE: f64 = 200.0;
 /// And how far it is put back when the drag has ended. The last pixels are for the hand: if it does not
@@ -92,10 +90,8 @@ pub async fn take(
     if !matches!(home.await?, Home::Files) {
         return Err("it is not dragged any more".into());
     }
-    // The disk may have slept. That is not looked at earlier: until it answers, nobody is asked again, so it never
-    // gets more than one job, however often somebody pushes.
     if begin.elapsed() > ASK_WAIT {
-        return Err("the answers came too late".into());
+        return Err(too_slow());
     }
     let (done, ended) = oneshot::channel();
     let _ = ends.send((is_over, done));
@@ -298,7 +294,7 @@ mod tests {
         let cut = LIST.repeat(MAX_LIST as usize / LIST.len() + 1);
         let cut = cut[..MAX_LIST as usize].to_vec();
 
-        let late = "the answers came too late";
+        let late = "drag_slow";
         let gone = "it is not dragged any more";
         for (list, files, home, why) in [
             (&cut[..], yes(), still(), "too_many"),

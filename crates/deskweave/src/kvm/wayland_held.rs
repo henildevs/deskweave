@@ -54,8 +54,11 @@ const FRESH: Duration = Duration::from_secs(2);
 /// A list of files that is longer is not read. This much and one part more is kept of it.
 pub const MAX_LIST: u32 = 4 * 1024 * 1024;
 
-/// Between two parts of a list that is too long. Else a program that never ends it keeps a core busy.
-const TOO_LONG: Duration = Duration::from_millis(100);
+/// To read a list. It takes about 1 ms, and a program that has to write 10 000 files longer.
+pub const READ_WAIT: Duration = Duration::from_millis(100);
+
+/// Between two parts after that. Else a program that never ends its list keeps a core busy.
+const PART_PAUSE: Duration = Duration::from_millis(100);
 
 /// How thick a strip is. The pointer is given back 1 pixel inside the edge, and with the largest
 /// scale of GNOME that can be 3 pixels of an X11 window.
@@ -229,6 +232,7 @@ async fn read(
     (property, in_parts): (u32, u32),
 ) -> Result<Vec<u8>, String> {
     let (mut all, mut is_long) = (Vec::new(), false);
+    let begin = tokio::time::Instant::now();
     loop {
         let part = conn.get_property(true, window, property, AtomEnum::ANY, 0, MAX_LIST / 4);
         let part = part.map_err(text)?;
@@ -244,8 +248,8 @@ async fn read(
             if !is_long || part.value.is_empty() {
                 return Ok(all);
             }
-            if all.len() >= MAX_LIST as usize {
-                tokio::time::sleep(TOO_LONG).await;
+            if begin.elapsed() > READ_WAIT {
+                tokio::time::sleep(PART_PAUSE).await;
             }
         }
         while !written {

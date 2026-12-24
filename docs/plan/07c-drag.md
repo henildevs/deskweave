@@ -164,8 +164,9 @@ again before Escape is there. Measured with motion every 2 ms:
 
 So the order is:
 1. Is a key held, as far as we know? Then it does not cross. Is the owner Mutter, and are there files? May they go there?
-   All answers together have 300 ms, as on a Mac: a disk may sleep. Until it answers, no other drag is
-   asked about. An answer counts only for the push that asked. When that
+   All answers together have 300 ms, as on a Mac. A disk may sleep, or never answer: then the files stay at home, and a pop-up says so once
+   for each push (`drag_slow`). Until that disk answers, one job waits for each of its folders that was tried, and files of other folders
+   can cross. An answer counts only for the push that asked. When that
    push has ended in any way (rest, pulled back, the button, the settings, another push), it is thrown away, or it would end the next drag and
    send the files of the first.
 2. `Release` with a `cursor_position` 200 pixels inside the edge.
@@ -193,7 +194,7 @@ in the 3 ms before Escape; newer versions of GNOME; programs with Qt, and browse
 - If the button is let go between "home has it" and Escape, that is an ordinary drop at home, 200 pixels inside the edge, and the Escape
   then goes to the program that has the keyboard.
 - Any program under XWayland can say that it is Mutter, and give a list. The files then go to a
-  device of the same person that may get files, and only while that person pushes against the edge with the button held. Most programs
+  device of the same person that may get files, and only while that person pushes against the edge with the button held, and lets go there. Most programs
   could read these files anyway. One in a sandbox could name files that it cannot read, but it does not get them.
 
 Escape goes out through what injects input when this computer is controlled. So a drag crosses only **if some device may
@@ -243,7 +244,7 @@ Each is one PR and usable by itself. The numbers are changed lines without tests
   times, without names. The test by hand sets them before the switch is offered.
 - Why a drag did not cross, or was refused at the drop: in `lastEnd`, which the window shows already. New words in
   `words.rs`, the test list in `answers.rs` and `06-window.md`: `too_many`, `drag_keys`, `drag_cross_key`,
-  `drag_no_end`, `drag_no_file`, `drag_off`, and from part 2 on `drag_needs_control`. The
+  `drag_no_end`, `drag_slow`, `drag_no_file`, `drag_off`, and from part 2 on `drag_needs_control`. The
   others are there (`is_folder`, `cannot_read`, `peer_refused`). The switch in the window.
 
 **Part 2: from GNOME (about 350).** With it comes a pop-up here with the reason when a drag did not cross. It needs our own capture (#59). `kvm/x_drag.rs` (new) asks for `XdndSelection` with `x11rb`, outside the
@@ -256,7 +257,7 @@ push ends, the feature is turned off or the daemon stops; for a killed daemon `S
 `wayland_held.rs` and `clipboard/x11.rs`, and at most 8 questions at a time. Use what is there, do not write it a third time.
 `kvm/sending.rs`: the first report of a push asks for `TARGETS` only; `text/uri-list` is read when the push is complete. Then the order under "GNOME". Escape is an `InjectOp` of ours. One new word, `drag_needs_control`.
 
-Built, about 690 lines without tests and comments, and 29 KiB more in `deskweaved` instead of 25. The offer, the checks, carrying, the drop and `lastEnd` are those of the Mac. What is its own:
+Built, about 740 lines without tests and comments, and 37 KiB more in `deskweaved` instead of 25. The offer, the checks, carrying, the drop and `lastEnd` are those of the Mac. What is its own:
 - `kvm/x_drag.rs` has the paths of the list and the steps of the end, `kvm/wayland_capture.rs` takes these steps, because only the capture
   sees the edge and the button, and `kvm/wayland_held.rs` reads the list, also in parts (`INCR`).
 - `kvm/edge_portal.rs` says when home has the input again.

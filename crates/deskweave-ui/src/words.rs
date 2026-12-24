@@ -556,6 +556,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "The files stayed here",
             "They did not get over the edge. Try again, and keep pushing.",
         ),
+        "drag_slow" => (
+            "The files stayed here",
+            "Their disk takes too long to answer. Try again.",
+        ),
         "drag_needs_control" => (
             "Files cannot go over the edge yet",
             concat!(

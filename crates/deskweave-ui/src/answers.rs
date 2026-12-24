@@ -217,7 +217,7 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
         "lost" => (w::LOST, w::LOST_WHY),
         // It did not even begin, or the files stayed here.
         why @ ("password_field" | "too_many" | "is_folder" | "cannot_read" | "peer_refused"
-        | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end"
+        | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end" | "drag_slow"
         | "drag_needs_control" | "drag_off") => w::why(why)?,
         // Such as a locked screen, which everybody knows.
         _ => return None,
@@ -993,7 +993,7 @@ mod tests {
         for why in
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
             not_possible bad_name bad_place not_got policy_locked policy_unreadable paused disk_full folder_missing cannot_write is_folder folder_too_big \
-            too_many drag_keys drag_cross_key drag_no_file drag_no_end drag_needs_control drag_off \
+            too_many drag_keys drag_cross_key drag_no_file drag_no_end drag_slow drag_needs_control drag_off \
             cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()
         {

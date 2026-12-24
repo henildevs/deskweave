@@ -402,9 +402,11 @@ fn open_window(app: &Rc<AppState>) {
 #[cfg(feature = "drag")]
 fn dragged_files(files: &Rc<Files>) -> crate::kvm::carry::Files {
     let files = Rc::clone(files);
+    let slow = crate::kvm::carry::Slow::default();
     Rc::new(move |device, paths, sends| {
-        let files = Rc::clone(&files);
-        Box::pin(async move {
+        let (files, slow) = (Rc::clone(&files), slow.clone());
+        let asked = if sends { Vec::new() } else { paths.clone() };
+        let answer = Box::pin(async move {
             let answer = match sends {
                 true => files.send_dragged(&device, paths).await,
                 false => files.check(&device, paths).await,
@@ -420,7 +422,11 @@ fn dragged_files(files: &Rc<Files>) -> crate::kvm::carry::Files {
                 .to_owned(),
                 why: refusal.2,
             })
-        })
+        });
+        if sends {
+            return answer;
+        }
+        Box::pin(async move { slow.ask(&asked, answer).await })
     })
 }
 
