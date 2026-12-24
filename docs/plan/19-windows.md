@@ -89,7 +89,9 @@ the places in `disk.rs` that use it, mostly for folders. The capture of the Mac 
 
 **Crates.** `windows-sys` 0.61.2, already in the tree through tokio and `socket2`: only declarations, so it costs nothing by itself. The window has the
 crate `windows` 0.62.2 through Slint, and uses that for the file dialog. New in the daemon, only on Windows: `png` 0.18.1, which the tests of the window use
-already (19e). New for building only, 19c: `embed-resource`, for icon, version and manifest; its version is pinned there. `if-addrs`, `ring`, `rustls`, `rcgen`,
+already (19e). New for building only, 19c: `embed-resource`, for icon, version and manifest; its version is pinned there. The C runtime is linked in, as a computer without
+Visual Studio or a game may lack it, and other libraries come only from the folder of Windows, not from the one of the program: anybody can put
+something into Downloads. `budget.ps1` checks both. `if-addrs`, `ring`, `rustls`, `rcgen`,
 `socket2` build as they are.
 
 **How far away are we?** `deskweave-core` builds today. The daemon stops at 25 errors in five files, with `files` at 42 in seven, the window at 12 (R2). They
@@ -216,7 +218,7 @@ All three programs say in their manifest that they know each screen's scale. The
 
 - **Slint draws the same window** with the software renderer: tried on GitHub's machine, looks as on Linux (R6). All three programs share the design; only words change ("beside the clock").
 - Daemon and window are marked as window programs, else a black console opens beside them (seen in R2). The command stays a console program. Without a console the daemon writes its
-  log to `%LOCALAPPDATA%\deskweave\deskweaved.log`, new at each start, and again from the top after 4 MB.
+  log to `%LOCALAPPDATA%\deskweave\deskweaved.log`, new at each start (the one before is kept) and again from the top after 4 MB.
 - **Pop-ups** through the icon (`NIF_INFO`): Windows accepted one in 19 ms (R6), without another library. At most 63 and 255 characters, and no buttons. Pop-ups with buttons need an
   entry in the start menu with an ID and a large library: "Later". With the icon off there are none.
 

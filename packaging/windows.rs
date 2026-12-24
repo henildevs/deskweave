@@ -44,4 +44,6 @@ END
     embed_resource::compile_for(file, [program], embed_resource::NONE)
         .manifest_required()
         .expect("Windows knows the program");
+    // Libraries come only from the folder of Windows, never from the one of the program.
+    println!("cargo:rustc-link-arg-bin={program}=/DEPENDENTLOADFLAG:0x800");
 }

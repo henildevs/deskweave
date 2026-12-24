@@ -10,11 +10,25 @@ foreach ($file in @($daemon)) {
     if ($kind -ne 2) { throw "$file opens a console" }
 }
 
+# They have to start on a computer without the C runtime of Microsoft.
+$wrong = @('vcruntime140.dll', 'iphlpapi.dll')
+foreach ($file in $daemon, $command) {
+    $needs = [regex]::Matches([Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($file)), '(?i)[\w-]+\.dll').Value | Sort-Object -Unique
+    "$(Split-Path -Leaf $file) names: $needs"
+    if ($needs -match 'vcruntime|msvcp|ucrt|api-ms-win-crt') { throw "$file needs the C runtime" }
+    $wrong += $needs
+}
+
 $folder = (New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) "dwb-$PID")).FullName
 foreach ($name in 'RUNTIME', 'CONFIG', 'DATA') { Set-Item "env:DESKWEAVE_${name}_DIR" "$folder\$name" }
 $env:DESKWEAVE_DISCOVERY_TARGETS = ''
 
-$process = Start-Process $daemon -PassThru -WindowStyle Hidden -RedirectStandardError "$folder\log"
+# In a folder where somebody has put wrong libraries: bound to one of them it does not start.
+Copy-Item $daemon, $command $folder
+$wrong | ForEach-Object { Copy-Item "$env:SystemRoot\System32\version.dll" "$folder\$_" }
+$program = "$folder\deskweaved.exe"
+$command = "$folder\deskweave.exe"
+$process = Start-Process $program -PassThru
 $null = $process.Handle # else Windows forgets the exit code
 try {
     foreach ($try in 1..100) {
@@ -37,10 +51,13 @@ try {
         @('Total memory (working set), idle', ($process.WorkingSet64 / 1KB), 10240, 'KiB'),
         @('Own memory (private), idle', ($process.PrivateMemorySize64 / 1KB), 2048, 'KiB')
     )
+    $process.Modules.FileName | Where-Object { $_ -like "*\dwb-$PID\*.dll" } | ForEach-Object { throw "loaded: $_" }
     & $command stop
     if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'the daemon does not end as it should' }
+    $log = Get-Content -Raw "$folder\DATA\deskweaved.log"
+    if ($log -notmatch 'ready socket=' -or $log -notmatch 'stopped') { throw 'the daemon wrote no log' }
 } catch {
-    Get-Content "$folder\log"
+    Get-Content "$folder\DATA\deskweaved.log" -ErrorAction Ignore
     throw
 } finally {
     if (!$process.HasExited) { $process.Kill() }
