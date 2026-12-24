@@ -9,6 +9,9 @@ mod by_hand;
 mod chooser;
 mod daemon;
 mod drag;
+#[cfg(all(test, unix))]
+#[path = "../../deskweave/tests/common/put_program.rs"]
+mod put_program;
 #[cfg(all(test, target_os = "linux"))]
 mod real;
 #[cfg(all(test, windows))]
