@@ -33,8 +33,11 @@ JOBS = {
     "gnome": [""],
     "interop": [""],
     "android": [""],
+    "windows": [""],
+    "windows-tests": [""],
 }
 ALL = set(JOBS)
+WINDOWS = {"windows", "windows-tests"}  # `all-checks` does not need them yet
 DAEMON = ALL - {"window", "mac-image", "gnome"}  # they need only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
@@ -52,15 +55,21 @@ RULES = [
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
     (r"scripts/gnome-desktop-test\.(sh|py)$", {"gnome"}),
-    (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
+    (r"scripts/budget\.ps1$", {"windows"}),
+    (r"scripts/windows-tests\.ps1$", {"windows-tests"}),
+    # `windows` looks at their format, too.
+    (r"crates/deskweave/(src/windows[^/]*|tests/windows)\.rs$|crates/deskweave-core/(src|tests)/pipe\.rs$", WINDOWS),
+    (r"crates/deskweave/tests/(clipboard|files|kvm|kvm_capture)\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
+    (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
-    (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests"}),
-    (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests", "gnome"}),
+    (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS),
+    (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests", "gnome"} - WINDOWS),
     (r"crates/deskweave-ui/|vendor/", {"window", "mac-image"}),
     (r"crates/deskweave/Cargo\.toml$", ALL),
     (r"crates/deskweave/src/(bin/|login\.rs$)", ALL),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
-    (r"crates/deskweave/src/kvm/", ALL - {"mac-image"}),
+    (r"crates/deskweave/src/kvm/", ALL - {"mac-image"} - WINDOWS),
+    (r"crates/deskweave/src/(clipboard|files)/", ALL - {"mac-image", "gnome"} - WINDOWS),
     (r"crates/deskweave/src/", ALL - {"mac-image", "gnome"}),
     (r"crates/deskweave/", DAEMON),
 ]
@@ -119,7 +128,8 @@ def passed_before(env, files):
 def self_test():
     # What each kind of file runs. Written out again, so that a wrong rule does not go unnoticed.
     tests = {"lint", "features", "minimal", "linux-tests", "macos-tests"}
-    daemon = tests | {"linux", "macos-intel", "interop", "android"}
+    daemon = tests | WINDOWS | {"linux", "macos-intel", "interop", "android"}
+    other_ends = daemon - WINDOWS | {"window"}  # for what Windows does not have yet
     on_linux = {"lint", "features", "minimal", "linux", "linux-tests", "interop", "android"}
     expected = {
         "docs/a.md": set(), "README.md": set(), "deny.toml": set(),
@@ -138,9 +148,13 @@ def self_test():
         "scripts/interop-kdeconnect.sh": {"interop"},
         "scripts/interop-android.sh": {"android"},
         "scripts/gnome-desktop-test.sh": {"gnome"}, "scripts/gnome-desktop-test.py": {"gnome"},
-        "crates/deskweave/src/kvm/wayland_held.rs": ALL - {"mac-image"}, "crates/deskweave/src/kvm/crossing.rs": ALL - {"mac-image"},
-        "crates/deskweave/tests/kvm.rs": tests,
-        "crates/deskweave/tests/common/mod.rs": tests,
+        "scripts/budget.ps1": {"windows"}, "scripts/windows-tests.ps1": {"windows-tests"},
+        "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": WINDOWS,
+        "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": WINDOWS,
+        "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": other_ends | {"gnome"},
+        "crates/deskweave/src/files/mod.rs": other_ends, "crates/deskweave/src/clipboard/mod.rs": other_ends,
+        "crates/deskweave/tests/kvm.rs": tests, "crates/deskweave/tests/files.rs": tests,
+        "crates/deskweave/tests/common/mod.rs": tests | WINDOWS, "crates/deskweave/tests/pairing.rs": tests | WINDOWS,
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
         "crates/deskweave/src/kvm/x11.rs": on_linux | {"window", "gnome"}, "crates/deskweave/src/kvm/wayland.rs": on_linux | {"window", "gnome"},
         "crates/deskweave/src/clipboard/wayland.rs": on_linux | {"window"},
@@ -215,7 +229,7 @@ def self_test():
     root = pathlib.Path(__file__).parent.parent
     workflow = (root / ".github/workflows/ci.yml").read_text()
     jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("\njobs:\n")[1]))
-    always = {"plan", "deny", "macos-arm-tests", "all-checks"}
+    always = {"plan", "deny", "macos-arm-tests", "windows-arm-tests", "all-checks"}
     assert set(jobs) - always == ALL, set(jobs) ^ always ^ ALL
     for job, ends in JOBS.items():
         uses = re.findall(r"^    if: fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\]$", jobs[job], re.M)
@@ -227,12 +241,18 @@ def self_test():
         if len(ends) > 1:
             systems = re.search(r"^        (?:os|target): \[(.*)\]", jobs[job], re.M)[1].split(", ")
             assert ["-" + system for system in systems] == ends, job
-    assert set(re.search(r"needs: \[(.*)\]", jobs["all-checks"])[1].split(", ")) == ALL | {"plan", "deny"}
+    assert set(re.search(r"needs: \[(.*)\]", jobs["all-checks"])[1].split(", ")) == ALL - WINDOWS | {"plan", "deny"}
+    # A feature that comes to Windows must also start the Windows jobs.
+    on_windows = re.search(r"^  WINDOWS_FEATURES: (.*)$", workflow, re.M)[1].split(",")
+    for feature in ("clipboard", "files", "kvm"):
+        for path in (f"crates/deskweave/src/{feature}/mod.rs", f"crates/deskweave/tests/{feature}.rs"):
+            assert jobs_of(path).isdisjoint(WINDOWS) != (feature in on_windows), path
 
     # What would let a job count that never passed. The one `|| true` starts a service that may run already.
     assert "SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}\n" in jobs["plan"]
     assert "continue-on-error" not in workflow and workflow.count("|| true") == 1 == workflow.count("always()")
-    assert "    if: always()\n" in jobs["all-checks"] and "    if: github.event_name == 'workflow_dispatch'\n" in jobs["macos-arm-tests"]
+    assert "    if: always()\n" in jobs["all-checks"]
+    assert all("    if: github.event_name == 'workflow_dispatch'\n" in jobs[job] for job in ("macos-arm-tests", "windows-arm-tests"))
     assert all(f'wait "${name}" || failed=1\n' in jobs["mac-image"] for name in ["daemon", "licences"])
     assert '          exit "$failed"\n' in jobs["mac-image"]
     main = "      - if: github.ref == 'refs/heads/main'\n        "

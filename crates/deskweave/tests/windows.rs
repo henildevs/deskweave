@@ -101,10 +101,12 @@ fn it_ends_cleanly_at_ctrl_break() {
 #[test]
 fn it_ends_cleanly_when_its_console_is_closed() {
     let tmp = DaemonGuard::new_temp();
-    let log = tmp.path().join("log");
+    let log = tmp.path().join("the log");
+    let quoted = |path: &Path| format!("\"{}\"", path.display()); // for folders with a space
     let mut command = Command::new("conhost.exe");
     let command = with_folders(&mut command, tmp.path())
-        .envs([("PROGRAM", Path::new(DAEMON_BIN)), ("LOG", &log)])
+        .env("PROGRAM", quoted(Path::new(DAEMON_BIN)))
+        .env("LOG", quoted(&log))
         .args(["--headless", "cmd", "/c", "%PROGRAM% 2>%LOG%"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null());
