@@ -4,6 +4,9 @@
 // Most tests here need Linux; elsewhere their helpers have no user.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
+#[cfg(windows)]
+#[path = "kvm/windows.rs"]
+mod by_windows;
 mod common;
 
 use std::fs;
@@ -28,7 +31,7 @@ static KVM_LOCK: Mutex<()> = Mutex::new(());
 
 fn kvm_mode() -> Option<String> {
     match std::env::var("DESKWEAVE_TEST_KVM").ok() {
-        Some(v) if matches!(v.as_str(), "x11" | "wayland" | "macos") => Some(v),
+        Some(v) if matches!(v.as_str(), "x11" | "wayland" | "macos" | "windows") => Some(v),
         _ => None,
     }
 }
@@ -36,7 +39,7 @@ fn kvm_mode() -> Option<String> {
 fn require_mode(test_name: &str) -> Option<String> {
     let mode = kvm_mode();
     if mode.is_none() {
-        println!("{test_name}: skipped (set DESKWEAVE_TEST_KVM=x11|wayland|macos)");
+        println!("{test_name}: skipped (set DESKWEAVE_TEST_KVM=x11|wayland|macos|windows)");
     }
     mode
 }

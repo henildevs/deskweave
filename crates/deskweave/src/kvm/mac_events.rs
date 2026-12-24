@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+use super::crossing::walk;
 use super::keys::{self, KEY_CAPS_LOCK};
 use super::lane::ScrollAxis;
 use super::receiver::ScreenRect;
@@ -254,31 +255,6 @@ fn key_flags(mac: u16) -> u64 {
         0x40 | 0x4F | 0x50 | 0x5A | 0x60..=0x65 | 0x67..=0x6D | 0x6F..=0x7A => FLAG_FN,
         _ => 0,
     }
-}
-
-/// Where a pointer that is `from` here gets to: `to`, if there is a display. Else it stays on its own.
-fn walk(displays: &[ScreenRect], from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
-    let ends = |d: &ScreenRect| {
-        let (x, y) = (f64::from(d.x), f64::from(d.y));
-        (x, y, x + f64::from(d.width), y + f64::from(d.height))
-    };
-    let on = |p: (f64, f64)| {
-        displays.iter().find(|d| {
-            let (left, top, right, bottom) = ends(d);
-            p.0 >= left && p.0 < right && p.1 >= top && p.1 < bottom
-        })
-    };
-    if on(to).is_some() {
-        return to;
-    }
-    // Not on any display, for example just after one was unplugged: the system moves it to one.
-    let Some(display) = on(from).or(displays.first()) else {
-        return from;
-    };
-    let (left, top, right, bottom) = ends(display);
-    // The last point is just inside: `right` itself is not on the display any more.
-    let inside = |at: f64, start: f64, end: f64| at.min(end - 0.01).max(start);
-    (inside(to.0, left, right), inside(to.1, top, bottom))
 }
 
 /// One event to post.

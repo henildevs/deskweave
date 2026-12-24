@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
@@ -86,6 +86,8 @@ pub enum KvmEvent {
         takes_enter: bool,
         /// Weak: the link ends when the registry drops its sender.
         tx: WeakUnboundedSender<LinkMsg>,
+        /// Gone as soon as the device may not drive any more. What waits in the queue then counts no more.
+        may: Weak<()>,
     },
     /// Also when the device is unpaired. Its link may stay open then, but the lane does not ask for
     /// each datagram, so it must end.
@@ -109,6 +111,9 @@ pub struct ActiveLink {
     /// The lists that this link was sent. `None`: they count no more, the device was unpaired, or
     /// its choice changed while the link was starting.
     listed: Option<Capabilities>,
+    /// See [`KvmEvent::PeerReady`]. `tx` cannot say it: a transfer of files holds one, too, and the link of an unpaired
+    /// device stays.
+    may_drive: Option<Rc<()>>,
     /// It sent something although we are not paired, and was told so.
     told: bool,
 }
@@ -530,6 +535,8 @@ impl Registry {
         }
 
         let weak_tx = tx.downgrade();
+        let may_drive = Rc::new(());
+        let may = Rc::downgrade(&may_drive);
         // A change while the link was starting: its lane keys fit the choice of now, its lists do
         // not. So it must end, also if the next change makes these lists right again.
         let current = self.features.capabilities(self.trust.get(&meta.id));
@@ -539,6 +546,7 @@ impl Registry {
             tx,
             addr: meta.addr,
             listed: (meta.listed == current).then_some(meta.listed),
+            may_drive: Some(may_drive),
             told: false,
         });
 
@@ -569,6 +577,7 @@ impl Registry {
                     peer_ip: meta.addr.ip().to_canonical(),
                     lane_keys: meta.lane_keys,
                     tx: weak_tx,
+                    may,
                 });
             }
         }
@@ -748,6 +757,7 @@ impl Registry {
                         entry.paired = false;
                         if let Some(ref mut link) = entry.link {
                             link.listed = None;
+                            link.may_drive = None;
                         }
                     }
                     if let Err(e) = self.trust.remove(device_id) {
@@ -1216,6 +1226,34 @@ mod tests {
             let ready = probe.kvm.try_recv();
             let is_ready = matches!(ready, Ok(KvmEvent::PeerReady { .. }));
             assert_eq!(is_ready, has_lane, "{allow:?}");
+        }
+    }
+
+    /// Its packets may wait in the queue of the module, so that must know it at once.
+    #[cfg(feature = "kvm")]
+    #[test]
+    fn a_device_may_not_drive_from_the_moment_that_it_is_said() {
+        for unpaired in [false, true] {
+            let mut probe = Probe::new(&["kvm-receive"]);
+            let Ok(KvmEvent::PeerReady { may, tx, .. }) = probe.kvm.try_recv() else {
+                panic!("not ready")
+            };
+            // As a transfer of files does.
+            let _held = tx.upgrade().expect("the link is there");
+            assert_eq!(may.strong_count(), 1);
+            if unpaired {
+                probe
+                    .registry
+                    .apply_effects(ID, vec![PairEffect::RemoveTrust]);
+            } else {
+                probe.registry.trust.keep(device(ID, &[])).expect("save");
+                probe.registry.close_outdated_link(ID);
+            }
+            assert_eq!(may.strong_count(), 0, "unpaired: {unpaired}");
+            assert!(matches!(
+                probe.kvm.try_recv(),
+                Ok(KvmEvent::LinkLost { .. })
+            ));
         }
     }
 
