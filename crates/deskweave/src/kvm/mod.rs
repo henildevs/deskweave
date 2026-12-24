@@ -942,7 +942,7 @@ impl KvmManager {
     }
 
     pub fn status_json(&self) -> Value {
-        let mut sessions: Vec<Value> = self
+        let sessions: Vec<Value> = self
             .peers
             .iter()
             .filter_map(|(id, peer)| {
@@ -954,7 +954,6 @@ impl KvmManager {
                 }))
             })
             .collect();
-        sessions.sort_by(|a, b| a["from"].as_str().cmp(&b["from"].as_str()));
 
         let backend = self.backend.name();
         let mut obj = json!({
