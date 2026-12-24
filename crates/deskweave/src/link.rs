@@ -22,6 +22,7 @@ use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
 use crate::limits::RATE_LIMIT_WINDOW;
+use crate::netif;
 use crate::packet::{self, Packet};
 use crate::tls;
 
@@ -534,6 +535,9 @@ async fn run_after_tls(
     let lane_keys = export_lane_keys(&tls_stream, addr);
     #[cfg(not(feature = "kvm"))]
     let lane_keys = None;
+    let Ok(ours) = tls_stream.get_ref().0.local_addr() else {
+        return; // it ended already
+    };
     // It is open until the end of this function, as both halves are.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let socket = tls_stream.get_ref().0.as_raw_fd();
@@ -642,6 +646,7 @@ async fn run_after_tls(
         protocol_version: proto,
         cert_der: peer_cert_der,
         addr,
+        ours,
         incoming_capabilities: types("incomingCapabilities"),
         outgoing_capabilities: types("outgoingCapabilities"),
         listed,
@@ -714,7 +719,9 @@ async fn run_after_tls(
                 }
             } => {
                 check = None;
-                if wire(socket) == Some((true, came_before)) {
+                // Without our own address the network is what is gone, and that has its own time. Linux
+                // sends nothing then; a Mac may count it as no answer.
+                if wire(socket) == Some((true, came_before)) && !netif::is_lost(ours) {
                     debug!("{device_id} does not answer any more");
                     break true;
                 }

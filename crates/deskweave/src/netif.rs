@@ -2,7 +2,9 @@
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/lanaddrs.js, linux/discovery.js
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
+
+use socket2::{Domain, Socket, Type};
 
 /// Waits for connections on this port, or on any free one with 0.
 #[cfg(not(windows))]
@@ -13,12 +15,24 @@ pub fn listen(port: u16) -> io::Result<TcpListener> {
 /// On Windows another program could take over the port, if this one does not say no.
 #[cfg(windows)]
 pub fn listen(port: u16) -> io::Result<TcpListener> {
-    use socket2::{Domain, Protocol, Socket, Type};
+    use socket2::Protocol;
     let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     socket.set_exclusive_address(true)?;
     socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
     socket.listen(128)?;
     Ok(socket.into())
+}
+
+/// Whether this computer does not have the address any more. The system is asked, because our list of
+/// adapters leaves some out and can be empty after an error.
+pub fn is_lost(ours: SocketAddr) -> bool {
+    let try_it = || {
+        let socket = Socket::new(Domain::for_address(ours), Type::STREAM, None)?;
+        let mut any_port = ours;
+        any_port.set_port(0);
+        socket.bind(&any_port.into())
+    };
+    try_it().is_err_and(|e: io::Error| e.kind() == io::ErrorKind::AddrNotAvailable)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

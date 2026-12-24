@@ -169,8 +169,10 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   (`shared/quiet.js`).
   Only when the computer that we drive is silent, one timer asks our own system 3 s later whether anything was
   acknowledged since (`LinkMsg::Check`; Linux and macOS). If not, the link ends. The other system acknowledges also for a
-  program that hangs. When this computer leaves a network, the links in it end at once.
-  When we did not end the link of a paired device ourselves, we call this one device after about 2, 14 and 74 s, until it
+  program that hangs.
+  A link whose own address this computer does not have any more (Wi-Fi off, or a cable pulled, also when the Wi-Fi is in
+  the same network) counts as not connected at once. It ends if the address is still missing 10 s after the change.
+  When we did not end the link of a paired device ourselves, we call this one device after about 2, 14, 62 and 74 s, until it
   is back (`LOST_CALLS`). The other side can believe in the dead link for a minute, and does not listen before.
   Outside of our present networks nobody is called: a stranger can have the address there.
 - **Lazy features.** Every feature except mDNS and the icon is off on a new install (without mDNS,

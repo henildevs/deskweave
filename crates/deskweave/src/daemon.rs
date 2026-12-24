@@ -4,7 +4,7 @@ use std::cell::RefCell;
 #[cfg(unix)]
 use std::fs::{self, Permissions};
 use std::io::ErrorKind;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ use crate::changes;
 #[cfg(feature = "clipboard")]
 use crate::clipboard::controller::ClipboardController;
 use crate::control::handle_connection;
-use crate::devices::Registry;
+use crate::devices::{ActiveLink, Registry};
 use crate::discovery;
 #[cfg(any(feature = "files", feature = "kvm"))]
 use crate::features;
@@ -59,6 +59,8 @@ use crate::windows_pipe::{UnixListener, clear_existing_socket};
 #[cfg(unix)]
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const DEFAULT_PAIR_TIMEOUT_MS: u64 = 30_000;
+/// Longer than Wi-Fi needs to find its network again and to get the same address.
+const ADDRESS_WAIT: Duration = Duration::from_secs(10);
 
 struct DaemonConfig {
     tcp_port: Option<u16>,
@@ -265,6 +267,19 @@ fn dragged_files(files: &Rc<Files>) -> crate::kvm::carry::Files {
         }
         Box::pin(async move { slow.ask(&asked, answer).await })
     })
+}
+
+/// After a change of the network. An address that is back soon, as after a short break of the Wi-Fi, did
+/// the links with it no harm: the system sends again what got lost.
+async fn end_cut_links(registry: Rc<RefCell<Registry>>) {
+    let cut = registry.borrow().cut_links();
+    if cut.is_empty() {
+        return;
+    }
+    tokio::time::sleep(ADDRESS_WAIT).await;
+    let is_over = |link: &ActiveLink| cut.contains(&link.id) && link.is_cut();
+    registry.borrow_mut().end_links(is_over);
+    debug!("looked again at {} links without an address", cut.len());
 }
 
 #[expect(
@@ -477,12 +492,12 @@ async fn serve(
         tokio::task::spawn_local(netwatch::watch(initial_key_set, move |adapters, slept| {
             let app_inner = Rc::clone(&app_watch);
             async move {
-                let before = app_inner.adapters.replace(adapters);
-                let is_near = |adapters: &[netif::Adapter], ip| matches!(ip, IpAddr::V4(ip) if discovery::is_near(adapters, &[], ip));
-                let is_gone = |ip| {
-                    slept || is_near(&before, ip) && !is_near(&app_inner.adapters.borrow(), ip)
-                };
-                (app_inner.link_ctx.registry.borrow_mut()).end_links(is_gone);
+                *app_inner.adapters.borrow_mut() = adapters;
+                if slept {
+                    (app_inner.link_ctx.registry.borrow_mut()).end_links(|_| true);
+                }
+                let registry = Rc::clone(&app_inner.link_ctx.registry);
+                tokio::task::spawn_local(end_cut_links(registry));
                 (app_inner.link_ctx.registry.borrow().changes).mark(changes::SETTINGS);
                 let targets = current_targets(&app_inner);
                 if !targets.is_empty() {
@@ -819,6 +834,7 @@ mod drag_tests {
             protocol_version: 8,
             cert_der: Vec::new(),
             addr: "127.0.0.1:1716".parse().expect("address"),
+            ours: "127.0.0.1:1716".parse().expect("address"),
             incoming_capabilities: takes.map(str::to_owned).into(),
             outgoing_capabilities: Default::default(),
             listed: registry.capabilities_for(&[]),

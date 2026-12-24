@@ -207,7 +207,8 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     }
     watcher.hears("settings");
 
-    // When that network is gone, so is who was connected in it, and at once.
+    // Whoever is connected in a network that is gone is not here, and at once. After a short break it
+    // is the same link, after a long one the link is over.
     let other = DaemonGuard::start(DaemonOptions::default());
     let out = d.run_cli(&["connect", &format!("10.77.0.1:{}", other.tcp_port)]);
     assert!(out.status.success(), "{out:?}");
@@ -215,17 +216,33 @@ fn network_change_linux_announces_on_new_dummy_interface() {
         let device = d.find_device(&other.device_id);
         device.is_some_and(|device| device["connected"] == true)
     };
+    let logged = |text: &str| d.stderr_text().matches(text).count();
+    let address = |what: &str, address: &str| {
+        let args = ["ip", "addr", what, address, "dev", "dw0"];
+        let status = std::process::Command::new("sudo").args(args).status();
+        assert!(status.expect("run sudo ip").success());
+    };
+    // The daemon waits 2 s and then 10 s.
+    let limit = 3 * common::WAIT_TIMEOUT;
+    let looked = "looked again at 1 links";
     common::wait_until("connected", is_connected);
-    // Another network comes, and this one stays.
-    let more = ["ip", "addr", "add", "10.79.0.1/24", "dev", "dw0"];
-    let status = std::process::Command::new("sudo").args(more).status();
-    assert!(status.expect("run sudo ip").success());
-    common::wait_until("the new address is used", || {
-        d.stderr_text().contains("10.79.0.255:1716")
-    });
+    address("add", "10.79.0.1/24");
+    common::wait_until("the new address is used", || logged("10.79.0.255:1716") > 0);
     assert!(is_connected(), "its network is still there");
+
+    let changes = logged("network changed");
+    address("del", "10.77.0.1/24");
+    common::wait_until("not here", || !is_connected());
+    common::wait_until("the change", || logged("network changed") > changes);
+    address("add", "10.77.0.1/24");
+    common::wait_until("here again", is_connected);
+    common::wait_for("the second look", limit, || logged(looked) == 1);
+    assert!(is_connected());
+    assert_eq!(logged("disconnected"), 0, "it was a short break");
+
     drop(cleanup);
     common::wait_until("gone with the network", || !is_connected());
+    common::wait_for("the link is over", limit, || logged("disconnected") == 1);
 
     for line in d.stderr_text().lines() {
         if line.contains("network changed") || line.contains("10.77.0.255:1716") {

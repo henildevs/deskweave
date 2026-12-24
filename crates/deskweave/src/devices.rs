@@ -16,7 +16,7 @@ use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
 use crate::limits::{AnnouncedCalls, Claim, PairFailures, RateLimiter};
-use crate::netif::is_local;
+use crate::netif::{self, is_local};
 #[cfg(feature = "notifications")]
 use crate::notify::Notifications;
 use crate::packet::{self, Capabilities, Packet};
@@ -108,11 +108,20 @@ pub struct ActiveLink {
     pub id: u64,
     pub tx: UnboundedSender<LinkMsg>,
     pub addr: SocketAddr,
+    /// The address of this computer that it began with.
+    ours: SocketAddr,
     /// The lists that this link was sent. `None`: they count no more, the device was unpaired, or
     /// its choice changed while the link was starting.
     listed: Option<Capabilities>,
     /// It sent something although we are not paired, and was told so.
     told: bool,
+}
+
+impl ActiveLink {
+    /// Nothing can come or go for now: this computer does not have the address.
+    pub fn is_cut(&self) -> bool {
+        netif::is_lost(self.ours)
+    }
 }
 
 pub struct DeviceEntry {
@@ -143,6 +152,7 @@ pub struct LinkMeta {
     pub protocol_version: u16,
     pub cert_der: Vec<u8>,
     pub addr: SocketAddr,
+    pub ours: SocketAddr,
     pub incoming_capabilities: HashSet<String>,
     pub outgoing_capabilities: HashSet<String>,
     /// The lists that we sent.
@@ -540,6 +550,7 @@ impl Registry {
             id: link_id,
             tx,
             addr: meta.addr,
+            ours: meta.ours,
             listed: (meta.listed == current).then_some(meta.listed),
             told: false,
         });
@@ -598,12 +609,17 @@ impl Registry {
         self.end_link(device_id, link_id, true);
     }
 
-    /// After sleep, or for the devices in a network that is gone. They still look alive here, but the
-    /// others can have given them up long ago, or nothing gets there any more.
-    pub fn end_links(&mut self, is_gone: impl Fn(IpAddr) -> bool) {
-        let gone = |link: &&ActiveLink| is_gone(link.addr.ip().to_canonical());
+    /// The links that are cut now.
+    pub fn cut_links(&self) -> Vec<u64> {
+        let links = self.devices.values().filter_map(|d| d.link.as_ref());
+        links.filter(|link| link.is_cut()).map(|l| l.id).collect()
+    }
+
+    /// After sleep, or for those that stayed cut. They still look alive here, but the others can have
+    /// given them up long ago, or nothing gets there any more.
+    pub fn end_links(&mut self, is_over: impl Fn(&ActiveLink) -> bool) {
         let linked = |d: &DeviceEntry| {
-            let link = d.link.as_ref().filter(gone)?;
+            let link = d.link.as_ref().filter(|link| is_over(link))?;
             Some((d.id.clone(), link.id))
         };
         let links: Vec<_> = self.devices.values().filter_map(linked).collect();
@@ -1017,7 +1033,7 @@ impl Registry {
             "name": d.name,
             "type": d.device_type,
             "paired": d.paired,
-            "connected": d.link.is_some(),
+            "connected": d.link.as_ref().is_some_and(|link| !link.is_cut()),
             "address": addr,
             "pair_state": d.pairing.state().as_str(),
             "verification": d.pairing.pending_code(),
@@ -1066,6 +1082,9 @@ mod tests {
     use crate::trust::tests::device;
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
+    /// An address that each computer has, and one of the examples in books, which none has.
+    const HERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1716);
+    const NOWHERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 1716);
 
     /// A linked device that lists every type, and all that hears of its packets.
     struct Probe {
@@ -1106,6 +1125,7 @@ mod tests {
                 protocol_version: 8,
                 cert_der: Vec::new(),
                 addr: "127.0.0.1:1716".parse().expect("address"),
+                ours: HERE,
                 incoming_capabilities: types.map(|t| (*t).to_owned()).collect(),
                 outgoing_capabilities: HashSet::new(),
                 listed: registry.capabilities_for(&[]),
@@ -1305,6 +1325,7 @@ mod tests {
                 protocol_version: 8,
                 cert_der: cert_der.clone(),
                 addr: format!("{address}:1716").parse().expect("address"),
+                ours: HERE,
                 incoming_capabilities: HashSet::new(),
                 outgoing_capabilities: HashSet::new(),
                 listed: Features::default().capabilities(None),
@@ -1327,15 +1348,35 @@ mod tests {
     #[test]
     fn after_sleep_each_link_is_made_anew() {
         let mut probe = Probe::new(&[]);
-        let elsewhere = |ip: IpAddr| !ip.is_loopback();
-        probe.registry.end_links(elsewhere);
-        assert!(probe.registry.has_link(ID), "only another network is gone");
-        probe.registry.end_links(|_| true);
-        assert!(!probe.registry.has_link(ID));
+        let (ended_tx, mut ended) = unbounded_channel();
+        probe.registry.set_ended_tx(ended_tx);
+        probe.registry.end_links(|_| false);
+        assert!(probe.registry.has_link(ID));
+        for _ in 0..2 {
+            probe.registry.end_links(|_| true);
+            assert!(!probe.registry.has_link(ID));
+        }
         let mut messages = std::iter::from_fn(|| probe.link.try_recv().ok());
         assert!(messages.any(|message| matches!(message, LinkMsg::Close)));
         assert!(probe.registry.trust.get(ID).is_some(), "still paired");
-        probe.registry.end_links(|_| true);
+        assert_eq!(ended.try_recv().map(|(id, _)| id), Ok(ID.to_owned()));
+        assert_eq!(ended.try_recv(), Err(TryRecvError::Empty), "called once");
+    }
+
+    #[test]
+    fn without_our_address_a_link_is_cut() {
+        let mut probe = Probe::new(&[]);
+        let is_connected =
+            |registry: &Registry| registry.list_devices_json()[0]["connected"].clone();
+        assert_eq!(probe.registry.cut_links(), [0; 0]);
+        assert_eq!(is_connected(&probe.registry), true);
+        let entry = probe.registry.devices.get_mut(ID).expect("the device");
+        let link = entry.link.as_mut().expect("its link");
+        link.ours = NOWHERE;
+        let id = link.id;
+        assert_eq!(probe.registry.cut_links(), [id]);
+        assert_eq!(is_connected(&probe.registry), false);
+        assert!(probe.registry.has_link(ID), "it may be back in a moment");
     }
 
     /// `deny <device> clipboard` while the pointer is there: nobody lost anything.
