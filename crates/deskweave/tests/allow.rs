@@ -99,9 +99,14 @@ fn each_device_sees_only_what_it_may_use() {
     );
     other.connect_again(&d);
     let (share, folder) = (packet::TYPE_SHARE, packet::TYPE_FOLDER);
-    let incoming = [share, packet::TYPE_SHARE_UPDATE, folder].map(str::to_owned);
-    let outgoing = [share, folder].map(str::to_owned);
-    assert_eq!(lists(&other.listed), (incoming.to_vec(), outgoing.to_vec()));
+    let mut incoming = [share, packet::TYPE_SHARE_UPDATE, folder]
+        .map(str::to_owned)
+        .to_vec();
+    let mut outgoing = [share, folder].map(str::to_owned).to_vec();
+    if cfg!(windows) {
+        let _ = (incoming.pop(), outgoing.pop()); // no folders until plan 19f2
+    }
+    assert_eq!(lists(&other.listed), (incoming, outgoing));
 
     // A device keeps its link while another one changes, and when nothing changes for it.
     choose(&d, "allow", ID, &["clipboard"]);
@@ -288,7 +293,7 @@ fn the_device_is_called_once_after_a_change() {
     let mut peer = RawLinkPeer::connect_and_pair(&d, ID, "One");
     let hears = || match ear.recv(&mut [0; 8192]) {
         Ok(_) => true,
-        Err(e) if e.kind() == ErrorKind::WouldBlock => false,
+        Err(e) if [ErrorKind::WouldBlock, ErrorKind::TimedOut].contains(&e.kind()) => false,
         Err(e) => panic!("{e}"),
     };
     // What it says at its start is over when it is silent for this long.

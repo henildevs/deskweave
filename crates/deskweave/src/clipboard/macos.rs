@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: mac-helper/Sources/macshare-helper/Pasteboard.swift
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use log::debug;
@@ -140,8 +141,8 @@ impl MacosBackend {
             let string_type = unsafe { NSPasteboardTypeString };
             let text = pb.stringForType(string_type).map(|s| s.to_string());
 
-            let (images_enabled, max_image_bytes) = self.image_cfg.get();
-            let image_png = if images_enabled && max_image_bytes > 0 {
+            let max_image_bytes = self.image_cfg.load(Relaxed);
+            let image_png = if max_image_bytes > 0 {
                 match choose_image_source(&types, text.is_some()) {
                     ImageChoice::None => None,
                     ImageChoice::Png => {

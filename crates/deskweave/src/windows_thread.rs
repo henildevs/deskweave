@@ -17,10 +17,7 @@ use log::debug;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BITMAPINFOHEADER, COLOR_WINDOWTEXT, GetSysColor};
-use windows_sys::Win32::System::LibraryLoader::{
-    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-    SetDefaultDllDirectories,
-};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::HiDpi::{
@@ -48,6 +45,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::icon_view::{Item, OPEN, State, draw};
 use crate::netwatch::woken;
 use crate::packet::is_harmful;
+use crate::windows_library::has_all;
 
 /// From the daemon: there is a new [`Look`].
 const LOOK: u32 = WM_APP;
@@ -149,28 +147,6 @@ const NEWEST: [&CStr; 3] = [
     c"GetSystemMetricsForDpi",
     c"SetThreadDpiAwarenessContext",
 ];
-
-/// Loads them, before any call into them: a call that finds nothing would end the whole daemon. The flag of
-/// the linker that keeps libraries to the folder of Windows does not count for these, so both calls say it.
-fn has_all(libraries: &[&str], newest: &[&CStr]) -> bool {
-    // SAFETY: All texts end with a zero. The libraries are of Windows itself, and stay loaded.
-    unsafe {
-        // Also for what these load later.
-        if SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) == 0 {
-            return false;
-        }
-        let load = |name: &&str| {
-            LoadLibraryExW(
-                wide(name).as_ptr(),
-                null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        let loaded: Vec<_> = libraries.iter().map(load).collect();
-        let has = |name: &&CStr| GetProcAddress(loaded[0], name.as_ptr().cast()).is_some();
-        loaded.iter().all(|library| !library.is_null()) && newest.iter().all(has)
-    }
-}
 
 /// What the thread knows. No borrow and no lock is held during a call of Windows: some of them call
 /// `on_message` again.

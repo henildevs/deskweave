@@ -117,6 +117,8 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     let mut warning = None;
     #[cfg(feature = "clipboard")]
     app.clipboard.drop_notes(&app.link_ctx.registry.borrow());
+    #[cfg(all(windows, feature = "clipboard"))]
+    app.clipboard.drop_waiting(&app.link_ctx.registry.borrow());
     #[cfg(feature = "mdns")]
     if also.contains(&"mdns") || before.mdns != config.mdns {
         if !config.mdns {
