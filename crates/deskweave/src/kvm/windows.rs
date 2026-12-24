@@ -9,6 +9,7 @@ use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
 use log::warn;
+use tokio::task::JoinHandle;
 use windows_sys::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -219,6 +220,8 @@ thread_local! {
     /// What stayed down although we let it go: its number, and the release. [`let_go`] goes on with them, also if being
     /// driven is turned off. One list for the program: turned on again, a new press has to count there, too.
     static HELD: RefCell<Vec<(u16, Event)>> = const { RefCell::new(Vec::new()) };
+    /// The task that does it. It has also ended if its runtime is gone.
+    static LOOKS: RefCell<Option<JoinHandle<()>>> = const { RefCell::new(None) };
 }
 
 #[derive(Default)]
@@ -414,14 +417,18 @@ fn look_after(number: u16, up: Event) -> bool {
     if !is_down(number) {
         return true;
     }
-    let is_first = HELD.with_borrow_mut(|held| {
-        held.push((number, up));
-        held.len() == 1
-    });
-    if is_first {
-        tokio::task::spawn_local(let_go(try_again));
-    }
+    HELD.with_borrow_mut(|held| held.push((number, up)));
+    keep_looking(try_again);
     false
+}
+
+/// One task at most, also if a key is tapped while its release waits.
+fn keep_looking(look: impl FnMut() + 'static) {
+    LOOKS.with_borrow_mut(|task| {
+        if task.as_ref().is_none_or(JoinHandle::is_finished) {
+            *task = Some(tokio::task::spawn_local(let_go(look)));
+        }
+    });
 }
 
 /// Looks once a second until nothing stays down that the other computer has let go. Input that a program blocks is
@@ -608,6 +615,42 @@ mod tests {
         };
         let_go(look).await;
         assert_eq!(looks, [1, 2, 3]);
+    }
+
+    #[test]
+    fn one_task_looks_however_often_a_key_is_tapped() {
+        const NOBODY: u16 = 0xFF;
+        let looks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let tap = || {
+            let looks = looks.clone();
+            forget(NOBODY);
+            HELD.with_borrow_mut(|held| held.push((NOBODY, key(NOBODY, 0, KEYEVENTF_KEYUP))));
+            keep_looking(move || looks.set(looks.get() + 1));
+        };
+        // The first runtime goes while its task sleeps. The second one needs a task of its own.
+        for _ in 0..2 {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .expect("a runtime");
+            looks.set(0);
+            tokio::task::LocalSet::new().block_on(&runtime, async {
+                for _ in 0..150 {
+                    tap();
+                    tokio::time::sleep(AGAIN / 100).await;
+                }
+                assert_eq!(looks.get(), 1);
+                // It ends when nothing waits any more, and the next tap starts one again.
+                forget(NOBODY);
+                tokio::time::sleep(AGAIN * 3).await;
+                assert_eq!(looks.get(), 2);
+                tap();
+                tokio::time::sleep(AGAIN * 3 / 2).await;
+                assert_eq!(looks.get(), 3);
+            });
+        }
+        forget(NOBODY);
     }
 
     #[test]

@@ -25,6 +25,7 @@ const RIGHT: u16 = 273;
 const SHIFT: u16 = 42;
 const ALT_GR: u16 = 100;
 const A: u16 = 30;
+const PAD_4: u16 = 75;
 
 /// What the window got: key and character with their numbers, buttons, and turns of the wheel.
 static GOT: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
@@ -561,7 +562,6 @@ fn programs_get_the_keys_of_the_layout_here() {
 /// Windows gives a place another number while its key is held: with Num Lock and Shift, or by another layout.
 #[test]
 fn no_key_stays_down_if_windows_calls_it_something_else_meanwhile() {
-    const PAD_4: u16 = 75;
     let Some(_guard) = on_windows("windows_numbers") else {
         return;
     };
@@ -637,6 +637,23 @@ fn no_key_stays_down_if_windows_calls_it_something_else_meanwhile() {
         if !was_down || !all_down().is_empty() {
             wrong.push(format!("{code}: {was_down} {:02X?}", all_down()));
         }
+    }
+    // What somebody holds here is not let go with a key that is like it.
+    num_lock(true);
+    for (here, flag, code) in [
+        (VK_LEFT, KEYEVENTF_EXTENDEDKEY, PAD_4),
+        (VK_LSHIFT, 0, 54),
+        (VK_RCONTROL, KEYEVENTF_EXTENDEDKEY, 29),
+    ] {
+        by_hand(here, flag);
+        wait_until("a key is held here", || is_down(here));
+        driver.chord(&[code]);
+        driver.done();
+        if !is_down(here) {
+            wrong.push(format!("{code} let go of {here:02X}"));
+        }
+        by_hand(here, flag | KEYEVENTF_KEYUP);
+        wait_until("nothing is held", || all_down().is_empty());
     }
     num_lock(false);
 
@@ -892,6 +909,21 @@ fn a_refused_release_is_made_up_for() {
     assert!(is_down(VK_RMENU) && is_down(VK_LCONTROL));
     drop(blocked);
     wait_until("AltGr is let go", || all_down().is_empty());
+
+    // Pressed again while its release waits, it is still ours, also if it has another number at the end.
+    num_lock(true);
+    driver.key(PAD_4, true);
+    driver.done();
+    let blocked = Blocked::new();
+    driver.key(PAD_4, false);
+    driver.key(PAD_4, true);
+    driver.done();
+    assert!(is_down(VK_NUMPAD4), "it was not blocked");
+    drop(blocked);
+    num_lock(false);
+    driver.key(PAD_4, false);
+    driver.done();
+    wait_until("the digit is let go", || all_down().is_empty());
 
     // The same if being driven is turned off meanwhile, and on again.
     let id = driver.peer.id.clone();
