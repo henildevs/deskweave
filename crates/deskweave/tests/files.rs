@@ -3131,7 +3131,15 @@ fn a_folder_that_is_stopped_together_with_its_end_leaves_nothing() {
     let socket = socket2::SockRef::from(&stream.sock);
     let reset = socket.set_linger(Some(Duration::ZERO));
     reset.expect("a reset at the end");
-    finish(stream, b"");
+    stream.conn.send_close_notify();
+    stream.flush().expect("send the end");
+    // A Mac drops a reset that comes before it has confirmed what is ahead of it. A close is confirmed at once.
+    let closed = stream.sock.shutdown(std::net::Shutdown::Write);
+    closed.expect("close");
+    drop(stream);
+    // It has arrived when something later has.
+    let later = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    TcpStream::connect(later.local_addr().expect("an address")).expect("connect");
     signal("-CONT");
     let failed = computer.wait_for("failed");
     let error = failed["error"].as_str().expect("an error");
