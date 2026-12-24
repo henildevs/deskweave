@@ -41,6 +41,8 @@ pub struct Shown {
     pub icon: Option<Vec<u8>>,
     pub source_device: String,
     pub resident: bool,
+    /// 1: like most. 2: whatever else is on the screen.
+    pub urgency: u8,
 }
 
 #[derive(Default)]
@@ -66,6 +68,8 @@ pub enum During {
     Forge,
     /// It is not shown after all.
     Refuse,
+    /// It is shown, but nobody ever hears that.
+    Silence,
 }
 
 enum Order {
@@ -382,10 +386,12 @@ async fn handle(
                     .get(name)
                     .and_then(|v| v.downcast_ref::<String>().ok())
             };
+            let source = hint("x-kdeconnect-source-device").unwrap_or_default();
+            let urgency = hints.get("urgency").map(|u| u.downcast_ref::<u8>());
+            let urgency = urgency.expect("how urgent it is").expect("a byte");
             assert!(
-                hints
-                    .get("urgency")
-                    .is_some_and(|u| u.downcast_ref::<u8>() == Ok(1))
+                urgency == 1 || urgency == 2 && source.is_empty(),
+                "{urgency}"
             );
             let (id, during) = {
                 let mut log = log.lock().expect("lock");
@@ -402,7 +408,8 @@ async fn handle(
                     body: text,
                     actions,
                     icon: hint("image-path").map(|path| fs::read(path).expect("the icon")),
-                    source_device: hint("x-kdeconnect-source-device").unwrap_or_default(),
+                    source_device: source,
+                    urgency,
                     resident: hints
                         .get("resident")
                         .is_some_and(|r| r.downcast_ref() == Ok(true)),
@@ -438,6 +445,7 @@ async fn handle(
                     other.send(&press).await.expect("send");
                     ask_bus(&other, "GetId", &()).await.expect("an answer");
                 }
+                Some(During::Silence) => return,
                 Some(During::Refuse) => {
                     tokio::time::sleep(A_MOMENT).await;
                     let (name, why) = ("org.example.No", &"no");

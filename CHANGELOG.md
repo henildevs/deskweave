@@ -2,6 +2,9 @@
 
 ## Next
 
+- Files that you drag to a Linux computer are no longer easy to miss: each drag has its own pop-up, right away and also over a film that
+  fills the screen. It says how far a large file is. And when you drag files from Linux, it says when they are over there.
+  On a Mac, Downloads jumps in the Dock when files have come.
 - When a computer goes away while your pointer is there, the app shows it within about 5 seconds, not after a minute: with a crossed-out
   Wi-Fi sign on its screen, and words that say what to look at.
 - Weave has a new logo: a W with five bands woven through it. The icon in the panel or beside the clock is a W, too, and what is below it says how

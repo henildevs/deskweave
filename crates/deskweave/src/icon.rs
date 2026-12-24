@@ -46,18 +46,30 @@ const RULES: [&str; 3] = [
 /// What a panel sends is far smaller. A larger one would need a hundred times its size to read.
 const MAX_BODY: u32 = 16 * 1024;
 
+/// Between two drags: each has a pop-up of its own, and nobody drags faster than that.
+const BETWEEN_DRAGS: Duration = Duration::from_secs(1);
+/// So many answers of the notification service may be missing before it is asked for nothing more.
+const MAX_LATE: usize = 4;
+
 /// What a pop-up says about dragged files.
+#[derive(Clone)]
 pub struct Note {
     /// Another drag has a higher one.
     pub number: u64,
     pub stage: Stage,
+    /// It goes on within a stage.
+    pub step: u8,
+    /// There is nothing new to say, and what is there stays.
+    pub waits: bool,
+    /// The hand of the user is here, and has just done something that this answers.
+    pub by_hand: bool,
     pub title: String,
     pub body: String,
     /// What "Show in folder" shows.
     pub files: Vec<PathBuf>,
 }
 
-/// A pop-up goes only on from one to the next, so each drag changes it twice at most.
+/// A pop-up goes only on from one to the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
     /// The button is still held.
@@ -100,8 +112,9 @@ pub async fn show(
     // Before anything is read: else a panel that comes now gets an empty menu.
     let Some(first) = view() else { return Ok(()) };
     // How a drag ended before this connection may have been told long ago.
-    let ended = first.note.as_ref().filter(|n| n.stage == Stage::End);
-    icon.said = ended.map_or_else(Default::default, |n| (n.number, n.stage));
+    let ended = first.notes.iter().filter(|n| n.stage == Stage::End);
+    icon.said = ended.map(|n| (n.number, n.stage, n.step)).collect();
+    icon.note_pause = wait.unwrap_or(BETWEEN_DRAGS);
     icon.update(first);
     icon.register();
     icon.send(to_bus("NameHasOwner", &WATCHER));
@@ -121,7 +134,7 @@ pub async fn show(
                 None => _ = change.await,
             }
         };
-        let turn = [icon.next_request(), icon.next_note()];
+        let turn = [icon.next_request(), icon.next_note().map(|next| next.0)];
         let turn = turn.into_iter().flatten().min();
         tokio::select! {
             message = dbus::next(&mut stream) => icon.read(&message?),
@@ -143,7 +156,7 @@ pub async fn show(
             for message in std::mem::take(&mut icon.out) {
                 dbus::send(&stream, &message).await?;
             }
-            if icon.pop_ups.iter().all(Option::is_none) {
+            if icon.pop_ups.iter().all(Option::is_none) && icon.late.is_empty() {
                 return Ok(());
             }
             icon.read(&dbus::next(&mut stream).await?);
@@ -170,10 +183,18 @@ struct Icon {
     /// One [`REQUEST`] and one about [`FILES`].
     pop_ups: [Option<PopUp>; 2],
     told: Told,
-    /// What the pop-up about files said last, and of which drag.
-    said: (u64, Stage),
+    /// Our calls for pop-ups that are over, but have no answer yet. When it comes, they are closed.
+    late: Vec<NonZeroU32>,
+    /// What was said last of each drag that there still is something to say about.
+    said: Vec<(u64, Stage, u8)>,
+    /// The drag that the pop-up about files is about, and how far it is there.
+    about: (u64, Stage),
+    /// What it said last was urgent.
+    is_loud: bool,
     /// When the last one about files came, not counting its changes.
     last: Option<Instant>,
+    /// Between two of them.
+    note_pause: Duration,
 }
 
 const REQUEST: usize = 0;
@@ -181,14 +202,15 @@ const FILES: usize = 1;
 
 /// One on the screen.
 struct PopUp {
-    /// Of our last call for it.
+    /// Of our last call for it, and when that was.
     serial: NonZeroU32,
+    asked: Instant,
+    /// It took the place of an older one.
+    replaces: bool,
     /// Its number, and the unique name of the program that shows it.
     shown: Option<(u32, String)>,
     /// That program is the notification service.
     is_sure: bool,
-    /// It is closed as soon as we know its number.
-    is_over: bool,
     /// What its button shows, and what lets the file manager come to the front.
     files: Vec<PathBuf>,
     token: String,
@@ -226,8 +248,10 @@ impl Icon {
         if self.told.is_over(&self.view.requests) {
             self.close_pop_up(REQUEST);
         }
-        let now = self.view.note.as_ref().map(|note| note.number);
-        if self.said.1 != Stage::End && now != Some(self.said.0) {
+        let notes = &self.view.notes;
+        let is_there = |number| notes.iter().any(|note| note.number == number);
+        self.said.retain(|said| is_there(said.0));
+        if self.about.1 != Stage::End && !is_there(self.about.0) {
             self.close_pop_up(FILES);
         }
     }
@@ -238,45 +262,75 @@ impl Icon {
         next.filter(|_| self.pop_ups[REQUEST].is_none())
     }
 
-    /// When the news about dragged files may show itself. A change of the same drag does not wait, except
+    /// When which news about dragged files may show itself. A change of the same drag does not wait, except
     /// for the number of the pop-up.
-    fn next_note(&self) -> Option<Instant> {
-        let note = self.view.note.as_ref()?;
-        let has_number = self.pop_ups[FILES]
-            .as_ref()
-            .is_none_or(|p| p.shown.is_some());
-        let is_new = (note.number, note.stage) > self.said;
-        (has_number && is_new).then(|| match note.number == self.said.0 {
-            true => Instant::now(),
-            false => (self.last).map_or_else(Instant::now, |last| last + self.told.pause),
-        })
+    fn next_note(&self) -> Option<(Instant, usize)> {
+        let notes = &self.view.notes;
+        let is_new = |note: &Note| {
+            let said = self.said.iter().find(|said| said.0 == note.number);
+            // How far it is, is said only in the pop-up that is there: two drags do not take turns, and what
+            // the user closes stays closed until the end.
+            let is_there = note.number == self.about.0 && self.pop_ups[FILES].is_some();
+            let step = if is_there { note.step } else { 0 };
+            !note.waits && said.map(|said| (said.1, said.2)) < Some((note.stage, step))
+        };
+        // Nothing hides what the user holds.
+        let at = match notes.iter().rposition(|note| note.stage == Stage::Held) {
+            Some(held) => Some(held).filter(|held| is_new(&notes[*held])),
+            None => notes.iter().position(is_new),
+        }?;
+        if self.late.len() >= MAX_LATE {
+            return None;
+        }
+        let mut next = Instant::now();
+        if let Some(asked) = self.pop_ups[FILES].as_ref().filter(|p| p.shown.is_none()) {
+            next = asked.asked + TIMEOUT;
+        }
+        if notes[at].number != self.about.0
+            && let Some(last) = self.last
+        {
+            next = next.max(last + self.note_pause);
+        }
+        Some((next, at))
     }
 
     fn show_pop_ups(&mut self) {
-        let is_due = |at: Option<Instant>| at.is_some_and(|at| at <= Instant::now());
-        if is_due(self.next_request()) {
+        let is_due = |at: Instant| at <= Instant::now();
+        if self.next_request().is_some_and(is_due) {
             self.show_request();
         }
-        if is_due(self.next_note()) {
-            self.show_note();
+        if let Some((_, at)) = self.next_note().filter(|next| is_due(next.0)) {
+            self.show_note(at);
         }
     }
 
-    /// The one about files is always the same one, as long as it is there: so its button never belongs to
-    /// something that is forgotten.
-    fn show_note(&mut self) {
-        let Some(note) = self.view.note.take() else {
-            return;
-        };
-        if note.number != self.said.0 {
+    /// There is one about files at a time. Another drag gets a new one, never the old one with new words: GNOME
+    /// shows no change of one that it once kept back, because too many others waited.
+    fn show_note(&mut self, at: usize) {
+        let note = self.view.notes[at].clone();
+        let is_first = !self.said.iter().any(|said| said.0 == note.number);
+        if note.number != self.about.0 {
+            self.close_pop_up(FILES);
             self.last = Some(Instant::now());
+            self.is_loud = false;
         }
-        self.said = (note.number, note.stage);
+        self.about = (note.number, note.stage);
+        self.said.retain(|said| said.0 != note.number);
+        // GNOME shows only what is urgent while a program fills the screen, or many wait. But that stays until
+        // the user closes it. So it is said once more, calmly. And that twice: without animations GNOME looks at how
+        // urgent a change is only after it has decided how long it stays, so the first one still counts as urgent.
+        let is_urgent = note.by_hand && (is_first || note.stage == Stage::Held);
+        let was_loud = std::mem::replace(&mut self.is_loud, is_urgent);
+        self.said.push(match is_urgent || was_loud {
+            true => (note.number, Stage::Held, 0),
+            false => (note.number, note.stage, note.step),
+        });
         let actions = match note.files.is_empty() {
             true => Vec::new(),
             false => vec!["show", "Show in folder"],
         };
-        self.notify(FILES, note.title, note.body, actions);
+        let urgency = if is_urgent { 2 } else { 1 };
+        self.notify(FILES, note.title, note.body, actions, urgency);
         if let Some(pop_up) = &mut self.pop_ups[FILES] {
             pop_up.files = note.files;
         }
@@ -298,19 +352,29 @@ impl Icon {
             false => Vec::new(),
         };
         let body = advice(self.view.window).to_owned();
-        self.notify(REQUEST, title, body, actions);
+        self.notify(REQUEST, title, body, actions, 1);
     }
 
     /// Shows a pop-up, or changes the one of this kind that is there.
-    fn notify(&mut self, kind: usize, title: String, body: String, actions: Vec<&'static str>) {
-        let before = self.pop_ups[kind].take().and_then(|p| p.shown);
+    fn notify(
+        &mut self,
+        kind: usize,
+        title: String,
+        body: String,
+        actions: Vec<&'static str>,
+        urgency: u8,
+    ) {
+        let before = self.pop_ups[kind].take();
+        let unanswered = before.as_ref().filter(|p| p.shown.is_none());
+        self.late.extend(unanswered.map(|p| p.serial));
+        let before = before.and_then(|p| p.shown).map_or(0, |shown| shown.0);
         // Resident: else one click makes GNOME close all of ours.
-        let hints = vec![("urgency", Value::U8(1)), ("resident", true.into())];
+        let hints = vec![("urgency", Value::U8(urgency)), ("resident", true.into())];
         let notify = Message::method_call(NOTIFICATIONS_PATH, "Notify")
             .and_then(|m| m.destination(NOTIFICATIONS)?.interface(NOTIFICATIONS));
         let arguments = vec![
             name!().into(),
-            before.map_or(0, |shown| shown.0).into(),
+            before.into(),
             "".into(),
             title.into(),
             body.into(),
@@ -321,9 +385,10 @@ impl Icon {
         let notify = build(notify, arguments);
         self.pop_ups[kind] = notify.as_ref().ok().map(|notify| PopUp {
             serial: notify.primary_header().serial_num(),
+            asked: Instant::now(),
+            replaces: before != 0,
             shown: None,
             is_sure: false,
-            is_over: false,
             files: Vec::new(),
             token: String::new(),
         });
@@ -338,13 +403,24 @@ impl Icon {
     }
 
     fn close_pop_up(&mut self, kind: usize) {
-        if let Some(pop_up) = self.pop_ups[kind].as_mut().filter(|p| p.shown.is_none()) {
-            pop_up.is_over = true;
-        } else if let Some((id, service)) = self.pop_ups[kind].take().and_then(|p| p.shown) {
-            let (path, name) = (NOTIFICATIONS_PATH, NOTIFICATIONS);
-            let close = call(&service, path, name, "CloseNotification");
-            self.send(build(close, vec![id.into()]));
+        match self.pop_ups[kind].take() {
+            Some(PopUp {
+                shown: Some((id, service)),
+                ..
+            }) => self.close(id, &service),
+            Some(asked) => self.late.push(asked.serial),
+            None => {}
         }
+    }
+
+    fn close(&mut self, id: u32, service: &str) {
+        let close = call(
+            service,
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS,
+            "CloseNotification",
+        );
+        self.send(build(close, vec![id.into()]));
     }
 
     /// The answer to one of our two calls for the pop-up: its number, and then who the notification
@@ -352,6 +428,14 @@ impl Icon {
     fn read_answer(&mut self, message: &Message, fields: &[Value]) {
         let header = message.header();
         let sender = header.sender().map_or("", |s| s.as_str());
+        let is_answer = message.message_type() == Type::MethodReturn;
+        if let Some(at) = (self.late.iter()).position(|late| Some(*late) == header.reply_serial()) {
+            self.late.swap_remove(at);
+            if let ([Value::U32(id)], true) = (fields, is_answer) {
+                self.close(*id, sender);
+            }
+            return;
+        }
         let answers = |p: &Option<PopUp>| p.as_ref().map(|p| p.serial) == header.reply_serial();
         let Some(kind) = self.pop_ups.iter().position(answers) else {
             return;
@@ -359,7 +443,6 @@ impl Icon {
         let Some(pop_up) = &mut self.pop_ups[kind] else {
             return;
         };
-        let is_answer = message.message_type() == Type::MethodReturn;
         match (&pop_up.shown, fields) {
             (Some((_, service)), _) if sender != BUS_NAME => {}
             (Some((_, service)), [Value::Str(name)]) => {
@@ -368,14 +451,18 @@ impl Icon {
             (Some(_), _) => pop_up.is_sure = false,
             (None, [Value::U32(id)]) if is_answer => {
                 pop_up.shown = Some((*id, sender.to_owned()));
-                if pop_up.is_over {
-                    self.close_pop_up(kind);
-                } else if let Ok(ask) = to_bus("GetNameOwner", &NOTIFICATIONS) {
+                if let Ok(ask) = to_bus("GetNameOwner", &NOTIFICATIONS) {
                     pop_up.serial = ask.primary_header().serial_num();
                     self.out.push(ask);
                 }
             }
-            (None, _) => self.pop_ups[kind] = None,
+            (None, _) => {
+                // The one that it was to replace may be unknown by now. So the same comes as a new one.
+                if pop_up.replaces && kind == FILES {
+                    self.said.retain(|said| said.0 != self.about.0);
+                }
+                self.pop_ups[kind] = None;
+            }
         }
     }
 

@@ -634,6 +634,22 @@ mod dragged {
         about_files(desktop).pop().expect("one")
     }
 
+    /// Nothing more is said of it: the last word came twice.
+    fn wait_until_calm(desktop: &Desktop) {
+        wait_until("nothing more is said", || {
+            let shown = about_files(desktop);
+            let [.., a, b] = &shown[..] else { return false };
+            (a.urgency, b.urgency, &a.body) == (1, 1, &b.body)
+        });
+    }
+
+    /// It did not take the place of one that said something else.
+    fn is_own(desktop: &Desktop, it: &Shown) -> bool {
+        let shown = about_files(desktop);
+        let first = shown.iter().find(|s| s.id == it.id).expect("it is there");
+        (first.replaces, &first.title) == (0, &it.title)
+    }
+
     /// The file manager of the test: the files that it is to show, and what lets it come to the front.
     fn shown_files(desktop: &Desktop, press: impl FnOnce()) -> (Vec<String>, String) {
         use zbus::export::futures_core::Stream;
@@ -669,6 +685,7 @@ mod dragged {
         enter(&peer, 1, 3);
         let hover = wait_for(&desktop, "3 files from Stbudio", HOVER);
         assert!(hover.actions.is_empty());
+        assert_eq!(hover.urgency, 2, "also over a film that fills the screen");
         let_go(&peer, 1, 3);
         // It says so by itself when they need long.
         wait_for(&desktop, "3 files from Stbudio", "On the way to Downloads.");
@@ -678,8 +695,11 @@ mod dragged {
         let end = wait_for(&desktop, "3 files are in Downloads", "From Stbudio.");
         assert_eq!(end.actions, ["show", "Show in folder"]);
         let shown = about_files(&desktop);
-        assert_eq!(shown.len(), 3, "{shown:?}");
         assert!(shown.iter().all(|s| s.id == hover.id), "{shown:?}");
+        // What is urgent stays until somebody closes it. For GNOME that ends with the second calm one.
+        let urgency: Vec<_> = shown.iter().map(|s| (s.urgency, &*s.body)).collect();
+        let way = (1, "On the way to Downloads.");
+        assert_eq!(urgency, [(2, HOVER), way, way, (1, "From Stbudio.")]);
         // Going home changes nothing any more.
         say(&peer, packet::TYPE_KVM_LEAVE, json!({ "route": 1 }));
 
@@ -776,31 +796,49 @@ mod dragged {
             file(&peer, name, 2);
         }
         let end = wait_for(&desktop, "2 files are in Downloads", "From Stbudio.");
-        assert_eq!(end.replaces, 0, "the old one is gone");
+        assert!(is_own(&desktop, &end), "the old one is gone");
 
         let mut route = 2;
-        let mut next = || {
+        let mut next = |between: &dyn Fn(u32)| {
             route += 1;
             enter(&peer, route, route);
             let hover = wait_for(&desktop, &format!("{route} files from Stbudio"), HOVER);
+            between(hover.id);
             let_go(&peer, route, 1);
             file(&peer, "c", 1);
             let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
             (hover, end)
         };
         // The user closes it. That counts as soon as the icon knows who shows it: later in each round.
-        let (mut last, mut pause) = (end, Duration::ZERO);
+        let mut pause = Duration::ZERO;
         wait_until("a new one", || {
             pause += Duration::from_millis(200);
-            thread::sleep(pause);
-            desktop.close(last.id, 2);
-            let (hover, end) = next();
-            last = end;
-            hover.replaces == 0
+            let (_, end) = next(&|id| {
+                thread::sleep(pause);
+                desktop.close(id, 2);
+            });
+            is_own(&desktop, &end)
         });
+        wait_until_calm(&desktop);
         // The desktop does not show it after all.
         desktop.during(During::Refuse);
-        assert_eq!(next().1.replaces, 0);
+        assert!(is_own(&desktop, &next(&|_| {}).1));
+        wait_until_calm(&desktop);
+        // It does not know the one that the last news is to go into. So the same comes as a new one.
+        enter(&peer, 1000, 2);
+        let hover = wait_for(&desktop, "2 files from Stbudio", HOVER);
+        let_go(&peer, 1000, 1);
+        wait_for(&desktop, "2 files from Stbudio", "On the way to Downloads.");
+        wait_until_calm(&desktop);
+        desktop.during(During::Refuse);
+        file(&peer, "c", 1);
+        let there = "1 file is in Downloads";
+        wait_until("it is told again", || {
+            let shown = about_files(&desktop);
+            let mut ends = shown.iter().rev().filter(|s| s.title == there);
+            // Before that one, the one that was refused.
+            ends.any(|s| s.replaces == 0) && ends.next().is_some_and(|s| s.replaces == hover.id)
+        });
     }
 
     #[test]
@@ -853,12 +891,208 @@ mod dragged {
             ["show", "Show in folder"],
             "the one that is here"
         );
-        // The next drag takes the same one.
+        // The next drag has its own: GNOME may have kept the first one back, and then shows no change of it.
         enter(&peer, 2, 1);
         let body = "Let go to put it into Downloads.";
         let next = wait_for(&desktop, "1 file from Stbudio", body);
-        assert_eq!(next.id, hover.id);
-        assert!(closed(&desktop).is_empty());
+        assert_eq!(next.replaces, 0);
+        wait_until("the old one goes", || closed(&desktop) == [hover.id]);
+    }
+
+    #[test]
+    fn dragged_files_three_times_quickly_are_told_three_times() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let mut options = options(&desktop);
+        options.allow = &["files", "be-controlled"];
+        options.env.remove(1); // as people have it
+        let daemon = DaemonGuard::start(options);
+        let peer = pair(&daemon, "a");
+        let begin = Instant::now();
+        // Nobody waits for a pop-up, and the files come only after the last one.
+        for route in 1..=3 {
+            enter(&peer, route, route);
+            let_go(&peer, route, route);
+            say(&peer, packet::TYPE_KVM_LEAVE, json!({ "route": route }));
+        }
+        for (count, name) in [(1, "a"), (2, "b"), (2, "c"), (3, "d"), (3, "e"), (3, "f")] {
+            file(&peer, name, count);
+        }
+        let is_told = |title: &str| {
+            let shown = about_files(&desktop);
+            let calm = shown.iter().filter(|s| s.title == title && s.urgency == 1);
+            calm.count() == 2
+        };
+        for title in ["1 file is", "2 files are", "3 files are"] {
+            let title = format!("{title} in Downloads");
+            wait_until(&title, || is_told(&title));
+        }
+        assert!(
+            begin.elapsed() < Duration::from_secs(9),
+            "not one each 10 seconds"
+        );
+        let shown = about_files(&desktop);
+        let new: Vec<_> = shown.iter().filter(|s| s.replaces == 0).collect();
+        assert_eq!(new.len(), 3, "{shown:?}");
+        assert!(new.iter().all(|s| s.urgency == 2), "{shown:?}");
+        let old: Vec<_> = new[..2].iter().map(|s| s.id).collect();
+        wait_until("only the last one stays", || closed(&desktop) == old);
+    }
+
+    /// The daemon fetches a file of 100 bytes. What is written into the answer comes there.
+    fn large_file(peer: &RawLinkPeer) -> impl std::io::Write + use<> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("an address").port();
+        let mut packet = Packet::ping(None);
+        packet.packet_type = packet::TYPE_SHARE.to_owned();
+        let body = json!({ "filename": "large", "numberOfFiles": 1, "totalPayloadSize": 100 });
+        packet.body = body.as_object().cloned().expect("a map");
+        packet.payload_size = Some(100);
+        let info = json!({ "port": port });
+        packet.payload_transfer_info = info.as_object().cloned();
+        peer.send(&packet);
+        let config = raw_server_cfg(peer.cert_der.clone(), peer.key_der.clone_key());
+        let mut call = None;
+        wait_until("it is fetched", || {
+            call = listener.accept().ok();
+            call.is_some()
+        });
+        let (call, _) = call.expect("a call");
+        call.set_nonblocking(false).expect("blocking");
+        let limit = Some(Duration::from_secs(8));
+        call.set_read_timeout(limit).expect("a limit");
+        let tls = rustls::ServerConnection::new(config).expect("tls");
+        rustls::StreamOwned::new(tls, call)
+    }
+
+    #[test]
+    fn dragged_files_that_take_long_say_how_far_they_are() {
+        use std::io::Write;
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let mut options = options(&desktop);
+        options.allow = &["files", "be-controlled"];
+        (options.payload_port_min, options.payload_port_max) = (Some(1), Some(u16::MAX));
+        let daemon = DaemonGuard::start(options);
+        let peer = pair(&daemon, "a");
+        enter(&peer, 1, 1);
+        wait_for(
+            &desktop,
+            "1 file from Stbudio",
+            "Let go to put it into Downloads.",
+        );
+        let_go(&peer, 1, 1);
+        let mut file = large_file(&peer);
+        file.write_all(&[7; 40]).expect("write");
+        let title = "1 file from Stbudio";
+        let part = wait_for(&desktop, title, "On the way to Downloads: 40 %");
+        assert_eq!(part.urgency, 1);
+        // GNOME would show each change anew for as long as it takes. So after a while there is none.
+        common::wait_for("the last word", Duration::from_secs(30), || {
+            let shown = about_files(&desktop);
+            shown
+                .last()
+                .is_some_and(|s| s.body == "On the way to Downloads.")
+                && shown.len() > 5
+        });
+        let told = about_files(&desktop).len();
+        assert!(told <= 14, "{told} for one file");
+        thread::sleep(Duration::from_millis(1500));
+        assert_eq!(about_files(&desktop).len(), told, "it goes on for ever");
+        file.write_all(&[7; 60]).expect("write");
+        file.flush().expect("flush");
+        drop(file);
+        let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+        assert_eq!(end.id, part.id);
+    }
+
+    #[test]
+    fn dragged_files_and_a_service_that_hangs_or_answers_late() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let peer = pair(&daemon, "a");
+        // It never says the number of its pop-up. What comes next is a new one.
+        desktop.during(During::Silence);
+        enter(&peer, 1, 2);
+        wait_for(&desktop, "2 files from Stbudio", HOVER);
+        let_go(&peer, 1, 2);
+        for name in ["a", "b"] {
+            file(&peer, name, 2);
+        }
+        let end = wait_for(&desktop, "2 files are in Downloads", "From Stbudio.");
+        assert!(is_own(&desktop, &end));
+        wait_until_calm(&desktop);
+        // Later than anybody waits: then it is closed, and the news is in another one.
+        desktop.during(During::Wait(Duration::from_secs(5)));
+        enter(&peer, 2, 1);
+        let one = "Let go to put it into Downloads.";
+        let late = wait_for(&desktop, "1 file from Stbudio", one);
+        let_go(&peer, 2, 1);
+        file(&peer, "c", 1);
+        let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+        assert_ne!(end.id, late.id);
+        wait_until("the late one goes", || closed(&desktop).contains(&late.id));
+        assert!(!closed(&desktop).contains(&end.id));
+    }
+
+    #[test]
+    fn dragged_files_and_no_service() {
+        if is_skipped() {
+            return;
+        }
+        let mut desktop = Desktop::without_service();
+        let mut daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let peer = pair(&daemon, "a");
+        enter(&peer, 1, 1);
+        let_go(&peer, 1, 1);
+        file(&peer, "a", 1);
+        // The files come all the same, and the next drag is told as soon as there is somebody to tell it.
+        wait_until("the file is here", || {
+            call(&daemon, "files", json!({}))["transfers"][0]["state"] == "done"
+        });
+        say(&peer, packet::TYPE_KVM_LEAVE, json!({ "route": 1 }));
+        desktop.start_service(PLASMA, true);
+        enter(&peer, 2, 2);
+        wait_for(&desktop, "2 files from Stbudio", HOVER);
+        // The user ends the program in the middle: nothing stays that nobody would ever change.
+        thread::sleep(A_MOMENT);
+        let id = about_files(&desktop).pop().expect("one").id;
+        daemon.stop();
+        wait_until("it goes, too", || closed(&desktop).contains(&id));
+    }
+
+    #[test]
+    fn dragged_files_and_the_other_computer_goes_in_the_middle() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let mut peer = pair(&daemon, "a");
+        enter(&peer, 1, 3);
+        wait_for(&desktop, "3 files from Stbudio", HOVER);
+        let_go(&peer, 1, 3);
+        file(&peer, "a", 3);
+        wait_for(&desktop, "3 files from Stbudio", "On the way to Downloads.");
+        peer.hang_up();
+        let begin = Instant::now();
+        loop {
+            let last = about_files(&desktop).pop().expect("one");
+            if last.title == "Not all of the 3 files arrived" {
+                assert_eq!(last.actions, ["show", "Show in folder"]);
+                break;
+            }
+            assert!(begin.elapsed() < Duration::from_secs(40), "{last:?}");
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]
@@ -891,8 +1125,16 @@ mod dragged {
                         daemon.ipc_call("files", args).ok
                     });
                 }
-                // The other computer said that they are let go, and then nothing.
-                "silent" => let_go(&peer, n, 5),
+                // The other computer said that they are let go, and then nothing. That is told.
+                "silent" => {
+                    let_go(&peer, n, 5);
+                    let title = "The 6 files did not arrive";
+                    common::wait_for(title, Duration::from_secs(30), || {
+                        let last = about_files(&desktop).pop();
+                        last.is_some_and(|s| (s.id, &*s.title) == (shown.id, title))
+                    });
+                    continue;
+                }
                 _ => peer.hang_up(),
             }
             let begin = Instant::now();
@@ -965,7 +1207,7 @@ mod dragged {
         let shown = about_files(&desktop);
         let titles = shown.iter().filter(|s| s.body == HOVER).map(|s| &s.title);
         let titles: std::collections::HashSet<_> = titles.collect();
-        assert!(shown.len() as u128 <= 3 * drags, "{shown:?}");
+        assert!(shown.len() as u128 <= 4 * drags, "{shown:?}");
         assert!(titles.len() as u128 <= drags, "{titles:?} of {drags}");
         let ids: std::collections::HashSet<_> = shown.iter().map(|s| s.id).collect();
         assert!(ids.len() as u128 <= drags, "one for each");
