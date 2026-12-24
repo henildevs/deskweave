@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The icon beside the clock and the end of the session, on a real desktop. The tests
+//! The icon beside the clock, the end of the session and the start at login, on a real desktop. The tests
 //! say to our hidden window what the panel and Windows say to it.
 #![cfg(all(windows, feature = "icon"))]
 
@@ -630,4 +630,30 @@ fn a_click_on_the_pop_up_opens_the_window() {
     daemon.wait_for_log("a pop-up: somebody wants to connect");
     post(hidden(&daemon), ICON, 0, NIN_BALLOONUSERCLICK as LPARAM);
     wait_until("the window", || log.exists());
+}
+
+#[test]
+fn starting_at_login_is_one_value_that_the_command_reads_back() {
+    let root = format!(r"Software\deskweave-daemon-{}", std::process::id());
+    let daemon = DaemonGuard::start(DaemonOptions {
+        env: vec![("DESKWEAVE_TEST_REGISTRY", root.clone())],
+        ..DaemonOptions::default()
+    });
+    let login = |args: &[&str]| {
+        let out = daemon.run_cli(&[&["login"], args].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).expect("utf8")
+    };
+    let key = format!(r"HKCU\{root}\Software\Microsoft\Windows\CurrentVersion\Run");
+    let value = || {
+        let out = common::output(Command::new("reg").args(["query", &key, "/v", "Weave"]));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert_eq!(login(&[]), "start at login: off\n");
+    assert_eq!(login(&["on"]), "start at login: on\n");
+    let text = value();
+    assert!(text.contains(&format!("\"{DAEMON_BIN}\"")), "{text}");
+    assert_eq!(login(&["off"]), "start at login: off\n");
+    assert_eq!(value(), "");
+    let _ = common::output(Command::new("reg").args(["delete", &format!(r"HKCU\{root}"), "/f"]));
 }

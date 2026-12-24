@@ -119,12 +119,16 @@ clock. A click opens the window, the other mouse button the menu. A click on the
 ## Starting when you log in
 
 `deskweave login on` starts Weave each time you log in, `deskweave login off` ends that, and
-`deskweave login` shows how it is. This changes one file and nothing else, and counts from the next login:
+`deskweave login` shows how it is. This changes one entry and nothing else, and counts from the next login:
 
 - Linux: `~/.config/autostart/deskweave.desktop`
 - macOS: `~/Library/LaunchAgents/io.github.henildevs.deskweave.plist`
+- Windows: the value `Weave` in the registry, in `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`
 
-It is "on" only if the file starts the copy of Weave that runs now. So after you have moved the
+Windows has a switch of its own for this, in Settings, Apps, Startup, and in the Task Manager. If you have turned Weave
+off there, it stays off: Weave shows "off", and `deskweave login on` tells you where to turn it on.
+
+It is "on" only if the entry starts the copy of Weave that runs now. So after you have moved the
 program, turn it on again. This is no feature, so the policy file below does not lock it.
 
 Some places are refused, and the answer says so. On a Mac: a copy that runs from a disk image, move it to

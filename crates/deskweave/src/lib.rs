@@ -33,6 +33,10 @@ pub mod identity;
 pub mod kvm;
 pub mod limits;
 pub mod link;
+#[cfg(not(windows))]
+mod login;
+#[cfg(windows)]
+#[path = "windows_login.rs"]
 mod login;
 #[cfg(feature = "mdns")]
 pub mod mdns;

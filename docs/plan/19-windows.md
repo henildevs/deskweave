@@ -70,6 +70,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19c2** The window | it opens, pairs and changes settings | `deskweave-ui/src/{daemon,chooser,drag,main,words}.rs`, `build.rs`, a manifest | pipe as in 19a, `IFileOpenDialog`, `SHOpenFolderAndSelectItems` | 650 | window 5.7 MB (R6) |
 | **19d1** One menu for two systems | nothing new | `icon_view.rs` (out of `icon.rs`), `tray.rs` | none | 60 | 0 |
 | **19d2** Icon and pop-up | closing the window leaves an icon; logging out ends it cleanly | `windows_{thread,icon,start}.rs`, `tray.rs`, `features.rs` | `Shell_NotifyIconW`, a hidden window, `WM_ENDSESSION`, `CreateProcessW` | 800, tests 600 | 65 KB |
+| **19d3** Start at login | the switch works | `windows_login.rs`, `login.rs` | `RegSetKeyValueW`, `RegGetValueW` | 170, tests 100 | 2 KB |
 | **19e** Clipboard | text and pictures both ways, secrets left out | `clipboard/{mod,windows}.rs` | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550 | 150 KB |
 | **19f1** Files | send and receive single files | `files/{disk,name}.rs`, `files/dir_windows.rs` begun | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
 | **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{dir_windows,folder,disk}.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 150 KB |
@@ -223,7 +224,8 @@ All three programs say in their manifest that they know each screen's scale. The
 - **Pop-ups** through the icon (`NIF_INFO`): Windows accepted one in 19 ms (R6), without another library. At most 63 and 255 characters, and no buttons. Pop-ups with buttons need an
   entry in the start menu with an ID and a large library: "Later". With the icon off there are none. 19d2 has the one about somebody who wants to connect. Those of
   a phone come later, over the same way.
-- **What the window does for the icon (19c2):** when the daemon says `front`, it calls `SetForegroundWindow`; the daemon has allowed that at the click. It calls the place "beside the clock". `iconShown: false` means here that
+- **What the window does for the icon (19c2):** when the daemon says `front`, it calls `SetForegroundWindow`; the daemon has allowed that at the click. It has a sentence for
+  `login_blocked` (`startAtLogin` was refused because it is turned off in Windows), and calls the place "beside the clock". `iconShown: false` means here that
   the panel does not answer. Closing the window needs nothing: the icon belongs to the daemon.
 
 ### 11. Sleep, end, login
@@ -232,8 +234,8 @@ All three programs say in their manifest that they know each screen's scale. The
   about it does not agree. So three things: we ask for the news (`RegisterSuspendResumeNotification`); the lock, which mostly comes with sleep, brings the mouse home, too; and
   if both fail, the other computer lets go of all keys after 2 s without a word from us (04b). By hand, on such a laptop. After sleep: announce again, as after a change of the network.
 - End of the session and the installer: the hidden window hears it and the daemon ends as with `stop`, in at most 2 s. While no feature runs there is no window, and nothing to clean up.
-- **Login:** one value in `HKCU\…\CurrentVersion\Run`. It stands in Settings, Apps, Startup. If somebody turns it off there, we cannot read that in a documented way, so the text says "Windows can
-  still have it turned off". The uninstaller deletes the value (R8).
+- **Login:** one value in `HKCU\…\CurrentVersion\Run`. It stands in Settings, Apps, Startup. If somebody turns it off there, Windows notes that in `Explorer\StartupApproved\Run`. Microsoft does not describe
+  this place, so we only read it: then the switch in Weave is off, and turning it on says where to do it. We never write there. The uninstaller deletes the value (R8).
 - **The installer and an open window:** it runs `deskweave stop`, then asks the window to close with `taskkill`, which belongs to Windows, only for this user and without force. The
   window was gone after 39 ms, everything after 1.5 s (R11). With the daemon running this was not tried: the throwaway build did not start there without a variable. A test in 19i.
 
@@ -297,7 +299,7 @@ permission, so everything runs with high rights; a program with a lower label sh
 | files: forbidden names, swap of a folder, mark of the web, full disk | lock, "Do you want to allow", sleep, change of user, remote desktop |
 | driven: each pixel, keys, wheel, a hand here takes over | after a real login: the icon is there once, the window stays closed; the icon at 100 to 200 percent; log out, restart and shut down without being held up |
 | driving: cross, 150 times home, killed, hanging daemon, hanging thread, each hook gone, administrator in front, Ctrl held while crossing | AltGr and other layouts, arrows with Num Lock, Print Screen, Pause, a password manager, Office and Paint for pictures |
-| icon: menu, clicks, Explorer killed, a thread that hangs or ends, end of the session, no icon left after quitting; a pop-up, once "do not disturb" is off (seen in 19d2) | |
+| icon: menu, clicks, Explorer killed, a thread that hangs or ends, end of the session, no icon left after quitting; a pop-up, once "do not disturb" is off (seen in 19d2) | "Turn off" in the Task Manager and what the window says then |
 | installer: install; update and remove **while daemon and window run**; the login value is gone | Windows 10 |
 
 By hand only from 19c on, with a double click, and with a list of few steps for each part.

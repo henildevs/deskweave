@@ -19,13 +19,6 @@ pub struct Login {
 impl Login {
     /// `anywhere`: only for tests, whose programs can be in a temporary folder.
     pub fn new(anywhere: bool) -> Self {
-        if cfg!(windows) {
-            // Without a path there is nothing to read or to remove, and turning it on says why.
-            return Self {
-                file: Some(PathBuf::new()),
-                program: Err("starting at login does not work on Windows yet"),
-            };
-        }
         let program = std::env::current_exe().ok();
         let program = program.and_then(|path| path.into_os_string().into_string().ok());
         Self {
@@ -43,9 +36,12 @@ impl Login {
         }
     }
 
-    /// Whether this program lies where it can be started from at login.
-    pub fn has_program(&self) -> bool {
-        self.program.is_ok()
+    /// The word for the window when it cannot be changed.
+    pub fn why(&self) -> &'static str {
+        match self.program {
+            Ok(_) => "not_saved",
+            Err(_) => "bad_place",
+        }
     }
 
     /// Writes or removes the file. The error is a text for the user.
