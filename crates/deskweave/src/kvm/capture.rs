@@ -15,18 +15,13 @@ use crate::features::Reason;
 /// What a capture reports.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Captured {
-    /// The pointer moved at an edge. `outward` is negative when it moved away from it.
+    /// The pointer moved at an edge. `outward` is negative when it moved away from it. While driven,
+    /// that is what the other computer sends, and on Wayland only what a hand here does.
     Push {
         edge: Edge,
         outward: f64,
         /// Where along the edge, if the system tells it.
         position: Option<f64>,
-        held: Held,
-    },
-    /// While driven (Wayland): the same for a hand here, and not for what the other computer sends.
-    HandPush {
-        edge: Edge,
-        outward: f64,
         held: Held,
     },
     /// While driving: the input to send. While driven (X11): what a local device does.
@@ -176,6 +171,10 @@ impl Capture {
     /// Whether the edge back must stay watched after the pointer went home: on Wayland each new
     /// one can bring another question to the user.
     pub fn keeps_back_edge(&self) -> bool {
+        #[cfg(test)]
+        if let Self::Recording(r) = self {
+            return r.is_wayland.get();
+        }
         #[cfg(target_os = "linux")]
         return matches!(self, Self::Wayland(_));
         #[cfg(not(target_os = "linux"))]
@@ -357,6 +356,7 @@ pub mod tests {
         pub refuses: Rc<RefCell<Option<Reason>>>,
         /// So many times it was told that something was injected.
         pub injected: Rc<std::cell::Cell<u32>>,
+        pub is_wayland: Rc<std::cell::Cell<bool>>,
         #[cfg(feature = "drag")]
         pub system: Rc<RefCell<Option<std::sync::Arc<dyn super::super::carry::System>>>>,
         #[cfg(feature = "drag")]

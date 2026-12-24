@@ -979,6 +979,10 @@ impl KvmManager {
 
     /// Injects what the computer that drives this one sent.
     async fn inject(&mut self, ops: Vec<InjectOp>, now: Instant) {
+        // A packet that came twice has nothing new.
+        if !ops.is_empty() {
+            self.before_injected().await;
+        }
         self.apply_ops(&ops).await;
         self.on_injected(&ops, now).await;
         // It may have left, or the backend may have failed.

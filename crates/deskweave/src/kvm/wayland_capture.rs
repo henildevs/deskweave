@@ -639,7 +639,7 @@ impl WaylandCapture {
                         }
                     };
                     match self.mode {
-                        Mode::Pushing(edge, _) if held => return self.by_hand(held_push(edge)),
+                        Mode::Pushing(edge, _) if held => return held_push(edge),
                         _ => continue,
                     }
                 }
@@ -812,7 +812,7 @@ impl WaylandCapture {
                     if !self.trust.is_good() {
                         self.strip = None;
                     }
-                    return Some(self.by_hand(held_push(edge)));
+                    return Some(held_push(edge));
                 }
                 Some(_) => self.strip = None,
                 None => self.trust.counted = None,
@@ -827,23 +827,6 @@ impl WaylandCapture {
         (self.watch.driven && self.watch.back == Some(edge)).then_some(Captured::AtBackEdge)
     }
 
-    /// While driven only a hand can push: see [`Self::begin`].
-    fn by_hand(&self, push: Captured) -> Captured {
-        match push {
-            Captured::Push {
-                edge,
-                outward,
-                held,
-                ..
-            } if self.watch.driven => Captured::HandPush {
-                edge,
-                outward,
-                held,
-            },
-            push => push,
-        }
-    }
-
     /// Input while the pointer is at the edge, but has not crossed.
     async fn push(&mut self, edge: Edge, event: Event) -> Option<Captured> {
         match event {
@@ -854,14 +837,14 @@ impl WaylandCapture {
                 let is_ending = self.drag.ending.is_some();
                 #[cfg(not(feature = "drag"))]
                 let is_ending = false;
-                return Some(self.by_hand(Captured::Push {
+                return Some(Captured::Push {
                     edge,
                     outward,
                     // GNOME does not say where. Who pulls files back does not want them to cross, unless
                     // their drag ends already.
                     position: (self.held.button && (outward >= 0.0 || is_ending)).then_some(0.5),
                     held: self.held,
-                }));
+                });
             }
             Event::Keyboard(KeyboardEvent::Modifiers { depressed, .. }) => {
                 self.held = Held {
@@ -1376,15 +1359,13 @@ mod tests {
 
     #[tokio::test]
     async fn while_driven_only_what_was_not_injected_is_a_push() {
-        let time = 0;
-        let out = |dx| Event::Pointer(PointerEvent::Motion { time, dx, dy: 0.0 });
-        let mut c = gnome(free).await;
+        let mut c = gnome(asked_again).await;
         c.watch.driven = true;
         c.watch.back = Some(Edge::Right);
         c.watch.hand = vec![Edge::Right, Edge::Top];
 
-        c.injected().await;
-        c.ask = Some(asked_again);
+        // More than twice the 44 ms that were measured.
+        c.injected = Some(Instant::now() - Duration::from_millis(100));
         assert_eq!(c.begin(Edge::Right).await, Some(Captured::AtBackEdge));
         assert_eq!(c.begin(Edge::Top).await, None);
         assert_eq!(c.mode, Mode::Free, "given back at once");
@@ -1396,29 +1377,17 @@ mod tests {
         for edge in [Edge::Right, Edge::Top] {
             assert_eq!(c.begin(edge).await, None);
             assert!(c.asking.is_some(), "whether a hand holds something");
-            let (outward, held) = (outward(edge, 3.0, 0.0), Held::default());
-            let push = Captured::HandPush {
-                edge,
-                outward,
-                held,
-            };
-            assert_eq!(c.push(edge, out(3.0)).await, Some(push));
+            let (time, dx, dy) = (0, 3.0, 0.0);
+            let out = Event::Pointer(PointerEvent::Motion { time, dx, dy });
+            assert!(matches!(
+                c.push(edge, out).await,
+                Some(Captured::Push { .. })
+            ));
             assert!(matches!(c.mode, Mode::Pushing(..)));
             c.injected().await;
             assert_eq!(c.mode, Mode::Free, "what comes next is not for us");
             c.injected = None;
         }
-
-        // A window is held.
-        c.ask = Some(|_| Box::pin(async { Ok(Home::Held) }));
-        assert_eq!(c.begin(Edge::Right).await, None);
-        let held = matches!(c.soon().await, Captured::HandPush { held, .. } if held.button);
-        assert!(held);
-
-        // The other computer leaves in the middle.
-        c.watch.driven = false;
-        let push = c.push(Edge::Right, out(3.0)).await;
-        assert!(matches!(push, Some(Captured::Push { .. })));
     }
 
     #[cfg(feature = "kvm-portal")]

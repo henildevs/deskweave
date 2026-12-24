@@ -302,17 +302,14 @@ impl KvmManager {
                 position,
                 held,
             } => {
-                if self.sending.driven.is_some() {
+                if self.sending.driven.is_some() && self.sending.capture.keeps_back_edge() {
+                    self.on_hand_push(edge, outward, held, now).await;
+                } else if self.sending.driven.is_some() {
                     self.on_push_back(edge, outward, position, held, now).await;
                 } else if self.sending.driving.is_none() {
                     self.on_push(edge, outward, position, held, now).await;
                 }
             }
-            Captured::HandPush {
-                edge,
-                outward,
-                held,
-            } => self.on_hand_push(edge, outward, held, now).await,
             Captured::AtBackEdge => {
                 if let Some(driven) = &mut self.sending.driven {
                     driven.from_edge = Some(0.0);
@@ -475,7 +472,7 @@ impl KvmManager {
     /// it may.
     async fn on_hand_push(&mut self, edge: Edge, outward: f64, mut held: Held, now: Instant) {
         let Some(driven) = &self.sending.driven else {
-            return self.on_push(edge, outward, None, held, now).await;
+            return;
         };
         held.scroll_lock = driven.locked;
         // A key or a button of the other computer must reach its release at home.
@@ -966,12 +963,18 @@ impl KvmManager {
         }
     }
 
+    /// The other computer sends something. It may come back to us late, so what was pushed here before
+    /// does not count any more: else its motion alone could be a hand's, bit by bit.
+    pub(super) async fn before_injected(&mut self) {
+        self.sending.capture.injected().await;
+        for edge in EDGES {
+            self.sending.crossing.left(edge);
+        }
+    }
+
     /// The motion that this computer just injected. Moving away from the edge ends the arrival
     /// guard, and on Wayland and macOS this is also the only motion there is to see at the edge.
     pub(super) async fn on_injected(&mut self, ops: &[InjectOp], now: Instant) {
-        if !ops.is_empty() {
-            self.sending.capture.injected().await;
-        }
         let mut asked = None;
         for op in ops {
             let InjectOp::Move { dx, dy } = *op else {
@@ -1968,6 +1971,7 @@ mod tests {
         async fn driven_from(edge: &str) -> Self {
             let mut h = Self::driven().await;
             h.rig.mgr.apply_config(settings(edge)).await;
+            h.capture.is_wayland.set(true);
             h.peer_key(2, false).await;
             h.rig.rec.take();
             h
@@ -1984,9 +1988,10 @@ mod tests {
             self.now += Duration::from_secs(1);
             for _ in 0..4 {
                 let outward = 50.0;
-                self.captured(Captured::HandPush {
+                self.captured(Captured::Push {
                     edge,
                     outward,
+                    position: None,
                     held,
                 })
                 .await;
@@ -2085,13 +2090,37 @@ mod tests {
         );
         h.rig.sent();
 
+        // What it sends may come back late, in between, and must not add up to a push.
+        for n in 1..20 {
+            let outward = 50.0;
+            h.captured(Captured::Push {
+                edge: Edge::Left,
+                outward,
+                position: None,
+                held: free,
+            })
+            .await;
+            for _ in 0..2 {
+                let moved = json!({"route": 1, "moveSeq": n, "dx": 0.0, "dy": f64::from(n)});
+                h.rig.packet(packet::TYPE_KVM_MOVE, moved).await;
+            }
+            assert_eq!(
+                h.capture.injected.get(),
+                4 + n,
+                "a packet that comes twice is nothing new"
+            );
+            h.now += Duration::from_millis(50);
+        }
+        assert_eq!(h.state(), "driven");
+
         // Not far enough, too soon, and with a pause.
         h.now += Duration::from_secs(1);
         for (outward, pause) in [(50.0, 700), (50.0, 10), (50.0, 0)] {
             let (edge, held) = (Edge::Left, free);
-            h.captured(Captured::HandPush {
+            h.captured(Captured::Push {
                 edge,
                 outward,
+                position: None,
                 held,
             })
             .await;
