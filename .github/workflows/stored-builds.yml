@@ -1,0 +1,33 @@
+name: stored builds
+
+# Each run of `ci` on main stores its builds anew, and GitHub keeps the old ones beside them. Over 10 GB it throws out
+# what was not used for longest, which can be a build that the next pull request needs. So the outdated ones go at once.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [requested]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: stored-builds
+  cancel-in-progress: true
+
+jobs:
+  tidy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ github.event.workflow_run.id }}
+      BEGAN: ${{ github.event.workflow_run.created_at }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/stored_builds.py --self-test
+      - run: python3 scripts/stored_builds.py
