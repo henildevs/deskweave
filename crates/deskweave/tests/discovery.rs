@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::peer::{RawLinkPeer, make_cert_with_cn, matching_ck, raw_client_cfg};
-use common::{DaemonGuard, DaemonOptions, free_udp_port, wait_until};
+use common::{DaemonGuard, DaemonOptions, WAIT_TIMEOUT, free_udp_port, wait_until};
 use deskweave::limits::{MAX_CALLS_PER_SENDER, PAIR_FAIL_LIMIT, RATE_LIMIT_WINDOW};
 use deskweave::packet::{self, Packet};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -687,9 +687,15 @@ fn gets_in(pair: &Pair, mut attack: impl FnMut() + Send) -> (bool, bool) {
         let accepted = pair.is_accepted(&mut pair.connect(), true);
         thread::sleep(Duration::from_millis(1200));
         let listener = pair.announce();
-        thread::sleep(Duration::from_millis(1000));
+        // The daemon first gives the other one 500 ms, and a busy computer adds to that.
+        let start = Instant::now();
+        let mut called = listener.accept().is_ok();
+        while !called && start.elapsed() < WAIT_TIMEOUT {
+            thread::sleep(Duration::from_millis(25));
+            called = listener.accept().is_ok();
+        }
         done.store(true, Ordering::Relaxed);
-        (accepted, listener.accept().is_ok())
+        (accepted, called)
     })
 }
 
