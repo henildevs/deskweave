@@ -255,8 +255,8 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | the same with half of the C runtime inside (19c1) | 2.02 MB, 21 KB more | 2.10 MB until the next part |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
-| Window, with made-up devices | 5.69 MB; private 6.2 MB, 24 MB with shared pages; 0 ms at rest (R6) | 6.3 MB; private 9 MB, 30 MB |
-| Window, from the start until it stands there | 27 to 73 ms, six starts, until Windows knows the window (R7) | 500 ms |
+| Window, with its service (19c2) | 5.94 MB; private 6.9 MB, 25 MB with shared pages; 0 or 16 ms at rest | 6.3 MB; private 8 MB, 28 MB; 35 ms |
+| Window, from the start until it stands there | 27 to 73 ms, six starts, until Windows knows the window (R7); 57 and 74 ms with the start of the service (19c2) | 500 ms |
 | Installer | 2.98 MB, still without `files` (R7) | 4 MB |
 
 For comparison: an empty program with tokio, rustls and both hooks has 1.03 MB and 1.3 MB private memory (R1).
@@ -293,11 +293,12 @@ By hand only from 19c on, with a double click, and with a list of few steps for 
 |---|---|---|
 | `windows`: clippy, build, limits, installer from 19i on | everything that can change the daemon | 4 without stored builds, 2 with (measured in 19b) |
 | `windows-tests` | the same, and tests | 4 without stored builds, 3 with, at the same time as `windows` |
-| `windows-window` | the window, 19c on | 8 without stored builds (R6), about 3 with |
+| `windows-window` | the window, 19c on | 20 without stored builds, 7 with (measured in 19c2) |
 
 - **Stored builds:** GitHub keeps 10 GB for a repository and then throws out the oldest. About 6 are used, 1.6 of them by the window on Linux alone. **Windows gets at most 1 GB.** Stored, from
-  `main` only: Rust itself, and the libraries for `windows`, `windows-tests` and `windows-window`, one profile each. Not stored: anything of `windows-11-arm`, installers, NSIS, our own
-  crates. 19b measured 691 MB: Rust itself 278, `windows` 213, `windows-tests` 200. Over 1 GB the window goes first; it then takes 8 minutes.
+  `main` only: Rust itself, and the libraries for `windows` and `windows-tests`, one profile each. Not stored: `windows-window`, anything of `windows-11-arm`, installers, NSIS, our own
+  crates. 19b measured 691 MB: Rust itself 278, `windows` 213, `windows-tests` 200. Over 1 GB the window goes first:
+  its stored builds would take 894 MB (19c2), so they are not stored.
 - The stored builds do not notice a changed `[profile]`: `rust-cache` reads the `Cargo.toml` of each crate, and ours has the profiles in the one above them. So the Windows jobs put
   `hashFiles('Cargo.toml')` into its `key`. The jobs we have share this gap; a small PR of its own.
 
@@ -318,7 +319,7 @@ By hand only from 19c on, with a double click, and with a list of few steps for 
 | Port 5353 beside Windows' own mDNS | works: Windows heard a Linux computer in each of 17 rounds (19a). But mDNS is sent through one adapter only, the one that Windows picks, by the same code as on Linux and Mac. A computer behind another adapter is found by the broadcasts, which go to all |
 | Dragging from Windows | the plan: our own window at the edge is asked by Windows what is dragged, only then. Whether the drag then ends without dropping has to be tried |
 | The real mouse skips what was tried here | all tries used injected input, as on the Mac |
-| The window can open partly outside a small screen (R6) | 19c places it inside |
+| The window can open partly outside a small screen (R6) | 19c2 opens it inside, and makes it smaller when the scale has changed |
 
 ## Later
 

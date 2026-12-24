@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Talking to `deskweaved`: one connection that listens, and a short one for each press.
 use deskweave_core::paths;
+#[cfg(windows)]
+use deskweave_core::pipe::Pipe as UnixStream;
 use deskweave_ui::words as w;
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::ffi::CString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -265,14 +269,27 @@ fn commands(topic: &Value) -> &'static [&'static str] {
 /// "deskweave-ui (deleted)", which cannot be looked up, but its folder is still the right one.
 fn beside() -> io::Result<PathBuf> {
     let me = std::env::current_exe()?;
-    Ok(me.canonicalize().unwrap_or(me).with_file_name("deskweaved"))
+    // Windows would answer with another way to write it, and a program there cannot be deleted while it runs.
+    let me = match cfg!(windows) {
+        true => me,
+        false => me.canonicalize().unwrap_or(me),
+    };
+    Ok(me.with_file_name(format!("deskweaved{}", std::env::consts::EXE_SUFFIX)))
 }
 
 /// Whether an update has put another file where this program was started from. The first call remembers
 /// which file it is. Without a file there it was moved or deleted, or the update is not done yet.
 pub fn was_replaced() -> bool {
     static FIRST: OnceLock<(PathBuf, Option<(u64, u64)>)> = OnceLock::new();
+    #[cfg(unix)]
     let which = |path: &Path| path.metadata().ok().map(|file| (file.dev(), file.ino()));
+    // Another name for a running program is allowed there, and then its place is free.
+    #[cfg(windows)]
+    let which = |path: &Path| {
+        use std::os::windows::fs::MetadataExt;
+        let file = path.metadata().ok()?;
+        Some((file.last_write_time(), file.file_size()))
+    };
     let (me, first) = FIRST.get_or_init(|| {
         let me = std::env::current_exe().unwrap_or_default();
         let first = which(&me);
@@ -283,12 +300,14 @@ pub fn was_replaced() -> bool {
 
 /// Whether this place on a Mac is a disk image, or the one where macOS runs a program that was only
 /// downloaded. An external disk is neither: it can be written.
+#[cfg(unix)]
 fn must_move(program: &Path, is_read_only: impl Fn(&Path) -> bool) -> bool {
     paths::mac_place_will_be_gone(&program.to_string_lossy())
         && (!program.starts_with("/Volumes") || is_read_only(program))
 }
 
 /// Also if nobody can tell.
+#[cfg(unix)]
 fn is_read_only(path: &Path) -> bool {
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return true;
@@ -305,12 +324,23 @@ fn is_read_only(path: &Path) -> bool {
 /// Starts that daemon, and waits until it answers.
 fn begin(child: &mut Option<Child>) -> Result<(), Away> {
     let program = beside().map_err(|_| Away::NotStarted(w::NOT_BESIDE.into()))?;
+    #[cfg(unix)]
     if cfg!(target_os = "macos") && must_move(&program, is_read_only) {
         return Err(Away::NotStarted(w::MOVE_FIRST.into()));
     }
+    #[cfg(windows)]
+    if deskweave_core::pipe::is_raised().is_ok_and(|raised| raised) {
+        return Err(Away::NotStarted(w::NOT_RAISED.into()));
+    }
     let mut command = Command::new(&program);
-    command.current_dir("/").stdin(Stdio::null());
+    // No folder is held that somebody may want to remove. On Windows a program holds its own anyway.
+    #[cfg(unix)]
+    command.current_dir("/");
+    #[cfg(windows)]
+    command.current_dir(program.parent().unwrap_or(&program));
+    command.stdin(Stdio::null());
     command.stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
     // SAFETY: `setsid` may be called between fork and exec, and touches no memory of ours.
     unsafe {
         command.pre_exec(|| match libc::setsid() {
@@ -367,7 +397,8 @@ pub fn leave() {
     }
 }
 
-#[cfg(test)]
+// On Windows `windows_real.rs` tries the whole way, with the daemon itself.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Start, one window, and what each press does. The daemon has the state; here is only what it does
 //! not have: what is open, what is working, and what can be taken back.
+// Windows opens a black console for every other kind of program.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod answers;
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod by_hand;
 mod chooser;
 mod daemon;
 mod drag;
 #[cfg(all(test, target_os = "linux"))]
 mod real;
+#[cfg(all(test, windows))]
+mod windows_real;
+#[cfg(windows)]
+mod windows_shell;
 
 use answers::{EDGES, TONES, entries, entry};
 use daemon::{Answers, Away, News, No, Steps};
@@ -244,6 +252,8 @@ fn open() -> Result<App, slint::PlatformError> {
         .on_placed(|id, place| with(|desk| desk.put(&id, place)));
     #[cfg(target_os = "linux")]
     let is_first = std::cell::Cell::new(true);
+    #[cfg(windows)]
+    let scaled = app.as_weak();
     app.window().on_winit_window_event(move |_, event| {
         // From now on it has a connection to the desktop.
         #[cfg(target_os = "linux")]
@@ -276,6 +286,8 @@ fn open() -> Result<App, slint::PlatformError> {
                     desk.look_at("kvm");
                 }
             }),
+            #[cfg(windows)]
+            WindowEvent::ScaleFactorChanged { .. } => windows_shell::place_again(scaled.clone()),
             _ => {}
         }
         EventResult::Propagate
@@ -677,6 +689,8 @@ impl Desk {
             }
         }
         if !app.window().is_visible() {
+            #[cfg(windows)]
+            windows_shell::place(&app);
             app.show()
                 .expect("the display is there: the loop runs on it");
         }
@@ -2044,6 +2058,8 @@ impl Desk {
             Some(Away::Starting) => (!self.opens).then(|| bar(w::STARTING.into(), "", "")),
             Some(Away::Ending) => Some(bar(w::ENDING.into(), "", "")),
             Some(Away::NotStarted(why)) if why == w::MOVE_FIRST => Some(bar(why.clone(), "", "")),
+            #[cfg(windows)]
+            Some(Away::NotStarted(why)) if why == w::NOT_RAISED => Some(bar(why.clone(), "", "")),
             Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
             Some(Away::NotStarted(why)) => {
                 let why = why.split(" (os error").next().unwrap_or_default();
