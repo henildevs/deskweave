@@ -44,11 +44,13 @@ pub static TMP: LazyLock<PathBuf> = LazyLock::new(|| match cfg!(windows) {
 });
 
 /// Never the home folder of whoever runs the tests: received files, the menus of the file managers and the
-/// start at login go below this one. Every daemon of a test needs it.
+/// start at login go below this one. Every daemon of a test needs it. On Windows received files do so only in
+/// test mode: without it the system says where Downloads is.
 pub fn own_home<'a>(cmd: &'a mut Command, home: &Path) -> &'a mut Command {
     cmd.env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("DESKWEAVE_TEST_MODE", "1")
 }
 
 /// How much of a daemon's log a failed test shows.
@@ -203,9 +205,7 @@ impl DaemonGuard {
             .policy
             .unwrap_or_else(|| tmp.path().join("none/policy.json"));
         cmd.env("DESKWEAVE_POLICY_FILE", policy);
-        if opts.test_mode {
-            cmd.env("DESKWEAVE_TEST_MODE", "1");
-        } else {
+        if !opts.test_mode {
             cmd.env_remove("DESKWEAVE_TEST_MODE");
         }
         if let Some(ms) = opts.pair_timeout_ms {

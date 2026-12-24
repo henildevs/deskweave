@@ -8,7 +8,8 @@ use std::io::{self, ErrorKind};
 use std::mem::transmute;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use std::time::Duration;
+use std::sync::Weak;
+use std::time::{Duration, Instant};
 
 use deskweave_core::pipe::{check, wide};
 use log::debug;
@@ -31,7 +32,7 @@ pub const NO_LINK: u32 = FILE_FLAG_OPEN_REPARSE_POINT;
 
 /// A virus scanner can hold a long file that is complete for some seconds. Losing it then would be worse than
 /// waiting.
-const HELD: Duration = Duration::from_secs(5);
+pub const HELD: Duration = Duration::from_secs(5);
 
 /// How Windows gives away a function whose type it does not know.
 type Late = unsafe extern "system" fn() -> isize;
@@ -100,12 +101,16 @@ pub fn free_bytes(folder: &Path) -> io::Result<u64> {
 }
 
 /// Gives a file of ours another name in its folder. Never replaces anything: a taken name is an error.
-pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+/// It waits for somebody else until `end`, and only as long as `wanted` still has an owner.
+pub fn rename(from: &Path, to: &Path, end: Instant, wanted: &Weak<()>) -> io::Result<()> {
     let folder = long(from.parent().unwrap_or(from));
     let at = |path: &Path| wide(folder.join(path.file_name().unwrap_or_default()));
     let (from, to) = (at(from), at(to));
-    // SAFETY: Both end with a zero. Without a flag it replaces nothing and copies nothing.
-    when_free(HELD, || {
+    when_free(end.saturating_duration_since(Instant::now()), || {
+        if wanted.strong_count() == 0 {
+            return Err(io::Error::other("cancelled"));
+        }
+        // SAFETY: Both end with a zero. Without a flag it replaces nothing and copies nothing.
         check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) })
     })
 }
@@ -183,6 +188,7 @@ mod tests {
     use std::fs::File;
     use std::os::windows::fs::{OpenOptionsExt, symlink_file};
     use std::process::Command;
+    use std::sync::Arc;
 
     use super::super::disk::{self, Partial};
     use super::super::name::clean_name;
@@ -217,8 +223,13 @@ mod tests {
         fn receive(&self, folder: &Path, name: &str) -> io::Result<PathBuf> {
             let mut partial = self.partial(folder);
             partial.write(b"new")?;
-            partial.finish(&clean_name(name, false), None)
+            finish(partial, &clean_name(name, false))
         }
+    }
+
+    fn finish(partial: Partial, name: &str) -> io::Result<PathBuf> {
+        let wanted = Arc::new(());
+        partial.finish(name, None, &Arc::downgrade(&wanted))
     }
 
     fn names(folder: &Path) -> Vec<String> {
@@ -258,6 +269,8 @@ mod tests {
             "tab\tline\n\0",
             "Report\u{202e}fdp.exe",
             "~1",
+            "invoice.pdf.lnk",
+            "Desktop.INI",
             "...",
             &long,
         ]);
@@ -345,26 +358,40 @@ mod tests {
         let partial = t.partial(&folder);
         let held = hold();
         std::thread::scope(|scope| {
-            let finish = scope.spawn(|| partial.finish("a", None));
+            let finish = scope.spawn(|| finish(partial, "a"));
             std::thread::sleep(Duration::from_millis(100));
             drop(held);
             let path = finish.join().expect("no panic").expect("it waits for that");
             assert_eq!(path, folder.join("a"));
         });
 
-        // Not for ever: then it is an error, and what is left is deleted at the next start.
+        // Once for all names, and not for ever: then it is an error, and what is left is deleted at the next
+        // start.
+        for taken in ["a 2", "a 3"] {
+            fs::write(folder.join(taken), "theirs").expect("write");
+        }
         let partial = t.partial(&folder);
         let held = hold();
-        let e = partial.finish("b", None).expect_err("still held");
+        let start = Instant::now();
+        let e = finish(partial, "a").expect_err("still held");
         assert!(e.to_string().contains("used by another process"), "{e}");
-        assert_eq!(names(&folder).len(), 2, "a and what is held");
+        // Deleting it waits as long again.
+        assert!(start.elapsed() < HELD * 3, "{:?}", start.elapsed());
+        assert_eq!(names(&folder).len(), 4, "three and what is held");
         drop(held);
         let part = File::options()
             .write(true)
             .open(folder.join(&names(&folder)[0]));
         part.expect("open").set_len(1).expect("not just made");
         disk::sweep(&folder).expect("sweep");
-        assert_eq!(names(&folder), ["a"]);
+        assert_eq!(names(&folder), ["a", "a 2", "a 3"]);
+
+        // Nobody wants it any more.
+        let partial = t.partial(&folder);
+        partial
+            .finish("b", None, &Weak::new())
+            .expect_err("cancelled");
+        assert_eq!(names(&folder), ["a", "a 2", "a 3"]);
     }
 
     /// Something else in the place of the folder would lead the file to somewhere else.
@@ -380,7 +407,7 @@ mod tests {
         let mut link = Command::new("cmd");
         let link = link.args(["/c", "mklink", "/J"]).arg(&folder).arg(&outside);
         assert!(!link.output().expect("mklink").status.success());
-        assert_eq!(partial.finish("a", None).expect("finish"), folder.join("a"));
+        assert_eq!(finish(partial, "a").expect("finish"), folder.join("a"));
         assert!(names(&outside).is_empty() && names(&folder) == ["a"]);
         fs::rename(&folder, t.at("up/away")).expect("free again");
     }
@@ -395,7 +422,7 @@ mod tests {
         partial.write(b"new").expect("write");
         // Windows deletes only the name while it is open.
         fs::remove_dir_all(t.at("in")).expect("remove");
-        partial.finish("a", None).expect_err("gone");
+        finish(partial, "a").expect_err("gone");
         assert!(names(t.tmp.path()).is_empty());
     }
 }

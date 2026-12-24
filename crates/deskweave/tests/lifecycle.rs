@@ -167,11 +167,26 @@ fn status_and_status_json() {
 }
 
 /// Both ways to start a daemon in a test. The test of the menus is in `files.rs`.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_daemon_of_a_test_never_writes_into_a_real_home() {
     let own = DaemonGuard::start();
     let shared = common::DaemonGuard::start(common::DaemonOptions::default());
+    if cfg!(feature = "files") {
+        for (out, home) in [
+            (own.run_cli(&["files"]), own._tmp.path()),
+            (shared.run_cli(&["files"]), shared.tmp.path()),
+        ] {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let folder = format!("folder:  {}", home.join("Downloads").display());
+            assert!(text.lines().any(|line| line == folder), "{text}");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    folders_of_linux(&own, &shared);
+}
+
+#[cfg(target_os = "linux")]
+fn folders_of_linux(own: &DaemonGuard, shared: &common::DaemonGuard) {
     assert!(shared.run_cli(&["login", "on"]).status.success());
     for (pid, home) in [
         (own.pid(), own._tmp.path()),

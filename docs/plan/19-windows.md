@@ -204,6 +204,11 @@ All three programs say in their manifest that they know each screen's scale. The
 
 - **Names.** `clean_name` already replaces what Windows forbids. New, on Windows: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `9`, `LPT1` to `9`, and `COM` and `LPT` with a raised `¹`, `²` or `³`, also with an ending, get a `_` in front. This is
   no detail: writing a file `NUL` **reports success and keeps nothing** (R2).
+- **Endings that the Explorer never shows** get `.download` behind them: `invoice.pdf.lnk` would look like a PDF, and some are read as soon as the folder is
+  shown, which can lead to another computer. They are `.lnk`, `.url`, `.pif`, `.scf`, `.website`, `.appref-ms`, `.library-ms`, `.search-ms`, `.searchConnector-ms`,
+  `.accountpicture-ms`, `.desklink`, `.mapimail`, `.mydocs`, `.ZFSendToTarget`: all that have `NeverShowExt` in the registry of Windows Server 2025 and Windows 11 (read there;
+  Microsoft does not describe that value). Also `.{...}`, which [the Explorer hides, too](https://learn.microsoft.com/en-us/windows/win32/shell/nse-junction), and `.local`, which changes where
+  a program finds its libraries. `desktop.ini` gets a `_` in front. For 19f2: in a received folder, `.local` and `desktop.ini` are often there for a good reason.
 - **Long paths** work without any setting: 537 characters (R2), because Rust writes them in the long form.
 - **Mark of the web.** Every received file gets `Zone.Identifier` with zone 3, as it gets the quarantine mark on a Mac. It survives the rename at the end (R2). Office then opens it
   protected, and programs are checked. Disks without such marks (FAT) go without, with a line in the log.

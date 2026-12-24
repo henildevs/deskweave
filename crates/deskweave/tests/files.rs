@@ -2884,6 +2884,40 @@ fn a_folder_is_neither_taken_nor_sent_on_windows() {
     assert!(computer.names().is_empty() && computer.transfers().len() == 1); // the text
 }
 
+/// A scanner holds the complete file, and the person cancels meanwhile. The last name shows how it looks.
+#[cfg(windows)]
+#[test]
+fn a_file_that_was_cancelled_does_not_appear_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    phone.announce("a", 5);
+    let mut stream = phone.accept();
+    stream.write_all(b"12").expect("send");
+    stream.flush().expect("flush");
+    wait_until("a partial file", || computer.names().len() == 1);
+    let part = computer.downloads().join(&computer.names()[0]);
+    // Others may read and write it meanwhile, but not rename or delete it.
+    let held = fs::File::options().read(true).share_mode(1 | 2).open(part);
+    stream.write_all(b"345").expect("send");
+    drop(stream);
+    // Time to begin with the end. If that was too short, this test only sees less.
+    thread::sleep(Duration::from_millis(300));
+    let id = computer.transfers()[0]["id"].to_string();
+    computer.cli(&["files", "cancel", &id]);
+    drop(held.expect("open"));
+    wait_until("nothing", || computer.names().is_empty());
+    assert_eq!(computer.transfers()[0]["state"], "cancelled");
+
+    phone.send_file("invoice.pdf.lnk", b"1");
+    let done = computer.wait_for("done");
+    assert_eq!(computer.names(), ["invoice.pdf.lnk.download"]);
+    assert!(
+        done.to_string().contains("invoice.pdf.lnk.download"),
+        "{done}"
+    );
+}
+
 /// A small disk of its own, in a file. Only for an administrator.
 #[cfg(windows)]
 struct SmallDisk {

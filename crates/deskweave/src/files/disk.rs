@@ -18,11 +18,9 @@ use std::os::unix::{
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(unix)]
-use std::time::Instant;
-use std::time::{Duration, SystemTime};
+use std::sync::{OnceLock, Weak};
+use std::time::{Duration, Instant, SystemTime};
 
 use log::debug;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -319,10 +317,20 @@ impl Partial {
     }
 
     /// Gives the complete file its name, or the next free one. Never replaces anything.
-    pub fn finish(mut self, name: &str, modified: Option<SystemTime>) -> io::Result<PathBuf> {
+    /// `wanted`: on Windows this can wait for somebody else, and stops when that has no owner any more.
+    pub fn finish(
+        mut self,
+        name: &str,
+        modified: Option<SystemTime>,
+        #[cfg_attr(unix, expect(unused_variables))] wanted: &Weak<()>,
+    ) -> io::Result<PathBuf> {
         enter();
         #[cfg(windows)]
-        let (dest, ()) = first_free(&self.folder, name, |to| windows::rename(&self.path, to))?;
+        let end = Instant::now() + windows::HELD; // for all names together
+        #[cfg(windows)]
+        let (dest, ()) = first_free(&self.folder, name, |to| {
+            windows::rename(&self.path, to, end, wanted)
+        })?;
         #[cfg(unix)]
         let (dest, _) = claim_name(&self.folder, name)?;
         // The system made `dest` for us, so this replaces only our own empty file.
