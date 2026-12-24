@@ -238,6 +238,19 @@ fn by_hand(key: u16, flags: u32) {
     }
 }
 
+/// The same by the place of the key, as a real keyboard does it: 0xE0.. for the later ones.
+fn by_place(place: u16, flags: u32) {
+    let later = u32::from(place > 0xFF) * KEYEVENTF_EXTENDEDKEY;
+    // SAFETY: as in `by_hand`.
+    unsafe {
+        let mut input: INPUT = zeroed();
+        input.r#type = INPUT_KEYBOARD;
+        input.Anonymous.ki.wScan = place & 0xFF;
+        input.Anonymous.ki.dwFlags = flags | later | KEYEVENTF_SCANCODE;
+        assert_eq!(SendInput(1, &input, size_of::<INPUT>() as i32), 1);
+    }
+}
+
 /// The other computer.
 struct Driver {
     peer: PairedPeer,
@@ -288,6 +301,25 @@ impl Driver {
             unreachable!()
         };
         self.peer.send_packet(&Packet::new(packet_type, body));
+    }
+
+    /// The other computer gives the pointer back, by itself.
+    #[track_caller]
+    fn is_given_back(&mut self, why: Option<&str>) {
+        let back = self.peer.read_packet();
+        assert_eq!(back.packet_type, packet::TYPE_KVM_RETURN);
+        assert_eq!(back.body["route"], self.route);
+        assert_eq!(back.body.get("why").and_then(Value::as_str), why);
+    }
+
+    #[track_caller]
+    fn is_refused(&mut self, why: Option<&str>) {
+        self.route += 1;
+        self.say(
+            packet::TYPE_KVM_ENTER,
+            json!({"edge": "left", "position": 0.5}),
+        );
+        self.is_given_back(why);
     }
 
     /// The answer comes when everything before it was injected.
@@ -744,7 +776,12 @@ fn everything_pressed_from_there_is_let_go() {
     let Some(_guard) = on_windows("windows_releases") else {
         return;
     };
-    let mut daemon = start_daemon();
+    // Its hidden window hears of sleep.
+    let mut daemon = DaemonGuard::start(DaemonOptions {
+        allow: &["be-controlled"],
+        icon: true,
+        ..DaemonOptions::default()
+    });
     let mut driver = Driver::new(&daemon);
     let _screen = Screen::open();
     // Somebody here holds the other Shift all the time.
@@ -777,6 +814,20 @@ fn everything_pressed_from_there_is_let_go() {
     wait_until("released by the setting", is_free);
     daemon.choose("allow", &id, daemon.allow);
     driver.connect_again(&daemon);
+
+    // This computer wakes up from sleep, which ends every link. Nobody drives it again by itself.
+    driver.enter_window();
+    driver.holds(&HELD);
+    let class = wide("deskweaved");
+    // SAFETY: the name ends with a zero, and the rest are numbers.
+    unsafe {
+        let hidden = FindWindowW(class.as_ptr(), null());
+        let resumed = PBT_APMRESUMEAUTOMATIC as usize;
+        assert_ne!(PostMessageW(hidden, WM_POWERBROADCAST, resumed, 0), 0);
+    }
+    wait_until("released by waking up", is_free);
+    driver.connect_again(&daemon);
+    assert_eq!(get_kvm_status(&daemon)["state"], "home");
 
     driver.enter_window();
     driver.holds(&HELD);
@@ -819,7 +870,7 @@ impl Drop for Away {
 const REFUSED: &str = "Windows did not take 1 steps of input";
 
 #[test]
-fn a_locked_computer_holds_no_key_and_the_session_goes_on() {
+fn a_locked_computer_gives_the_pointer_back_and_holds_no_key() {
     let Some(_guard) = on_windows("windows_locked") else {
         return;
     };
@@ -829,9 +880,9 @@ fn a_locked_computer_holds_no_key_and_the_session_goes_on() {
     driver.enter_window();
     driver.holds(&HELD);
     let away = Away::new();
-    driver.step(5.0, 5.0);
-    driver.key(SHIFT, false);
-    driver.done();
+    // Nobody asked: the news brings it, at once.
+    driver.is_given_back(Some("locked"));
+    driver.is_refused(Some("locked"));
     drop(away);
     wait_until("the desktop is back", || {
         let mut at = POINT { x: 0, y: 0 };
@@ -840,15 +891,140 @@ fn a_locked_computer_holds_no_key_and_the_session_goes_on() {
     });
     wait_until("nothing is held", || HELD.iter().all(|key| !is_down(*key)));
     daemon.wait_for_log(REFUSED);
-    // Refused steps are lost, but the next ones count.
-    let before = pointer();
-    driver.step(7.0, 0.0);
+    assert_eq!(get_kvm_status(&daemon)["lastEnd"]["why"], "locked_here");
+    // It goes on without a hand here.
+    driver.enter_window();
+    assert_eq!(get_kvm_status(&daemon)["lastEnd"], Value::Null);
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+/// The mouse at once, the keyboard only with the emergency keys: what is typed goes to the program here.
+#[test]
+fn a_hand_here_takes_over() {
+    let Some(_guard) = on_windows("windows_hand") else {
+        return;
+    };
+    let mut daemon = start_daemon();
+    let mut driver = Driver::new(&daemon);
+    let _screen = Screen::open();
+    // Ctrl, Alt, Windows, Esc.
+    let chord = [0x1D, 0x38, 0xE05B, 0x01];
+    // SAFETY: only numbers go in.
+    let mouse = |how, dx| unsafe { mouse_event(how, dx, 0, 0, 0) };
+    let hands: [(&str, &dyn Fn()); 3] = [
+        ("a move", &|| mouse(MOUSEEVENTF_MOVE, 20)),
+        ("the wheel", &|| mouse(MOUSEEVENTF_WHEEL, 0)),
+        ("the emergency keys", &|| {
+            chord.iter().for_each(|key| by_place(*key, 0));
+            chord
+                .iter()
+                .rev()
+                .for_each(|key| by_place(*key, KEYEVENTF_KEYUP));
+        }),
+    ];
+    for (hand, uses) in hands {
+        driver.enter_window();
+        driver.holds(&HELD);
+        // Right after the crossing a hand does not count, and a bump and typing never do.
+        std::thread::sleep(Duration::from_millis(350));
+        mouse(MOUSEEVENTF_MOVE, 1);
+        by_place(0x64, 0);
+        by_place(0x64, KEYEVENTF_KEYUP);
+        driver.step(1.0, 0.0);
+        driver.done();
+        println!("{hand}");
+        uses();
+        driver.is_given_back(None);
+        wait_until("all is let go", || HELD.iter().all(|key| !is_down(*key)));
+        // It cannot come back at once.
+        driver.is_refused(None);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    assert_eq!(get_kvm_status(&daemon)["lastEnd"], Value::Null);
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+/// A copy with fewer rights than the tests have: those of an ordinary program.
+fn with_fewer_rights(program: &std::path::Path, folder: &std::path::Path) -> std::path::PathBuf {
+    let copy = folder.join(program.file_name().expect("a name"));
+    fs::copy(program, &copy).expect("copy");
+    let mut label = Command::new("icacls");
+    label.arg(&copy).args(["/setintegritylevel", "M"]);
+    assert!(label.output().expect("icacls").status.success());
+    copy
+}
+
+/// Not a test of its own: with this variable it is the program of somebody else, a window until its input ends.
+const PROGRAM: &str = "DESKWEAVE_TEST_PROGRAM";
+
+#[test]
+fn a_program_with_fewer_rights() {
+    if std::env::var_os(PROGRAM).is_some() {
+        let _screen = Screen::open();
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+}
+
+#[test]
+fn a_program_with_more_rights_gives_the_pointer_back() {
+    let Some(_guard) = on_windows("windows_raised") else {
+        return;
+    };
+    let folder = DaemonGuard::new_temp();
+    let daemon = with_fewer_rights(common::DAEMON_BIN.as_ref(), folder.path());
+    let mut daemon = DaemonGuard::start(DaemonOptions {
+        allow: &["be-controlled"],
+        program: Some(daemon),
+        ..DaemonOptions::default()
+    });
+    let mut driver = Driver::new(&daemon);
+    let tests = std::env::current_exe().expect("this program");
+    let mut ordinary = Command::new(with_fewer_rights(&tests, folder.path()))
+        .args(["--exact", "by_windows::a_program_with_fewer_rights"])
+        .env(PROGRAM, "1")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start");
+    // SAFETY: they only ask.
+    let in_front = || unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &mut id);
+        id
+    };
+    wait_until("the ordinary program is in front", || {
+        in_front() == ordinary.id()
+    });
+    // SAFETY: takes numbers. Now a window may come to the front without a click, which would be a hand here.
+    unsafe { SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, null_mut(), 0) };
+    driver.enter("left", 0.5);
+    driver.key(SHIFT, true);
     driver.done();
-    assert_eq!(pointer(), (before.0 + 7, before.1));
-    assert_eq!(
-        get_kvm_status(&daemon)["sessions"][0]["route"],
-        driver.route
-    );
+    assert!(is_down(VK_LSHIFT));
+
+    let raised = Screen::open();
+    // Windows does not always tell of it, so the other computer asks, as it does 4 times a second.
+    common::until_some("it is given back", || {
+        driver.say(packet::TYPE_KVM_PING, json!({}));
+        let answer = driver.peer.read_packet();
+        let is_back = answer.packet_type == packet::TYPE_KVM_RETURN;
+        is_back.then(|| assert_eq!(answer.body["why"], "raised"))
+    });
+    driver.is_refused(Some("raised"));
+    assert_eq!(get_kvm_status(&daemon)["lastEnd"]["why"], "raised_here");
+    assert!(is_down(VK_LSHIFT), "it could not be let go");
+
+    // The other window is there again, and what was held is let go, without a hand here.
+    drop(raised);
+    let class = wide("WeaveTestDriven");
+    wait_until("the ordinary program is in front again", || {
+        // SAFETY: the name ends with a zero, and the rest are numbers.
+        unsafe { SetForegroundWindow(FindWindowW(class.as_ptr(), null())) };
+        in_front() == ordinary.id()
+    });
+    wait_until("Shift is let go", || !is_down(VK_LSHIFT));
+    driver.enter("left", 0.5);
+    drop(ordinary.stdin.take());
+    ordinary.wait().expect("its end");
     assert_eq!(daemon.stop().code(), Some(0));
 }
 

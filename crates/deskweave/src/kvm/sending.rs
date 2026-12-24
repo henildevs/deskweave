@@ -26,6 +26,10 @@ use crate::packet::{self, Packet};
 /// How long another computer cannot come back after somebody used this one, and how long this one
 /// remembers its own mouse and keys if it comes back by itself.
 const TAKEN_BACK: Duration = Duration::from_secs(1);
+/// The words for why a computer cannot be driven now: `why` in `return`.
+const WHY_NOT: [&str; 3] = ["raised", "locked", "remote"];
+/// Behind such a word in `lastEnd`, if it is about this computer and not about the other one.
+const HERE: &str = "_here";
 
 /// This computer drives `device`.
 pub(super) struct Driving {
@@ -34,6 +38,8 @@ pub(super) struct Driving {
     edge: Edge,
     position: f64,
     lane_addr: Option<SocketAddr>,
+    /// It has no mouse, so its pointer may be invisible.
+    no_mouse: bool,
     drive: Drive,
 }
 
@@ -266,7 +272,10 @@ impl KvmManager {
     }
 
     pub async fn next_captured(&mut self) -> Captured {
-        self.sending.capture.next().await
+        tokio::select! {
+            captured = self.sending.capture.next() => captured,
+            captured = self.backend.next_here() => captured,
+        }
     }
 
     pub async fn on_captured(&mut self, captured: Captured, now: Instant) {
@@ -282,6 +291,7 @@ impl KvmManager {
                 self.remember_end(reason.why.unwrap_or("lost"));
                 self.go_home(&reason.text, None).await;
             }
+            Captured::Hindered(reason) => self.stop_driven(&reason).await,
             Captured::Push {
                 edge,
                 outward,
@@ -681,6 +691,7 @@ impl KvmManager {
             edge,
             position,
             lane_addr: None,
+            no_mouse: false,
             drive: Drive::new(route, held, now),
         });
         self.sending.last_end = Value::Null;
@@ -802,6 +813,8 @@ impl KvmManager {
                 let ip = peer.map(|peer| peer.peer_ip).filter(|ip| ip.is_ipv4());
                 d.lane_addr = ip.zip(port).map(SocketAddr::from);
                 d.drive.accepted(d.lane_addr.is_some(), now);
+                d.no_mouse = pkt.body_bool("mouse") == Some(false);
+                self.mark();
                 if let Some(call) = self.on_first_crossing.take() {
                     call(device);
                 }
@@ -809,6 +822,10 @@ impl KvmManager {
             packet::TYPE_KVM_RETURN if ours => {
                 let position = pkt.body.get("position").and_then(Value::as_f64);
                 let position = position.map(|p| p.clamp(0.0, 1.0));
+                if let Some(why) = pkt.body_str("why") {
+                    let known = WHY_NOT.into_iter().find(|known| *known == why);
+                    self.remember_end(known.unwrap_or("not_now"));
+                }
                 self.go_home("the other computer gave it back", position)
                     .await;
             }
@@ -845,6 +862,12 @@ impl KvmManager {
             keys,
         });
         self.sending.back = Some(edge);
+        self.backend.listen(true);
+        // Now it can be driven again.
+        let why = self.sending.last_end["why"].as_str();
+        if why.is_some_and(|why| why.ends_with(HERE)) {
+            self.sending.last_end = Value::Null;
+        }
         self.mark();
         self.update_capture().await;
     }
@@ -864,6 +887,7 @@ impl KvmManager {
                 let now = Instant::now();
                 self.sending.ended = self.sending.driven.take().map(|driven| (driven, now));
                 self.sending.crossing.arrived(None, now);
+                self.backend.listen(false);
                 #[cfg(feature = "drag")]
                 self.news.borrow_mut().left();
                 self.mark();
@@ -887,7 +911,8 @@ impl KvmManager {
         held.button |= peer.is_some_and(|peer| peer.receiver.holds_button());
         held.scroll_lock = driven.locked;
         if driven.crossing.motion(edge, outward, held, now) == Step::Cross {
-            self.give_back("the pointer went back through the edge", position)
+            let body = position.map_or(json!({}), |position| json!({ "position": position }));
+            self.give_back("the pointer went back through the edge", body)
                 .await;
         }
     }
@@ -927,17 +952,48 @@ impl KvmManager {
     /// The user of this computer wants it back.
     async fn take_back(&mut self, why: &str, now: Instant) {
         self.sending.taken_back = Some(now);
-        self.give_back(why, None).await;
+        self.give_back(why, json!({})).await;
+    }
+
+    /// Looks whether this computer can still be driven. Windows does not tell each time that another program is in front
+    /// (plan 19, R13), so also whenever the other computer asks whether we are there: 4 times a second.
+    pub(super) async fn look_here(&mut self) {
+        if self.sending.driven.is_some()
+            && let Some(reason) = self.backend.hindrance()
+        {
+            self.stop_driven(&reason).await;
+        }
+    }
+
+    async fn stop_driven(&mut self, reason: &Reason) {
+        if let Some(driven) = &self.sending.driven {
+            let device = driven.device.clone();
+            let body = self.say_why_not(&device, reason);
+            self.give_back(&reason.text, body).await;
+        }
+    }
+
+    /// Remembers for the window that `device` cannot drive this computer now, and gives the `return` that says it.
+    pub(super) fn say_why_not(&mut self, device: &str, reason: &Reason) -> Value {
+        info!("kvm: nobody can control this computer now: {}", reason.text);
+        let Some(why) = reason.why else {
+            return json!({});
+        };
+        let at = packet::now_secs();
+        self.sending.last_end =
+            json!({ "why": format!("{why}{HERE}"), "device": device, "at": at });
+        self.mark();
+        json!({ "why": why })
     }
 
     /// Ends being driven, and tells the computer that drives.
-    pub(super) async fn give_back(&mut self, why: &str, position: Option<f64>) {
+    pub(super) async fn give_back(&mut self, why: &str, body: Value) {
         let Some(driven) = &self.sending.driven else {
             return;
         };
         info!("kvm: the pointer goes back: {why}");
         let device = driven.device.clone();
-        let ops = self.end_session(&device, position);
+        let ops = self.end_session(&device, body);
         self.apply_ops(&ops).await;
         self.check_driven().await;
     }
@@ -975,6 +1031,7 @@ impl KvmManager {
         status["state"] = json!(state);
         status["device"] = json!(device);
         status["route"] = json!(route);
+        status["noMouse"] = json!(s.driving.as_ref().is_some_and(|d| d.no_mouse));
         status["lane"] = json!(if lane_up { "up" } else { "down" });
         status["locked"] = json!(s.driven.as_ref().map_or(s.locked, |d| d.locked));
         status["lastEnd"] = s.last_end.clone();
@@ -1570,6 +1627,10 @@ mod tests {
         assert_eq!(h.rig.sent(), []);
     }
 
+    fn enter(route: u32) -> Value {
+        json!({"route": route, "edge": "left", "position": 0.5})
+    }
+
     impl Home {
         /// The peer drives this computer, through the left edge, with a key held.
         async fn driven() -> Self {
@@ -1594,6 +1655,93 @@ mod tests {
             assert_eq!(self.rig.sent(), [("return".to_owned(), body)], "{case}");
             assert_eq!(self.state(), "home", "{case}");
             assert_eq!(self.capture.watched.borrow().open, [Edge::Right], "{case}");
+        }
+    }
+
+    /// Such as a lock, or a program of an administrator in front. The next `enter` is not accepted either, and says why.
+    #[tokio::test]
+    async fn what_stops_being_driven_is_said() {
+        for (why, how) in [("raised", 0), ("locked", 1), ("remote", 2)] {
+            let mut h = Home::driven().await;
+            assert!(
+                h.rig.rec.listens.get(),
+                "somebody listens to the mouse here"
+            );
+            let reason = Reason::new(why, "a reason");
+            h.rig.rec.hindrance.replace(Some(reason.clone()));
+            match how {
+                0 => h.captured(Captured::Hindered(reason)).await,
+                // No news came, but the other computer asks whether this one is there.
+                1 => h.rig.lane(1, &LaneBody::Ping { t_us: 5 }).await,
+                _ => {
+                    let ping = json!({"route": 1});
+                    h.rig.packet(packet::TYPE_KVM_PING, ping).await;
+                    let pong = h.rig.sent().remove(0);
+                    assert_eq!(pong.0, "pong");
+                    // The rest of what `assert_given_back` looks at.
+                    assert_eq!(h.rig.rec.take(), [key(false)]);
+                }
+            }
+            if how < 2 {
+                h.assert_given_back(why, json!({"route": 1, "why": why}));
+            }
+            assert!(!h.rig.rec.listens.get(), "nobody drives, nobody listens");
+            let here = format!("{why}_here");
+            assert_eq!(h.last_end(), here);
+
+            h.rig.packet(packet::TYPE_KVM_ENTER, enter(2)).await;
+            let refused = ("return".to_owned(), json!({"route": 2, "why": why}));
+            assert_eq!(h.rig.sent(), [refused]);
+            assert_eq!((h.rig.rec.take(), h.state()), (vec![], "home".to_owned()));
+
+            // It is over: at once, without a wait or a hand here.
+            h.rig.rec.hindrance.replace(None);
+            h.rig.packet(packet::TYPE_KVM_ENTER, enter(3)).await;
+            assert_eq!(
+                (h.state(), h.last_end()),
+                ("driven".to_owned(), Value::Null)
+            );
+        }
+        // The thread that listens is gone: no word for it.
+        let mut h = Home::driven().await;
+        h.captured(Captured::Hindered("no thread".into())).await;
+        h.assert_given_back("no thread", json!({"route": 1}));
+        assert_eq!(h.last_end(), Value::Null);
+        // Late news of a session that is over.
+        h.captured(Captured::Hindered(Reason::new("raised", "late")))
+            .await;
+        assert_eq!((h.rig.sent(), h.last_end()), (vec![], Value::Null));
+    }
+
+    #[tokio::test]
+    async fn why_the_other_computer_gave_it_back_is_kept_for_the_window() {
+        for (said, kept) in [
+            (json!("raised"), json!("raised")),
+            (json!("locked"), json!("locked")),
+            (json!("remote"), json!("remote")),
+            (json!("a word of a later version"), json!("not_now")),
+            (json!(7), Value::Null),
+        ] {
+            let mut h = Home::driving().await;
+            let back = json!({"route": 1, "why": said});
+            h.rig.packet(packet::TYPE_KVM_RETURN, back).await;
+            assert_eq!((h.state(), h.last_end()), ("home".to_owned(), kept));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_computer_without_a_mouse_says_so() {
+        let mut h = Home::new().await;
+        h.rig.rec.no_mouse.set(true);
+        h.rig.packet(packet::TYPE_KVM_ENTER, enter(1)).await;
+        assert_eq!(h.rig.sent()[0].1["mouse"], false);
+        for (body, is_missing) in [
+            (json!({"route": 1, "lanePort": 0}), false),
+            (json!({"route": 1, "lanePort": 0, "mouse": false}), true),
+        ] {
+            let mut h = Home::driving().await;
+            h.rig.packet(packet::TYPE_KVM_LANE, body).await;
+            assert_eq!(h.rig.mgr.status_json()["noMouse"], is_missing);
         }
     }
 
@@ -1789,7 +1937,6 @@ mod tests {
     // A driving computer must not be able to keep it by entering again.
     #[tokio::test]
     async fn entering_again_does_not_stop_the_user_here() {
-        let enter = |route| json!({"route": route, "edge": "left", "position": 0.5});
         let mut h = Home::driven().await;
         for code in [CTRL, ALT, SUPER] {
             h.key(code, true).await;

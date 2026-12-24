@@ -465,6 +465,9 @@ pub const LOST: &str = "The connection was lost";
 pub const LOST_WHY: &str = "Your pointer was there. It is back here.";
 pub const DRIVEN: &str = "It uses this computer now";
 pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
+pub const NO_MOUSE: &str = "Its pointer may be invisible";
+pub const NO_MOUSE_WHY: &str =
+    "It has no mouse. Plug one in there, or turn on Mouse Keys: Settings, Accessibility, Mouse.";
 pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";
 
 pub fn forgot_us(it: &str) -> String {
@@ -514,6 +517,33 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
                 name!(),
                 " needs, or it was not ready yet."
             ),
+        ),
+        // Why a computer with Windows gives the pointer back.
+        "raised" => (
+            "An administrator's program is in front there",
+            "Windows lets no other computer use it. Bring another program to the front there, then go over the edge again.",
+        ),
+        "locked" => (
+            "It is locked, or asks for permission",
+            "Answer there, with its own mouse. Then go over the edge again.",
+        ),
+        "remote" => (
+            "Somebody uses it from far away",
+            "It can be controlled again when the remote desktop there is closed.",
+        ),
+        // A reason that only a later version knows.
+        "not_now" => (
+            "Your pointer came back",
+            "The other computer cannot be controlled right now.",
+        ),
+        // The same on the computer where it happened. That it was locked, everybody there knows.
+        "raised_here" => (
+            "An administrator's program is in front",
+            "Windows lets no other computer use it. Bring another program to the front.",
+        ),
+        "remote_here" => (
+            "This computer is used from far away",
+            "No other one can control it until the remote desktop is closed.",
         ),
         "bad_name" => (
             "This name does not work",

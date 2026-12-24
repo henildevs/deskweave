@@ -34,6 +34,8 @@ pub mod wayland_held;
 pub mod windows;
 #[cfg(any(windows, test))]
 mod windows_keys;
+#[cfg(windows)]
+mod windows_watch;
 #[cfg(target_os = "linux")]
 pub mod x11;
 #[cfg(target_os = "linux")]
@@ -62,7 +64,7 @@ use crate::features::Reason;
 use crate::identity::KvmConfig;
 use crate::packet::{self, Packet};
 
-use self::capture::Capture;
+use self::capture::{Capture, Captured};
 use self::lane::{
     EventKind, InputEvent, LaneBody, LaneKey, MAX_DATAGRAM_LEN, RawLaneKeys, ReplayWindow,
     ScrollAxis,
@@ -289,6 +291,51 @@ impl Backend {
         }
         let _ = edge;
         None
+    }
+
+    /// Why nobody can drive this computer now. Only Windows says so: elsewhere the backend fails.
+    fn hindrance(&self) -> Option<Reason> {
+        match self {
+            #[cfg(windows)]
+            Self::Windows(_) => windows_watch::hindrance(),
+            #[cfg(test)]
+            Self::Recording(r) => r.hindrance.borrow().clone(),
+            _ => None,
+        }
+    }
+
+    fn has_mouse(&self) -> bool {
+        match self {
+            #[cfg(windows)]
+            Self::Windows(_) => windows::has_mouse(),
+            #[cfg(test)]
+            Self::Recording(r) => !r.no_mouse.get(),
+            _ => true,
+        }
+    }
+
+    /// Listens to the mouse and the keyboard here, or not any more. Elsewhere the capture does that.
+    fn listen(&mut self, on: bool) {
+        #[cfg(windows)]
+        if let Self::Windows(b) = self {
+            b.watch = on.then(|| b.watch.take().unwrap_or_else(windows_watch::Watch::open));
+        }
+        #[cfg(test)]
+        if let Self::Recording(r) = self {
+            r.listens.set(on);
+        }
+        let _ = on;
+    }
+
+    /// What [`Self::listen`] hears.
+    async fn next_here(&mut self) -> Captured {
+        #[cfg(windows)]
+        if let Self::Windows(b) = self
+            && let Some(watch) = &mut b.watch
+        {
+            return watch.next().await;
+        }
+        std::future::pending().await
     }
 
     pub fn clear_scroll(&mut self) {
@@ -632,12 +679,12 @@ impl KvmManager {
     /// Ends every session from this side, and tells the other computers.
     fn end_sessions(&mut self) -> Vec<InjectOp> {
         let devices: Vec<String> = self.peers.keys().cloned().collect();
-        let end = |device: &String| self.end_session(device, None);
+        let end = |device: &String| self.end_session(device, json!({}));
         devices.iter().flat_map(end).collect()
     }
 
-    /// Ends the session of `device`, if there is one, and tells it.
-    fn end_session(&mut self, device: &str, position: Option<f64>) -> Vec<InjectOp> {
+    /// Ends the session of `device`, if there is one, and tells it with this `return`.
+    fn end_session(&mut self, device: &str, body: Value) -> Vec<InjectOp> {
         let receiver = self.peers.get_mut(device).map(|peer| &mut peer.receiver);
         let Some((receiver, route)) = receiver.and_then(|r| r.active_route().map(|n| (r, n)))
         else {
@@ -645,10 +692,6 @@ impl KvmManager {
         };
         let ops = receiver.end_session();
         self.backend.clear_scroll();
-        let mut body = json!({});
-        if let Some(position) = position {
-            body["position"] = json!(position);
-        }
         self.send_tls(device, Packet::kvm(packet::TYPE_KVM_RETURN, route, body));
         ops
     }
@@ -772,6 +815,11 @@ impl KvmManager {
                     );
                     return;
                 }
+                if let Some(reason) = self.backend.hindrance() {
+                    let body = self.say_why_not(device_id, &reason);
+                    self.send_tls(device_id, Packet::kvm(packet::TYPE_KVM_RETURN, route, body));
+                    return;
+                }
                 let Some(enter) = peer.receiver.on_enter(route, edge, position, now) else {
                     debug!("kvm: ignoring enter with used route {route} from {device_id}");
                     return;
@@ -783,14 +831,17 @@ impl KvmManager {
                     self.news.borrow_mut().entered(device_id, files);
                 }
                 let port = peer.lane.as_ref().map_or(0, |_| self.lane_port);
-                let body = json!({ "lanePort": port });
+                let mut body = json!({ "lanePort": port });
+                if !self.backend.has_mouse() {
+                    body["mouse"] = json!(false);
+                }
                 self.send_tls(device_id, Packet::kvm(packet::TYPE_KVM_LANE, route, body));
                 debug!("kvm: entered route {route} from {device_id}");
                 // One computer drives at a time: the last one to come.
                 let others: Vec<String> = self.peers.keys().cloned().collect();
                 let others = others.iter().filter(|other| *other != device_id);
                 let mut ops: Vec<InjectOp> = others
-                    .flat_map(|other| self.end_session(other, None))
+                    .flat_map(|other| self.end_session(other, json!({})))
                     .collect();
                 ops.extend(enter);
                 self.apply_ops(&ops).await;
@@ -839,6 +890,7 @@ impl KvmManager {
                 }
                 let pong = Packet::kvm(packet::TYPE_KVM_PONG, route, json!({}));
                 self.send_tls(device_id, pong);
+                self.look_here().await;
                 return;
             }
             _ => return,
@@ -891,6 +943,7 @@ impl KvmManager {
                 {
                     let _ = sock.send_to(&pong, from).await;
                 }
+                self.look_here().await;
                 return;
             }
             LaneBody::Pong { .. } => {
@@ -1025,6 +1078,9 @@ pub(crate) mod tests {
         /// How long each step takes.
         slow: Rc<Cell<Duration>>,
         pub place: Rc<RefCell<Option<Place>>>,
+        pub hindrance: Rc<RefCell<Option<Reason>>>,
+        pub no_mouse: Rc<Cell<bool>>,
+        pub listens: Rc<Cell<bool>>,
     }
 
     impl Recorder {
