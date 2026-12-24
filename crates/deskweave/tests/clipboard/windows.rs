@@ -553,7 +553,7 @@ fn a_bitmap_of_the_screen_and_one_with_masks_have_the_right_pixels() {
 
 #[test]
 fn after_a_large_picture_the_daemon_is_small_again() {
-    let Some(test) = Test::start("after_a_large_picture_the_daemon_is_small_again") else {
+    let Some(mut test) = Test::start("after_a_large_picture_the_daemon_is_small_again") else {
         return;
     };
     test.copies_text("first");
@@ -570,10 +570,9 @@ fn after_a_large_picture_the_daemon_is_small_again() {
     }
     let took = start.elapsed();
     let start = Instant::now();
-    // Windows itself keeps one copy in the memory of whoever has read it, until somebody copies something else.
-    let of_windows = picture.len() / 1024;
-    wait_until("our own copies are gone", || {
-        memory(&test.daemon) < before + of_windows + 1024
+    // Ours, and the one that Windows makes for whoever reads it.
+    wait_until("all copies are gone", || {
+        memory(&test.daemon) < before + 1024
     });
     println!(
         "4K: {took:?}; {before} KiB, at most {most}, then {} after {:?}",
@@ -633,6 +632,16 @@ fn a_text_that_waits_does_not_replace_something_newer() {
     // One that was copied here and one from the device: both hold the same at the end.
     let open = test.copies_and_keeps_it_open(&program, "mine");
     test.sends("theirs");
+    test.gets_a_picture();
+    let settled = number();
+    test.gets_nothing();
+    assert_eq!(number(), settled, "it reads it again and again");
+
+    // One from a device is kept, in case somebody wants it as a bitmap, but only as long as it is there.
+    let mut png = TINY_PNG.to_vec();
+    png.resize(9 << 20, 7);
+    test.sends_a_picture(&png);
+    assert!(memory(&test.daemon) > before + 9000, "this tests nothing");
     test.shows("theirs");
     drop(open);
     wait_until("the text", || text() == "theirs");
@@ -692,15 +701,6 @@ unsafe extern "system" fn hangs_when_asked(
             thread::sleep(Duration::from_millis(50));
         }
     }
-    // SAFETY: These are the arguments that Windows gave us.
-    unsafe { DefWindowProcW(window, message, wparam, lparam) }
-}
-
-/// The program stays, and answers to messages. Without a function of its own it keeps no promise.
-fn copied_by_one_that_answers(items: Vec<(u32, Option<Vec<u8>>)>, function: Option<isize>) {
-    thread::spawn(move || {
-        let program = Program::new();
-        if let Some(function) = function {
 /// Another device keeps the clipboard on meanwhile.
 #[test]
 fn what_waits_goes_with_the_right_of_its_device() {
@@ -733,6 +733,15 @@ fn what_waits_goes_with_the_right_of_its_device() {
     }
 }
 
+    // SAFETY: These are the arguments that Windows gave us.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+/// The program stays, and answers to messages. Without a function of its own it keeps no promise.
+fn copied_by_one_that_answers(items: Vec<(u32, Option<Vec<u8>>)>, function: Option<isize>) {
+    thread::spawn(move || {
+        let program = Program::new();
+        if let Some(function) = function {
             // SAFETY: The window is ours, and the function of a window is always there.
             unsafe { SetWindowLongPtrW(program.0, GWLP_WNDPROC, function) };
         }

@@ -300,7 +300,9 @@ On Windows `scripts/budget.ps1` does the same for the daemon, the command and th
 only the daemon uses) and CPU time at rest. Windows counts that time in steps of 16 ms. The icon needs libraries of
 Windows for windows and the shell, so with it on (as on a new install) the daemon may use 2432 KiB of its own and 13312 KiB
 in all. With it off the limits are 2048 and 10240 KiB: those libraries are loaded at the first use (plan 19). While a paired
-device may use the clipboard, the limits without the icon are 2176 and 11392 KiB: its window needs one of these libraries, but not the shell.
+device may use the clipboard, the limits without the icon are 2176 and 11392 KiB: its window needs one of these libraries, but not the shell. A picture
+that came from another device and that a program here has pasted as a bitmap stays in the memory of the daemon until somebody
+copies something else, because Windows keeps it there: 33 MB for a 4K screen, 160 MB at most.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
 settings window under 30 MB; nothing at all for the media process while no session runs.

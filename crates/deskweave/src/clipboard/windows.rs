@@ -457,7 +457,7 @@ impl Here {
             return false;
         }
         let (concealed, found) = self.copy();
-        // SAFETY: We have opened it.
+        // SAFETY: We have opened it, each time.
         unsafe {
             // Our reading can have changed it, too.
             self.number.set(GetClipboardSequenceNumber());
@@ -465,6 +465,12 @@ impl Here {
         }
         self.to_read.set(false);
         let change = Change {
+            // Windows keeps a copy of what we have read in our memory, up to 160 MB, or a password. It lets go of
+            // it when somebody who does not own the clipboard opens it once more. Microsoft does not promise
+            // that; without it, the copy goes with the next change.
+            if (concealed || !matches!(found, Found::Text(_))) && self.open() {
+                CloseClipboard();
+            }
             concealed,
             ..found.into_change(self.shared.images.load(Relaxed))
         };
