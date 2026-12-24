@@ -145,6 +145,13 @@ pub struct DeviceEntry {
     clocks_differ: bool,
 }
 
+impl DeviceEntry {
+    /// What a person is told, in the app and by the icon.
+    pub fn is_connected(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| !link.is_cut())
+    }
+}
+
 pub struct LinkMeta {
     pub id: String,
     pub name: String,
@@ -1033,7 +1040,7 @@ impl Registry {
             "name": d.name,
             "type": d.device_type,
             "paired": d.paired,
-            "connected": d.link.as_ref().is_some_and(|link| !link.is_cut()),
+            "connected": d.is_connected(),
             "address": addr,
             "pair_state": d.pairing.state().as_str(),
             "verification": d.pairing.pending_code(),
