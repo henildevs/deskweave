@@ -13,14 +13,15 @@ use tokio::task::JoinHandle;
 use windows_sys::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VSC_TO_VK_EX,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VSC_TO_VK_EX,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyExW, SendInput, VK_CANCEL, VK_CONTROL, VK_DECIMAL,
-    VK_LBUTTON, VK_MBUTTON, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5,
-    VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_PAUSE, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+    MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyExW, SendInput, VK_CANCEL, VK_CAPITAL, VK_CONTROL,
+    VK_DECIMAL, VK_LBUTTON, VK_MBUTTON, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4,
+    VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_PAUSE, VK_RBUTTON, VK_XBUTTON1,
+    VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
@@ -241,6 +242,8 @@ pub struct WindowsBackend {
     /// let go, Windows may have another number for this place: Shift with Num Lock, or another layout.
     down: Vec<(u16, u16)>,
     refused: Refused,
+    /// A tap of Caps Lock did not switch it, so another program makes something else of it, or Windows itself does.
+    caps_fails: bool,
     /// Only while another computer drives this one.
     pub watch: Option<Watch>,
 }
@@ -302,6 +305,7 @@ impl WindowsBackend {
             InjectOp::ScrollSmooth { axis, value } => {
                 self.wheel(axis, value * 120.0 / SMOOTH_PER_NOTCH)
             }
+            InjectOp::CapsLock { on } => self.caps_lock(on),
         };
         if !done && let Some(steps) = self.refused.count(Instant::now()) {
             warn!("kvm: Windows did not take {steps} steps of input");
@@ -391,9 +395,20 @@ impl WindowsBackend {
             true => (VK_CANCEL, 0xE046),
             false => (VK_PAUSE, 0x45),
         };
-        forget(number);
-        let up = key(number, scan, KEYEVENTF_KEYUP);
-        key(number, scan, 0).send() && up.send() && look_after(number, up)
+        tap(number, scan)
+    }
+
+    /// Taps Caps Lock if it is not `on` as it should be, but not while somebody here holds it.
+    fn caps_lock(&mut self, on: bool) -> bool {
+        // SAFETY: takes a number and only answers. Right at once, also after an event of our own (R12).
+        let is_on = || unsafe { GetKeyState(VK_CAPITAL.into()) } & 1 != 0;
+        if self.caps_fails || is_on() == on || is_down(VK_CAPITAL) {
+            return true;
+        }
+        // By its number: at its place some layouts have another key.
+        let done = tap(VK_CAPITAL, 0x3A);
+        self.caps_fails = done && is_on() != on;
+        done
     }
 
     fn wheel(&mut self, axis: ScrollAxis, units: f64) -> bool {
@@ -419,6 +434,12 @@ impl WindowsBackend {
 /// This number is pressed anew, so an old release of it counts no more. Whether there was one.
 fn forget(number: u16) -> bool {
     HELD.with_borrow_mut(|held| held.extract_if(.., |held| held.0 == number).count() > 0)
+}
+
+fn tap(number: u16, scan: u16) -> bool {
+    forget(number);
+    let up = key(number, scan, KEYEVENTF_KEYUP);
+    key(number, scan, 0).send() && up.send() && look_after(number, up)
 }
 
 /// Whether the release had an effect. If not, it is tried again until it has.

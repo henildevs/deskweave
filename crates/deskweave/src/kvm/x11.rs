@@ -3,10 +3,11 @@
 
 use log::debug;
 use x11rb::connection::Connection;
+use x11rb::errors::ReplyError;
 use x11rb::protocol::randr;
 use x11rb::protocol::xproto::{
-    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
-    MOTION_NOTIFY_EVENT, Screen, Window,
+    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, KEY_PRESS_EVENT,
+    KEY_RELEASE_EVENT, KeyButMask, MOTION_NOTIFY_EVENT, Screen, Window,
 };
 use x11rb::protocol::xtest;
 use x11rb::rust_connection::RustConnection;
@@ -16,6 +17,9 @@ use super::crossing::landing_point;
 use super::receiver::{
     Edge, InjectOp, ScreenRect, ScrollAccum, evdev_button_to_x11, evdev_key_to_x11,
 };
+
+/// The keysym `Caps_Lock`.
+const CAPS_LOCK: u32 = 0xFFE5;
 
 pub(super) fn whole_screen(screen: &Screen) -> ScreenRect {
     ScreenRect {
@@ -54,6 +58,8 @@ pub struct X11Backend {
     rem_x: f64,
     rem_y: f64,
     scroll: ScrollAccum,
+    /// A tap of Caps Lock did not switch it, so it does something else here.
+    caps_fails: bool,
 }
 
 impl X11Backend {
@@ -84,6 +90,7 @@ impl X11Backend {
             rem_x: 0.0,
             rem_y: 0.0,
             scroll: ScrollAccum::new(),
+            caps_fails: false,
         })
     }
 
@@ -147,6 +154,44 @@ impl X11Backend {
         Ok(())
     }
 
+    /// Taps Caps Lock if it is not `on` as it should be.
+    fn caps_lock(&mut self, on: bool) -> Result<(), String> {
+        let text = |e: ReplyError| e.to_string();
+        if self.caps_fails || self.caps_is_on().map_err(text)? == on {
+            return Ok(());
+        }
+        if let Some(key) = self.caps_lock_key().map_err(text)? {
+            self.fake(KEY_PRESS_EVENT, key, x11rb::NONE, 0, 0)?;
+            self.fake(KEY_RELEASE_EVENT, key, x11rb::NONE, 0, 0)?;
+            self.caps_fails = self.caps_is_on().map_err(text)? != on;
+        }
+        Ok(())
+    }
+
+    fn caps_is_on(&self) -> Result<bool, ReplyError> {
+        let pointer = self.conn.query_pointer(self.root)?.reply()?;
+        Ok(pointer.mask.contains(KeyButMask::LOCK))
+    }
+
+    /// The key that switches Caps Lock when it is pressed alone. The user may have made Ctrl or Escape of the usual
+    /// one, and Caps Lock of another. `None` also while somebody here holds it.
+    fn caps_lock_key(&self) -> Result<Option<u8>, ReplyError> {
+        // As many keys for each modifier: first those of Shift, then those of Lock. 0: no key.
+        let modifiers = self.conn.get_modifier_mapping()?.reply()?;
+        let count = usize::from(modifiers.keycodes_per_modifier());
+        let held = self.conn.query_keymap()?.reply()?.keys;
+        for &key in modifiers.keycodes.iter().skip(count).take(count) {
+            if key == 0 || held[usize::from(key / 8)] & (1 << (key % 8)) != 0 {
+                continue;
+            }
+            let means = self.conn.get_keyboard_mapping(key, 1)?.reply()?.keysyms;
+            if means.first() == Some(&CAPS_LOCK) {
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
+    }
+
     /// Injects one operation. An error means the X connection is gone.
     pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         match op {
@@ -186,6 +231,7 @@ impl X11Backend {
                 let clicks = self.scroll.add_smooth(axis, value);
                 self.wheel_clicks(&clicks)?;
             }
+            InjectOp::CapsLock { on } => self.caps_lock(on)?,
         }
         self.flush()
     }
