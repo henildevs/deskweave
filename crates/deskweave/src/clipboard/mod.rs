@@ -26,7 +26,8 @@ pub mod x11;
 pub const MAX_TEXT_BYTES: usize = 262_144;
 /// How much of a text the window can show.
 const MAX_SHOWN_CHARS: usize = 500;
-/// A clipboard manager saves a new image again within this time.
+/// What a device sent is reported here again within this time: by Wayland, or because a clipboard
+/// manager saves it.
 const SAVED_AGAIN: Duration = Duration::from_secs(2);
 pub const PNG_SIGNATURE: &[u8; 8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -142,12 +143,18 @@ pub struct Sync {
     send_concealed: bool,
     images: bool,
     max_image_bytes: usize,
+    /// The text that was sent or came last.
     last: Option<String>,
+    /// When it came from a device.
+    remote_text: Option<Instant>,
+    /// The image that was sent or came after that text. The next text takes it away.
     last_image: Option<[u8; 32]>,
     /// Size in pixels of the image that last came from a device, and when.
     remote_image: Option<([u8; 8], Instant)>,
     last_change_ms: i64,
-    /// Counts what was copied here and what came from a device.
+    /// The same when `last` was set. An image after it must not make the text look newer than it is.
+    last_text_ms: i64,
+    /// Counts what was copied here and what came from a device, an image when it is offered.
     copies: u32,
     current: Current,
     /// Why the last image from or to a device did not arrive, for `deskweave clipboard`.
@@ -178,9 +185,11 @@ impl Sync {
             images,
             max_image_bytes,
             last: None,
+            remote_text: None,
             last_image: None,
             remote_image: None,
             last_change_ms: 0,
+            last_text_ms: 0,
             copies: 0,
             current: NOTHING,
             notes: BTreeMap::new(),
@@ -286,9 +295,20 @@ impl Sync {
             at: packet::now_secs(),
             pixels: png.and_then(image_pixels),
         });
-        if text.is_some() {
-            self.last = text; // something else may have been copied while it waited
+        // Something else may have been copied while it waited.
+        if let Some(text) = text {
+            self.set_last_text(text, Some(Instant::now()));
+        } else {
+            self.last_image = png.map(sha256);
+            self.remote_image = self.current.pixels.map(|pixels| (pixels, Instant::now()));
         }
+    }
+
+    fn set_last_text(&mut self, text: String, from_device: Option<Instant>) {
+        self.last = Some(text);
+        self.last_text_ms = self.last_change_ms;
+        self.remote_text = from_device;
+        self.last_image = None;
     }
 
     /// The start of the text that a device sent, while it is what was copied last. `may`: whether that
@@ -319,10 +339,11 @@ impl Sync {
     }
 
     pub fn set_images(&mut self, enabled: bool) {
-        self.images = enabled;
-        if !enabled {
-            self.last_image = None;
+        // The same image goes out again after that. The text before it does not become the newest.
+        if enabled && !self.images && self.last_image.take().is_some() {
+            self.last = None;
         }
+        self.images = enabled;
     }
 
     pub fn set_max_image_bytes(&mut self, max_bytes: usize) {
@@ -356,16 +377,22 @@ impl Sync {
             );
             return None;
         }
-        if self.last.as_deref() == Some(text) {
+        // Our own text can be reported when the image after it is already here. Sent back, it would
+        // replace that image over there.
+        let came_just_now = self
+            .remote_text
+            .is_some_and(|at| at.elapsed() < SAVED_AGAIN);
+        if self.last.as_deref() == Some(text) && (self.last_image.is_none() || came_just_now) {
             return None;
         }
         if concealed && !self.send_concealed {
             debug!("clipboard: skipped concealed item");
             return None;
         }
-        self.last = Some(text.to_owned());
-        self.copies = self.copies.wrapping_add(1);
         self.last_change_ms = now_ms;
+        self.set_last_text(text.to_owned(), None);
+        self.remote_image = None; // our own image is not reported after what is newer here
+        self.copies = self.copies.wrapping_add(1);
         Some(Packet::clipboard(text))
     }
 
@@ -409,6 +436,7 @@ impl Sync {
             return None;
         }
         self.last_image = Some(hash);
+        self.remote_text = None; // our own text is not reported after what is newer here
         self.copies = self.copies.wrapping_add(1);
         self.last_change_ms = now_ms;
         Some((
@@ -485,11 +513,11 @@ impl Sync {
             debug!("clipboard: ignoring incoming packet (sync off)");
             return None;
         }
-        if self.last.as_deref() == Some(content) {
+        self.copies = self.copies.wrapping_add(1); // also a known text: it is newer than an image on its way
+        if self.last.as_deref() == Some(content) && self.last_image.is_none() {
             return None;
         }
-        self.last = Some(content.to_owned());
-        self.copies = self.copies.wrapping_add(1);
+        self.set_last_text(content.to_owned(), Some(Instant::now()));
         Some(content.to_owned())
     }
 
@@ -505,17 +533,22 @@ impl Sync {
             debug!("clipboard: ignoring connect packet with stale or zero timestamp");
             return None;
         }
+        // Weave 0.1.0 sends its last text at each new link, also after an image, and with its time.
+        if self.last.as_deref() == Some(content) {
+            return None;
+        }
         self.on_remote(content)
     }
 
-    /// Packet to send to a single peer when its link becomes ready (or it pairs).
-    pub fn on_link(&self) -> Option<Packet> {
-        if !self.sync {
+    /// Packet to send to a single peer when its link becomes ready (or it pairs). After an
+    /// image nothing for a device that takes images: the text is older, and could replace the image there.
+    pub fn on_link(&self, takes_images: bool) -> Option<Packet> {
+        if !self.sync || (takes_images && self.last_image.is_some()) {
             return None;
         }
         self.last
             .as_ref()
-            .map(|text| Packet::clipboard_connect(text, self.last_change_ms))
+            .map(|text| Packet::clipboard_connect(text, self.last_text_ms))
     }
 }
 
@@ -790,7 +823,7 @@ mod tests {
         assert!(s.on_local_change("hello", false, 1000).is_none());
         assert!(s.on_remote("hello").is_none());
         assert!(s.on_remote_connect("hello", 2000).is_none());
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
     }
 
     #[test]
@@ -822,7 +855,7 @@ mod tests {
     fn concealed_skipped_unless_allowed() {
         let mut s = Sync::new(true, false);
         assert!(s.on_local_change("s3cr3t", true, 1000).is_none());
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
 
         s.set_send_concealed(true);
         let pkt = s.on_local_change("s3cr3t", true, 2000);
@@ -856,7 +889,7 @@ mod tests {
     fn empty_text_is_not_sent() {
         let mut s = Sync::new(true, false);
         assert!(s.on_local_change("", false, 1000).is_none());
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
     }
 
     #[test]
@@ -882,22 +915,22 @@ mod tests {
     #[test]
     fn on_link_sends_connect_only_when_sync_on_and_last_set() {
         let mut s = Sync::new(false, false);
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
 
         s.set_sync(true);
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
 
         assert!(s.on_local_change("clip-text", false, 12345).is_some());
-        let pkt = s.on_link().expect("connect packet");
+        let pkt = s.on_link(true).expect("connect packet");
         assert_eq!(pkt.packet_type, packet::TYPE_CLIPBOARD_CONNECT);
         assert_eq!(pkt.body_str("content"), Some("clip-text"));
         assert_eq!(pkt.body_i64("timestamp"), Some(12345));
 
         s.forget();
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
         assert!(s.on_local_change("clip-text", false, 12346).is_some());
         s.set_sync(false);
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
     }
 
     #[test]
@@ -1033,6 +1066,155 @@ mod tests {
         assert!(s.should_fetch_image("123.png"));
         assert!(s.should_fetch_image("123.PNG"));
         assert!(!s.should_fetch_image("123.jpg"));
+    }
+
+    const PNG: &[u8] = include_bytes!("../../tests/fixtures/tiny.png");
+
+    fn with_images() -> Sync {
+        Sync::new_with_images(true, false, true, 1024)
+    }
+
+    #[test]
+    fn the_same_again_after_something_else_is_sent() {
+        let mut s = with_images();
+        for ms in [1000, 3000, 5000] {
+            assert!(s.on_local_change("same", false, ms).is_some(), "{ms}");
+            assert!(s.on_local_change("same", false, ms).is_none(), "{ms}");
+            assert!(s.on_local_image(PNG, false, ms + 1000).is_some(), "{ms}");
+            assert!(s.on_local_image(PNG, false, ms + 1000).is_none(), "{ms}");
+        }
+        // An image that is not sent leaves the text with the others: too large, secret, none.
+        assert!(s.on_local_change("same", false, 7000).is_some());
+        s.set_max_image_bytes(PNG.len() - 1);
+        assert!(s.on_local_image(PNG, false, 7000).is_none());
+        s.set_max_image_bytes(PNG.len());
+        assert!(s.on_local_image(PNG, true, 7000).is_none());
+        assert!(s.on_local_image(b"no image", false, 7000).is_none());
+        assert!(s.on_local_change("same", false, 7000).is_none());
+    }
+
+    #[test]
+    fn the_same_again_after_something_else_is_taken_from_a_device() {
+        let mut s = with_images();
+        for _ in 0..3 {
+            assert!(s.on_remote("same").is_some());
+            let copies = s.copies();
+            assert!(s.on_remote("same").is_none());
+            assert_ne!(s.copies(), copies, "newer than an image on its way");
+            assert!(s.on_remote_image(PNG.to_vec()).is_some());
+            assert!(s.on_remote_image(PNG.to_vec()).is_none());
+        }
+        // One of the two came from here.
+        assert!(
+            s.on_local_change("same", false, 1000).is_none(),
+            "just came"
+        );
+        assert!(s.on_local_change("mine", false, 1000).is_some());
+        assert!(s.on_remote_image(PNG.to_vec()).is_some());
+        assert!(s.on_remote("mine").is_some());
+    }
+
+    /// Else two computers could send it to each other for ever.
+    #[test]
+    fn what_a_device_sent_does_not_go_back_when_it_is_reported_late() {
+        let mut s = with_images();
+        let phone = || "phone".to_owned();
+        s.on_remote("text").expect("new");
+        s.is_from(phone(), Some("text".to_owned()), None);
+        s.on_remote_image(PNG.to_vec()).expect("new");
+        assert!(s.on_local_change("text", false, 1000).is_none());
+        assert!(s.on_link(true).is_none(), "the image is still the newest");
+        assert!(s.on_local_image(PNG, false, 1000).is_none());
+
+        s.on_remote("text").expect("after the image");
+        assert!(s.on_local_image(PNG, false, 1000).is_none());
+        assert!(s.on_local_change("text", false, 1000).is_none());
+
+        // Something is copied here just before the image is written, which a clipboard manager saves again.
+        s.on_remote_image(PNG.to_vec()).expect("new");
+        s.on_local_change("mine", false, 1000).expect("new");
+        s.is_from(phone(), None, Some(PNG));
+        let again = [PNG, b"again"].concat();
+        assert!(s.on_local_image(&again, false, 1000).is_none());
+        s.on_remote("text").expect("new");
+
+        // Later somebody has copied it here.
+        s.on_remote_image(PNG.to_vec()).expect("new");
+        s.remote_text = Instant::now().checked_sub(SAVED_AGAIN);
+        assert!(s.on_local_change("text", false, 2000).is_some());
+        // And what was copied here has no such wait.
+        assert!(s.on_remote_image(PNG.to_vec()).is_some());
+        assert!(s.on_local_change("text", false, 3000).is_some());
+    }
+
+    /// What came from a device is the newest no more, so this is no late report.
+    #[test]
+    fn what_a_person_copies_here_after_another_copy_does_not_wait() {
+        let mut s = with_images();
+        s.on_remote("text").expect("new");
+        s.on_local_image(PNG, false, 1000).expect("new");
+        assert!(s.on_local_change("text", false, 1001).is_some());
+
+        let theirs = [PNG, b"theirs"].concat();
+        s.on_remote_image(theirs.clone()).expect("new");
+        s.on_local_change("mine", false, 1002).expect("new");
+        assert!(s.on_local_image(&theirs, false, 1003).is_some());
+    }
+
+    #[test]
+    fn a_new_link_does_not_bring_the_text_before_an_image() {
+        let mut s = with_images();
+        s.on_local_change("text", false, 1000).expect("new");
+        s.on_local_image(PNG, false, 2000).expect("new");
+        assert!(s.on_link(true).is_none());
+        // With its own time: a device without images may have copied something at 1500.
+        let to_text_only = s.on_link(false).expect("sent");
+        assert_eq!(to_text_only.body_i64("timestamp"), Some(1000));
+        // Weave 0.1.0 sends the text all the same.
+        assert!(s.on_remote_connect("text", 3000).is_none());
+        assert!(s.on_link(true).is_none(), "the image is still the newest");
+        assert!(s.on_remote_connect("another", 3000).is_some());
+        assert_eq!(
+            s.on_link(true).expect("sent").body_str("content"),
+            Some("another")
+        );
+
+        // A device that takes no images has nothing newer than the text.
+        s.on_remote_image(PNG.to_vec()).expect("new");
+        let to_text_only = s.on_link(false).expect("sent");
+        assert_eq!(to_text_only.body_str("content"), Some("another"));
+
+        // Turning images off or on does not make the older text the newest.
+        s.set_images(false);
+        assert!(s.on_link(false).is_some(), "now nobody takes images");
+        s.remote_text = None; // a while later
+        assert!(s.on_local_change("another", false, 4000).is_some());
+        assert!(s.on_local_change("another", false, 4000).is_none());
+        s.set_images(true);
+        assert!(s.on_link(true).is_some());
+        s.on_remote_image(PNG.to_vec()).expect("new");
+        s.set_images(true); // each change of the settings says it again
+        assert!(s.on_remote_image(PNG.to_vec()).is_none());
+        s.set_images(false);
+        s.set_images(true);
+        assert!(s.on_link(true).is_none());
+    }
+
+    /// Something is copied here between the arrival and the writing: what is written last counts.
+    #[test]
+    fn what_a_device_sent_is_the_last_once_it_is_written() {
+        let mut s = with_images();
+        s.on_remote("theirs").expect("new");
+        s.on_local_image(PNG, false, 1000).expect("new");
+        s.is_from("phone".to_owned(), Some("theirs".to_owned()), None);
+        assert!(s.on_link(true).is_some());
+        assert!(s.on_local_image(PNG, false, 2000).is_some());
+
+        s.on_remote_image([PNG, b"theirs"].concat()).expect("new");
+        s.on_local_change("mine", false, 3000).expect("new");
+        s.is_from("phone".to_owned(), None, Some(&[PNG, b"theirs"].concat()));
+        assert!(s.on_link(true).is_none());
+        assert!(s.on_local_change("mine", false, 4000).is_some());
     }
 
     #[test]

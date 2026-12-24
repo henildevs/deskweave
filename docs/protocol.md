@@ -156,7 +156,7 @@ A packet carrying a payload adds two top-level fields next to `id`, `type`, and 
 | Ports | Sender binds IPv4 `0.0.0.0` on the first free TCP port in `1739–1764` (`MIN_PORT`/`MAX_PORT` in `compositeuploadjob.h`) |
 | TLS roles | **Sender is TLS server** (`startServerEncryption()` in `compositeuploadjob.cpp`); **receiver is TLS client** (`connectToHostEncrypted()` in `landevicelink.cpp`) |
 | Peer authentication | Both sides require mutual TLS with the paired certificate (`VerifyPeer` in `lanlinkprovider.cpp`). Deskweave additionally verifies handshake signatures via `ring` and requires the payload certificate to match the **control link's certificate byte for byte**. |
-| Source IP check | Deskweave accepts only a connection from the control link's peer IP (connections from other IPs are closed and logged at `debug`). |
+| Source IP check | Deskweave accepts only a connection from the control link's peer IP (connections from other IPs are closed and logged at `debug`). If the link is replaced while a file or folder waits to be fetched, the address of the new link counts, too. The certificate is checked in any case. |
 | Size handling | Sender writes exactly `payloadSize` bytes, flushes, shuts down, and closes the listener. Receiver refuses missing, zero, negative, or oversized `payloadSize` before connecting; errors if the stream ends short; stops reading at `payloadSize` and closes if extra bytes are sent. |
 | Timeouts | `30 s` waiting for receiver to connect (confirmed in `CompositeUploadJob`, `m_timeout.setInterval(30000)`); `5 s` TCP connect and TLS handshake; `30 s` overall read/write limit for a clipboard image, `30 s` of silence for a file. |
 | Concurrency | At most `4` open clipboard images per daemon; a fifth is refused at `debug`. Fetching: one image per device, and a new one ends the fetch of the last. Files: one at a time per device. |
@@ -181,6 +181,8 @@ Sent on each local clipboard change to the devices that may use `clipboard`.
 #### `kdeconnect.clipboard.connect`
 
 Sent once per newly connected or newly paired capable peer that may use `clipboard`, if a last text is set.
+Not if an image was sent or received after that text and the peer takes images (`clipboard-images`): the older text could
+replace the image there. The image itself is not sent again.
 (Note: the upstream KDE Connect `protocol.md` example mistakenly writes `"type": "kdeconnect.clipboard"`;
 the real packet type on the wire is `kdeconnect.clipboard.connect`.)
 
@@ -205,17 +207,22 @@ Deskweave rules for images:
 - Text wins when a clipboard offers both text and image targets.
 - PNG bytes are passed through unchanged; on macOS, `public.tiff` is converted to PNG via AppKit `NSBitmapImageRep` when no `public.png` or string type is present.
 - Incoming payloads must start with the 8-byte PNG signature `89 50 4E 47 0D 0A 1A 0A`.
-- Loop prevention tracks the SHA-256 of the last image sent or received alongside the text guard.
+- Loop prevention tracks the SHA-256 of the last image sent or received. It counts only until the next text.
 - A clipboard manager may take over a copied image and offer the same picture with other bytes. So a
   copied image is sent 300 ms after it appeared (on Linux), and only the newest one. An image as wide and high
   as the one that a device sent less than 2 s ago is not sent back.
+- An image that is still being fetched when a text comes from a device, something copied here is sent, or another image is
+  offered, is dropped: what is newer stays.
 - From a device that may not use `clipboard-images`, `kdeconnect.clipboard.file` packets are ignored
   without fetching. On the sender, `deskweave clipboard` says after 30 s that the image was not
   fetched.
 
 #### Concealed items and loop prevention
 
-- Deskweave remembers the last text sent or received; a local change equal to it is not sent (preventing echo loops).
+- Deskweave remembers the last text sent or received; a local change equal to it is not sent (preventing echo loops),
+  and an incoming one is not applied. After an image the same text counts as new, except in `kdeconnect.clipboard.connect`
+  (Weave 0.1.0 sends its last text there also after an image), and except for a local change less than 2 s after a device
+  sent that text, if nothing else was copied here since: this is our own write, reported late.
 - Empty text is not sent.
 - Concealed items are skipped by default (`"clipboard": {"sendConcealed": false, "maxImageMB": 10}` in `config.json`):
   - Linux (X11 and Wayland): `x-kde-passwordManagerHint` with value `secret`.
@@ -242,6 +249,7 @@ ignored.
 | `filename` | made harmless before use: one path component, at most 240 bytes, not hidden |
 | `lastModified` | time of the file in ms |
 | `numberOfFiles`, `totalPayloadSize` | how many files, and how many bytes, are sent together |
+| `again` | `true`: the same packet was sent on an older link already, see "A short break". Of our own, also for folders |
 | `text` | at most 256 KiB |
 | `url` | only `http://` and `https://`, at most 8 KiB |
 
@@ -270,6 +278,23 @@ Sending:
 - An empty file is a packet without `payloadSize` and without a connection.
 - Files that were dragged over the edge are sent the same way, when the button is let go. Before that the other
   computer hears only how many there are (`files` in `deskweave.kvm.enter`), and nothing of the button that is held.
+
+**A short break.** After sleep all links are closed, and new ones are there about 2 s later. A payload connection is one of
+its own and goes on. For what comes behind it:
+
+- Before each file but the first of a batch, both sides wait up to 8 s for a link with the device. That is less than the 10 s
+  after which a batch ends, so older versions keep it open, too. Nobody waits for a device that was unpaired.
+- If the link is replaced while nobody has fetched the announced file, the sender sends the packet once more on the new
+  link: the same `id` and port, and `again`. The port stays open all the time, for 30 s in all. The next file gets another port.
+- The receiver ignores a packet with `again` if the last file that this device announced has the same `id` and port. If it could not
+  connect for that one, or has taken the permission away since then, the packet is a new try. It is ignored, too, while the first try still runs. An older receiver
+  takes it for another file and may report a failure, although the file is there: nobody listens on that port any more.
+- Nobody says that an empty file has arrived. When the file behind it is fetched, that shows it, if both were announced on the same
+  link. So the sender does not wait before that file
+  and does not announce it again: if the link ends, the transfer fails.
+- "Cancel" at the receiver ends what is there now. During a break the sender does not hear of it, and offers the next file when
+  the link is back. A second "Cancel" ends that, too.
+- If the connection of a file itself breaks, that file fails. Nothing goes on in the middle.
 
 ### Folder packets (`deskweave.files.folder`)
 
