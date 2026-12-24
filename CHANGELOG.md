@@ -7,6 +7,7 @@
   Wi-Fi sign on its screen, and words that say what to look at.
 - Weave has a new logo: a W with five bands woven through it. The icon in the panel or beside the clock is a W, too, and what is below it says how
   things are.
+- Installing looks nicer: on a Mac a ribbon leads from Weave to Applications, and software centres on Linux show pictures of Weave.
 
 ## 0.1.1
 

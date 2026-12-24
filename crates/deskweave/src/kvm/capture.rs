@@ -47,6 +47,8 @@ pub enum Captured {
     Lost(Reason),
     /// The capture ended, and cannot be used any more.
     Closed(Reason),
+    /// Another computer drives this one, and that has to end, for this reason (Windows).
+    Hindered(Reason),
     /// The screens or the edges have changed, and this desktop needs a new capture for that.
     Anew,
 }

@@ -12,6 +12,20 @@
       network, and each paired device may do only what you allow it.
     </p>
   </description>
+  <branding>
+    <color type="primary" scheme_preference="light">#a9cbdf</color>
+    <color type="primary" scheme_preference="dark">#3b4d5f</color>
+  </branding>
+  <screenshots>
+    <screenshot type="default">
+      <caption>All your devices on one desk</caption>
+      <image>https://raw.githubusercontent.com/henildevs/deskweave/v@VERSION@/docs/images/readme/window-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Dark, if your desktop is dark</caption>
+      <image>https://raw.githubusercontent.com/henildevs/deskweave/v@VERSION@/docs/images/readme/window-dark.png</image>
+    </screenshot>
+  </screenshots>
   <launchable type="desktop-id">deskweave.desktop</launchable>
   <url type="homepage">https://github.com/henildevs/deskweave</url>
   <url type="bugtracker">https://github.com/henildevs/deskweave/issues</url>

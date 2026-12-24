@@ -24,8 +24,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    XBUTTON1, XBUTTON2,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_MOUSEPRESENT, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, XBUTTON1, XBUTTON2,
 };
 use windows_sys::core::BOOL;
 
@@ -33,6 +33,7 @@ use super::crossing::{at_outer_edge, landing_point, walk};
 use super::lane::ScrollAxis;
 use super::receiver::{Edge, InjectOp, ScreenRect};
 use super::windows_keys::{KEY_PAUSE, scan_code};
+use super::windows_watch::{Watch, is_raised};
 use crate::features::Reason;
 
 /// In the extra information of each event that we send. Input without it comes from somebody here, or from
@@ -157,7 +158,8 @@ fn key(number: u16, scan: u16, flags: u32) -> Event {
     }
 }
 
-/// While Windows shows another desktop, nothing is down: it lets go of everything itself (R12).
+/// While Windows shows another desktop, nothing is down: it lets go of everything itself (R12). While a program with
+/// more rights is in front, it always says no (R13).
 fn is_down(number: u16) -> bool {
     // SAFETY: takes a number and only answers.
     unsafe { GetAsyncKeyState(number.into()) < 0 }
@@ -179,13 +181,18 @@ fn place((x, y): (i32, i32), desktop: ScreenRect) -> (i32, i32) {
     )
 }
 
-fn metric(index: i32) -> i32 {
+pub(super) fn metric(index: i32) -> i32 {
     // SAFETY: takes a number and only answers.
     unsafe { GetSystemMetrics(index) }
 }
 
+/// Without one Windows may show no pointer, also while we move it.
+pub(super) fn has_mouse() -> bool {
+    metric(SM_MOUSEPRESENT) != 0
+}
+
 /// `None` while Windows shows another desktop: it is locked, or asks for permission.
-fn pointer() -> Option<(i32, i32)> {
+pub(super) fn pointer() -> Option<(i32, i32)> {
     let mut at = POINT { x: 0, y: 0 };
     // SAFETY: the place is ours to write.
     let known = unsafe { GetCursorPos(&raw mut at) } != 0;
@@ -234,6 +241,8 @@ pub struct WindowsBackend {
     /// let go, Windows may have another number for this place: Shift with Num Lock, or another layout.
     down: Vec<(u16, u16)>,
     refused: Refused,
+    /// Only while another computer drives this one.
+    pub watch: Option<Watch>,
 }
 
 /// Steps that Windows did not take.
@@ -414,7 +423,7 @@ fn forget(number: u16) -> bool {
 
 /// Whether the release had an effect. If not, it is tried again until it has.
 fn look_after(number: u16, up: Event) -> bool {
-    if !is_down(number) {
+    if !is_down(number) && !is_raised() {
         return true;
     }
     HELD.with_borrow_mut(|held| held.push((number, up)));
@@ -441,6 +450,9 @@ async fn let_go(mut look: impl FnMut()) {
 }
 
 fn try_again() {
+    if is_raised() {
+        return;
+    }
     // What is up already may be pressed by somebody here a moment later: it is left alone.
     HELD.with_borrow_mut(|held| {
         held.retain(|(number, up)| is_down(*number) && !(up.send() && !is_down(*number)));

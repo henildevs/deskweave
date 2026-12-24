@@ -185,6 +185,9 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     if kvm["state"] == "driven" && kvm["device"] == *id {
         return Some(say(w::DRIVEN, w::DRIVEN_WHY));
     }
+    if kvm["noMouse"] == true && kvm["device"] == *id {
+        return Some(say(w::NO_MOUSE, w::NO_MOUSE_WHY));
+    }
     if is_on(device, "control") {
         // Without a place there is nothing to go to yet, and the daemon says only that.
         let has_place = place(all, &text(id)) != Place::Nowhere;
@@ -216,18 +219,25 @@ fn interrupted(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     let (kvm, id) = (&all["kvm"], &device["id"]);
     let (end, a_while) = (&kvm["lastEnd"], 10 * 60);
     let is_new = end["at"].as_u64().is_some_and(|at| at + a_while > now);
-    if end["device"] != *id || !is_new || !is_on(device, "control") {
+    let why = end["why"].as_str()?;
+    // It is about this computer, which the other one controlled.
+    let word = match why.ends_with("_here") {
+        true => "be-controlled",
+        false => "control",
+    };
+    if end["device"] != *id || !is_new || !is_on(device, word) {
         return None;
     }
-    let (title, text) = match end["why"].as_str()? {
+    let (title, text) = match why {
         "lost" if !is_here(device) => (w::NO_ANSWER, w::NO_ANSWER_WHY),
         // All others are about a computer that is there.
         _ if !is_here(device) => return None,
         "lost" => (w::CAME_BACK, w::CAME_BACK_WHY),
         // It did not even begin, or the files stayed here.
-        why @ ("password_field" | "too_many" | "is_folder" | "cannot_read" | "peer_refused"
+        "password_field" | "too_many" | "is_folder" | "cannot_read" | "peer_refused"
         | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end" | "drag_slow"
-        | "drag_needs_control" | "drag_off") => w::why(why)?,
+        | "drag_needs_control" | "drag_off" | "raised" | "locked" | "remote" | "not_now"
+        | "raised_here" | "remote_here" => w::why(why)?,
         // Such as a locked screen, which everybody knows.
         _ => return None,
     };
@@ -733,6 +743,38 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_may_be_invisible_over_there() {
+        let mut all = all();
+        (all["kvm"]["state"], all["kvm"]["device"]) = (json!("driving"), json!("mac"));
+        all["kvm"]["noMouse"] = json!(true);
+        assert_eq!(wrong(&all).0, w::NO_MOUSE);
+        all["kvm"]["device"] = json!("another");
+        assert_eq!(wrong(&all).0, "", "it is not about this one");
+        all["kvm"]["device"] = json!("mac");
+        all["kvm"]["noMouse"] = json!(false);
+        assert_eq!(wrong(&all).0, "");
+    }
+
+    #[test]
+    fn this_computer_could_not_be_controlled() {
+        let mut all = all();
+        for (why, on, title) in [
+            ("raised_here", "off", ""),
+            (
+                "raised_here",
+                "on",
+                "An administrator's program was in front",
+            ),
+            ("remote_here", "on", "This computer was used from far away"),
+            ("locked_here", "on", ""),
+        ] {
+            mac(&mut all)["features"]["kvm-receive"] = json!(on);
+            all["kvm"]["lastEnd"] = json!({ "why": why, "device": "mac", "at": NOW });
+            assert_eq!(wrong(&all).0, title, "{why} {on}");
+        }
+    }
+
+    #[test]
     fn driven_by_the_other_one() {
         let mut all = all();
         (all["kvm"]["state"], all["kvm"]["device"]) = (json!("driven"), json!("mac"));
@@ -956,6 +998,10 @@ mod tests {
             "peer_refused",
             "drag_no_file",
             "drag_cross_key",
+            "raised",
+            "locked",
+            "remote",
+            "not_now",
         ] {
             all["kvm"]["lastEnd"] = json!({ "why": why, "device": "mac", "at": NOW });
             assert_eq!(wrong(&all).0, w::why(why).expect("known").0);
