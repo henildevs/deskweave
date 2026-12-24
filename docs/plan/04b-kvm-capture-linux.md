@@ -300,7 +300,11 @@ Added later (issue 119). While driven, `Begin` gave the input back at once, so t
   key after a touch was lost in 39 or 40 of 40 tries, and a key that was let go during a push here hung in 10 to 21 of 40. Now 0.
 - GNOME may have taken the input a moment before we know it. Then the key comes to us, and `Captured::Swallowed` sends it home once
   more. A second release alone does nothing there, so the opposite goes first, while the input is still ours.
-- **What remains:** motion of that moment is lost, a few pixels. With the library (KDE, sway) nothing says when the input is home, so
+  This is for a key that comes within 250 ms of something that was injected, also when control has just ended: a key that the other
+  computer still held while its pointer went back through the edge hung in 12 of 12 tries, now 0. A key later than that is from
+  a hand here, which gets the input back with its first key, as at home.
+- **What remains:** motion of that moment is lost, a few pixels. If a hand here pushes without a pause while somebody types over there, and the computer is fully busy,
+  letters can get lost or come twice (7 to 15 places in 90 letters; not when it is calm). With the library (KDE, sway) nothing says when the input is home, so
   there the first motion or key can still get lost, and a key can hang until it is pressed again.
 - When it crosses, the session ends first (`return`), and only then `enter` goes out, if the edge leads to a computer that may be
   controlled. Both packets are old, so the other computer needs no new version. For a second it cannot come in again.

@@ -2292,6 +2292,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_waits_is_swapped_like_the_rest() {
+        let mut h = Home::driven_from("left").await;
+        h.rig.mgr.swap_control = true;
+        h.capture.is_away.set(true);
+        h.peer_types(3, 29, true).await;
+        h.capture.is_away.set(false);
+        h.captured(Captured::Home).await;
+        let (code, pressed) = (125, true);
+        assert_eq!(h.rig.rec.take(), [InjectOp::Key { code, pressed }]);
+    }
+
+    #[tokio::test]
     async fn what_waits_is_not_for_the_next_backend() {
         let mut h = Home::driven_from("left").await;
         h.capture.is_away.set(true);
