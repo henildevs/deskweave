@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::SeqCst;
 
 use png::{ColorType, Decoder};
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CBM_INIT, CreateDIBitmap, DIB_RGB_COLORS, GetDC, ReleaseDC,
@@ -17,6 +18,7 @@ use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -567,11 +569,42 @@ fn give_a_number(format: u32, number: usize) {
     }
 }
 
+/// Which of its two kinds of heap Windows has given to the daemon. No call tells that of another process, so this looks
+/// at the places where debuggers find it, too.
+fn heap(daemon: &DaemonGuard) -> &'static str {
+    let process = daemon.child.as_ref().expect("a daemon").as_raw_handle();
+    let read = |from: usize| {
+        let mut number = 0_usize;
+        let (from, to) = (std::ptr::without_provenance(from), (&raw mut number).cast());
+        // SAFETY: The process is ours, `number` has this size, and Windows checks where it comes from.
+        assert_ne!(
+            unsafe { ReadProcessMemory(process, from, to, 8, null_mut()) },
+            0
+        );
+        number
+    };
+    // The second of these numbers is where Windows keeps what it knows of the process.
+    let mut facts = [0_usize; 6];
+    // SAFETY: The process is ours, and `facts` has this size.
+    let answer = unsafe {
+        let (to, size) = (facts.as_mut_ptr().cast(), size_of_val(&facts) as u32);
+        NtQueryInformationProcess(process, ProcessBasicInformation, to, size, null_mut())
+    };
+    assert_eq!(answer, 0);
+    match read(read(facts[1] + 0x30) + 0x10) as u32 {
+        0xddee_ddee => "segment",
+        0xffee_ffee => "older",
+        other => panic!("no kind that we know: {other:x}"),
+    }
+}
+
 #[test]
 fn what_other_programs_do_to_it_does_not_end_the_daemon() {
     let Some(test) = Test::start("what_other_programs_do_to_it") else {
         return;
     };
+    // `windows-tests.ps1` looks for this line.
+    println!("heap of the daemon: {}", heap(&test.daemon));
     // In place of memory, a number: an address that every program can read, one that looks like memory that can be
     // moved, some that nobody can read, and one in a library that lies at the same place in all programs.
     // SAFETY: The name ends with a zero.
