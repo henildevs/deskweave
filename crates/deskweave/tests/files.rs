@@ -339,7 +339,10 @@ impl Device<'_> {
 
     fn accept_as(&self, cert: CertificateDer<'static>, key: PrivateKeyDer<'static>) -> Tls {
         let tls = ServerConnection::new(raw_server_cfg(cert, key)).expect("tls");
-        let mut stream = StreamOwned::new(tls, self.accept_tcp());
+        Self::shake_hands(StreamOwned::new(tls, self.accept_tcp()))
+    }
+
+    fn shake_hands(mut stream: Tls) -> Tls {
         while stream.conn.is_handshaking() {
             if stream.conn.complete_io(&mut stream.sock).is_err() {
                 break; // the computer refused it
@@ -356,6 +359,24 @@ impl Device<'_> {
             let newest = self.computer.daemon.ipc_call("files-text", Map::new());
             newest.result.is_some_and(|r| r["text"] == "sync")
         });
+    }
+
+    /// The link ends, as after sleep.
+    fn hang_up(&mut self) {
+        self.peer.hang_up();
+        wait_until("the link ends", || {
+            let device = self.computer.daemon.find_device(&self.peer.id);
+            device.is_some_and(|d| d["connected"] == false)
+        });
+    }
+
+    /// Of three files. `again`: it was announced on an older link, too.
+    fn offer(&self, id: i64, name: &str, size: i64, again: bool) {
+        let body = json!({ "filename": name, "numberOfFiles": 3, "again": again });
+        let mut packet = Packet::new(packet::TYPE_SHARE, body.as_object().cloned().expect("map"));
+        packet.id = id;
+        packet.with_payload_info(Some(size.unsigned_abs()), self.port);
+        self.peer.send(&packet);
     }
 
     fn is_not_called(&self) -> bool {
@@ -1572,7 +1593,7 @@ fn a_file_that_changes_is_never_wrong_and_complete() {
 
 #[test]
 fn a_transfer_can_be_stopped_from_both_sides() {
-    let computer = Computer::sending(&[]);
+    let computer = Computer::sending(&[("DESKWEAVE_FILES_LINK_WAIT_MS", "1000")]);
     let mut phone = computer.device(0);
     let id = phone.peer.id.clone();
     let (long, small) = (computer.long_file(), computer.file("small", b"small"));
@@ -1635,8 +1656,176 @@ fn a_transfer_can_be_stopped_from_both_sides() {
     });
     let (content, ended) = stream.rest();
     assert!(ended && content.len() as u64 == LONG - 1000, "it goes on");
+    let start = Instant::now();
     let error = computer.wait_for_failure(transfer);
     assert_eq!(error, "'small': device is not connected");
+    assert!(start.elapsed() > Duration::from_millis(900), "too early");
+}
+
+#[test]
+fn files_behind_a_break_of_the_link_are_sent() {
+    let computer = Computer::sending(&[]);
+    let mut phone = computer.device(0);
+    let id = phone.peer.id.clone();
+    let paths = ["a", "b", "c"].map(|name| computer.file(name, name.as_bytes()));
+    let paths = paths.each_ref().map(String::as_str);
+    // While the first one is fetched, the link ends.
+    let until_the_second = |phone: &mut Device| {
+        let known = phone.shares().len();
+        let transfer = computer.send(&id, &paths);
+        let mut stream = phone.fetch(&phone.share_number(known));
+        phone.hang_up();
+        assert!(stream.rest() == (b"a".to_vec(), true));
+        wait_until("the second file", || {
+            computer.transfer(transfer)["name"] == "b"
+        });
+        transfer
+    };
+
+    let transfer = until_the_second(&mut phone);
+    phone.peer.connect_again(&computer.daemon);
+    // The device never hears of this one.
+    let lost = phone.share_number(0);
+    assert_eq!(
+        (&lost.body["filename"], lost.body.get("again")),
+        (&json!("b"), None)
+    );
+    // Twice, as when two calls cross.
+    for _ in 0..2 {
+        phone.hang_up();
+        phone.peer.connect_again(&computer.daemon);
+        let share = phone.share_number(0);
+        assert_eq!(share.body["again"], true);
+        assert_eq!(
+            (share.id, share.payload_port(), share.payload_size),
+            (lost.id, lost.payload_port(), lost.payload_size)
+        );
+    }
+    assert!(phone.fetch(&phone.share_number(0)).rest() == (b"b".to_vec(), true));
+    let last = phone.share_number(1);
+    assert_eq!(
+        (&last.body["filename"], last.body.get("again")),
+        (&json!("c"), None)
+    );
+    assert!(phone.fetch(&last).rest() == (b"c".to_vec(), true));
+    wait_until("the end", || computer.transfer(transfer)["state"] == "done");
+    assert_eq!(computer.transfer(transfer)["filesDone"], 3);
+
+    // It can be stopped while it waits.
+    let transfer = until_the_second(&mut phone);
+    computer.cli(&["files", "cancel", &transfer.to_string()]);
+    assert_eq!(computer.transfer(transfer)["state"], "cancelled");
+    phone.peer.connect_again(&computer.daemon);
+    phone.sync();
+    assert!(phone.shares().is_empty());
+
+    // Nobody waits for a device that was removed.
+    let transfer = until_the_second(&mut phone);
+    let start = Instant::now();
+    computer.cli(&["unpair", &id]);
+    wait_until("the end", || {
+        computer.transfer(transfer)["state"] != "running"
+    });
+    assert!(start.elapsed() < Duration::from_secs(6), "it waited");
+}
+
+#[test]
+fn a_file_that_is_announced_again_arrives_once() {
+    // Slow, so that a file is still saved when the next one is announced.
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "200")]);
+    let mut phone = computer.device(0);
+    phone.offer(1, "a", 1, false);
+    finish(phone.accept(), b"1");
+    phone.offer(2, "x", 5, false);
+    // The computer is just connecting when the link is replaced.
+    let call = phone.accept_tcp();
+    phone.hang_up();
+    phone.peer.connect_again(&computer.daemon);
+    phone.offer(2, "x", 5, true);
+    phone.sync();
+    let config = raw_server_cfg(phone.peer.cert_der.clone(), phone.peer.key_der.clone_key());
+    let tls = ServerConnection::new(config).expect("tls");
+    finish(Device::shake_hands(StreamOwned::new(tls, call)), b"first");
+    // This was late. And from another folder comes one with the same name and size, whose first news was lost.
+    phone.offer(2, "x", 5, true);
+    phone.offer(3, "x", 5, true);
+    finish(phone.accept(), b"other");
+    wait_until("all files", || computer.names() == ["a", "x", "x (2)"]);
+    assert_eq!(computer.content("x"), b"first");
+    assert_eq!(computer.content("x (2)"), b"other");
+    let done = computer.transfers();
+    let done: Vec<_> = done.iter().filter(|t| t["kind"] == "file").collect();
+    assert_eq!(done.len(), 1);
+    wait_until("the end", || computer.transfer(1)["state"] == "done");
+    phone.offer(3, "x", 5, true);
+    assert!(phone.is_not_called());
+}
+
+/// The sender was away when the computer called it.
+#[test]
+fn a_file_that_could_not_be_fetched_can_come_again() {
+    let computer = Computer::start(&[]);
+    let mut phone = computer.device(0);
+    phone.port -= 4; // nobody is there
+    phone.offer(7, "a", 1, false);
+    let error = computer.wait_for("failed")["error"].to_string();
+    assert!(error.contains("could not connect"), "{error}");
+    phone.listener = TcpListener::bind((Ipv4Addr::LOCALHOST, phone.port)).expect("bind");
+    phone.listener.set_nonblocking(true).expect("nonblocking");
+    phone.offer(7, "a", 1, true);
+    finish(phone.accept(), b"1");
+    wait_until("the file", || computer.names() == ["a"]);
+}
+
+#[test]
+fn files_that_wait_here_outlive_a_break_of_the_link() {
+    let wait = Duration::from_secs(3);
+    let computer = Computer::start(&[("DESKWEAVE_FILES_LINK_WAIT_MS", "3000")]);
+    let mut phone = computer.device(0);
+    let files = |state| {
+        let transfers = computer.transfers().into_iter();
+        transfers.filter(|t| t["state"] == state).count()
+    };
+    // All are announced at once, as a phone does it. The link ends while the first one comes.
+    let until_the_second = |phone: &mut Device| {
+        let names = ["a", "b", "c", "d"];
+        names.iter().for_each(|name| phone.announce_of(4, name, 1));
+        let first = phone.accept();
+        phone.hang_up();
+        finish(first, b"1");
+        wait_until("the second file", || computer.transfers()[0]["name"] == "b");
+        Instant::now()
+    };
+
+    until_the_second(&mut phone);
+    phone.peer.connect_again(&computer.daemon);
+    for _ in 0..3 {
+        finish(phone.accept(), b"1");
+    }
+    wait_until("the end", || files("done") == 1);
+    assert_eq!(computer.names(), ["a", "b", "c", "d"]);
+
+    // It stays away. Only the second one waits for it.
+    let start = until_the_second(&mut phone);
+    wait_until("the end", || files("failed") == 3);
+    let took = start.elapsed();
+    assert!(took > wait * 9 / 10 && took < wait * 2, "{took:?}");
+    let error = &computer.transfers()[0]["error"];
+    assert_eq!(error, "the device is not connected");
+    while phone.listener.accept().is_ok() {} // the call for the second one
+
+    phone.peer.connect_again(&computer.daemon);
+    until_the_second(&mut phone);
+    let names = computer.names();
+    computer.cli(&[
+        "files",
+        "cancel",
+        &computer.transfers()[0]["id"].to_string(),
+    ]);
+    assert_eq!(files("cancelled"), 1);
+    phone.peer.connect_again(&computer.daemon);
+    phone.sync();
+    assert_eq!(computer.names(), names);
 }
 
 #[test]
@@ -1864,6 +2053,68 @@ fn two_computers_send_to_each_other() {
         scope.spawn(|| exchange(&a, &b, 20_000_000));
         scope.spawn(|| exchange(&b, &a, 30_000_000));
     });
+}
+
+/// Their link ends again and again, and comes back by itself.
+#[test]
+fn all_files_arrive_although_the_link_breaks() {
+    let slow = [("DESKWEAVE_DISK_DELAY_MS", "60")];
+    let [a, b] = two_different_computers(&[], &slow);
+    let files = |daemon: &DaemonGuard| {
+        let answer = daemon.ipc_call("files", Map::new()).result.expect("files");
+        let transfers = answer["transfers"].as_array().expect("transfers");
+        let files = transfers.iter().filter(|t| t["kind"] == "file");
+        files.cloned().collect::<Vec<_>>()
+    };
+    // Each name is there twice, with another content of the same size.
+    let paths: Vec<_> = (0..24)
+        .map(|n| {
+            let folder = a.tmp.path().join(format!("{}", n % 2));
+            fs::create_dir_all(&folder).expect("mkdir");
+            let path = folder.join(format!("{:02}", n / 2));
+            fs::write(&path, format!("{n:02}")).expect("write");
+            path.to_str().expect("utf-8").to_owned()
+        })
+        .collect();
+    let args = json!({ "id": b.device_id, "paths": paths });
+    assert!(
+        a.ipc_call("send", args.as_object().cloned().expect("map"))
+            .ok
+    );
+    wait_until("the first file", || {
+        files(&b).first().is_some_and(|t| t["filesDone"] != 0)
+    });
+    let mut breaks = 0;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while files(&a)[0]["state"] == "running" {
+        assert!(Instant::now() < deadline, "{:?}", files(&a));
+        // From both sides.
+        let (one, other) = [(&a, &b), (&b, &a)][breaks % 2];
+        let verb = ["allow", "deny"][breaks / 2 % 2];
+        one.choose(verb, &other.device_id, &["control"]);
+        breaks += 1;
+        thread::sleep(Duration::from_millis(100 * (breaks as u64 % 7)));
+    }
+    assert!(breaks > 3, "too fast: {breaks}");
+    wait_until("the end", || {
+        files(&b).iter().all(|t| t["state"] != "running")
+    });
+    for (name, transfers) in [("a", files(&a)), ("b", files(&b))] {
+        assert_eq!(transfers.len(), 1, "{name}: {transfers:?}");
+        assert_eq!(transfers[0]["state"], "done", "{name}: {transfers:?}");
+        assert_eq!(transfers[0]["filesDone"], 24);
+    }
+    let downloads = b.tmp.path().join("Downloads");
+    assert_eq!(names_in(&downloads).len(), 24);
+    for n in 0..12 {
+        for (name, content) in [
+            (format!("{n:02}"), 2 * n),
+            (format!("{n:02} (2)"), 2 * n + 1),
+        ] {
+            let there = fs::read_to_string(downloads.join(&name)).expect("read");
+            assert_eq!(there, format!("{content:02}"), "{name}");
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

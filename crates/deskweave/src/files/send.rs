@@ -256,9 +256,13 @@ impl Files {
         let mut buffer = Vec::with_capacity(BUFFER_BYTES);
         let mut items = items.into_iter();
         let mut next = open_next(&mut items, guard).await;
+        let mut is_first = true;
         while let Some((item, content)) = next {
             self.now_at(id, item.name());
             let content = content.map_err(cannot_read)?;
+            if !std::mem::take(&mut is_first) {
+                self.wait_for_link(device).await;
+            }
             let mut packet = match item.folder {
                 None => share_packet(json!({ "filename": item.name() })),
                 Some((entries, bytes)) => {
@@ -375,7 +379,11 @@ impl Files {
             Content::File(file) => Some(file.size),
             Content::Folder(_) => None,
         };
-        let accept = payload::accept_peer(server_cfg, &self.limits, to, packet, size);
+        let new_link = async |old: &OfferTarget| {
+            let is_new = |to: &OfferTarget| !to.tx.same_channel(&old.tx);
+            self.when(|| target().ok().filter(is_new)).await
+        };
+        let accept = payload::accept_peer(server_cfg, &self.limits, to, packet, size, new_link);
         let mut stream = accept.await.map_err(|e| match (e, target()) {
             (PayloadError::Timeout, Err(refusal)) => gone(refusal),
             (PayloadError::Timeout, Ok(_)) => {

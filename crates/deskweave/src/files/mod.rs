@@ -61,6 +61,9 @@ const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_URL_BYTES: usize = 8 * 1024;
 /// A batch ends when its next file does not come for this long.
 const BATCH_GAP: Duration = Duration::from_secs(10);
+/// So long the next file of a batch waits for a device whose link has ended. After sleep it is back in about 2 s.
+/// Shorter than `BATCH_GAP`, or the batch ends on the other side.
+const LINK_WAIT: Duration = Duration::from_secs(8);
 /// How long a device may take nothing while a folder is sent, and until it has saved it. A slow stick
 /// there needs long for many small files, and until then nothing more fits into the connection.
 const FOLDER_WAIT: Duration = Duration::from_secs(5 * 60);
@@ -103,6 +106,8 @@ type Connection = Task<Result<TlsStream<TcpStream>, PayloadError>>;
 
 /// An announced file or folder that waits for its turn.
 struct Entry {
+    /// That of its packet.
+    id: i64,
     transfer: u64,
     name: String,
     /// `None`: unknown, always so for a folder.
@@ -115,6 +120,9 @@ struct Entry {
     /// Only the first waiting entry with content has one.
     connection: Option<Connection>,
 }
+
+/// What tells an announced file from all others: the number of its packet, port, name and size.
+type Offer = (i64, Option<u16>, String, Option<u64>);
 
 struct Device {
     waiting: VecDeque<Entry>,
@@ -257,6 +265,8 @@ struct State {
     transfers: VecDeque<Transfer>,
     /// Those that send to us now.
     devices: HashMap<String, Device>,
+    /// The last one of each device, unless we could not fetch it. It may be announced again.
+    last_offers: HashMap<String, Offer>,
     changes: Changes,
 }
 
@@ -494,6 +504,7 @@ pub struct Files {
     limits: PayloadLimits,
     batch_gap: Duration,
     folder_wait: Duration,
+    link_wait: Duration,
     folder: RefCell<String>,
     state: RefCell<State>,
     /// So that a watcher hears of a batch that ends because its next file does not come.
@@ -509,11 +520,13 @@ pub struct Files {
 impl Files {
     pub fn start(cfg: FilesConfig, limits: PayloadLimits, ctx: &Rc<LinkContext>) -> Rc<Self> {
         let (mut batch_gap, mut folder_wait) = (BATCH_GAP, FOLDER_WAIT);
+        let mut link_wait = LINK_WAIT;
         if ctx.test_mode {
             disk::Fake::install_from_env();
             for (name, time) in [
                 ("DESKWEAVE_FILES_BATCH_GAP_MS", &mut batch_gap),
                 ("DESKWEAVE_FILES_FOLDER_WAIT_MS", &mut folder_wait),
+                ("DESKWEAVE_FILES_LINK_WAIT_MS", &mut link_wait),
             ] {
                 let ms = std::env::var(name).ok().and_then(|ms| ms.parse().ok());
                 *time = ms.map_or(*time, Duration::from_millis);
@@ -524,6 +537,7 @@ impl Files {
             limits,
             batch_gap,
             folder_wait,
+            link_wait,
             folder: RefCell::new(cfg.folder),
             state: RefCell::new(State {
                 changes: ctx.registry.borrow().changes.clone(),
@@ -658,6 +672,7 @@ impl Files {
             state.transfers.shrink_to_fit();
             if direction == In {
                 state.devices = HashMap::new();
+                state.last_offers = HashMap::new();
             }
         }
         drop(running.guard);
@@ -772,8 +787,21 @@ impl Files {
         let Some(guard) = self.guard(In) else {
             return;
         };
+        let is_folder = packet.packet_type == packet::TYPE_FOLDER;
+        let name = packet.body_str(if is_folder { "name" } else { "filename" });
+        let name = name.map(|name| name::clean_name(name, false));
+        let name = name.unwrap_or_else(|| packet::now_millis().to_string());
+        let size = announced_size(packet).filter(|_| !is_folder);
+        let port = payload::port_in_range(packet, &self.limits).ok();
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
+        // The link was replaced, and the sender cannot know that we have it.
+        let offer = (packet.id, port, name.clone(), size);
+        let is_known = packet.id != 0 && state.last_offers.get(device) == Some(&offer);
+        if is_known && packet.body_bool("again") == Some(true) {
+            debug!("files: {device} announced a file again");
+            return;
+        }
         let waiting = state.devices.get(device).map_or(0, |d| d.waiting.len());
         if waiting >= MAX_WAITING {
             warn!("files: too many files wait from {device}; one is left out");
@@ -783,9 +811,7 @@ impl Files {
             return;
         }
         let number = |key| u64::try_from(packet.body_i64(key).unwrap_or(0)).unwrap_or(0);
-        let is_folder = packet.packet_type == packet::TYPE_FOLDER;
         let folder = is_folder.then(|| (number("entries"), number("bytes")));
-        let size = announced_size(packet).filter(|_| !is_folder);
         let transfer = match state.open_batch(device) {
             Some((id, _)) => id,
             None => {
@@ -802,14 +828,14 @@ impl Files {
         if let Some(batch) = state.batch(transfer) {
             batch.waiting += 1;
         }
-        let name = packet.body_str(if is_folder { "name" } else { "filename" });
-        let name = name.map(|name| name::clean_name(name, false));
+        state.last_offers.insert(device.to_owned(), offer);
         let entry = Entry {
+            id: packet.id,
             transfer,
-            name: name.unwrap_or_else(|| packet::now_millis().to_string()),
+            name,
             size,
             folder,
-            port: payload::port_in_range(packet, &self.limits).ok(),
+            port,
             peer_ip,
             modified: modified_time(packet),
             connection: None,
@@ -888,18 +914,76 @@ impl Files {
         Some(entry)
     }
 
-    async fn receive(
+    /// Waits until this finds something. Each change can bring it.
+    async fn when<T>(&self, find: impl Fn() -> Option<T>) -> T {
+        let mut changes = self.ctx.registry.borrow().changes.subscribe();
+        loop {
+            if let Some(found) = find() {
+                return found;
+            }
+            let _ = changes.changed().await; // the registry lives as long as we do
+        }
+    }
+
+    /// After a short break the link comes back. Not to a device that was removed.
+    async fn wait_for_link(&self, device: &str) {
+        let is_over = || {
+            let registry = self.ctx.registry.borrow();
+            let device = registry.devices.get(device);
+            (device.is_none_or(|d| d.link.is_some() || !d.paired)).then_some(())
+        };
+        let _ = tokio::time::timeout(self.link_wait, self.when(is_over)).await;
+    }
+
+    /// The connection for this file, `None` for an empty one.
+    async fn connect(
         &self,
         device: &str,
-        entry: Entry,
-        guard: &mpsc::Sender<()>,
-    ) -> Result<Received, Reason> {
+        entry: &mut Entry,
+    ) -> Result<Option<TlsStream<TcpStream>>, Reason> {
+        // Only a file behind another one waits. When that is in vain, those behind it begin a new batch, so
+        // that not each of them waits.
+        let batch_goes_on = |b: &mut Batch| b.files_done > 0;
+        let goes_on = (self.state.borrow_mut().batch(entry.transfer)).is_some_and(batch_goes_on);
+        if goes_on {
+            self.wait_for_link(device).await;
+        }
         if !self.ctx.registry.borrow().has_link(device) {
             return Err(Reason::new("broken_off", "the device is not connected"));
         }
+        if entry.size == Some(0) {
+            return Ok(None);
+        }
+        let mut connection = entry.connection.take().ok_or("no usable port")?;
+        let connected = tokio::time::timeout(HANDSHAKE_TIMEOUT, &mut connection.0).await;
+        let connected = connected.unwrap_or(Ok(Err(PayloadError::NoAnswer)));
+        match connected.map_err(|e| e.to_string())? {
+            Ok(stream) => Ok(Some(stream)),
+            Err(PayloadError::NoAnswer) => {
+                let msg = "could not connect to fetch the file. A firewall on the sending computer \
+                           may block deskweaved.";
+                Err(Reason::new("no_answer", msg))
+            }
+            Err(e) => Err(Reason::new("broken_off", e.to_string())),
+        }
+    }
+
+    async fn receive(
+        &self,
+        device: &str,
+        mut entry: Entry,
+        guard: &mpsc::Sender<()>,
+    ) -> Result<Received, Reason> {
+        let connected = self.connect(device, &mut entry).await;
+        if connected.is_err() {
+            // If it is announced again, that is a new try.
+            let offers = &mut self.state.borrow_mut().last_offers;
+            offers.retain(|from, offer| from != device || offer.0 != entry.id);
+        }
+        let stream = connected?;
         let (name, modified) = (entry.name, entry.modified);
         let chosen = self.folder.borrow().clone();
-        if entry.size == Some(0) {
+        let Some(mut stream) = stream else {
             let job = move || disk::create_empty(&disk::folder(&chosen)?, &name, modified);
             let path = disk::run(Some(guard.clone()), job).await;
             return Ok(Received {
@@ -908,19 +992,6 @@ impl Files {
                 size_unknown: false,
                 is_folder: false,
             });
-        }
-
-        let mut connection = entry.connection.ok_or("no usable port")?;
-        let connected = tokio::time::timeout(HANDSHAKE_TIMEOUT, &mut connection.0).await;
-        let connected = connected.unwrap_or(Ok(Err(PayloadError::NoAnswer)));
-        let mut stream = match connected.map_err(|e| e.to_string())? {
-            Ok(stream) => stream,
-            Err(PayloadError::NoAnswer) => {
-                let msg = "could not connect to fetch the file. A firewall on the sending computer \
-                           may block deskweaved.";
-                return Err(Reason::new("no_answer", msg));
-            }
-            Err(e) => return Err(Reason::new("broken_off", e.to_string())),
         };
         // Only now: a sender whose connection closes stops at once, one without waits.
         if entry.size.is_some_and(|size| size > MAX_FILE_BYTES) {

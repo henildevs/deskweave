@@ -34,7 +34,7 @@ Commands:
        The words, for this computer's side:
          clipboard      share copied text and images, both ways
          files          send it files, folders and links, and receive them
-         drag           send it files by dragging them over the edge (from a Mac)
+         drag           send it files by dragging them over the edge (from a Mac, or Linux with GNOME)
          control        use this mouse and keyboard on it
          be-controlled  let it control the mouse and keyboard here
   deny <device> <word>...           Take it away

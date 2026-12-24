@@ -230,12 +230,16 @@ fn bind_payload_listener(limits: &PayloadLimits) -> Result<(TcpListener, u16), P
 /// `1739..=1764`), sends the packet with `payloadSize` and `payloadTransferInfo.port` on the link,
 /// and accepts one connection from `target.peer_ip` within `limits.timeout`. The stream is returned
 /// only after the client certificate matched `target.cert_der` byte for byte.
+///
+/// `new_link` waits until the device has another link than this one. The packet may be lost with the old one,
+/// so it goes out again over the new one, for the same port: the device may be connecting to it already.
 pub(crate) async fn accept_peer(
     server_cfg: Arc<ServerConfig>,
     limits: &PayloadLimits,
-    target: OfferTarget,
+    mut target: OfferTarget,
     mut packet: Packet,
     size: Option<u64>,
+    mut new_link: impl AsyncFnMut(&OfferTarget) -> OfferTarget,
 ) -> Result<server::TlsStream<TcpStream>, PayloadError> {
     let (listener, port) = match bind_payload_listener(limits) {
         Ok(v) => v,
@@ -249,17 +253,27 @@ pub(crate) async fn accept_peer(
     };
 
     packet.with_payload_info(size, port);
-    if target.tx.send(LinkMsg::Send(packet)).is_err() {
+    if target.tx.send(LinkMsg::Send(packet.clone())).is_err() {
         debug!("payload: link closed before sending offer on port {port}");
         return Err(PayloadError::LinkClosed);
     }
 
-    let expected_ip = target.peer_ip.to_canonical();
+    let first_ip = target.peer_ip.to_canonical();
     let stream = match tokio::time::timeout(limits.timeout, async {
         loop {
-            let (stream, addr) = listener.accept().await?;
+            let (stream, addr) = tokio::select! {
+                biased; // whoever has connected needs no second packet
+                accepted = listener.accept() => accepted?,
+                new = new_link(&target) => {
+                    debug!("payload: a new link, offering port {port} again");
+                    (target.peer_ip, target.tx) = (new.peer_ip, new.tx);
+                    packet.body.insert("again".to_owned(), true.into());
+                    let _ = target.tx.send(LinkMsg::Send(packet.clone()));
+                    continue;
+                }
+            };
             let remote_ip = addr.ip().to_canonical();
-            if remote_ip == expected_ip {
+            if [first_ip, target.peer_ip.to_canonical()].contains(&remote_ip) {
                 return Ok::<TcpStream, std::io::Error>(stream);
             }
             debug!("payload: closing connection from unexpected IP {remote_ip} on port {port}");
@@ -322,7 +336,9 @@ pub async fn offer(
         return Err(PayloadError::TooManyOffers);
     };
     let (limits, size) = (&state.limits, bytes.len() as u64);
-    let mut tls_stream = accept_peer(server_cfg, limits, target, packet, Some(size)).await?;
+    let no_other = async |_: &OfferTarget| std::future::pending().await;
+    let accept = accept_peer(server_cfg, limits, target, packet, Some(size), no_other);
+    let mut tls_stream = accept.await?;
 
     match tokio::time::timeout(limits.timeout, async {
         tls_stream.write_all(&bytes).await?;
@@ -464,6 +480,59 @@ mod tests {
             p.payload_transfer_info = Some(info);
         }
         p
+    }
+
+    /// The device comes back from another address, or had connected from the first one already.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_new_link_gets_the_same_offer_and_lets_its_address_in() {
+        let (_, key, cert, _) = crate::identity::generate_self_signed().expect("identity");
+        let cert = crate::identity::parse_cert_pem(&cert).expect("cert");
+        let key = || crate::identity::parse_key_pem(&key).expect("key");
+        let server = tls::build_server_config(cert.clone(), key()).expect("server");
+        let client = tls::build_client_config(cert.clone(), key()).expect("client");
+        let here = IpAddr::from([127, 0, 0, 1]);
+        let elsewhere = IpAddr::from([127, 0, 0, 9]);
+        let limits = PayloadLimits {
+            port_min: 1024,
+            port_max: u16::MAX,
+            timeout: Duration::from_secs(5),
+        };
+        for (first, second, gets_it) in [
+            (elsewhere, here, true),
+            (here, elsewhere, true),
+            (elsewhere, elsewhere, false),
+        ] {
+            let (tx, mut old) = tokio::sync::mpsc::unbounded_channel();
+            let (new_tx, mut new) = tokio::sync::mpsc::unbounded_channel();
+            let target = |peer_ip, tx| OfferTarget {
+                peer_ip,
+                cert_der: cert.to_vec(),
+                tx,
+            };
+            let mut second = Some(target(second, new_tx));
+            let new_link = async |_: &OfferTarget| match second.take() {
+                Some(target) => target,
+                None => std::future::pending().await,
+            };
+            let packet = pkt_with(None, None);
+            let to = target(first, tx);
+            let accept = accept_peer(Arc::clone(&server), &limits, to, packet, Some(1), new_link);
+            let fetch = async {
+                let Some(LinkMsg::Send(again)) = new.recv().await else {
+                    panic!("no second packet");
+                };
+                let port = again.payload_port().expect("a port");
+                let stream = dial(Arc::clone(&client), here, port, &cert, HANDSHAKE_TIMEOUT).await;
+                (again, stream.is_ok())
+            };
+            let (accepted, (mut again, fetched)) = tokio::join!(accept, fetch);
+            assert_eq!((accepted.is_ok(), fetched), (gets_it, gets_it));
+            assert_eq!(again.body.remove("again"), Some(true.into()));
+            let Ok(LinkMsg::Send(before)) = old.try_recv() else {
+                panic!("no first packet");
+            };
+            assert_eq!(before, again);
+        }
     }
 
     #[test]
