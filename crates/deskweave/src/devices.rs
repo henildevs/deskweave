@@ -572,8 +572,8 @@ impl Registry {
         Some((link_id, is_paired))
     }
 
-    /// Before [`Self::remove_link`], if the other side ended this link.
-    pub fn link_ended_there(&self, device_id: &str, link_id: u64) {
+    /// Before [`Self::remove_link`], if it was not we who ended this link.
+    pub fn link_lost(&self, device_id: &str, link_id: u64) {
         let device = self.devices.get(device_id);
         // Its yes to us can come before a change there, and ours after it.
         let device = device.filter(|d| d.paired || d.pairing.state() == PairState::AcceptedByPeer);

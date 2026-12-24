@@ -167,6 +167,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   KDE Connect's settings: first probe after 30 s idle, then every 10 s, drop after 3 failed
   probes, plus `TCP_USER_TIMEOUT` 60 s on Linux. This follows TwinDesk's quiet links
   (`shared/quiet.js`).
+  When we did not end the link of a paired device ourselves, we call this one device after about 2, 14 and 74 s, until it
+  is back (`LOST_CALLS`). The other side can believe in the dead link for a minute, and does not listen before.
 - **Lazy features.** Every feature except mDNS and the icon is off on a new install (without mDNS,
   computers do not find each other on networks that filter broadcasts; without the icon, a closed
   window would leave nothing to see). A feature runs only if at least one

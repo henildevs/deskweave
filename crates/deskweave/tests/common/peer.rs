@@ -268,6 +268,8 @@ pub struct RawLinkPeer {
     pub lists: Capabilities,
     /// The identity that the daemon sent.
     pub listed: Packet,
+    /// The connection below the encryption.
+    pub line: socket2::Socket,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -338,7 +340,8 @@ impl RawLinkPeer {
         let key_ret = key.clone_key();
 
         let (send_tx, mut send_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<(SocketAddr, Packet)>();
+        let (ready_tx, ready_rx) =
+            std::sync::mpsc::channel::<(SocketAddr, Packet, socket2::Socket)>();
         let packets = Arc::new(Mutex::new(Vec::new()));
         let received = Arc::clone(&packets);
 
@@ -352,6 +355,7 @@ impl RawLinkPeer {
                 let server_cfg = raw_server_cfg(cert, key);
                 let mut tcp = TcpStream::connect(addr).await.expect("tcp connect");
                 let from = tcp.local_addr().expect("address");
+                let below = socket2::SockRef::from(&tcp).try_clone().expect("line");
                 let plain = Packet::connection_identity(&id_owned, &name_owned, None);
                 tcp.write_all(&packet::encode(&plain))
                     .await
@@ -374,7 +378,7 @@ impl RawLinkPeer {
                 if !matches!(reader.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
                     return;
                 }
-                let _ = ready_tx.send((from, packet::decode(&line).expect("an identity")));
+                let _ = ready_tx.send((from, packet::decode(&line).expect("an identity"), below));
                 line.clear();
 
                 loop {
@@ -404,7 +408,7 @@ impl RawLinkPeer {
             });
         });
 
-        let (from, listed) = ready_rx.recv_timeout(Duration::from_secs(5)).ok()?;
+        let (from, listed, line) = ready_rx.recv_timeout(Duration::from_secs(5)).ok()?;
 
         let is_taken = daemon.takes_link(id, from, || send_tx.is_closed());
         is_taken.then(|| Self {
@@ -416,6 +420,7 @@ impl RawLinkPeer {
             name: name.to_owned(),
             lists,
             listed,
+            line,
             thread: Some(thread),
         })
     }

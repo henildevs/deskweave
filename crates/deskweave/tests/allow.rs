@@ -9,7 +9,7 @@
 mod common;
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write as _};
 use std::net::UdpSocket;
 use std::path::Path;
 use std::thread;
@@ -339,6 +339,40 @@ fn the_device_is_called_once_after_a_change() {
         cert,
     ));
     assert!(!hears(), "a stranger is not called");
+}
+
+/// The other side can believe in the dead link for a minute, and does not listen to us before. And a
+/// link can end without a word from there: here by an error, after sleep by a timeout.
+#[test]
+fn a_lost_device_is_called_more_than_once() {
+    let ear = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
+    ear.set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("timeout");
+    let d = DaemonGuard::start(DaemonOptions {
+        discovery_targets: ear.local_addr().expect("address").to_string(),
+        ..DaemonOptions::default()
+    });
+    let mut peer = RawLinkPeer::connect_and_pair(&d, ID, "One");
+    let hears = || ear.recv(&mut [0; 8192]).is_ok();
+    // What it says at its start is over when it is silent for this long.
+    while hears() {}
+    let lose = |peer: &mut RawLinkPeer| {
+        peer.line.write_all(&[0; 64]).expect("not TLS");
+        wait_until("the end of the link", || peer.is_closed());
+        assert!(hears(), "soon");
+    };
+    lose(&mut peer);
+    let start = Instant::now();
+    while !hears() {
+        assert!(start.elapsed() < Duration::from_secs(20), "only once");
+    }
+    peer.connect_again(&d);
+    lose(&mut peer);
+    peer.connect_again(&d);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(15) {
+        assert!(!hears(), "it is back");
+    }
 }
 
 /// Not the whole network: each phone that hears it would make a new link.

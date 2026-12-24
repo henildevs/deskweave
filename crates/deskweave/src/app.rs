@@ -295,12 +295,13 @@ async fn change_rights(
 
 /// Once after a change, here or there: the device gets a link with its new lists. A phone needs the
 /// wait: an earlier link would replace the old one there, and it would keep the old buttons.
+/// Returns whether there was a call.
 async fn link_again(
     app: Rc<AppState>,
     device: String,
     mut closed: Option<SocketAddr>,
     mut wait: Duration,
-) {
+) -> bool {
     loop {
         tokio::time::sleep(wait).await;
         let mut reg = app.link_ctx.registry.borrow_mut();
@@ -308,14 +309,14 @@ async fn link_again(
         let outdated = reg.close_outdated_link(&device);
         if outdated.is_none() {
             if reg.has_link(&device) {
-                return;
+                return false;
             }
             break;
         }
         (closed, wait) = (outdated, CALL_AGAIN_AFTER);
     }
     let Some(address) = closed else {
-        return;
+        return false;
     };
     // Only to this device: a phone calls back even if it is linked.
     let targets = match (&app.discovery_targets_override, address.ip().to_canonical()) {
@@ -323,6 +324,28 @@ async fn link_again(
         _ => current_targets(&app),
     };
     discovery::announce(&app.udp_socket, &app.link_ctx, app.tcp_port, &targets).await;
+    true
+}
+
+/// After sleep or a break in the network one side can believe in the dead link for a minute, and does
+/// not listen to the other. So there is one more call soon, and one after that minute. A device that
+/// is away for longer calls us when it is back.
+const LOST_CALLS: [Duration; 3] = [
+    // The other side announces itself, but maybe a firewall here stops that. Then only we can make
+    // the link, so we do the same a moment later.
+    CALL_AGAIN_AFTER.saturating_mul(2),
+    Duration::from_secs(12),
+    Duration::from_secs(60),
+];
+
+async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr) {
+    for wait in LOST_CALLS {
+        let is_called = link_again(Rc::clone(&app), device.clone(), Some(address), wait).await;
+        let is_paired = (app.link_ctx.registry.borrow().trust.get(&device)).is_some();
+        if !is_called || !is_paired {
+            return;
+        }
+    }
 }
 
 /// Until plan 05c one switch counted for all devices. Once, each device that has no choice of its
@@ -401,7 +424,7 @@ async fn after_emergency(app: &Rc<AppState>) {
 }
 
 /// What a device may do can also change by itself: the emergency keys, or a device is unpaired. Or it
-/// changes on the other side, and that ends the link.
+/// changes on the other side, and that ends the link. A link can also be lost.
 pub async fn follow_changes(app: Rc<AppState>) {
     let unpaired = Rc::clone(&app.link_ctx.registry.borrow().unpaired);
     let (ended_tx, mut ended) = tokio::sync::mpsc::unbounded_channel();
@@ -423,10 +446,7 @@ pub async fn follow_changes(app: Rc<AppState>) {
                 apply_settings(&app, &[], false).await;
             }
             Some((device, address)) = ended.recv() => {
-                // The other side announces itself, but maybe a firewall here stops that. Then only
-                // we can make the link, so we do the same a moment later.
-                let wait = 2 * CALL_AGAIN_AFTER;
-                tokio::task::spawn_local(link_again(Rc::clone(&app), device, Some(address), wait));
+                tokio::task::spawn_local(call_lost_device(Rc::clone(&app), device, address));
             }
             () = emergency() => {
                 #[cfg(feature = "kvm")]
