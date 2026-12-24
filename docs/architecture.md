@@ -217,6 +217,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 
 - A Unix socket: `ctl.sock` in the runtime folder (section 7). The folder is `0700` and the
   socket `0600`, so only the same user can connect.
+- On Windows a named pipe with the user's ID in its name, which only that user can open. The command and the window
+  first check that it belongs to the same user.
 - Newline-delimited JSON. Each request has an `id` and a `cmd`. Each response echoes the `id`.
 - One running daemon per user: a new daemon that can connect to an existing socket exits.
 - The exact commands are specified in `docs/plan/01-skeleton-ci.md` and extended by later plans.
