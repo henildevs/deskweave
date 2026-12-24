@@ -1,44 +1,15 @@
 Closes #
 
-**Plan:** `docs/plan/NN-....md`
-**TwinDesk reference commit:** `1004343` (must match `docs/twindesk-reference.md`)
+**What you notice:** <!-- In plain words, for the person who uses Weave. "Nothing" is a good answer. -->
 
-## What this PR does
+**Why:**
 
-<!-- Two to five lines. No design discussion: the plan has it. -->
+**Done when:** <!-- The list of the plan: "all", or all except which, and why. -->
 
-## Plan checklist
+**Tried:** <!-- What was run, on which system, with the numbers of scripts/budget.sh if a program changed. -->
 
-<!-- Copy every item of the plan's "Done when" list and tick it. -->
+**Not tried:** <!-- Say it openly. What only a person can try goes here, too. -->
 
-- [ ]
+**Different from the plan:** <!-- None, or what and why. Open questions, too. -->
 
-## TwinDesk test mapping
-
-<!-- One row per TwinDesk test case listed in the plan. Status: ported, n/a. -->
-
-| TwinDesk file : case | Status | Deskweave test or reason |
-|---|---|---|
-| | | |
-
-## Budget report
-
-<!-- Paste scripts/budget.sh output from the Linux and macOS Intel CI jobs. -->
-
-```
-Linux:
-
-macOS Intel:
-```
-
-## Deviations from the plan
-
-<!-- None, or each deviation and why. Deviations without a question below will be rejected. -->
-
-None.
-
-## Questions for the architect
-
-<!-- See AGENTS.md. Include every PLAN-QUESTION comment you added. -->
-
-None.
+**Cases from TwinDesk:** <!-- Only if the plan lists test files of TwinDesk: one row per case, "covered" with our test, or "n/a" with a reason. Else remove this. -->

@@ -9,8 +9,10 @@ the KDE Connect app.
 The command, the packages, the folders and this repository are called `deskweave`: other programs already
 have a command `weave`.
 
-**Status:** early development, with test builds only. The window is here: connect two computers, then
-share the clipboard, files and folders, and one mouse and keyboard, in both directions. The first tests by hand come next.
+**[Install Weave](docs/install.md)** on Linux or a Mac.
+
+**Status:** an early version, so things may still change. Connect two computers, then share the clipboard, files and
+folders, and one mouse and keyboard, in both directions. Windows is being built; screens and sound come later.
 [Progress](https://github.com/henildevs/deskweave/wiki/Progress) is updated by itself.
 
 - Targets: Linux (X11 and Wayland) and macOS 13+ (Intel and Apple silicon), with Android and LineageOS phones.
