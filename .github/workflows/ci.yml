@@ -25,6 +25,8 @@ env:
   # takes 30 s, and a job on a Mac lost 97 s that way.
   CARGO_HTTP_TIMEOUT: 10
   CARGO_NET_RETRY: 10
+  # What works on Windows so far. scripts/ci_plan.py knows which files the others need.
+  WINDOWS_FEATURES: mdns,notifications,icon
 
 jobs:
   # Which jobs have something new to check? See scripts/ci_plan.py. The last step of each job notes
@@ -557,6 +559,68 @@ jobs:
         env:
           DESKWEAVE_TEST_CLIPBOARD: "macos"
 
+  # Windows, with what is built there so far.
+  windows:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['windows']
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/[0-9]*
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p deskweave -p deskweave-core --all-targets --locked --no-default-features -- -D warnings
+      - run: cargo clippy -p deskweave -p deskweave-core --all-targets --locked --no-default-features --features $env:WINDOWS_FEATURES -- -D warnings
+      - run: cargo build -p deskweave --release --locked --no-default-features --features $env:WINDOWS_FEATURES
+      - run: ./scripts/budget.ps1 target/release
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['windows'] }}
+
+  windows-tests:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['windows-tests']
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/[0-9]*
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: ./scripts/windows-tests.ps1 $env:WINDOWS_FEATURES
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['windows-tests'] }}
+
+  # Like `macos-arm-tests`: only in a full run. It stores no builds, because all together have 10 GB.
+  windows-arm-tests:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./scripts/windows-tests.ps1 $env:WINDOWS_FEATURES
+
   gnome:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['gnome']
@@ -706,10 +770,10 @@ jobs:
           path: rust-toolchain.toml
           key: ${{ fromJSON(needs.plan.outputs.todo)['android'] }}
 
-  # `main` must require this check: `plan`, `features`, `minimal` and `window` count only through it. A new job
-  # goes into this list, and into scripts/ci_plan.py.
+  # `main` must require this check: `plan`, `features`, `minimal`, `window` and the two for Windows count only
+  # through it. A new job goes into this list, and into scripts/ci_plan.py.
   all-checks:
-    needs: [plan, deny, lint, features, minimal, window, linux, linux-tests, macos-intel, mac-image, macos-tests, gnome, interop, android]
+    needs: [plan, deny, lint, features, minimal, window, linux, linux-tests, macos-intel, mac-image, macos-tests, gnome, interop, android, windows, windows-tests]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
