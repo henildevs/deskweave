@@ -380,11 +380,11 @@ All three programs say in their manifest that they know each screen's scale. The
     receiver gives up on a group of files after 10 s (`BATCH_GAP`), also in older versions. "Cancel" works meanwhile. A device that was removed is not waited for. The first file of a group does not wait.
   - *An offer that got lost:* the news of the next file may lie in the old link when the receiving laptop falls asleep. Today the sender then waits 30 s and blames a firewall. So if the link was replaced while nobody has fetched the
     file, the sender sends the same packet with the same port once more over the new link, and lets the new address of the device in. The offer stays open: a second one could make a receiver that is
-    just connecting report a failure, or give it the next file under the wrong name. The receiver ignores a packet with the same port, name and size while the first one waits or runs. Older receivers may
+    just connecting report a failure, or give it the next file under the wrong name. The receiver ignores a packet with the same `id` (not 0), port, name and size while the first one waits or runs; without the `id`, two files of the same name and size from two folders would look like one. Older receivers may
     still show a failure in this rare case, although the file is there.
   - *Phones:* they wait only 1 s for the next file, says our own code. The rest arrives there as a second group. Better than today, when it does not arrive.
   - *Not in it:* going on in the middle of a file. If the connection of the file itself dies, that file fails, and nothing half stays behind.
-  - *Test:* three files, `end_links` during the first one; all three arrive, once each. The link goes after the offer of the second and before it is fetched: the same, once with the news lost and once with a receiver that was just connecting, and nobody reports an error. The device stays away: after 8 s the message of today. *By hand:* ten large files, close the lid for a moment, and for two minutes.
+  - *Test:* three files, `end_links` during the first one; all three arrive, once each. The link goes after the offer of the second and before it is fetched: the same, once with the news lost and once with a receiver that was just connecting, and nobody reports an error. Two files with the same name and size from two folders, and a slow disk at the receiver: both arrive. The device stays away: after 8 s the message of today. *By hand:* ten large files, close the lid for a moment, and for two minutes.
 - Sending: the button and dropping on the window. An entry in Explorer's menu is under "Later".
 
 ### 10. The window, icon and pop-ups
