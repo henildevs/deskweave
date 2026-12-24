@@ -698,6 +698,9 @@ mod tests {
         (all["kvm"]["state"], all["kvm"]["device"]) = (json!("driving"), json!("mac"));
         all["kvm"]["noMouse"] = json!(true);
         assert_eq!(wrong(&all).0, w::NO_MOUSE);
+        all["kvm"]["device"] = json!("another");
+        assert_eq!(wrong(&all).0, "", "it is not about this one");
+        all["kvm"]["device"] = json!("mac");
         all["kvm"]["noMouse"] = json!(false);
         assert_eq!(wrong(&all).0, "");
     }
@@ -710,9 +713,9 @@ mod tests {
             (
                 "raised_here",
                 "on",
-                "An administrator's program is in front",
+                "An administrator's program was in front",
             ),
-            ("remote_here", "on", "This computer is used from far away"),
+            ("remote_here", "on", "This computer was used from far away"),
             ("locked_here", "on", ""),
         ] {
             mac(&mut all)["features"]["kvm-receive"] = json!(on);

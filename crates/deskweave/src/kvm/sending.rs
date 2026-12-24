@@ -968,6 +968,10 @@ impl KvmManager {
     async fn stop_driven(&mut self, reason: &Reason) {
         if let Some(driven) = &self.sending.driven {
             let device = driven.device.clone();
+            if reason.why.is_none() {
+                // Nobody hears the mouse here. Else a device could enter again at once, and again.
+                self.sending.taken_back = Some(Instant::now());
+            }
             let body = self.say_why_not(&device, reason);
             self.give_back(&reason.text, body).await;
         }
@@ -975,7 +979,8 @@ impl KvmManager {
 
     /// Remembers for the window that `device` cannot drive this computer now, and gives the `return` that says it.
     pub(super) fn say_why_not(&mut self, device: &str, reason: &Reason) -> Value {
-        info!("kvm: nobody can control this computer now: {}", reason.text);
+        // Not `info`: a device may ask again and again. That a session ends stands in the log anyway.
+        debug!("kvm: nobody can control this computer now: {}", reason.text);
         let Some(why) = reason.why else {
             return json!({});
         };
@@ -1056,6 +1061,7 @@ mod tests {
     use super::super::service;
     use super::super::tests::{PEER, RX, Rig, TX, key};
     use super::*;
+    use crate::changes;
     use crate::devices::KvmEvent;
 
     const ESC: u16 = 1;
@@ -1689,9 +1695,17 @@ mod tests {
             let here = format!("{why}_here");
             assert_eq!(h.last_end(), here);
 
+            h.rig.mgr.sending.last_end = Value::Null;
+            let marks = h.rig.mgr.changes.subscribe();
+            let before = marks.borrow()[changes::KVM];
             h.rig.packet(packet::TYPE_KVM_ENTER, enter(2)).await;
             let refused = ("return".to_owned(), json!({"route": 2, "why": why}));
             assert_eq!(h.rig.sent(), [refused]);
+            assert_eq!(marks.borrow()[changes::KVM], before + 1, "told once");
+            let end = h.rig.mgr.status_json()["lastEnd"].take();
+            assert_eq!((&end["why"], &end["device"]), (&json!(here), &json!(PEER)));
+            let at = end["at"].as_i64().expect("a time");
+            assert!(packet::now_secs().abs_diff(at) < 5, "{at}");
             assert_eq!((h.rig.rec.take(), h.state()), (vec![], "home".to_owned()));
 
             // It is over: at once, without a wait or a hand here.
@@ -1707,10 +1721,51 @@ mod tests {
         h.captured(Captured::Hindered("no thread".into())).await;
         h.assert_given_back("no thread", json!({"route": 1}));
         assert_eq!(h.last_end(), Value::Null);
+        h.rig.packet(packet::TYPE_KVM_ENTER, enter(2)).await;
+        let refused = ("return".to_owned(), json!({"route": 2}));
+        assert_eq!((h.rig.sent(), h.state()), (vec![refused], "home".into()));
         // Late news of a session that is over.
         h.captured(Captured::Hindered(Reason::new("raised", "late")))
             .await;
         assert_eq!((h.rig.sent(), h.last_end()), (vec![], Value::Null));
+    }
+
+    /// The refused one does not take the first one's place, and that one goes back at the next look.
+    #[tokio::test]
+    async fn a_second_computer_is_refused_and_the_first_one_goes_back() {
+        let mut h = Home::driven().await;
+        h.rig.link("other", None).await;
+        let reason = Reason::new("raised", "a reason");
+        h.rig.rec.hindrance.replace(Some(reason));
+        let body = enter(7).as_object().expect("object").clone();
+        let enter = Packet::new(packet::TYPE_KVM_ENTER, body);
+        h.rig
+            .mgr
+            .handle_packet("other", enter, Instant::now())
+            .await;
+        let refused = ("return".to_owned(), json!({"route": 7, "why": "raised"}));
+        assert_eq!(h.rig.sent(), [refused]);
+        let status = h.rig.mgr.status_json();
+        assert_eq!(status["lastEnd"]["device"], "other");
+        assert_eq!(
+            (h.state().as_str(), &status["device"]),
+            ("driven", &json!(PEER))
+        );
+        assert_eq!(h.rig.rec.take(), [], "its keys stay");
+
+        h.rig.lane(1, &LaneBody::Ping { t_us: 5 }).await;
+        h.assert_given_back("the first", json!({"route": 1, "why": "raised"}));
+        assert_eq!(h.rig.mgr.status_json()["lastEnd"]["device"], PEER);
+    }
+
+    #[tokio::test]
+    async fn a_new_enter_clears_only_what_was_about_this_computer() {
+        for (why, kept) in [("raised", json!("raised")), ("raised_here", Value::Null)] {
+            let mut h = Home::new().await;
+            h.rig.mgr.sending.last_end = json!({ "why": why, "device": PEER, "at": 1 });
+            h.rig.packet(packet::TYPE_KVM_ENTER, enter(1)).await;
+            assert_eq!((h.state(), h.last_end()), ("driven".to_owned(), kept));
+        }
     }
 
     #[tokio::test]
@@ -1740,8 +1795,15 @@ mod tests {
             (json!({"route": 1, "lanePort": 0, "mouse": false}), true),
         ] {
             let mut h = Home::driving().await;
+            let marks = h.rig.mgr.changes.subscribe();
+            let before = marks.borrow()[changes::KVM];
             h.rig.packet(packet::TYPE_KVM_LANE, body).await;
-            assert_eq!(h.rig.mgr.status_json()["noMouse"], is_missing);
+            assert_eq!(marks.borrow()[changes::KVM], before + 1, "told once");
+            let status = h.rig.mgr.status_json();
+            assert_eq!(
+                (&status["noMouse"], &status["device"]),
+                (&json!(is_missing), &json!(PEER))
+            );
         }
     }
 
@@ -1946,6 +2008,7 @@ mod tests {
         h.rig.packet(packet::TYPE_KVM_LEAVE, leave).await;
         assert_eq!(h.state(), "home");
         h.rig.packet(packet::TYPE_KVM_ENTER, enter(3)).await;
+        assert!(h.rig.rec.listens.get(), "to this one as well");
         h.rig.sent();
         h.key(ESC, true).await;
         assert_eq!(

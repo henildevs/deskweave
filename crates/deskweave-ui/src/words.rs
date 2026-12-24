@@ -536,14 +536,14 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "Your pointer came back",
             "The other computer cannot be controlled right now.",
         ),
-        // The same on the computer where it happened. That it was locked, everybody there knows.
+        // The same on the computer where it happened. Whoever reads it has just ended it. That it was locked, everybody there knows.
         "raised_here" => (
-            "An administrator's program is in front",
-            "Windows lets no other computer use it. Bring another program to the front.",
+            "An administrator's program was in front",
+            "Windows lets no other computer use this one then.",
         ),
         "remote_here" => (
-            "This computer is used from far away",
-            "No other one can control it until the remote desktop is closed.",
+            "This computer was used from far away",
+            "No other one can control it while a remote desktop is open.",
         ),
         "bad_name" => (
             "This name does not work",

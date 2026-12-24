@@ -32,8 +32,8 @@ use windows_sys::Win32::UI::Input::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_DESKTOPSWITCH,
     EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-    HWND_MESSAGE, MSG, PostMessageW, RI_KEY_BREAK, RI_KEY_E0, RegisterClassW, SM_REMOTESESSION,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_INPUT, WNDCLASSW,
+    HWND_MESSAGE, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, RI_KEY_BREAK, RI_KEY_E0,
+    RegisterClassW, SM_REMOTESESSION, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_INPUT, WNDCLASSW,
 };
 use windows_sys::core::w;
 
@@ -45,6 +45,9 @@ use crate::features::Reason;
 
 /// The daemon waits so long until the thread listens. Nobody is driven who cannot take the mouse back.
 const START_WAIT: Duration = Duration::from_secs(2);
+/// So long the thread rests when it has read all input. Windows also reports the moves of the other computer to it: at NUMBERS.
+/// So a hand here is noticed that much later.
+const REST: Duration = Duration::from_millis(10);
 /// Mouse and keyboard, as Windows numbers the kinds of devices.
 const KINDS: [u16; 2] = [2, 6];
 /// Escape and what is held with it: only these keys mean something while another computer drives, see
@@ -219,6 +222,11 @@ fn run(shared: &Shared, tell: UnboundedSender<Captured>) {
                 && GetMessageW(&raw mut message, null_mut(), 0, 0) != -1
             {
                 DispatchMessageW(&raw const message);
+                if message.message == WM_INPUT
+                    && PeekMessageW(&raw mut message, null_mut(), 0, 0, PM_NOREMOVE) == 0
+                {
+                    thread::sleep(REST);
+                }
             }
             shared.window.store(0, SeqCst);
         }
