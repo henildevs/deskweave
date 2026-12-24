@@ -304,8 +304,8 @@ The window of `windows` is a real one, because a "message-only" window gets no b
   Coming home changes nothing at home. Who does not know it leaves the field out: Wayland, and older versions. Told by: the state of the pointer on X11, the flags of an event on a Mac, `GetKeyState` on Windows (19h2). Used by: Windows and X11; the
   Mac keeps its own count. *Test:* on and off, on both sides: 4 cases without Windows, one with it. *By hand:* the light of a real keyboard.
 - **What it costs** (release build, 500 moves a second for 20 s, mean of three rounds, share of one processor core; a round differs from the next by up to 1.4 %). Windows also reports the moves of the other computer to the thread. So when it has read all
-  input, it rests for 10 ms. On x64: 5.2 % with the rest, 8.0 % without it, 5.0 % if nobody listens. On ARM: 7.2, 7.6 and 6.4 %. A hand here is noticed 5.5 ms later than it is made (at most 10.8 ms in 40 tries, x64) instead of 0.4 ms, while the other computer moves the
-  pointer. While it stands still: at most 141 ms in 20 s; while nobody drives: 0 ms. The program grew by 13 KB.
+  input, it rests for 10 ms. On x64: 5.2 % with the rest, 8.0 % without it, 5.0 % if nobody listens. On ARM: 7.2, 7.6 and 6.4 %. While the other computer moves the pointer, a hand here is noticed after 5 to 6 ms, at most 11.5 (40 tries on each system),
+  instead of at most 1.2 ms. While it stands still: at most 141 ms in 20 s; while nobody drives: 0 ms. The program grew by 13 KB.
 - *Tests:* a hand here, the program with more rights, the lock (as in R9), each with its word in `return`; an unknown word shows the general sentence. *By hand:* the real "Do you want to allow this app" and the real lock
   screen: the sentence stands on the other computer, and after the answer the pointer can cross again without touching this mouse; the screen of this computer is dark: does the first motion wake it?
 
