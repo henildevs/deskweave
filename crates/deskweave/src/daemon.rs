@@ -492,13 +492,17 @@ async fn serve(
         tokio::task::spawn_local(netwatch::watch(initial_key_set, move |adapters, slept| {
             let app_inner = Rc::clone(&app_watch);
             async move {
-                *app_inner.adapters.borrow_mut() = adapters;
                 if slept {
                     (app_inner.link_ctx.registry.borrow_mut()).end_links(|_| true);
                 }
                 let registry = Rc::clone(&app_inner.link_ctx.registry);
                 tokio::task::spawn_local(end_cut_links(registry));
+                // Also with the same list: a program that asked while an address was away asks again.
                 (app_inner.link_ctx.registry.borrow().changes).mark(changes::SETTINGS);
+                let Some(adapters) = adapters else {
+                    return;
+                };
+                *app_inner.adapters.borrow_mut() = adapters;
                 let targets = current_targets(&app_inner);
                 if !targets.is_empty() {
                     let _ = discovery::announce(

@@ -240,6 +240,14 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     assert!(is_connected());
     assert_eq!(logged("disconnected"), 0, "it was a short break");
 
+    // Away for a moment only: the list is the same afterwards. An app that asked meanwhile is told.
+    watcher.lines();
+    address("del", "10.77.0.1/24");
+    assert!(!is_connected());
+    address("add", "10.77.0.1/24");
+    watcher.hears("settings");
+    assert!(is_connected());
+
     drop(cleanup);
     common::wait_until("gone with the network", || !is_connected());
     common::wait_for("the link is over", limit, || logged("disconnected") == 1);
