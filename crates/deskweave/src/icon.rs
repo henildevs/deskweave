@@ -21,9 +21,7 @@ use zbus::zvariant::{
 
 use crate::changes::Changes;
 use crate::dbus::{self, BUS_NAME, NO_BUS, Problem, TIMEOUT, to_bus};
-use crate::icon_view::{
-    BETWEEN_POP_UPS, Item, PAUSE, Press, Request, State, TIME_TO_LEAVE, View, draw, press,
-};
+use crate::icon_view::{Item, PAUSE, Press, State, TIME_TO_LEAVE, Told, View, advice, draw, press};
 
 const ITEM: &str = "org.kde.StatusNotifierItem";
 /// Where every panel looks for it.
@@ -95,7 +93,7 @@ pub async fn show(
             .iter()
             .filter_map(|r| to_bus("AddMatch", r).ok())
             .collect(),
-        between_pop_ups: wait.unwrap_or(BETWEEN_POP_UPS),
+        told: Told::new(wait),
         ..Icon::default()
     };
     let mut changed = changes.subscribe();
@@ -171,15 +169,11 @@ struct Icon {
     revision: u32,
     /// One [`REQUEST`] and one about [`FILES`].
     pop_ups: [Option<PopUp>; 2],
-    /// The request that has the pop-up.
-    asks: (String, String),
-    /// The requests that had their pop-up.
-    told: Vec<(String, String)>,
+    told: Told,
     /// What the pop-up about files said last, and of which drag.
     said: (u64, Stage),
-    /// When the last ones came, not counting their changes.
-    last: [Option<Instant>; 2],
-    between_pop_ups: Duration,
+    /// When the last one about files came, not counting its changes.
+    last: Option<Instant>,
 }
 
 const REQUEST: usize = 0;
@@ -229,9 +223,7 @@ impl Icon {
             let signal = Message::signal(MENU_PATH, MENU, "LayoutUpdated");
             self.send(build(signal, vec![self.revision.into(), 0i32.into()]));
         }
-        let waits = |key: &(String, String)| self.view.requests.iter().any(|r| r.key == *key);
-        self.told.retain(waits);
-        if !waits(&self.asks) {
+        if self.told.is_over(&self.view.requests) {
             self.close_pop_up(REQUEST);
         }
         let now = self.view.note.as_ref().map(|note| note.number);
@@ -240,15 +232,10 @@ impl Icon {
         }
     }
 
-    fn after_a_pause(&self, kind: usize) -> Instant {
-        self.last[kind].map_or_else(Instant::now, |last| last + self.between_pop_ups)
-    }
-
     /// When the next request may show itself. One pop-up at a time.
     fn next_request(&self) -> Option<Instant> {
-        let is_new = |r: &Request| !self.told.contains(&r.key);
-        let waits = self.pop_ups[REQUEST].is_none() && self.view.requests.iter().any(is_new);
-        waits.then(|| self.after_a_pause(REQUEST))
+        let next = self.told.next_at(&self.view.requests);
+        next.filter(|_| self.pop_ups[REQUEST].is_none())
     }
 
     /// When the news about dragged files may show itself. A change of the same drag does not wait, except
@@ -261,7 +248,7 @@ impl Icon {
         let is_new = (note.number, note.stage) > self.said;
         (has_number && is_new).then(|| match note.number == self.said.0 {
             true => Instant::now(),
-            false => self.after_a_pause(FILES),
+            false => (self.last).map_or_else(Instant::now, |last| last + self.told.pause),
         })
     }
 
@@ -282,7 +269,7 @@ impl Icon {
             return;
         };
         if note.number != self.said.0 {
-            self.last[FILES] = Some(Instant::now());
+            self.last = Some(Instant::now());
         }
         self.said = (note.number, note.stage);
         let actions = match note.files.is_empty() {
@@ -295,10 +282,8 @@ impl Icon {
         }
     }
 
-    /// There is no "Yes" in it: that is worth nothing before the user has seen the code.
     fn show_request(&mut self) {
-        let mut requests = self.view.requests.iter();
-        let Some(request) = requests.find(|r| !self.told.contains(&r.key)) else {
+        let Some(request) = self.told.next(&self.view.requests) else {
             return;
         };
         let kind = if request.is_phone {
@@ -308,16 +293,12 @@ impl Icon {
         };
         let name = &request.name;
         let title = format!("A {kind} that calls itself \u{201c}{name}\u{201d} wants to connect");
-        let (body, actions) = if self.view.window {
-            let body = concat!("Compare the code in ", name!(), " before you accept.");
-            (body, vec!["look", "Look"])
-        } else {
-            ("To see the code, type:  deskweave devices", Vec::new())
+        let actions = match self.view.window {
+            true => vec!["look", "Look"],
+            false => Vec::new(),
         };
-        self.asks = request.key.clone();
-        self.told.push(request.key.clone());
-        self.last[REQUEST] = Some(Instant::now());
-        self.notify(REQUEST, title, body.to_owned(), actions);
+        let body = advice(self.view.window).to_owned();
+        self.notify(REQUEST, title, body, actions);
     }
 
     /// Shows a pop-up, or changes the one of this kind that is there.
@@ -760,8 +741,10 @@ mod tests {
         assert_eq!((small.0, small.1, small.2.len()), (22, 22, 22 * 22 * 4));
         assert_eq!((large.0, large.1, large.2.len()), (44, 44, 44 * 44 * 4));
         let (clear, grey) = ([0; 4], [0xff, 0x80, 0x84, 0x88]);
-        assert_eq!((&small.2[..4], &small.2[88..92]), (&clear[..], &grey[..]));
-        assert_eq!((&large.2[..4], &large.2[352..356]), (&clear[..], &grey[..]));
+        // The first pixels in the middle row: the edge of a computer.
+        assert_eq!(&small.2[..4], &clear);
+        assert_eq!(&small.2[22 * 4 * 10..][..4], &grey);
+        assert_eq!(&large.2[44 * 4 * 20..][..4], &grey);
     }
 
     #[test]

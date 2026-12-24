@@ -16,15 +16,16 @@ use windows_sys::Win32::System::Threading::{
 pub struct Program(OwnedHandle);
 
 impl Program {
-    /// It gets none of our open files.
+    /// It gets none of our open files, and works in its own folder: ours could be one that is wanted back.
     pub fn start(path: &Path) -> io::Result<Self> {
         let (file, mut line) = (wide(path), wide(format!("\"{}\"", path.display())));
+        let folder = wide(path.parent().unwrap_or(path));
         let info = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
             ..STARTUPINFOW::default()
         };
         let mut started = PROCESS_INFORMATION::default();
-        // SAFETY: Both texts end with a zero, and Windows may write into `line`. `info` has its size.
+        // SAFETY: All texts end with a zero, and Windows may write into `line`. `info` has its size.
         // Both handles are new and ours alone.
         unsafe {
             let is_started = CreateProcessW(
@@ -35,7 +36,7 @@ impl Program {
                 0,
                 0,
                 null(),
-                null(),
+                folder.as_ptr(),
                 &raw const info,
                 &raw mut started,
             );
