@@ -75,6 +75,7 @@ use self::sending::Sending;
 const MAX_EVENTS_PER_TLS_PACKET: usize = 256;
 /// Windows waits 300 ms with each step for a program that listens to all input and hangs (plan 19, R12). A step that
 /// took this long is the last one of its packet, apart from what lets something go: 256 would take over a minute.
+/// A move right before the release of a button stays, too, so that what is dragged lands where it should.
 const SLOW_STEP: Duration = Duration::from_millis(100);
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
@@ -931,8 +932,18 @@ impl KvmManager {
 
     async fn apply_ops(&mut self, ops: &[InjectOp]) {
         let mut is_slow = false;
-        for &op in ops {
-            if is_slow && !matches!(op, InjectOp::Warp { .. }) && !op.lets_go() {
+        for (i, &op) in ops.iter().enumerate() {
+            let stays = match op {
+                InjectOp::Warp { .. } => true,
+                InjectOp::Move { .. } => {
+                    matches!(
+                        ops.get(i + 1),
+                        Some(InjectOp::Button { pressed: false, .. })
+                    )
+                }
+                _ => op.lets_go(),
+            };
+            if is_slow && !stays {
                 continue;
             }
             let op = match self.swap_control {
@@ -1294,7 +1305,8 @@ pub(crate) mod tests {
         rig.hold_key(1).await;
         rig.rec.slow.set(SLOW_STEP * 5 / 4);
         let event = |seq: u32, name: &str, code: u16, pressed: bool| {
-            let mut event = json!({"seq": seq, "moveSeq": 0, "fence": [0, 0]});
+            // The pointer moves by 1 before each one, from the second one on.
+            let mut event = json!({"seq": seq, "moveSeq": seq - 2, "fence": [seq - 2, 0]});
             event[name] = json!({"code": code, "pressed": pressed});
             event
         };
@@ -1304,22 +1316,39 @@ pub(crate) mod tests {
             event(4, "key", 30, false),
             event(5, "button", 272, true),
             event(6, "key", 31, false),
+            event(7, "button", 272, false),
         ];
         let body = json!({"route": 1, "events": events});
         rig.packet(packet::TYPE_KVM_EVENTS, body).await;
         let press = |code, pressed| InjectOp::Key { code, pressed };
+        // Something may be dragged, so the move before a button goes up counts.
+        let step = InjectOp::Move { dx: 1.0, dy: 0.0 };
+        let button_up = InjectOp::Button {
+            code: 272,
+            pressed: false,
+        };
         assert_eq!(
             rig.rec.take(),
-            [press(31, true), key(false), press(31, false)]
+            [
+                press(31, true),
+                key(false),
+                press(31, false),
+                step,
+                button_up
+            ]
         );
 
-        // The next packet counts again. At the end all goes up, also what was never pressed.
+        // The next packet counts again. The next entry lets all go, also what was never pressed, and still puts the
+        // pointer at its edge.
         rig.rec.slow.set(Duration::ZERO);
-        let body = json!({"route": 1, "events": [event(7, "key", 33, true)]});
+        let body = json!({"route": 1, "events": [event(8, "key", 33, true)]});
         rig.packet(packet::TYPE_KVM_EVENTS, body).await;
-        assert_eq!(rig.rec.take(), [press(33, true)]);
-        rig.mgr.on_link_lost(PEER).await;
-        assert_eq!(rig.rec.take().len(), 3);
+        assert_eq!(rig.rec.take(), [step, press(33, true)]);
+        rig.rec.slow.set(SLOW_STEP * 5 / 4);
+        let enter = json!({"route": 2, "edge": "left", "position": 0.5});
+        rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+        let ops = rig.rec.take();
+        assert!(matches!(ops[..], [_, _, InjectOp::Warp { .. }]), "{ops:?}");
     }
 
     #[tokio::test]
