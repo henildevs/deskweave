@@ -70,8 +70,8 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Deskweave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
 
 #### Capability lists
 
