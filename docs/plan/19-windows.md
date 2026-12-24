@@ -118,7 +118,7 @@ Started "as administrator" it refuses to run: every ordinary program of the user
 
 - **One folder:** `%LOCALAPPDATA%\deskweave`, for keys and settings. Not the "roaming" one, which organisations copy to a server.
 - **Rights:** what is made there belongs to the user, the system and the administrators (R2). That fits `0700`. `ensure_private_dir` also sets exactly these three, so
-  that a folder chosen by a variable is private, too. Encrypting with the password of the user is not needed: programs of the same user could read it anyway.
+  that a folder chosen by a variable is private, too. If it belongs to somebody else, the daemon does not start. Programs with "low integrity" cannot read it. Encrypting with the password of the user is not needed: programs of the same user could read it anyway.
 - **Replacing a file** by a rename works, also while it is open (R2). A folder cannot be flushed there (R2), so that step is left out.
 - **Policy:** the registry, `HKLM\SOFTWARE\Policies\deskweave`, list `Off`. Only administrators can write there, and it is the place their tools know. No check of
   owners and rights is needed, as a file would. Something of a wrong kind in it turns everything off, as today.

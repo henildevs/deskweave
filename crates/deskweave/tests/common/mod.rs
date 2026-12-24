@@ -538,7 +538,8 @@ pub fn read_mode(path: &Path) -> u32 {
     fs::metadata(path).expect("stat path").permissions().mode() & 0o777
 }
 
-/// As the numbers of Unix: whether anybody but this user, the system and administrators has a right.
+/// As the numbers of Unix: whether anybody but this user, the system and administrators has a right,
+/// and whether programs with "low integrity" are kept out.
 #[cfg(windows)]
 pub fn read_mode(path: &Path) -> u32 {
     let out = output(Command::new("icacls").arg(path));
@@ -549,7 +550,11 @@ pub fn read_mode(path: &Path) -> u32 {
     let ours = |name: &&str| {
         name.ends_with(&user) || [r"NT AUTHORITY\SYSTEM", r"BUILTIN\Administrators"].contains(name)
     };
-    let private = names.len() == 3 && names.iter().all(ours);
+    let (labels, names): (Vec<&str>, Vec<&str>) = names
+        .iter()
+        .partition(|name| name.starts_with("Mandatory Label"));
+    let keeps_out = text.contains("(NW,NR)") && labels.len() == 1;
+    let private = keeps_out && names.len() == 3 && names.iter().all(ours);
     match (private, path.is_dir()) {
         (true, true) => 0o700,
         (true, false) => 0o600,

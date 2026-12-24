@@ -4,15 +4,27 @@
 #![cfg(windows)]
 
 mod common;
+#[path = "../src/windows_pipe.rs"]
+mod windows_pipe;
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::os::windows::process::CommandExt;
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use common::{DAEMON_BIN, DaemonGuard, DaemonOptions, free_ports, read_mode, wait_until};
 use socket2::{Domain, Socket, Type};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use windows_pipe::{UnixListener, clear_existing_socket};
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
 use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+
+/// Longer than anything here takes. A test that waits so long has failed.
+const LONG: Duration = Duration::from_secs(20);
 
 #[test]
 fn nobody_else_can_read_key_and_settings() {
@@ -53,29 +65,100 @@ fn nobody_can_take_the_port_over() {
     }
 }
 
-/// As at the end of the session, or when somebody closes it in a console.
+/// For a daemon that this file starts itself.
+fn with_folders<'a>(command: &'a mut Command, folder: &Path) -> &'a mut Command {
+    for name in ["RUNTIME", "CONFIG", "DATA"] {
+        command.env(format!("DESKWEAVE_{name}_DIR"), folder.join(name));
+    }
+    for name in ["TCP", "UDP", "MDNS"] {
+        command.env(format!("DESKWEAVE_{name}_PORT"), "0");
+    }
+    command.env("DESKWEAVE_DISCOVERY_TARGETS", "")
+}
+
 #[test]
-fn it_ends_cleanly_when_windows_asks() {
+fn it_ends_cleanly_at_ctrl_break() {
     let tmp = DaemonGuard::new_temp();
     let log = common::log_file(&tmp);
     let mut command = Command::new(DAEMON_BIN);
-    for name in ["RUNTIME", "CONFIG", "DATA"] {
-        command.env(format!("DESKWEAVE_{name}_DIR"), tmp.path().join(name));
-    }
-    command
-        .envs([("DESKWEAVE_TCP_PORT", "0"), ("DESKWEAVE_UDP_PORT", "0")])
-        .envs([
-            ("DESKWEAVE_MDNS_PORT", "0"),
-            ("DESKWEAVE_DISCOVERY_TARGETS", ""),
-        ])
+    let command = with_folders(&mut command, tmp.path())
         .stderr(log.try_clone().expect("the log twice"))
         .creation_flags(CREATE_NEW_PROCESS_GROUP);
-    let mut child = common::spawn(&mut command);
+    let mut child = common::spawn(command);
     common::ready_line(&mut child, &log);
     // SAFETY: Only a number goes in: the group of the new process.
-    assert!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) } != 0);
+    let is_asked = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) } != 0;
+    let end = Instant::now() + LONG;
+    while is_asked && Instant::now() < end && child.try_wait().expect("look").is_none() {
+        thread::sleep(Duration::from_millis(25));
+    }
+    let _ = child.kill(); // if it still runs
     assert_eq!(child.wait().expect("wait").code(), Some(0));
     assert!(common::whole_log(&log).contains("stopped"));
+}
+
+/// `conhost --headless` is the console of a terminal program. When its input ends, the terminal is gone.
+#[test]
+fn it_ends_cleanly_when_its_console_is_closed() {
+    let tmp = DaemonGuard::new_temp();
+    let log = tmp.path().join("log");
+    let mut command = Command::new("conhost.exe");
+    let command = with_folders(&mut command, tmp.path())
+        .envs([("PROGRAM", Path::new(DAEMON_BIN)), ("LOG", &log)])
+        .args(["--headless", "cmd", "/c", "%PROGRAM% 2>%LOG%"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+    let mut console = common::spawn(command);
+    let says = |word: &str| {
+        let end = Instant::now() + LONG;
+        let is_there = || std::fs::read_to_string(&log).is_ok_and(|log| log.contains(word));
+        while !is_there() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(25));
+        }
+        is_there()
+    };
+    let is_ready = says("ready socket=");
+    drop(console.stdin.take());
+    let has_stopped = is_ready && says("stopped");
+    let _ = console.kill(); // if it still runs
+    let _ = console.wait();
+    assert!(has_stopped, "ready: {is_ready}");
+}
+
+/// A daemon that needs a moment for its end, and gives nobody a new end of its pipe meanwhile.
+#[test]
+fn stop_waits_until_the_pipe_is_gone() {
+    let tmp = DaemonGuard::new_temp();
+    let pipe = deskweave_core::paths::socket_in(&tmp.path().join("RUNTIME"));
+    let is_gone = Arc::new(AtomicBool::new(false));
+    let (ready, is_ready) = mpsc::channel();
+    let gone = Arc::clone(&is_gone);
+    let daemon = thread::spawn(move || {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = runtime.enable_all().build().expect("runtime");
+        runtime.block_on(async {
+            clear_existing_socket(&pipe).await.expect("nobody there");
+            let mut listener = UnixListener::bind(&pipe).expect("bind");
+            ready.send(()).expect("the test waits");
+            let (end, ()) = listener.accept().await.expect("accept");
+            let (reader, mut writer) = tokio::io::split(end);
+            let mut line = String::new();
+            let mut reader = tokio::io::BufReader::new(reader);
+            reader.read_line(&mut line).await.expect("a question");
+            let question: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+            let answer = serde_json::json!({"id": question["id"], "ok": true, "result": {}});
+            let answer = format!("{answer}\n");
+            writer.write_all(answer.as_bytes()).await.expect("answer");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            gone.store(true, Ordering::SeqCst);
+        });
+    });
+    is_ready.recv_timeout(LONG).expect("a pipe");
+    let mut stop = Command::new(common::CLI_BIN);
+    let said = common::output(with_folders(&mut stop, tmp.path()).arg("stop"));
+    assert!(is_gone.load(Ordering::SeqCst), "too early: {said:?}");
+    assert!(said.status.success(), "{said:?}");
+    daemon.join().expect("the daemon");
 }
 
 /// Nothing is left over that keeps the next one from starting.

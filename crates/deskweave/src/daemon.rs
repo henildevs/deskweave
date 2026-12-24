@@ -22,7 +22,7 @@ use tokio::net::{UnixListener, UnixStream};
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 #[cfg(windows)]
-use tokio::signal::windows::{CtrlBreak, CtrlC, ctrl_break, ctrl_c};
+use tokio::signal::windows::{CtrlBreak, CtrlC, CtrlClose, ctrl_break, ctrl_c, ctrl_close};
 use tokio::task::LocalSet;
 
 #[cfg(all(feature = "icon", target_os = "linux"))]
@@ -784,9 +784,23 @@ impl CertClone for rustls::pki_types::CertificateDer<'static> {
     }
 }
 
+/// Ctrl+Break, or the console is closed: then Windows waits 5 s for our end.
 #[cfg(windows)]
-fn windows_signals() -> std::io::Result<(CtrlBreak, CtrlC)> {
-    Ok((ctrl_break()?, ctrl_c()?))
+struct Terminate(CtrlBreak, CtrlClose);
+
+#[cfg(windows)]
+impl Terminate {
+    async fn recv(&mut self) -> Option<()> {
+        tokio::select! {
+            asked = self.0.recv() => asked,
+            closed = self.1.recv() => closed,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_signals() -> std::io::Result<(Terminate, CtrlC)> {
+    Ok((Terminate(ctrl_break()?, ctrl_close()?), ctrl_c()?))
 }
 
 /// The loop of the daemon.

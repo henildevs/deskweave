@@ -428,6 +428,17 @@ fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
     }
 }
 
+#[cfg(not(windows))]
+fn is_gone(sock_path: &Path) -> bool {
+    !sock_path.exists()
+}
+
+/// Looking opens the pipe, and then it is busy for the next one who looks. That is not gone.
+#[cfg(windows)]
+fn is_gone(pipe: &Path) -> bool {
+    UnixStream::connect(pipe).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
 fn cmd_stop(sock_path: &Path) -> ExitCode {
     if let Err(code) = call_daemon(sock_path, "shutdown", Map::new()) {
         return code;
@@ -435,7 +446,7 @@ fn cmd_stop(sock_path: &Path) -> ExitCode {
 
     let deadline = Instant::now() + STOP_TIMEOUT;
     loop {
-        if !sock_path.exists() {
+        if is_gone(sock_path) {
             println!("stopped");
             return ExitCode::SUCCESS;
         }

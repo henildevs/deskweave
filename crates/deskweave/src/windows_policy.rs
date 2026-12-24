@@ -42,20 +42,21 @@ fn read(root: HKEY, name: &str) -> Result<Policy, String> {
 }
 
 fn read_open(key: HKEY) -> Result<Policy, String> {
-    let mut values = 0;
+    let (mut keys, mut values) = (0, 0);
     // SAFETY: The key is open; Windows leaves out what is null.
     #[rustfmt::skip]
     let code = unsafe {
         RegQueryInfoKeyW(
-            key, null_mut(), null_mut(), null(), null_mut(), null_mut(), null_mut(),
+            key, null_mut(), null_mut(), null(), &raw mut keys, null_mut(), null_mut(),
             &raw mut values, null_mut(), null_mut(), null_mut(), null_mut(),
         )
     };
-    match (code, values) {
-        (ERROR_SUCCESS, 0) => return Ok(Policy::None), // what an administrator's tool leaves behind
-        (ERROR_SUCCESS, 1) => {}
-        (ERROR_SUCCESS, _) => return Err("has more values than Off".to_owned()),
-        (code, _) => return Err(format!("cannot be read: error {code}")),
+    match (code, keys, values) {
+        (ERROR_SUCCESS, 1.., _) => return Err("has a key in it".to_owned()), // `Off` made as a key?
+        (ERROR_SUCCESS, 0, 0) => return Ok(Policy::None), // what an administrator's tool leaves behind
+        (ERROR_SUCCESS, 0, 1) => {}
+        (ERROR_SUCCESS, 0, _) => return Err("has more values than Off".to_owned()),
+        (code, ..) => return Err(format!("cannot be read: error {code}")),
     }
     let mut text = vec![0u16; MAX_LEN];
     let mut length = size_of_val(&text[..]) as u32;
@@ -120,6 +121,10 @@ mod tests {
         assert!(look().is_err(), "a typing mistake");
         reg(&["delete", &full, "/v", "Of"]);
         assert!(matches!(look(), Ok(Policy::None)), "an empty key");
+        let below = format!(r"{full}\Off");
+        reg(&["add", &below]);
+        assert!(look().is_err(), "a key and no list");
+        reg(&["delete", &below]);
         reg(&["add", &full, "/v", "Off", "/t", "REG_SZ", "/d", "clipboard"]);
         assert!(look().is_err(), "text and no list");
         let long = "x".repeat(8000);
