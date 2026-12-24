@@ -23,9 +23,10 @@ use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetAce, GetTokenInformation, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
-    TOKEN_USER, TokenElevationType, TokenElevationTypeFull, TokenUser,
+    GetAce, GetSidSubAuthority, GetTokenInformation, LABEL_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SYSTEM_MANDATORY_LABEL_ACE,
+    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevationType,
+    TokenElevationTypeFull, TokenIntegrityLevel, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OVERLAPPED, ReadFile, SECURITY_IDENTIFICATION, WriteFile,
@@ -101,12 +102,12 @@ fn owned(handle: HANDLE) -> OwnedHandle {
     unsafe { OwnedHandle::from_raw_handle(handle) }
 }
 
-/// What Windows knows of this program. A `TOKEN_USER` and the longest SID have 84 bytes; `u64` for the
+/// What Windows knows of a program. A `TOKEN_USER` and the longest SID have 84 bytes; `u64` for the
 /// alignment. The caller owns the buffer, because an answer can hold pointers into it.
-fn about_us(what: TOKEN_INFORMATION_CLASS, buffer: &mut [u64; 16]) -> io::Result<()> {
+fn about(process: HANDLE, what: TOKEN_INFORMATION_CLASS, buffer: &mut [u64; 16]) -> io::Result<()> {
     let mut token = null_mut();
-    // SAFETY: The handle of the own process is always valid; `token` takes the new handle.
-    check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) })?;
+    // SAFETY: Windows refuses a handle that is not valid; `token` takes the new one.
+    check(unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) })?;
     let token = owned(token);
     let mut length = 0;
     // SAFETY: The buffer can be written, and its size is right.
@@ -119,6 +120,23 @@ fn about_us(what: TOKEN_INFORMATION_CLASS, buffer: &mut [u64; 16]) -> io::Result
             &raw mut length,
         )
     })
+}
+
+fn about_us(what: TOKEN_INFORMATION_CLASS, buffer: &mut [u64; 16]) -> io::Result<()> {
+    // SAFETY: Takes nothing.
+    about(unsafe { GetCurrentProcess() }, what, buffer)
+}
+
+/// How many rights a program has: the number of its label. No program can send input to one with a higher number.
+pub fn level(process: HANDLE) -> io::Result<u32> {
+    let mut buffer = [0; 16];
+    about(process, TokenIntegrityLevel, &mut buffer)?;
+    // SAFETY: On success the buffer starts with a `TOKEN_MANDATORY_LABEL`, whose SID lies in the same buffer. The SID of a
+    // label always has one number.
+    unsafe {
+        let label = buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        Ok(*GetSidSubAuthority((*label).Label.Sid, 0))
+    }
 }
 
 /// Whether it runs "as administrator", while the other programs of this user do not. Where all of them
