@@ -717,6 +717,10 @@ impl Files {
                 let why = Some("no longer allowed");
                 let mut state = self.state.borrow_mut();
                 state.end_device(&device_id, direction, Progress::Failed, why);
+                if direction == In {
+                    // Allowed again, it may come again. Not so after a cancel.
+                    state.last_offers.retain(|(from, ..)| *from != device_id);
+                }
                 self.update_menus();
             }
             FilesEvent::Renamed => self.update_menus(),

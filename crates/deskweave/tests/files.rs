@@ -1801,6 +1801,35 @@ fn a_file_that_could_not_be_fetched_can_come_again() {
     wait_until("the file", || computer.names() == ["a"]);
 }
 
+/// The first call did not get through, or was ended here.
+#[test]
+fn a_repeated_offer_can_be_a_new_try() {
+    let computer = Computer::start(&[]);
+    let mut phone = computer.device(0);
+    // While another device may still send, nothing is forgotten.
+    let _other = computer.device(1);
+    phone.offer(1, "a", 1, false);
+    let call = phone.accept_tcp();
+    phone.choose("deny", &["files-receive"]);
+    assert!(is_closed(&mut { call }));
+    phone.choose("allow", &["files-receive"]);
+    phone.offer(1, "a", 1, true);
+    finish(phone.accept(), b"1");
+    wait_until("the file", || computer.names() == ["a"]);
+
+    // What was cancelled stays cancelled.
+    phone.offer(2, "b", 1, false);
+    let call = phone.accept_tcp();
+    computer.cli(&[
+        "files",
+        "cancel",
+        &computer.transfers()[0]["id"].to_string(),
+    ]);
+    assert!(is_closed(&mut { call }));
+    phone.offer(2, "b", 1, true);
+    assert!(phone.is_not_called());
+}
+
 #[test]
 fn files_that_wait_here_outlive_a_break_of_the_link() {
     let wait = Duration::from_secs(3);
