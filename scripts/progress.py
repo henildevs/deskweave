@@ -212,6 +212,10 @@ def chart(tiles, start, end, mode):
             out += [f'<path d="{d}V{base}H{at[0][0]:.1f}Z" fill="{line}" fill-opacity=".18"/>',
                     f'<path d="{d}" fill="none" stroke="{line}" stroke-width="2" stroke-linejoin="round"/>',
                     f'<circle cx="{last:.1f}" cy="{at[-1][1]:.1f}" r="4" fill="{line}"/>']
+            if at[0][0] - first > 120:  # an empty start would look like a mistake
+                out += [f'<line x1="{first}" x2="{at[0][0]:.1f}" y1="{base}" y2="{base}" stroke="{soft}" stroke-opacity=".5"/>',
+                        words((first + at[0][0]) / 2, base - 28, "measured since", soft, 13, 'text-anchor="middle"'),
+                        words((first + at[0][0]) / 2, base - 11, f"{points[0][0]:%-d %B}", soft, 13, 'text-anchor="middle"')]
         if limits:
             at, d = path(limits)
             out += [f'<path d="{d}" fill="none" stroke="{soft}" stroke-dasharray="4 4"/>',
@@ -302,6 +306,8 @@ def self_test():
     assert "Mouse (KVM), 1 of 2 parts" in text and "Linux: not measured, Mac: 4.1 MB" in text
     assert "Out now" not in page([step], merged, entries, [], now)[0]
     assert "limit 8.2" in charts["memory-light"] != charts["memory-dark"] and "limit" not in charts["works-dark"]
+    late = chart([("Windows", "", [(when("2026-01-09T00:00:00Z"), 1)], [])], when("2026-01-01T00:00:00Z"), when("2026-01-10T00:00:00Z"), "dark")
+    assert ">measured since</text>" in late and ">9 January</text>" in late and "measured since" not in charts["memory-dark"]
     assert charts["road-light"].count("<circle") == 3 and ">2</text>" in charts["road-light"]
     assert STEP.match("19f3: Files")[1] == "19f3" and STEP.match("02b: x")[1] == "02b" and not STEP.match("Plan 19: x")
     windows = "| Total memory (working set), idle | 12336 KiB | <= 13312 KiB | ok |"
