@@ -7,11 +7,10 @@
 use std::future::pending;
 use std::time::{Duration, Instant};
 
-use deskweave_core::name;
 use log::{debug, info};
 
 use crate::changes::Changes;
-use crate::icon_view::{self, AGAIN, BETWEEN_POP_UPS, PAUSE, Press, TIME_TO_LEAVE, View};
+use crate::icon_view::{self, AGAIN, PAUSE, Press, TIME_TO_LEAVE, Told, View, advice};
 use crate::windows_thread::{Look, News, PopUp, Window};
 
 /// Windows itself gives up on a panel that hangs after a few seconds.
@@ -34,7 +33,7 @@ pub async fn show(
     let Some(first) = view() else { return Ok(()) };
     let mut icon = Icon {
         is_new: true,
-        between_pop_ups: wait.unwrap_or(BETWEEN_POP_UPS),
+        told: Told::new(wait),
         ..Icon::default()
     };
     icon.update(first);
@@ -80,6 +79,10 @@ pub async fn show(
                 News::End => {
                     info!("the session ends");
                     press(Press::Quit);
+                    // Else the next window would come while the daemon ends.
+                    while view().is_some() {
+                        _ = changed.changed().await;
+                    }
                     return Ok(());
                 }
             },
@@ -119,14 +122,9 @@ struct Icon {
     has_window: bool,
     /// Who wants to connect: the key, the name, and the kind of device.
     requests: Vec<icon_view::Request>,
-    /// The request that has the pop-up.
-    asks: (String, String),
-    /// The requests that had their pop-up.
-    told: Vec<(String, String)>,
-    /// How many there were, and when the last one came.
+    told: Told,
+    /// How many there were.
     pop_ups: u64,
-    last: Option<Instant>,
-    between_pop_ups: Duration,
 }
 
 impl Icon {
@@ -135,42 +133,26 @@ impl Icon {
         self.is_new |= state != self.look.state || items != self.look.items;
         (self.look.state, self.look.items) = (state, items);
         (self.has_window, self.requests) = (view.window, view.requests);
-        let waits = |key: &(String, String)| self.requests.iter().any(|r| r.key == *key);
-        self.told.retain(waits);
-        if self.look.pop_up.is_some() && !waits(&self.asks) {
+        if self.told.is_over(&self.requests) && self.look.pop_up.is_some() {
             (self.look.pop_up, self.is_new) = (None, true);
         }
     }
 
-    /// The first request without a pop-up, and when it may have one.
     fn next_request(&self) -> Option<Instant> {
-        self.request()?;
-        let last = |last| last + self.between_pop_ups;
-        Some(self.last.map_or_else(Instant::now, last))
+        self.told.next_at(&self.requests)
     }
 
-    fn request(&self) -> Option<&icon_view::Request> {
-        self.requests.iter().find(|r| !self.told.contains(&r.key))
-    }
-
-    /// There is no "Yes" in it: that is worth nothing before the user has seen the code. On Linux the name is
-    /// in the title, but here a title has only 63 characters.
+    /// On Linux the name is in the title, but here a title has only 63 characters.
     fn show_request(&mut self) {
-        let Some(request) = self.request() else {
+        let Some(request) = self.told.next(&self.requests) else {
             return;
         };
         let title = match request.is_phone {
             true => "A phone wants to connect",
             false => "A computer wants to connect",
         };
-        let what = match self.has_window {
-            true => concat!("Compare the code in ", name!(), " before you accept."),
-            false => "To see the code, type:  deskweave devices",
-        };
+        let what = advice(self.has_window);
         let body = format!("It calls itself \u{201c}{}\u{201d}. {what}", request.name);
-        self.asks = request.key.clone();
-        self.told.push(self.asks.clone());
-        self.last = Some(Instant::now());
         debug!("a pop-up: somebody wants to connect");
         self.pop_ups += 1;
         let number = self.pop_ups;
@@ -203,7 +185,7 @@ mod tests {
     #[test]
     fn each_request_has_one_pop_up_and_they_cannot_fill_the_screen() {
         let mut icon = Icon {
-            between_pop_ups: BETWEEN_POP_UPS,
+            told: Told::new(None),
             ..Icon::default()
         };
         icon.update(view(&["a", "phone"]));
@@ -217,7 +199,7 @@ mod tests {
         assert_eq!(first.body, body);
         // The second one waits.
         let next = icon.next_request().expect("the other one");
-        assert!(next > Instant::now() + BETWEEN_POP_UPS / 2);
+        assert!(next > Instant::now() + icon.told.pause / 2);
         let mut with_window = view(&["a", "phone"]);
         with_window.window = true;
         icon.update(with_window);
@@ -237,6 +219,6 @@ mod tests {
         assert!(icon.look.pop_up.is_some());
         icon.is_new = false;
         icon.update(view(&[]));
-        assert!(icon.look.pop_up.is_none() && icon.is_new && icon.told.is_empty());
+        assert!(icon.look.pop_up.is_none() && icon.is_new);
     }
 }

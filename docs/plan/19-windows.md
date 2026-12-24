@@ -71,7 +71,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19d1** One menu for two systems | nothing new | `icon_view.rs` (out of `icon.rs`), `tray.rs` | none | 60 | 0 |
 | **19d2** Icon and pop-up | closing the window leaves an icon; logging out ends it cleanly | `windows_{thread,icon,start}.rs`, `tray.rs`, `features.rs` | `Shell_NotifyIconW`, a hidden window, `WM_ENDSESSION`, `CreateProcessW` | 800, tests 600 | 65 KB |
 | **19d3** Start at login | the switch works | `windows_login.rs`, `login.rs` | `RegSetKeyValueW`, `RegGetValueW` | 170, tests 100 | 2 KB |
-| **19d4** After sleep | all is connected again | `windows_netwatch.rs`, `netwatch.rs`, `devices.rs` | `PowerRegisterSuspendResumeNotification`, `QueryUnbiasedInterruptTime` | 100, tests 80 | 1 KB |
+| **19d4** After sleep | all is connected again | `windows_netwatch.rs`, `netwatch.rs`, `devices.rs` | `PowerRegisterSuspendResumeNotification` | 80, tests 70 | 1 KB |
 | **19e** Clipboard | text and pictures both ways, secrets left out | `clipboard/{mod,windows}.rs` | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550 | 150 KB |
 | **19f1** Files | send and receive single files | `files/{disk,name}.rs`, `files/dir_windows.rs` begun | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
 | **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{dir_windows,folder,disk}.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 150 KB |
@@ -234,9 +234,8 @@ All three programs say in their manifest that they know each screen's scale. The
 - Before sleep: come home, let go of all keys. New laptops sleep in another way ("Modern Standby"). There ordinary programs may never hear of it, and what people report
   about it does not agree. So three things: we ask for the news (`PowerRegisterSuspendResumeNotification`, which needs no window, so it also comes without the icon); the lock, which mostly comes with sleep, brings the mouse home, too; and
   if both fail, the other computer lets go of all keys after 2 s without a word from us (04b). By hand, on such a laptop. After sleep each link is
-  closed, because it only looks alive, and then we announce again. Signs of it are that news, the same news to the hidden window, a new time on the clock, and a change of the
-  network. The first two are sure. After the others Windows is asked how long it has slept in all: it has one clock that goes on in sleep and one that does not. So setting
-  the time by hand closes nothing.
+  closed, because it only looks alive, and then we announce again. This also cuts healthy links after a sleep of one second; they are back in about 2 s. What that does to files on their way
+  and to the pointer is looked at again in 19f and 19g. If the news does not come, a dead link ends by itself, only later.
 - End of the session and the installer: the hidden window hears it and the daemon ends as with `stop`, in at most 2 s. While no feature runs there is no window, and nothing to clean up.
 - **Login:** one value in `HKCU\…\CurrentVersion\Run`. It stands in Settings, Apps, Startup. If somebody turns it off there, Windows notes that in `Explorer\StartupApproved\Run`. Microsoft does not describe
   this place, so we only read it: then the switch in Weave is off, and turning it on says where to do it. We never write there. The uninstaller deletes the value (R8).
@@ -263,7 +262,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | the core as it is built (19a), with `mdns`, `notifications`, `icon` | 1.97 MB; private 1.4 to 1.5 MB, 8.1 to 8.6 MB with shared pages after a minute; 0 ms | |
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
 | the same with half of the C runtime inside (19c1) | 2.02 MB, 21 KB more | 2.10 MB until the next part |
-| the same with the icon (19d) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | private 2.25 MB, 13 MB; with the icon off as before |
+| the same with the icon (19d) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | private 2.4 MB, 13 MB; with the icon off as before |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with made-up devices | 5.69 MB; private 6.2 MB, 24 MB with shared pages; 0 ms at rest (R6) | 6.3 MB; private 9 MB, 30 MB |
@@ -274,7 +273,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 with `/DELAYLOAD`, so they come at the first use, and with the icon off they never come. If it is turned off while the daemon runs, they stay until the next start. The flag that keeps
 libraries to Windows' own folder (`/DEPENDENTLOADFLAG`, 19c1) counts only for the others, so the thread of the icon first tells Windows the same with `SetDefaultDllDirectories`,
 then loads these libraries and looks for the newest functions in them. A call into one that is missing would end the daemon; so it says "no icon in the panel" and goes on without.
-`budget.ps1` lays wrong libraries beside the program and looks which ones were loaded, in both cases. To open the window the daemon calls `CreateProcessW` itself: Rust's `Command`
+`budget.ps1` lays wrong libraries beside the program and looks which ones were loaded, in both cases. The limit of 2432 KiB is a tenth above the largest run (2220). To open the window the daemon calls `CreateProcessW` itself: Rust's `Command`
 would add 55 KB. The path is quoted and also given on its own, and no handle is passed on.
 
 For comparison: an empty program with tokio, rustls and both hooks has 1.03 MB and 1.3 MB private memory (R1).

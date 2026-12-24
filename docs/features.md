@@ -129,7 +129,8 @@ Windows has a switch of its own for this, in Settings, Apps, Startup, and in the
 off there, it stays off: Weave shows "off", and `deskweave login on` tells you where to turn it on.
 
 It is "on" only if the entry starts the copy of Weave that runs now. So after you have moved the
-program, turn it on again. This is no feature, so the policy file below does not lock it.
+program, turn it on again. Before you delete a copy by hand, turn it off, because the entry would stay. This is no
+feature, so the policy file below does not lock it.
 
 Some places are refused, and the answer says so. On a Mac: a copy that runs from a disk image, move it to
 Applications first. On Linux: a copy in `/tmp`, `/var/tmp`, `/dev/shm` or `/run`, and a path with `%`, `$`,

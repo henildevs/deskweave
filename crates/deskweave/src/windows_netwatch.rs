@@ -5,7 +5,7 @@
 use std::ffi::c_void;
 use std::io;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
 
 use log::warn;
@@ -19,41 +19,22 @@ use windows_sys::Win32::Networking::WinSock::AF_INET;
 use windows_sys::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
 };
-use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows_sys::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC};
 
 /// The end of sleep. For the whole program and until its end, so that Windows can call at any time.
 static WAKING: Notify = Notify::const_new();
 static HAS_WOKEN: AtomicBool = AtomicBool::new(false);
-/// How many milliseconds the computer had slept when somebody last asked.
-static SLEPT: AtomicI64 = AtomicI64::new(0);
-/// Both clocks go in steps of about 16 ms.
-const SHORT_SLEEP: i64 = 1000;
-
 unsafe extern "system" fn power_changed(_: *const c_void, what: u32, _: *const c_void) -> u32 {
     // After each sleep, also if nobody is at the computer.
     if what == PBT_APMRESUMEAUTOMATIC {
-        perhaps_woken(true);
+        woken();
     }
     0
 }
 
-/// `false` is only a sign, such as a new time on the clock: then our own clocks decide.
-pub fn perhaps_woken(is_sure: bool) {
-    HAS_WOKEN.fetch_or(is_sure, Ordering::Relaxed);
+pub fn woken() {
+    HAS_WOKEN.store(true, Ordering::Relaxed);
     WAKING.notify_one();
-}
-
-/// Since the start of Windows. Of its two clocks only one goes on in sleep. Setting the time moves neither.
-fn slept() -> i64 {
-    let mut awake = 0;
-    // SAFETY: It writes one number into `awake`. The other one only answers.
-    let all = unsafe {
-        QueryUnbiasedInterruptTime(&raw mut awake);
-        GetTickCount64()
-    };
-    all.wrapping_sub(awake / 10_000).cast_signed()
 }
 
 /// Without a window, because the icon can be off.
@@ -74,12 +55,9 @@ fn hear_of_waking() -> io::Result<()> {
     }
 }
 
-/// Whether the computer has slept since the last question. The news of Windows does not always come, so the
-/// clocks are asked, too, whenever something else happens.
+/// Whether the computer has slept since the last question.
 pub fn has_woken() -> bool {
-    let now = slept();
-    let is_longer = now > SLEPT.swap(now, Ordering::Relaxed) + SHORT_SLEEP;
-    HAS_WOKEN.swap(false, Ordering::Relaxed) || is_longer
+    HAS_WOKEN.swap(false, Ordering::Relaxed)
 }
 
 pub struct Changes {
@@ -100,7 +78,6 @@ pub fn open_changes() -> io::Result<Changes> {
     // This function is called again after an error.
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        SLEPT.store(slept(), Ordering::Relaxed);
         if let Err(e) = hear_of_waking() {
             warn!("the end of sleep goes unnoticed: {e}");
         }
@@ -149,7 +126,6 @@ mod tests {
     #[tokio::test]
     async fn after_sleep_the_others_hear_of_us_again() {
         hear_of_waking().expect("Windows agrees");
-        SLEPT.store(slept(), Ordering::Relaxed);
         let call = |what| {
             // SAFETY: It only looks at the number.
             unsafe { power_changed(null_mut(), what, null_mut()) };
@@ -171,9 +147,5 @@ mod tests {
         });
         assert_eq!(heard.await, Ok(true));
         assert!(!has_woken(), "once");
-        // The news did not come, but a clock says that there was a sleep.
-        SLEPT.store(slept() - 2 * SHORT_SLEEP, Ordering::Relaxed);
-        perhaps_woken(false);
-        assert_eq!((has_woken(), has_woken()), (true, false));
     }
 }

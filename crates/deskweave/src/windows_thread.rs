@@ -13,13 +13,16 @@ use std::thread;
 use std::time::Duration;
 
 use deskweave_core::{name, pipe::wide};
+use log::debug;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::BITMAPINFOHEADER;
+use windows_sys::Win32::Graphics::Gdi::{BITMAPINFOHEADER, COLOR_WINDOWTEXT, GetSysColor};
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     SetDefaultDllDirectories,
 };
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi,
     SetThreadDpiAwarenessContext,
@@ -36,13 +39,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EndMenu, GetForegroundWindow, GetMessageW, GetSystemMetrics, HICON, LR_DEFAULTCOLOR, MF_GRAYED,
     MF_SEPARATOR, MF_STRING, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SM_MENUDROPALIGNMENT,
-    SYSTEM_METRICS_INDEX, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-    WM_ENDSESSION, WM_POWERBROADCAST, WM_TIMECHANGE, WNDCLASSW,
+    SPI_GETHIGHCONTRAST, SYSTEM_METRICS_INDEX, SetForegroundWindow, SystemParametersInfoW,
+    TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
+    TrackPopupMenuEx, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_POWERBROADCAST,
+    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW,
 };
 
 use crate::icon_view::{Item, OPEN, State, draw};
-use crate::netwatch::perhaps_woken;
+use crate::netwatch::woken;
 use crate::packet::is_harmful;
 
 /// From the daemon: there is a new [`Look`].
@@ -58,8 +62,9 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 /// When the session ends, Windows gives a program 5 s, and may end it as soon as its window has
 /// answered. So the window answers late: the end of the daemon comes before.
 const TIME_TO_END: Duration = Duration::from_secs(2);
-/// Seen as well on a white panel as on a black one, as on Linux.
-const GREY: u32 = 0xff80_8488;
+/// Of the lines, and quieter while nobody is here or all is off: on a dark panel and on a light one.
+const ON_DARK: [u32; 2] = [0xfff3_f3f3, 0xffa8_acb0];
+const ON_LIGHT: [u32; 2] = [0xff1b_1b1b, 0xff5c_6064];
 /// More than any label of ours, except for a list of many devices.
 const MAX_LABEL: usize = 200;
 
@@ -175,8 +180,11 @@ struct Here {
     /// The number of the message that each new panel sends to all windows.
     new_panel: u32,
     is_added: Cell<bool>,
+    /// Those of the picture in the panel.
+    colours: Cell<[u32; 2]>,
     /// The number of the pop-up on the screen, or 0.
     pop_up: Cell<u64>,
+    has_menu: Cell<bool>,
 }
 
 thread_local! {
@@ -208,7 +216,9 @@ fn run(look: Arc<Mutex<Look>>, tell: UnboundedSender<News>) {
             tell: tell.clone(),
             new_panel: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             is_added: Cell::new(false),
+            colours: Cell::default(),
             pop_up: Cell::new(0),
+            has_menu: Cell::new(false),
         };
         HERE.set(Some(Rc::new(here)));
         // Never shown, but a real one: others do not hear of a new panel or the end of the session.
@@ -276,8 +286,13 @@ impl Here {
                 }
             }
             // One more way to hear of the end of sleep. Twice does no harm.
-            WM_POWERBROADCAST if wparam as u32 == PBT_APMRESUMEAUTOMATIC => perhaps_woken(true),
-            WM_TIMECHANGE => perhaps_woken(false),
+            WM_POWERBROADCAST if wparam as u32 == PBT_APMRESUMEAUTOMATIC => woken(),
+            // The user has chosen another look. All windows hear it, also of many other settings.
+            WM_SETTINGCHANGE | WM_SYSCOLORCHANGE
+                if self.is_added.get() && self.colours.get() != colours() =>
+            {
+                self.show(window);
+            }
             new if new == self.new_panel => {
                 self.is_added.set(false);
                 self.show(window);
@@ -300,10 +315,14 @@ impl Here {
     /// Brings the panel to the last look. This can take seconds if the panel is busy.
     fn show(&self, window: HWND) {
         let look = self.look();
+        let colours = colours();
+        if self.colours.replace(colours) != colours {
+            debug!("the colours of the icon: {colours:x?}");
+        }
         let mut icon = data(window);
         icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         icon.uCallbackMessage = ICON;
-        icon.hIcon = picture(window, look.state, SM_CXSMICON);
+        icon.hIcon = picture(window, look.state, SM_CXSMICON, colours);
         fill(
             &mut icon.szTip,
             &format!(concat!(name!(), ": {}"), look.state.hint()),
@@ -328,7 +347,7 @@ impl Here {
 
     fn show_pop_up(&self, window: HWND, look: &Look) {
         let number = look.pop_up.as_ref().map_or(0, |pop_up| pop_up.number);
-        if self.pop_up.replace(number) == number {
+        if self.pop_up.get() == number {
             return;
         }
         let mut data = data(window);
@@ -338,9 +357,11 @@ impl Here {
             fill(&mut data.szInfoTitle, pop_up.title);
             fill(&mut data.szInfo, &pop_up.body);
             data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
-            data.hBalloonIcon = picture(window, look.state, SM_CXICON);
+            data.hBalloonIcon = picture(window, look.state, SM_CXICON, self.colours.get());
         }
-        say(NIM_MODIFY, &data);
+        if say(NIM_MODIFY, &data) {
+            self.pop_up.set(number);
+        }
         // SAFETY: It is ours, or there is none. The panel has made a copy.
         unsafe { DestroyIcon(data.hBalloonIcon) };
     }
@@ -364,6 +385,10 @@ impl Here {
 
     /// Until something is chosen, or it is closed. Meanwhile `on_message` still hears everything.
     fn show_menu(&self, window: HWND, (x, y): (i16, i16)) {
+        // Windows says Enter twice, and a second menu would close the first.
+        if self.has_menu.replace(true) {
+            return;
+        }
         // SAFETY: The menu is ours until `DestroyMenu`, and the texts live longer than their calls.
         let id = unsafe {
             let menu = CreatePopupMenu();
@@ -392,6 +417,7 @@ impl Here {
             }
             id
         };
+        self.has_menu.set(false);
         if id != 0 {
             self.tell_front(News::Chosen(id));
         }
@@ -412,11 +438,48 @@ fn say(what: u32, data: &NOTIFYICONDATAW) -> bool {
     unsafe { Shell_NotifyIconW(what, data) != 0 }
 }
 
+/// What can be read on the panel now.
+fn colours() -> [u32; 2] {
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..HIGHCONTRASTW::default()
+    };
+    // SAFETY: Windows writes one structure, which has its size in it.
+    let has_answer = unsafe {
+        let place = (&raw mut contrast).cast();
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, place, 0) != 0
+    };
+    if has_answer && contrast.dwFlags & HCF_HIGHCONTRASTON != 0 {
+        // SAFETY: Only a number goes in.
+        let text = unsafe { GetSysColor(COLOR_WINDOWTEXT) };
+        // Windows has the red in the last byte, a picture in the second.
+        return [0xff00_0000 | text.swap_bytes() >> 8; 2];
+    }
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let (mut is_light, mut length) = (0u32, 4);
+    // SAFETY: Both names end with a zero, and Windows writes at most the four bytes of a number.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            wide("SystemUsesLightTheme").as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut is_light).cast(),
+            &raw mut length,
+        )
+    };
+    // Without an answer it is an old Windows 10, where the panel was always dark.
+    if is_light == 0 { ON_DARK } else { ON_LIGHT }
+}
+
 /// A picture of the size that the first screen wants now. The caller destroys it.
-fn picture(window: HWND, state: State, size: SYSTEM_METRICS_INDEX) -> HICON {
+fn picture(window: HWND, state: State, size: SYSTEM_METRICS_INDEX, colours: [u32; 2]) -> HICON {
     // SAFETY: Only numbers go in, and a window of this thread.
     let side = unsafe { GetSystemMetricsForDpi(size, GetDpiForWindow(window)) };
-    let bits = bits(state, usize::try_from(side).unwrap_or_default().max(16));
+    // Never less than 16, and even: half of a pixel would be blurred.
+    let side = (side & !1).max(16);
+    let bits = bits(state, side as usize, colours);
     let length = size_of_val(&bits[..]) as u32;
     // SAFETY: The picture lies in `bits` in the form that an icon in a program has, with its length.
     unsafe {
@@ -434,7 +497,7 @@ fn picture(window: HWND, state: State, size: SYSTEM_METRICS_INDEX) -> HICON {
 
 /// As in a file of icons: a header, the pixels from the last row to the first, and a mask that counts only
 /// where there is no transparency.
-fn bits(state: State, side: usize) -> Vec<u32> {
+fn bits(state: State, side: usize, [strong, quiet]: [u32; 2]) -> Vec<u32> {
     let mut bits = vec![0; size_of::<BITMAPINFOHEADER>() / 4];
     bits[0] = size_of::<BITMAPINFOHEADER>() as u32;
     bits[1] = side as u32;
@@ -442,8 +505,12 @@ fn bits(state: State, side: usize) -> Vec<u32> {
     bits[2] = 2 * side as u32;
     // One plane, 32 bits for each pixel.
     bits[3] = 1 | 32 << 16;
+    let colour = match state {
+        State::Nobody | State::Off => quiet,
+        _ => strong,
+    };
     for row in draw(state, side).chunks(side).rev() {
-        bits.extend(row.iter().map(|&on| if on { GREY } else { 0 }));
+        bits.extend(row.iter().map(|&on| if on { colour } else { 0 }));
     }
     bits.resize(bits.len() + side.div_ceil(32) * side, 0);
     bits
@@ -503,16 +570,30 @@ mod tests {
         assert_eq!((field[5], field[6], field[7]), (0x78, 0x2026, 0));
     }
 
+    /// 3 to 1 is what the rules for people who see badly want of pictures.
+    #[test]
+    fn the_icon_can_be_read_on_both_panels() {
+        let light = |colour: u32| {
+            let parts = colour
+                .to_be_bytes()
+                .map(|part| (f64::from(part) / 255.0).powf(2.2));
+            0.2126 * parts[1] + 0.7152 * parts[2] + 0.0722 * parts[3] + 0.05
+        };
+        for (colours, panel) in [(ON_DARK, 0xff1c_1c1c), (ON_LIGHT, 0xffee_eeee)] {
+            for colour in colours {
+                let (one, other) = (light(colour), light(panel));
+                assert!(one.max(other) / one.min(other) > 4.5, "{colour:x}");
+            }
+        }
+    }
+
     /// Windows itself says what it understood.
     #[test]
     fn windows_takes_a_picture_of_each_size() {
         for side in [16, 20, 24, 28, 32, 48, 64] {
-            let bits = bits(State::Off, side);
+            let bits = bits(State::Off, side, ON_DARK);
             assert_eq!(bits.len(), 10 + side * side + side.div_ceil(32) * side);
-            // The first pixel in memory is the last row on the screen: there is nothing. The first computer
-            // begins at the left edge.
-            assert_eq!(bits[10], 0);
-            assert!(bits[10..].contains(&GREY));
+            assert!(bits[10..].contains(&ON_DARK[1]));
             // SAFETY: As in `picture`; the icon is destroyed once.
             unsafe {
                 let length = size_of_val(&bits[..]) as u32;

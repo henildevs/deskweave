@@ -101,7 +101,9 @@ impl Login {
         let mut text = [0u16; MAX_LINE + 2];
         let length = self.read(RUN, RRF_RT_REG_SZ, &mut text);
         // It counts the zero at the end.
-        length.is_some_and(|length| text[..length / 2] == wide(line)[..])
+        // For Windows a path is the same in capitals.
+        let same = |text: &[u16]| String::from_utf16_lossy(text).to_lowercase();
+        length.is_some_and(|length| same(&text[..length / 2]) == same(&wide(line)))
     }
 
     fn is_blocked(&self) -> bool {
@@ -168,16 +170,20 @@ mod tests {
 
     #[test]
     fn it_is_on_only_if_windows_will_start_this_copy() {
-        let root = format!(r"Software\deskweave-login-{}", std::process::id());
-        let here = login(&root, "C:\\Program Files\\K\u{fc}che & Co\\deskweaved.exe");
+        let root = r"Software\deskweave-login-test";
+        // Of a run that failed.
+        let old = ["delete", &format!(r"HKCU\{root}"), "/f"];
+        let _ = Command::new("reg").args(old).output();
+        let here = login(root, "C:\\Program Files\\K\u{fc}che & Co\\deskweaved.exe");
         assert!(!here.is_on());
         here.set(false).expect("nothing to remove");
         here.set(true).expect("on");
         assert!(here.is_on());
-        let moved = login(&root, r"D:\Weave\deskweaved.exe");
+        let moved = login(root, r"D:\Weave\deskweaved.exe");
         assert!(!moved.is_on());
         moved.set(true).expect("on");
         assert!(moved.is_on() && !here.is_on(), "the older one is replaced");
+        assert!(login(root, r"d:\weave\DeskWeaved.exe").is_on(), "the same");
 
         // The Task Manager turns it off, and only the user turns it on again there.
         let switches = format!(r"HKCU\{root}\{SWITCHES}");
@@ -219,11 +225,11 @@ mod tests {
 
     #[test]
     fn a_place_that_does_not_last_is_refused() {
-        let root = format!(r"Software\deskweave-place-{}", std::process::id());
+        let root = r"Software\deskweave-place-test";
         let gone = std::env::temp_dir().join("deskweaved.exe");
         let long = format!(r"C:\{}\deskweaved.exe", "x".repeat(MAX_LINE));
         for program in [gone.to_str().expect("text"), &long, ""] {
-            let login = login(&root, program);
+            let login = login(root, program);
             login.set(true).expect_err("refused");
             assert!(!login.is_on() && login.why() == "bad_place", "{program}");
         }

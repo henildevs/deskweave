@@ -18,7 +18,7 @@ use crate::netif::{self, Adapter};
 #[path = "windows_netwatch.rs"]
 mod windows;
 #[cfg(all(windows, feature = "icon"))]
-pub use windows::perhaps_woken;
+pub use windows::woken;
 #[cfg(windows)]
 use windows::{has_woken, open_changes, wait_and_drain};
 

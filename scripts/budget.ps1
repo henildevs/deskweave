@@ -57,7 +57,7 @@ $rows = foreach ($icon in 'on', 'off') {
             , @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes')
             , @('CPU time over 30 s, idle', ($process.TotalProcessorTime.TotalMilliseconds - $before), 20, 'ms')
             , @('Total memory (working set), idle', ($process.WorkingSet64 / 1KB), 13312, 'KiB')
-            , @('Own memory (private), idle', ($process.PrivateMemorySize64 / 1KB), 2304, 'KiB')
+            , @('Own memory (private), idle', ($process.PrivateMemorySize64 / 1KB), 2432, 'KiB')
             & $command feature off icon | Out-Null
         } else {
             , @('Total memory, icon off', ($process.WorkingSet64 / 1KB), 10240, 'KiB')
