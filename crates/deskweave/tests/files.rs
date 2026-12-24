@@ -219,6 +219,7 @@ fn why(error: &str) -> Option<&'static str> {
         ("does not answer", "timeout"),
         ("). Look there for the reason.", "broken_off"),
         ("device is not connected", "broken_off"),
+        ("device not found", "broken_off"),
         ("incomplete after", "broken_off"),
         ("no longer allowed", "broken_off"),
         ("does not match link certificate", "broken_off"),
@@ -333,16 +334,26 @@ impl Device<'_> {
     }
 
     fn accept(&self) -> Tls {
+        self.answer(self.accept_tcp())
+    }
+
+    /// To a call that came before.
+    fn answer(&self, call: TcpStream) -> Tls {
         let key = self.peer.key_der.clone_key();
-        self.accept_as(self.peer.cert_der.clone(), key)
+        Self::answer_as(call, self.peer.cert_der.clone(), key)
     }
 
     fn accept_as(&self, cert: CertificateDer<'static>, key: PrivateKeyDer<'static>) -> Tls {
-        let tls = ServerConnection::new(raw_server_cfg(cert, key)).expect("tls");
-        Self::shake_hands(StreamOwned::new(tls, self.accept_tcp()))
+        Self::answer_as(self.accept_tcp(), cert, key)
     }
 
-    fn shake_hands(mut stream: Tls) -> Tls {
+    fn answer_as(
+        call: TcpStream,
+        cert: CertificateDer<'static>,
+        key: PrivateKeyDer<'static>,
+    ) -> Tls {
+        let tls = ServerConnection::new(raw_server_cfg(cert, key)).expect("tls");
+        let mut stream = StreamOwned::new(tls, call);
         while stream.conn.is_handshaking() {
             if stream.conn.complete_io(&mut stream.sock).is_err() {
                 break; // the computer refused it
@@ -375,7 +386,9 @@ impl Device<'_> {
         let body = json!({ "filename": name, "numberOfFiles": 3, "again": again });
         let mut packet = Packet::new(packet::TYPE_SHARE, body.as_object().cloned().expect("map"));
         packet.id = id;
-        packet.with_payload_info(Some(size.unsigned_abs()), self.port);
+        if size > 0 {
+            packet.with_payload_info(Some(size.unsigned_abs()), self.port);
+        }
         self.peer.send(&packet);
     }
 
@@ -1721,14 +1734,61 @@ fn files_behind_a_break_of_the_link_are_sent() {
     phone.sync();
     assert!(phone.shares().is_empty());
 
-    // Nobody waits for a device that was removed.
-    let transfer = until_the_second(&mut phone);
-    let start = Instant::now();
-    computer.cli(&["unpair", &id]);
-    wait_until("the end", || {
-        computer.transfer(transfer)["state"] != "running"
-    });
-    assert!(start.elapsed() < Duration::from_secs(6), "it waited");
+    // Nobody waits for a device that may not get files any more, or was removed.
+    let _other = computer.device(1); // else sending is off then, and forgets its transfers
+    for args in [&["deny", &id, "files-send"][..], &["unpair", &id]] {
+        let transfer = until_the_second(&mut phone);
+        let start = Instant::now();
+        computer.cli(args);
+        let error = computer.wait_for_failure(transfer);
+        let expected = ["no longer allowed", "device not found"];
+        assert!(expected.iter().any(|text| error.contains(text)), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(6), "it waited");
+        if args[0] == "deny" {
+            phone.choose("allow", &["files"]);
+        }
+    }
+}
+
+#[cfg(unix)] // plan 19f2
+#[test]
+fn a_folder_whose_news_was_lost_is_announced_again() {
+    let computer = Computer::sending(&[]);
+    let mut phone = computer.device(0);
+    let path = computer.folder("things", 1);
+    let transfer = computer.send(&phone.peer.id, &[&path]);
+    let lost = phone.share_number(0);
+    phone.hang_up();
+    phone.peer.connect_again(&computer.daemon);
+    let mut share = phone.share_number(0);
+    assert_eq!(share.packet_type, packet::TYPE_FOLDER);
+    assert_eq!(share.body.remove("again"), Some(json!(true)));
+    assert_eq!(share, lost);
+    assert!(phone.fetch(&share).rest().1);
+    wait_until("the end", || computer.transfer(transfer)["state"] == "done");
+}
+
+#[cfg(unix)] // plan 19f2
+#[test]
+fn a_folder_that_is_announced_again_arrives_once() {
+    let computer = Computer::start(&[]);
+    let mut phone = computer.device(0);
+    let content = [file("a", b"1", 0), b"E".to_vec()].concat();
+    let body = json!({ "name": "things", "entries": 1, "bytes": 1, "numberOfFiles": 1 });
+    let mut offer = Packet::new(packet::TYPE_FOLDER, body.as_object().cloned().expect("map"));
+    offer.with_payload_info(None, phone.port);
+    phone.peer.send(&offer);
+    let call = phone.accept_tcp();
+    phone.hang_up();
+    phone.peer.connect_again(&computer.daemon);
+    offer.body.insert("again".to_owned(), json!(true));
+    phone.peer.send(&offer);
+    phone.sync();
+    finish(phone.answer(call), &content);
+    wait_until("the folder", || computer.names() == ["things"]);
+    assert!(phone.is_not_called());
+    let transfers = computer.transfers();
+    assert_eq!(transfers.iter().filter(|t| t["kind"] == "file").count(), 1);
 }
 
 /// It has no connection, so nobody would notice that the news of it was lost.
@@ -1763,9 +1823,7 @@ fn a_file_that_is_announced_again_arrives_once() {
     phone.peer.connect_again(&computer.daemon);
     phone.offer(2, "x", 5, true);
     phone.sync();
-    let config = raw_server_cfg(phone.peer.cert_der.clone(), phone.peer.key_der.clone_key());
-    let tls = ServerConnection::new(config).expect("tls");
-    finish(Device::shake_hands(StreamOwned::new(tls, call)), b"first");
+    finish(phone.answer(call), b"first");
     // This was late. And from another folder comes one with the same name and size, whose first news was lost.
     phone.offer(2, "x", 5, true);
     phone.offer(3, "x", 5, true);
@@ -1804,11 +1862,10 @@ fn a_file_that_could_not_be_fetched_can_come_again() {
 /// A slow disk still has the file before it when the news comes again.
 #[test]
 fn a_waiting_file_is_called_again() {
-    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "1500")]);
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "700")]);
     let mut phone = computer.device(0);
     phone.offer(1, "a", 1, false);
     finish(phone.accept(), b"1");
-    let port = phone.port;
     phone.port -= 4; // nobody is there
     phone.offer(2, "b", 1, false);
     computer
@@ -1818,12 +1875,14 @@ fn a_waiting_file_is_called_again() {
     phone.listener.set_nonblocking(true).expect("nonblocking");
     phone.offer(2, "b", 1, true);
     let second = phone.accept();
+    // This one was late, and the connection is good.
+    phone.offer(2, "b", 1, true);
+    assert!(phone.is_not_called());
     assert!(
         !computer.names().contains(&"a".to_owned()),
         "too late to see it"
     );
     finish(second, b"2");
-    phone.port = port;
     wait_until("both files", || computer.names() == ["a", "b"]);
     assert_eq!(computer.transfers().len(), 1);
 }
@@ -1855,6 +1914,12 @@ fn a_repeated_offer_can_be_a_new_try() {
     assert!(is_closed(&mut { call }));
     phone.offer(2, "b", 1, true);
     assert!(phone.is_not_called());
+
+    // An empty file and the one behind it are sent at once, so they can have the same number.
+    phone.offer(3, "empty", 0, false);
+    phone.offer(3, "c", 1, true);
+    finish(phone.accept(), b"3");
+    wait_until("all files", || computer.names() == ["a", "c", "empty"]);
 }
 
 #[test]
