@@ -669,9 +669,54 @@ mod tests {
     }
 
     #[tokio::test]
+    fn has_a_clipboard(test: &str) -> bool {
+        let is_there = std::env::var("DESKWEAVE_TEST_CLIPBOARD").as_deref() == Ok("windows");
+        if !is_there {
+            println!("{test}: skipped (set DESKWEAVE_TEST_CLIPBOARD=windows)");
+        }
+        is_there
+    }
+
+    async fn wait_until(is_so: impl Fn() -> bool) {
+        let so = async {
+            while !is_so() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        assert!(timeout(Duration::from_secs(10), so).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn what_is_old_or_too_late_goes_nowhere() {
+        if !has_a_clipboard("old_or_late") {
+            return;
+        }
+        let quiet = Duration::from_millis(700);
+        let mut backend = WindowsBackend::open(SharedImageConfig::default());
+        wait_until(|| backend.shared.window.load(SeqCst) != 0).await;
+        // A device sends something while an older copy waits for the daemon.
+        copy("waits for the daemon");
+        wait_until(|| !backend.changes.is_empty()).await;
+        backend.set_text("from a device");
+        let next = timeout(quiet, backend.next_change()).await;
+        assert!(next.is_err(), "{next:?}");
+        // And while the thread reads one.
+        *backend.shared.slot() = Some(Content::Text("newer".to_owned()));
+        copy("is read now");
+        let next = timeout(quiet, backend.next_change()).await;
+        assert!(next.is_err(), "{next:?}");
+
+        // SAFETY: Nothing goes in.
+        let number = || unsafe { GetClipboardSequenceNumber() };
+        let before = number();
+        backend.shared.is_off.store(true, SeqCst);
+        backend.set_text("too late");
+        backend.close().await;
+        assert_eq!(number(), before, "written after it was turned off");
+    }
+
     async fn a_change_that_windows_does_not_tell_is_found_when_we_look_again() {
-        if std::env::var("DESKWEAVE_TEST_CLIPBOARD").as_deref() != Ok("windows") {
-            println!("look_again: skipped (set DESKWEAVE_TEST_CLIPBOARD=windows)");
+        if !has_a_clipboard("look_again") {
             return;
         }
         let long = Duration::from_secs(10);

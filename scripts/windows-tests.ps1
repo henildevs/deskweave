@@ -41,7 +41,10 @@ $said = foreach ($tests in @('--lib', 'clipboard::windows'), @('--test', 'clipbo
     $part
 }
 Remove-Item env:DESKWEAVE_TEST_CLIPBOARD
-if ($skipped = $said -match 'skipped \(') { throw "not everything was tested: $skipped" }
+$untested = $said -match 'skipped \('
+$missing = 'clipboard::windows::tests::what_is_old_or_too_late_goes_nowhere', 'by_windows::text_keeps_its_lines_and_all_letters' |
+    Where-Object { !($said -match "^test $_ \.\.\. ok$") }
+if ($missing -or $untested) { throw "not everything was tested: $missing $untested" }
 
 # The tests run as an administrator. Most people are none: so once the whole way as the second user, first
 # without a folder for keys and settings, then with it.

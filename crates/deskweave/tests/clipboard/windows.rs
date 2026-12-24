@@ -429,6 +429,12 @@ fn of_fifty_copies_the_last_one_arrives() {
 }
 
 #[test]
+    // A program that copies all the time does not put it off for ever.
+    let start = Instant::now();
+    while test.peer.recv_clipboard(Duration::from_millis(5)).is_none() {
+        assert!(start.elapsed() < common::WAIT_TIMEOUT, "nothing comes");
+        copy(&[(TEXT, &wide(&format!("{:?}", start.elapsed())))]);
+    }
 fn what_was_there_before_goes_to_nobody() {
     if require_mode("what_was_there_before_goes_to_nobody").is_none() {
         return;
@@ -500,12 +506,6 @@ fn a_bitmap_goes_out_as_png_and_a_png_can_be_pasted_as_bitmap() {
 fn memory(daemon: &DaemonGuard) -> usize {
     let process = daemon.child.as_ref().expect("a daemon").as_raw_handle();
     let mut memory = PROCESS_MEMORY_COUNTERS::default();
-    let size = size_of_val(&memory) as u32;
-    // SAFETY: The process is ours, and `memory` has this size.
-    unsafe { K32GetProcessMemoryInfo(process, &raw mut memory, size) };
-    memory.PagefileUsage / 1024
-}
-
 /// Windows makes the kind that the daemon reads from these, and then the masks stand there twice.
 #[test]
 fn a_bitmap_of_the_screen_and_one_with_masks_have_the_right_pixels() {
@@ -549,6 +549,12 @@ fn a_bitmap_of_the_screen_and_one_with_masks_have_the_right_pixels() {
         copy(&[(BITMAP, &sent)]);
         assert_eq!(decoded(&test.gets_a_picture()), expected, "{width}");
     }
+}
+
+    let size = size_of_val(&memory) as u32;
+    // SAFETY: The process is ours, and `memory` has this size.
+    unsafe { K32GetProcessMemoryInfo(process, &raw mut memory, size) };
+    memory.PagefileUsage / 1024
 }
 
 #[test]
@@ -626,12 +632,6 @@ fn a_text_that_waits_does_not_replace_something_newer() {
     let program = Program::new();
     let open = program.open();
     test.sends_while_it_is_open("another one");
-    drop(open);
-    wait_until("the text", || text() == "another one");
-
-    // One that was copied here and one from the device: both hold the same at the end.
-    let open = test.copies_and_keeps_it_open(&program, "mine");
-    test.sends("theirs");
     test.gets_a_picture();
     let settled = number();
     test.gets_nothing();
@@ -642,6 +642,12 @@ fn a_text_that_waits_does_not_replace_something_newer() {
     png.resize(9 << 20, 7);
     test.sends_a_picture(&png);
     assert!(memory(&test.daemon) > before + 9000, "this tests nothing");
+    drop(open);
+    wait_until("the text", || text() == "another one");
+
+    // One that was copied here and one from the device: both hold the same at the end.
+    let open = test.copies_and_keeps_it_open(&program, "mine");
+    test.sends("theirs");
     test.shows("theirs");
     drop(open);
     wait_until("the text", || text() == "theirs");
@@ -695,12 +701,6 @@ unsafe extern "system" fn hangs_when_asked(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if message == WM_RENDERFORMAT {
-        IS_ASKED.store(true, SeqCst);
-        while !GOES_ON.load(SeqCst) {
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
 /// Another device keeps the clipboard on meanwhile.
 #[test]
 fn what_waits_goes_with_the_right_of_its_device() {
@@ -733,6 +733,12 @@ fn what_waits_goes_with_the_right_of_its_device() {
     }
 }
 
+    if message == WM_RENDERFORMAT {
+        IS_ASKED.store(true, SeqCst);
+        while !GOES_ON.load(SeqCst) {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
     // SAFETY: These are the arguments that Windows gave us.
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
@@ -816,4 +822,6 @@ fn off_and_on_leaks_nothing() {
     let before = handles();
     (5..105).for_each(round);
     wait_until("as many handles as before", || handles() <= before);
+    test.sends("before it is off");
+    test.shows("before it is off");
 }
