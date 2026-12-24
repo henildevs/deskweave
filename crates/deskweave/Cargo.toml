@@ -15,7 +15,8 @@ clipboard = [
     "dep:x11rb", "x11rb/xfixes",
     "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr",
     "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit",
-    "dep:png", "windows-sys/Win32_System_DataExchange", "windows-sys/Win32_System_Memory",
+    "dep:png", "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_DataExchange",
+    "windows-sys/Win32_System_Memory",
 ]
 files = []
 kvm = [
