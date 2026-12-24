@@ -494,8 +494,13 @@ fn handle_local_change(
 }
 
 fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: ClipboardCmd) {
-    // What was still waiting when the clipboard was turned off must not come any more.
-    if backend.has_ended() || !sync.borrow().sync_enabled() {
+    // What was still waiting when the clipboard or its images were turned off must not come any more.
+    let is_on = {
+        let sync = sync.borrow();
+        let is_image = matches!(cmd, ClipboardCmd::Image(..));
+        sync.sync_enabled() && (!is_image || sync.images_enabled())
+    };
+    if backend.has_ended() || !is_on {
         return;
     }
     match cmd {
@@ -663,6 +668,17 @@ mod tests {
             let cmd = ClipboardCmd::Text("phone".to_owned(), "text".to_owned());
             put(&mut ClipboardBackend::none("test"), &sync, cmd);
             assert_eq!(sync.borrow().text_from_device(|_| true).is_some(), on);
+        }
+    }
+
+    #[test]
+    fn an_image_that_waited_is_not_put_when_images_are_off() {
+        let sync = RefCell::new(clipboard::Sync::new(true, false));
+        for on in [false, true] {
+            sync.borrow_mut().set_images(on);
+            let cmd = ClipboardCmd::Image("phone".to_owned(), Vec::new());
+            put(&mut ClipboardBackend::none("test"), &sync, cmd);
+            assert_eq!(sync.borrow().current_json()["kind"] == "image", on);
         }
     }
 
