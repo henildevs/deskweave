@@ -8,6 +8,7 @@
 mod common;
 
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -83,7 +84,9 @@ impl Screen {
             let mut line = String::new();
             let stdout = server.stdout.take().expect("stdout");
             let _ = BufReader::new(stdout).read_line(&mut line);
-            if line.trim() == number.to_string() {
+            // Two that start at once in a new system can fail to make the folder, and then one has no socket in it.
+            let socket = format!("/tmp/.X11-unix/X{number}");
+            if line.trim() == number.to_string() && Path::new(&socket).exists() {
                 return Self::connect(server, display);
             }
             let _ = server.kill();
