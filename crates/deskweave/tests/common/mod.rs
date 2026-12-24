@@ -7,6 +7,7 @@ pub mod desktop;
 #[cfg(all(target_os = "linux", feature = "icon"))]
 pub mod panel;
 pub mod peer;
+pub mod put_program;
 pub mod watcher;
 
 use std::fs;
