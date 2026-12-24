@@ -1,5 +1,10 @@
 # What is new in Weave
 
+## Next
+
+- Weave has a new logo: a W with five bands woven through it. The icon in the panel or beside the clock is a W, too, and what is below it says how
+  things are.
+
 ## 0.1.1
 
 - On a Mac, an update should no longer take the permission "Accessibility" away. **If you come from 0.1.0, allow it one last time:** take Weave out

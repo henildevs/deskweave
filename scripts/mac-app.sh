@@ -62,11 +62,10 @@ make_app() {
     lipo -create "${those[@]}" -output "$app/Contents/MacOS/$program"
     chmod 755 "$app/Contents/MacOS/$program"
   done
-  for size in 16 32 128 256; do
-    sips -z $size $size packaging/icon.png --out "$tmp/icon.iconset/icon_${size}x$size.png" > /dev/null
-    sips -z $((2 * size)) $((2 * size)) packaging/icon.png --out "$tmp/icon.iconset/icon_${size}x$size@2x.png" > /dev/null
+  for size in 16 32 128 256 512; do
+    sips -z $size $size packaging/icon-mac.png --out "$tmp/icon.iconset/icon_${size}x$size.png" > /dev/null
+    sips -z $((2 * size)) $((2 * size)) packaging/icon-mac.png --out "$tmp/icon.iconset/icon_${size}x$size@2x.png" > /dev/null
   done
-  cp packaging/icon.png "$tmp/icon.iconset/icon_512x512.png"
   iconutil -c icns "$tmp/icon.iconset" -o "$app/Contents/Resources/icon.icns"
   { sed "s/@NAME@/$name/g" packaging/copyright; cat LICENSE; } > "$app/Contents/Resources/copyright.txt"
   cp crates/deskweave-ui/ui/font-license.txt "$app/Contents/Resources/"
