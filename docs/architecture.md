@@ -152,8 +152,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      is dragged and ends the drag, for 1.3 s at most, unless macOS itself does not answer. Then no other
      one is asked. Whether the files may be sent is asked as in 3 (plan 07c).
   5. Windows, from plan 19 on: `windows` (a hidden window for the icon and the end of the session), `clipboard` (a window that only
-     gets messages: it hears of changes, reads, writes and makes pictures, while a paired device may use the clipboard) and `input` (hooks,
-     only while a neighbour is open or this computer is driven). All sleep, and the daemon never waits for one without a limit; why they are three stands in plan 19, part 4.
+     gets messages: it hears of changes, reads, writes and makes pictures, while a paired device may use the clipboard) and `input` (it hears the mouse
+     and keyboard here, only while this computer is driven; with hooks, from plan 19h2 on, also while a neighbour is open). All sleep, and the daemon never waits for one without a limit; why they are three stands in plan 19, part 4.
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread. The blocking
