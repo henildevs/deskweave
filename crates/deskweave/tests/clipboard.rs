@@ -429,7 +429,7 @@ impl RawPeer {
                 wait.recv().expect("go on");
                 tls.write_all(&[*last]).await.expect("write the last byte");
                 tls.flush().await.expect("flush payload");
-                tls.shutdown().await.expect("shutdown payload");
+                let _ = tls.shutdown().await; // the daemon hangs up as soon as it has the last byte
             });
         });
         let mut pkt = Packet::clipboard_file(filename);
