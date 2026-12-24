@@ -171,6 +171,7 @@ def road(entries, merged, now, mode):
     first, last, top, step = 270, 770, 52, 38
     high = top + len(rows) * step + 8
     out = [f'<rect width="900" height="{high}" rx="14" fill="{back}"/>']
+    out.append(words(18, 30, "Changes finished each day", soft, 13))
     at = {d: first + (n + .5) * (last - first) / len(days) for n, d in enumerate(days)}
     out += [words(x, 30, f"{d:%-d %b}", soft, 13, 'text-anchor="middle"') for d, x in at.items()]
     for n, (number, title, state) in enumerate(rows):
@@ -271,7 +272,7 @@ def page(steps, merged, entries, releases, now):
         "## Are we on the road?", "",
         f"**{done} of {len(entries)} milestones are done.** Now: {here or 'nothing is started'}. [The whole road](Roadmap)", "",
         picture("road", "Changes for each milestone, day by day"), "",
-        "Each dot counts the changes that went in on one day. On the road, the dots wander down to the right.", "",
+        "On the road, the dots wander down to the right. Grey dots are work that belongs to no milestone.", "",
         "## Are we still light?", "",
         "**Memory at rest**", "", picture("memory"), "",
         "**Size of the program**", "", picture("size"), "",
@@ -308,6 +309,7 @@ def self_test():
     assert "limit 8.2" in charts["memory-light"] != charts["memory-dark"] and "limit" not in charts["works-dark"]
     late = chart([("Windows", "", [(when("2026-01-09T00:00:00Z"), 1)], [])], when("2026-01-01T00:00:00Z"), when("2026-01-10T00:00:00Z"), "dark")
     assert ">measured since</text>" in late and ">9 January</text>" in late and "measured since" not in charts["memory-dark"]
+    assert ">Changes finished each day</text>" in charts["road-light"]
     assert charts["road-light"].count("<circle") == 3 and ">2</text>" in charts["road-light"]
     assert STEP.match("19f3: Files")[1] == "19f3" and STEP.match("02b: x")[1] == "02b" and not STEP.match("Plan 19: x")
     windows = "| Total memory (working set), idle | 12336 KiB | <= 13312 KiB | ok |"
