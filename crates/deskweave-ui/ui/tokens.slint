@@ -5,6 +5,8 @@ import { Palette } from "std-widgets.slint";
 export enum Page { map, side, pair }
 export enum Tone { slate, coral, leaf, sand, sky, plum, none }
 export enum Kind { screen, laptop, phone }
+// How the ribbon runs through a screen: to the left and right, up and down, both, or as on a phone.
+export enum Course { beside, upright, both, phone }
 export enum Place { nowhere, middle, left, right, above, below }
 // `working` goes on, `stopping` goes off.
 export enum Switch { off, on, half, working, stopping }
@@ -22,7 +24,7 @@ export enum Act {
 
 export struct Press { text: string, act: Act, of: string, main: bool }
 export struct Device {
-    id: string, name: string, line: string, tone: Tone, kind: Kind, place: Place,
+    id: string, name: string, line: string, tone: Tone, kind: Kind, place: Place, runs: Course,
     here: bool,
     // It is not connected. With everything turned off none is here, and none is gone.
     gone: bool,

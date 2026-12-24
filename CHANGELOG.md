@@ -2,6 +2,7 @@
 
 ## Next
 
+- The screens on your desk have a new picture: one ribbon of five bands that runs from one computer into the next.
 - When a computer goes away while your pointer is there, the app shows it within about 5 seconds, not after a minute: with a crossed-out
   Wi-Fi sign on its screen, and words that say what to look at.
 - Capitals come out right when Caps Lock is on at one computer and off at the other: the computer that your pointer goes to follows the one with

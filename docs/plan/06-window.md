@@ -171,8 +171,7 @@ crates/deskweave-ui/
 
 - Dependencies: `deskweave-core`; `serde_json` as in the workspace; `slint = "=1.19.1"` and `slint-build = "=1.19.1"`,
   `default-features = false`, features `std`, `compat-1-2`, `backend-winit-x11`, `backend-winit-wayland`,
-  `renderer-software`, `software-renderer-path`; `zeno = "=0.3.3"` (the ribbon; Slint brings the same one along); on
-  Linux `zbus = "=5.19.0"`, `default-features = false`, `async-io`
+  `renderer-software`, `software-renderer-path`; on Linux `zbus = "=5.19.0"`, `default-features = false`, `async-io`
   (06c, for the file chooser; Slint brings the same one along but does not hand it on); on macOS `objc2`,
   `objc2-foundation` and `objc2-app-kit` in the versions that `crates/deskweave` has, `=0.6.5` and `=0.3.2`, for
   `NSOpenPanel` and `NSWorkspace`. For tests `i-slint-backend-testing` with `renderer-software` and `i-slint-core`,
@@ -211,9 +210,12 @@ and button starts on the left margin of its area and ends on its right margin. N
 | Under 640 | One thing at a time: the map, or the side over the whole window, with "All devices" to go back. |
 | Connecting | Two equal halves. In both the picture ends, the heading starts and the buttons stand at the same height. |
 
-**One ribbon** runs through all screens. It is five wide curves in one world of 1100 by 720; each screen shows the
-piece at its own place, so the curves run on from one screen into the next. While connecting, the same picture runs
-through both halves. A half that is not found yet is grey and gets its colour when it is found.
+**One ribbon** of five bands runs through all screens, on a ground that gets darker. It is one world, in which this
+computer is 265 by 163, and each screen shows the piece at its own place: so the ribbon leaves one screen and goes on in the
+next, across the real gap between them. It runs sideways through this computer and those beside it, and upright through those
+above and below. This computer has the upright one only if somebody stands there; with both, that one passes under. A phone
+has a picture of its own. While connecting, the sideways ribbon runs through both halves, always seen in its whole height.
+A half that is not found yet is grey and gets its colour when it is found.
 
 Slint fits a path into the size minus the stroke, which gives each curve another scale. So, with `s` = width of the
 screen / width of its piece and `w` = the stroke of the curve, each `Path` has `x` and `y` = `-w*s/2`, width and
@@ -391,7 +393,7 @@ The limits are now 9.5 MiB, for 10 % more with what 06c brings, and 20 MiB of me
 
 **A transfer draws less.** Its progress and time left are by themselves (`Now`), because a change in a struct draws
 everything again that reads any part of it. And the ribbon is a picture that is drawn once for each colour, place and
-size, with `zeno`, which the renderer uses too. A transfer takes 50 to 60 ms in 10 s on a busy machine, so its limit is
+size: `lib.rs` works out each point from how far it is from the middle of the ribbon. A transfer takes 50 to 60 ms in 10 s on a busy machine, so its limit is
 200 ms again. The time until it is drawn first is not measured, only the processor time of the start: 30 to 50 ms.
 
 **Connected**, measured with the real window beside a daemon on Linux: 9.2 MiB, 14.4 MiB of memory, nothing at rest.
