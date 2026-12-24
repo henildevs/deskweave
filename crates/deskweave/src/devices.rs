@@ -794,7 +794,7 @@ impl Registry {
     }
 
     pub fn handle_packet(&mut self, device_id: &str, link_id: u64, pkt: Packet) {
-        let Some((name, is_paired, peer_ip, peer_cert_der, peer_spki)) =
+        let Some((name, is_paired, peer_ip, peer_cert_der)) =
             self.devices.get(device_id).and_then(|d| {
                 if d.link.as_ref().is_none_or(|l| l.id != link_id) {
                     return None;
@@ -804,7 +804,6 @@ impl Registry {
                     d.paired,
                     d.peer_addr.map(|a| a.ip().to_canonical()),
                     d.cert_der.clone(),
-                    tls::cert_spki_der(&d.cert_der),
                 ))
             })
         else {
@@ -822,6 +821,7 @@ impl Registry {
                 let locked =
                     peer_ip.is_some_and(|ip| self.pair_failures.locked(ip, Instant::now()));
                 let our_spki = self.our_spki.clone();
+                let peer_spki = tls::cert_spki_der(&peer_cert_der);
                 let effects = match self.devices.get_mut(device_id) {
                     Some(entry) => entry.pairing.on_pair_packet(
                         wants_pair,
