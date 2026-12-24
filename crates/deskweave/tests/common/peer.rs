@@ -165,8 +165,6 @@ pub fn make_cert_with_cn(cn: &str) -> (CertificateDer<'static>, PrivateKeyDer<'s
     let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, cn);
-    dn.push(DnType::OrganizationName, "KDE");
-    dn.push(DnType::OrganizationalUnitName, "KDE Connect");
     params.distinguished_name = dn;
     params.is_ca = IsCa::NoCa;
     let cert = params.self_signed(&kp).expect("self sign");

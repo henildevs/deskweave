@@ -508,6 +508,11 @@ fn cli_and_daemon_version_and_bad_args() {
         assert!(String::from_utf8_lossy(&out.stderr).contains(&says));
     }
 
+    let args = ["notifications", "dismiss", "x"];
+    let out = Command::new(CLI_BIN).args(args).output().expect("run");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("'x' is not a number"));
+
     let out = Command::new(CLI_BIN).output().expect("deskweave no args");
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("Usage: deskweave"));
@@ -515,11 +520,14 @@ fn cli_and_daemon_version_and_bad_args() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn daemon_exits_2_without_runtime_dir_env() {
-    let out = Command::new(DAEMON_BIN)
-        .env_remove("XDG_RUNTIME_DIR")
-        .env_remove("DESKWEAVE_RUNTIME_DIR")
-        .output()
-        .expect("run deskweaved without runtime env");
-    assert_eq!(out.status.code(), Some(2));
+fn both_programs_exit_2_without_runtime_dir_env() {
+    for (program, args) in [(DAEMON_BIN, &[][..]), (CLI_BIN, &["status"])] {
+        let out = Command::new(program)
+            .args(args)
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("DESKWEAVE_RUNTIME_DIR")
+            .output()
+            .expect("run without runtime env");
+        assert_eq!(out.status.code(), Some(2), "{program}");
+    }
 }
