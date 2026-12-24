@@ -297,7 +297,7 @@ Added later (issue 119). While driven, `Begin` gave the input back at once, so t
   desktop that is late several times in a row its motion alone would add up to a push. Nothing counts either while that computer
   holds a key or a button.
 - **What it sends waits until the input is home**, in its order (about 5 ms). Otherwise GNOME gives it to us: on 46 and 50 the first
-  key after a touch was lost 40 times out of 40, and a key that was let go during a push here hung 15 to 21 times out of 40. Now 0.
+  key after a touch was lost in 39 or 40 of 40 tries, and a key that was let go during a push here hung in 10 to 21 of 40. Now 0.
 - GNOME may have taken the input a moment before we know it. Then the key comes to us, and `Captured::Swallowed` sends it home once
   more. A second release alone does nothing there, so the opposite goes first, while the input is still ours.
 - **What remains:** motion of that moment is lost, a few pixels. With the library (KDE, sway) nothing says when the input is home, so
