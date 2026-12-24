@@ -36,7 +36,7 @@ Commands:
        The words, for this computer's side:
          clipboard      share copied text and images, both ways
          files          send it files, folders and links, and receive them
-         drag           send it files by dragging them over the edge (from a Mac)
+         drag           send it files by dragging them over the edge (from a Mac, or Linux with GNOME)
          control        use this mouse and keyboard on it
          be-controlled  let it control the mouse and keyboard here
   deny <device> <word>...           Take it away
@@ -415,6 +415,12 @@ fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
                 println!("repair or delete that file, then start deskweaved again");
             }
             println!("device {name} ({id}), tcp {tcp}, udp {udp_str}, mdns {mdns_str}");
+            if result["udp_blocked"] == true {
+                println!(
+                    "udp port {udp} is in use by another program or kept by the system: this computer does not hear when others search"
+                );
+                println!("free that port, then start deskweaved again");
+            }
             let addr_list: Vec<&str> = addrs.iter().filter_map(Value::as_str).collect();
             if addr_list.is_empty() {
                 println!("addresses: none");

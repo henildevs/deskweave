@@ -331,6 +331,17 @@ impl ClipboardController {
         let _ = registry;
     }
 
+    fn send_last_text(&self, dev_id: String, link_ctx: &LinkContext) {
+        let registry = link_ctx.registry.borrow();
+        let takes_images = registry.peer_accepts_packet(&dev_id, packet::TYPE_CLIPBOARD_FILE);
+        if let Some(pkt) = self.sync.borrow().on_link(takes_images)
+            && registry.send_to_peer_if_capable(&dev_id, &pkt)
+        {
+            let content_len = pkt.body_str("content").map_or(0, str::len);
+            clipboard::log_sent(content_len, &[dev_id]);
+        }
+    }
+
     fn handle_event(&self, ev: ClipboardEvent, link_ctx: &Rc<LinkContext>) {
         match ev {
             ClipboardEvent::Incoming { device_id, content } => {
@@ -379,7 +390,11 @@ impl ClipboardController {
                 let cmd_tx = self.cmd_tx.borrow().clone();
                 let name = device_name(link_ctx, &device_id);
                 let id = device_id.clone();
-                let copies = self.sync.borrow().copies();
+                let copies = {
+                    let mut sync = self.sync.borrow_mut();
+                    sync.copies = sync.copies.wrapping_add(1);
+                    sync.copies
+                };
                 let fetch = self.transfers.spawn(async move {
                     let bytes = match payload::fetch(
                         client_cfg, peer_ip, &cert_der, &packet, max_bytes, &limits,
@@ -402,9 +417,13 @@ impl ClipboardController {
                             return;
                         }
                     };
+                    sync.borrow_mut().note(&device_id, None);
+                    if sync.borrow().copies() != copies {
+                        debug!("clipboard: an image from {device_id} came after something newer");
+                        return;
+                    }
                     let byte_len = bytes.len();
                     let to_set = sync.borrow_mut().on_remote_image(bytes);
-                    sync.borrow_mut().note(&device_id, None);
                     if let Some(png) = to_set {
                         clipboard::log_received_image(byte_len, &device_id);
                         if let Some(tx) = cmd_tx {
@@ -417,17 +436,7 @@ impl ClipboardController {
                 }
             }
             ClipboardEvent::PeerReady(dev_id) => {
-                let pkt = self.sync.borrow().on_link();
-                if let Some(pkt) = pkt {
-                    let content_len = pkt.body_str("content").map_or(0, str::len);
-                    if link_ctx
-                        .registry
-                        .borrow()
-                        .send_to_peer_if_capable(&dev_id, &pkt)
-                    {
-                        clipboard::log_sent(content_len, &[dev_id]);
-                    }
-                }
+                self.send_last_text(dev_id, link_ctx);
                 self.update_peer_active(&link_ctx.registry);
             }
             ClipboardEvent::PeersChanged => {
@@ -507,8 +516,13 @@ fn handle_local_change(
 }
 
 fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: ClipboardCmd) {
-    // What was still waiting when the clipboard was turned off must not come any more.
-    if backend.has_ended() || !sync.borrow().sync_enabled() {
+    // What was still waiting when the clipboard or its images were turned off must not come any more.
+    let is_on = {
+        let sync = sync.borrow();
+        let is_image = matches!(cmd, ClipboardCmd::Image(..));
+        sync.sync_enabled() && (!is_image || sync.images_enabled())
+    };
+    if backend.has_ended() || !is_on {
         return;
     }
     match cmd {
@@ -693,6 +707,17 @@ mod tests {
             let cmd = ClipboardCmd::Text("phone".to_owned(), "text".to_owned());
             put(&mut ClipboardBackend::none("test"), &sync, cmd);
             assert_eq!(sync.borrow().text_from_device(|_| true).is_some(), on);
+        }
+    }
+
+    #[test]
+    fn an_image_that_waited_is_not_put_when_images_are_off() {
+        let sync = RefCell::new(clipboard::Sync::new(true, false));
+        for on in [false, true] {
+            sync.borrow_mut().set_images(on);
+            let cmd = ClipboardCmd::Image("phone".to_owned(), Vec::new());
+            put(&mut ClipboardBackend::none("test"), &sync, cmd);
+            assert_eq!(sync.borrow().current_json()["kind"] == "image", on);
         }
     }
 

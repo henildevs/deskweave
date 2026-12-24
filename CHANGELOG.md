@@ -5,6 +5,10 @@
 - On a Mac, an update should no longer take the permission "Accessibility" away. **If you come from 0.1.0, allow it one last time:** take Weave out
   of that list in System Settings, and turn sharing on again in Weave.
 - A computer whose connection was lost is called more than once, so it is back sooner after sleep.
+- Copying a text, then a picture, then the same text again now brings the text to the other computers. Before, they kept
+  the picture. And a large picture that needs a while no longer lands on top of what you copied after it.
+- When you send several files and a computer sleeps for a moment, the rest of them now arrives, too.
+- Weave also runs if another program uses its port for finding devices (UDP 1716). When a search finds nothing, the window says so.
 
 ## 0.1.0
 

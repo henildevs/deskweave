@@ -64,6 +64,9 @@ pub struct Status {
     pub device_name: String,
     pub tcp_port: u16,
     pub udp_port: u16,
+    /// The system or another program keeps that port, so this computer does not hear when others search.
+    #[serde(default)]
+    pub udp_blocked: bool,
     pub addresses: Vec<String>,
     pub mdns: bool,
     #[serde(default)]

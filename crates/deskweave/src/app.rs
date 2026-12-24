@@ -52,6 +52,8 @@ pub struct AppState {
     pub applied: RefCell<Config>,
     pub tcp_port: u16,
     pub udp_port: u16,
+    /// The system or another program keeps that port, so we do not hear when others search.
+    pub udp_blocked: bool,
     pub adapters: Rc<RefCell<Vec<Adapter>>>,
     pub extra_targets: Vec<SocketAddrV4>,
     pub discovery_targets_override: Option<Vec<SocketAddr>>,
@@ -327,8 +329,8 @@ async fn link_again(
 
 /// After sleep or a break in the network one side can believe in the dead link for a minute, and does
 /// not listen to the other. So there is one more call soon, and one after that minute. A device that
-/// is away for longer calls us when it is back. If a firewall here stops that, too, the two stay apart
-/// until somebody looks for devices in the window or one of them starts anew.
+/// is away for longer calls us when it is back. If a firewall or a taken UDP port here stops that,
+/// the two stay apart until somebody looks for devices in the window or one of them starts anew.
 const LOST_CALLS: [Duration; 3] = [
     // The other side announces itself, but maybe a firewall here stops that. Then only we can make
     // the link, so we do the same a moment later.
