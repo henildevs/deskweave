@@ -248,7 +248,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | Daemon without features | 2.03 MB (R6) | 2.4 MB |
 | with `mdns` | 2.15 MB; ready in 28 to 59 ms; private 1.2 MB, 7.3 MB with shared pages; 1 thread; 0 ms (R5) | private 2 MB, 10 MB with shared pages, 35 ms: Windows counts in steps of 15.6 ms, so this is two of them |
 | the core as it is built (19a), with `mdns`, `notifications`, `icon` | 1.97 MB; private 1.4 to 1.5 MB, 8.1 to 8.6 MB with shared pages after a minute; 0 ms | |
-| the same with `files` for single files (19f1) | 2.14 MB; private 1.4 to 1.5 MB, 8.4 MB with shared pages; 0 ms | |
+| the same with `files` for single files (19f1) | 2.14 MB; private 1.4 to 1.5 MB, 8.4 MB with shared pages; 0 ms | 2,162,688 bytes in `budget.ps1` instead of 2,097,152: files need 163 KB, and the limit is the measured size, rounded up to the next 32 KiB |
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6) | 0.6 MB |
