@@ -1121,11 +1121,8 @@ impl Desk {
                 later(Duration::from_secs(20), move |desk| {
                     if desk.turned == turn {
                         let (it, what) = (Other::default(), w::NOTHING);
-                        let why = match desk.all["status"]["udp_blocked"] == true {
-                            true => w::PORT_TAKEN,
-                            false => w::NOTHING_WHY,
-                        };
-                        let nothing = Stopped(it, what.into(), why.into(), Some(String::new()));
+                        let why = w::nothing_why(desk.all["status"]["udp_blocked"] == true);
+                        let nothing = Stopped(it, what.into(), why, Some(String::new()));
                         desk.open = Open::Pair(nothing);
                     }
                 });
@@ -2437,9 +2434,9 @@ mod tests {
     fn who_finds_nothing_learns_that_the_port_is_taken() {
         on_the_clock(desk(Step::Add, json!({})));
         for (status, says) in [
-            (json!({ "udp_blocked": true }), w::PORT_TAKEN),
-            (json!({ "udp_blocked": false }), w::NOTHING_WHY),
-            (json!({}), w::NOTHING_WHY), // an older daemon
+            (json!({ "udp_blocked": true }), true),
+            (json!({ "udp_blocked": false }), false),
+            (json!({}), false), // an older daemon
         ] {
             with(|desk| {
                 desk.all["status"] = status;
@@ -2455,7 +2452,8 @@ mod tests {
             after(19);
             assert_eq!(why(), "", "it still looks");
             after(2);
-            assert_eq!(why(), says);
+            assert_eq!(why().contains("port 1716"), says);
+            assert!(why().starts_with("Both have to be in the same network"));
         }
     }
 

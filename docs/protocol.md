@@ -408,6 +408,7 @@ Announcements are sent at startup, on `deskweave refresh`, and after a network c
 
 If the system refuses UDP port `1716`, because another program holds it for itself, the daemon announces from any free port
 and does not hear the announcements of others. `status` then has `"udp_blocked": true`. The next start tries again.
+Without mDNS, others find such a computer only when it announces itself: at its start, after a change of the network, or with `refresh`.
 
 ### mDNS (`_kdeconnect._udp.local`)
 
