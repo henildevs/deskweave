@@ -479,8 +479,12 @@ pub fn whole_log(log: &fs::File) -> String {
     String::from_utf8_lossy(&text).into_owned()
 }
 
-pub fn wait_until<F: FnMut() -> bool>(desc: &str, mut cond: F) {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
+pub fn wait_until<F: FnMut() -> bool>(desc: &str, cond: F) {
+    wait_for(desc, WAIT_TIMEOUT, cond);
+}
+
+pub fn wait_for<F: FnMut() -> bool>(desc: &str, limit: Duration, mut cond: F) {
+    let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         if cond() {
             return;

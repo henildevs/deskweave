@@ -19,6 +19,7 @@ use super::keys::{Hotkey, KEY_ESC, KEY_SCROLL_LOCK, Keys, LocalMouse};
 use super::lane::{EventKind, LaneBody};
 use super::receiver::{EDGES, Edge, InjectOp};
 use super::{KvmCtl, KvmManager, bind_lane_socket, body_u32};
+use crate::devices::LinkMsg;
 use crate::features::Reason;
 use crate::identity::KvmConfig;
 use crate::packet::{self, Packet};
@@ -708,6 +709,15 @@ impl KvmManager {
         }
     }
 
+    /// The computer is back, so nobody has to look after it any more.
+    pub(super) fn forget_lost(&mut self, device: &str) {
+        let end = &mut self.sending.last_end;
+        if end["why"] == "lost" && end["device"] == device {
+            *end = Value::Null;
+            self.mark();
+        }
+    }
+
     /// Ends driving, whatever the reason. The one way home; without a session it does nothing.
     pub(super) async fn go_home(&mut self, why: &str, position: Option<f64>) {
         #[cfg(feature = "drag")]
@@ -761,6 +771,10 @@ impl KvmManager {
                 }
                 Out::Tls(packet) => self.send_tls(&d.device, packet),
                 Out::Home(why) => {
+                    // First, so that the answer to the `leave` counts.
+                    if let Some(tx) = self.peers.get(&d.device).and_then(|p| p.tx.upgrade()) {
+                        let _ = tx.send(LinkMsg::Check);
+                    }
                     self.remember_end("lost");
                     self.go_home(why, None).await;
                 }
@@ -1006,7 +1020,7 @@ impl KvmManager {
     pub(super) fn send_tls(&self, device: &str, packet: Packet) {
         let peer = self.peers.get(device);
         if let Some(tx) = peer.and_then(|peer| peer.tx.upgrade()) {
-            let _ = tx.send(crate::devices::LinkMsg::Send(packet));
+            let _ = tx.send(LinkMsg::Send(packet));
         } else {
             debug!("kvm: {} not sent, no link", packet.packet_type);
         }
@@ -1159,8 +1173,13 @@ mod tests {
         fn assert_home_once(&mut self, case: &str, leave: bool, stop: &str) {
             assert_eq!(self.state(), "home", "{case}");
             assert_eq!(self.capture.take(), [stop], "{case}");
-            let left = self.sent_types().iter().filter(|t| *t == "leave").count();
+            let sent = self.sent_types();
+            let left = sent.iter().filter(|t| *t == "leave").count();
             assert_eq!(left, usize::from(leave), "{case}");
+            assert!(
+                !sent.contains(&"check".to_owned()),
+                "{case}: it is not silent"
+            );
         }
     }
 
@@ -1386,8 +1405,20 @@ mod tests {
                     .tick(start + Duration::from_millis(after + 100))
                     .await;
             }
-            h.assert_home_once(case, true, right);
+            assert_eq!(h.state(), "home", "{case}");
+            assert_eq!(h.capture.take(), [right], "{case}");
+            // The check first: what answers the `leave` counts.
+            let sent = h.sent_types();
+            assert_eq!(sent[sent.len() - 2..], ["check", "leave"], "{case}");
+            assert_eq!(sent.iter().filter(|t| *t == "check").count(), 1, "{case}");
             assert_eq!(h.last_end(), "lost", "{case}");
+            // It is back, or another device comes.
+            h.rig.link("another", None).await;
+            assert_eq!(h.last_end(), "lost", "{case}");
+            let changes = h.rig.mgr.changes.subscribe();
+            h.rig.link(PEER, None).await;
+            assert_eq!(h.last_end(), Value::Null, "{case}");
+            assert!(changes.has_changed().expect("open"), "{case}: the app asks");
         }
 
         let mut h = Home::driving().await;
@@ -1432,6 +1463,8 @@ mod tests {
         h.captured(Captured::Lost(typed)).await;
         h.assert_home_once("a password", true, right);
         assert_eq!(h.last_end(), "password_field");
+        h.rig.link(PEER, None).await;
+        assert_eq!(h.last_end(), "password_field", "a new link changes nothing");
 
         // These also close the capture.
         let mut h = Home::driving().await;
