@@ -110,8 +110,17 @@ for library in $libraries; do
   grep -qF "$library " <<< "$there" || no "the package does not ask for $library"
 done
 
+step "getting the tools for the next checks"
+# Not our package: a slow server gets three tries. The limit is inside, so that nothing goes on in the container.
+for try in 1 2 3; do
+  as_root timeout 120 "${install[@]}" "${tools[@]}" > /dev/null && break
+  [ "$try" -lt 3 ] || no "three tries of at most 120 s, and still no tools. Our package was installed before"
+  sleep 5
+  # A try that was ended while it unpacked leaves dpkg unfinished, and then each later one would fail at once.
+  case "$image" in ubuntu:* | debian:*) as_root timeout 60 dpkg --configure -a > /dev/null || true ;; esac
+done
+
 step "checking the entry in the list of programs"
-as_root "${install[@]}" "${tools[@]}" > /dev/null
 as_root desktop-file-validate /usr/share/applications/deskweave.desktop
 as_root appstreamcli validate --no-net /usr/share/metainfo/io.github.henildevs.deskweave.metainfo.xml
 as_root grep -qx "Name=$name" /usr/share/applications/deskweave.desktop || no "it does not say $name"

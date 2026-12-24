@@ -29,8 +29,8 @@ The PR is marked ready only when all of the following hold:
   the window with `-p deskweave-ui` (tests with `--profile drawn`), never both in one command (`--workspace`);
 - the CI job `all-checks` is green; it needs every job that runs on a pull request. A skipped job
   already passed with exactly the same files (`scripts/ci_plan.py`);
-- the PR body is complete: progress, the TwinDesk test mapping (every listed file is `ported` or
-  `n/a` with a reason), budgets with numbers, and questions for the architect.
+- the PR body is complete, as in `.github/pull_request_template.md`: every item of "Done when" in the plan, what was **not** tried, and the numbers of the
+  budget if a program changed. If the plan lists test files of TwinDesk, every case is covered or has a reason why not.
 
 ## 2. Independent review, in parallel
 
@@ -57,9 +57,9 @@ dimension:
 
 | Reviewer | Checks |
 |---|---|
-| Correctness | does the code do what the plan says, on every platform path; error paths, cancellation, races, every "release on exit" path |
+| Correctness | does the code do what the plan says, on every platform path; error paths, cancellation, races, every "release on exit" path. **And: is it simple?** Is there already a function for this? Is a fact now written in two places? Which lines can go? Does it follow the patterns in `AGENTS.md`? |
 | Security | trust boundaries: certificate pinning, signature checks, size and rate limits, input from the network, secrets or clipboard or key data in logs, file permissions |
-| Tests | the TwinDesk mapping is complete and true; each test would fail if its feature broke. **Mutation check:** break each security or safety check by hand, run the tests, and expect a failure |
+| Tests | the list of cases from TwinDesk is complete and true; each test would fail if its feature broke. **Mutation check:** break each security or safety check by hand, run the tests, and expect a failure |
 | Lightness | new dependencies (`cargo tree` diff, features), threads, timers, polling, binary size, RSS, idle CPU, against `docs/architecture.md` section 5 |
 
 A finding states: file and line, what is wrong, and a concrete case where it fails.
@@ -121,7 +121,8 @@ The owner may also hold any PR, or ask to approve one personally.
 ## Parallel work
 
 - At most three lanes at once, chosen so that they touch different files. Shared hot spots are
-  `daemon.rs`, `app.rs`, `control/mod.rs` and the capability lists. Merge one lane before
+  `daemon.rs`, `devices.rs`, `app.rs`, `control/mod.rs` and the capability lists. Merge one lane before
   another changes the same hot spot.
 - Each lane has its own `task/<plan>` branch and worktree.
+- **After about ten merges one pull request only tidies up:** the behaviour stays, and there are fewer lines than before.
 - Before a PR merges, it is updated with `main` and CI runs again.

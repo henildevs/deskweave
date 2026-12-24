@@ -18,9 +18,10 @@ something") instead of deciding.
 - Read the TwinDesk files the plan lists before you write code. They show the behaviour users
   expect, including edge cases that the plan summarises.
 - Always use the pinned commit in `docs/twindesk-reference.md`. Never read TwinDesk `main`.
-- **Port the tests.** Each plan lists TwinDesk test files. For every test case in them (every
-  `assert`, block or `test(...)`), either write an equivalent Rust test, or mark it not
-  applicable with a one-line reason. Put the full mapping in the PR body (see the template).
+- **Cover the same cases.** Each plan lists TwinDesk test files. They say which cases matter. For every case
+  in them (every `assert`, block or `test(...)`), write a test of your own that would notice the same mistake, or
+  mark it not applicable with a one-line reason. Do not translate the test. Put the full list in the PR body
+  (see the template).
 - **Write your own code.** Take from TwinDesk what a feature does: behaviour, edge cases, limits. Do
   not copy, translate or reword its code, comments or tables, and design the structure yourself.
   Take key codes, formats and protocols from their official documents. The project must become free
@@ -30,7 +31,30 @@ something") instead of deciding.
   `// Derived from TwinDesk (GPL-3.0-only) @ <short sha>: <path>[, <path>]`
   Never remove such a line without a rewrite.
 - Copy no code from other GPL projects, and add no dependency under the GPL.
+- **Learn how mature programs do it.** Before a hard part, somebody who does not write our code reads how programs other
+  than TwinDesk solve it, and
+  notes the method in our own words, with the project and its licence: no code, no names, no comments, no tables. The author
+  gets these notes and not the source. Take the method only if it is better than ours, and light.
 - TwinDesk features the plan does not ask for are out of scope, however easy they look.
+
+## Patterns to copy
+
+Look here before you invent something. If it is already there, use it.
+
+1. **One table, one gate:** a row for each feature in `features.rs`, and `Features::allows` is the only question about rights.
+2. **Rules without the system:** `kvm/crossing.rs`, `receiver.rs`, `drive.rs` get the time passed in and call no system, and
+   `carry.rs` asks the system through a trait. So every computer can test them. What talks to the system stays thin.
+3. **An enum of systems, with one that only records**, for tests: `Backend` in `kvm/mod.rs`, `Capture` in `kvm/capture.rs`.
+4. **One task owns the state:** `kvm/service.rs`.
+5. **One way to change rights:** `change_rights` in `app.rs`.
+6. **Errors:** `Refusal` or `Reason` for what a person will read: a word for the program and a sentence for the person. An
+   enum where the code decides by it. `String` only for what goes to the log.
+7. **The window first reads, then decides, then draws:** `answers.rs`, `state.rs`, then the drawing.
+8. **A limit is a named constant**, with its reason beside it.
+9. **A new answer of the daemon is a struct** in `deskweave-core/src/ipc.rs`, like `Status`, and not a loose `json!`.
+
+A new feature touches: `Cargo.toml`, `features.rs`, `packet.rs`, `identity.rs`, `devices.rs`, `link.rs`, `daemon.rs`, `lib.rs`, the
+command, the window, the tests, `docs/features.md`, `docs/protocol.md`, `docs/architecture.md` and `CHANGELOG.md`.
 
 ## Hard rules
 
@@ -39,7 +63,7 @@ something") instead of deciding.
   does not list. Pin versions exactly as the plan gives them.
 - Do not change interfaces, wire formats, file paths, exit codes or messages the plan specifies.
 - Never weaken, skip or delete a test, a budget in `scripts/budget.sh`, or a CI check to make CI
-  pass. If a budget cannot be met, report the measured number under Questions.
+  pass. If a budget cannot be met, report the measured number under **Different from the plan**.
 - `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass locally
   and in CI. No `#[allow(...)]` without a comment saying why.
 - The window is always a command of its own: the same with `-p deskweave-ui`. Never `--workspace`:
@@ -63,10 +87,9 @@ something") instead of deciding.
 
 ## When the plan does not cover something
 
-Do not guess. Implement everything else, then list the problem under **Questions for the
-architect** in the PR body: what you hit, the options you see, and what you did for now (only
-the most conservative option, or nothing). Mark the spot in code with
-`// PLAN-QUESTION: <short text>`. The architect answers in the review and may update the plan.
+Do not guess. Implement everything else, then list the problem under **Different from the plan** in the PR body: what you
+hit, the options you see, and what you did for now (only the most conservative option, or nothing). The architect answers
+in the review and may update the plan.
 
 ## Branches, commits and pull requests
 
@@ -74,9 +97,9 @@ the most conservative option, or nothing). Mark the spot in code with
 - PR title: `<NN>: <plan title>`. Body: fill in `.github/pull_request_template.md` fully,
   including `Closes #<issue>`.
 - Commit messages: imperative, one topic each, for example `daemon: add control socket`.
-- Paste the `scripts/budget.sh` output for both platforms into the PR body.
+- If a program changed, put the numbers of `scripts/budget.sh` for each platform into the PR body.
 - CI runs only on pull requests, so open the PR as a **draft** as soon as the branch builds.
-  When all CI jobs are green, fill in the budget report and the checklist, then mark it
+  When all CI jobs are green, fill in the numbers and **Done when**, then mark it
   **ready for review**. The architect reviews only PRs that are ready.
 - If a review asks for changes, push new commits to the same branch, then reply to each review
   comment saying what changed. Do not force-push after review has started. If `main` moved,

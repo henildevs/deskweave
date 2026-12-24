@@ -38,8 +38,8 @@ Only the architect moves this pin, in its own commit, and says so in the plan th
 Each plan has a **TwinDesk references** section with three lists:
 
 1. **Behaviour:** source files and docs that define what the feature does.
-2. **Tests to port:** test files. Every case in them gets a Deskweave test or a written "n/a"
-   with a reason in the PR (see `AGENTS.md`).
+2. **Tests to port** (the name in older plans): test files that say which cases matter. Every case gets a test of our own,
+   not a translated one, or a written "n/a" with a reason in the PR (see `AGENTS.md`).
 3. **Differences:** places where Deskweave deliberately behaves differently, and why. The
    common ones are listed below so plans do not repeat them.
 
