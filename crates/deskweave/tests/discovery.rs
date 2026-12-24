@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::thread;
@@ -269,6 +270,19 @@ fn a_call_without_an_answer_is_tried_once_more() {
     let listener = pair.announce();
     let _silent = Pair::answer(&listener);
     drop(Pair::answer(&listener));
+}
+
+/// Nothing else would bring it back before it announces itself once more, and that may take hours.
+#[test]
+fn a_device_that_announces_itself_after_two_failed_calls_is_called_at_once() {
+    let pair = Pair::new('0');
+    let listener = pair.announce();
+    drop(Pair::answer(&listener));
+    drop(Pair::answer(&listener));
+    wait_until("the end of both calls", || {
+        pair.daemon.stderr_text().matches(FAILED).count() == 2
+    });
+    drop(Pair::answer(&pair.announce()));
 }
 
 /// Else two devices that both cannot be called would ask each other for ever.
@@ -733,11 +747,14 @@ fn somebody_who_uses_the_id_of_a_device_cannot_keep_it_out() {
     assert_eq!(gets_in(&pair, announces), (true, true), "announcements");
 
     let identity = packet::encode(&Packet::connection_identity(&pair.id, "False", None));
-    let mut open = Vec::new();
+    let mut open = VecDeque::new();
     let calls = || {
         let mut call = connect_from_elsewhere(&pair);
         let _ = call.write_all(&identity);
-        open.push(call);
+        open.push_back(call);
+        if open.len() > 500 {
+            open.pop_front(); // a test may have 1024 files open
+        }
     };
     assert_eq!(gets_in(&pair, calls), (true, true), "calls");
 }
