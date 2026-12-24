@@ -64,6 +64,8 @@ RULES = [
     (r"crates/deskweave/tests/windows\.rs$|crates/deskweave-core/tests/pipe\.rs$", WINDOWS - {"windows-window"}),
     (r"crates/deskweave-ui/src/windows[^/]*\.rs$", {"windows-window"}),
     (r"crates/deskweave/tests/(clipboard|files|kvm|kvm_capture)\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
+    # The tests of the window use this helper, too.
+    (r"crates/deskweave/tests/common/put_program\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "window"} | WINDOWS),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS - {"windows-window"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
     (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS),
@@ -159,6 +161,7 @@ def self_test():
         "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": other_ends | {"gnome"},
         "crates/deskweave/src/files/mod.rs": other_ends, "crates/deskweave/src/clipboard/mod.rs": other_ends,
         "crates/deskweave/tests/kvm.rs": tests, "crates/deskweave/tests/files.rs": tests,
+        "crates/deskweave/tests/common/put_program.rs": tests | {"window"} | WINDOWS,
         "crates/deskweave/tests/common/mod.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/pairing.rs": tests | {"windows", "windows-tests"},
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
         "crates/deskweave/src/kvm/x11.rs": on_linux | {"window", "gnome"}, "crates/deskweave/src/kvm/wayland.rs": on_linux | {"window", "gnome"},
