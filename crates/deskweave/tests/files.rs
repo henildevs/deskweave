@@ -11,7 +11,7 @@ mod finder;
 
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 #[cfg(windows)]
@@ -3134,7 +3134,7 @@ fn a_folder_that_is_stopped_together_with_its_end_leaves_nothing() {
     stream.conn.send_close_notify();
     stream.flush().expect("send the end");
     // A Mac drops a reset that comes before it has confirmed what is ahead of it. A close is confirmed at once.
-    let closed = stream.sock.shutdown(Shutdown::Write);
+    let closed = stream.sock.shutdown(std::net::Shutdown::Write);
     closed.expect("close");
     drop(stream);
     // It has arrived when something later has.
