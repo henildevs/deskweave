@@ -46,6 +46,7 @@ pub mod policy;
 #[path = "windows_policy.rs"]
 pub mod policy;
 pub mod tls;
+mod tray;
 pub mod trust;
 #[cfg(windows)]
 mod windows_pipe;
