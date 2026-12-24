@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Where the computers stand, all in one size, and below them what has no place.
-import { Look, Device, Tone, Kind, Place, Act, Do, Say, Now, Drag } from "tokens.slint";
+import { Look, Device, Tone, Kind, Place, Course, Act, Do, Say, Now, Drag } from "tokens.slint";
 import { Words, Icon, Icons, Ribbon, Pointer, Pressable, Button } from "parts.slint";
 
 // A drawn screen: a frame, and in it the piece of the picture that belongs to its place.
@@ -8,9 +8,12 @@ component Glass inherits Rectangle {
     in property <Device> device;
     in property <length> frame: 3px;
     in property <length> corner: 7px;
-    property <bool> phone: device.kind == Kind.phone;
-    property <float> wide: phone ? 150 : 210;
-    property <float> high: phone ? 300 : 131.25;
+    // From here to the next one beside it, and to the one below: the ribbon goes on across the gap.
+    in property <length> across;
+    in property <length> down;
+    property <bool> phone: device.runs == Course.phone;
+    property <float> wide: phone ? 150 : 265;
+    property <float> high: phone ? 300 : 163;
     if !root.device.here: Rectangle { border-radius: root.corner; background: Look.glass-off; }
     if root.device.here: Ribbon {
         // One pixel below the frame: on a screen at 125 % there would be a line of light between them.
@@ -20,9 +23,9 @@ component Glass inherits Rectangle {
         height: root.height - 2 * self.y;
         shades: Look.shades(root.device.tone);
         scale: Math.max(self.width / 1px / root.wide, self.height / 1px / root.high);
-        middle-x: root.phone ? 515 : root.device.place == Place.left ? 293 : root.device.place == Place.right ? 717 : 505;
-        middle-y: root.phone ? 310 : root.device.place == Place.above ? 163.6 : root.device.place == Place.below ? 437.6
-            : root.device.place == Place.middle ? 300.6 : 320.6;
+        runs: root.device.runs;
+        middle-x: (root.device.place == Place.right ? 1 : root.device.place == Place.left ? -1 : 0) * root.across / 1px / self.scale;
+        middle-y: (root.device.place == Place.below ? 1 : root.device.place == Place.above ? -1 : 0) * root.down / 1px / self.scale;
     }
     // The frame lies on the picture, because Slint cannot cut a picture round.
     Rectangle {
@@ -114,10 +117,12 @@ component Standing inherits Rectangle {
     in property <bool> held;
     in property <bool> narrow;
     in property <length> gap;
+    in property <length> across;
+    in property <length> down;
     // What is free between it and the margin of the window.
     in property <length> free;
     property <length> screen: root.width * 0.625;
-    glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; }
+    glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; across: root.across; down: root.down; }
     // Only one has a ring while files are held over one.
     if ((device.open && (Drag.on == "" || Drag.on == device.id)) || hover || aimed) && !held: ring := Rectangle {
         x: -5px;
@@ -299,7 +304,7 @@ export component Map inherits Rectangle {
         device: device;
         pull(first, x, y) => { root.grab(first, device, self.x + x, self.y + y); }
         let-go(aimed) => { root.drop(aimed); }
-        Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; aimed: grab.aimed; free: Math.max(root.x-of(Place.left), root.width - root.x-of(Place.right) - root.screen) - root.m; narrow: root.narrow; gap: root.gap; }
+        Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; aimed: grab.aimed; free: Math.max(root.x-of(Place.left), root.width - root.x-of(Place.right) - root.screen) - root.m; narrow: root.narrow; gap: root.gap; across: root.screen + root.gap; down: root.tall + root.gap-y; }
     }
 
     // Nobody else is here yet.
@@ -388,6 +393,8 @@ export component Map inherits Rectangle {
         height: root.tall;
         held: true;
         device: root.held;
+        across: root.screen + root.gap;
+        down: root.tall + root.gap-y;
         narrow: root.narrow;
     }
 }

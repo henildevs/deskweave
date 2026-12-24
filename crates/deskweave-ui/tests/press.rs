@@ -4,12 +4,16 @@
 #[allow(dead_code)] // the example and `drawn.rs` use the rest of it
 mod made_up;
 
-use deskweave_ui::state::{COLOURS, Known, Open, Other, Step, View, view};
+use deskweave_ui::state::{COLOURS, Known, Open, View, view};
 use deskweave_ui::words::{ICON, JUST_CONNECTED, NO_PANEL};
-use deskweave_ui::{App, Do, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window};
+use deskweave_ui::{
+    App, Course, Do, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window,
+};
 use i_slint_backend_testing::{ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
-use slint::{Color, ComponentHandle, LogicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer};
+use slint::{
+    Color, ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer,
+};
 use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 
 const SIZES: [(u32, u32); 6] = [
@@ -877,69 +881,314 @@ fn the_first_and_the_smallest_window() {
     }
 }
 
-/// The curves have their true size and place. Slint fits a path into its size minus the stroke, so a
-/// change of the rule in `Band` moves them by up to half their width.
-#[test]
-fn the_ribbon_runs_where_it_should() {
-    let (known, _) = made_up::situation("found").unwrap();
-    let other = Other {
-        tone: Tone::Slate,
-        ..made_up::other()
-    };
-    for size in SIZES {
-        let c = open_this(
-            "found",
-            &known,
-            &Open::Pair(Step::Found(other.clone())),
-            Theme::Light,
-            size,
-        );
-        let art = Rect::of(&c.by_id("Pair::right-art")[0]);
-        let (picture, lightest) = (
-            c.draw(),
-            rgb(c.app.global::<Look>().invoke_shades(Tone::Slate).lightest),
-        );
-        let (w, h) = (art.right - art.x, art.bottom - art.y);
-        let scale = (w / 265.0).max(h / 116.0);
-        // The second half of the narrow light curve: "…520 320S800 300 1100 320", 34 wide.
-        let along = |t: f32, [a, b, c, d]: [f32; 4]| {
-            let u = 1.0 - t;
-            u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
-        };
-        let mut seen = 0;
-        for i in 0..100u8 {
-            let t = f32::from(i) / 100.0;
-            let (x, y) = (
-                along(t, [520.0, 740.0, 800.0, 1100.0]),
-                along(t, [320.0, 310.0, 300.0, 320.0]),
-            );
-            let (px, py) = (
-                art.x + (x - 610.0) * scale,
-                art.y + h / 2.0 + (y - 304.0) * scale,
-            );
-            // Left of 700 another light curve crosses it.
-            if x < 700.0 || px > art.right - 2.0 {
+/// The middle of the ribbon in its world, drawn from the numbers of the design: beside this computer, above it, on a phone.
+fn beside(x: f32) -> (f32, f32) {
+    let x0 = x + 132.5;
+    (
+        x,
+        23.0 * (x0 / 92.0 + 0.5).sin() + 6.0 * (x0 / 41.0).sin() - 1.5,
+    )
+}
+fn upright(y: f32) -> (f32, f32) {
+    (24.0 * (y / 58.0 + 0.35).sin(), y)
+}
+fn on_a_phone(y: f32) -> (f32, f32) {
+    (25.0 * ((y + 150.0) / 48.0 + 0.4).sin(), y)
+}
+
+/// Follows each of the five bands through `inside`, where it can be seen, and compares its colour in the
+/// middle and close to both of its edges. The world has its
+/// middle at `zero`, and one step of it is `scale` large. How many places were looked at.
+#[allow(clippy::too_many_arguments)] // one place for all kinds of ribbon
+fn follow(
+    at: impl Fn(f32, f32) -> [u8; 3],
+    line: fn(f32) -> (f32, f32),
+    band: f32,
+    dim: f32,
+    tones: [[u8; 3]; 4],
+    (inside, zero, scale): (Rect, (f32, f32), f32),
+    is_seen: impl Fn((f32, f32), (f32, f32)) -> bool,
+    what: &str,
+) -> usize {
+    let mut seen = 0;
+    // An edge is one pixel soft, a pixel is no point, and a screen may lie between two pixels.
+    let close = (0.45 - 2.2 / (band * scale)).max(0.0);
+    for step in -200..200i16 {
+        let along = f32::from(step) * 3.0;
+        let ((x, y), before, after) = (line(along), line(along - 0.5), line(along + 0.5));
+        let (dx, dy) = (after.0 - before.0, after.1 - before.1);
+        let long = dx.hypot(dy);
+        for n in 0..15usize {
+            let (i, side) = (n / 3, (n % 3) as f32 - 1.0);
+            let light = [0.98, 0.74, 0.54, 0.82, 0.62][i];
+            let off = (i as f32 - 2.0 + side * close) * band;
+            let (x, y) = (x - dy / long * off, y + dx / long * off);
+            let (px, py) = (zero.0 + x * scale, zero.1 + y * scale);
+            let is_inside =
+                px > inside.x && px < inside.right && py > inside.y && py < inside.bottom;
+            if !is_inside || !is_seen((x, y), (px, py)) {
                 continue;
             }
-            let light = |y: f32| y >= art.y && y < art.bottom && picture.at(px, y) == lightest;
-            assert!(light(py), "{}: nothing at {x}", c.what);
-            let up = (1..200i32).find(|d| !light(py - *d as f32)).unwrap();
-            let down = (1..200i32).find(|d| !light(py + *d as f32)).unwrap();
-            assert!(
-                (up - down).abs() <= 2,
-                "{}: at {x} it is {up} up and {down} down",
-                c.what
-            );
-            assert!(
-                ((up + down) as f32 - 34.0 * scale).abs() < 3.5,
-                "{}: at {x} {} wide",
-                c.what,
-                up + down
-            );
+            let k = light * dim * 3.0;
+            let (a, b) = (tones[k as usize], tones[k as usize + 1]);
+            let is = at(px, py);
+            for c in 0..3 {
+                let (a, b) = (f32::from(a[c]), f32::from(b[c]));
+                let should = a + (b - a) * k.fract();
+                assert!(
+                    (f32::from(is[c]) - should).abs() < 2.0,
+                    "{what}: band {i} at {x} {y} is {is:?}"
+                );
+            }
             seen += 1;
         }
-        assert!(seen > 5, "{}: only {seen} places", c.what);
     }
+    seen
+}
+
+fn tones(app: &App, tone: Tone) -> [[u8; 3]; 4] {
+    let s = app.global::<Look>().invoke_shades(tone);
+    [s.darkest, s.dark, s.light, s.lightest].map(rgb)
+}
+
+/// One ribbon: it leaves one screen and goes on in the next, as far away as that really stands.
+#[test]
+fn the_ribbon_goes_on_in_the_next_screen() {
+    use Place::{Above, Below, Left, Right};
+    for places in [
+        &[][..],
+        &[Right],
+        &[Left],
+        &[Above],
+        &[Below],
+        &[Right, Below],
+        &[Left, Right, Above, Below],
+    ] {
+        for size in &SIZES[..4] {
+            let (mut known, open) = made_up::situation("map-5").unwrap();
+            known.devices.retain(|d| places.contains(&d.place));
+            known.devices.iter_mut().for_each(|d| d.here = true);
+            let c = open_this("map-5", &known, &open, Theme::Light, *size);
+            let what = format!("{}: {places:?}", c.what);
+            let picture = c.draw();
+            let glasses = c.any("Glass");
+            assert_eq!(glasses.len(), 1 + places.len());
+            let here = Rect::of(&glasses[0]);
+            let zero = (here.middle().x, here.middle().y);
+            let scale =
+                ((here.right - here.x - 4.0) / 265.0).max((here.bottom - here.y - 4.0) / 163.0);
+            let pointer = Rect::of(&c.any("Pointer")[0]);
+            let clear = |(x, y): (f32, f32)| {
+                x < pointer.x - 1.0
+                    || x > pointer.right + 1.0
+                    || y < pointer.y - 1.0
+                    || y > pointer.bottom + 1.0
+            };
+            for (glass, device) in glasses.iter().zip(&c.view.devices) {
+                let r = Rect::of(glass);
+                // The frame lies on it, and its corners are round.
+                let inside = Rect {
+                    x: r.x + 6.0,
+                    y: r.y + 6.0,
+                    right: r.right - 6.0,
+                    bottom: r.bottom - 6.0,
+                };
+                let tones = tones(&c.app, device.tone);
+                let is_here = device.place == Place::Middle;
+                let has = |some: &[Place]| places.iter().any(|p| some.contains(p));
+                let is_beside = match device.place {
+                    Place::Middle => has(&[Left, Right]) || places.is_empty(),
+                    place => [Left, Right].contains(&place),
+                };
+                let is_upright = if is_here {
+                    has(&[Above, Below])
+                } else {
+                    !is_beside
+                };
+                let at = |x, y| picture.at(x, y);
+                if is_beside {
+                    let n = follow(
+                        at,
+                        beside,
+                        17.5,
+                        1.0,
+                        tones,
+                        (inside, zero, scale),
+                        |_, p| clear(p),
+                        &what,
+                    );
+                    assert!(n > 200, "{what}: {n} places beside");
+                }
+                if is_upright {
+                    let dim = if is_beside { 0.84 } else { 1.0 };
+                    let clear = |(x, y): (f32, f32), p| {
+                        clear(p) && (!is_beside || (y - beside(x).1).abs() > 70.0)
+                    };
+                    let n = follow(
+                        at,
+                        upright,
+                        17.5,
+                        dim,
+                        tones,
+                        (inside, zero, scale),
+                        clear,
+                        &what,
+                    );
+                    assert!(
+                        n > if is_beside { 5 } else { 100 },
+                        "{what}: {n} places upright"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// From one half into the other. That one of them is a phone, nobody knows here, so it is the same.
+#[test]
+fn the_ribbon_goes_through_both_halves() {
+    for size in SIZES {
+        let c = open("found", Theme::Light, size);
+        let picture = c.draw();
+        let pointers: Vec<_> = c.any("Pointer").iter().map(Rect::of).collect();
+        for (id, tone) in [
+            ("Pair::left-art", c.view.left.said.tone),
+            ("Pair::right-art", c.view.right.said.tone),
+        ] {
+            let art = Rect::of(&c.by_id(id)[0]);
+            let scale = (art.bottom - art.y) / 166.0;
+            let zero = (c.w / 2.0, art.middle().y);
+            let clear = |_, (x, y): (f32, f32)| {
+                pointers.iter().all(|p| {
+                    x < p.x - 1.0 || x > p.right + 1.0 || y < p.y - 1.0 || y > p.bottom + 1.0
+                })
+            };
+            let inside = Rect {
+                x: art.x + 1.0,
+                right: art.right - 1.0,
+                ..art
+            };
+            let tones = tones(&c.app, tone);
+            let at = |x, y| picture.at(x, y);
+            let n = follow(
+                at,
+                beside,
+                17.5,
+                1.0,
+                tones,
+                (inside, zero, scale),
+                clear,
+                &c.what,
+            );
+            assert!(n > 200, "{}: {id}: {n} places", c.what);
+        }
+    }
+}
+
+/// A phone has a picture of its own, and that is what lies in the list.
+#[test]
+fn a_phone_has_its_own_ribbon() {
+    let c = open("map-5", Theme::Light, (1060, 640));
+    let shades = c.app.global::<Look>().invoke_shades(Tone::Sky);
+    let draw = |w, h, scale: f32| {
+        let (wide, high) = (w as f32 / scale, h as f32 / scale);
+        let pictures = c.app.global::<deskweave_ui::Pictures>();
+        let (x, y) = (-wide / 2.0, -high / 2.0);
+        let image = pictures.invoke_ribbon(shades.clone(), w, h, x, y, wide, high, Course::Phone);
+        image.to_rgb8().unwrap()
+    };
+    let at = |p: &SharedPixelBuffer<Rgb8Pixel>, x: f32, y: f32| {
+        let p = p.as_slice()[y as usize * p.width() as usize + x as usize];
+        [p.r, p.g, p.b]
+    };
+    let large = draw(300, 600, 2.0);
+    let all = Rect {
+        x: 0.0,
+        y: 0.0,
+        right: 300.0,
+        bottom: 600.0,
+    };
+    let world = (all, (150.0, 300.0), 2.0);
+    let tones = tones(&c.app, Tone::Sky);
+    let n = follow(
+        |x, y| at(&large, x, y),
+        on_a_phone,
+        15.0,
+        1.0,
+        tones,
+        world,
+        |_, _| true,
+        "large",
+    );
+    assert!(n > 400, "{n} places");
+
+    let phone = c.view.devices.len();
+    assert_eq!(c.view.shelf[0].kind, Kind::Phone);
+    let r = Rect::of(&c.any("Glass")[phone]);
+    let small = draw(17, 39, 0.13);
+    let picture = c.draw();
+    for y in 5..34u8 {
+        for x in 3..14u8 {
+            let (x, y) = (f32::from(x), f32::from(y));
+            assert_eq!(
+                picture.at(r.x + 2.0 + x, r.y + 2.0 + y),
+                at(&small, x, y),
+                "{x} {y}"
+            );
+        }
+    }
+}
+
+/// The picture stands still: nobody asks for it while nothing changes, and the same one is not drawn twice.
+#[test]
+fn no_ribbon_is_drawn_again() {
+    let c = open("sending", Theme::Light, (1060, 640));
+    let pictures = c.app.global::<deskweave_ui::Pictures>();
+    let draw = |runs| {
+        let shades = c.app.global::<Look>().invoke_shades(Tone::Sky);
+        let image = pictures.invoke_ribbon(shades, 90, 60, 0.0, 0.0, 90.0, 60.0, runs);
+        image.to_rgb8().unwrap()
+    };
+    let place = |p: &SharedPixelBuffer<Rgb8Pixel>| p.as_bytes().as_ptr();
+    let (one, two) = (draw(Course::Both), draw(Course::Both));
+    assert_eq!(place(&one), place(&two), "it is kept");
+    let other = draw(Course::Beside);
+    assert_ne!(one.as_bytes(), other.as_bytes(), "another is another");
+
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let list = asked.clone();
+    pictures.on_ribbon(move |shades, w, h, x, y, wide, high, runs| {
+        let this = format!("{shades:?} {w} {h} {x} {y} {wide} {high} {runs:?}");
+        list.borrow_mut().push(this);
+        slint::Image::from_rgb8(SharedPixelBuffer::new(w as u32, h as u32))
+    });
+    c.app.window().set_size(PhysicalSize::new(1400, 860));
+    c.draw();
+    let all = asked.take();
+    assert!(!all.is_empty());
+    // A file goes on, the pointer moves, and the same is said again.
+    let (mut known, open) = made_up::situation("sending").unwrap();
+    let from = Rect::of(&c.any("Glass")[1]).middle();
+    for part in [0.5, 0.6, 0.7] {
+        known.sending = Some(made_up::sending(part));
+        show(&c.app, view(&known, &open));
+        c.point(from);
+        mock_elapsed_time(Duration::from_millis(300));
+        c.draw();
+    }
+    assert_eq!(asked.take(), [""; 0], "while a file goes on");
+    // Who is pulled takes the picture along that it has: asked for once more, but not drawn again.
+    c.send(WindowEvent::PointerPressed {
+        position: from,
+        button: Left,
+    });
+    for i in 1..20u8 {
+        c.point(LogicalPosition::new(from.x + 10.0 * f32::from(i), from.y));
+        c.draw();
+    }
+    let pulled = asked.take();
+    assert_eq!(pulled.len(), 1, "{pulled:?}");
+    assert!(all.contains(&pulled[0]), "{pulled:?} is not in {all:?}");
 }
 
 #[test]

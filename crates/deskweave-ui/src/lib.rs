@@ -8,11 +8,8 @@ mod name_test;
 pub mod state;
 pub mod words;
 
-use slint::{
-    Color, ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel,
-};
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
 use std::cell::RefCell;
-use zeno::{Mask, Stroke, Transform};
 
 /// By this name a desktop finds `packaging/deskweave.desktop`, and in it the icon of the window.
 const APP_ID: &str = "deskweave";
@@ -41,15 +38,15 @@ pub fn window() -> Result<App, slint::PlatformError> {
     say.set_spots(list(words::SPOTS));
     // The last pictures: all computers of the map, or both halves, in one size and the one before.
     // Of large ones only the one before, which is the other half: at 4K each takes megabytes.
-    let made = RefCell::new(Vec::<((Shades, i32, i32, [f32; 4]), Image)>::new());
+    let made = RefCell::new(Vec::<((Shades, i32, i32, [f32; 4], Course), Image)>::new());
     app.global::<Pictures>()
-        .on_ribbon(move |shades, width, height, x, y, wide, high| {
-            let key = (shades, width, height, [x, y, wide, high]);
+        .on_ribbon(move |shades, width, height, x, y, wide, high, runs| {
+            let key = (shades, width, height, [x, y, wide, high], runs);
             let mut made = made.borrow_mut();
             if let Some(there) = made.iter().find(|m| m.0 == key) {
                 return there.1.clone();
             }
-            let image = ribbon(&key.0, width, height, key.3);
+            let image = ribbon(&key.0, width, height, key.3, runs);
             made.truncate(if width * height > 250_000 { 1 } else { 11 });
             made.insert(0, (key, image.clone()));
             image
@@ -57,66 +54,136 @@ pub fn window() -> Result<App, slint::PlatformError> {
     Ok(app)
 }
 
-/// Five bands, each with a darker edge. The renderer of the window would draw them anew at every change.
-fn ribbon(shades: &Shades, width: i32, height: i32, [x, y, wide, high]: [f32; 4]) -> Image {
+/// A piece of the world of the ribbon. Its middle is the middle of this computer, whose screen is 265 by 163 there.
+/// A phone has a world of its own, 150 by 300.
+/// Each point is worked out by itself, from how far it is from the middle of the ribbon: so the edges are smooth
+/// and the shadow is soft without drawing anything twice.
+fn ribbon(
+    shades: &Shades,
+    width: i32,
+    height: i32,
+    [x, y, wide, high]: [f32; 4],
+    runs: Course,
+) -> Image {
     let (width, height) = (width.max(1) as u32, height.max(1) as u32);
-    let place =
-        Transform::translation(-x, -y).then_scale(width as f32 / wide, height as f32 / high);
+    let (step_x, step_y) = (wide / width as f32, high / height as f32);
+    let tones = [shades.darkest, shades.dark, shades.light, shades.lightest]
+        .map(|c| [c.red(), c.green(), c.blue()].map(f32::from));
+    // 0 is the darkest, 1 the lightest.
+    let shade = |light: f32| {
+        let at = light * 3.0;
+        let i = (at as usize).min(2);
+        mix(tones[i], tones[i + 1], at - i as f32)
+    };
+    let beside = |dim: f32| {
+        let middle = |x: f32| {
+            let x = x + 132.5;
+            23.0 * (x / 92.0 + 0.5).sin() + 6.0 * (x / 41.0).sin() - 1.5
+        };
+        let bands = BANDS.map(|b| shade(b * dim));
+        Strand::new(middle, (x, step_x, width), bands, 17.5, (2.0, 6.0))
+    };
+    let upright = |dim: f32| {
+        let mut bands = BANDS.map(|b| shade(b * dim));
+        bands.reverse();
+        let along = (y, step_y, height);
+        if runs == Course::Phone {
+            let middle = |y: f32| 25.0 * ((y + 150.0) / 48.0 + 0.4).sin();
+            Strand::new(middle, along, bands, 15.0, (6.0, 2.0))
+        } else {
+            let middle = |y: f32| 24.0 * (y / 58.0 + 0.35).sin();
+            Strand::new(middle, along, bands, 17.5, (6.0, 2.0))
+        }
+    };
+    // The one that passes under the other is a little darker.
+    let (under, over) = match runs {
+        Course::Beside => (None, Some(beside(1.0))),
+        Course::Upright | Course::Phone => (Some(upright(1.0)), None),
+        Course::Both => (Some(upright(0.84)), Some(beside(1.0))),
+    };
+    let (top, bottom) = (shade(0.24), shade(0.0));
     let mut picture = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
-    let rgb = |c: Color| [c.red(), c.green(), c.blue()];
-    let edge = rgb(shades.darkest);
-    let pixels = picture.make_mut_slice();
-    pixels.fill(edge.into());
-    let mut cover = vec![0; pixels.len()];
-    for (way, thick, tone) in [
-        (
-            "M-80 400C120 250 300 500 520 350S860 150 1100 290",
-            118.0,
-            shades.dark,
-        ),
-        (
-            "M-80 250C160 430 330 140 540 290S840 470 1100 350",
-            84.0,
-            shades.light,
-        ),
-        (
-            "M330-80C470 90 380 250 500 320S640 520 560 720",
-            96.0,
-            shades.dark,
-        ),
-        (
-            "M640-80C520 120 640 220 520 330S380 520 470 720",
-            60.0,
-            shades.lightest,
-        ),
-        (
-            "M-80 330C200 330 300 330 520 320S800 300 1100 320",
-            34.0,
-            shades.lightest,
-        ),
-    ] {
-        for (thick, tone, share) in [(thick + 9.0, edge, 89), (thick, rgb(tone), 255)] {
-            cover.fill(0);
-            Mask::new(way)
-                .style(Stroke::new(thick))
-                .transform(Some(place))
-                .size(width, height)
-                .render_into(&mut cover, None);
-            for (pixel, cover) in pixels.iter_mut().zip(&cover) {
-                let new = u32::from(*cover) * share / 255;
-                let mix = |old: u8, tone: u8| {
-                    ((u32::from(old) * (255 - new) + u32::from(tone) * new) / 255) as u8
-                };
-                *pixel = [
-                    mix(pixel.r, tone[0]),
-                    mix(pixel.g, tone[1]),
-                    mix(pixel.b, tone[2]),
-                ]
-                .into();
+    let rows = picture.make_mut_slice().chunks_exact_mut(width as usize);
+    for (j, row) in rows.enumerate() {
+        let down = (j as f32 + 0.5) / height as f32;
+        for (i, pixel) in row.iter_mut().enumerate() {
+            let right = (i as f32 + 0.5) / width as f32;
+            let mut colour = mix(top, bottom, (right * 0.4 + down) / 1.16);
+            if let Some(under) = &under {
+                under.paint(&mut colour, j, x + right * wide);
             }
+            if let Some(over) = &over {
+                over.paint(&mut colour, i, y + down * high);
+            }
+            *pixel = colour.map(|c| (c + 0.5) as u8).into();
         }
     }
     Image::from_rgb8(picture)
+}
+
+/// How light each band is.
+const BANDS: [f32; 5] = [0.98, 0.74, 0.54, 0.82, 0.62];
+
+fn mix(a: [f32; 3], b: [f32; 3], share: f32) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * share)
+}
+
+/// One ribbon through a picture. All lengths are those of the world.
+struct Strand {
+    /// For each pixel along it: where its middle is, how steep it is there, and by how much a way straight across
+    /// it is shorter than one straight down.
+    middle: Vec<(f32, f32, f32)>,
+    step: f32,
+    bands: [[f32; 3]; 5],
+    band: f32,
+    /// Where the shadow falls, along the ribbon and across.
+    shadow: (f32, f32),
+}
+
+impl Strand {
+    fn new(
+        middle: impl Fn(f32) -> f32,
+        (from, step, count): (f32, f32, u32),
+        bands: [[f32; 3]; 5],
+        band: f32,
+        shadow: (f32, f32),
+    ) -> Self {
+        let points = (0..count).map(|i| {
+            let at = from + (i as f32 + 0.5) * step;
+            let steep = middle(at + 0.5) - middle(at - 0.5);
+            (middle(at), steep, 1.0 / (1.0 + steep * steep).sqrt())
+        });
+        Self {
+            middle: points.collect(),
+            step,
+            bands,
+            band,
+            shadow,
+        }
+    }
+
+    /// `along`: which pixel. `across`: where in the world.
+    fn paint(&self, colour: &mut [f32; 3], along: usize, across: f32) {
+        let (middle, steep, shorter) = self.middle[along];
+        // As if the ribbon were straight here. That is wrong by less than a twentieth of a band.
+        let off = (across - middle) * shorter;
+        let half = 2.5 * self.band;
+        if off.abs() > half + 17.0 {
+            return;
+        }
+        // From here on in pixels, so that each edge is one pixel soft.
+        let (at, band) = ((off + half) / self.step, self.band / self.step);
+        let cover = (at + 0.5).clamp(0.0, 1.0) * (5.0 * band - at + 0.5).clamp(0.0, 1.0);
+        if cover < 1.0 {
+            let away = off - (self.shadow.1 - self.shadow.0 * steep) * shorter;
+            let dark = ((half + 11.0 - away.abs()) * 0.0264).clamp(0.0, 0.32);
+            *colour = colour.map(|c| c * (1.0 - dark));
+        }
+        let edge = ((at / band + 0.5) as usize).clamp(1, 4);
+        let next = (at - edge as f32 * band + 0.5).clamp(0.0, 1.0);
+        let tone = mix(self.bands[edge - 1], self.bands[edge], next);
+        *colour = mix(*colour, tone, cover);
+    }
 }
 
 fn list(words: &[&str]) -> ModelRc<slint::SharedString> {
