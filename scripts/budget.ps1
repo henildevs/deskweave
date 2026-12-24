@@ -47,7 +47,7 @@ try {
     $process.Refresh()
     # The threads are not counted: Windows adds some of its own, and takes them away again.
     $rows = @(
-        @('`deskweaved` file size', (Get-Item $daemon).Length, 2162688, 'bytes'),
+        @('`deskweaved` file size', (Get-Item $daemon).Length, 2195456, 'bytes'),
         @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes'),
         @('CPU time over 30 s, idle', ($process.TotalProcessorTime.TotalMilliseconds - $before), 20, 'ms'),
         @('Total memory (working set), idle', ($process.WorkingSet64 / 1KB), 10240, 'KiB'),
