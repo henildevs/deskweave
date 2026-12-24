@@ -105,6 +105,10 @@ if [ -n "$to" ]; then
   make_app "$tmp/image/$name.app" "${folders[@]}"
   kinds=$(lipo -archs "$tmp/image/$name.app/Contents/MacOS/deskweave-ui")
   ln -s /Applications "$tmp/image/Applications"
+  # The look in Finder, see packaging/mac-image/layout.py. One picture file for both kinds of screens.
+  cp packaging/mac-image/DS_Store "$tmp/image/.DS_Store"
+  tiffutil -cathidpicheck packaging/mac-image/background.png packaging/mac-image/background@2x.png \
+    -out "$tmp/image/.background.tiff" 2> /dev/null || no "tiffutil makes no picture"
   # On GitHub it is refused at times ("Resource busy"), because the system still looks at the new files.
   for try in 1 2 3 4 5; do
     if hdiutil create -quiet -ov -volname "$name" -fs HFS+ -format ULMO -srcfolder "$tmp/image" "$tmp/new.dmg"; then break; fi
@@ -133,12 +137,16 @@ no_other() {
 }
 no_other
 
-export PATH="$PATH:$HOME/.cargo/bin"
-if ! command -v cargo > /dev/null; then
-  echo "Rust is missing: getting it from rustup.rs into your home folder."
+# In front, and rustup, not just any cargo: that of Homebrew does not read rust-toolchain.toml.
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+if ! command -v rustup > /dev/null; then
+  echo "Getting Rust from rustup.rs into your home folder."
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
     sh -s -- -y -q --no-modify-path --profile minimal --default-toolchain none
 fi
+# The rustup of Homebrew has its cargo in another folder.
+cargo=$(rustup which cargo)
+export PATH="${cargo%/*}:$PATH"
 
 # Whatever cargo's settings on this Mac say: the programs land here, they are the ones just built, and
 # they do not carry the name of this home folder.
