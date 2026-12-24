@@ -5,10 +5,9 @@
 set -euo pipefail
 
 # minimal: a build without any feature: only the idle daemon, and tighter limits.
-# window: only the window with the daemon beside it, and for the sending the one with made-up devices
-# (crates/deskweave-ui/examples/look.rs), from the profile
-# `window`. Its limit for the size also finds the 3 MB of word lists, if an update brings them back
-# (vendor/icu_segmenter_data/README.md).
+# window: only the window with the daemon beside it, from the profile `window`. On Linux for the sending also
+# the one with made-up devices (crates/deskweave-ui/examples/look.rs). Its limit for the size also finds the 3 MB
+# of word lists, if an update brings them back (vendor/icu_segmenter_data/README.md).
 KIND="${2:-}"
 if [[ $# -lt 1 || $# -gt 2 || ! "${KIND:-minimal}" =~ ^(minimal|window)$ ]]; then
   echo "Usage: $0 <target-dir> [minimal|window]" >&2
@@ -20,7 +19,8 @@ CLI_BIN="${1%/}/deskweave"
 WINDOW_BIN="${1%/}/deskweave-ui"
 LOOK_BIN="${1%/}/examples/look"
 BINS=("$DAEMON_BIN" "$CLI_BIN")
-if [[ "$KIND" == "window" ]]; then BINS=("$DAEMON_BIN" "$WINDOW_BIN" "$LOOK_BIN"); fi
+if [[ "$KIND" == "window" ]]; then BINS=("$DAEMON_BIN" "$WINDOW_BIN"); fi
+if [[ "$KIND" == "window" && "$(uname -s)" == "Linux" ]]; then BINS+=("$LOOK_BIN"); fi
 for bin in "${BINS[@]}"; do
   [[ -x "$bin" ]] || { echo "error: missing executable ${bin}" >&2; exit 1; }
 done

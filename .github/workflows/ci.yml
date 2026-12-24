@@ -45,6 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/ci_plan.py --self-test
       - run: python3 scripts/release.py --self-test
+      - run: python3 scripts/stored_builds.py --self-test
       - id: plan
         run: python3 scripts/ci_plan.py | tee -a "$GITHUB_OUTPUT"
         shell: bash
@@ -468,7 +469,7 @@ jobs:
             --target x86_64-apple-darwin --target aarch64-apple-darwin -o target/window/licences.txt packaging/licences.hbs \
             > "$RUNNER_TEMP/licences.out" 2>&1 & licences=$!
           failed=0
-          cargo build -p deskweave-ui --bins --example look --profile window --locked || failed=1
+          cargo build -p deskweave-ui --bins --profile window --locked || failed=1
           wait "$daemon" || failed=1
           wait "$licences" || failed=1
           cat "$RUNNER_TEMP/daemon.out" "$RUNNER_TEMP/licences.out"

@@ -47,7 +47,7 @@ RULES = [
     (r"packaging/windows", {"windows", "windows-window"}),
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"window"}),
     (r"scripts/(mac-app|try-mac-image)\.sh$", {"mac-image"}),
-    (r"scripts/progress\.py$|\.github/workflows/progress\.yml$", set()),
+    (r"scripts/(progress|stored_builds)\.py$|\.github/workflows/(progress|stored-builds)\.yml$", set()),
     (r"scripts/release\.py$|\.github/workflows/release\.yml$", set()),  # `plan` always runs their test
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
     (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "mac-image", "window"}),
@@ -140,6 +140,7 @@ def self_test():
     expected = {
         "docs/a.md": set(), "README.md": set(), "deny.toml": set(),
         "scripts/progress.py": set(), ".github/workflows/progress.yml": set(),
+        "scripts/stored_builds.py": set(), ".github/workflows/stored-builds.yml": set(),
         "scripts/release.py": set(), ".github/workflows/release.yml": set(),
         "packaging/control": {"window"}, "LICENSE": {"window", "mac-image"},  # they are in what people install
         "packaging/icon.png": {"window", "mac-image"}, "packaging/copyright": {"window", "mac-image"},
