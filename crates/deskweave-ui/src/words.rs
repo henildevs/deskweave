@@ -105,6 +105,8 @@ pub const THREE_STEPS: &str = "Three steps, one minute.";
 pub const NOTHING: &str = "Nothing found yet";
 pub const NOTHING_WHY: &str = if cfg!(target_os = "macos") {
     "Both have to be in the same network, and allowed to use it: System Settings, Privacy, Local Network."
+} else if cfg!(windows) {
+    "Both have to be in the same network, and allowed to use it: Windows Security, Firewall."
 } else {
     "Both have to be in the same network."
 };
@@ -229,7 +231,12 @@ pub fn the(name: &str) -> String {
 }
 
 // One device
-pub const JUST_CONNECTED: &str = "Connected.";
+// On Windows each part takes its word out of these two when it comes (docs/plan/19-windows.md).
+pub const JUST_CONNECTED: &str = if cfg!(windows) {
+    "Connected. Mouse and keyboard, clipboard and files do not work on Windows yet."
+} else {
+    "Connected."
+};
 pub const NOTHING_ON: &str = "Connected. Turn on what you want to use.";
 pub const DRAG_IT: &str = "Connected. Drag it to its place to use your mouse on it.";
 /// This computer cannot control others, so places are given over there.
@@ -340,6 +347,9 @@ pub fn is_not_here(it: &str) -> String {
     format!("{} is not here. Send it when it is back.", start(&the(it)))
 }
 pub fn gets_none(it: &str) -> String {
+    if cfg!(windows) {
+        return "Files cannot be sent from Windows yet.".into();
+    }
     format!(
         "{} gets no files yet. Turn on “Files” first.",
         start(&the(it))
@@ -385,6 +395,8 @@ pub fn choice(
         "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
         "be-controlled" if on => ("Its mouse and keyboard", "It can control this computer"),
         "be-controlled" => ("Its mouse and keyboard", "Let it control this computer"),
+        // Windows has no pop-ups for these yet (docs/plan/19-windows.md, part 10).
+        "notifications" if cfg!(windows) => ("Notifications", "See them in this window"),
         "notifications" => ("Notifications", "See them on this computer"),
         _ => return None,
     };
@@ -411,8 +423,17 @@ pub const OK: &str = "OK";
 pub const NOT_RUNNING: &str = concat!(name!(), " does not run. Nothing is shared.");
 pub const START: &str = "Start it";
 pub const SILENT: &str = concat!(name!(), " does not answer");
-pub const NOT_BESIDE: &str = "The program deskweaved does not lie beside this one.";
+pub const NOT_BESIDE: &str = if cfg!(windows) {
+    "Unpack the whole zip first, and open it from the new folder."
+} else {
+    "The program deskweaved does not lie beside this one."
+};
 pub const MOVE_FIRST: &str = concat!("Move ", name!(), " to Applications, and open it there.");
+#[cfg(windows)]
+pub const NOT_RAISED: &str = concat!(
+    name!(),
+    " was opened as administrator. Close this window and open it the usual way."
+);
 pub const STARTING: &str = concat!(name!(), " is starting.");
 pub const ENDING: &str = concat!(name!(), " is ending.");
 pub const NOT_STARTED: &str = concat!(name!(), " could not be started.");
@@ -501,6 +522,14 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
                  in its path, and open it there."
                 )
             },
+        ),
+        "login_blocked" => (
+            "Windows has this turned off",
+            concat!(
+                "Turn on ",
+                name!(),
+                " in the settings of Windows, under Apps, Startup."
+            ),
         ),
         "policy_locked" => ("Your administrator turned this off", ""),
         "policy_unreadable" => (
@@ -654,9 +683,17 @@ pub const CHANGE: &str = "Change";
 pub const LOOK: &str = "Look";
 pub const BY_ITSELF: &str = "Start by itself";
 pub const AT_LOGIN: &str = "When you log in";
-pub const ICON: &str = "Icon in the panel";
+pub const ICON: &str = if cfg!(windows) {
+    "Icon beside the clock"
+} else {
+    "Icon in the panel"
+};
 pub const ICON_SHOWS: &str = "Shows where your pointer is";
-pub const NO_PANEL: &str = "This desktop shows no such icons";
+pub const NO_PANEL: &str = if cfg!(windows) {
+    "Windows does not show it right now"
+} else {
+    "This desktop shows no such icons"
+};
 pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
     "Swap Control and Command"
 } else {

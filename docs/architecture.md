@@ -292,7 +292,7 @@ The window has a build profile (`--profile window`) and limits of its own
 daemon running, CPU time and wakeups at rest, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
 the size and the memory (footprint) count.
 
-On Windows `scripts/budget.ps1` does the same for the daemon and the command: size, memory (all of it, and what
+On Windows `scripts/budget.ps1` does the same for the daemon, the command and the window: size, memory (all of it, and what
 only the daemon uses) and CPU time at rest. Windows counts that time in steps of 16 ms. The icon needs libraries of
 Windows for windows and the shell, so with it on (as on a new install) the daemon may use 2432 KiB of its own and 13312 KiB
 in all. With it off the limits are 2048 and 10240 KiB: those libraries are loaded at the first use (plan 19).
@@ -305,7 +305,8 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | Kind | Where | Runs in CI |
 |---|---|---|
 | Unit tests | next to the code | Linux, macOS Intel and Windows; Apple Silicon and Windows on ARM after a merge |
-| The window, drawn | `crates/deskweave-ui/tests/drawn.rs`: every situation in light and dark at each width, without a display; the pictures are an artifact of the pull request | Linux and macOS Intel |
+| The window, drawn | `crates/deskweave-ui/tests/drawn.rs`: every situation in light and dark at each width, without a display; the pictures are an artifact of the pull request | Linux, macOS Intel and Windows |
+| The window with a real daemon | `crates/deskweave-ui/src/real.rs` (Linux) and `windows_real.rs`: starting, pairing, settings, and a daemon that ends or hangs | Linux and Windows |
 | Integration tests | `crates/*/tests/`, starting real binaries with separate temp folders and loopback ports | the same systems; on Windows with `scripts/windows-tests.ps1`, for what is built there so far |
 | Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
 | Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless` | Linux |

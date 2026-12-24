@@ -4,92 +4,15 @@
 //!
 //! It needs `Xvfb`, and the daemon that was built before: `DESKWEAVED=/path/to/deskweaved`.
 use super::*;
+use crate::by_hand::*;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc;
-use std::thread::{sleep, spawn};
-
-static CLOSED: AtomicBool = AtomicBool::new(false);
-
-/// Runs in a process of its own: a program has one event loop.
-fn window_that(script: impl FnOnce() + Send + 'static) {
-    let app = open().expect("a window");
-    let hand = spawn(move || {
-        // However it ends, the window closes.
-        struct Close;
-        impl Drop for Close {
-            fn drop(&mut self) {
-                press(Act::Close, "");
-            }
-        }
-        let _close = Close;
-        script();
-    });
-    slint::run_event_loop_until_quit().expect("the loop runs");
-    CLOSED.store(true, Relaxed);
-    app.hide().expect("it closes");
-    close();
-    hand.join().expect("the script went through");
-}
-
-fn look<T: Send + 'static>(at: impl FnOnce(&Desk) -> T + Send + 'static) -> T {
-    let (tx, rx) = mpsc::channel();
-    in_window(move |desk| tx.send(at(desk)).expect("somebody waits"));
-    rx.recv_timeout(Duration::from_secs(30))
-        .expect("the window answers")
-}
-
-fn press(act: Act, of: &str) {
-    let mut of = of.to_owned();
-    match act {
-        Act::Same => sleep(READ),
-        Act::Connect | Act::All => sleep(SEEN),
-        _ => {}
-    }
-    let _ = slint::invoke_from_event_loop(move || {
-        // As a click does it: with what the button is for.
-        DESK.with_borrow(|desk| {
-            let desk = desk.as_ref().expect("a window");
-            let shown = view(&desk.known(), &desk.shown()).right.presses;
-            if let Some(press) = shown.iter().find(|press| press.act == act && of.is_empty()) {
-                of = press.of.to_string();
-            }
-        });
-        let app = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade());
-        app.expect("a window")
-            .global::<Do>()
-            .invoke_act(act, of.into());
-    });
-}
-
-/// Waits, but not longer than 30 s.
-fn until(what: &str, is_so: impl Fn(&Desk) -> bool + Send + Sync + Copy + 'static) {
-    println!("{what}");
-    let end = Instant::now() + Duration::from_secs(30);
-    while !look(is_so) {
-        if Instant::now() > end {
-            let how = look(|desk| {
-                let step = desk.view_text();
-                format!("{step}\n{:#}\n{:#}", desk.all["devices"], desk.all["kvm"])
-            });
-            panic!("never seen: {what}. Instead: {how}");
-        }
-        sleep(Duration::from_millis(50));
-    }
-}
+use std::sync::atomic::Ordering::Relaxed;
+use std::thread::sleep;
 
 impl Desk {
-    fn view_text(&self) -> String {
-        let view = view(&self.known(), &self.shown());
-        let bar = view.bar.text.to_string() + &view.bar.title;
-        format!(
-            "{} | {} | {bar}",
-            view.left.said.title, view.right.said.title
-        )
-    }
     /// The only other computer, as the window shows it.
     fn it(&self) -> Option<Device> {
         self.known().devices.into_iter().next()
@@ -97,13 +20,6 @@ impl Desk {
     fn choice(&self, word: &str) -> Option<Switch> {
         let it = self.it()?;
         it.choices.iter().find(|c| c.0 == word).map(|c| c.1)
-    }
-}
-
-fn step(open: &Open) -> &Step {
-    match open {
-        Open::Pair(step) => step,
-        _ => &Step::Add,
     }
 }
 
@@ -123,18 +39,6 @@ fn wait_for(what: &str) -> String {
             Err(_) => panic!("the other window never came to: {what}"),
         }
     }
-}
-
-fn code() -> String {
-    until("the code", |d| matches!(step(&d.open), Step::Code(..)));
-    look(|d| match step(&d.open) {
-        Step::Code(_, one, two) => format!("{one} {two}"),
-        _ => String::new(),
-    })
-}
-
-fn daemon_pid() -> u64 {
-    look(|d| d.all["status"]["pid"].as_u64()).expect("a daemon")
 }
 
 fn cli(args: &[&str]) -> bool {

@@ -309,7 +309,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn every_path_is_started() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::put_program::put_program;
 
         let tmp = tempfile::tempdir().expect("tempdir");
         for name in [
@@ -320,9 +320,7 @@ mod tests {
             let folder = tmp.path().join(name);
             fs::create_dir(&folder).expect("mkdir");
             let program = folder.join("deskweaved");
-            fs::write(&program, "#!/bin/sh\necho \"$#\" >> \"$0.ran\"\n").expect("write");
-            let mode = fs::Permissions::from_mode(0o755);
-            fs::set_permissions(&program, mode).expect("chmod");
+            put_program(&program, "#!/bin/sh\necho \"$#\" >> \"$0.ran\"\n");
             let program = program.to_str().expect("utf-8").to_owned();
             let login = Login {
                 file: Some(folder.join("entry")),

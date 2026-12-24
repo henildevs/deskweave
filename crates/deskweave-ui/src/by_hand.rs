@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! For the tests with a real window: presses what a hand would press, and waits for what an eye would see.
+use super::*;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc;
+use std::thread::{sleep, spawn};
+
+pub static CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// Runs in a process of its own: a program has one event loop.
+pub fn window_that(script: impl FnOnce() + Send + 'static) {
+    let app = open().expect("a window");
+    let hand = spawn(move || {
+        // However it ends, the window closes.
+        struct Close;
+        impl Drop for Close {
+            fn drop(&mut self) {
+                press(Act::Close, "");
+            }
+        }
+        let _close = Close;
+        script();
+    });
+    slint::run_event_loop_until_quit().expect("the loop runs");
+    CLOSED.store(true, Relaxed);
+    app.hide().expect("it closes");
+    close();
+    hand.join().expect("the script went through");
+}
+
+pub fn look<T: Send + 'static>(at: impl FnOnce(&Desk) -> T + Send + 'static) -> T {
+    let (tx, rx) = mpsc::channel();
+    in_window(move |desk| tx.send(at(desk)).expect("somebody waits"));
+    rx.recv_timeout(Duration::from_secs(30))
+        .expect("the window answers")
+}
+
+pub fn press(act: Act, of: &str) {
+    let mut of = of.to_owned();
+    match act {
+        Act::Same => sleep(READ),
+        Act::Connect | Act::All => sleep(SEEN),
+        _ => {}
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        // As a click does it: with what the button is for.
+        DESK.with_borrow(|desk| {
+            let desk = desk.as_ref().expect("a window");
+            let shown = view(&desk.known(), &desk.shown()).right.presses;
+            if let Some(press) = shown.iter().find(|press| press.act == act && of.is_empty()) {
+                of = press.of.to_string();
+            }
+        });
+        let app = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade());
+        app.expect("a window")
+            .global::<Do>()
+            .invoke_act(act, of.into());
+    });
+}
+
+/// Waits, but not longer than 30 s.
+pub fn until(what: &str, is_so: impl Fn(&Desk) -> bool + Send + Sync + Copy + 'static) {
+    println!("{what}");
+    let end = Instant::now() + Duration::from_secs(30);
+    while !look(is_so) {
+        if Instant::now() > end {
+            let how = look(|desk| {
+                let step = desk.view_text();
+                format!("{step}\n{:#}\n{:#}", desk.all["devices"], desk.all["kvm"])
+            });
+            panic!("never seen: {what}. Instead: {how}");
+        }
+        sleep(Duration::from_millis(50));
+    }
+}
+
+impl Desk {
+    fn view_text(&self) -> String {
+        let view = view(&self.known(), &self.shown());
+        let bar = view.bar.text.to_string() + &view.bar.title;
+        format!(
+            "{} | {} | {bar}",
+            view.left.said.title, view.right.said.title
+        )
+    }
+}
+
+pub fn step(open: &Open) -> &Step {
+    match open {
+        Open::Pair(step) => step,
+        _ => &Step::Add,
+    }
+}
+
+pub fn code() -> String {
+    until("the code", |d| matches!(step(&d.open), Step::Code(..)));
+    look(|d| match step(&d.open) {
+        Step::Code(_, one, two) => format!("{one} {two}"),
+        _ => String::new(),
+    })
+}
+
+pub fn daemon_pid() -> u64 {
+    look(|d| d.all["status"]["pid"].as_u64()).expect("a daemon")
+}

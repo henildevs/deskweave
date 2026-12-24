@@ -271,7 +271,7 @@ flicker at the edge, that belongs to it. It does not work with files out of a pr
 GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops and on GNOME 47, dragged files stay
 where they are.
 
-If the other computer has Linux, a pop-up there says what happens, as long as the [icon](#the-icon-in-the-panel-linux)
+If the other computer has Linux, a pop-up there says what happens, as long as the [icon](#the-icon-in-the-panel-linux-windows)
 is on: "3 files from Studio. Let go to put them into Downloads." The same one then says "3 files are in
 Downloads", and "Show in folder" opens the file manager with them. If they do not arrive, it says why. When you change
 your mind, it goes away. Several drags in a short time share one pop-up, which tells of the newest and changes to another drag

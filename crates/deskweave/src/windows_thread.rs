@@ -339,16 +339,15 @@ impl Here {
         // SAFETY: It is ours, and the panel has made a copy.
         unsafe { DestroyIcon(icon.hIcon) };
         self.is_added.set(is_there);
-        if is_there {
-            self.show_pop_up(window, &look);
-        }
-        self.tell(News::Shown(is_there));
+        // If it refuses only the pop-up, there is another try later, too.
+        self.tell(News::Shown(is_there && self.show_pop_up(window, &look)));
     }
 
-    fn show_pop_up(&self, window: HWND, look: &Look) {
+    /// Whether the panel has taken it.
+    fn show_pop_up(&self, window: HWND, look: &Look) -> bool {
         let number = look.pop_up.as_ref().map_or(0, |pop_up| pop_up.number);
         if self.pop_up.get() == number {
-            return;
+            return true;
         }
         let mut data = data(window);
         // Without a text it takes the last one away.
@@ -359,11 +358,13 @@ impl Here {
             data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
             data.hBalloonIcon = picture(window, look.state, SM_CXICON, self.colours.get());
         }
-        if say(NIM_MODIFY, &data) {
+        let is_taken = say(NIM_MODIFY, &data);
+        if is_taken {
             self.pop_up.set(number);
         }
         // SAFETY: It is ours, or there is none. The panel has made a copy.
         unsafe { DestroyIcon(data.hBalloonIcon) };
+        is_taken
     }
 
     fn on_icon(&self, window: HWND, event: u32, place: (i16, i16)) {

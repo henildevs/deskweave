@@ -3,8 +3,11 @@
 //! hears what was chosen, which is nothing if somebody closed it. And showing a file in its folder.
 use std::path::PathBuf;
 
+#[cfg(windows)]
+pub use crate::windows_shell::{choose, reveal};
+
 /// An error: this desktop has no such dialog.
-type Chosen = Result<Vec<PathBuf>, String>;
+pub type Chosen = Result<Vec<PathBuf>, String>;
 
 #[cfg(target_os = "linux")]
 pub fn choose(title: &'static str, folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
