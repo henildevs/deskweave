@@ -4,6 +4,8 @@
 
 - When a computer goes away while your pointer is there, the app shows it within about 5 seconds, not after a minute: with a crossed-out
   Wi-Fi sign on its screen, and words that say what to look at.
+- Capitals come out right when Caps Lock is on at one computer and off at the other: the computer that your pointer goes to follows the one with
+  the keyboard. For now only between Macs and Linux computers with X11, and both need this version.
 - Weave has a new logo: a W with five bands woven through it. The icon in the panel or beside the clock is a W, too, and what is below it says how
   things are.
 - Installing looks nicer: on a Mac a ribbon leads from Weave to Applications, and software centres on Linux show pictures of Weave.

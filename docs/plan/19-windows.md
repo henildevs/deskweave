@@ -1,6 +1,6 @@
 # 19: Windows
 
-Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c, 19d, 19e, 19f, 19g1 and 19g2. **Open:** 19g3, 19h, 19i and 19j. **Next:** 19g3 and 19h0.
+Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c, 19d, 19e, 19f and 19g. **Open:** 19h, 19i and 19j. **Next:** 19h0.
 Written after eleven runs on GitHub's Windows machines in a fork; numbers in brackets such as (R4) name the run, see "Tried". What was not tried says so. Revision 3 adds what
 other programs of this kind learned the hard way, from their documentation and from reports of their users. No code of them is used (#60).
 
@@ -86,7 +86,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19f3** Files and a short break | several files arrive although the link was new for a moment | `files/{send,mod}.rs`. All systems | none | 90, tests 100 | 1 KB |
 | **19g1** Being driven | a Linux computer moves, clicks and types here, in the tests. In the program that people can try, **neither switch for the mouse is there** | `kvm/{mod,windows,windows_keys}.rs`, `windows_library.rs` (moved, see 19e), `features.rs` | `SendInput`, `EnumDisplayMonitors`, `GetSystemMetrics`, `GetAsyncKeyState` | 580, tests 1100 | 164 KB (measured), most of it shared code that Windows did not have |
 | **19g2** Who is here comes first | a hand here takes over; more rights, lock and remote desktop give a reason. **Then the switch for being driven appears,** the one for driving not yet | `kvm/{windows_watch,windows,mod,sending,capture}.rs`, `pipe.rs`, `features.rs`, `protocol.md`, `{words,answers}.rs` | raw input, `GetTokenInformation`, `SetWinEventHook` | 520, tests 300 | 20 KB |
-| **19g3** Caps Lock agrees | capitals come out right although Caps Lock was on at one computer and off at the other; see part 5 | `kvm/{windows,mod,sending,receiver,x11,x11_capture,macos}.rs`, `protocol.md` | `GetKeyState` | 120, tests 80 | 1 KB |
+| **19g3** Caps Lock agrees | capitals come out right although Caps Lock was on at one computer and off at the other; see part 5 | `kvm/{windows,mod,sending,receiver,x11,x11_capture,macos}.rs`, `protocol.md` | `GetKeyState` | 100, tests 260 | 0.5 KB, measured |
 | **19h0** One core for "we hold the keyboard" | nothing new for people; Mac and Windows share the rules | `kvm/hold_core.rs` (new), `kvm/{mac_core,macos_capture}.rs` | none | 350, about as many go | 0 |
 | **19h1** Driving, the rules | the part of Windows without Windows: decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 250, tests 200 | 10 KB |
 | **19h2** Driving others | the pointer leaves over the edge and comes home; no old step goes across; killed and hanging programs free the mouse. **The switch is still not there** | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 600 | 25 KB |
@@ -301,8 +301,12 @@ The window of `windows` is a real one, because a "message-only" window gets no b
   says: "Its pointer may be invisible, because it has no mouse. Plug one in, or turn on Mouse Keys there: Settings, Accessibility, Mouse." Microsoft
   [advises the same](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders) for its own program. We do not turn Mouse Keys on ourselves: it is a setting of the user, and reports about what it does do not agree.
 - **Caps Lock agrees.** *Noticed otherwise:* it is on at home and off there, so capitals come out the wrong way round. *How:* `enter` gets an optional `"capsLock": bool`. Before the first key the driven computer taps its own if it differs. It is a part of its own (19g3), because it touches all systems.
-  Coming home changes nothing at home. Who does not know it leaves the field out: Wayland, and older versions. Told by: the state of the pointer on X11, the flags of an event on a Mac, `GetKeyState` on Windows (19h2). Used by: Windows and X11; the
-  Mac keeps its own count. *Test:* on and off, on both sides: 4 cases without Windows, one with it. *By hand:* the light of a real keyboard.
+  Coming home changes nothing at home. Who does not know it leaves the field out: Wayland, and older versions. Told by: the state of the pointer on X11, the flags of an event on a Mac, `GetKeyState` on Windows (19h2). Used by: Windows and X11, and a
+  Mac for its own count. *Test:* on and off, on both sides: 4 cases without Windows, one with it. *By hand:* the light of a real keyboard.
+  **As built:** the state counts, not the key. On X11 the server says which key is Caps Lock, so if people have made Escape or Ctrl of it, nothing is pressed, and if another key is Caps Lock, that one is tapped.
+  Windows does not say it, so the first tap may reach a program that makes something else of the key. Everywhere: a tap that did not switch it is the last one until the state changes in another way. While somebody
+  there holds the key, it is left alone. A driven Mac takes it over into its own count, and its light stays as it is. Not done: a Windows that is set to end Caps Lock with
+  Shift, and an X11 with the Japanese layout, where the key is Caps Lock only with Shift, stay as they are.
 - **What it costs** (release build, 500 moves a second for 20 s, mean of three rounds, share of one processor core; a round differs from the next by up to 1.4 %). Windows also reports the moves of the other computer to the thread. So when it has read all
   input, it rests for 10 ms. On x64: 5.2 % with the rest, 8.0 % without it, 5.0 % if nobody listens. On ARM: 7.2, 7.6 and 6.4 %. While the other computer moves the pointer, a hand here is noticed after 5 to 6 ms, at most 11.5 (40 tries on each system),
   instead of at most 1.2 ms. While it stands still: at most 141 ms in 20 s; while nobody drives: 0 ms. The program grew by 13 KB.

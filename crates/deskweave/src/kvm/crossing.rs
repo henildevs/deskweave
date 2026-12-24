@@ -52,6 +52,8 @@ pub struct Held {
     pub super_key: bool,
     /// Scroll Lock is on: the cursor lock.
     pub scroll_lock: bool,
+    /// Whether Caps Lock is on, if the system tells it.
+    pub caps_lock: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -386,6 +388,7 @@ mod tests {
         shift: false,
         super_key: false,
         scroll_lock: false,
+        caps_lock: None,
     };
 
     /// A [`Crossing`] with a clock that starts at 0 ms.
