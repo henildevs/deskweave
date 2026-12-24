@@ -152,7 +152,7 @@ pub struct Sync {
     /// Size in pixels of the image that last came from a device, and when.
     remote_image: Option<([u8; 8], Instant)>,
     last_change_ms: i64,
-    /// Counts what was copied here and what came from a device.
+    /// Counts what was copied here and what came from a device, an image when it is offered.
     copies: u32,
     current: Current,
     /// Why the last image from or to a device did not arrive, for `deskweave clipboard`.
@@ -506,11 +506,11 @@ impl Sync {
             debug!("clipboard: ignoring incoming packet (sync off)");
             return None;
         }
+        self.copies = self.copies.wrapping_add(1); // also a known text: it is newer than an image on its way
         if self.last.as_deref() == Some(content) && self.last_image.is_none() {
             return None;
         }
         self.set_last_text(content.to_owned(), Some(Instant::now()));
-        self.copies = self.copies.wrapping_add(1);
         Some(content.to_owned())
     }
 
@@ -1091,7 +1091,9 @@ mod tests {
         let mut s = with_images();
         for _ in 0..3 {
             assert!(s.on_remote("same").is_some());
+            let copies = s.copies();
             assert!(s.on_remote("same").is_none());
+            assert_ne!(s.copies(), copies, "newer than an image on its way");
             assert!(s.on_remote_image(PNG.to_vec()).is_some());
             assert!(s.on_remote_image(PNG.to_vec()).is_none());
         }

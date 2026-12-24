@@ -368,7 +368,11 @@ impl ClipboardController {
                 let cmd_tx = self.cmd_tx.borrow().clone();
                 let name = device_name(link_ctx, &device_id);
                 let id = device_id.clone();
-                let copies = self.sync.borrow().copies();
+                let copies = {
+                    let mut sync = self.sync.borrow_mut();
+                    sync.copies = sync.copies.wrapping_add(1);
+                    sync.copies
+                };
                 let fetch = self.transfers.spawn(async move {
                     let bytes = match payload::fetch(
                         client_cfg, peer_ip, &cert_der, &packet, max_bytes, &limits,
@@ -391,9 +395,13 @@ impl ClipboardController {
                             return;
                         }
                     };
+                    sync.borrow_mut().note(&device_id, None);
+                    if sync.borrow().copies() != copies {
+                        debug!("clipboard: an image from {device_id} came after something newer");
+                        return;
+                    }
                     let byte_len = bytes.len();
                     let to_set = sync.borrow_mut().on_remote_image(bytes);
-                    sync.borrow_mut().note(&device_id, None);
                     if let Some(png) = to_set {
                         clipboard::log_received_image(byte_len, &device_id);
                         if let Some(tx) = cmd_tx {

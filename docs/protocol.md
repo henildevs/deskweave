@@ -211,6 +211,8 @@ Deskweave rules for images:
 - A clipboard manager may take over a copied image and offer the same picture with other bytes. So a
   copied image is sent 300 ms after it appeared (on Linux), and only the newest one. An image as wide and high
   as the one that a device sent less than 2 s ago is not sent back.
+- An image that is still being fetched when a text comes from a device, something copied here is sent, or another image is
+  offered, is dropped: what is newer stays.
 - From a device that may not use `clipboard-images`, `kdeconnect.clipboard.file` packets are ignored
   without fetching. On the sender, `deskweave clipboard` says after 30 s that the image was not
   fetched.

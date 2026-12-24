@@ -368,6 +368,20 @@ impl RawPeer {
     }
 
     fn offer_payload(&self, filename: &str, bytes: Vec<u8>, port: u16) -> thread::JoinHandle<()> {
+        let (server, go_on) = self.offer_slow_payload(filename, bytes, port);
+        go_on.send(()).expect("the server waits");
+        server
+    }
+
+    /// Returns when the daemon is fetching it. The last byte goes out only when it is told to.
+    fn offer_slow_payload(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        port: u16,
+    ) -> (thread::JoinHandle<()>, std::sync::mpsc::Sender<()>) {
+        let (go_on, wait) = std::sync::mpsc::channel();
+        let (is_coming, comes) = std::sync::mpsc::channel();
         let listener = std::net::TcpListener::bind(std::net::SocketAddrV4::new(
             std::net::Ipv4Addr::LOCALHOST,
             port,
@@ -393,7 +407,12 @@ impl RawPeer {
                     .accept(stream)
                     .await
                     .expect("tls accept");
-                tls.write_all(&bytes).await.expect("write payload");
+                let (last, first) = bytes.split_last().expect("not empty");
+                tls.write_all(first).await.expect("write payload");
+                tls.flush().await.expect("flush payload");
+                is_coming.send(()).expect("somebody waits");
+                wait.recv().expect("go on");
+                tls.write_all(&[*last]).await.expect("write the last byte");
                 tls.flush().await.expect("flush payload");
                 tls.shutdown().await.expect("shutdown payload");
             });
@@ -401,7 +420,8 @@ impl RawPeer {
         let mut pkt = Packet::clipboard_file(filename);
         pkt.with_payload_info(size as u64, port);
         self.send(&pkt);
-        h
+        comes.recv().expect("the daemon fetches it");
+        (h, go_on)
     }
 
     fn send(&self, pkt: &Packet) {
@@ -2012,6 +2032,70 @@ fn the_same_text_after_an_image_gets_through() {
     }
     let echo = peer.recv_clipboard(Duration::from_secs(1));
     assert!(echo.is_none(), "it went back");
+    d.stop();
+}
+
+#[test]
+fn a_slow_image_does_not_cover_what_is_newer() {
+    let Some(mode) = require_mode("a_slow_image_does_not_cover") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        allow: &["clipboard"],
+        ..Default::default()
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let [slow, other] = ["18", "19"].map(|n| {
+        let mut peer = RawPeer::connect(addr, &n.repeat(16), "SlowPeer");
+        peer.pair_with(&d);
+        peer
+    });
+    let long = Duration::from_secs(10);
+    let mut dropped = 0;
+    let mut while_it_comes = |newer: &dyn Fn()| {
+        let image = [TINY_PNG, b"slow"].concat();
+        let (server, go_on) = slow.offer_slow_payload("1.png", image, pmin);
+        newer();
+        go_on.send(()).expect("the server waits");
+        server.join().expect("payload server finished");
+        dropped += 1;
+        wait_until("the image is dropped", || {
+            d.stderr_text().matches("after something newer").count() == dropped
+        });
+    };
+
+    while_it_comes(&|| {
+        slow.send(&Packet::clipboard("same"));
+        wait_for_clipboard(&mode, "same", long);
+    });
+    assert_eq!(read_system_clipboard(&mode), "same");
+    // Nothing shows when the text that is known already was read, only that the daemon went on after it.
+    while_it_comes(&|| {
+        slow.send(&Packet::clipboard("same"));
+        for _ in 0..5 {
+            d.ipc_call("clipboard", Map::new());
+        }
+    });
+    assert_eq!(read_system_clipboard(&mode), "same");
+    // Another device offers an image meanwhile, which needs even longer.
+    let newest = std::cell::Cell::new(None);
+    while_it_comes(&|| {
+        newest.set(Some(other.offer_slow_payload(
+            "2.png",
+            TINY_PNG.to_vec(),
+            pmin + 1,
+        )));
+    });
+    let (server, go_on) = newest.take().expect("the newest image");
+    go_on.send(()).expect("the server waits");
+    wait_for_clipboard_png(&mode, TINY_PNG, long);
+    server.join().expect("payload server finished");
     d.stop();
 }
 
