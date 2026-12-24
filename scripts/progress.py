@@ -21,6 +21,7 @@ from statistics import median
 from urllib.parse import quote
 
 REPO = "henildevs/deskweave"
+AT_ONCE = 5
 STEP = re.compile(r"^(\d\d[a-z]?\d*):")
 # The CI jobs that measure each system. The job of the app was called "window" once.
 JOBS = {
@@ -48,7 +49,7 @@ def measurements(log):
     for name, value, unit, limit in ROW.findall(log):
         for old, new in NAMES:
             name = re.sub(old, new, name)
-        found[name.strip()] = [int(value), int(limit), unit]
+        found["".join(c for c in name if c.isprintable()).strip()] = [int(value), int(limit), unit]
     return found
 
 
@@ -73,7 +74,7 @@ def clean(text):
 def code_at(commit):
     """How much there is to look after."""
     lines = run("git", "grep", "-c", "", commit, "--", "crates/*.rs", check=False).splitlines()
-    libraries = run("git", "show", f"{commit}:Cargo.lock", check=False).count("[[package]]")
+    libraries = run("git", "show", f"{commit}:Cargo.lock", check=False).count("\nsource = ")
     return {"lines": sum(int(line.rsplit(":", 1)[1]) for line in lines), "libraries": libraries}
 
 
@@ -85,13 +86,6 @@ def written(log):
         rows = [f.split("\t") for f in files if f and not f.endswith((".lock", ".svg", "LICENSE"))]
         sizes[commit] = sum(int(plus) + int(minus) for plus, minus, _ in rows if plus != "-")
     return sizes
-
-
-def result(conclusion, jobs):
-    """A run that a newer push replaced says nothing about the code, unless a job had failed by then."""
-    if conclusion == "success":
-        return "passed"
-    return "replaced" if "cancelled" in jobs and "failure" not in jobs else "failed"
 
 
 def measured(runs):
@@ -117,49 +111,44 @@ def measured(runs):
     return found
 
 
-def ci_on_main(commit, branch):
-    """(result of the first try of the first CI run of this commit on main, budget rows)"""
+def measured_for(commit, branch, age):
+    """What the checks of a step measured, or None as long as they still run."""
     path = f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&head_sha={commit}"
-    runs = json.loads(run("gh", "api", path))["workflow_runs"]
-    runs = [r for r in runs if r["status"] == "completed"]
-    if not runs:
-        return None, {}
+    runs = [r for r in json.loads(run("gh", "api", path))["workflow_runs"] if r["status"] == "completed"]
+    if not runs and age < timedelta(days=1):
+        return None
     # After a merge main does not repeat what passed in the pull request, so the numbers may be there.
-    asked = f"repos/{REPO}/actions/workflows/ci.yml/runs?event=pull_request&per_page=100&branch={quote(branch)}"
-    asked = json.loads(run("gh", "api", asked))["workflow_runs"]
-    rows = measured(runs[:1] + [r for r in asked if (r["head_repository"] or {}).get("full_name") == REPO])
-    # A failure that a second try hides is still a failure.
-    path = f"repos/{REPO}/actions/runs/{runs[-1]['id']}/attempts/1"
-    first = json.loads(run("gh", "api", path))["conclusion"]
-    jobs = json.loads(run("gh", "api", path + "/jobs"))["jobs"]
-    # `all-checks` fails also when the run was only replaced.
-    return result(first, [job["conclusion"] for job in jobs if job["name"] != "all-checks"]), rows
+    path = f"repos/{REPO}/actions/workflows/ci.yml/runs?event=pull_request&per_page=100&branch={quote(branch)}"
+    asked = json.loads(run("gh", "api", path))["workflow_runs"]
+    return measured(runs[:1] + [r for r in asked if (r["head_repository"] or {}).get("full_name") == REPO])
 
 
-def merged_steps(saved):
+def merged_steps(saved, now):
     """The steps, and (when, title, lines) of each change of any kind that was merged."""
     fields = "number,title,createdAt,mergedAt,mergeCommit,isCrossRepository,headRefName"
     prs = json.loads(run("gh", "pr", "list", "-R", REPO, "--state", "merged", "--base", "main",
                          "-L", "500", "--json", fields))
+    ours = {pr["number"]: pr for pr in sorted(prs, key=lambda p: p["mergedAt"])
+            if not pr["isCrossRepository"] and STEP.match(pr["title"])}
+    # A step costs about 50 questions, and GitHub allows 1000 an hour. If the saved numbers are ever lost,
+    # each run asks for the newest steps that are missing, until all are there again.
+    waiting = [n for n in reversed(ours) if not saved.get(str(n), {}).get("asked")][:AT_ONCE]
     steps = []
-    for pr in sorted(prs, key=lambda p: p["mergedAt"]):
-        if pr["isCrossRepository"] or not (match := STEP.match(pr["title"])):
-            continue
-        step = saved.get(str(pr["number"]), {})
-        commit = pr["mergeCommit"]["oid"]
-        if step.get("main") not in ("passed", "failed", "replaced"):
-            step["main"] = None
-        if not step["main"] or "systems" not in step:
-            main, rows = ci_on_main(commit, pr["headRefName"])
-            # GitHub forgets old runs; what was saved stays. Early steps saved three rows of Linux, as `budget`.
-            old = step.pop("budget", None) or {}
-            rows_then = {name: [*old[key], unit] for key, name, unit in OLD if key in old}
-            before = {"Linux": {"rows": rows_then, "tests": {}, "log": ""}} if rows_then else {}
-            step["systems"] = {**before, **step.get("systems", {}), **rows}
-            step["main"] = step["main"] or main
+    for number, pr in ours.items():
+        step, commit = saved.get(str(number), {}), pr["mergeCommit"]["oid"]
+        if old := step.pop("budget", None):  # early steps saved three rows of Linux
+            rows = {name: [*old[key], unit] for key, name, unit in OLD if key in old}
+            step["systems"] = {"Linux": {"rows": rows, "tests": {}, "log": ""}}
+        step.setdefault("systems", {})
+        age = now - when(pr["mergedAt"])
+        if age > timedelta(days=80):  # GitHub deletes logs after 90 days; what was saved stays
+            step["asked"] = True
+        elif number in waiting and (new := measured_for(commit, pr["headRefName"], age)) is not None:
+            step["systems"].update(new)
+            step["asked"] = True
         hours = (when(pr["mergedAt"]) - when(pr["createdAt"])).total_seconds() / 3600
-        step.update(number=pr["number"], id=match[1], merged=pr["mergedAt"], hours=round(hours, 1), **code_at(commit))
-        for old in ("title", "opened", "tests"):
+        step.update(number=number, id=STEP.match(pr["title"])[1], merged=pr["mergedAt"], hours=round(hours, 1), **code_at(commit))
+        for old in ("title", "opened", "tests", "main"):
             step.pop(old, None)
         steps.append(step)
     sizes = written(run("git", "log", "--format=%x00%H", "--numstat"))
@@ -244,12 +233,15 @@ def shown(value, unit):
 
 
 def trend(points):
-    """The change over the last 10 steps, in words."""
+    """The change over the last 10 steps, or over all if there are fewer."""
     if len(points) < 2:
         return ""
-    before, now = points[max(0, len(points) - 11)][1], points[-1][1]
-    change = round(100 * (now - before) / before) if before else 0
-    return f"{change:+d} %" if change else "steady"
+    steps = min(10, len(points) - 1)
+    before, now = points[-1 - steps][1], points[-1][1]
+    if now == before or before and not round(100 * (now - before) / before):
+        return "steady"
+    change = f"{100 * (now - before) / before:+.0f} %" if before else "from 0"
+    return f"{change} in {steps} step{'s' * (steps > 1)}"
 
 
 def line_of(points, start, end, box, most):
@@ -279,10 +271,10 @@ def chart(tiles, start, end, mode, same=True):
                 words(left, 29, title, ink, 15, 'font-weight="700"'),
                 words(left, base + 20, f"{start:%-d %b}", soft, 12), words(right, base + 20, f"{end:%-d %b}", soft, 12, 'text-anchor="end"')]
         if not series:
-            out.append(words(left, base - 30, "not measured yet", soft, 13))
+            out.append(words(left, base - 30, "not measured now", soft, 13))
             continue
         if way := trend(series[0][2]):
-            out.append(words(left + width - 36, 29, f"{way} in 10 steps" if way != "steady" else way, soft, 12, 'text-anchor="end"'))
+            out.append(words(left + width - 36, 29, way, soft, 12, 'text-anchor="end"'))
         begin, under = right, None
         for n, (label, number, points) in enumerate(series):
             way, first, y = line_of(points, start, end, (left, right, base, 104), max(tallest) if same else tallest[k])
@@ -307,14 +299,14 @@ def table(rows, start, end, mode):
     step, top = 30, 40
     high = top + step * len(rows) + 10
     out = [f'<rect width="900" height="{high}" rx="14" fill="{back}"/>',
-           *(words(x, 26, text, soft, 12, 'text-anchor="end"') for x, text in ((690, "now"), (785, "limit"), (882, "10 steps")))]
+           *(words(x, 26, text, soft, 12, 'text-anchor="end"') for x, text in ((680, "now"), (770, "limit"), (882, "trend")))]
     for n, (name, points, limit, unit) in enumerate(rows):
         y = top + (n + .5) * step
-        way, _, y_end = line_of(points, start, end, (490, 600, y + 9, 18), max(v for _, v in points) or 1)
+        way, _, y_end = line_of(points, start, end, (480, 590, y + 9, 18), max(v for _, v in points) or 1)
         out += [words(18, y + 5, textwrap.shorten(name, 74, placeholder="..."), ink, 13),
-                f'<path d="{way}" fill="none" stroke="{line}" stroke-width="1.5"/>', f'<circle cx="600" cy="{y_end:.1f}" r="2.5" fill="{line}"/>',
-                words(690, y + 5, shown(points[-1][1], unit), ink, 13, 'font-weight="700" text-anchor="end"'),
-                words(785, y + 5, shown(limit, unit), soft, 13, 'text-anchor="end"'), words(882, y + 5, trend(points), soft, 13, 'text-anchor="end"')]
+                f'<path d="{way}" fill="none" stroke="{line}" stroke-width="1.5"/>', f'<circle cx="590" cy="{y_end:.1f}" r="2.5" fill="{line}"/>',
+                words(680, y + 5, shown(points[-1][1], unit), ink, 13, 'font-weight="700" text-anchor="end"'),
+                words(770, y + 5, shown(limit, unit), soft, 13, 'text-anchor="end"'), words(882, y + 5, trend(points).replace(" in 10 steps", "").replace(" steps", ""), soft, 13, 'text-anchor="end"')]
     return drawing(900, high, "Every measurement", out)
 
 
@@ -339,8 +331,11 @@ def page(steps, merged, entries, releases, now):
     done = sum(state == "done" for _, _, state, *_ in entries)
     here = " and ".join(f"{title}, {ready} of {parts} parts" for _, title, state, ready, parts in entries if state == "started")
 
+    def recent(system, field):  # what has not been measured for 10 steps is no number of today
+        return {name: value for s in steps[-10:] for name, value in s["systems"].get(system, {}).get(field, {}).items()}
+
     def lines(system, unit, field, *wanted):
-        found = [(label, history(steps, system, names, field)) for label, names in wanted]
+        found = [(label, history(steps, system, names, field)) for label, names in wanted if set(names) <= set(recent(system, field))]
         return [(label, shown(points[-1][1], unit) if points else "", points) for label, points in found]
 
     base, app = "Size, background part", "Size, app"
@@ -367,21 +362,16 @@ def page(steps, merged, entries, releases, now):
 
     every, logs = [], []
     for system in JOBS:
-        names = {}
-        for s in steps[-10:]:  # what has not been measured for 10 steps is gone
-            one = s["systems"].get(system, {})
-            names.update(one.get("rows", {}))
-            if one.get("log"):
-                log = f"[{system}]({one['log']})"
+        names = recent(system, "rows")
+        log = next((s["systems"][system]["log"] for s in reversed(steps[-10:]) if s["systems"].get(system, {}).get("log")), "")
         if not names:
             continue
         rows = [(name, history(steps, system, [name]), limit, unit) for name, (_, limit, unit) in sorted(names.items())]
         drawn |= {f"every-{system.lower()}-{mode}": table(rows, start, now, mode) for mode in COLORS}
         said = "; ".join(f"{name}: {shown(points[-1][1], unit)} of {shown(limit, unit)}" for name, points, limit, unit in rows)
         every += [*fold(f"All {len(rows)} measurements on {system}", picture(f"every-{system.lower()}", said)), ""]
-        logs.append(log)
+        logs += [f"[{system}]({log})"] if log else []
 
-    results = [s["main"] for s in steps]
     out = next((r for r in releases if not r["draft"] and not r["prerelease"]), None)
     count = sum(a["download_count"] for a in out["assets"] if a["name"] != "SHA256SUMS") if out else 0
     text = [
@@ -397,7 +387,7 @@ def page(steps, merged, entries, releases, now):
         picture("road", "Work on each milestone, day by day"), "",
         *fold("How to read this",
               "- The dots wander down to the right as long as the work follows the road.",
-              "- A bigger dot means more lines written that day. Lines are not effort: a hard repair can be one line.",
+              "- A bigger dot means more lines that went in that day. Lines are not effort: a hard repair can be one line.",
               "- Grey dots are work that belongs to no milestone.",
               "- \"Built\" means: in the program, and all checks passed. What people have tried by hand is in "
               "[Workflow](Workflow#tried-by-hand)."), "",
@@ -406,23 +396,23 @@ def page(steps, merged, entries, releases, now):
         "**Memory**", "", picture("memory"), "",
         *every,
         *fold("How this is measured",
-              "- After each step, on fresh computers at GitHub, not on computers that people use. There the numbers can differ.",
+              "- By the checks of each step, on fresh computers at GitHub, not on computers that people use. The Mac there has an Intel chip.",
               "- \"Background\" is the part that always runs. \"Everything\" is that, the app and the command.",
+              "- \"App open\" adds two measurements, the background part and the app. Pages that both share count twice.",
               "- Each system counts memory in its own way. Compare a system with its own past, not with the others.",
+              "- Processor time comes in small steps, on Linux 10 ms. 0 ms means less than one of them.",
               "- A change over a limit does not go in. We have raised limits when a feature was worth it; that is a decision, never an accident.",
               f"- The newest logs, for people with an account at GitHub: {', '.join(logs) or 'none yet'}."), "",
         "## Does it still work?", "",
         "**Tests that ran and passed**", "", picture("tests"), "",
         *fold("How this is counted",
               "- Different tests that really ran on that system, read from the logs. A change goes in only if all of them pass.",
-              "- A log can have holes. Then the number is too small, never too large.",
-              f"- After a merge, everything was green at the first try in {results.count('passed')} of "
-              f"{results.count('passed') + results.count('failed')} steps. For {len(results) - results.count('passed') - results.count('failed')} "
-              "more there is no answer, because the next change came first.",
+              "- A log can lose pieces. So two runs are read, and the larger number is taken.",
               "- Tests cannot replace people: real mice, screens and networks are tried by hand."), "",
         "## Are we growing too fast?", "", picture("grows"), "",
         *fold("What this means",
               "- More code and more libraries mean more to look after. If they grow without a new feature, something is wrong.",
+              "- The lines include tests, comments and empty lines. The libraries include those that are only used to build or to test.",
               "- The time is the median from the opened to the merged pull request.",
               *([f"- The files of {clean(out['tag_name']).removeprefix('v')} were downloaded {count} times, our own trials included."] if out else [])), "",
         f"<sub>Written by itself on {now:%-d %B %Y, %H:%M} UTC, after every run of the checks. "
@@ -440,10 +430,6 @@ def self_test():
     assert STEP.match("19f3: Files")[1] == "19f3" and STEP.match("02b: x")[1] == "02b" and not STEP.match("Plan 19: x")
     assert "<" not in clean("01: <img src=x> [a](http://b) | c") and "|" not in clean("a | b") and "www." not in clean("ww<w.a.b")
 
-    assert result("success", ["success", "skipped"]) == "passed"
-    assert result("cancelled", ["success", "cancelled"]) == result("failure", ["cancelled"]) == "replaced"
-    assert result("cancelled", ["failure", "cancelled"]) == result("startup_failure", []) == "failed"
-
     log = ("| `deskweaved` RSS after 10 s idle | 5912 KiB | <= 7168 KiB | ok |\n| `deskweaved` file size | 5 bytes | <= 9 bytes | ok |\n"
            "| Window: memory (PSS) | 20 KiB | <= 30 KiB | ok |\n| Window: wakeups over 10 s, at rest | 3 | <= 5 | ok |\n"
            "test a::b ... ok\ntest a::b ... ok\ntest c - should panic ... ok\ntest d ... FAILED\n")
@@ -457,7 +443,13 @@ def self_test():
     assert written("\0a1\n\n3\t4\tx.rs\n9\t9\tCargo.lock\n9\t9\ta.svg\n9\t9\tLICENSE\n-\t-\tb.png\n\0b2\n") == {"a1": 7, "b2": 0}
     assert (shown(5409312, "bytes"), shown(3000, "bytes"), shown(7000, "KiB"), shown(0, "ms"), shown(1025, "")) == (
         "5.4 MB", "3 KB", "7.2 MB", "0 ms", "1,025")
-    assert trend([(0, 1), (1, 100)] + [(n, 110) for n in range(10)]) == "+10 %" and trend([(0, 5), (1, 5)]) == "steady"
+    assert trend([(0, 1), (1, 100)] + [(n, 110) for n in range(10)]) == "+10 % in 10 steps"
+    assert (trend([(0, 5), (1, 5)]), trend([(0, 4), (1, 2)]), trend([(0, 0), (1, 9)]), trend([(0, 0), (1, 0)])) == (
+        "steady", "-50 % in 1 step", "from 0 in 1 step", "steady")
+    # A job that is called differently now would be missing without a word.
+    jobs = re.findall(r"^  ([\w-]+):$", (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(), flags=re.M)
+    for name in (name.split(" ")[0] for names in JOBS.values() for name in names):
+        assert any(re.fullmatch(name, job) for job in jobs), f"no job {name} in ci.yml"
 
     # From GitHub's answers to the saved steps, with a made-up GitHub.
     def pull(n, title, fork=False):
@@ -471,39 +463,45 @@ def self_test():
         return {"id": number, "name": name, "conclusion": conclusion}
 
     answers = [
-        ("pr list", [pull(1, "01: a"), pull(2, "02: b", fork=True), pull(3, "03: c"), pull(4, "Repair")]),
+        ("pr list", [pull(1, "01: a"), pull(2, "02: b", fork=True), pull(3, "03: c"), pull(4, "Repair"), pull(5, "05: d")]),
+        ("head_sha=c5", {"workflow_runs": [dict(ran(9, "main"), status="in_progress")]}),
         ("branch=main", {"workflow_runs": [ran(9, "main")]}),
-        ("event=pull_request", {"workflow_runs": [ran(2, "a stranger's", "x/y"), ran(1, "ours"), ran(5, "ours"), ran(6, "ours")]}),
+        ("event=pull_request", {"workflow_runs": [ran(2, "a stranger's", "x/y"), *(ran(n, "ours") for n in (1, 5, 6, 7, 7, 7, 8))]}),
         ("runs/9/jobs", {"jobs": [job(90, "linux", "failure"), job(91, "windows")]}),
         ("runs/2/jobs", {"jobs": [job(20, "macos-intel")]}),
-        ("runs/1/jobs", {"jobs": [job(10, "linux"), job(11, "windows"), job(12, "app (ubuntu-24.04)"), job(13, "minimal"), job(14, "linux-tests")]}),
-        ("runs/5/jobs", {"jobs": [job(50, "window (ubuntu-22.04)"), job(51, "linux")]}), ("runs/6/jobs", {"jobs": [job(60, "app (ubuntu-24.04)")]}),
-        ("attempts/1/jobs", {"jobs": [job(1, "linux")]}), ("attempts/1", {"conclusion": "success"}),
+        ("runs/1/jobs", {"jobs": [job(10, "linux"), job(11, "windows"), job(12, "app (ubuntu-24.04)"), job(13, "minimal"),
+                                  job(14, "linux-tests"), job(15, "windows-tests")]}),
+        ("runs/5/jobs", {"jobs": [job(50, "window (ubuntu-22.04)"), job(51, "linux")]}),
+        ("runs/6/jobs", {"jobs": [job(60, "app (ubuntu-24.04)")]}), ("runs/7/jobs", {"jobs": []}),
+        ("runs/8/jobs", {"jobs": [job(80, "windows-tests")]}),
     ]
-    logs = {"10": log, "12": "test e ... ok\n", "50": "test e ... ok\ntest f ... ok\n", "51": windows, "60": log + "test g ... ok\ntest h ... ok\n", "91": windows, "11": log, "13": log, "14": "nothing", "20": log, "90": log}
+    logs = {"10": log, "12": log, "15": "test w ... ok\n", "50": log.replace("20 KiB", "99 KiB").replace("test c", ""), "51": windows, "60": log + "test g ... ok\ntest h ... ok\n", "80": "test w ... ok\ntest v ... ok\n", "91": windows, "11": log, "13": log, "14": "nothing", "20": log, "90": log}
 
     def fake(*cmd, check=True):
         if "--log" in cmd:
             return logs[cmd[-2]]
         if cmd[0] == "git":
-            return {"log": "\0c1\n\n1\t1\ta.rs\n\0c4\n\n5\t0\tb\n", "grep": "c1:a.rs:7\nc1:b.rs:3\n", "show": "[[package]]\n" * 4}[cmd[1]]
+            return {"log": "\0c1\n\n1\t1\ta.rs\n\0c4\n\n5\t0\tb\n", "grep": "c1:a.rs:7\nc1:b.rs:3\n", "show": "[[package]]\nname = 1\n" + "[[package]]\nsource = 2\n" * 4}[cmd[1]]
         return json.dumps(next(answer for part, answer in answers if part in " ".join(cmd)))
 
     global run
     real, run = run, fake
     try:
-        steps, merged = merged_steps({"3": {"main": "failed", "budget": {"rss": [1, 2]}, "title": "x"}})
-        again, _ = merged_steps({str(s["number"]): dict(s, systems={}) for s in steps})
+        saved = {"3": {"budget": {"rss": [1, 2]}, "title": "x", "main": "failed"}}
+        steps, merged = merged_steps(saved, when("2026-01-05T09:00:00Z"))
+        again, _ = merged_steps({str(s["number"]): dict(s, systems={}) for s in steps}, when("2026-01-05T09:00:00Z"))
+        forgotten, _ = merged_steps({"3": {"budget": {"rss": [1, 2]}}}, when("2026-06-01T00:00:00Z"))
     finally:
         run = real
-    assert [s["id"] for s in steps] == ["01", "03"] and [m[2] for m in merged] == [2, 0, 0, 5]
-    first, third = steps
-    assert (first["main"], first["hours"], first["lines"], first["libraries"]) == ("passed", 6, 10, 4)
+    assert [s["id"] for s in steps] == ["01", "03", "05"] and [m[2] for m in merged] == [2, 0, 0, 5, 0]
+    first, third, last = steps
+    assert (first["hours"], first["lines"], first["libraries"], first["asked"]) == (6, 10, 4, True)
     assert first["systems"]["Linux"]["rows"] == measurements(log) and first["systems"]["Linux"]["tests"] == {"app": 2}
-    assert first["systems"]["Windows"]["rows"] == measurements(windows) and "Mac" not in first["systems"]
-    assert "/runs/1/job/10" in first["systems"]["Linux"]["log"]
-    assert third["main"] == "failed" and "title" not in third and "budget" not in third
-    assert again[0]["systems"] == {}  # what is saved is not asked for again
+    assert first["systems"]["Windows"]["rows"] == measurements(windows) and first["systems"]["Windows"]["tests"] == {"service": 2}
+    assert "Mac" not in first["systems"] and "/runs/1/job/10" in first["systems"]["Linux"]["log"]
+    assert not {"title", "main", "budget"} & set(third) and "asked" not in last  # its checks still run
+    assert again[0]["systems"] == {}  # what is there is not asked for again
+    assert [s["systems"] for s in forgotten] == [{}, {"Linux": {"rows": {"Memory, at rest": [1, 2, "KiB"]}, "tests": {}, "log": ""}}, {}]
 
     # A value that a step did not measure is still the one before.
     size = ["Size, background part", "Size, app"]
@@ -517,12 +515,27 @@ def self_test():
     others = [{**out, "tag_name": "v9", "draft": True}, {**out, "tag_name": "v8", "prerelease": True}]
     text, charts = page(steps, merged, entries, [*others, out], now)
     assert "Weave 0.1.0**, since 1 January 2026" in text and "0.1.0 were downloaded 3 times" in text
-    assert "1 of 3 milestones are built.** Now: Mouse (KVM), 1 of 2 parts" in text
-    assert "first try in 1 of 2 steps. For 0 more" in text and "not measured yet" in charts["size-dark"]
+    assert "1 of 3 milestones are built.** Now: Mouse (KVM), 1 of 2 parts" in text and "not measured now" in charts["size-dark"]
     assert "All 4 measurements on Linux" in text and "measurements on Mac" not in text
     assert "Out now" not in page(steps, merged, entries, others, now)[0]
     assert all(f'images/progress-{name}.svg"' in text for name in charts) and charts["memory-light"] != charts["memory-dark"]
     assert all(svg.startswith("<svg") and svg.endswith("</svg>\n") for svg in charts.values())
+
+    # Known values in, the right sums out. A row that nobody measures any more leaves the page.
+    def step(n, rows, **more):
+        one = {"rows": {name: [value * 10**6, 10**9, "bytes"] for name, value in rows.items()}, "tests": {"service": 5, "app": 2}, "log": f"L{n}"}
+        return dict(dict(number=n, id="01", merged=f"2026-01-{n:02}T00:00:00Z", hours=n, lines=n, libraries=n, systems={"Linux": one}), **more)
+
+    parts = {"Size, background part": 5, "Size, app": 10, "Size, command": 1, "Memory, at rest": 7, "Memory, app": 14, "<b>": 1}
+    text, _ = page([step(n, parts) for n in range(1, 13)], merged, entries, [], now)
+    assert "Linux: 16.0 MB everything, 5.0 MB background; Mac: ; Windows: " in text and "Linux: 7 passed" in text and "[Linux](L12)" in text
+    assert re.search(r'alt="Linux: 21504.0 MB app open, 7168.0 MB app closed', text) and "<b>:" not in text and "&lt;b&gt;: 1.0 MB" in text
+    assert [v for _, v in history([step(1, parts)], "Linux", ["Memory, at rest", "Memory, app"])] == [21 * 10**6]
+    assert "7.5 h last 10 steps" in text
+    gone = [step(1, parts), *(step(n, {"Size, background part": 5}) for n in range(2, 13)), step(13, {}, systems={})]
+    text, _ = page(gone, merged, entries, [], now)
+    assert "Linux: 5.0 MB background" in text and "everything," not in text and "All 1 measurements on Linux" in text
+    assert "logs" in page([step(1, {}, systems={})], merged, entries, [], now)[0]
     late = chart([("x", [("y", "1", [(when("2026-01-09T00:00:00Z"), 1)])])], when("2026-01-01T00:00:00Z"), when("2026-01-10T00:00:00Z"), "dark")
     assert ">measured since</text>" in late and ">9 January</text>" in late
 
@@ -540,10 +553,11 @@ def main():
     wiki = Path(sys.argv[1])
     data = wiki / "progress.json"
     saved = json.loads(data.read_text()) if data.exists() else {}
-    steps, merged = merged_steps(saved)
+    now = datetime.now(timezone.utc)
+    steps, merged = merged_steps(saved, now)
     entries = roadmap(Path("docs/plan/00-roadmap.md").read_text(), {s["id"] for s in steps})
     releases = json.loads(run("gh", "api", f"repos/{REPO}/releases"))
-    text, charts = page(steps, merged, entries, releases, datetime.now(timezone.utc))
+    text, charts = page(steps, merged, entries, releases, now)
     (wiki / "Progress.md").write_text(text)
     for name, svg in charts.items():
         (wiki / "images" / f"progress-{name}.svg").write_text(svg)

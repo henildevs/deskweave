@@ -24,7 +24,7 @@ jobs:
     concurrency: # on the job, so that a skipped run never replaces a waiting one
       group: progress
     runs-on: ubuntu-24.04
-    timeout-minutes: 30 # a first run asks for every old step; a usual one takes a minute
+    timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
