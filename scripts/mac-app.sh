@@ -34,6 +34,23 @@ id=io.github.henildevs.deskweave
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# With our certificate macOS knows the next version as the same app and keeps its permissions (docs/plan/18a-release.md).
+# Only the release has it: MAC_CERTIFICATE (base64) and MAC_CERTIFICATE_PASSWORD. All else is signed "ad hoc".
+# So `image` starts none of our programs: a library in them could look for the key. try-mac-image.sh does that later.
+certificate=${MAC_CERTIFICATE:-} password=${MAC_CERTIFICATE_PASSWORD:-}
+unset MAC_CERTIFICATE MAC_CERTIFICATE_PASSWORD
+if [ -n "$certificate" ]; then
+  [ -n "${CI:-}" ] || no "signing with the certificate changes the list of keychains, so only a machine of GitHub does it"
+  lock=$(openssl rand -hex 16)
+  (umask 077; base64 --decode <<< "$certificate" > "$tmp/sign.p12")
+  security create-keychain -p "$lock" "$tmp/sign.keychain"
+  security unlock-keychain -p "$lock" "$tmp/sign.keychain"
+  security import "$tmp/sign.p12" -k "$tmp/sign.keychain" -P "$password" -T /usr/bin/codesign > /dev/null
+  rm "$tmp/sign.p12"
+  security set-key-partition-list -S apple-tool:,apple: -s -k "$lock" "$tmp/sign.keychain" > /dev/null
+  security list-keychains -d user -s "$tmp/sign.keychain" login.keychain
+fi
+
 # make_app <Weave.app> <folder with the three programs>...: signed, with the icon and the licences.
 make_app() {
   local app="$1" program folder size those
@@ -73,7 +90,12 @@ P
   plutil -lint -s "$app/Contents/Info.plist"
   # The hardened runtime keeps other programs from putting their code into this one, which may get the
   # permission to control the Mac.
-  codesign --force --deep --options runtime -s - "$app"
+  if [ -n "$certificate" ]; then
+    codesign --force --deep --options runtime --timestamp=none --keychain "$tmp/sign.keychain" -s "$name" "$app"
+    security delete-keychain "$tmp/sign.keychain"
+  else
+    codesign --force --deep --options runtime -s - "$app"
+  fi
   codesign --verify --deep --strict "$app"
 }
 
@@ -82,10 +104,6 @@ if [ -n "$to" ]; then
   grep -q '^  objc2-foundation [0-9]' "${folders[0]}/licences.txt" || no "licences.txt is not for a Mac"
   mkdir "$tmp/image"
   make_app "$tmp/image/$name.app" "${folders[@]}"
-  for program in deskweave deskweaved; do # the half for this Mac says it; the other one is from the same build
-    its=$("$tmp/image/$name.app/Contents/MacOS/$program" --version)
-    [ "$its" = "$program $version" ] || no "$program says \"$its\", and Cargo.toml says \"$version\""
-  done
   kinds=$(lipo -archs "$tmp/image/$name.app/Contents/MacOS/deskweave-ui")
   ln -s /Applications "$tmp/image/Applications"
   # On GitHub it is refused at times ("Resource busy"), because the system still looks at the new files.

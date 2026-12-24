@@ -70,8 +70,18 @@ It is needed only on a Mac that shares its mouse and keyboard or is controlled. 
 requirement". Without a certificate ("ad hoc") that sentence fits only this one version, says Apple. So **the permission does not survive an update,**
 even if the switch may still look on. The page says: take Weave out of the list, then turn the feature on again.
 
-A free certificate made by ourselves should keep it. **Not for the first release:** the warning stays, its key would be the only secret of the
-project, a stolen one cannot be revoked, and Apple writes "Do not ship apps signed by self-signed certificates".
+**Since 0.1.1 a release is signed with a free certificate of our own (18a5, issue 107).** Then that sentence says: this ID, and this certificate.
+Tried on GitHub's Mac: what macOS notes for one version fits the next one, and an app that somebody else signs is refused. Everybody with 0.1.0 has
+to allow Weave once more, so it came as early as possible. What it does not change: the warning at the first start.
+
+The price is a secret key. Apple writes "Do not ship apps signed by self-signed certificates", and a stolen one cannot be revoked: then somebody
+could build an app that macOS takes for Weave, on a Mac where Weave has the permission. So:
+
+- The key lies in the environment `release` of the repository, which GitHub opens only for `main`. Only the job `mac` asks for it. That job compiles
+  nothing, and starts none of our programs before the key is gone from it.
+- The owner keeps a copy outside of GitHub. If the key is lost or stolen: make a new one, change its fingerprint in `scripts/try-mac-image.sh`, and
+  tell people in `CHANGELOG.md` that they have to allow Weave once more.
+- It is valid until 2046. Builds of pull requests and those made at home stay "ad hoc".
 
 ## The name
 
@@ -114,7 +124,7 @@ published by itself:** a person presses "Publish release", after the owner's yes
 - **Started again after a failure,** `draft` deletes a draft of this version and makes a new one. A tag of this version stops it. If something fails, no
   draft is left. The rehearsal ends before it, so `scripts/release.py --self-test` runs its two scripts against a made-up GitHub, on each PR. Not tried
   yet with the real one.
-- **No secret exists at all.** And `draft` does not check out the repository, compiles nothing and runs no code of our dependencies: it only takes the
+- **The only secret is the key for the Mac app,** and only the job `mac` sees it. `draft` does not check out the repository, compiles nothing and runs no code of our dependencies: it only takes the
   finished files. So what is compiled never holds the right to write. A pull request can start none of this, and in a fork it does nothing.
 
 **Three settings on GitHub, once, by the owner, before the first draft:**
@@ -137,7 +147,7 @@ release by hand, and publish a draft without asking; and a workflow on a branch 
 may still change. `CHANGELOG.md` is written by hand in the words of the window, a few lines for each version. Its section becomes the text of the
 release, followed by the three files, the steps for the Mac and the known limits.
 
-**Signature on the Mac:** "ad hoc" with the hardened runtime, as `mac-app.sh` does today; Apple silicon starts nothing without one. **Nothing
+**Signature on the Mac:** with the hardened runtime, in a release by our own certificate (see above), else "ad hoc"; Apple silicon starts nothing without one. **Nothing
 nightly:** no nightly compiler, and no builds of `main` among the releases.
 
 ## Files, and where they go
