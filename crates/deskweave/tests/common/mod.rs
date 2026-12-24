@@ -119,7 +119,7 @@ impl Default for DaemonOptions {
 }
 
 pub struct DaemonGuard {
-    child: Option<Child>,
+    pub child: Option<Child>,
     /// A file and no pipe: on a Mac of GitHub, what is in a pipe was sometimes read many seconds late.
     log: fs::File,
     pub tmp: TempDir,

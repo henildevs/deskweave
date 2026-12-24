@@ -5,7 +5,7 @@
 mod made_up;
 
 use deskweave_ui::state::{COLOURS, Known, Open, Other, Step, View, view};
-use deskweave_ui::words::JUST_CONNECTED;
+use deskweave_ui::words::{ICON, JUST_CONNECTED, NO_PANEL};
 use deskweave_ui::{App, Do, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window};
 use i_slint_backend_testing::{ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
@@ -469,7 +469,6 @@ fn every_switch_and_icon_says_what_it_does() {
         let switches = match name {
             "settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "SwapControl "]
                 .into_iter()
-                .filter(|name| !cfg!(windows) || *name != "AtLogin ") // not there yet
                 .map(String::from)
                 .collect(),
             _ if states.is_empty() => vec![],
@@ -1101,11 +1100,11 @@ fn headings_and_buttons_of_both_halves_stand_in_line() {
 fn the_settings_say_if_nothing_shows_the_icon() {
     for (name, text) in [
         ("settings", "Shows where your pointer is"),
-        ("no-panel", "This desktop shows no such icons"),
+        ("no-panel", NO_PANEL),
     ] {
         let (known, open) = made_up::situation(name).unwrap();
         let lines = view(&known, &open).right.lines;
-        let icon = lines.iter().find(|l| l.name == "Icon in the panel");
+        let icon = lines.iter().find(|l| l.name == ICON);
         assert_eq!(icon.unwrap().text, text);
     }
 }

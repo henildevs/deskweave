@@ -17,8 +17,16 @@ use crate::netif::{self, Adapter};
 #[cfg(windows)]
 #[path = "windows_netwatch.rs"]
 mod windows;
+#[cfg(all(windows, feature = "icon"))]
+pub use windows::woken;
 #[cfg(windows)]
-use windows::{open_changes, wait_and_drain};
+use windows::{has_woken, open_changes, wait_and_drain};
+
+/// The other systems are only asked for their addresses.
+#[cfg(not(windows))]
+fn has_woken() -> bool {
+    false
+}
 
 pub const DEBOUNCE_DURATION: Duration = Duration::from_secs(2);
 #[cfg(unix)]
@@ -203,10 +211,11 @@ async fn wait_and_drain(async_fd: &AsyncFd<OwnedFd>) -> io::Result<()> {
 }
 
 /// Runs the OS network-change watcher task. Invokes `on_change` with the new adapter list
-/// whenever the set of `(ip, broadcast)` pairs changes after a 2 s quiet window.
+/// whenever the set of `(ip, broadcast)` pairs changes after a 2 s quiet window, or, with `true`, when
+/// the computer has slept.
 pub async fn watch<F, Fut>(mut last_set: BTreeSet<(Ipv4Addr, Ipv4Addr)>, mut on_change: F)
 where
-    F: FnMut(Vec<Adapter>) -> Fut,
+    F: FnMut(Vec<Adapter>, bool) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     let changes = match open_changes() {
@@ -243,10 +252,11 @@ where
                         if debounce.poll(Instant::now()) {
                             let current = netif::adapters();
                             let current_set = adapter_key_set(&current);
-                            if current_set != last_set {
+                            let has_woken = has_woken();
+                            if has_woken || current_set != last_set {
                                 info!("network changed: {} adapter(s)", current.len());
                                 last_set = current_set;
-                                on_change(current).await;
+                                on_change(current, has_woken).await;
                             } else {
                                 debug!("network event did not change adapter set");
                             }

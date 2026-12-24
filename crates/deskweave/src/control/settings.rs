@@ -104,11 +104,7 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
     } else if let Some(on) = req.args.get("startAtLogin") {
         let on = on.as_bool();
         let on = on.ok_or_else(|| bad_args(missing("startAtLogin")))?;
-        let why = match app.login.has_program() {
-            true => "not_saved",
-            false => "bad_place",
-        };
-        let refused = |e| Refusal(ErrorCode::BadState, e, Some(why));
+        let refused = |e| Refusal(ErrorCode::BadState, e, Some(app.login.why()));
         app.login.set(on).map_err(refused)?;
         app.link_ctx
             .registry
@@ -166,7 +162,7 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
     if app.features.usable(features::ICON).is_ok() {
         settings["icon"] = json!(config.icon);
     }
-    #[cfg(all(feature = "icon", target_os = "linux"))]
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
     if let Some(shown) = app.tray.shown.get().filter(|_| app.applied.borrow().icon) {
         settings["iconShown"] = json!(shown);
     }

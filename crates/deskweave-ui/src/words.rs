@@ -237,16 +237,6 @@ pub const JUST_CONNECTED: &str = if cfg!(windows) {
 } else {
     "Connected."
 };
-/// In the settings of this computer.
-pub const MISSING_HERE: &str = if cfg!(windows) {
-    concat!(
-        "On Windows, ",
-        name!(),
-        " does not start by itself yet, and has no icon beside the clock."
-    )
-} else {
-    ""
-};
 pub const NOTHING_ON: &str = "Connected. Turn on what you want to use.";
 pub const DRAG_IT: &str = "Connected. Drag it to its place to use your mouse on it.";
 /// This computer cannot control others, so places are given over there.
@@ -402,7 +392,7 @@ pub fn choice(
         "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
         "be-controlled" if on => ("Its mouse and keyboard", "It can control this computer"),
         "be-controlled" => ("Its mouse and keyboard", "Let it control this computer"),
-        // Pop-ups come to Windows with 19d.
+        // Windows has no pop-ups for these yet (docs/plan/19-windows.md, part 10).
         "notifications" if cfg!(windows) => ("Notifications", "See them in this window"),
         "notifications" => ("Notifications", "See them on this computer"),
         _ => return None,
@@ -529,6 +519,14 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
                  in its path, and open it there."
                 )
             },
+        ),
+        "login_blocked" => (
+            "Windows has this turned off",
+            concat!(
+                "Turn on ",
+                name!(),
+                " in the settings of Windows, under Apps, Startup."
+            ),
         ),
         "policy_locked" => ("Your administrator turned this off", ""),
         "policy_unreadable" => (
@@ -691,9 +689,17 @@ pub const CHANGE: &str = "Change";
 pub const LOOK: &str = "Look";
 pub const BY_ITSELF: &str = "Start by itself";
 pub const AT_LOGIN: &str = "When you log in";
-pub const ICON: &str = "Icon in the panel";
+pub const ICON: &str = if cfg!(windows) {
+    "Icon beside the clock"
+} else {
+    "Icon in the panel"
+};
 pub const ICON_SHOWS: &str = "Shows where your pointer is";
-pub const NO_PANEL: &str = "This desktop shows no such icons";
+pub const NO_PANEL: &str = if cfg!(windows) {
+    "Windows does not show it right now"
+} else {
+    "This desktop shows no such icons"
+};
 pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
     "Swap Control and Command"
 } else {

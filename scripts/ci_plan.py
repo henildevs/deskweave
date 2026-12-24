@@ -61,7 +61,7 @@ RULES = [
     (r"scripts/windows-tests\.ps1$", {"windows-tests"}),
     # `windows` looks at their format, too.
     (r"crates/deskweave/src/(files/)?windows[^/]*\.rs$|crates/deskweave-core/src/pipe\.rs$", WINDOWS),
-    (r"crates/deskweave/tests/windows\.rs$|crates/deskweave-core/tests/pipe\.rs$", WINDOWS - {"windows-window"}),
+    (r"crates/deskweave/tests/windows[^/]*\.rs$|crates/deskweave-core/tests/pipe\.rs$", WINDOWS - {"windows-window"}),
     (r"crates/deskweave-ui/src/windows[^/]*\.rs$", {"windows-window"}),
     (r"crates/deskweave/tests/(clipboard|kvm|kvm_capture)\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
     # The tests of the window use this helper, too.

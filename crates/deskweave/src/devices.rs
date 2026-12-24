@@ -592,6 +592,19 @@ impl Registry {
         self.end_link(device_id, link_id, true);
     }
 
+    /// After sleep. They still look alive here, but the others can have given them up long ago.
+    pub fn end_links(&mut self) {
+        let linked = |d: &DeviceEntry| d.link.as_ref().map(|link| (d.id.clone(), link.id));
+        let links: Vec<_> = self.devices.values().filter_map(linked).collect();
+        for (device_id, link_id) in links {
+            if let Some(link) = &self.devices[&device_id].link {
+                let _ = link.tx.send(LinkMsg::Close);
+            }
+            self.link_lost(&device_id, link_id);
+            self.remove_link(&device_id, link_id);
+        }
+    }
+
     fn end_link(&mut self, device_id: &str, link_id: u64, by_itself: bool) {
         let Some(entry) = self.devices.get_mut(device_id) else {
             return;
@@ -1290,6 +1303,17 @@ mod tests {
 
         fs::remove_dir_all(tmp.path().join("trusted")).expect("remove");
         assert_eq!(connect("192.168.1.7"), None, "written without a change");
+    }
+
+    #[test]
+    fn after_sleep_each_link_is_made_anew() {
+        let mut probe = Probe::new(&[]);
+        probe.registry.end_links();
+        assert!(!probe.registry.has_link(ID));
+        let mut messages = std::iter::from_fn(|| probe.link.try_recv().ok());
+        assert!(messages.any(|message| matches!(message, LinkMsg::Close)));
+        assert!(probe.registry.trust.get(ID).is_some(), "still paired");
+        probe.registry.end_links();
     }
 
     /// `deny <device> clipboard` while the pointer is there: nobody lost anything.

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! What the icon shows of the daemon, and what a press on it does. How it gets on the screen is in `icon.rs`,
-//! which knows nothing of the daemon.
-#![cfg(all(feature = "icon", target_os = "linux"))]
+//! or `windows_icon.rs`, which know nothing of the daemon.
+#![cfg(all(feature = "icon", not(target_os = "macos")))]
 
 use std::cell::Cell;
+use std::env::consts::EXE_SUFFIX;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use log::warn;
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -23,7 +25,10 @@ pub struct Tray {
     /// Whether there is a panel that shows the icon. `None`: not known yet.
     pub shown: Cell<Option<bool>>,
     /// The program of the window that we have started.
+    #[cfg(unix)]
     window_runs: Cell<bool>,
+    #[cfg(windows)]
+    window_runs: std::cell::RefCell<Option<crate::windows_start::Program>>,
     /// The daemon ends.
     ends: Cell<bool>,
 }
@@ -36,6 +41,13 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
         let changes = app.link_ctx.registry.borrow().changes.clone();
         let press = |press| pressed(&app, &shutdown, press);
         let stops = || app.tray.ends.get();
+        let view = || {
+            let view = view(&app);
+            if view.is_none() {
+                app.tray.shown.set(None); // when it is on again, there is a new answer
+            }
+            view
+        };
         let shown = |shown| {
             if app.tray.shown.replace(Some(shown)) != Some(shown) {
                 changes.mark(changes::SETTINGS);
@@ -44,7 +56,7 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
         let wait = std::env::var("DESKWEAVE_ICON_WAIT_MS").ok();
         let wait = wait.filter(|_| is_test).and_then(|ms| ms.parse().ok());
         let wait = wait.map(Duration::from_millis);
-        icon::run(&changes, || view(&app), press, stops, shown, wait).await;
+        icon::run(&changes, view, press, stops, shown, wait).await;
     }))
 }
 
@@ -95,7 +107,7 @@ fn view(app: &AppState) -> Option<icon::View> {
         let moving = moving.map(|(id, device, comes)| (id, name(&device), comes));
         view.moving = moving.collect();
     }
-    #[cfg(feature = "drag")]
+    #[cfg(all(feature = "drag", target_os = "linux"))]
     {
         (view.note, view.again) = crate::dropped::note(app);
     }
@@ -135,7 +147,8 @@ fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
 
 /// The program of the window. It lies next to this one, also after an update has replaced both.
 fn window_program() -> Option<PathBuf> {
-    let program = std::env::current_exe().ok()?.with_file_name("deskweave-ui");
+    let program = std::env::current_exe().ok()?;
+    let program = program.with_file_name(format!("deskweave-ui{EXE_SUFFIX}"));
     program.is_file().then_some(program)
 }
 
@@ -145,12 +158,27 @@ fn open_window(app: &Rc<AppState>) {
         return;
     }
     // It has not said yet that it is there.
-    if app.tray.window_runs.get() {
+    #[cfg(unix)]
+    let is_starting = app.tray.window_runs.get();
+    #[cfg(windows)]
+    let is_starting = (app.tray.window_runs.borrow().as_ref()).is_some_and(|window| window.runs());
+    if is_starting {
         return;
     }
     let Some(program) = window_program() else {
         return;
     };
+    #[cfg(windows)]
+    match crate::windows_start::Program::start(&program) {
+        Ok(window) => *app.tray.window_runs.borrow_mut() = Some(window),
+        Err(e) => warn!("cannot open the window: {e}"),
+    }
+    #[cfg(unix)]
+    start_window(app, &program);
+}
+
+#[cfg(unix)]
+fn start_window(app: &Rc<AppState>, program: &std::path::Path) {
     let null = std::process::Stdio::null;
     let mut command = std::process::Command::new(program);
     command.stdin(null()).stdout(null()).stderr(null());

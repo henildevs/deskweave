@@ -23,13 +23,20 @@ pub mod files;
 pub mod fsutil;
 #[cfg(all(target_os = "linux", feature = "icon"))]
 mod icon;
-#[cfg(all(target_os = "linux", feature = "icon"))]
+#[cfg(all(windows, feature = "icon"))]
+#[path = "windows_icon.rs"]
+mod icon;
+#[cfg(all(not(target_os = "macos"), feature = "icon"))]
 mod icon_view;
 pub mod identity;
 #[cfg(feature = "kvm")]
 pub mod kvm;
 pub mod limits;
 pub mod link;
+#[cfg(not(windows))]
+mod login;
+#[cfg(windows)]
+#[path = "windows_login.rs"]
 mod login;
 #[cfg(feature = "mdns")]
 pub mod mdns;
@@ -57,3 +64,7 @@ pub mod trust;
 pub mod windows_log;
 #[cfg(windows)]
 mod windows_pipe;
+#[cfg(all(windows, feature = "icon"))]
+pub mod windows_start;
+#[cfg(all(windows, feature = "icon"))]
+mod windows_thread;

@@ -62,7 +62,13 @@ function Start-Program($name, $port) {
 try {
     $start = Start-Program idle 17160
     if (!$Window) {
-        # The second one may receive files from the first one, which never connects. Without such a device it would
+        # Windows' own libraries for the icon cost memory, but only with the icon on: that is the first one.
+        foreach ($name in 'off', 'files') {
+            $config = (New-Item -ItemType Directory "$folder\$name\CONFIG").FullName
+            '{ "icon": false }' | Set-Content "$config\config.json"
+        }
+        $null = Start-Program off 17180
+        # The last one may receive files from the first one, which never connects. Without such a device it would
         # not look for the Downloads folder, and be as light as the first one.
         $id = [regex]::Match((Get-Content -Raw "$folder\idle\DATA\deskweaved.log"), 'ready .* device=(\S+)').Groups[1].Value
         $trusted = (New-Item -ItemType Directory "$folder\files\DATA\trusted").FullName
@@ -85,16 +91,21 @@ try {
         @('`deskweave-ui` file size', (Get-Item $program).Length, 6291456, 'bytes'),
         @('Window: time to start, with the daemon', $start, 250, 'ms')
     ) : @(
-        @('`deskweaved` file size', (Get-Item $daemon).Length, 2195456, 'bytes'),
+        @('`deskweaved` file size', (Get-Item $daemon).Length, 2293760, 'bytes'),
         @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes')
     )
     foreach ($name in $processes.Keys) {
         $process = $processes[$name]
         $process.Refresh()
         # Downloads is known to a part of Windows (shell32) that takes memory of its own.
-        $when, $cpu, $total, $own = 'idle', 20, 10240, 2048
+        $when, $cpu, $total, $own = 'idle', 20, 13312, 2432
+        if ($name -eq 'off') { $when, $cpu, $total, $own = 'icon off', 20, 10240, 2048 }
         if ($name -eq 'files') { $when, $cpu, $total, $own = 'files for a device that is away', 20, 12928, 2304 }
         if ($Window) { $when, $cpu, $total, $own = 'window', 35, 27648, 7680 }
+        $names = $process.Modules.ModuleName
+        $late = @($names -match '^(user32|shell32|imm32)\.dll$').Count
+        $expected = @{ idle = 3; off = 0 }[$name]
+        if (!$Window -and $null -ne $expected -and $late -ne $expected) { throw "${name}: $names" }
         # The threads are not counted: Windows adds some of its own, and takes them away again.
         $rows += @(
             @("CPU time over 30 s, $when", ($process.TotalProcessorTime.TotalMilliseconds - $before[$name]), $cpu, 'ms'),

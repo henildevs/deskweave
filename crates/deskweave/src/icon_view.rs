@@ -5,9 +5,7 @@
 //! is in `icon.rs` and `windows_icon.rs`.
 
 use deskweave_core::name;
-use std::time::Duration;
-#[cfg(target_os = "linux")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use log::info;
 
@@ -24,7 +22,7 @@ pub const AGAIN: Duration = Duration::from_secs(30);
 /// For a panel that is slow to answer when we leave. Else it takes no time.
 pub const TIME_TO_LEAVE: Duration = Duration::from_millis(1500);
 /// So that nobody in the network can fill the screen. For each kind of pop-up.
-pub const BETWEEN_POP_UPS: Duration = Duration::from_secs(10);
+const BETWEEN_POP_UPS: Duration = Duration::from_secs(10);
 
 /// What there is to see.
 #[derive(Default)]
@@ -53,6 +51,65 @@ pub struct Request {
     pub key: (String, String),
     pub name: String,
     pub is_phone: bool,
+}
+
+/// What to do with a request. There is no "Yes" in a pop-up: that is worth nothing before the user has seen
+/// the code.
+pub fn advice(has_window: bool) -> &'static str {
+    match has_window {
+        true => concat!("Compare the code in ", name!(), " before you accept."),
+        false => "To see the code, type:  deskweave devices",
+    }
+}
+
+/// Which requests had their pop-up: each has one, and they come one after the other.
+#[derive(Default)]
+pub struct Told {
+    keys: Vec<(String, String)>,
+    /// Of the last pop-up, and when it came.
+    asks: (String, String),
+    last: Option<Instant>,
+    /// Between two of them.
+    pub pause: Duration,
+}
+
+impl Told {
+    /// `wait`: for tests, in place of the pause.
+    pub fn new(wait: Option<Duration>) -> Self {
+        Self {
+            pause: wait.unwrap_or(BETWEEN_POP_UPS),
+            ..Self::default()
+        }
+    }
+
+    /// Forgets those that wait no longer. Whether the last pop-up is over with that.
+    pub fn is_over(&mut self, requests: &[Request]) -> bool {
+        let waits = |key: &(String, String)| requests.iter().any(|r| r.key == *key);
+        self.keys.retain(waits);
+        !waits(&self.asks)
+    }
+
+    fn first_new<'a>(&self, requests: &'a [Request]) -> Option<&'a Request> {
+        requests.iter().find(|r| !self.keys.contains(&r.key))
+    }
+
+    /// When the next one may show itself.
+    pub fn next_at(&self, requests: &[Request]) -> Option<Instant> {
+        self.first_new(requests)?;
+        Some(
+            self.last
+                .map_or_else(Instant::now, |last| last + self.pause),
+        )
+    }
+
+    /// The next one. It has its pop-up now.
+    pub fn next<'a>(&mut self, requests: &'a [Request]) -> Option<&'a Request> {
+        let request = self.first_new(requests)?;
+        self.asks = request.key.clone();
+        self.keys.push(request.key.clone());
+        self.last = Some(Instant::now());
+        Some(request)
+    }
 }
 
 /// What the user wants.
@@ -259,70 +316,87 @@ impl State {
     }
 }
 
-/// The pictures are drawn on so many fields in each direction.
-const FIELDS: usize = 22;
-
 /// Two small computers, this one on the left. The one with the pointer is filled, and below them is
-/// what goes on between them. Row by row, `side` pixels each: all edges are at whole pixels, so it is
-/// sharp in each size.
+/// what goes on between them. Row by row, `side` pixels each, and `side` is even. All edges are at whole
+/// pixels, so it is sharp in each size, and the whole stands in the middle.
 pub fn draw(state: State, side: usize) -> Vec<bool> {
+    // The computers: how thick their lines are, the screen, and the leg and the foot below it.
+    let line = ((side + 12) / 20).max(1);
+    let width = side / 2 - line;
+    let height = width * 7 / 8;
+    let (leg, leg_height) = (line + (width - line) % 2, (side + 5) / 16);
+    let foot = (width + 2) / 5;
+    let computer = height + leg_height + line;
+    // What is below: one step of a slanted line, how thick the lines are, and how high it can be.
+    let step = ((side + 4) / 22).max(1);
+    let thick = 2 * step;
+    let below = computer + side / 8;
+    let steps = ((side - below).min(side * 3 / 8) - thick) / (2 * step);
+    let mark = thick + 2 * step * steps;
+    let whole = match state {
+        State::Nobody => computer,
+        State::Moving => below + 2 * line,
+        State::Off => below + mark - step,
+        State::Connected | State::Away | State::Used => below + mark,
+    };
+    let start = (side - whole) / 2;
+
     let mut pixels = vec![false; side * side];
     let mut fill = |left: usize, top: usize, width: usize, height: usize, on: bool| {
-        for row in top..top + height {
+        for row in start + top..start + top + height {
             pixels[row * side + left..][..width].fill(on);
         }
     };
-    let at = |field: usize| (field * side + FIELDS / 2) / FIELDS;
-    // One step of a slanted line, and how thick a line is.
-    let (step, thick) = ((side / FIELDS).max(1), at(2).max(2));
     let filled = match state {
         State::Nobody | State::Used => [true, false],
         State::Connected | State::Moving => [true, true],
         State::Away => [false, true],
         State::Off => [false, false],
     };
-    for (left, filled) in [0, 12].into_iter().zip(filled) {
-        let (start, width, height) = (at(left), at(left + 10) - at(left), at(9) - at(1));
-        fill(start, at(1), width, height, true);
-        let (inside, below) = (width - 2 * step, height - 2 * step);
-        fill(start + step, at(1) + step, inside, below, filled);
-        let middle = at(left + 4);
-        fill(middle, at(9), at(left + 6) - middle, at(11) - at(9), true);
-        let foot = at(left + 2);
-        fill(foot, at(11), at(left + 8) - foot, step, true);
+    for (left, filled) in [0, side - width].into_iter().zip(filled) {
+        fill(left, 0, width, height, true);
+        let (inside, high) = (width - 2 * line, height - 2 * line);
+        fill(left + line, line, inside, high, filled);
+        fill(left + (width - leg) / 2, height, leg, leg_height, true);
+        let top = height + leg_height;
+        fill(left + foot, top, width - 2 * foot, line, true);
     }
-    let (start, end, middle) = (at(4), at(18), at(17));
     let mut fill = |left, top, width, height| fill(left, top, width, height, true);
+    let (end, long) = (side - foot, side - 2 * foot);
     match state {
         State::Nobody => {}
         // A cable.
         State::Connected => {
-            for left in [start, end - thick] {
-                fill(left, at(14), thick, middle - at(14));
+            for left in [foot, end - thick] {
+                fill(left, below, thick, mark);
             }
-            fill(start, middle, end - start, thick);
+            fill(foot, below + mark - thick, long, thick);
         }
         State::Away | State::Used => {
-            fill(start, middle, end - start, thick);
-            for i in (0..=side - middle - thick).step_by(step) {
+            let middle = below + step * steps;
+            fill(foot, middle, long, thick);
+            for i in 0..=steps {
                 let left = match state {
-                    State::Away => end - step - i,
-                    _ => start + i,
+                    State::Away => end - step * (i + 1),
+                    _ => foot + step * i,
                 };
-                fill(left, middle - i, step, thick + 2 * i);
+                fill(left, middle - step * i, step, thick + 2 * step * i);
             }
         }
         State::Moving => {
-            for left in [start, (start + end - thick) / 2, end - thick] {
-                fill(left, middle, thick, thick);
+            let dot = 2 * line;
+            for left in [foot, (side - dot) / 2, end - dot] {
+                fill(left, below, dot, dot);
             }
         }
         // Crossed out.
         State::Off => {
-            let size = at(7);
-            for i in (0..size).step_by(step) {
-                fill(at(7) + i, at(14) + i, thick, step);
-                fill(at(7) + size - step - i, at(14) + i, thick, step);
+            let rows = mark / step - 1;
+            let left = (side - thick - step * (rows - 1)) / 2;
+            for i in 0..rows {
+                for at in [i, rows - 1 - i] {
+                    fill(left + step * at, below + step * i, thick, step);
+                }
             }
         }
     }
@@ -333,17 +407,140 @@ pub fn draw(state: State, side: usize) -> Vec<bool> {
 mod tests {
     use super::*;
 
-    /// The smallest one is for Windows at 100 percent.
+    /// From 100 to 300 percent, on Windows and in the panels of Linux. Told apart by the shape alone.
     #[test]
-    fn each_state_has_a_picture_of_its_own() {
+    fn each_state_has_a_picture_of_its_own_in_the_middle() {
         use State::{Away, Connected, Moving, Nobody, Off, Used};
-        for side in [16, 20, 22, 24, 28, 32, 44] {
+        for side in [16, 20, 22, 24, 28, 32, 40, 44, 48, 56, 64, 96] {
             let all = [Nobody, Connected, Away, Used, Moving, Off].map(|state| draw(state, side));
             for (i, picture) in all.iter().enumerate() {
                 assert_eq!(picture.len(), side * side);
                 assert!(!all[..i].contains(picture), "picture {i} with {side}");
+                let rows: Vec<bool> = picture
+                    .chunks(side)
+                    .map(|row| row.contains(&true))
+                    .collect();
+                let column = |at: usize| picture.iter().skip(at).step_by(side).any(|&on| on);
+                let columns: Vec<bool> = (0..side).map(column).collect();
+                for lines in [rows, columns] {
+                    let before = lines.iter().position(|&on| on).expect("a picture");
+                    let after = lines.iter().rev().position(|&on| on);
+                    let off = before.abs_diff(after.expect("a picture"));
+                    assert!(off <= 1, "picture {i} with {side}: {before}, {after:?}");
+                }
             }
         }
+    }
+
+    const WIDTH: usize = 22;
+
+    /// The filled computer has the pointer, and what is below says the rest.
+    #[test]
+    fn the_pictures_and_their_words_are_as_they_should_be() {
+        use State::{Away, Connected, Moving, Nobody, Off, Used};
+        let first = "
+            ......................  ......................  ......................
+            ......................  ##########..##########  ##########..##########
+            ......................  ##########..##########  #........#..##########
+            ......................  ##########..##########  #........#..##########
+            ......................  ##########..##########  #........#..##########
+            ......................  ##########..##########  #........#..##########
+            ##########..##########  ##########..##########  #........#..##########
+            ##########..#........#  ##########..##########  #........#..##########
+            ##########..#........#  ##########..##########  ##########..##########
+            ##########..#........#  ....##..........##....  ....##..........##....
+            ##########..#........#  ..######......######..  ..######......######..
+            ##########..#........#  ......................  ......................
+            ##########..#........#  ......................  ......................
+            ##########..##########  ..##..............##..  ................#.....
+            ....##..........##....  ..##..............##..  ................##....
+            ..######......######..  ..##..............##..  ................###...
+            ......................  ..##..............##..  ..##################..
+            ......................  ..##..............##..  ..##################..
+            ......................  ..##..............##..  ................###...
+            ......................  ..##################..  ................##....
+            ......................  ..##################..  ................#.....
+            ......................  ......................  ......................";
+        let second = "
+            ......................  ......................  ......................
+            ##########..##########  ......................  ##########..##########
+            ##########..#........#  ......................  #........#..#........#
+            ##########..#........#  ......................  #........#..#........#
+            ##########..#........#  ##########..##########  #........#..#........#
+            ##########..#........#  ##########..##########  #........#..#........#
+            ##########..#........#  ##########..##########  #........#..#........#
+            ##########..#........#  ##########..##########  #........#..#........#
+            ##########..##########  ##########..##########  ##########..##########
+            ....##..........##....  ##########..##########  ....##..........##....
+            ..######......######..  ##########..##########  ..######......######..
+            ......................  ##########..##########  ......................
+            ......................  ....##..........##....  ......................
+            .....#................  ..######......######..  .......##....##.......
+            ....##................  ......................  ........##..##........
+            ...###................  ......................  .........####.........
+            ..##################..  ..##......##......##..  ..........##..........
+            ..##################..  ..##......##......##..  .........####.........
+            ...###................  ......................  ........##..##........
+            ....##................  ......................  .......##....##.......
+            .....#................  ......................  ......................
+            ......................  ......................  ......................";
+        for (states, rows) in [
+            ([Nobody, Connected, Away], first),
+            ([Used, Moving, Off], second),
+        ] {
+            let pictures = states.map(|state| draw(state, WIDTH));
+            let row = |at: usize| {
+                let row = |picture: &Vec<bool>| -> String {
+                    let pixels = picture[at * WIDTH..][..WIDTH].iter();
+                    pixels.map(|&on| if on { '#' } else { '.' }).collect()
+                };
+                pictures.iter().map(row).collect::<Vec<_>>().join("  ")
+            };
+            let drawn: Vec<_> = (0..WIDTH).map(row).collect();
+            let meant: Vec<_> = rows.trim().lines().map(str::trim).collect();
+            assert_eq!(drawn, meant, "{states:?}");
+        }
+        let hints = [Nobody, Connected, Away, Used, Moving, Off].map(State::hint);
+        let meant = [
+            "Nobody is here",
+            "Connected",
+            "The pointer is on another computer",
+            "Another computer uses this one",
+            "Something is on its way",
+            "Turned off for now",
+        ];
+        assert_eq!(hints, meant);
+    }
+
+    #[test]
+    fn each_line_of_the_menu_does_what_it_says() {
+        let mut view = View {
+            window: true,
+            connected: vec!["Desk".to_owned()],
+            pointer: ("driving", "Desk".to_owned()),
+            moving: vec![(7, "Desk".to_owned(), true)],
+            ..View::default()
+        };
+        let does = |view: &View| {
+            let items = view.menu();
+            let does = |item: &Item| Some((item.label.clone(), press(&items, item.id)?));
+            items.iter().filter_map(does).collect::<Vec<_>>()
+        };
+        let mut meant = [
+            ("Bring the pointer back", Press::GoHome),
+            ("Stop receiving from Desk", Press::Stop(7)),
+            ("Turn off for now", Press::Pause(true)),
+            ("Open Weave", Press::Open),
+            (QUIT_TEXT, Press::Quit),
+        ]
+        .map(|(label, press)| (label.to_owned(), press));
+        assert_eq!(does(&view), meant);
+        // An old menu cannot do what is not offered any more.
+        assert_eq!(press(&View::default().menu(), GO_HOME), None);
+
+        (view.paused, view.pointer) = (true, Default::default());
+        meant[2] = ("Turn on again".to_owned(), Press::Pause(false));
+        assert_eq!(does(&view), meant[1..]);
     }
 
     fn labels(view: &View) -> Vec<String> {

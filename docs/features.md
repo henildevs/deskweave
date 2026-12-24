@@ -51,7 +51,7 @@ example `deskweave deny "My phone" clipboard-images`:
 | `kvm-receive` | lets the device control the mouse and keyboard here | `be-controlled` |
 | `notifications-receive` | receives the notifications of the device | `notifications` |
 | `mdns` | finds other devices on networks that filter broadcasts | none, see below |
-| `icon` | shows an icon in the Linux panel, and who wants to connect | none, see below |
+| `icon` | shows an icon in the panel of Linux or beside the clock of Windows, and who wants to connect | none, see below |
 
 `mdns` and `icon` belong to no device and are on from the start. `deskweave feature off icon` turns
 the icon off for the whole computer, `deskweave feature on icon` on again.
@@ -97,7 +97,7 @@ away what it does not need. If you go back to an older version, everything is of
 The commands `clipboard on`, `clipboard images on`, `kvm receive on`, `kvm send on` and
 `notifications receive on` are gone. They now name the new one.
 
-## The icon in the panel (Linux)
+## The icon in the panel (Linux, Windows)
 
 Its picture tells how things are: nobody is here, connected, the pointer is on another computer,
 another computer uses this one, something is on its way, or turned off for now. The menu says the
@@ -113,16 +113,24 @@ KStatusNotifierItem Support", which Ubuntu has already. Without it there is no i
 still comes. The settings in the window say so: "This desktop shows no such icons". You can leave the
 switch on: the icon comes as soon as there is a panel for it. On a Mac there is neither yet.
 
+Windows puts new icons behind the small arrow beside the clock. To see it always, drag it from there to the
+clock. A click opens the window, the other mouse button the menu. A click on the pop-up opens the window, too.
+
 ## Starting when you log in
 
 `deskweave login on` starts Weave each time you log in, `deskweave login off` ends that, and
-`deskweave login` shows how it is. This changes one file and nothing else, and counts from the next login:
+`deskweave login` shows how it is. This changes one entry and nothing else, and counts from the next login:
 
 - Linux: `~/.config/autostart/deskweave.desktop`
 - macOS: `~/Library/LaunchAgents/io.github.henildevs.deskweave.plist`
+- Windows: the value `Weave` in the registry, in `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`
 
-It is "on" only if the file starts the copy of Weave that runs now. So after you have moved the
-program, turn it on again. This is no feature, so the policy file below does not lock it.
+Windows has a switch of its own for this, in Settings, Apps, Startup, and in the Task Manager. If you have turned Weave
+off there, it stays off: Weave shows "off", and `deskweave login on` tells you where to turn it on.
+
+It is "on" only if the entry starts the copy of Weave that runs now. So after you have moved the
+program, turn it on again. Before you delete a copy by hand, turn it off, because the entry would stay. This is no
+feature, so the policy file below does not lock it.
 
 Some places are refused, and the answer says so. On a Mac: a copy that runs from a disk image, move it to
 Applications first. On Linux: a copy in `/tmp`, `/var/tmp`, `/dev/shm` or `/run`, and a path with `%`, `$`,
@@ -266,7 +274,7 @@ flicker at the edge, that belongs to it. It does not work with files out of a pr
 GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops and on GNOME 47, dragged files stay
 where they are.
 
-If the other computer has Linux, a pop-up there says what happens, as long as the [icon](#the-icon-in-the-panel-linux)
+If the other computer has Linux, a pop-up there says what happens, as long as the [icon](#the-icon-in-the-panel-linux-windows)
 is on: "3 files from Studio. Let go to put them into Downloads." The same one then says "3 files are in
 Downloads", and "Show in folder" opens the file manager with them. If they do not arrive, it says why. When you change
 your mind, it goes away. Several drags in a short time share one pop-up, which tells of the newest and changes to another drag

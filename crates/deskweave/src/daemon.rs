@@ -434,7 +434,7 @@ async fn serve(
         started: Instant::now(),
         config_dir,
         login: Login::new(cfg.test_mode),
-        #[cfg(all(feature = "icon", target_os = "linux"))]
+        #[cfg(all(feature = "icon", not(target_os = "macos")))]
         tray: crate::tray::Tray::default(),
         features,
         changing: tokio::sync::Mutex::new(()),
@@ -477,10 +477,13 @@ async fn serve(
 
     {
         let app_watch = Rc::clone(&app);
-        tokio::task::spawn_local(netwatch::watch(initial_key_set, move |new_adapters| {
+        tokio::task::spawn_local(netwatch::watch(initial_key_set, move |adapters, slept| {
             let app_inner = Rc::clone(&app_watch);
             async move {
-                *app_inner.adapters.borrow_mut() = new_adapters;
+                *app_inner.adapters.borrow_mut() = adapters;
+                if slept {
+                    app_inner.link_ctx.registry.borrow_mut().end_links();
+                }
                 (app_inner.link_ctx.registry.borrow().changes).mark(changes::SETTINGS);
                 let targets = current_targets(&app_inner);
                 if !targets.is_empty() {
@@ -506,7 +509,7 @@ async fn serve(
     tokio::task::spawn_local(follow_changes(Rc::clone(&app)));
 
     let shutdown = Rc::<Notify>::default();
-    #[cfg(all(feature = "icon", target_os = "linux"))]
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
     let tray = crate::tray::start(&app, &shutdown, cfg.test_mode);
 
     info!(
@@ -581,7 +584,7 @@ async fn serve(
             mdns.stop().await;
         }
     }
-    #[cfg(all(feature = "icon", target_os = "linux"))]
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
     crate::tray::stop(&app, tray).await;
     #[cfg(feature = "clipboard")]
     app.clipboard.closed().await;

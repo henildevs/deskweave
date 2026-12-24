@@ -733,8 +733,7 @@ fn settings(known: &Known) -> Part {
     lines.extend(switch(
         w::BY_ITSELF,
         w::AT_LOGIN,
-        // On Windows this comes with the icon.
-        known.at_login.filter(|_| !cfg!(windows)),
+        known.at_login,
         Act::AtLogin,
     ));
     let shows = if known.no_panel {
@@ -763,7 +762,7 @@ fn settings(known: &Known) -> Part {
     Part {
         lines,
         presses,
-        ..said(w::shown(&known.name), w::MISSING_HERE)
+        ..said(w::shown(&known.name), "")
     }
 }
 
