@@ -469,7 +469,6 @@ fn every_switch_and_icon_says_what_it_does() {
         let switches = match name {
             "settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "SwapControl "]
                 .into_iter()
-                .filter(|name| !cfg!(windows) || *name != "AtLogin ") // not there yet
                 .map(String::from)
                 .collect(),
             _ if states.is_empty() => vec![],

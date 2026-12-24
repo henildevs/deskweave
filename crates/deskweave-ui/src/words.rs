@@ -231,17 +231,11 @@ pub fn the(name: &str) -> String {
 }
 
 // One device
-// On Windows each part takes its word out of these three when it comes (docs/plan/19-windows.md).
+// On Windows each part takes its word out of these two when it comes (docs/plan/19-windows.md).
 pub const JUST_CONNECTED: &str = if cfg!(windows) {
     "Connected. Mouse and keyboard, clipboard and files do not work on Windows yet."
 } else {
     "Connected."
-};
-/// In the settings of this computer.
-pub const MISSING_HERE: &str = if cfg!(windows) {
-    concat!("On Windows, ", name!(), " does not start by itself yet.")
-} else {
-    ""
 };
 pub const NOTHING_ON: &str = "Connected. Turn on what you want to use.";
 pub const DRAG_IT: &str = "Connected. Drag it to its place to use your mouse on it.";
@@ -528,6 +522,14 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
                  in its path, and open it there."
                 )
             },
+        ),
+        "login_blocked" => (
+            "Windows has this turned off",
+            concat!(
+                "Turn on ",
+                name!(),
+                " in the settings of Windows, under Apps, Startup."
+            ),
         ),
         "policy_locked" => ("Your administrator turned this off", ""),
         "policy_unreadable" => (
