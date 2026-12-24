@@ -234,7 +234,7 @@ All three programs say in their manifest that they know each screen's scale. The
 - Before sleep: come home, let go of all keys. New laptops sleep in another way ("Modern Standby"). There ordinary programs may never hear of it, and what people report
   about it does not agree. So three things: we ask for the news (`PowerRegisterSuspendResumeNotification`, which needs no window, so it also comes without the icon); the lock, which mostly comes with sleep, brings the mouse home, too; and
   if both fail, the other computer lets go of all keys after 2 s without a word from us (04b). By hand, on such a laptop. After sleep each link is
-  closed, because it only looks alive, and then we announce again. This also cuts healthy links after a sleep of one second; they are back in about 2 s. What that does to files on their way
+  closed, because it only looks alive, and then we announce again. Each device that was connected is also called alone, up to three times in about 75 s, until it is back (02e). This also cuts healthy links after a sleep of one second; they are back in about 2 s. What that does to files on their way
   and to the pointer is looked at again in 19f and 19g. If the news does not come, a dead link ends by itself, only later.
 - End of the session and the installer: the hidden window hears it and the daemon ends as with `stop`, in at most 2 s. While no feature runs there is no window, and nothing to clean up.
 - **Login:** one value in `HKCU\…\CurrentVersion\Run`. It stands in Settings, Apps, Startup. If somebody turns it off there, Windows notes that in `Explorer\StartupApproved\Run`. Microsoft does not describe

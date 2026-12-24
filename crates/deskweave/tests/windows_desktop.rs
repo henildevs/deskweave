@@ -356,7 +356,7 @@ fn after_sleep_the_connections_are_made_anew() {
     let resume = PBT_APMRESUMEAUTOMATIC as WPARAM;
     post(hidden(&daemon), WM_POWERBROADCAST, resume, 0);
     wait_until("the old link is closed", || peer.is_closed());
-    wait_until("the others are called", || calls() > before);
+    wait_until("the others are called", || calls() > before + 1);
 }
 
 /// The thread of a window that stands still until this goes.

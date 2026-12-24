@@ -24,6 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_AP
 /// The end of sleep. For the whole program and until its end, so that Windows can call at any time.
 static WAKING: Notify = Notify::const_new();
 static HAS_WOKEN: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "system" fn power_changed(_: *const c_void, what: u32, _: *const c_void) -> u32 {
     // After each sleep, also if nobody is at the computer.
     if what == PBT_APMRESUMEAUTOMATIC {

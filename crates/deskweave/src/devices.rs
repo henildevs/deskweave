@@ -600,6 +600,7 @@ impl Registry {
             if let Some(link) = &self.devices[&device_id].link {
                 let _ = link.tx.send(LinkMsg::Close);
             }
+            self.link_lost(&device_id, link_id);
             self.remove_link(&device_id, link_id);
         }
     }
