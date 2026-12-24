@@ -956,6 +956,7 @@ mod tests {
     #[test]
     fn a_text_with_other_line_ends_is_the_same_on_windows() {
         let mut s = Sync::new(true, false);
+        s.set_images(true);
         s.on_local_change("one\ntwo", false, 1000).expect("new");
         let (sent, at_a_link) = (
             s.on_remote("one\r\ntwo"),
