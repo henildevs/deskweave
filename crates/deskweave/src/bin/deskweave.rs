@@ -1054,22 +1054,15 @@ fn change_notification(what: &str, number: &str, button: Option<&str>) -> Result
 }
 
 fn cmd_change_notification(
-    sock_path: impl Fn() -> Result<PathBuf, ExitCode>,
     what: &str,
     number: &str,
     button: Option<&str>,
-) -> ExitCode {
-    let change = match change_notification(what, number, button) {
-        Ok(change) => change,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    match sock_path() {
-        Ok(p) => cmd_notifications(&p, Some((what, change))),
-        Err(code) => code,
-    }
+) -> Result<ExitCode, ExitCode> {
+    let change = change_notification(what, number, button).map_err(|e| {
+        eprintln!("error: {e}");
+        ExitCode::from(2)
+    })?;
+    Ok(cmd_notifications(&sock_path()?, Some((what, change))))
 }
 
 fn cmd_files_text(sock_path: &Path) -> ExitCode {
@@ -1236,30 +1229,34 @@ fn missing_arg() -> ExitCode {
     ExitCode::from(2)
 }
 
+fn sock_path() -> Result<PathBuf, ExitCode> {
+    paths::socket_path().map_err(|e| {
+        eprintln!("error: {e}");
+        ExitCode::from(2)
+    })
+}
+
 fn main() -> ExitCode {
+    run().unwrap_or_else(|code| code)
+}
+
+/// `Err`: the message is printed already.
+fn run() -> Result<ExitCode, ExitCode> {
     let args = std::env::args_os().skip(1).map(|arg| arg.into_string());
     let args: Vec<String> = match args.collect() {
         Ok(args) => args,
         Err(arg) => {
             let arg = for_terminal(&arg.to_string_lossy());
             eprintln!("error: '{arg}' is not valid UTF-8");
-            return ExitCode::from(2);
+            return Err(ExitCode::from(2));
         }
     };
     if args.is_empty() {
         eprintln!("{USAGE}");
-        return ExitCode::from(2);
+        return Err(ExitCode::from(2));
     }
 
-    let sock_path = || match paths::socket_path() {
-        Ok(p) => Ok(p),
-        Err(e) => {
-            eprintln!("error: {e}");
-            Err(ExitCode::from(2))
-        }
-    };
-
-    match args
+    let code = match args
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>()
@@ -1273,177 +1270,95 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
-        ["status"] => match sock_path() {
-            Ok(p) => cmd_status(&p, false),
-            Err(code) => code,
-        },
-        ["status", "--json"] => match sock_path() {
-            Ok(p) => cmd_status(&p, true),
-            Err(code) => code,
-        },
-        ["stop"] => match sock_path() {
-            Ok(p) => cmd_stop(&p),
-            Err(code) => code,
-        },
-        ["devices"] => match sock_path() {
-            Ok(p) => cmd_devices(&p, false),
-            Err(code) => code,
-        },
-        ["devices", "--json"] => match sock_path() {
-            Ok(p) => cmd_devices(&p, true),
-            Err(code) => code,
-        },
+        ["status"] => cmd_status(&sock_path()?, false),
+        ["status", "--json"] => cmd_status(&sock_path()?, true),
+        ["stop"] => cmd_stop(&sock_path()?),
+        ["devices"] => cmd_devices(&sock_path()?, false),
+        ["devices", "--json"] => cmd_devices(&sock_path()?, true),
         ["connect"] => missing_arg(),
-        ["connect", addr] => match sock_path() {
-            Ok(p) => {
-                let mut m = Map::new();
-                m.insert("address".to_owned(), json!(addr));
-                match call_daemon(&p, "connect", m) {
-                    Ok(res) => {
-                        // An older daemon answers before it knows.
-                        let is_there = res["connected"] == json!(true);
-                        println!(
-                            "{} to {addr}",
-                            if is_there { "connected" } else { "connecting" }
-                        );
-                        ExitCode::SUCCESS
-                    }
-                    Err(code) => code,
-                }
-            }
-            Err(code) => code,
-        },
-        ["refresh"] => match sock_path() {
-            Ok(p) => match call_daemon(&p, "refresh", Map::new()) {
-                Ok(res) => {
-                    let n = res.get("announced").and_then(Value::as_u64).unwrap_or(0);
-                    println!("announced to {n} address(es)");
-                    ExitCode::SUCCESS
-                }
-                Err(code) => code,
-            },
-            Err(code) => code,
-        },
+        ["connect", addr] => {
+            let args = Map::from_iter([("address".to_owned(), json!(addr))]);
+            let result = call_daemon(&sock_path()?, "connect", args)?;
+            // An older daemon answers before it knows.
+            let is_there = result["connected"] == true;
+            println!(
+                "{} to {addr}",
+                if is_there { "connected" } else { "connecting" }
+            );
+            ExitCode::SUCCESS
+        }
+        ["refresh"] => {
+            let result = call_daemon(&sock_path()?, "refresh", Map::new())?;
+            let n = result["announced"].as_u64().unwrap_or(0);
+            println!("announced to {n} address(es)");
+            ExitCode::SUCCESS
+        }
         ["pair" | "accept" | "reject" | "unpair" | "ping"] => missing_arg(),
         [
             cmd @ ("pair" | "accept" | "reject" | "unpair" | "ping"),
             device @ ..,
         ] => {
-            match sock_path() {
-                // A name may have spaces.
-                Ok(p) => cmd_device(&p, cmd, &device.join(" ")),
-                Err(code) => code,
-            }
+            // A name may have spaces.
+            cmd_device(&sock_path()?, cmd, &device.join(" "))
         }
         ["allow" | "deny"] => missing_arg(),
-        [cmd @ ("allow" | "deny"), device, words @ ..] => match sock_path() {
-            Ok(p) => cmd_choice(&p, cmd, device, words).unwrap_or_else(|code| code),
-            Err(code) => code,
-        },
-        ["clipboard"] => match sock_path() {
-            Ok(p) => cmd_clipboard(&p),
-            Err(code) => code,
-        },
+        [cmd @ ("allow" | "deny"), device, words @ ..] => {
+            cmd_choice(&sock_path()?, cmd, device, words)?
+        }
+        ["clipboard"] => cmd_clipboard(&sock_path()?),
         ["clipboard", on @ ("on" | "off")] => moved(on, "clipboard"),
         ["clipboard", "images", on @ ("on" | "off")] => moved(on, "clipboard-images"),
         ["kvm", "receive", on @ ("on" | "off")] => moved(on, "be-controlled"),
         ["kvm", "send", on @ ("on" | "off")] => moved(on, "control"),
         ["notifications", "receive", on @ ("on" | "off")] => moved(on, "notifications"),
-        ["send", args @ ..] => match sock_path() {
-            Ok(p) => cmd_send(&p, args),
-            Err(code) => code,
-        },
-        ["files"] => match sock_path() {
-            Ok(p) => cmd_files(&p, Map::new()),
-            Err(code) => code,
-        },
-        ["files", "text"] => match sock_path() {
-            Ok(p) => cmd_files_text(&p),
-            Err(code) => code,
-        },
-        ["files", "folder", folder] => match sock_path() {
-            Ok(p) => cmd_files_folder(&p, folder),
-            Err(code) => code,
-        },
-        ["files", "cancel", number] => match sock_path() {
-            Ok(p) => cmd_files_cancel(&p, number),
-            Err(code) => code,
-        },
+        ["send", args @ ..] => cmd_send(&sock_path()?, args),
+        ["files"] => cmd_files(&sock_path()?, Map::new()),
+        ["files", "text"] => cmd_files_text(&sock_path()?),
+        ["files", "folder", folder] => cmd_files_folder(&sock_path()?, folder),
+        ["files", "cancel", number] => cmd_files_cancel(&sock_path()?, number),
         ["files", "folder" | "cancel"] => missing_arg(),
-        ["kvm"] => match sock_path() {
-            Ok(p) => cmd_kvm(&p, None),
-            Err(code) => code,
-        },
+        ["kvm"] => cmd_kvm(&sock_path()?, None),
         ["kvm", "place", device @ .., edge] if !device.is_empty() => {
-            let place = |p: PathBuf| {
-                let place = json!({ "device": device_id(&all_devices(&p)?, "place", &device.join(" "))?, "edge": edge });
-                Ok(cmd_kvm(&p, Some(("place", place))))
-            };
-            sock_path().and_then(place).unwrap_or_else(|code| code)
+            let p = sock_path()?;
+            let id = device_id(&all_devices(&p)?, "place", &device.join(" "))?;
+            let place = json!({ "device": id, "edge": edge });
+            cmd_kvm(&p, Some(("place", place)))
         }
         ["kvm", "unplace", device @ ..] if !device.is_empty() => {
-            let unplace = |p: PathBuf| {
-                let id = device_id(&all_devices(&p)?, "unplace", &device.join(" "))?;
-                Ok(cmd_kvm(&p, Some(("unplace", json!(id)))))
-            };
-            sock_path().and_then(unplace).unwrap_or_else(|code| code)
+            let p = sock_path()?;
+            let id = device_id(&all_devices(&p)?, "unplace", &device.join(" "))?;
+            cmd_kvm(&p, Some(("unplace", json!(id))))
         }
-        ["kvm", "swap-control", on @ ("on" | "off")] => match sock_path() {
-            Ok(p) => cmd_kvm(&p, Some(("swapControl", json!(*on == "on")))),
-            Err(code) => code,
-        },
-        ["notifications"] => match sock_path() {
-            Ok(p) => cmd_notifications(&p, None),
-            Err(code) => code,
-        },
+        ["kvm", "swap-control", on @ ("on" | "off")] => {
+            cmd_kvm(&sock_path()?, Some(("swapControl", json!(*on == "on"))))
+        }
+        ["notifications"] => cmd_notifications(&sock_path()?, None),
         ["notifications", "dismiss" | "action" | "reply"] | ["notifications", "action", _] => {
             missing_arg()
         }
         ["notifications", what @ ("dismiss" | "reply"), number] => {
-            cmd_change_notification(sock_path, what, number, None)
+            cmd_change_notification(what, number, None)?
         }
         ["notifications", "action", number, button] => {
-            cmd_change_notification(sock_path, "action", number, Some(button))
+            cmd_change_notification("action", number, Some(button))?
         }
-        ["features"] => match sock_path() {
-            Ok(p) => cmd_features(&p, false),
-            Err(code) => code,
-        },
-        ["features", "--json"] => match sock_path() {
-            Ok(p) => cmd_features(&p, true),
-            Err(code) => code,
-        },
+        ["features"] => cmd_features(&sock_path()?, false),
+        ["features", "--json"] => cmd_features(&sock_path()?, true),
         ["pause"] => missing_arg(),
-        ["pause", switch @ ("on" | "off")] => match sock_path() {
-            Ok(p) => {
-                let args = Map::from_iter([("on".to_owned(), json!(*switch == "on"))]);
-                match call_daemon(&p, "pause", args) {
-                    Ok(result) if result["paused"] == true => {
-                        println!("{PAUSED}");
-                        ExitCode::SUCCESS
-                    }
-                    Ok(_) => {
-                        println!("everything is on again as before");
-                        ExitCode::SUCCESS
-                    }
-                    Err(code) => code,
-                }
+        ["pause", switch @ ("on" | "off")] => {
+            let args = Map::from_iter([("on".to_owned(), json!(*switch == "on"))]);
+            let result = call_daemon(&sock_path()?, "pause", args)?;
+            if result["paused"] == true {
+                println!("{PAUSED}");
+            } else {
+                println!("everything is on again as before");
             }
-            Err(code) => code,
-        },
-        ["login"] => match sock_path() {
-            Ok(p) => cmd_login(&p, None),
-            Err(code) => code,
-        },
-        ["login", switch @ ("on" | "off")] => match sock_path() {
-            Ok(p) => cmd_login(&p, Some(*switch == "on")),
-            Err(code) => code,
-        },
+            ExitCode::SUCCESS
+        }
+        ["login"] => cmd_login(&sock_path()?, None),
+        ["login", switch @ ("on" | "off")] => cmd_login(&sock_path()?, Some(*switch == "on")),
         ["feature"] | ["feature", "on" | "off"] => missing_arg(),
-        ["feature", switch @ ("on" | "off"), id] => match sock_path() {
-            Ok(p) => cmd_feature(&p, id, *switch == "on"),
-            Err(code) => code,
-        },
+        ["feature", switch @ ("on" | "off"), id] => cmd_feature(&sock_path()?, id, *switch == "on"),
         [cmd, rest @ ..] if usage_of(cmd).next().is_some() => {
             eprintln!(
                 "deskweave: '{cmd}' does not take '{}'. It is:",
@@ -1457,7 +1372,8 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
         [] => unreachable!("checked args.is_empty() above"),
-    }
+    };
+    Ok(code)
 }
 
 #[cfg(test)]
