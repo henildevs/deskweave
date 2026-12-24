@@ -202,7 +202,7 @@ mod tests {
                         let to = json!({ "route": 1, "moveSeq": 1, "dx": 1.0, "dy": 0.0 });
                         rig.packet(packet::TYPE_KVM_MOVE, to).await;
                     }
-                    "given back" => rig.mgr.give_back("a test", None).await,
+                    "given back" => rig.mgr.give_back("a test", json!({})).await,
                     "another" => {
                         rig.link("other", None).await;
                         let body = json!({ "route": 1, "edge": "left" });
