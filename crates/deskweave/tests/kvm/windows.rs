@@ -978,11 +978,15 @@ fn a_program_with_more_rights_gives_the_pointer_back() {
         ..DaemonOptions::default()
     });
     let mut driver = Driver::new(&daemon);
+    // It closes the start menu, which has more rights, too.
+    drop(Screen::open());
     let tests = std::env::current_exe().expect("this program");
     let mut ordinary = Command::new(with_fewer_rights(&tests, folder.path()))
         .args(["--exact", "by_windows::a_program_with_fewer_rights"])
         .env(PROGRAM, "1")
         .stdin(std::process::Stdio::piped())
+        // Its lines would get between those of the tests, which CI counts.
+        .stdout(std::process::Stdio::null())
         .spawn()
         .expect("start");
     // SAFETY: they only ask.
@@ -1011,6 +1015,8 @@ fn a_program_with_more_rights_gives_the_pointer_back() {
     });
     driver.is_refused(Some("raised"));
     assert_eq!(get_kvm_status(&daemon)["lastEnd"]["why"], "raised_here");
+    // Longer than until it is tried again: Windows says that Shift is up now, and must not be believed.
+    std::thread::sleep(Duration::from_millis(1500));
     assert!(is_down(VK_LSHIFT), "it could not be let go");
 
     // The other window is there again, and what was held is let go, without a hand here.

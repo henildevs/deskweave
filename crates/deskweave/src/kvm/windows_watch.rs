@@ -26,8 +26,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
-    RAWKEYBOARD, RAWMOUSE, RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD,
-    RIM_TYPEMOUSE, RegisterRawInputDevices,
+    RAWKEYBOARD, RAWMOUSE, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
+    RegisterRawInputDevices,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_DESKTOPSWITCH,
@@ -209,7 +209,7 @@ fn run(shared: &Shared, tell: UnboundedSender<Captured>) {
             SetWinEventHook(event, event, null_mut(), Some(on_news), 0, 0, how)
         });
         let is_ready = !window.is_null() && hooks.iter().all(|hook| !hook.is_null());
-        if is_ready && listen(RIDEV_INPUTSINK, window) {
+        if is_ready && listen(window) {
             shared.window.store(window as isize, SeqCst);
             // Of what came before this, nobody told.
             look();
@@ -221,23 +221,23 @@ fn run(shared: &Shared, tell: UnboundedSender<Captured>) {
                 DispatchMessageW(&raw const message);
             }
             shared.window.store(0, SeqCst);
-            listen(RIDEV_REMOVE, null_mut());
         }
         for hook in hooks {
             UnhookWinEvent(hook);
         }
+        // Raw input ends with its window.
         DestroyWindow(window);
     }
     // Not with the thread itself: this wakes the daemon, and its waker needs what the thread keeps for it.
     HERE.set(None);
 }
 
-/// From now on, also while another program is in front, or not any more.
-fn listen(how: u32, window: HWND) -> bool {
+/// From now on, also while another program is in front.
+fn listen(window: HWND) -> bool {
     let devices = KINDS.map(|kind| RAWINPUTDEVICE {
         usUsagePage: 1,
         usUsage: kind,
-        dwFlags: how,
+        dwFlags: RIDEV_INPUTSINK,
         hwndTarget: window,
     });
     let size = size_of::<RAWINPUTDEVICE>() as u32;
