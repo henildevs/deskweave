@@ -13,14 +13,7 @@ use std::ptr::NonNull;
 
 use libc::c_int;
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// With its size.
-    File(u64),
-    Folder,
-    /// A link, a pipe, a device ...
-    Other,
-}
+use super::disk::Kind;
 
 #[derive(Debug)]
 pub struct Dir(NonNull<libc::DIR>);
@@ -53,19 +46,9 @@ impl Dir {
         Ok(open_at(self.fd(), name, libc::O_NONBLOCK)?.into())
     }
 
-    /// Deletes all that is in it, but not what has the name `keep`, and follows no link.
-    pub fn clear(&mut self, keep: &CStr) -> io::Result<()> {
-        while let Some(name) = self.next()? {
-            if *name == *keep {
-                continue;
-            }
-            let is_folder = self.kind(&name)? == Kind::Folder;
-            if is_folder {
-                self.child(&name)?.clear(c"")?;
-            }
-            remove(&self.fd(), &name, is_folder)?;
-        }
-        Ok(())
+    /// Deletes a file, a link or an empty folder in this folder.
+    pub fn remove(&self, name: &CStr, is_folder: bool) -> io::Result<()> {
+        remove(&self.fd(), name, is_folder)
     }
 
     fn list(folder: OwnedFd) -> io::Result<Self> {

@@ -1,6 +1,6 @@
 # 19: Windows
 
-Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c, 19d, 19e, 19f1, 19f3, 19g1 and 19g2. **Open:** 19f2, 19g3, 19h, 19i and 19j. **Next:** 19f2, 19g3 and 19h0.
+Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c, 19d, 19e, 19f, 19g1 and 19g2. **Open:** 19g3, 19h, 19i and 19j. **Next:** 19g3 and 19h0.
 Written after eleven runs on GitHub's Windows machines in a fork; numbers in brackets such as (R4) name the run, see "Tried". What was not tried says so. Revision 3 adds what
 other programs of this kind learned the hard way, from their documentation and from reports of their users. No code of them is used (#60).
 
@@ -82,7 +82,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19a3** A port that is refused | UDP 1716 is taken: the daemon runs, says so, and is found all the same | `daemon.rs`, `control/settings.rs`, `words.rs`. All systems | none | 60, tests 60 | 1 KB |
 | **19e** Clipboard | text and pictures both ways, secrets left out | see "The next part: 19e" | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550, tests 450 | 200 KB |
 | **19f1** Files | send and receive single files | `files/{disk,name,windows}.rs` | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
-| **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{windows,folder,disk}.rs`, `features.rs`, `words.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 60 KB |
+| **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{windows_dir,windows,disk,mod,send,name}.rs`, `features.rs`, `words.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` and `NtSetInformationFile`: the plan in part 9 did not hold, see there | 500, tests 550 | 26 KB, measured |
 | **19f3** Files and a short break | several files arrive although the link was new for a moment | `files/{send,mod}.rs`. All systems | none | 90, tests 100 | 1 KB |
 | **19g1** Being driven | a Linux computer moves, clicks and types here, in the tests. In the program that people can try, **neither switch for the mouse is there** | `kvm/{mod,windows,windows_keys}.rs`, `windows_library.rs` (moved, see 19e), `features.rs` | `SendInput`, `EnumDisplayMonitors`, `GetSystemMetrics`, `GetAsyncKeyState` | 580, tests 1100 | 164 KB (measured), most of it shared code that Windows did not have |
 | **19g2** Who is here comes first | a hand here takes over; more rights, lock and remote desktop give a reason. **Then the switch for being driven appears,** the one for driving not yet | `kvm/{windows_watch,windows,mod,sending,capture}.rs`, `pipe.rs`, `features.rs`, `protocol.md`, `{words,answers}.rs` | raw input, `GetTokenInformation`, `SetWinEventHook` | 520, tests 300 | 20 KB |
@@ -394,12 +394,29 @@ All three programs say in their manifest that they know each screen's scale. The
   shown, which can lead to another computer. They are `.lnk`, `.url`, `.pif`, `.scf`, `.website`, `.appref-ms`, `.library-ms`, `.search-ms`, `.searchConnector-ms`,
   `.accountpicture-ms`, `.desklink`, `.mapimail`, `.mydocs`, `.ZFSendToTarget`: all that have `NeverShowExt` in the registry of Windows Server 2025 and Windows 11 (read there;
   Microsoft does not describe that value). Also `.{...}`, which [the Explorer hides, too](https://learn.microsoft.com/en-us/windows/win32/shell/nse-junction), and `.local`, which changes where
-  a program finds its libraries. **Known limit:** other programs can add more that are never shown, such as Office (`.mam`, `.xnk` and others). `desktop.ini` gets a `_` in front. For 19f2: in a received folder, `.local` and `desktop.ini` are often there for a good reason.
+  a program finds its libraries. **Known limit:** other programs can add more that are never shown, such as Office (`.mam`, `.xnk` and others). `desktop.ini` gets a `_` in front.
+- **The same names inside a received folder (19f2).** `.local` **stays as it is**: it only changes something for a program in the same folder, and there all is from the same device. `.env.local` or a folder `.local` belong to many
+  projects. In Downloads, among the programs of others, a single file still gets the ending. `desktop.ini` **keeps its `_`**, in a folder, too: Windows reads it only in a folder with a special attribute, which we never set, so without
+  the `_` it would do nothing either, but could do something later. All other endings as for single files. Names that differ only in capitals, or are the same after cleaning, get a number.
 - **Long paths** work without any setting: 537 characters (R2), because Rust writes them in the long form.
 - **Mark of the web.** Every received file gets `Zone.Identifier` with zone 3, as it gets the quarantine mark on a Mac. It survives the rename at the end (R2). Office then opens it
   protected, and programs are checked. Disks without such marks (FAT) go without, with a line in the log.
-- **No way out of the folder.** Unix opens everything through the open folder. Windows has no simple call for that. Instead each folder on the way is opened, never through a link, and
-  held so that nobody can rename or replace it until the work is done. A test tries exactly that swap.
+- **No way out of the folder.** Each folder on the way is opened, never through a link, and held so that nobody can rename or delete it until the work is done. **That alone does not hold** (R14): a folder that is held **and empty** can be turned into a
+  junction where it stands, by everybody who may write into it, and a file that was then made by its path landed outside. So everything is opened, made and deleted through the open folder, as on Unix, with `NtCreateFile` and
+  [`OBJ_DONT_REPARSE`](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes): Windows refuses each link itself. No path is used on the way. Tests try the swap while sending and while receiving.
+- **The hidden folder** of a transfer is held in the same way. That is also how the clean-up of old ones knows that somebody fills it: locks do not work on folders here. It gets the rights of the folder around it, and not only those of this user as
+  on Unix: somebody who may write into the folder for received files can also put something into one that is arriving. Nothing gets out by that.
+- **Links in a folder that is sent** (symbolic links, junctions, everything that [stands for something else](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-point-tags), sockets) are left out and counted, as on Linux: "3 items were not sent". So
+  are names that are no proper text.
+- **Files of a cloud drive that are not on this computer** (OneDrive and others) are reparse points, too, but do not stand for something else, and their tag says so. They are sent: reading
+  [brings them here](https://learn.microsoft.com/en-us/windows/win32/cfapi/build-a-cloud-file-sync-engine), as copying them does. They have to be read in whole blocks of 4096 bytes, and never into memory that begins at an odd address (R17; tried on x64). We read into whole blocks of our buffer, so it never does. Otherwise Windows failed in up to 95 of 100 reads (error 327, 23 or 1, R16 and R17), and a second try worked. The names between the files of a folder make both uneven, so the content is read at the next block and then moved. Counting the folder downloads nothing. If the program of the drive does not run or has no network, the transfer ends and names the
+  file. Tried with a small cloud drive of our own in the test, **not with OneDrive itself**. **Known limit:** if one needs longer than 30 s for its next piece, the receiver gives up.
+- **Something else holds a new file,** such as a virus scanner: the last rename and each deletion are tried for up to 5 s. "Cancel" works meanwhile, but while a file has to be deleted that somebody holds, the transfer ends up to 5 s later. What cannot be deleted stays hidden, and goes with the clean-up after a day. Some disks (FAT32, exFAT, shared
+  ones) delete a file only when everybody has closed it: that is waited for, too. **The clean-up** goes 32 folders deep, as deep as we make them. What is deeper is not from us: it stays, and is not looked at again.
+- **Known limit when sending:** a program on this computer can ask Windows to tell it before somebody else opens a file (an "oplock"). Then opening that file waits until the program lets go, and with it one thread of ours.
+- **A stop after the end of the folder.** The sender closes with a reset, and the receiver looks for it before the last rename. Windows tells of a reset only to somebody who reads, and never after the other side has closed the connection
+  properly (R15). So a sender now ends a folder with the end of TLS only, on every system. **Known limit:** an older Weave still closes; if it stops a folder in that last moment, a Windows computer can keep it.
+- **Long paths** in a folder work (over 800 characters tested), at most 32 767. The Explorer itself has trouble with some over 260, and says so when one is opened.
 - **Files and a short break (19f3).** After each sleep all links are closed, also after one second (part 11). *Noticed today, on every system:* somebody sends ten files, the laptop sleeps for a moment; the file on its way
   often arrives, because it has a connection of its own that nobody closes. But the next one finds no link, and **the rest of the ten fails** with "the device is not connected", although the link is back after about 2 s.
   - *How:* before each next file, the sender (`target` in `send.rs`) and the receiver (`receive` in `mod.rs`) wait up to 8 s for the link of the same device. 8, because the first call comes after about 2 s, and because a
@@ -448,7 +465,7 @@ All three programs say in their manifest that they know each screen's scale. The
 |---|---|
 | `mdns`, `clipboard` (with images), `files`, `kvm`, `icon` | yes |
 | `notifications` (of a phone) | list in the window, pop-ups without buttons |
-| `drag` | receiving from a Mac: with 19f2 and 19g2. From Windows: 19j |
+| `drag` | receiving from a Mac: with 19g2. From Windows: 19j |
 | `kvm-portal` | does nothing, as on a Mac |
 
 A build without a feature has none of its code, calls or crates. The switches, the choice for each device and the policy work as they are.
@@ -466,6 +483,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | a daemon that may receive files (19f1) | private 2.0 to 2.5 MB, 10.7 to 13.6 MB with shared pages; 0 ms; the higher values on ARM | private 2,304 KiB, 12,928 KiB with shared pages: the highest of the measurements on x64, where CI looks (2,064 and 11,700 KiB), plus 10 percent, rounded up to the next 128 KiB. Only shell32 knows where Downloads is, and it takes this memory. A daemon with files off does not load it and keeps its 2 MB. The registry would be lighter, but [Microsoft advises against it](https://devblogs.microsoft.com/oldnewthing/20031103-00/?p=41973), and the icon loads shell32 anyway |
 | with the icon, too (19d, measured without `files`) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | 2.29 MB with files, start at login and waking from sleep: these add 84 KB (2,101,248 bytes instead of 2,017,280), rounded up to the next 32 KiB; private 2.4 MB, 13 MB; with the icon off as before |
 | with being driven (19g1) | 2.42 MB: 164 KB more; memory as before. While a device may drive it (tried in a program of our own, because the switch is not there yet; icon off): private 1.6 MB instead of 1.4, 9.4 MB with shared pages instead of 8.3; 0 ms | 2.46 MB: the measured size, rounded up to the next 32 KiB, and one such step more |
+| and with folders (19f2), with everything above | 2.68 MB: 26 KB more (2,680,320 bytes instead of 2,654,720); memory as before | as before, 2,719,744 bytes |
 | Everything | 2.7 to 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with its service (19c2) | 5.94 MB; private 6.9 MB, 25 MB with shared pages; 0 or 16 ms at rest | 6.3 MB; private 8 MB, 28 MB; 35 ms |
@@ -567,6 +585,15 @@ there the start menu lay over the windows of R9 and R10, so "more rights" and "o
 | R11 | 51447308708 | removing once more, each step timed |
 | R12 | 51591548202, 51592071001, 51592343645, 51594634485, 51596215103 | injected input: the table in part 5. The answers are of the server; on ARM the start menu lay over the window again, and the places of the keys and pixels were the same |
 | R13 | 51631106434 | a key that is held while a program with more rights is in front, what tells of that program, of the lock and of a hand here. On ARM the start menu lay over all, so only the lock was seen there |
+
+For 19f2, on 2026-12-24, on Windows Server 2025 and on Windows 11, ARM, with the same answers:
+
+| | Run | What |
+|---|---|---|
+| R14 | 51621182856 | folders that are held, swapped and turned into junctions; links; files of a cloud drive of our own, with its program and without; a shared disk |
+| R15 | 51621474613 | how Windows tells of a reset |
+| R16 | 51625688437 | reading files of a cloud drive in pieces of different size: 25 files each time, eight ways |
+| R17 | 51642378488 | the same with an even and an uneven place in memory: 150 files each time, eight ways, on ARM. Afterwards 4,000 files on both without a failure (51645386753) |
 
 **Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds, a computer without a mouse, ports that are set aside,
 a hook that Windows itself throws out (we took it away ourselves), all of it with a real mouse and keyboard.
