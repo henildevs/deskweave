@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // What the screens are put together from.
-import { Look, Ink, Press, Act, Line, LineKind, File, Problem, Shades, Switch, Tone, Do, Say } from "tokens.slint";
+import { Look, Course, Ink, Press, Act, Line, LineKind, File, Problem, Shades, Switch, Tone, Do, Say } from "tokens.slint";
 
 // Every text. The description is for the tests: the colour, and whether something is missing.
 export component Words inherits Text {
@@ -79,20 +79,21 @@ export component Pointer inherits Path {
 }
 
 export global Pictures {
-    // lib.rs draws it and keeps it, because drawing the curves takes long.
-    pure callback ribbon(shades: Shades, width: int, height: int, x: float, y: float, wide: float, high: float) -> image;
+    // lib.rs draws it and keeps it, because it is worked out point by point.
+    pure callback ribbon(shades: Shades, width: int, height: int, x: float, y: float, wide: float, high: float, runs: Course) -> image;
 }
 
-// The piece of the one picture around `middle-x`, `middle-y` of its world. `scale` is how large one step there is drawn.
+// The piece of the one ribbon around `middle-x`, `middle-y` of its world. `scale` is how large one step there is drawn.
 export component Ribbon inherits Image {
     in property <Shades> shades;
+    in property <Course> runs;
     in property <float> scale;
     in property <float> middle-x;
     in property <float> middle-y;
     property <float> wide: self.width / 1px / scale;
     property <float> high: self.height / 1px / scale;
     image-fit: fill;
-    source: Pictures.ribbon(shades, Math.round(self.width / 1phx), Math.round(self.height / 1phx), middle-x - wide / 2, middle-y - high / 2, wide, high);
+    source: Pictures.ribbon(shades, Math.round(self.width / 1phx), Math.round(self.height / 1phx), middle-x - wide / 2, middle-y - high / 2, wide, high, runs);
 }
 
 // Anything that can be pressed, by mouse and by keyboard. The ring appears only for the keyboard.
