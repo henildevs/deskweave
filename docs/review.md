@@ -29,7 +29,7 @@ The PR is marked ready only when all of the following hold:
   the window with `-p deskweave-ui` (tests with `--profile drawn`), never both in one command (`--workspace`);
 - the CI job `all-checks` is green; it needs every job that runs on a pull request. A skipped job
   already passed with exactly the same files (`scripts/ci_plan.py`);
-- the PR body is complete, as in `.github/pull_request_template.md`: also what was **not** tried, and the numbers of the
+- the PR body is complete, as in `.github/pull_request_template.md`: every item of "Done when" in the plan, what was **not** tried, and the numbers of the
   budget if a program changed. If the plan lists test files of TwinDesk, every case is covered or has a reason why not.
 
 ## 2. Independent review, in parallel

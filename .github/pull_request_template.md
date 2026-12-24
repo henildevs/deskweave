@@ -4,6 +4,8 @@ Closes #
 
 **Why:**
 
+**Done when:** <!-- The list of the plan: "all", or all except which, and why. -->
+
 **Tried:** <!-- What was run, on which system, with the numbers of scripts/budget.sh if a program changed. -->
 
 **Not tried:** <!-- Say it openly. What only a person can try goes here, too. -->

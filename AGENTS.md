@@ -31,7 +31,8 @@ something") instead of deciding.
   `// Derived from TwinDesk (GPL-3.0-only) @ <short sha>: <path>[, <path>]`
   Never remove such a line without a rewrite.
 - Copy no code from other GPL projects, and add no dependency under the GPL.
-- **Learn how mature programs do it.** Before a hard part, somebody who does not write our code reads how others solve it, and
+- **Learn how mature programs do it.** Before a hard part, somebody who does not write our code reads how programs other
+  than TwinDesk solve it, and
   notes the method in our own words, with the project and its licence: no code, no names, no comments, no tables. The author
   gets these notes and not the source. Take the method only if it is better than ours, and light.
 - TwinDesk features the plan does not ask for are out of scope, however easy they look.
@@ -41,8 +42,8 @@ something") instead of deciding.
 Look here before you invent something. If it is already there, use it.
 
 1. **One table, one gate:** a row for each feature in `features.rs`, and `Features::allows` is the only question about rights.
-2. **Rules without the system:** `kvm/crossing.rs`, `receiver.rs`, `drive.rs`, `carry.rs` get the time passed in and call no
-   system, so every computer can test them. What talks to the system stays thin.
+2. **Rules without the system:** `kvm/crossing.rs`, `receiver.rs`, `drive.rs` get the time passed in and call no system, and
+   `carry.rs` asks the system through a trait. So every computer can test them. What talks to the system stays thin.
 3. **An enum of systems, with one that only records**, for tests: `Backend` in `kvm/mod.rs`, `Capture` in `kvm/capture.rs`.
 4. **One task owns the state:** `kvm/service.rs`.
 5. **One way to change rights:** `change_rights` in `app.rs`.
@@ -52,8 +53,8 @@ Look here before you invent something. If it is already there, use it.
 8. **A limit is a named constant**, with its reason beside it.
 9. **A new answer of the daemon is a struct** in `deskweave-core/src/ipc.rs`, like `Status`, and not a loose `json!`.
 
-A new feature touches: `Cargo.toml`, `features.rs`, `packet.rs`, `identity.rs`, `devices.rs`, `daemon.rs`, `lib.rs`, the command,
-the window, `docs/features.md`, `docs/architecture.md` and `CHANGELOG.md`.
+A new feature touches: `Cargo.toml`, `features.rs`, `packet.rs`, `identity.rs`, `devices.rs`, `link.rs`, `daemon.rs`, `lib.rs`, the
+command, the window, the tests, `docs/features.md`, `docs/protocol.md`, `docs/architecture.md` and `CHANGELOG.md`.
 
 ## Hard rules
 
@@ -62,7 +63,7 @@ the window, `docs/features.md`, `docs/architecture.md` and `CHANGELOG.md`.
   does not list. Pin versions exactly as the plan gives them.
 - Do not change interfaces, wire formats, file paths, exit codes or messages the plan specifies.
 - Never weaken, skip or delete a test, a budget in `scripts/budget.sh`, or a CI check to make CI
-  pass. If a budget cannot be met, report the measured number under Questions.
+  pass. If a budget cannot be met, report the measured number under **Different from the plan**.
 - `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass locally
   and in CI. No `#[allow(...)]` without a comment saying why.
 - The window is always a command of its own: the same with `-p deskweave-ui`. Never `--workspace`:
@@ -96,9 +97,9 @@ in the review and may update the plan.
 - PR title: `<NN>: <plan title>`. Body: fill in `.github/pull_request_template.md` fully,
   including `Closes #<issue>`.
 - Commit messages: imperative, one topic each, for example `daemon: add control socket`.
-- Paste the `scripts/budget.sh` output for both platforms into the PR body.
+- If a program changed, put the numbers of `scripts/budget.sh` for each platform into the PR body.
 - CI runs only on pull requests, so open the PR as a **draft** as soon as the branch builds.
-  When all CI jobs are green, fill in the budget report and the checklist, then mark it
+  When all CI jobs are green, fill in the numbers and **Done when**, then mark it
   **ready for review**. The architect reviews only PRs that are ready.
 - If a review asks for changes, push new commits to the same branch, then reply to each review
   comment saying what changed. Do not force-push after review has started. If `main` moved,

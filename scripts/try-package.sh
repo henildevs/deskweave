@@ -116,6 +116,8 @@ for try in 1 2 3; do
   as_root timeout 120 "${install[@]}" "${tools[@]}" > /dev/null && break
   [ "$try" -lt 3 ] || no "three tries of at most 120 s, and still no tools. Our package was installed before"
   sleep 5
+  # A try that was ended while it unpacked leaves dpkg unfinished, and then each later one would fail at once.
+  case "$image" in ubuntu:* | debian:*) as_root timeout 60 dpkg --configure -a > /dev/null || true ;; esac
 done
 
 step "checking the entry in the list of programs"

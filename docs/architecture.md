@@ -210,7 +210,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   Messages of the input crates that can hold typed keys are always left out. `WAYLAND_DEBUG=1` is a
   switch of the Wayland library itself, and it does show typed keys: never set it for `deskweaved`.
 - **Serialisation:** `serde` and `serde_json` only. Config files are JSON.
-- **Errors:** `Refusal` or `Reason` for what a person will read, a plain enum where the code decides by it, `String` only
+- **Errors**, in new code: `Refusal` or `Reason` for what a person will read, a plain enum where the code decides by it, `String` only
   for what goes to the log. No `anyhow` or `thiserror`.
 - Any new dependency must appear in the plan of the task that adds it, with its exact version
   and features.
