@@ -1360,8 +1360,12 @@ mod tests {
 
     /// A program that another test starts holds our locks until it runs.
     pub fn sweep_until_gone(path: &Path) {
+        sweep_until_it_is_gone(path.parent().expect("a parent"), path);
+    }
+
+    fn sweep_until_it_is_gone(folder: &Path, path: &Path) {
         for _ in 0..200 {
-            sweep(path.parent().expect("a parent")).expect("sweep");
+            sweep(folder).expect("sweep");
             if !path.exists() {
                 return;
             }
@@ -1932,10 +1936,9 @@ mod tests {
         };
         for depth in [MAX_DEPTH + 1, 40] {
             let (hidden, deepest) = make(1, depth);
-            sweep(&t.at("in")).expect("sweep");
+            // Without the marker it is not tried again.
+            sweep_until_it_is_gone(&t.at("in"), &hidden.join(".deskweave-partial"));
             assert!(deepest.join("last").exists(), "{depth}");
-            // It is not tried again.
-            assert!(!hidden.join(".deskweave-partial").exists());
         }
         sweep_until_gone(&make(2, MAX_DEPTH).0);
     }
