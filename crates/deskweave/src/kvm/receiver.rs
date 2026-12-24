@@ -87,6 +87,10 @@ pub enum InjectOp {
         axis: ScrollAxis,
         value: f64,
     },
+    /// So it is at the computer with the keyboard. Capitals shall come out as there.
+    CapsLock {
+        on: bool,
+    },
 }
 
 impl InjectOp {

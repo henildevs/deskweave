@@ -517,6 +517,7 @@ impl X11Capture {
                 shift: has(KeyButMask::SHIFT),
                 super_key: has(KeyButMask::MOD4),
                 scroll_lock: false,
+                caps_lock: Some(has(KeyButMask::LOCK)),
             },
         })
     }

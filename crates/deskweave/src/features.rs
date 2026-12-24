@@ -108,7 +108,6 @@ pub(crate) static FEATURES: &[Feature] = &[
         incoming: &[
             packet::TYPE_SHARE,
             packet::TYPE_SHARE_UPDATE,
-            #[cfg(not(windows))] // plan 19f2
             packet::TYPE_FOLDER,
         ],
         outgoing: &[],
@@ -121,11 +120,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         global: false,
         needs: &[],
         incoming: &[],
-        outgoing: &[
-            packet::TYPE_SHARE,
-            #[cfg(not(windows))] // plan 19f2
-            packet::TYPE_FOLDER,
-        ],
+        outgoing: &[packet::TYPE_SHARE, packet::TYPE_FOLDER],
         switch: |c| &mut c.files.send,
     },
     Feature {
@@ -742,10 +737,12 @@ mod tests {
         assert!(!config.clipboard.images && !config.kvm.send && !config.notifications.receive);
         // What is in no feature never passes, and the list for each has only its own types.
         assert!(!f.may_receive(b, "kdeconnect.runcommand") && !f.may_send(b, "kdeconnect.sms"));
-        let mut files = vec![packet::TYPE_PING, share, packet::TYPE_SHARE_UPDATE];
-        if !cfg!(windows) {
-            files.push(packet::TYPE_FOLDER); // no folders there until plan 19f2
-        }
+        let files = [
+            packet::TYPE_PING,
+            share,
+            packet::TYPE_SHARE_UPDATE,
+            packet::TYPE_FOLDER,
+        ];
         assert_eq!(f.capabilities(Some(a)).incoming, files);
         assert_eq!(f.capabilities(Some(a)).outgoing, [packet::TYPE_PING]);
         let nobody = f.capabilities(None);
@@ -937,9 +934,6 @@ mod tests {
             let folder = "deskweave.files.folder";
             outgoing.extend([share, folder]);
             incoming.extend([share, "kdeconnect.share.request.update", folder]);
-            if cfg!(windows) {
-                let _ = (outgoing.pop(), incoming.pop()); // no folders until plan 19f2
-            }
         }
         let drive = [
             "deskweave.kvm.enter",

@@ -75,6 +75,8 @@ pub(super) struct Sending {
     watch: Watch,
     crossing: Crossing,
     locked: bool,
+    /// [`Held::caps_lock`] at the last push.
+    caps_lock: Option<bool>,
     driving: Option<Driving>,
     driven: Option<Driven>,
     /// The session that `driven` was before, and when it ended.
@@ -102,6 +104,7 @@ impl Sending {
             watch: Watch::default(),
             crossing: Crossing::new(CrossModifier::None),
             locked: false,
+            caps_lock: None,
             driving: None,
             driven: None,
             ended: None,
@@ -488,6 +491,7 @@ impl KvmManager {
             return;
         }
         held.scroll_lock = self.sending.locked;
+        self.sending.caps_lock = held.caps_lock;
         #[cfg(feature = "drag")]
         if self.drag_pushes(edge, outward, position, held, now).await {
             return;
@@ -750,8 +754,10 @@ impl KvmManager {
             return Err("the button was let go".into());
         }
         let port = self.lane_port;
-        #[cfg_attr(not(feature = "drag"), expect(unused_mut))]
         let mut body = json!({ "edge": edge.opposite(), "position": position, "lanePort": port });
+        if let Some(on) = self.sending.caps_lock {
+            body["capsLock"] = json!(on);
+        }
         #[cfg(feature = "drag")]
         if let Some((_, files)) = carried {
             body["files"] = json!(files);
@@ -1355,6 +1361,40 @@ mod tests {
             service::run(h.rig.mgr, event_rx, ctl_rx, stop_rx, pointer.clone()),
             user
         );
+    }
+
+    #[tokio::test]
+    async fn caps_lock_is_told_as_it_is_at_the_crossing() {
+        let mut h = Home::new().await;
+        // `None`: a system that does not know it.
+        for caps_lock in [Some(true), None, Some(false)] {
+            h.now += Duration::from_secs(1);
+            for step in 0..4 {
+                let held = Held {
+                    // It is pressed at the edge.
+                    caps_lock: caps_lock.map(|on| on == (step > 1)),
+                    ..Held::default()
+                };
+                let (edge, outward, position) = (Edge::Right, 50.0, Some(0.25));
+                h.captured(Captured::Push {
+                    edge,
+                    outward,
+                    position,
+                    held,
+                })
+                .await;
+                h.now += Duration::from_millis(50);
+            }
+            assert_eq!(h.state(), "driving");
+            let sent = h.rig.sent();
+            assert_eq!(sent[0].0, "enter");
+            assert_eq!(
+                sent[0].1.get("capsLock"),
+                caps_lock.map(Value::from).as_ref()
+            );
+            h.rig.mgr.go_home("test", None).await;
+            h.rig.sent();
+        }
     }
 
     #[tokio::test]
@@ -2710,6 +2750,7 @@ mod tests {
             async fn drag_by(&mut self, outward: f64, position: Option<f64>) {
                 let held = Held {
                     button: true,
+                    caps_lock: Some(true),
                     ..Held::default()
                 };
                 let edge = Edge::Right;
@@ -2749,6 +2790,7 @@ mod tests {
                 let types: Vec<_> = sent.iter().map(|(name, _)| name.as_str()).collect();
                 assert_eq!(types, ["enter"], "nothing of a button");
                 assert_eq!(sent[0].1["files"], 2);
+                assert_eq!(sent[0].1["capsLock"], true);
                 if accepted {
                     let lane = json!({ "route": 1, "lanePort": 0 });
                     drags.home.rig.packet(packet::TYPE_KVM_LANE, lane).await;

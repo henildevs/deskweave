@@ -641,7 +641,6 @@ fn a_transfer_that_is_stopped_leaves_nothing() {
     stopped_transfers_leave_nothing(false);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_folder_that_is_stopped_leaves_nothing() {
     stopped_transfers_leave_nothing(true);
@@ -960,29 +959,42 @@ fn only_partial_files_that_nobody_writes_are_swept() {
         let touch = touch.args(["-h", "-t", "202001010000"]).arg(&link);
         assert!(output(touch).status.success());
     }
-    #[cfg(unix)]
     let left = |name: &str| {
         let folder = downloads.join(name);
         fs::create_dir_all(folder.join("deep")).expect("mkdir");
         make(&format!("{name}/.deskweave-partial"), old);
-        let folder = fs::File::open(folder).expect("open");
+        let mut options = fs::File::options();
+        #[cfg(unix)]
+        let folder = options.read(true).open(folder).expect("open");
+        #[cfg(windows)]
+        let folder = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FOLDER: u32 = 0x0200_0000; // FILE_FLAG_BACKUP_SEMANTICS
+            let options = options.write(true).custom_flags(FOLDER);
+            options.open(folder).expect("open")
+        };
+        #[cfg(unix)]
         let mode = fs::Permissions::from_mode(0o700);
+        #[cfg(unix)]
         folder.set_permissions(mode).expect("chmod");
         folder
     };
-    #[cfg(unix)]
-    {
-        let crashed = left(".deskweave-dddddddddddddddd.part");
-        crashed.set_modified(old).expect("set time");
-        left(".deskweave-eeeeeeeeeeeeeeee.part"); // not a day old
-    }
+    let crashed = left(".deskweave-dddddddddddddddd.part");
+    crashed.set_modified(old).expect("set time");
+    left(".deskweave-eeeeeeeeeeeeeeee.part"); // not a day old
+    // More folders in each other than we ever make. The program lives on, and leaves it alone.
+    let name = ".deskweave-ffffffffffffffff.part";
+    let deeper = left(name);
+    fs::create_dir_all(downloads.join(name).join("d/".repeat(40))).expect("mkdir");
+    deeper.set_modified(old).expect("set time");
+    drop((crashed, deeper));
     let _phone = computer.device(0);
     let kept = [
         ".deskweave-aaaaaaaaaaaaaaaa.part",
         ".deskweave-bbbbbbbbbbbbbbbb.part",
         ".deskweave-cccccccccccccccc.part",
-        #[cfg(unix)]
         ".deskweave-eeeeeeeeeeeeeeee.part",
+        ".deskweave-ffffffffffffffff.part",
         ".deskweave-xyz.part",
         "other.part",
     ];
@@ -1476,9 +1488,9 @@ fn one_wrong_item_stops_the_whole_command() {
     let special = [
         (
             &*folder,
-            "'folder' is a folder, and Weave on Windows cannot take folders",
+            "'folder' is a folder, and Phone cannot take folders",
         ),
-        (r"C:\", "Weave on Windows cannot take folders"),
+        (r"C:\", r"'C:\' is a folder, and Phone cannot take folders"),
         (r"\\.\pipe\nobody", "'nobody': "),
         ("NUL", r"'\\.\NUL': "),
         ("CON", r"'\\.\CON': "),
@@ -1750,7 +1762,6 @@ fn files_behind_a_break_of_the_link_are_sent() {
     }
 }
 
-#[cfg(unix)] // plan 19f2
 #[test]
 fn a_folder_whose_news_was_lost_is_announced_again() {
     let computer = Computer::sending(&[]);
@@ -1768,7 +1779,6 @@ fn a_folder_whose_news_was_lost_is_announced_again() {
     wait_until("the end", || computer.transfer(transfer)["state"] == "done");
 }
 
-#[cfg(unix)] // plan 19f2
 #[test]
 fn a_folder_that_is_announced_again_arrives_once() {
     let computer = Computer::start(&[]);
@@ -2540,7 +2550,6 @@ fn a_firewall_is_not_blamed_for_a_connection_that_came_about() {
     assert!(!silent.contains("firewall"), "{silent}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_folder_arrives_complete_or_not_at_all() {
     let computer = Computer::start(&[SHORT_LIMIT]);
@@ -2658,7 +2667,6 @@ fn a_folder_arrives_complete_or_not_at_all() {
 }
 
 /// The proper end of the receiver means "saved": not one moment before the folder has its name.
-#[cfg(unix)]
 #[test]
 fn a_folder_is_there_before_the_sender_hears_of_it() {
     let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "300")]);
@@ -2675,7 +2683,6 @@ fn a_folder_is_there_before_the_sender_hears_of_it() {
 }
 
 /// What the sender announces can be a lie. The check goes on while the folder comes.
-#[cfg(unix)]
 #[test]
 fn folders_that_would_fill_the_disk_are_refused() {
     let (bytes, files) = ((130_u64 << 20).to_string(), "10500".to_owned());
@@ -2725,7 +2732,6 @@ fn folders_that_would_fill_the_disk_are_refused() {
 }
 
 /// Without a limit for one job this would take a minute, and the answer would have a warning.
-#[cfg(unix)]
 #[test]
 fn a_slow_disk_does_not_hold_up_the_end_of_a_folder() {
     let computer = Computer::sending(&[("DESKWEAVE_DISK_DELAY_MS", "10")]);
@@ -2774,7 +2780,6 @@ fn a_slow_disk_does_not_hold_up_the_end_of_a_folder() {
     assert!(other.shares().is_empty());
 }
 
-#[cfg(unix)]
 impl Computer {
     /// A folder with so many files of 4 KiB in subfolders, and one link.
     fn folder(&self, name: &str, files: usize) -> String {
@@ -2782,7 +2787,6 @@ impl Computer {
     }
 }
 
-#[cfg(unix)]
 fn make_folder(path: &Path, files: usize) -> String {
     fs::create_dir_all(path).expect("mkdir");
     for n in 0..files {
@@ -2794,7 +2798,6 @@ fn make_folder(path: &Path, files: usize) -> String {
     path.to_str().expect("utf-8").to_owned()
 }
 
-#[cfg(unix)]
 #[test]
 fn a_folder_is_one_item_of_a_batch() {
     let computer = Computer::sending(&[]);
@@ -2842,7 +2845,6 @@ fn a_folder_is_one_item_of_a_batch() {
     assert!(!computer.daemon.stderr_text().contains("secret"));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_folder_that_is_broken_off_is_never_complete() {
     let computer = Computer::sending(&[]);
@@ -2875,7 +2877,12 @@ fn a_folder_that_is_broken_off_is_never_complete() {
     zeros.set_len(1000).expect("shrink");
     assert!(stream.is_broken_off());
     let error = computer.wait_for_failure(transfer);
-    assert_eq!(error, "'long/zeros': it became shorter while it was sent");
+    let zeros_at = Path::new("long").join("zeros");
+    let expected = format!(
+        "'{}': it became shorter while it was sent",
+        zeros_at.display()
+    );
+    assert_eq!(error, expected);
     zeros.set_len(LONG).expect("set length");
 
     let (_, mut stream) = start(&other);
@@ -2889,7 +2896,6 @@ fn a_folder_that_is_broken_off_is_never_complete() {
 }
 
 /// 33 folders in each other: the user hears it before anything is sent.
-#[cfg(unix)]
 #[test]
 fn a_folder_that_is_too_big_is_not_sent() {
     let computer = Computer::sending(&[]);
@@ -2904,7 +2910,6 @@ fn a_folder_that_is_too_big_is_not_sent() {
 }
 
 /// It asks again when the turn of the folder comes.
-#[cfg(unix)]
 #[test]
 fn a_device_that_does_not_know_folders_any_more() {
     let computer = Computer::sending(&[]);
@@ -2936,7 +2941,6 @@ fn a_device_that_does_not_know_folders_any_more() {
 
 /// A slow stick there needs longer than the limit of 1.5 s until something more fits into the
 /// connection. More than its buffers hold has to be on the way for that.
-#[cfg(unix)]
 #[test]
 fn a_blocked_folder_may_take_longer_than_a_file() {
     let computer = Computer::sending(&[SHORT_LIMIT, ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "5000")]);
@@ -2980,7 +2984,6 @@ fn a_blocked_folder_may_take_longer_than_a_file() {
 }
 
 /// All of the folder is on the way, and the slow disk there says now and then that it is still busy.
-#[cfg(unix)]
 #[test]
 fn a_device_that_is_still_busy_gets_more_time() {
     let computer = Computer::sending(&[SHORT_LIMIT, ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "4000")]);
@@ -3043,7 +3046,6 @@ fn a_device_that_is_still_busy_gets_more_time() {
 }
 
 /// A folder with so many files of one byte: some seconds of work for the slow disk of the other computer.
-#[cfg(unix)]
 fn many_files(computer: &DaemonGuard, files: usize) -> String {
     let many = computer.tmp.path().join("many");
     fs::create_dir(&many).expect("mkdir");
@@ -3053,7 +3055,6 @@ fn many_files(computer: &DaemonGuard, files: usize) -> String {
     many.display().to_string()
 }
 
-#[cfg(unix)]
 #[test]
 fn a_disk_that_needs_longer_than_the_sender_waits() {
     // Also for 256 files: without a sign of life after half a second it would fail.
@@ -3067,7 +3068,6 @@ fn a_disk_that_needs_longer_than_the_sender_waits() {
 }
 
 /// The sender has sent all of it, also its end, and waits. What is stopped then is not saved.
-#[cfg(unix)]
 #[test]
 fn a_folder_that_is_stopped_after_its_end_leaves_nothing() {
     let [a, b] = two_different_computers(&[], &[("DESKWEAVE_DISK_DELAY_MS", "10")]);
@@ -3101,6 +3101,52 @@ fn a_folder_that_is_stopped_after_its_end_leaves_nothing() {
     }
 }
 
+/// The end is here, and right behind it the sender stops it after all. Only the last look sees that.
+#[cfg(unix)] // Windows forgets what came before a reset, also the end
+#[test]
+fn a_folder_that_is_stopped_together_with_its_end_leaves_nothing() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    phone.announce_folder("Photos", json!({}), -1);
+    let mut stream = phone.accept();
+    // It writes when its buffer of 256 KiB is full, or at the end: so just as much, without the end.
+    let content = some_bytes(256 * 1024 - file("a", b"", 0).len() - 1);
+    let all = [file("a", &content, 0), b"E".to_vec()].concat();
+    stream.write_all(&all).expect("send");
+    stream.flush().expect("send");
+    wait_until("all is on the disk", || {
+        computer.wait_for("running")["bytesDone"] == content.len()
+    });
+    // It sleeps until both are there.
+    let pid = computer.daemon.pid().expect("pid").to_string();
+    let signal = |name: &str| {
+        let sent = output(Command::new("kill").args([name, &pid]));
+        assert!(sent.status.success(), "{sent:?}");
+    };
+    signal("-STOP");
+    wait_until("it sleeps", || {
+        let state = output(Command::new("ps").args(["-o", "state=", "-p", &pid]));
+        state.stdout.trim_ascii_start().starts_with(b"T")
+    });
+    let socket = socket2::SockRef::from(&stream.sock);
+    let reset = socket.set_linger(Some(Duration::ZERO));
+    reset.expect("a reset at the end");
+    stream.conn.send_close_notify();
+    stream.flush().expect("send the end");
+    // A Mac drops a reset that comes before it has confirmed what is ahead of it. A close is confirmed at once.
+    let closed = stream.sock.shutdown(std::net::Shutdown::Write);
+    closed.expect("close");
+    drop(stream);
+    // It has arrived when something later has.
+    let later = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    TcpStream::connect(later.local_addr().expect("an address")).expect("connect");
+    signal("-CONT");
+    let failed = computer.wait_for("failed");
+    let error = failed["error"].as_str().expect("an error");
+    assert!(error.contains("the folder is incomplete after"), "{error}");
+    computer.wait_until_empty();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_that_may_not_be_read_is_named_but_not_in_the_log() {
@@ -3130,7 +3176,6 @@ fn a_folder_that_may_not_be_read_is_named_but_not_in_the_log() {
 /// Each disk needs longer for 256 files than the other side waits, so both have to give a sign of life
 /// before that. And what comes behind a folder does not have to wait for its disk, also not with the next
 /// command.
-#[cfg(unix)]
 #[test]
 fn slow_disks_stop_neither_a_folder_nor_what_is_behind_it() {
     // A file is one step for each disk: 256 of them take 3.3 s. The limits are not shorter, because a busy
@@ -3165,7 +3210,6 @@ fn slow_disks_stop_neither_a_folder_nor_what_is_behind_it() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn files_and_folders_between_two_computers() {
     let [a, b] = two_computers(&[
@@ -3279,28 +3323,6 @@ fn a_folder_needs_little_memory() {
     }
 }
 
-/// Windows cannot do folders yet (plan 19f2), and does not say that it can.
-#[cfg(windows)]
-#[test]
-fn a_folder_is_neither_taken_nor_sent_on_windows() {
-    let computer = Computer::sending(&[]);
-    // As on Linux: it can take folders, but we cannot send them.
-    let mut lists = common::capabilities();
-    lists.incoming.push(packet::TYPE_FOLDER);
-    let phone = computer.device_that_lists(0, lists);
-    for list in ["incomingCapabilities", "outgoingCapabilities"] {
-        let list = phone.peer.listed.body_string_list(list);
-        assert!(list.iter().any(|t| t == packet::TYPE_SHARE), "{list:?}");
-        assert!(!list.iter().any(|t| t == packet::TYPE_FOLDER), "{list:?}");
-    }
-    let listed = computer.daemon.find_device(&phone.peer.id);
-    assert_eq!(listed.expect("listed")["takesFolders"], false);
-    phone.announce_folder("x", json!({}), -1);
-    phone.sync();
-    assert!(phone.is_not_called());
-    assert!(computer.names().is_empty() && computer.transfers().len() == 1); // the text
-}
-
 /// A scanner holds the complete file, and the person cancels meanwhile. The last name shows how it looks.
 #[cfg(windows)]
 #[test]
@@ -3396,6 +3418,21 @@ fn a_real_disk_that_is_small_and_goes_away() {
     phone.announce("nul.JPG", 0);
     wait_until("both", || names() == ["_NUL.jpg", "_nul 2.JPG"]);
     assert!(fs::read(at.join("_NUL.jpg")).expect("read") == content);
+
+    // A folder. And one that is broken off: this disk deletes in the old way.
+    let folder = [folder("a:b"), file("CON", b"1", 0), b"UE".to_vec()].concat();
+    phone.announce_folder("Photos", json!({}), -1);
+    finish(phone.accept(), &folder);
+    wait_until("the folder", || names().contains(&"Photos".to_owned()));
+    assert_eq!(names_in(&at.join("Photos/a_b")), ["_CON"]);
+    phone.announce_folder("Photos", json!({}), -1);
+    let mut stream = phone.accept();
+    stream.write_all(&folder[..folder.len() - 1]).expect("send");
+    stream.flush().expect("send");
+    wait_until("a partial folder", || names().len() == 4);
+    drop(stream);
+    wait_until("nothing is left of it", || names().len() == 3);
+    fs::remove_dir_all(at.join("Photos")).expect("remove");
 
     // 100 MB stay free, so there is no room for this.
     phone.announce("big", 110 << 20);

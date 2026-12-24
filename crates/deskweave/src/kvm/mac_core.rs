@@ -362,6 +362,7 @@ impl Core {
             alt: has(0x8_0000),
             super_key: has(0x10_0000),
             scroll_lock: false,
+            caps_lock: Some(has(0x1_0000)),
         };
         let (dx, dy) = (input.delta.0 as f64, input.delta.1 as f64);
         let edges = match held.button {
@@ -597,7 +598,10 @@ mod tests {
             edge: Edge::Right,
             outward,
             position,
-            held: Held::default(),
+            held: Held {
+                caps_lock: Some(false),
+                ..Held::default()
+            },
         };
         assert_eq!(go(moved(999.0, 250.0, (30, 1))), [push(30.0, Some(0.5))]);
         assert_eq!(go(moved(999.99, 500.0, (4, 1))), [push(4.0, Some(1.0))]);
@@ -625,6 +629,18 @@ mod tests {
             panic!("{told:?}")
         };
         assert!(held.shift && held.control && held.alt && held.super_key && !held.button);
+        assert_eq!(held.caps_lock, Some(false));
+        let with_caps_lock = Input {
+            flags: 0x1_0000,
+            ..moved(999.0, 250.0, (30, 0))
+        };
+        let held = Held {
+            caps_lock: Some(true),
+            ..Held::default()
+        };
+        assert!(
+            matches!(go(with_caps_lock)[..], [Captured::Push { held: told, .. }] if told == held)
+        );
     }
 
     #[test]
@@ -663,6 +679,7 @@ mod tests {
             position: Some(0.5),
             held: Held {
                 button: true,
+                caps_lock: Some(false),
                 ..Held::default()
             },
         };
