@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
+
 use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -1241,6 +1243,10 @@ fn main() -> ExitCode {
 }
 
 /// `Err`: the message is printed already.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a flat list: one arm for each command"
+)]
 fn run() -> Result<ExitCode, ExitCode> {
     let args = std::env::args_os().skip(1).map(|arg| arg.into_string());
     let args: Vec<String> = match args.collect() {

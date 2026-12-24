@@ -3,6 +3,7 @@
 //! not have: what is open, what is working, and what can be taken back.
 // Windows opens a black console for every other kind of program.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 mod answers;
 #[cfg(all(test, any(target_os = "linux", windows)))]
 mod by_hand;
@@ -1359,6 +1360,7 @@ impl Desk {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "a flat list: one arm for each press")]
     fn act(&mut self, act: Act, of: &str) {
         use Step::*;
         let id = opened(&self.open);
@@ -1989,6 +1991,10 @@ impl Desk {
     }
 
     /// What the daemon said, and over it what only this window knows.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "mostly the list of what the bar can say; the first that fits wins"
+    )]
     fn known(&self) -> Known {
         let mut all = self.all.clone();
         let devices = all["devices"]["devices"].as_array_mut();

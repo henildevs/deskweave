@@ -489,6 +489,10 @@ impl X11Backend {
         Ok(Some(reply))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one block for each kind of answer; can be split there"
+    )]
     fn handle_selection_notify(&mut self, ev: SelectionNotifyEvent) -> Option<Change> {
         if ev.requestor != self.window || ev.selection != self.atoms.clipboard {
             return None;
@@ -754,6 +758,10 @@ impl X11Backend {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "first the list of formats, then the content; can be split there"
+    )]
     fn handle_selection_request(&mut self, ev: xproto::SelectionRequestEvent) {
         let property = if ev.property == x11rb::NONE {
             ev.target

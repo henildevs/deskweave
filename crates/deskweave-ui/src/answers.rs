@@ -381,6 +381,10 @@ fn copied(last: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line> 
 }
 
 /// `now`: the seconds since 1970.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a flat list: one answer for each field"
+)]
 pub fn known(all: &Value, now: u64) -> Known {
     let (status, settings, kvm) = (&all["status"], &all["settings"], &all["kvm"]);
     let when = |at: &Value| {
