@@ -232,7 +232,7 @@ impl Capture {
     /// may cross.
     #[cfg(feature = "drag")]
     pub fn take(
-        &self,
+        &mut self,
         files: Result<carry::Files, Reason>,
         device: String,
         is_over: Arc<AtomicBool>,
@@ -255,9 +255,8 @@ impl Capture {
     #[cfg(feature = "drag")]
     pub fn still_held(&self, clicks: u64) -> bool {
         match self {
-            // It does not start after a release.
             #[cfg(target_os = "linux")]
-            Self::Wayland(_) => clicks == 0,
+            Self::Wayland(c) => clicks == 0 && !c.is_let_go(),
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.drags().button() == (true, clicks),
             #[cfg(test)]
@@ -265,7 +264,8 @@ impl Capture {
                 let system = r.system.borrow().clone();
                 system.is_some_and(|system| system.button() == (true, clicks))
             }
-            _ => false,
+            // It has closed, and nobody saw a release.
+            _ => true,
         }
     }
 

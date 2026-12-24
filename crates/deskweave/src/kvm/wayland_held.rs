@@ -54,6 +54,9 @@ const FRESH: Duration = Duration::from_secs(2);
 /// A list of files that is longer is not read. This much and one part more is kept of it.
 pub const MAX_LIST: u32 = 4 * 1024 * 1024;
 
+/// Between two parts of a list that is too long. Else a program that never ends it keeps a core busy.
+const TOO_LONG: Duration = Duration::from_millis(100);
+
 /// How thick a strip is. The pointer is given back 1 pixel inside the edge, and with the largest
 /// scale of GNOME that can be 3 pixels of an X11 window.
 const THICK: i32 = 6;
@@ -240,6 +243,9 @@ async fn read(
             }
             if !is_long || part.value.is_empty() {
                 return Ok(all);
+            }
+            if all.len() >= MAX_LIST as usize {
+                tokio::time::sleep(TOO_LONG).await;
             }
         }
         while !written {
@@ -516,6 +522,8 @@ fn same_client(a: Window, b: Window, mask: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use x11rb::protocol::xproto::PropertyNotifyEvent;
+
     use super::*;
 
     #[test]
@@ -539,6 +547,21 @@ mod tests {
         assert!(!runs(&waits, 0));
         assert!(runs(&waits, 10));
         assert!(runs(&line("03", "@/tmp/.X11-unix/X0"), 0));
+    }
+
+    /// The server tells us of both, and between them there is nothing to read yet.
+    #[test]
+    fn a_part_that_we_took_is_not_the_next_one() {
+        let part = |state, atom: u32| {
+            is_written(&Event::PropertyNotify(PropertyNotifyEvent {
+                state,
+                atom,
+                ..PropertyNotifyEvent::default()
+            }))
+        };
+        assert!(part(Property::NEW_VALUE, 400));
+        assert!(!part(Property::DELETE, 400));
+        assert!(!part(Property::NEW_VALUE, AtomEnum::WM_NAME.into()));
     }
 
     #[test]

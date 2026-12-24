@@ -20,7 +20,7 @@ use crate::features::Reason;
 
 /// For all questions about a drag together, until Escape. A pasteboard was seen that did not answer for
 /// 12 s. This and the next three come from simulated input on one Mac.
-const ASK_WAIT: Duration = Duration::from_millis(300);
+pub const ASK_WAIT: Duration = Duration::from_millis(300);
 /// From Escape until the drag is seen to have ended. It took 0.6 s: the picture slides back first.
 const END_WAIT: Duration = Duration::from_secs(1);
 /// So many looks in a row must find no picture of a drag, 50 ms from the first to the last: right after
@@ -129,37 +129,38 @@ fn ask(system: &dyn System) -> Found {
 
 /// Ends the drag here. `by`: no Escape after that. `is_over`: nobody waits for it any more.
 fn end(system: &dyn System, drag: Drag, by: Instant, is_over: &AtomicBool) -> Result<(), Reason> {
-    let goes_on = || match is_over.load(Ordering::Relaxed) {
-        true => Err(Reason::from("the push has ended")),
-        false => Ok(()),
-    };
     no_modifier(system)?;
     if look(system)? != drag {
         return Err("it is another drag now".into());
     }
-    goes_on()?;
+    if is_over.load(Ordering::Relaxed) {
+        return Err("the push has ended".into());
+    }
     if system.now() > by {
         return Err("the answers came too late".into());
     }
     system.escape(drag.program);
+    // From here on they hear why, unless they let go themselves.
+    let no_end = |text| Err(Reason::new("drag_no_end", text));
     let (by, mut gone) = (system.now() + END_WAIT, 0);
     loop {
         let is_gone = system.picture() == Picture::None;
         gone = if is_gone { gone + 1 } else { 0 };
         // Before the button and the time are looked at: these may take long.
         let sign = (gone == LOOKS).then(|| (no_modifier(system), system.counts()));
-        goes_on()?;
+        if is_over.load(Ordering::Relaxed) {
+            return no_end("the push has ended");
+        }
         if system.button() != (true, drag.clicks) {
             return Err("the button was let go".into());
         }
         if system.now() > by {
-            let text = "the drag did not end here";
-            return Err(Reason::new("drag_no_end", text));
+            return no_end("the drag did not end here");
         }
         if let Some((keys, counts)) = sign {
             return match counts {
                 Some((_, count)) if count == drag.count => keys,
-                _ => Err("something else is dragged now".into()),
+                _ => no_end("something else is dragged now"),
             };
         }
         system.rest(LOOK_EVERY);
@@ -227,7 +228,8 @@ pub type Taking = Pin<Box<dyn Future<Output = Result<Taken, Reason>>>>;
 pub struct Asked {
     pub edge: Edge,
     pub position: Option<f64>,
-    pub device: String,
+    /// Also set by the capture, as soon as the push that asked has ended there. Each question has its own,
+    /// so an answer never counts for a later push.
     is_over: Arc<AtomicBool>,
 }
 
@@ -266,12 +268,7 @@ pub struct Carry {
 
 impl Carry {
     /// The push of a drag is complete. `None`: another question hangs.
-    pub fn ask(
-        &mut self,
-        edge: Edge,
-        position: Option<f64>,
-        device: String,
-    ) -> Option<Arc<AtomicBool>> {
+    pub fn ask(&mut self, edge: Edge, position: Option<f64>) -> Option<Arc<AtomicBool>> {
         if std::mem::replace(&mut self.is_busy, true) {
             return None;
         }
@@ -279,7 +276,6 @@ impl Carry {
         self.state = State::Asked(Asked {
             edge,
             position,
-            device,
             is_over: Arc::clone(&is_over),
         });
         Some(is_over)
@@ -292,7 +288,8 @@ impl Carry {
     /// The pointer moved at `edge`, or away from it without a `position`.
     pub fn moved(&mut self, edge: Edge, position: Option<f64>, is_held: bool) {
         if let State::Asked(asked) = &mut self.state {
-            if !is_held || asked.edge == edge && position.is_none() {
+            let is_over = asked.is_over.load(Ordering::Relaxed);
+            if is_over || !is_held || asked.edge == edge && position.is_none() {
                 self.forget();
             } else if asked.edge == edge {
                 asked.position = position;
@@ -312,7 +309,7 @@ impl Carry {
     pub fn answered(&mut self) -> Option<Asked> {
         self.is_busy = false;
         match std::mem::take(&mut self.state) {
-            State::Asked(asked) => Some(asked),
+            State::Asked(asked) => (!asked.is_over.load(Ordering::Relaxed)).then_some(asked),
             other => {
                 self.state = other;
                 None
@@ -601,7 +598,7 @@ pub mod tests {
             ("drag_keys", |w| {
                 w.then.insert(0, (100, |w| w.flags = 0x10_0000))
             }),
-            ("something else is dragged now", |w| {
+            ("drag_no_end", |w| {
                 w.then.insert(0, (300, |w| w.count += 1));
             }),
             ("drag_no_end", |w| w.then.clear()),
@@ -653,10 +650,18 @@ pub mod tests {
         assert_eq!(carry.input(click(272, false)), Input::Keep);
     }
 
+    impl Carry {
+        fn flag(&mut self) {
+            if let State::Asked(asked) = &self.state {
+                asked.is_over.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
     #[test]
     fn one_question_at_a_time_and_an_old_answer_counts_for_nothing() {
         let mut carry = Carry::default();
-        let ask = |carry: &mut Carry| carry.ask(Edge::Right, Some(0.5), "peer".to_owned());
+        let ask = |carry: &mut Carry| carry.ask(Edge::Right, Some(0.5));
         let is_over = ask(&mut carry).expect("asked");
         assert!(ask(&mut carry).is_none(), "it hangs");
         carry.moved(Edge::Top, None, true);
@@ -670,6 +675,18 @@ pub mod tests {
             |c| c.moved(Edge::Right, Some(0.5), false),
             Carry::looks_anew,
             Carry::forget,
+            // The capture says that the push has ended, and the next one is at the same edge or at another.
+            |c| {
+                c.flag();
+                assert!(c.is_asked());
+                c.moved(Edge::Right, Some(0.5), true);
+                assert!(!c.is_asked(), "this push did not ask");
+            },
+            |c| {
+                c.flag();
+                c.moved(Edge::Top, Some(0.5), true);
+            },
+            Carry::flag,
         ]
         .into_iter()
         .enumerate()

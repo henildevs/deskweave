@@ -1266,6 +1266,7 @@ fn held_5_the_list_of_dragged_files_is_read_to_its_end() {
             conn.sync().expect("sync");
         };
         let limit = if ends { PATIENCE } else { ms(1500) };
+        let begin = Instant::now();
         let (answer, to) = std::thread::scope(|scope| {
             let owner = scope.spawn(|| {
                 let to = request();
@@ -1303,6 +1304,8 @@ fn held_5_the_list_of_dragged_files_is_read_to_its_end() {
                 let answer = answer.expect("a list");
                 if list.len() > max {
                     assert!((max..max + PART).contains(&answer.len()));
+                    // Three parts more, and it takes its time for them.
+                    assert!(begin.elapsed() >= ms(200), "it reads at full speed");
                 } else {
                     assert!(answer == list.as_bytes(), "{} bytes", answer.len());
                 }
