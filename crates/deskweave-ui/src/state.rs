@@ -37,6 +37,8 @@ pub struct Known {
     /// The icon is on, but nothing on this desktop shows it.
     pub no_panel: bool,
     pub paused: bool,
+    /// This computer has no address in a local network, and nobody is connected.
+    pub no_network: bool,
     /// Deskweave does not run, or does not answer.
     pub away: bool,
     /// This computer can control others. If not, nothing speaks of its keys, and "Try it" begins there.
@@ -71,7 +73,7 @@ pub struct Device {
     pub last: String,
     /// The emergency keys ended it, and nothing was turned on again since.
     pub emergency: bool,
-    /// What is wrong with this one, if it is here.
+    /// What is wrong with this one.
     pub problem: Option<Problem>,
     /// The last files that came from it.
     pub received: Vec<Line>,
@@ -366,6 +368,7 @@ impl Known {
                 problem(w::forgotten(&device.name), "", press(w::UNDO, Act::Undo))
             }
             _ if self.paused => problem("", w::IS_OFF, press(w::ON_AGAIN, Act::Resume)),
+            _ if self.no_network => problem("", w::NO_NETWORK, Press::default()),
             _ => Problem::default(),
         }
     }
@@ -472,6 +475,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         kind: device.kind,
         place,
         here,
+        gone: !device.here && !known.paused && !known.away,
         needs_you,
         open,
         pointer: known.pointer == device.id && !known.paused,
@@ -535,10 +539,9 @@ fn one(known: &Known, device: &Device) -> Part {
     }
     if !device.here {
         let presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
-        return Part {
-            presses,
-            ..said(name, w::not_here(&device.last))
-        };
+        let mut part = said(name, w::not_here(&device.last, known.no_network));
+        part.said.problem = device.problem.clone().unwrap_or_default();
+        return Part { presses, ..part };
     }
     let is = |word: &str| device.choices.iter().find(|c| c.0 == word).map(|c| c.1);
     let place = known.place(device);
@@ -1205,6 +1208,12 @@ mod tests {
             assert_eq!(view.right.said.tone, Tone::None);
             assert_eq!(view.right.said.send, Press::default());
             assert_eq!(view.bar.press.act == Act::Resume, paused);
+            // What is turned off is not gone.
+            let is_gone = |id: &str| {
+                let all = view.devices.iter().chain(&view.shelf);
+                all.clone().find(|d| d.id == id).expect("it is shown").gone
+            };
+            assert_eq!((is_gone("mac"), is_gone("old")), (false, !paused));
         }
     }
 

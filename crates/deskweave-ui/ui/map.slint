@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Where the computers stand, all in one size, and below them what has no place.
 import { Look, Device, Tone, Kind, Place, Act, Do, Say, Now, Drag } from "tokens.slint";
-import { Words, Icon, Ribbon, Pointer, Pressable, Button } from "parts.slint";
+import { Words, Icon, Icons, Ribbon, Pointer, Pressable, Button } from "parts.slint";
 
 // A drawn screen: a frame, and in it the piece of the picture that belongs to its place.
 component Glass inherits Rectangle {
@@ -29,6 +29,12 @@ component Glass inherits Rectangle {
         border-radius: root.corner;
         border-width: root.frame;
         border-color: root.device.here ? Look.bezel : Look.metal-dark;
+    }
+    if root.device.gone: Icon {
+        size: Math.max(15px, Math.min(30px, Math.min(root.width, root.height) * 0.4));
+        thick: 2;
+        icon: Icons.no-connection;
+        ink: Look.plain.second;
     }
     if root.device.moving: Rectangle {
         property <bool> small: root.width < 60px;
