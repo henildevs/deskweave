@@ -79,6 +79,8 @@ pub struct PairingMachine {
     verification: Option<String>,
     /// Our request needs our yes too.
     confirm: bool,
+    /// When we asked.
+    asked: i64,
 }
 
 impl PairingMachine {
@@ -91,6 +93,7 @@ impl PairingMachine {
             },
             verification: None,
             confirm: false,
+            asked: 0,
         }
     }
 
@@ -127,6 +130,12 @@ impl PairingMachine {
         if wants_pair {
             match self.state {
                 PairState::Requested if self.confirm => {
+                    // Both asked at once: the earlier request gives the code, so both sides show the same.
+                    if let Some(ts) = timestamp.filter(|&ts| {
+                        ts < self.asked && self.asked.abs_diff(ts) <= MAX_CLOCK_SKEW_SECS as u64
+                    }) {
+                        self.verification = Some(verification_code(our_spki, peer_spki, ts));
+                    }
                     effects.push(PairEffect::StartTimer);
                     self.state = PairState::AcceptedByPeer;
                     effects.push(PairEffect::LogInfo(format!(
@@ -257,7 +266,7 @@ impl PairingMachine {
     ) -> Result<Vec<PairEffect>, BadStateError> {
         match self.state {
             PairState::NotPaired => {
-                self.confirm = confirm;
+                (self.confirm, self.asked) = (confirm, now_secs);
                 let code = verification_code(our_spki, peer_spki, now_secs);
                 self.state = PairState::Requested;
                 self.verification = Some(code);
@@ -429,6 +438,30 @@ mod tests {
             fx.iter()
                 .any(|e| matches!(e, PairEffect::LogInfo(s) if s.contains("paired with")))
         );
+    }
+
+    /// Somebody presses "Connect" on both computers before either has heard the other.
+    #[test]
+    fn who_asks_at_the_same_moment_sees_the_same_code() {
+        let (a, b) = fixture_keys();
+        let skew = MAX_CLOCK_SKEW_SECS;
+        for (later, is_same) in [(0, true), (1, true), (skew, true), (skew + 1, false)] {
+            let (mut first, mut second) = (PairingMachine::new(false), PairingMachine::new(false));
+            let then = NOW + later;
+            first.cmd_pair(NOW, &a, &b, NAME, ID, true).expect("asked");
+            second
+                .cmd_pair(then, &b, &a, NAME, ID, true)
+                .expect("asked");
+            first.on_pair_packet(true, Some(then), then, false, &a, &b, NAME, ID);
+            second.on_pair_packet(true, Some(NOW), then, false, &b, &a, NAME, ID);
+            for side in [&first, &second] {
+                assert_eq!(side.state(), PairState::AcceptedByPeer);
+            }
+            // A time from long ago would give a stranger many codes to choose from.
+            let codes = (first.pending_code(), second.pending_code());
+            assert_eq!(codes.0, Some("2824D91B"));
+            assert_eq!(codes.0 == codes.1, is_same, "{later} s later");
+        }
     }
 
     #[test]

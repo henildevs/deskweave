@@ -115,7 +115,9 @@ compare the code too (`pair` with `"confirm": true` on the control socket), the 
 - Its yes belongs to the device ID and the certificate, not to the link. The link may end and come back, as it does when
   the user allows something there first. Our yes counts without a link too, and only for this certificate. If another
   certificate comes for this ID meanwhile, their yes is void.
-- A second yes, a new request from there, or a new link changes neither the code nor the time.
+- If both sides ask before they have heard each other, each takes the other's request as its yes. The code is then that
+  of the earlier request on both sides, if the two times are at most 30 minutes apart.
+- After that a second yes, a new request from there, or a new link changes neither the code nor the time.
 - Our no, or the end of the time or of the daemon, sends `false`: at once, or when the device links again.
 
 **Who wrongly believes that we are paired** hears `false`. A no of ours can be lost: there is no link, or it is dead and nobody has noticed
