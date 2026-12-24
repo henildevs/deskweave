@@ -435,7 +435,8 @@ impl WaylandCapture {
     }
 
     /// The computer that drives this one is about to send something, so a push here ends. With our own
-    /// portal it waits until home has the input. With the library its first motion or key can get lost, and a key can hang.
+    /// portal it waits until home has the input. With the library its first motion or key can get lost,
+    /// and a key can hang.
     pub async fn injected(&mut self) {
         self.injected = Some(Instant::now());
         if matches!(self.mode, Mode::Pushing(..)) {
