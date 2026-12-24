@@ -43,6 +43,14 @@ pub static TMP: LazyLock<PathBuf> = LazyLock::new(|| match cfg!(windows) {
     false => "/tmp".into(),
 });
 
+/// Never the home folder of whoever runs the tests: received files, the menus of the file managers and the
+/// start at login go below this one. Every daemon of a test needs it.
+pub fn own_home<'a>(cmd: &'a mut Command, home: &Path) -> &'a mut Command {
+    cmd.env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+}
+
 /// How much of a daemon's log a failed test shows.
 const LOG_LINES: usize = 60;
 
@@ -167,10 +175,7 @@ impl DaemonGuard {
             .stdout(Stdio::piped())
             .stderr(log.try_clone().expect("the log twice"));
 
-        // Nor their files: received ones go to a Downloads folder below the test's own home.
-        cmd.env("HOME", tmp.path())
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("XDG_DATA_HOME");
+        own_home(&mut cmd, tmp.path());
         // Never the desktop of whoever runs the tests: its clipboard, its screen, or its session
         // bus, where receiving input opens a permission window.
         cmd.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
