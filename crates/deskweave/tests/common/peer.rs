@@ -129,6 +129,8 @@ impl ClientCertVerifier for AcceptAnyCert {
     }
 }
 
+/// Does not check that the key belongs to the certificate: so a test can show the certificate of
+/// somebody else, with a key of its own.
 #[derive(Debug)]
 pub struct RawCertResolver(pub Arc<CertifiedKey>);
 

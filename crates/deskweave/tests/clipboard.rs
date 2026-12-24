@@ -8,19 +8,17 @@ use std::fs;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::peer::{make_cert_with_cn, raw_server_cfg};
 use common::watcher::Watcher;
 use common::{DaemonGuard, DaemonOptions, output, read_mode, spawn, wait_until};
 use deskweave::packet::{self, Packet};
-use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::{DigitallySignedStruct, Error as TlsError, ServerConfig, SignatureScheme};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -28,122 +26,6 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 
 static CLIP_LOCK: Mutex<()> = Mutex::new(());
-
-#[derive(Debug)]
-struct AcceptAnyCert(Arc<rustls::crypto::CryptoProvider>);
-
-impl ServerCertVerifier for AcceptAnyCert {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, TlsError> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-impl ClientCertVerifier for AcceptAnyCert {
-    fn offer_client_auth(&self) -> bool {
-        true
-    }
-
-    fn client_auth_mandatory(&self) -> bool {
-        true
-    }
-
-    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
-        &[]
-    }
-
-    fn verify_client_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _now: UnixTime,
-    ) -> Result<ClientCertVerified, TlsError> {
-        Ok(ClientCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-fn make_cert_with_cn(cn: &str) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-    let kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).expect("gen key");
-    let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
-    let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, cn);
-    params.distinguished_name = dn;
-    params.is_ca = IsCa::NoCa;
-    let cert = params.self_signed(&kp).expect("self sign");
-    let cert_der = CertificateDer::from_pem_slice(cert.pem().as_bytes()).expect("cert der");
-    let key_der = PrivateKeyDer::from_pem_slice(kp.serialize_pem().as_bytes()).expect("key der");
-    (cert_der, key_der)
-}
 
 fn clipboard_mode() -> Option<String> {
     match std::env::var("DESKWEAVE_TEST_CLIPBOARD").ok() {
@@ -377,17 +259,6 @@ impl RawPeer {
                 .build()
                 .expect("build peer rt");
             rt.block_on(async move {
-                // Architecture section 4.2 mandates rustls with the `ring` provider (no aws-lc-rs).
-                #[allow(deprecated)]
-                let provider = Arc::new(rustls::crypto::ring::default_provider());
-                let verifier = Arc::new(AcceptAnyCert(Arc::clone(&provider)));
-                let server_cfg = ServerConfig::builder_with_provider(provider)
-                    .with_safe_default_protocol_versions()
-                    .expect("tls versions")
-                    .with_client_cert_verifier(verifier)
-                    .with_single_cert(vec![cert], key)
-                    .expect("server cert");
-
                 let mut tcp = TcpStream::connect(addr).await.expect("peer tcp connect");
                 let plain = Packet::connection_identity(&id_owned, &name_owned, None);
                 tcp.write_all(&packet::encode(&plain))
@@ -395,7 +266,7 @@ impl RawPeer {
                     .expect("send plain identity");
                 tcp.flush().await.expect("flush plain");
 
-                let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+                let acceptor = TlsAcceptor::from(raw_server_cfg(cert, key));
                 let Ok(tls) = acceptor.accept(tcp).await else {
                     return;
                 };
