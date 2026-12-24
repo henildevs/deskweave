@@ -4,6 +4,7 @@
 #![cfg(windows)]
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -143,7 +144,10 @@ fn a_daemon_that_hangs_costs_only_the_limit() {
     // More than Windows keeps for a reader that does not come.
     let error = pipe.write_all(&vec![b'x'; 1 << 20]).expect_err("full");
     assert_eq!(error.kind(), ErrorKind::TimedOut);
-    assert!((2 * SHORT..LONG).contains(&start.elapsed()));
+    // Both had to wait. Windows counts in steps of 16 ms, and can end each wait that much too early.
+    let a_little = Duration::from_millis(40);
+    let took = start.elapsed();
+    assert!((2 * SHORT - a_little..LONG).contains(&took), "{took:?}");
 }
 
 #[test]
@@ -175,6 +179,31 @@ fn a_reader_does_not_hold_the_writer_up() {
     for round in 0..100 {
         writeln!(writer, "{round}").expect("write");
         assert_eq!(told.recv_timeout(LONG).expect("read"), round.to_string());
+    }
+}
+
+/// So the window closes: its reader has no limit, and the daemon must learn at once that it is gone.
+#[test]
+fn a_reader_without_a_limit_ends_when_we_hang_up() {
+    let path = name("hang-up");
+    let _daemon = daemon(&path, false);
+    for is_early in [true, false] {
+        let pipe = connect(&path);
+        let mut reader = pipe.try_clone().expect("clone");
+        reader.set_read_timeout(None).expect("limit");
+        if is_early {
+            pipe.shutdown(Shutdown::Both).expect("hang up");
+        }
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || {
+            let ends: Vec<_> = (0..2).map(|_| reader.read(&mut [0; 8])).collect();
+            let _ = tell.send(ends.iter().all(Result::is_err));
+        });
+        if !is_early {
+            assert!(told.recv_timeout(SHORT).is_err(), "nobody hung up");
+            pipe.shutdown(Shutdown::Both).expect("hang up");
+        }
+        assert_eq!(told.recv_timeout(LONG), Ok(true));
     }
 }
 

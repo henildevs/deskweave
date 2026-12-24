@@ -3,6 +3,13 @@ param([Parameter(Mandatory)][string] $Target)
 $ErrorActionPreference = 'Stop'
 $daemon, $command = 'deskweaved', 'deskweave' | ForEach-Object { (Resolve-Path "$Target/$_.exe").Path }
 
+# For any other kind than 2, Windows opens a black console.
+foreach ($file in @($daemon)) {
+    $bytes = [IO.File]::ReadAllBytes($file)
+    $kind = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 0x5c)
+    if ($kind -ne 2) { throw "$file opens a console" }
+}
+
 $folder = (New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) "dwb-$PID")).FullName
 foreach ($name in 'RUNTIME', 'CONFIG', 'DATA') { Set-Item "env:DESKWEAVE_${name}_DIR" "$folder\$name" }
 $env:DESKWEAVE_DISCOVERY_TARGETS = ''

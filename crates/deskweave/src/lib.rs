@@ -48,4 +48,6 @@ pub mod policy;
 pub mod tls;
 pub mod trust;
 #[cfg(windows)]
+pub mod windows_log;
+#[cfg(windows)]
 mod windows_pipe;

@@ -5,11 +5,13 @@
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::net::Shutdown;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
@@ -31,7 +33,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects,
 };
 
 /// How long [`Pipe::connect`] waits while the daemon talks to others.
@@ -81,6 +83,16 @@ pub fn check(ok: i32) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// It stays as it is until somebody changes it.
+fn event() -> io::Result<OwnedHandle> {
+    // SAFETY: Without a name and with the usual rights, an event has no other requirements.
+    let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if event.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(owned(event))
 }
 
 fn owned(handle: HANDLE) -> OwnedHandle {
@@ -181,6 +193,8 @@ pub fn path(runtime_dir: &Path, usual: Option<&Path>) -> io::Result<PathBuf> {
 pub struct Pipe {
     file: File,
     done: OwnedHandle,
+    /// `shutdown` was called, here or on a clone.
+    over: Arc<OwnedHandle>,
     read_limit: Cell<Option<Duration>>,
     write_limit: Cell<Option<Duration>>,
 }
@@ -216,22 +230,19 @@ impl Pipe {
                 "another program has taken the control pipe",
             ));
         }
-        Self::new(file, None, None)
+        Self::new(file, Arc::new(event()?), None, None)
     }
 
     fn new(
         file: File,
+        over: Arc<OwnedHandle>,
         read_limit: Option<Duration>,
         write_limit: Option<Duration>,
     ) -> io::Result<Self> {
-        // SAFETY: Without a name and with the usual rights, an event has no other requirements.
-        let done = unsafe { CreateEventW(null(), 1, 0, null()) };
-        if done.is_null() {
-            return Err(io::Error::last_os_error());
-        }
         Ok(Self {
             file,
-            done: owned(done),
+            done: event()?,
+            over,
             read_limit: read_limit.into(),
             write_limit: write_limit.into(),
         })
@@ -240,7 +251,15 @@ impl Pipe {
     /// For one side that reads and one that writes. Limits set later count for one of them only.
     pub fn try_clone(&self) -> io::Result<Self> {
         let file = self.file.try_clone()?;
-        Self::new(file, self.read_limit.get(), self.write_limit.get())
+        let over = Arc::clone(&self.over);
+        Self::new(file, over, self.read_limit.get(), self.write_limit.get())
+    }
+
+    /// Whoever reads or writes on it, in any thread, stops with an error, now and later. The other side
+    /// sees the end when all clones are gone. There are no halves: it is always `Both`.
+    pub fn shutdown(&self, _: Shutdown) -> io::Result<()> {
+        // SAFETY: The handle is open.
+        check(unsafe { SetEvent(self.over.as_raw_handle()) })
     }
 
     pub fn set_read_timeout(&self, limit: Option<Duration>) -> io::Result<()> {
@@ -275,18 +294,23 @@ impl Pipe {
         let mut length = 0;
         // SAFETY: Both handles are open. Windows uses `state` and the buffer of the caller until the
         // end; so the last call waits for that, which is at once after `CancelIoEx`.
-        let ended = unsafe {
-            if WaitForSingleObject(self.done.as_raw_handle(), limit) != WAIT_OBJECT_0 {
+        let (why, ended) = unsafe {
+            let both = [self.over.as_raw_handle(), self.done.as_raw_handle()];
+            let why = WaitForMultipleObjects(2, both.as_ptr(), 0, limit);
+            if why != WAIT_OBJECT_0 + 1 {
                 CancelIoEx(pipe, &raw const state);
             }
-            check(GetOverlappedResult(
+            let ended = check(GetOverlappedResult(
                 pipe,
                 &raw const state,
                 &raw mut length,
                 1,
-            ))
+            ));
+            (why, ended)
         };
         match ended {
+            // Also if something came: a side that talks on and on would never see the end.
+            _ if why == WAIT_OBJECT_0 => Err(io::ErrorKind::ConnectionAborted.into()),
             Err(e) if e.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => Err(late()),
             ended => ended.map(|()| length as usize),
         }

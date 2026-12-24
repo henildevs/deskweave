@@ -66,7 +66,8 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 |---|---|---|---|---|---|
 | **19a** The core runs | daemon and command find, pair and ping a Linux computer | `deskweave-core/{paths,pipe}.rs`, `control/mod.rs`, `daemon.rs`, `fsutil.rs`, `policy.rs`, `netwatch.rs`, `netif.rs`, `identity.rs`, `discovery.rs`, `mdns.rs`, both programs in `bin/` | named pipe, security descriptor, `RegGetValueW`, `NotifyUnicastIpAddressChange` | 600 | 2.03 MB in all (R6) |
 | **19b** CI and budgets | the shared tests pass there, sizes and memory have limits | `tests/common/`, `scripts/budget.ps1`, `ci.yml`, `ci_plan.py`, `architecture.md` | none | 450 | 0 |
-| **19c** The window | it opens, pairs and changes settings | `deskweave-ui/src/{daemon,chooser,drag,main,words}.rs`, `build.rs`, a manifest | pipe as in 19a, `IFileOpenDialog`, `SHOpenFolderAndSelectItems` | 450 | window 5.7 MB (R6) |
+| **19c1** Programs of Windows | the daemon opens no console and writes a log; icon, name and version | `windows_log.rs`, `deskweave/build.rs`, `packaging/windows.*`, `pipe.rs` (`shutdown`) | `GetFileType`, `SetEvent` | 350 | 21 KB, 16 of them the icon |
+| **19c2** The window | it opens, pairs and changes settings | `deskweave-ui/src/{daemon,chooser,drag,main,words}.rs`, `build.rs`, a manifest | pipe as in 19a, `IFileOpenDialog`, `SHOpenFolderAndSelectItems` | 650 | window 5.7 MB (R6) |
 | **19d** Icon, pop-ups, login | closing the window leaves an icon; it starts at login; logging out ends it cleanly | `windows_thread.rs`, `windows_icon.rs`, `login.rs`, `icon.rs` (its `View` is shared), `features.rs` | `Shell_NotifyIconW`, a hidden window, `RegSetValueExW`, `WM_ENDSESSION` | 550 | 40 KB |
 | **19e** Clipboard | text and pictures both ways, secrets left out | `clipboard/{mod,windows}.rs` | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550 | 150 KB |
 | **19f1** Files | send and receive single files | `files/{disk,name}.rs`, `files/dir_windows.rs` begun | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
@@ -106,7 +107,7 @@ come in layers, so there are more behind them. With about 40 changed lines, a th
 - **Both sides check.** Somebody else could own the name first. The daemon makes the *first* instance, or stops. The command and the window look at the owner of
   the pipe before the first word, and connect so that the other side may not act in their name (`SECURITY_IDENTIFICATION`).
 - **The command and the window** use blocking reads with a time limit. A plain `File` on a pipe has none, so `pipe.rs` wraps an overlapped read and write,
-  about 120 lines, for both. It has no `shutdown`, which `leave()` in the window needs: 19c finds another way.
+  about 120 lines, for both. `shutdown`, which `leave()` in the window needs, is an event that all clones share (19c1).
 
 ### 2. One daemon for each user
 
@@ -215,7 +216,7 @@ All three programs say in their manifest that they know each screen's scale. The
 
 - **Slint draws the same window** with the software renderer: tried on GitHub's machine, looks as on Linux (R6). All three programs share the design; only words change ("beside the clock").
 - Daemon and window are marked as window programs, else a black console opens beside them (seen in R2). The command stays a console program. Without a console the daemon writes its
-  log to `%LOCALAPPDATA%\deskweave\deskweaved.log`, new at each start.
+  log to `%LOCALAPPDATA%\deskweave\deskweaved.log`, new at each start, and again from the top after 4 MB.
 - **Pop-ups** through the icon (`NIF_INFO`): Windows accepted one in 19 ms (R6), without another library. At most 63 and 255 characters, and no buttons. Pop-ups with buttons need an
   entry in the start menu with an ID and a large library: "Later". With the icon off there are none.
 
