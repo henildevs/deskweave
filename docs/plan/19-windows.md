@@ -106,12 +106,13 @@ come in layers, so there are more behind them. With about 40 changed lines, a th
 - **Both sides check.** Somebody else could own the name first. The daemon makes the *first* instance, or stops. The command and the window look at the owner of
   the pipe before the first word, and connect so that the other side may not act in their name (`SECURITY_IDENTIFICATION`).
 - **The command and the window** use blocking reads with a time limit. A plain `File` on a pipe has none, so `pipe.rs` wraps an overlapped read and write,
-  about 120 lines, for both.
+  about 120 lines, for both. It has no `shutdown`, which `leave()` in the window needs: 19c finds another way.
 
 ### 2. One daemon for each user
 
 The first instance of the pipe is the lock: a second daemon gets "access denied" (R1) and ends with code 3, as today. Nothing stale is left after a crash.
 A second person who is logged in has a daemon of their own; port 1716 is taken then, and the next free one is used, as today.
+Started "as administrator" it refuses to run: every ordinary program of the user could tell it what to do.
 
 ### 3. Private files, settings, policy
 
@@ -119,7 +120,7 @@ A second person who is logged in has a daemon of their own; port 1716 is taken t
 - **Rights:** what is made there belongs to the user, the system and the administrators (R2). That fits `0700`. `ensure_private_dir` also sets exactly these three, so
   that a folder chosen by a variable is private, too. Encrypting with the password of the user is not needed: programs of the same user could read it anyway.
 - **Replacing a file** by a rename works, also while it is open (R2). A folder cannot be flushed there (R2), so that step is left out.
-- **Policy:** the registry, `HKLM\SOFTWARE\Policies\Deskweave`, list `Off`. Only administrators can write there, and it is the place their tools know. No check of
+- **Policy:** the registry, `HKLM\SOFTWARE\Policies\deskweave`, list `Off`. Only administrators can write there, and it is the place their tools know. No check of
   owners and rights is needed, as a file would. Something of a wrong kind in it turns everything off, as today.
 - **Ports:** on Windows `SO_REUSEADDR` lets another program take a port over. So the TCP port gets `SO_EXCLUSIVEADDRUSE`. Only the two UDP sockets for
   discovery stay shared; what comes in there is not trusted anyway.
@@ -246,6 +247,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 |---|---|---|
 | Daemon without features | 2.03 MB (R6) | 2.4 MB |
 | with `mdns` | 2.15 MB; ready in 28 to 59 ms; private 1.2 MB, 7.3 MB with shared pages; 1 thread; 0 ms (R5) | private 2 MB, 10 MB with shared pages, 35 ms: Windows counts in steps of 15.6 ms, so this is two of them |
+| the core as it is built (19a), with `mdns`, `notifications`, `icon` | 1.97 MB; private 1.4 to 1.5 MB, 8.1 to 8.6 MB with shared pages after a minute; 0 ms | |
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6) | 0.6 MB |
@@ -307,8 +309,8 @@ By hand only from 19c on, with a double click, and with a list of few steps for 
 | **SignPath may say no** | then it stays unsigned, or the Store |
 | Games and full screen | some read the mouse in their own way or hold it. Scroll Lock keeps the pointer here. Injected places instead of steps may not turn the view in a game |
 | Is the mouse blocked only when an administrator's program is in front, or also when it lies under the pointer? | tried only with both. A try at the start of 19g |
-| How Windows names network adapters (`vEthernet`, virtual ones) | `netif.rs` knows Linux names; 19a adds those it finds |
-| Port 5353 beside Windows' own mDNS | opening it worked (R5); whether both hear every answer is tested in 19a |
+| How Windows names network adapters | `vEthernet (WSL (Hyper-V firewall))` and `vEthernet (nat)` were found, and `netif.rs` leaves both out. Other programs have names of their own |
+| Port 5353 beside Windows' own mDNS | works: Windows heard a Linux computer in each of 15 rounds (19a). But mDNS is sent through one adapter only, the one that Windows picks, by the same code as on Linux and Mac. A computer behind another adapter is found by the broadcasts, which go to all |
 | Dragging from Windows | the plan: our own window at the edge is asked by Windows what is dragged, only then. Whether the drag then ends without dropping has to be tried |
 | The real mouse skips what was tried here | all tries used injected input, as on the Mac |
 | The window can open partly outside a small screen (R6) | 19c places it inside |

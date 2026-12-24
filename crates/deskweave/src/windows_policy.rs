@@ -16,7 +16,8 @@ use windows_sys::Win32::System::Registry::{
 
 use crate::features::Policy;
 
-const KEY: &str = r"SOFTWARE\Policies\Deskweave";
+// Large and small letters are the same there.
+const KEY: &str = r"SOFTWARE\Policies\deskweave";
 const MAX_LEN: usize = 32 * 1024;
 
 pub fn load() -> Policy {
