@@ -30,6 +30,10 @@ use crate::trust::{TrustStore, TrustedDevice, der_to_cert_pem};
 type RawLaneKeys = std::convert::Infallible;
 
 pub const MAX_UNPAIRED_LINKS: usize = 42;
+/// So many new colours of one device count in [`COLOUR_TIME`]. Each is written to the disk, told to the app, and
+/// may change ours. A person who tries all six a few times stays below it.
+const MAX_COLOURS: u8 = 30;
+const COLOUR_TIME: Duration = Duration::from_secs(60);
 
 pub enum LinkMsg {
     /// The link sends it only if the device may get it.
@@ -149,6 +153,8 @@ pub struct DeviceEntry {
     request_ends: Option<Instant>,
     /// Its last request was refused for this.
     clocks_differ: bool,
+    /// Since when its new colours are counted, and how many came. A new link does not start it again.
+    colours: Option<(Instant, u8)>,
 }
 
 impl DeviceEntry {
@@ -246,6 +252,7 @@ impl Registry {
                     outgoing_capabilities: HashSet::new(),
                     request_ends: None,
                     clocks_differ: false,
+                    colours: None,
                 },
             );
         }
@@ -535,6 +542,7 @@ impl Registry {
                 outgoing_capabilities: HashSet::new(),
                 request_ends: None,
                 clocks_differ: false,
+                colours: None,
             });
 
         // Their yes was for the other certificate. Its link is gone, else this one was refused.
@@ -1033,6 +1041,19 @@ impl Registry {
         if device.own_colour.replace(own) == Some(own) {
             return;
         }
+        let Some(entry) = self.devices.get_mut(device_id) else {
+            return;
+        };
+        let now = Instant::now();
+        let counted = entry
+            .colours
+            .filter(|(since, _)| now.duration_since(*since) < COLOUR_TIME);
+        let (since, came) = counted.unwrap_or((now, 0));
+        if came == MAX_COLOURS {
+            debug!("ignoring a colour from {device_id}: too many");
+            return;
+        }
+        entry.colours = Some((since, came + 1));
         if let Err(e) = self.trust.keep(device) {
             warn!("failed to save the colour of {device_id}: {e}");
         }
@@ -1248,6 +1269,31 @@ mod tests {
             self.registry.handle_packet(ID, link_id, packet);
             self.heard() > 0
         }
+    }
+
+    #[test]
+    fn new_colours_are_counted_for_a_minute() {
+        let mut probe = Probe::new(&[]);
+        let link_id = probe.registry.devices[ID].link.as_ref().expect("a link").id;
+        let counts = |probe: &mut Probe, name: &'static str| {
+            let packet = Colour { name, picked: true }.packet();
+            probe.registry.handle_packet(ID, link_id, packet);
+            probe.registry.trust.get(ID).expect("paired").shown_colour() == Some(name)
+        };
+        // The same once more is nothing new.
+        assert!((0..100).all(|_| counts(&mut probe, "sky")));
+        for i in 1..MAX_COLOURS {
+            assert!(
+                counts(&mut probe, ["sky", "plum"][usize::from(i % 2)]),
+                "{i}"
+            );
+        }
+        assert!(!counts(&mut probe, "leaf") && !counts(&mut probe, "coral"));
+        // The minute is over.
+        let entry = probe.registry.devices.get_mut(ID).expect("listed");
+        let (since, _) = entry.colours.expect("counted");
+        entry.colours = Some((since.checked_sub(COLOUR_TIME).expect("a time"), MAX_COLOURS));
+        assert!(counts(&mut probe, "leaf") && counts(&mut probe, "coral"));
     }
 
     /// Every type of every feature, both ways: with all other features it does not pass, and with

@@ -118,6 +118,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
   Everything else is dropped and logged at `debug`; the first such packet of a link is answered with
   `pair: false`.
+- From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
 
 ### 4.5 Fast input lane (computer to computer)
 

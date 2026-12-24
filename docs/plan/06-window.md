@@ -240,7 +240,11 @@ proportions of the screen. Tried: 0.3 % away from the same drawing in SVG, again
   order of pairing, only here. The user can pick another, and what was picked before stays. It counts only as long as the device
   tells none itself.
 - **"This computer"** stands below the name of the one in the middle: words say it, not a colour.
-- **No switch and no policy:** the colour is a part of what a computer is, like its name. Nobody can be harmed by it, and it runs nothing.
+- **No switch and no policy:** the colour is a part of what a computer is, like its name. It runs nothing.
+- **A limit, because each new colour is written to the disk, told to the app, and may change ours:** at most 30 of one device in 60 s
+  count. So a paired device that sends without end, or always takes ours, is heard 30 times in a minute, and changes ours no more often.
+  Whoever picks by hand stays below it. If the last one of an honest computer was over the limit, this app shows an older colour until that
+  computer tells one again after that minute: with its next change, or at the next link. A link within the same minute does not put it right.
 
 | | darkest | dark | light | lightest | side, light | text on it | side, dark | text on it |
 |---|---|---|---|---|---|---|---|---|

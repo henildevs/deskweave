@@ -147,6 +147,7 @@ Accepted only from paired devices.
 - **When:** at the start of a link, after pairing, when it changes, and as the answer to a packet that said something new. What
   was known already gets no answer, so two computers become quiet. The answer is for the one that was not paired yet when
   the first packet came, and dropped it.
+- **At most 30 new colours of one device in 60 s** count, the rest is ignored without an answer. A new link does not start the time again.
 - **A change does not end the link.** The name is different: it is in the identity, so a new one counts from the next start.
 - **The same colour twice:** of two paired computers one gives way, see "Colours" in `docs/plan/06-window.md`.
 

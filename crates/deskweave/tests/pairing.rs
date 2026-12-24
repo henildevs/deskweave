@@ -1136,6 +1136,61 @@ fn a_computer_has_the_same_colour_everywhere_and_no_other_has_it() {
 }
 
 #[test]
+fn a_flood_of_colours_does_little_and_honest_ones_all_arrive() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    pick_colour(&d, "slate");
+    let new = |name: &'static str| deskweave::colour::Colour { name, picked: true }.packet();
+    // Each new colour that counts is answered with ours.
+    let answers = |peer: &RawLinkPeer| {
+        let packets = peer.packets.lock().expect("lock");
+        let ours = packets
+            .iter()
+            .filter(|p| p.packet_type == packet::TYPE_COLOUR);
+        ours.count()
+    };
+    // A ping goes there and one comes back, so all before them has come, too.
+    let ping = |peer: &RawLinkPeer| {
+        let pings = || d.find_device(&peer.id).expect("listed")["pings_received"].as_u64();
+        let before = pings().expect("a number");
+        peer.send(&Packet::ping(None));
+        wait_until("the ping", || pings() == Some(before + 1));
+        let came = || {
+            let packets = peer.packets.lock().expect("lock");
+            let pings = packets
+                .iter()
+                .filter(|p| p.packet_type == packet::TYPE_PING);
+            pings.count()
+        };
+        let before = came();
+        assert!(d.run_cli(&["ping", &peer.id]).status.success());
+        wait_until("our ping", || came() > before);
+    };
+    let shown = |peer: &RawLinkPeer| d.find_device(&peer.id).expect("listed")["colour"].clone();
+
+    // Whoever tries all of them, twice and without a pause, ends with the last one.
+    let honest = RawLinkPeer::connect_and_pair(&d, &"a".repeat(32), "Honest");
+    let tried = [&COLOURS[1..], &COLOURS[1..]].concat();
+    honest.send_together(&tried.iter().map(|name| new(name)).collect::<Vec<_>>());
+    ping(&honest);
+    assert_eq!(answers(&honest), 1 + tried.len());
+    assert_eq!(shown(&honest), COLOURS[5]);
+
+    let mut flood = RawLinkPeer::connect_and_pair(&d, &"b".repeat(32), "Flood");
+    let two = [new("sky"), new("leaf")];
+    flood.send_together(&two.iter().cycle().take(5000).cloned().collect::<Vec<_>>());
+    ping(&flood);
+    assert_eq!(answers(&flood), 1 + 30);
+    // A new link does not count from the start again. It is told ours once.
+    flood.connect_again(&d);
+    flood.send_together(&two);
+    ping(&flood);
+    assert_eq!(answers(&flood), 1);
+    // The others are not slowed down by it.
+    honest.send(&new("coral"));
+    wait_until("the honest one", || shown(&honest) == "coral");
+}
+
+#[test]
 fn the_colour_is_only_for_paired_devices_that_know_it() {
     let d = DaemonGuard::start(DaemonOptions {
         log_filter: Some("debug".to_owned()),
