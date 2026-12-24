@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/test/lazy-features.js
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -117,7 +118,9 @@ fn the_lockfile_has_one_zbus() {
     assert_eq!(contents.matches("name = \"zbus\"\n").count(), 1);
 }
 
-/// See "Direction of the imports" in docs/architecture.md.
+/// See "Direction of the imports" in docs/architecture.md. This test forbids more: no feature imports
+/// another one, except `kvm`, which uses the pop-ups of `notify`. It reads the text of the files, and
+/// does not look into `super::{...}`.
 #[test]
 fn features_import_neither_the_daemon_nor_each_other() {
     const FEATURES: [&str; 6] = ["clipboard", "files", "icon", "kvm", "mdns", "notify"];
@@ -125,14 +128,19 @@ fn features_import_neither_the_daemon_nor_each_other() {
         let entries = fs::read_dir(folder).expect("read a folder");
         entries.map(|e| e.expect("an entry").path()).collect()
     };
-    let mut found = 0;
+    // `windows_icon.rs` and `icon_view.rs` belong to `icon`.
+    fn feature_of(module: &str) -> &str {
+        let module = module.trim_start_matches("windows_");
+        module.trim_end_matches("_view")
+    }
+    let mut found = BTreeSet::new();
     for path in inside(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src")) {
         let name = path.file_stem().and_then(|name| name.to_str());
-        let feature = name.expect("a name").trim_start_matches("windows_");
+        let feature = feature_of(name.expect("a name"));
         if !FEATURES.contains(&feature) {
             continue;
         }
-        found += 1;
+        found.insert(feature.to_owned());
         let mut paths = vec![path.clone()];
         while let Some(path) = paths.pop() {
             if path.is_dir() {
@@ -140,17 +148,24 @@ fn features_import_neither_the_daemon_nor_each_other() {
                 continue;
             }
             let text = fs::read_to_string(&path).expect("read a source file");
-            for import in text.split("crate::").skip(1) {
+            let file = path.display();
+            assert!(
+                !text.contains("crate::{"),
+                "{file}: this test cannot read `use crate::{{...}}`; write one `use crate::...` for each module"
+            );
+            for import in ["crate::", "super::"]
+                .iter()
+                .flat_map(|p| text.split(p).skip(1))
+            {
                 let end = import.find(|c: char| c != '_' && !c.is_alphanumeric());
-                let module = &import[..end.unwrap_or(import.len())];
-                // The pop-ups of `kvm` are the only thing that one feature has from another.
+                let module = feature_of(&import[..end.unwrap_or(import.len())]);
                 let is_fine = module == feature
                     || (feature, module) == ("kvm", "notify")
                     || !FEATURES.contains(&module)
-                        && !["app", "control", "daemon", ""].contains(&module);
-                assert!(is_fine, "{} imports crate::{module}", path.display());
+                        && !["app", "control", "daemon"].contains(&module);
+                assert!(is_fine, "{file}: `{feature}` imports `{module}`");
             }
         }
     }
-    assert!(found >= FEATURES.len(), "only {found} features found");
+    assert_eq!(found, FEATURES.map(str::to_owned).into());
 }
