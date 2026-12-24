@@ -18,10 +18,11 @@ def job(key):
 
 def outdated(entries, began):
     """`entries`: (id, key, time it was stored) of main. Only what this run has replaced: a build that an older run stored
-    late does not count as newer. The `stored-` of ci_plan.py goes with the builds that it promises."""
+    late does not count as newer. The `stored-` of ci_plan.py goes with the first of the builds that it promises, also if this run fails later."""
     mine = [entry for entry in entries if entry[1].startswith(("v0-rust-", "stored-"))]
     new = {job(key) for _, key, stored in mine if stored >= began}
-    return [(number, key) for number, key, stored in mine if stored < began and job(key) in new]
+    return [(number, key) for number, key, stored in mine
+            if stored < began and (job(key) in new or new and key.startswith("stored-"))]
 
 
 def tidy(repo, began):
@@ -52,6 +53,8 @@ def self_test():
     assert gone("2026-12-24T08:30:00Z") == ["1", "8"], gone("2026-12-24T08:30:00Z")
     assert gone("2026-12-24T07:30:00Z") == [], "an older run stored `1` meanwhile"
     assert gone("2026-12-24T09:30:00Z") == [], "a run that stores nothing deletes nothing"
+    failed = [number for number, _ in outdated(entries[:-1], "2026-12-24T08:30:00Z")]
+    assert failed == ["1", "8"], "the run failed before it wrote its own promise"
     print("ok")
 
 
