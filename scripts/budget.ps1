@@ -52,8 +52,9 @@ function Start-Program($name, $port) {
     $process = $processes[$name] = Start-Process $program -PassThru
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $null = $process.Handle # else Windows forgets the exit code
-    # Compared with Zero, because PowerShell takes any handle for true, also that one.
-    while ($Window -and $process.MainWindowHandle -eq [IntPtr]::Zero) {
+    # The title: the window library has an invisible window of its own, without one. And PowerShell takes even an
+    # empty handle for true.
+    while ($Window -and !$process.MainWindowTitle) {
         if ($clock.Elapsed.TotalSeconds -gt 20) { throw 'no window' }
         Start-Sleep -Milliseconds 10
         $process.Refresh()
