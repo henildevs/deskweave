@@ -40,6 +40,9 @@ const IMAGE_SETTLES: Duration = Duration::from_millis(300);
 enum ClipboardCmd {
     Text(String, String),
     Image(String, Vec<u8>),
+    /// The device has lost the right to what it sent.
+    #[cfg(windows)]
+    DropWaiting,
 }
 
 pub struct ClipboardController {
@@ -156,6 +159,23 @@ impl ClipboardController {
         sync.notes.retain(|id, _| gets_images(id));
         if sync.notes.len() != before {
             registry.changes.mark(crate::changes::CLIPBOARD);
+        }
+    }
+
+    /// On Windows what a device sent can wait for seconds, while another program keeps the clipboard open. It goes
+    /// with the right.
+    #[cfg(windows)]
+    pub fn drop_waiting(&self, registry: &Registry) {
+        let current = &self.sync.borrow().current;
+        let right = match current.kind {
+            "image" => features::CLIPBOARD_IMAGES,
+            _ => features::CLIPBOARD,
+        };
+        if let Some(device) = &current.device
+            && !registry.allows(device, right)
+            && let Some(tx) = &*self.cmd_tx.borrow()
+        {
+            let _ = tx.send(ClipboardCmd::DropWaiting);
         }
     }
 
@@ -499,6 +519,12 @@ fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: Cli
         ClipboardCmd::Image(device, png) => {
             backend.set_image(&png);
             sync.borrow_mut().is_from(device, None, Some(&png));
+        }
+        #[cfg(windows)]
+        ClipboardCmd::DropWaiting => {
+            if let ClipboardBackend::Windows(backend) = backend {
+                backend.drop_waiting();
+            }
         }
     }
 }

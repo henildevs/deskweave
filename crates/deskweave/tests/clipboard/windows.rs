@@ -633,14 +633,7 @@ fn a_text_that_waits_does_not_replace_something_newer() {
     // One that was copied here and one from the device: both hold the same at the end.
     let open = test.copies_and_keeps_it_open(&program, "mine");
     test.sends("theirs");
-    let args = || Map::from_iter([("show".to_owned(), json!(true))]);
-    let shown = || {
-        test.daemon
-            .ipc_call("clipboard", args())
-            .result
-            .expect("status")
-    };
-    wait_until("the daemon has it", || shown()["text"] == "theirs");
+    test.shows("theirs");
     drop(open);
     wait_until("the text", || text() == "theirs");
     test.gets_nothing();
@@ -708,6 +701,38 @@ fn copied_by_one_that_answers(items: Vec<(u32, Option<Vec<u8>>)>, function: Opti
     thread::spawn(move || {
         let program = Program::new();
         if let Some(function) = function {
+/// Another device keeps the clipboard on meanwhile.
+#[test]
+fn what_waits_goes_with_the_right_of_its_device() {
+    let Some(mut test) = Test::start("what_waits_goes_with_the_right") else {
+        return;
+    };
+    let addr = SocketAddr::from(([127, 0, 0, 1], test.daemon.tcp_port));
+    let mut other = RawPeer::connect(addr, &"9".repeat(32), "Other");
+    other.pair_with(&test.daemon);
+    let program = Program::new();
+    for right in ["clipboard-images", "clipboard"] {
+        copy(&[(TEXT, &wide(right))]);
+        let sent = other.recv_clipboard(common::WAIT_TIMEOUT);
+        assert_eq!(sent.expect("a copy").body_str("content"), Some(right));
+        let open = program.open();
+        if right == "clipboard" {
+            test.sends_while_it_is_open("from the device");
+        } else {
+            let before = test.tries();
+            let sent = (test.peer).offer_payload("1.png", TINY_PNG.to_vec(), test.ports.0);
+            sent.join().expect("fetched");
+            wait_until("it waits", || test.tries() > before);
+        }
+        test.daemon.choose("deny", &test.peer.id, &[right]);
+        drop(open);
+        // It tries again each second.
+        thread::sleep(Duration::from_millis(1500));
+        assert_eq!(text(), right);
+        test.peer.connect_again(&test.daemon);
+    }
+}
+
             // SAFETY: The window is ours, and the function of a window is always there.
             unsafe { SetWindowLongPtrW(program.0, GWLP_WNDPROC, function) };
         }

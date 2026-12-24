@@ -42,6 +42,8 @@ use crate::windows_library::has_all;
 /// From the daemon: something lies in the slot, or it is the end.
 const LOOK: u32 = WM_APP;
 /// Our only timer.
+/// From the daemon: what still waits for the clipboard must not come any more.
+const FORGET: u32 = WM_APP + 1;
 const TIMER: usize = 1;
 /// The numbers of Windows for text, and for a bitmap with the newest header.
 const TEXT: u32 = 13;
@@ -147,6 +149,12 @@ impl WindowsBackend {
     }
 
     /// In case Windows did not tell of a change.
+    /// Nothing that still waits for the clipboard gets there.
+    pub fn drop_waiting(&self) {
+        self.shared.slot().take();
+        self.shared.post(FORGET);
+    }
+
     pub fn look_again(&self) {
         self.shared.post(WM_CLIPBOARDUPDATE);
     }
@@ -293,6 +301,7 @@ unsafe extern "system" fn on_message(
     match (message, here) {
         (LOOK, Some(here)) => here.take(),
         (WM_CLIPBOARDUPDATE, Some(here)) => here.has_news(),
+        (FORGET, Some(here)) => drop(here.to_write.take()),
         (WM_TIMER, Some(here)) => {
             // SAFETY: It is ours, and would come again and again.
             unsafe { KillTimer(window, TIMER) };
