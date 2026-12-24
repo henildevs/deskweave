@@ -2,7 +2,7 @@
 
 ## 0.1.1
 
-- On a Mac, an update no longer takes the permission "Accessibility" away. **If you come from 0.1.0, allow it one last time:** take Weave out
+- On a Mac, an update should no longer take the permission "Accessibility" away. **If you come from 0.1.0, allow it one last time:** take Weave out
   of that list in System Settings, and turn sharing on again in Weave.
 - A computer whose connection was lost is called more than once, so it is back sooner after sleep.
 

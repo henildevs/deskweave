@@ -184,7 +184,8 @@ jobs:
           if-no-files-found: error
 
   # The only job that gets our certificate, and only on main: GitHub gives what is in `release` to no other branch.
-  # It builds nothing, so no library can read it.
+  # It builds nothing and starts none of our programs, so no library can read it: GitHub's runner keeps a secret in
+  # its memory until the end of the job. `mac-try` starts them, on other machines.
   mac:
     needs: mac-half
     runs-on: macos-26-intel
@@ -192,8 +193,6 @@ jobs:
     permissions:
       contents: read
     environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
-    env:
-      RELEASED: ${{ github.ref == 'refs/heads/main' }}
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
     steps:
@@ -207,11 +206,9 @@ jobs:
         env:
           MAC_CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
           MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
-      # Before the first start: what is tried cannot change what is released.
       - id: sums
         run: (cd image; echo 'sums<<END'; shasum -a 256 -- *; echo END) | tee -a "$GITHUB_OUTPUT"
         shell: bash
-      - run: scripts/try-mac-image.sh image/deskweave-mac-universal.dmg x86_64 arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-mac
@@ -223,7 +220,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26]
+        os: [macos-26-intel, macos-15-intel, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:

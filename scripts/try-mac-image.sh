@@ -63,9 +63,12 @@ apps=("$volume"/*.app)
 flags="adhoc,runtime"
 if [ "${RELEASED:-}" = true ]; then
   flags=runtime
-  codesign --verify --all-architectures \
-    -R='identifier "io.github.henildevs.deskweave" and certificate leaf = H"5cd60947045a067aa69dc7bc87ad398a7801ba70"' "${apps[0]}" ||
-    no "macOS would take this for another app than the last version"
+  fits() { # <the ID> <what has it>
+    codesign --verify -R="identifier \"$1\" and certificate leaf = H\"5cd60947045a067aa69dc7bc87ad398a7801ba70\"" "$2" ||
+      no "macOS would take $1 for another program than in the last version"
+  }
+  fits io.github.henildevs.deskweave "${apps[0]}"
+  fits deskweaved "${apps[0]}/Contents/MacOS/deskweaved" # started at login, macOS may ask for it alone
 fi
 signed() { codesign --verify --deep --strict --all-architectures "$1" || no "the signature is broken"; }
 # Before the start: macOS answers a broken one with a question on the screen, and waits.

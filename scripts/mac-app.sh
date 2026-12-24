@@ -42,7 +42,7 @@ unset MAC_CERTIFICATE MAC_CERTIFICATE_PASSWORD
 if [ -n "$certificate" ]; then
   [ -n "${CI:-}" ] || no "signing with the certificate changes the list of keychains, so only a machine of GitHub does it"
   lock=$(openssl rand -hex 16)
-  (umask 077; base64 --decode <<< "$certificate" > "$tmp/sign.p12")
+  base64 --decode <<< "$certificate" > "$tmp/sign.p12"
   security create-keychain -p "$lock" "$tmp/sign.keychain"
   security unlock-keychain -p "$lock" "$tmp/sign.keychain"
   security import "$tmp/sign.p12" -k "$tmp/sign.keychain" -P "$password" -T /usr/bin/codesign > /dev/null

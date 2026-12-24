@@ -67,7 +67,7 @@ itself has no mark of a download. The page says so under "Build it yourself", af
 ### The permission *Accessibility* after an update
 
 It is needed only on a Mac that shares its mouse and keyboard or is controlled. macOS remembers an app by a sentence in its signature, the "designated
-requirement". Without a certificate ("ad hoc") that sentence fits only this one version, says Apple. So **the permission does not survive an update,**
+requirement". Without a certificate ("ad hoc") that sentence fits only this one version, says Apple. So **up to 0.1.0 the permission does not survive an update,**
 even if the switch may still look on. The page says: take Weave out of the list, then turn the feature on again.
 
 **Since 0.1.1 a release is signed with a free certificate of our own (18a5, issue 107).** Then that sentence says: this ID, and this certificate.
@@ -78,7 +78,7 @@ The price is a secret key. Apple writes "Do not ship apps signed by self-signed 
 could build an app that macOS takes for Weave, on a Mac where Weave has the permission. So:
 
 - The key lies in the environment `release` of the repository, which GitHub opens only for `main`. Only the job `mac` asks for it. That job compiles
-  nothing, and starts none of our programs before the key is gone from it.
+  nothing and starts none of our programs; `mac-try` does that on other machines.
 - The owner keeps a copy outside of GitHub. If the key is lost or stolen: make a new one, change its fingerprint in `scripts/try-mac-image.sh`, and
   tell people in `CHANGELOG.md` that they have to allow Weave once more.
 - It is valid until 2046. Builds of pull requests and those made at home stay "ad hoc".
@@ -111,8 +111,8 @@ published by itself:** a person presses "Publish release", after the owner's yes
 | `linux` | builds without a cache, packs, and does the same once more with a higher version, for trying the update | `contents: read` |
 | `linux-try` | tries the packages in seven systems, at the same time | `contents: read` |
 | `mac-half` | builds without a cache, for each kind of Mac on an Intel Mac of its own, at the same time | `contents: read` |
-| `mac` | makes the disk image from both halves, and tries it on macOS 26 | `contents: read` |
-| `mac-try` | tries the same image on macOS 15 (Intel) and on Apple silicon | `contents: read` |
+| `mac` | makes the disk image from both halves, and signs it. Starts none of our programs | `contents: read` |
+| `mac-try` | tries the same image on macOS 26 and 15 (Intel) and on Apple silicon | `contents: read` |
 | `draft` | checks that the files are the ones that were tried, states their origin, makes a draft, adds all files and looks at them | `contents: write`, `id-token: write`, `attestations: write` |
 
 - **What stops it:** any red job, or a file over its limit. A job that found no free Mac is started again alone.
@@ -283,7 +283,7 @@ and 13, Fedora 45, openSUSE Leap 16 and Tumbleweed. In all of them it installed 
 daemon and the old window survive an update, a second window does not open beside the old one, and removing ends both. The firewall rules were read in
 the packages `ufw`, `gufw` and `firewalld`.
 
-**Only read:** what a Mac shows on 13 and 14, and after the password; that a certificate of our own keeps *Accessibility*; what a double click on a package does on each system. **Not
+**Only read:** what a Mac shows on 13 and 14, and after the password; that a certificate of our own keeps *Accessibility* in the settings of a real Mac; what a double click on a package does on each system. **Not
 looked at:** whether "Weave" is somebody's trademark.
 
 **Sources**
