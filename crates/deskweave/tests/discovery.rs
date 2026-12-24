@@ -309,7 +309,11 @@ fn a_kde_connect_that_cannot_be_called_is_asked_only_a_few_times() {
         count
     };
     // Windows tries a closed port for 2 s before it gives up.
-    let time = if cfg!(windows) { 20_000 } else { 7000 };
+    let (time, once) = if cfg!(windows) {
+        (20_000, 20_000)
+    } else {
+        (7000, 3000)
+    };
     assert_eq!(asked(time, usize::MAX), PAIR_FAIL_LIMIT);
 
     // The daemon takes one call in 500 ms, and may have just tried one itself.
@@ -318,7 +322,7 @@ fn a_kde_connect_that_cannot_be_called_is_asked_only_a_few_times() {
         RawLinkPeer::try_connect(&pair.daemon, &pair.id, "Peer", common::capabilities(), own)
     }));
     wait_until("the end of the link", || pair.log_has("disconnected"));
-    assert!(asked(3000, 1) > 0, "it could be reached meanwhile");
+    assert!(asked(once, 1) > 0, "it could be reached meanwhile");
 }
 
 /// A port where every call is handled by `handle`, in a thread of its own.

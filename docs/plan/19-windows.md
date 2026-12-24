@@ -310,7 +310,7 @@ By hand only from 19c on, with a double click, and with a list of few steps for 
 | Games and full screen | some read the mouse in their own way or hold it. Scroll Lock keeps the pointer here. Injected places instead of steps may not turn the view in a game |
 | Is the mouse blocked only when an administrator's program is in front, or also when it lies under the pointer? | tried only with both. A try at the start of 19g |
 | How Windows names network adapters | `vEthernet (WSL (Hyper-V firewall))` and `vEthernet (nat)` were found, and `netif.rs` leaves both out. Other programs have names of their own |
-| Port 5353 beside Windows' own mDNS | works: Windows heard a Linux computer in each of 15 rounds (19a). But mDNS is sent through one adapter only, the one that Windows picks, by the same code as on Linux and Mac. A computer behind another adapter is found by the broadcasts, which go to all |
+| Port 5353 beside Windows' own mDNS | works: Windows heard a Linux computer in each of 17 rounds (19a). But mDNS is sent through one adapter only, the one that Windows picks, by the same code as on Linux and Mac. A computer behind another adapter is found by the broadcasts, which go to all |
 | Dragging from Windows | the plan: our own window at the edge is asked by Windows what is dragged, only then. Whether the drag then ends without dropping has to be tried |
 | The real mouse skips what was tried here | all tries used injected input, as on the Mac |
 | The window can open partly outside a small screen (R6) | 19c places it inside |
