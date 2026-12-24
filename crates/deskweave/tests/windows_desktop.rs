@@ -547,7 +547,7 @@ fn the_icon_has_the_colour_that_can_be_read_on_the_panel() {
     daemon.wait_for_log("the colours of the icon: [fff3f3f3");
     assert!(Theme::set(Some(true)));
     // Windows says this to all windows when the user changes it in the settings.
-    post(hidden(&daemon), WM_SETTINGCHANGE, 0, 0);
+    ask(hidden(&daemon), WM_SETTINGCHANGE, 0);
     daemon.wait_for_log("the colours of the icon: [ff1b1b1b");
     assert_eq!(is_shown(&daemon), Some(true));
 }
