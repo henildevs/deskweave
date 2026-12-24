@@ -491,7 +491,7 @@ def page(steps, merged, entries, releases, now):
         *fold("<b>Can I trust these numbers?</b>",
               f"- **Nobody types them in.** A script reads them from the logs of our checks and from GitHub. See for yourself: {', '.join(logs) or 'no logs yet'} (needs a GitHub account).",
               "- **On your computer they can differ.** We measure on fresh computers at GitHub. The Mac there has an Intel chip.",
-              "- **The Mac download takes about twice as much.** It holds two versions, for Intel and for Apple chips. We measure one.",
+              "- **On a Mac the installed app takes about twice as much.** It holds two versions, for Intel and for Apple chips. We measure one.",
               "- **Do not compare the memory of two systems.** Each counts it in its own way. With the app open, two measurements are added, and what both parts share counts twice.",
               "- **Small print of the measurements.** 0 ms means less than one step of the clock, on Linux 10 ms. \"Own memory\" leaves out the program file and what is shared with others. On Windows, \"Files on\" and \"Clipboard on\" are measured without the icon. In the charts each change takes the same width; under \"Every measurement\" it is real time.",
               "- **Tests cannot replace people.** Real mice, screens and networks are tried by hand.",
