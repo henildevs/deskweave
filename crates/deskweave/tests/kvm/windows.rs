@@ -461,8 +461,8 @@ fn programs_get_the_buttons_and_the_wheel() {
         "wheel -1",
     ]);
 
-    // What is left of a turn, 0.9 units here, does not go over to the next session.
-    let part = json!({"axis": "vertical", "value": 0.3});
+    // What is left of a turn does not go over to the next session: 0.2 units from above, and 0.6 each time here.
+    let part = json!({"axis": "vertical", "value": 0.2});
     driver.event("scrollSmooth", part.clone());
     driver.say(packet::TYPE_KVM_LEAVE, json!({}));
     driver.enter_window();
