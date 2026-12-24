@@ -68,6 +68,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19b** CI and budgets | the shared tests pass there, sizes and memory have limits | `tests/common/`, `scripts/budget.ps1`, `ci.yml`, `ci_plan.py`, `architecture.md` | none | 450 | 0 |
 | **19c1** Programs of Windows | the daemon opens no console and writes a log; icon, name and version | `windows_log.rs`, `deskweave/build.rs`, `packaging/windows.*`, `pipe.rs` (`shutdown`) | `GetFileType`, `SetEvent` | 350 | 21 KB, 16 of them the icon |
 | **19c2** The window | it opens, pairs and changes settings | `deskweave-ui/src/{daemon,chooser,drag,main,words}.rs`, `build.rs`, a manifest | pipe as in 19a, `IFileOpenDialog`, `SHOpenFolderAndSelectItems` | 650 | window 5.7 MB (R6) |
+| **19d1** One menu for two systems | nothing new | `icon_view.rs` (out of `icon.rs`), `tray.rs` | none | 60 | 0 |
 | **19d** Icon, pop-ups, login | closing the window leaves an icon; it starts at login; logging out ends it cleanly | `windows_thread.rs`, `windows_icon.rs`, `login.rs`, `icon.rs` (its `View` is shared), `features.rs` | `Shell_NotifyIconW`, a hidden window, `RegSetValueExW`, `WM_ENDSESSION` | 550 | 40 KB |
 | **19e** Clipboard | text and pictures both ways, secrets left out | `clipboard/{mod,windows}.rs` | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550 | 150 KB |
 | **19f1** Files | send and receive single files | `files/{disk,name}.rs`, `files/dir_windows.rs` begun | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
