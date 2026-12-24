@@ -159,7 +159,7 @@ sway, and Hyprland, which goes through its own portal or the layer shell, as the
 |---|---|---|
 | Today | 5,611,560 | 155,608 |
 | **Part 1, the strip** | **5,625,872** | **141,296** |
-| **Part 2, own portal on GNOME, library for all others** | **5,371,600**; the same day without it 5,295,456, as `ring` alone is built for speed now | **404,192** |
+| **Part 2, own portal on GNOME, library for all others** | **5,371,728**; the same day without it 5,295,456, as `ring` alone is built for speed now | **395,440** |
 | Later, when KDE has been tried with our own part and the library's portal part goes | about 5,030,000, calculated | 735,000 |
 | At the end of #59, own layer shell too | about 5,110,000, calculated | 655,000 |
 
@@ -232,7 +232,7 @@ With the library (all of part 1, and later all but GNOME) it stays as today.
 | What happens | Then |
 |---|---|
 | The desktop ends or restarts | the input socket ends: home. The capture stops with its reason. Starting it again asks, except with a token |
-| The portal dies while driving | **the input does not come home by itself.** Its name goes from the bus: we drop the socket (home after 59 ms on 50). GNOME 46 needs more: we end the session at the part of GNOME (`org.freedesktop.impl.portal.Session.Close`), then it is home, after 54 ms |
+| The portal dies while driving | **the input does not come home by itself.** Its name goes from the bus: we drop the socket (home after 35 to 56 ms on 50). GNOME 46 needs more: we end the session at the part of GNOME (`org.freedesktop.impl.portal.Session.Close`), then it is home, after 59 to 66 ms (48: 51 ms) |
 | **The portal hangs while driving** | nothing tells us, and it does not matter until we need it. `Release` then has no answer after 1 s: the same as a dead portal, socket dropped and session ended. The input was home after 1.2 s on GNOME 49 and 50, and after 2.2 s on 46 and 48, which wait for the end of the session |
 | The part of GNOME dies while driving | home after 50 to 57 ms, by the desktop |
 | **The part of GNOME hangs** | the portal answers `Release` all the same, so the answer counts for nothing: the input is home when GNOME stops sending it to us. If it does not within 1 s, the socket is dropped. On GNOME 49 and 50 that ends it: home after 1.0 s. **On 46 and 48 it does not, and the mouse does not come back by itself**, as with the library. GNOME's own keys (Super+Shift+Escape) bring it back in 25 ms, so a pop-up and the reason say that. Ending that program would do it, too, but it is not ours |
@@ -300,7 +300,7 @@ is answered with "held", the pointer gets in later, and the next touch crosses, 
 
 | | Today | Part 1 | With part 2 |
 |---|---|---|---|
-| `deskweaved`, limit 5,767,168 | 5,611,560 | 5,625,872 | 5,371,600, see "The way" |
+| `deskweaved`, limit 5,767,168 | 5,611,560 | 5,625,872 | 5,371,728, see "The way" |
 | At rest: threads, wake-ups in 10 s | 1, 0 | 1, 0 | 1, 0 |
 | At rest: memory of its own | 844 to 908 KB | the same | 860 to 936 KB. The library, tried beside it: 948 KB |
 | The bare pointer crosses | 0.19 s | 0.19 s | 0.19 s |
@@ -314,7 +314,7 @@ At rest there is no strip and no connection to the X server. Switched off: no se
 | Part 1, pure: the strips of two unequal screens at each edge, and that the old place of the pointer is near none of them; the versions; the strip answers until the button is let go; it goes after the last push and with the capture; a strip that never works does not close the edge for ever, and one release brings it back, once; it answers only for its own edge, and goes with XWayland | `cargo test`, every pull request |
 | Part 1, on a private X server (Xvfb): at each edge the pointer gets in without a button, not with one, and does when it is let go. "Not" is known after two round trips to the server, not after a time. An unknown and an untried desktop get no strip. Whoever gives up takes it away. After GNOME refuses `XdndSelection` there is a strip. What an X11 program holds at the edge does not move. An X11 window at the old place of the pointer changes nothing | every pull request that touches the daemon |
 | **A real GNOME Shell**, `scripts/gnome-desktop-test.sh`: the bare pointer crosses; a window, marked text, a scroll bar and dragged text stay at home and are let go | a CI job, if `kvm` or the script changes: GNOME 46, about 2 minutes, of them 30 s for the test itself. With today's code it fails, as it should |
-| Part 2, a **pretended portal**: the test plays the bus, GNOME Shell and the portal, with a pair of sockets as the input. Late, hung, dead, refused, closed; `Deactivated` and new screens before and after `Release`; `next()` polled once and dropped at every step: the same calls in the same order, none twice; which barrier is which edge; the place in `Release`; "activated" and events in both orders; a release that is read with the giving back; a stranger on the bus. each input event, and each of the four edges, as they were sent; GNOME's part that stands still or has only just started. 56 planted faults, all noticed | `cargo test`, every pull request |
+| Part 2, a **pretended portal**: the test plays the bus, GNOME Shell and the portal, with a pair of sockets as the input. Late, hung, dead, refused, closed; `Deactivated` and new screens before and after `Release`; `next()` polled once and dropped at every step: the same calls in the same order, none twice; which barrier is which edge; the place in `Release`; "activated" and events in both orders; a release that is read with the giving back; a stranger on the bus. each input event, and each of the four edges, as they were sent; GNOME's part that stands still or has only just started. 60 planted faults, all noticed | `cargo test`, every pull request |
 | All kinds of drags, scales, two screens, top bar, dock, GNOME 46 to 51, 10 rounds each | by hand, on the branch `try/own-capture` of the fork, about 15 minutes for each version side by side. For every part of this plan |
 | A real mouse, a touchpad, a locked and a suspended computer | by hand, from the window |
 
@@ -362,5 +362,5 @@ Each is a pull request of its own, and useful alone. Lines without tests.
   is, scales, unequal screens, unusual places, GNOME 47 to 49), 51412137802 (hot corner), 51416519346 and 51418994728 (letting go and going away, a daemon that stands still), 51420810471
   and 51422114311 (part 1 with the quicker `Repair`: 46 whole, 50 until its time was over, 100 rounds; the short test 10 times each), 51396885943 (at rest),
   51434876955 and 51437662898 (after the review: a hidden cursor before and after the repair; 46 and 50 whole, and the check `gnome`),
-  and 51464939811, 51466623053 and 51468690260 (part 2 after the review: its questions, the part of GNOME that hangs, the emergency keys, each edge, 47, and the drags)
+  and 51464939811, 51466623053, 51468690260 and 51472691938 (part 2 after the review: its questions, the part of GNOME that hangs, the emergency keys, each edge, 47, and the drags)
 - 04b ("A button held at home"), 07c ("GNOME"), issue #59

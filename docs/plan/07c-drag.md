@@ -251,7 +251,7 @@ Built, about 600 lines without tests. The offer, the checks, carrying, the drop 
 - After the drag has ended the pointer must get to the edge within 500 ms. A hand that stops there gets the pop-up: the files stayed here.
 - Not on GNOME 47: our own capture is not used there (04e).
 
-**The proof, on GNOME Shell 46.0 and 50.1 without a screen** (run 51463417719 of `try/gnome-drag`, simulated input, with the question of
+**The proof, on GNOME Shell 46.0 and 50.1 without a screen** (run 51470118586 of `try/gnome-drag`, simulated input, with the question of
 the portal answered). The numbers are for each of the two:
 
 | What | Crossed | Files there |
@@ -261,7 +261,7 @@ the portal answered). The numbers are for each of the two:
 | The same with 125 and 250 pixels per second | 0 of 10: the drag had ended, but the edge was too far for 500 ms | none |
 | A text, a window, 20 each | 0 | none |
 | A file whose program hangs, 20 | 0. It stays an ordinary drag | none |
-| The button let go 560 to 770 ms after the push began (it crosses at about 750), 66 | from 650 ms on the pointer goes over | only from 750 ms on: at 750 3 of 3 on 46 and 2 of 3 on 50, then all |
+| The button let go 560 to 770 ms after the push began (it crosses at about 750), 66 | from 650 ms on the pointer goes over | only from 750 ms on: at 750 3 of 3 on 46 and 1 of 3 on 50, then all. A click over there does not send them later |
 | Nothing dragged, 20 | 20, after 191 ms, with and without `drag` allowed | |
 
 In all of them no original was moved or gone, nothing was dropped at home, and the next click at home was an ordinary one. No Escape came to

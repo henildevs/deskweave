@@ -159,7 +159,9 @@ async fn ask(
         dbus::send(bus, message).await?;
         loop {
             let reply = read(bus).await?;
-            if to.as_ref().is_some_and(|to| !is_from(&reply, to)) {
+            // The bus itself answers for a program that is gone.
+            let from_it = |to| is_from(&reply, to) || is_from(&reply, BUS_NAME);
+            if to.as_deref().is_some_and(|to| !from_it(to)) {
                 continue;
             }
             let header = reply.header();
@@ -706,6 +708,8 @@ pub(super) mod tests {
         barrier: u32,
         /// Another program answers all that concerns the portal, and is quicker.
         stranger: bool,
+        /// The portal is gone, so the bus answers for it.
+        dead: bool,
     }
 
     /// The bus, GNOME Shell and the portal, played by the test.
@@ -804,6 +808,8 @@ pub(super) mod tests {
                         && [("GNOME: ", "Get"), ("", "CreateSession")].contains(&(gnome, &name));
                 (world.silent == name, refuses, world.code)
             };
+            let dead = self.world.borrow().dead && to.as_deref() == Some(THEM);
+            let refuses = refuses || dead;
             if silent {
                 return;
             }
@@ -812,7 +818,7 @@ pub(super) mod tests {
                 let error = error.sender(":1.9").expect("sender").build(&());
                 self.bus.send(&error.expect("error")).await.expect("send");
             }
-            let from = if to.as_deref() == Some(BUS_NAME) {
+            let from = if dead || to.as_deref() == Some(BUS_NAME) {
                 BUS_NAME
             } else {
                 THEM
@@ -1062,6 +1068,7 @@ pub(super) mod tests {
             stuck: false,
             barrier: 1,
             stranger: false,
+            dead: false,
         };
         change(&mut world);
         let desk = Desk {
@@ -1094,7 +1101,7 @@ pub(super) mod tests {
         (desk, portal)
     }
 
-    async fn takes(desk: &Desk, portal: &mut Portal, id: u32) {
+    pub async fn takes(desk: &Desk, portal: &mut Portal, id: u32) {
         desk.says("Activated", id, (1920.0, 300.0)).await;
         assert_eq!(soon(portal.next()).await, Ok(Told::Begin(Edge::Right)));
         desk.sends(Some(id), &[motion(4.0)]);
@@ -1229,6 +1236,21 @@ pub(super) mod tests {
                 desk.asked("Close", 1).await;
                 desk.asked("GNOME: Close", 1).await;
             }
+        });
+    }
+
+    #[test]
+    fn a_portal_that_is_gone_is_not_waited_for() {
+        try_all(async {
+            let (_desk, portal) = desk("46.0", |w| w.dead = true).await;
+            assert_ne!(portal.err().expect("gone").text, SILENT);
+
+            let (desk, portal) = ready("46.0").await;
+            desk.world.borrow_mut().dead = true;
+            let start = Instant::now();
+            soon(portal.close()).await;
+            assert!(start.elapsed() < RELEASE);
+            desk.asked("GNOME: Close", 1).await;
         });
     }
 
