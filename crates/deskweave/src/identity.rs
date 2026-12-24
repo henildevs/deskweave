@@ -17,7 +17,9 @@ use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
+use crate::colour::Colour;
 use crate::{fsutil, packet, tls};
 
 pub const DEVICE_TYPE: &str = "desktop";
@@ -120,6 +122,7 @@ pub struct Config {
     pub name: String,
     /// One of [`LOOKS`], for the window.
     pub look: String,
+    pub colour: Colour,
     /// Everything is off for now.
     pub paused: bool,
     pub announce_to: Vec<String>,
@@ -138,6 +141,7 @@ impl Default for Config {
         Self {
             name: String::new(),
             look: LOOKS[0].to_owned(),
+            colour: Colour::first(""),
             paused: false,
             announce_to: Vec::new(),
             mdns: true,
@@ -187,6 +191,8 @@ struct ConfigFile {
     #[serde(rename = "deviceName")]
     device_name: Option<String>,
     look: Option<String>,
+    #[serde(default)]
+    colour: Value,
     #[serde(default)]
     paused: bool,
     #[serde(rename = "announceTo", default)]
@@ -298,11 +304,13 @@ fn default_device_name() -> String {
     }
 }
 
-fn load_or_create_config(config_dir: &Path) -> Result<Config, IdentityError> {
+fn load_or_create_config(config_dir: &Path, device_id: &str) -> Result<Config, IdentityError> {
+    let colour = Colour::first(device_id);
     let cfg_path = config_dir.join("config.json");
     if !cfg_path.exists() {
         let config = Config {
             name: default_device_name(),
+            colour,
             ..Config::default()
         };
         save_section(config_dir, &config, "deviceName")?;
@@ -312,6 +320,7 @@ fn load_or_create_config(config_dir: &Path) -> Result<Config, IdentityError> {
     // A mistake in the file must not end a pause.
     let unread = |paused| Config {
         name: default_device_name(),
+        colour,
         paused,
         unread: Some(cfg_path.clone()),
         ..Config::default()
@@ -347,6 +356,9 @@ fn load_or_create_config(config_dir: &Path) -> Result<Config, IdentityError> {
             .map(packet::sanitize_name)
             .unwrap_or_default(),
         look: look.unwrap_or_else(|| LOOKS[0].to_owned()),
+        colour: (parsed.colour.as_object())
+            .and_then(Colour::read)
+            .unwrap_or(colour),
         paused: parsed.paused,
         announce_to: parsed.announce_to,
         mdns: parsed.mdns,
@@ -396,6 +408,7 @@ pub fn save_section(
     let value = match section {
         "deviceName" => serde_json::json!(config.name),
         "look" => serde_json::json!(config.look),
+        "colour" => config.colour.json().into(),
         "paused" => serde_json::json!(config.paused),
         "mdns" => serde_json::json!(config.mdns),
         "icon" => serde_json::json!(config.icon),
@@ -503,7 +516,7 @@ pub fn load_or_create_with_config(
     if tls::build_server_config(cert_der.clone(), key_der.clone_key()).is_err() {
         return Err(damaged(&key_path, "it is not the key of cert.pem"));
     }
-    let config = load_or_create_config(config_dir)?;
+    let config = load_or_create_config(config_dir, &device_id)?;
 
     Ok((
         Identity {
@@ -655,8 +668,26 @@ mod tests {
         for (look, expected) in [("dark", "dark"), ("pink", "system")] {
             let body = format!(r#"{{"deviceName": "Desk", "look": "{look}"}}"#);
             fs::write(tmp.path().join("config.json"), body).expect("write config");
-            let config = load_or_create_config(tmp.path()).expect("load");
+            let config = load_or_create_config(tmp.path(), "").expect("load");
             assert_eq!(config.look, expected);
+        }
+    }
+
+    #[test]
+    fn a_colour_that_cannot_be_read_is_the_first_one() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (colour, name, picked) in [
+            (r#"{"colour": "sky", "picked": true}"#, "sky", true),
+            (r#"{"colour": "sky"}"#, "sky", false),
+            (r#"{"colour": "pink", "picked": true}"#, "coral", false),
+            (r#""sky""#, "coral", false),
+            ("null", "coral", false),
+        ] {
+            let body = format!(r#"{{"deviceName": "Desk", "colour": {colour}}}"#);
+            fs::write(tmp.path().join("config.json"), body).expect("write config");
+            let config = load_or_create_config(tmp.path(), "a").expect("load");
+            assert_eq!(config.colour, Colour { name, picked }, "{colour}");
+            assert_eq!((config.name.as_str(), config.unread), ("Desk", None));
         }
     }
 
@@ -693,7 +724,7 @@ mod tests {
             (r#"{"look": "dark",}"#, false),
         ] {
             fs::write(tmp.path().join("config.json"), body).expect("write config");
-            let config = load_or_create_config(tmp.path()).expect("load");
+            let config = load_or_create_config(tmp.path(), "").expect("load");
             assert_eq!(config.paused, expected, "{body}");
         }
     }

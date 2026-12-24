@@ -8,6 +8,7 @@ mod autorelease;
 pub mod changes;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
+pub mod colour;
 mod control;
 pub mod daemon;
 #[cfg(all(

@@ -879,14 +879,15 @@ mod tests {
             let identity = next().await;
             let [incoming, outgoing] = ["incomingCapabilities", "outgoingCapabilities"]
                 .map(|list| identity.body_string_list(list));
-            assert_eq!(incoming, [packet::TYPE_PING]);
+            let always = [packet::TYPE_PING, packet::TYPE_COLOUR];
+            assert_eq!(incoming, always);
             let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
             let files = match (cfg!(feature = "files"), cfg!(windows)) {
                 (false, _) => &files[..0],
                 (true, true) => &files[..1], // plan 19f2
                 (true, false) => &files[..],
             };
-            assert_eq!(outgoing, [&[packet::TYPE_PING], files].concat());
+            assert_eq!(outgoing, [&always, files].concat());
 
             write.write_all(&hello(&id)).await.expect("write");
             write.flush().await.expect("flush");

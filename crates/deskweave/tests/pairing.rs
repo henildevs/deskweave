@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use common::peer::{RawLinkPeer, make_cert_with_cn};
 use common::{DaemonGuard, DaemonOptions, read_mode, until_some, wait_until};
+use deskweave::colour::COLOURS;
 use deskweave::packet::{self, Packet};
 use deskweave_core::ipc::ErrorCode;
 use serde_json::{Map, Value, json};
@@ -1024,5 +1025,198 @@ fn a_pairing_that_waits_ends_in_time_however_often_the_device_links_again() {
         });
         assert!(links > 0, "{waits}");
         assert!(!d.trusted_path(&id).exists());
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pair_with(a: &DaemonGuard, b: &DaemonGuard, address: &str) {
+    let address = format!("{address}:{}", b.tcp_port);
+    wait_until("a link", || {
+        a.run_cli(&["connect", &address]).status.success()
+    });
+    b.wait_for_link(&a.device_id);
+    // Our yes comes after theirs, so B tells its colour before A is paired, and A drops it.
+    call(a, "pair", json!({ "id": b.device_id, "confirm": true })).expect("asked");
+    wait_until("the request", || {
+        state(b, &a.device_id) == "requested_by_peer"
+    });
+    for (one, other) in [(b, a), (a, b)] {
+        wait_until("the yes", || {
+            one.run_cli(&["accept", &other.device_id]).status.success()
+        });
+    }
+    wait_until("paired", || {
+        [(a, b), (b, a)].map(|(x, y)| state(x, &y.device_id)) == ["paired", "paired"]
+    });
+}
+
+fn own_colour(d: &DaemonGuard) -> String {
+    let settings = call(d, "settings", json!({})).expect("settings");
+    settings["colour"].as_str().expect("a colour").to_owned()
+}
+
+fn pick_colour(d: &DaemonGuard, colour: &str) -> Value {
+    call(d, "settings", json!({ "colour": colour })).expect("saved")
+}
+
+/// Not on a Mac: it has only one address of its own, and Weave links to an address once.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_computer_has_the_same_colour_everywhere_and_no_other_has_it() {
+    let three = [(); 3].map(|()| DaemonGuard::start(DaemonOptions::default()));
+    let [a, b, c] = &three;
+    for (one, other, address) in [
+        (a, b, "127.0.0.2"),
+        (a, c, "127.0.0.3"),
+        (b, c, "127.0.0.3"),
+    ] {
+        pair_with(one, other, address);
+    }
+    let agree = || {
+        let own = three.each_ref().map(own_colour);
+        let differ = own[0] != own[1] && own[0] != own[2] && own[1] != own[2];
+        let is_shown = |d: &DaemonGuard| {
+            (three.iter().zip(&own))
+                .filter(|(other, _)| other.device_id != d.device_id)
+                .all(|(other, own)| {
+                    let shown = d.find_device(&other.device_id).expect("paired");
+                    shown["colour"] == *own && shown["ownColour"] == true
+                })
+        };
+        differ && three.iter().all(is_shown)
+    };
+    wait_until("three colours, the same everywhere", agree);
+
+    // All of them pick the same. The smallest ID keeps it, and nobody had to connect again.
+    let links = || {
+        let of = |d: &DaemonGuard| d.devices_json().into_iter().map(|d| d["address"].clone());
+        three.iter().flat_map(of).collect::<Vec<_>>()
+    };
+    let before = links();
+    thread::scope(|scope| {
+        for d in &three {
+            scope.spawn(|| pick_colour(d, "plum"));
+        }
+    });
+    let first = three.iter().min_by_key(|d| &d.device_id).expect("three");
+    wait_until("one has it", || own_colour(first) == "plum" && agree());
+    assert_eq!(links(), before);
+
+    // Who is away keeps its colour in the other apps, and what it picked holds after a new start.
+    let last = three.iter().max_by_key(|d| &d.device_id).expect("three");
+    let taken = three.each_ref().map(own_colour);
+    let is_free = |c: &&str| !taken.iter().any(|t| t == c);
+    let free = COLOURS.into_iter().find(is_free);
+    let free = free.expect("three are free");
+    pick_colour(last, free);
+    wait_until("it is told", agree);
+    let at = three.iter().position(|d| d.device_id == last.device_id);
+    let mut three: Vec<_> = three.into();
+    let mut last = three.remove(at.expect("one of them"));
+    assert_eq!(last.stop().code(), Some(0));
+    for d in &three {
+        let there = || d.find_device(&last.device_id).expect("paired");
+        wait_until("it is away", || there()["connected"] == false);
+        assert_eq!(there()["colour"], free);
+    }
+    // What changed meanwhile is told when it is back.
+    let mut left = COLOURS.into_iter().filter(|c| is_free(c) && *c != free);
+    let left = left.next().expect("three were free");
+    pick_colour(&three[0], left);
+    let tmp = std::mem::replace(&mut last.tmp, DaemonGuard::new_temp());
+    let again = DaemonGuard::start_in(tmp, DaemonOptions::default());
+    assert_eq!(own_colour(&again), free);
+    let shown = || again.find_device(&three[0].device_id).expect("paired")["colour"].clone();
+    assert_ne!(shown(), left);
+    wait_until("a link", || {
+        let address = format!("127.0.0.1:{}", three[0].tcp_port);
+        again.run_cli(&["connect", &address]).status.success()
+    });
+    wait_until("the new one", || shown() == left);
+}
+
+#[test]
+fn the_colour_is_only_for_paired_devices_that_know_it() {
+    let d = DaemonGuard::start(DaemonOptions {
+        log_filter: Some("debug".to_owned()),
+        ..DaemonOptions::default()
+    });
+    let colour = |name: Value, picked: bool| {
+        let body = json!({ "colour": name, "picked": picked });
+        Packet::new(packet::TYPE_COLOUR, body.as_object().unwrap().clone())
+    };
+    let heard = |peer: &RawLinkPeer| {
+        let packets = peer.packets.lock().expect("lock");
+        let ours = packets
+            .iter()
+            .filter(|p| p.packet_type == packet::TYPE_COLOUR);
+        ours.map(|p| p.body.clone()).collect::<Vec<_>>()
+    };
+    let shown = |peer: &RawLinkPeer| {
+        let device = d.find_device(&peer.id).expect("listed");
+        (device["colour"].clone(), device["ownColour"] == true)
+    };
+    let own = own_colour(&d);
+    let mut others = COLOURS.into_iter().filter(|c| *c != own && *c != "leaf");
+    let theirs = json!(others.next());
+    let own = json!({ "colour": others.next(), "picked": true });
+
+    // Who is not paired is told nothing, and is not believed.
+    let mut peer = stranger(&d);
+    peer.send(&colour(json!("plum"), true));
+    wait_until("it was told that we are not paired", || {
+        !peer.packets.lock().expect("lock").is_empty()
+    });
+    // Nor of a change: the first that it hears comes after the pairing.
+    pick_colour(&d, own["colour"].as_str().expect("a colour"));
+    peer.pair(&d);
+    wait_until("our colour", || !heard(&peer).is_empty());
+    assert_eq!(json!(heard(&peer)), json!([own]));
+    assert_eq!(shown(&peer), (json!(null), false));
+
+    // Words of another version, and worse. Each is dropped, and the link lives.
+    for odd in [json!("Secret pink"), json!(null), json!(5), json!(["plum"])] {
+        peer.send(&colour(odd, true));
+    }
+    peer.send(&colour(theirs.clone(), true));
+    wait_until("its colour", || shown(&peer) == (theirs.clone(), true));
+    assert!(!d.stderr_text().contains("Secret"));
+    // What is new gets an answer, for a computer that dropped ours. The same once more does not.
+    let picked = pick_colour(&d, "leaf")["colour"].clone();
+    peer.send(&colour(theirs.clone(), true));
+    peer.send(&Packet::ping(None));
+    wait_until("the ping", || {
+        d.find_device(&peer.id).expect("listed")["pings_received"] == 1
+    });
+    let leaf = json!({ "colour": picked, "picked": true });
+    wait_until("the new one", || heard(&peer).len() >= 3);
+    assert_eq!(json!(heard(&peer)), json!([own, own, leaf]));
+    assert!(!peer.is_closed());
+
+    // What is picked here for this device does not count beside its own one.
+    let args = json!({ "id": peer.id, "colour": own["colour"] });
+    assert_eq!(call(&d, "device", args).expect("saved")["colour"], theirs);
+    // It picked ours as well, and its ID is larger or smaller: only one of us gives way.
+    peer.send(&colour(json!("leaf"), true));
+    wait_until("it is new", || shown(&peer).0 == "leaf");
+    let gives_way = peer.id < d.device_id;
+    wait_until("the end", || {
+        (own_colour(&d) != "leaf") == gives_way && heard(&peer).len() == 4 + usize::from(gives_way)
+    });
+
+    // An older version, KDE Connect or a phone: the type is not in its list.
+    peer.lists.incoming.retain(|t| *t != packet::TYPE_COLOUR);
+    peer.connect_again(&d);
+    pick_colour(&d, "slate");
+    peer.send(&Packet::ping(None));
+    d.run_cli(&["ping", &peer.id]);
+    wait_until("a ping", || {
+        let packets = peer.packets.lock().expect("lock");
+        packets.iter().any(|p| p.packet_type == packet::TYPE_PING)
+    });
+    assert_eq!(heard(&peer), []);
+    for wrong in [json!("pink"), json!(null), json!(3)] {
+        let refused = call(&d, "settings", json!({ "colour": wrong }));
+        assert_eq!(refused, Err(ErrorCode::BadArgs));
     }
 }

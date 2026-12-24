@@ -488,13 +488,14 @@ impl Features {
         (on.collect(), config)
     }
 
-    /// The packet types that we list for a device: only ping, and what a paired one may use. KDE
-    /// Connect ignores empty lists, so ping is always there.
+    /// The packet types that we list for a device: only ping and the colour, and what a paired one may use. KDE
+    /// Connect ignores empty lists, so ping is always there. The lists are read only when a link starts, so
+    /// a device needs the colour in them before it is paired. It is told only to a paired one.
     pub fn capabilities(&self, device: Option<&TrustedDevice>) -> packet::Capabilities {
         let is_allowed = |f: &&Feature| device.is_some_and(|device| self.allows(device, f.id));
         let types = |list: fn(&Feature) -> &'static [&'static str]| {
             let allowed = FEATURES.iter().filter(is_allowed);
-            let mut types = vec![packet::TYPE_PING];
+            let mut types = vec![packet::TYPE_PING, packet::TYPE_COLOUR];
             for new in allowed.flat_map(list) {
                 // Two features may send the same.
                 if !types.contains(new) {
@@ -742,16 +743,17 @@ mod tests {
         assert!(!config.clipboard.images && !config.kvm.send && !config.notifications.receive);
         // What is in no feature never passes, and the list for each has only its own types.
         assert!(!f.may_receive(b, "kdeconnect.runcommand") && !f.may_send(b, "kdeconnect.sms"));
-        let mut files = vec![packet::TYPE_PING, share, packet::TYPE_SHARE_UPDATE];
+        let always = [packet::TYPE_PING, packet::TYPE_COLOUR];
+        let mut files = [&always[..], &[share, packet::TYPE_SHARE_UPDATE]].concat();
         if !cfg!(windows) {
             files.push(packet::TYPE_FOLDER); // no folders there until plan 19f2
         }
         assert_eq!(f.capabilities(Some(a)).incoming, files);
-        assert_eq!(f.capabilities(Some(a)).outgoing, [packet::TYPE_PING]);
+        assert_eq!(f.capabilities(Some(a)).outgoing, always);
         let nobody = f.capabilities(None);
         assert_eq!(
             (nobody.incoming, nobody.outgoing),
-            (vec![packet::TYPE_PING], vec![packet::TYPE_PING])
+            (always.to_vec(), always.to_vec())
         );
     }
 
@@ -920,10 +922,11 @@ mod tests {
         let all: Vec<&str> = FEATURES.iter().map(|f| f.id).collect();
         let device = device("a", &all);
         let none = Features::new(Config::default(), Policy::AllOff).capabilities(Some(&device));
-        assert_eq!(none.incoming, ["kdeconnect.ping"]);
-        assert_eq!(none.outgoing, ["kdeconnect.ping"]);
+        let always = ["kdeconnect.ping", "deskweave.colour"];
+        assert_eq!(none.incoming, always);
+        assert_eq!(none.outgoing, always);
 
-        let mut incoming = vec!["kdeconnect.ping"];
+        let mut incoming = always.to_vec();
         if cfg!(feature = "clipboard") {
             incoming.extend([
                 "kdeconnect.clipboard",

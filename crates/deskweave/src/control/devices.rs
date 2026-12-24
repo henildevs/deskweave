@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::{missing, with_warning};
 use crate::app::{AppState, set_allowed};
 use crate::changes;
+use crate::colour::{self, COLOURS};
 use crate::devices::{DeviceEntry, LinkMsg, Registry};
 #[cfg(all(feature = "kvm", target_os = "macos"))]
 use crate::features;
@@ -18,7 +19,6 @@ use crate::link;
 use crate::packet::{self, Packet};
 use crate::pairing::PairState;
 use crate::tls;
-use crate::trust::COLOURS;
 
 /// The command `connect` waits this long for the device, and then ends the attempt.
 const CONNECT_ANSWER: Duration = Duration::from_secs(5);
@@ -159,7 +159,8 @@ pub async fn choice_command(
     Ok(with_warning(result, warning))
 }
 
-/// The `device` command: how the user calls a paired device, and its colour. Returns its entry.
+/// The `device` command: how the user calls a paired device, and its colour here, which counts only if
+/// it tells none itself. Returns its entry.
 pub fn device_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     let bad_args = |msg: String| Refusal(ErrorCode::BadArgs, msg, None);
     let id = req.args.get("id").and_then(Value::as_str);
@@ -177,12 +178,8 @@ pub fn device_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refus
         device.label = Some(clean).filter(|label| !label.is_empty());
     }
     if let Some(colour) = req.args.get("colour") {
-        let colour = colour.as_str().filter(|c| COLOURS.contains(c));
-        let colour = colour.ok_or_else(|| {
-            let msg = format!("'colour' must be one of: {}", COLOURS.join(", "));
-            bad_args(msg)
-        })?;
-        device.colour = Some(colour.to_owned());
+        let msg = || format!("'colour' must be one of: {}", COLOURS.join(", "));
+        device.colour = Some(colour::named(colour).ok_or_else(|| bad_args(msg()))?);
     }
     registry.trust.save(device).map_err(|e| {
         let msg = format!("cannot save it: {e}");
