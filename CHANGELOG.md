@@ -5,6 +5,7 @@
 - On a Mac, an update should no longer take the permission "Accessibility" away. **If you come from 0.1.0, allow it one last time:** take Weave out
   of that list in System Settings, and turn sharing on again in Weave.
 - A computer whose connection was lost is called more than once, so it is back sooner after sleep.
+- When you send several files and a computer sleeps for a moment, the rest of them now arrives, too.
 
 ## 0.1.0
 

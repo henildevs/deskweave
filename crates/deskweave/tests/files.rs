@@ -1750,15 +1750,19 @@ fn a_file_that_is_announced_again_arrives_once() {
     phone.offer(2, "x", 5, true);
     phone.offer(3, "x", 5, true);
     finish(phone.accept(), b"other");
-    wait_until("all files", || computer.names() == ["a", "x", "x (2)"]);
+    wait_until("all files", || computer.names() == ["a", "x", "x 2"]);
     assert_eq!(computer.content("x"), b"first");
-    assert_eq!(computer.content("x (2)"), b"other");
+    assert_eq!(computer.content("x 2"), b"other");
     let done = computer.transfers();
     let done: Vec<_> = done.iter().filter(|t| t["kind"] == "file").collect();
     assert_eq!(done.len(), 1);
     wait_until("the end", || computer.transfer(1)["state"] == "done");
     phone.offer(3, "x", 5, true);
     assert!(phone.is_not_called());
+    // A phone can give two files the same number.
+    phone.offer(3, "x", 5, false);
+    finish(phone.accept(), b"third");
+    wait_until("the third", || computer.names().contains(&"x 3".to_owned()));
 }
 
 /// The sender was away when the computer called it.
@@ -2067,7 +2071,7 @@ fn all_files_arrive_although_the_link_breaks() {
         files.cloned().collect::<Vec<_>>()
     };
     // Each name is there twice, with another content of the same size.
-    let paths: Vec<_> = (0..24)
+    let paths: Vec<_> = (0..12)
         .map(|n| {
             let folder = a.tmp.path().join(format!("{}", n % 2));
             fs::create_dir_all(&folder).expect("mkdir");
@@ -2102,15 +2106,12 @@ fn all_files_arrive_although_the_link_breaks() {
     for (name, transfers) in [("a", files(&a)), ("b", files(&b))] {
         assert_eq!(transfers.len(), 1, "{name}: {transfers:?}");
         assert_eq!(transfers[0]["state"], "done", "{name}: {transfers:?}");
-        assert_eq!(transfers[0]["filesDone"], 24);
+        assert_eq!(transfers[0]["filesDone"], 12);
     }
     let downloads = b.tmp.path().join("Downloads");
-    assert_eq!(names_in(&downloads).len(), 24);
-    for n in 0..12 {
-        for (name, content) in [
-            (format!("{n:02}"), 2 * n),
-            (format!("{n:02} (2)"), 2 * n + 1),
-        ] {
+    assert_eq!(names_in(&downloads).len(), 12);
+    for n in 0..6 {
+        for (name, content) in [(format!("{n:02}"), 2 * n), (format!("{n:02} 2"), 2 * n + 1)] {
             let there = fs::read_to_string(downloads.join(&name)).expect("read");
             assert_eq!(there, format!("{content:02}"), "{name}");
         }

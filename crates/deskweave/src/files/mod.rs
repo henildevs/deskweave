@@ -941,11 +941,14 @@ impl Files {
         device: &str,
         entry: &mut Entry,
     ) -> Result<Option<TlsStream<TcpStream>>, Reason> {
-        // Only a file behind another one waits. When that is in vain, those behind it begin a new batch, so
-        // that not each of them waits.
-        let batch_goes_on = |b: &mut Batch| b.files_done > 0;
-        let goes_on = (self.state.borrow_mut().batch(entry.transfer)).is_some_and(batch_goes_on);
-        if goes_on {
+        // Only a file behind another one waits. If that is in vain, the rest becomes a new batch, and its first
+        // file does not wait: else each of a thousand would.
+        let done = self
+            .state
+            .borrow_mut()
+            .batch(entry.transfer)
+            .map(|b| b.files_done);
+        if done > Some(0) {
             self.wait_for_link(device).await;
         }
         if !self.ctx.registry.borrow().has_link(device) {

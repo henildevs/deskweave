@@ -156,7 +156,7 @@ A packet carrying a payload adds two top-level fields next to `id`, `type`, and 
 | Ports | Sender binds IPv4 `0.0.0.0` on the first free TCP port in `1739–1764` (`MIN_PORT`/`MAX_PORT` in `compositeuploadjob.h`) |
 | TLS roles | **Sender is TLS server** (`startServerEncryption()` in `compositeuploadjob.cpp`); **receiver is TLS client** (`connectToHostEncrypted()` in `landevicelink.cpp`) |
 | Peer authentication | Both sides require mutual TLS with the paired certificate (`VerifyPeer` in `lanlinkprovider.cpp`). Deskweave additionally verifies handshake signatures via `ring` and requires the payload certificate to match the **control link's certificate byte for byte**. |
-| Source IP check | Deskweave accepts only a connection from the control link's peer IP (connections from other IPs are closed and logged at `debug`). |
+| Source IP check | Deskweave accepts only a connection from the control link's peer IP (connections from other IPs are closed and logged at `debug`). If the link is replaced while a file or folder waits to be fetched, the address of the new link counts, too. The certificate is checked in any case. |
 | Size handling | Sender writes exactly `payloadSize` bytes, flushes, shuts down, and closes the listener. Receiver refuses missing, zero, negative, or oversized `payloadSize` before connecting; errors if the stream ends short; stops reading at `payloadSize` and closes if extra bytes are sent. |
 | Timeouts | `30 s` waiting for receiver to connect (confirmed in `CompositeUploadJob`, `m_timeout.setInterval(30000)`); `5 s` TCP connect and TLS handshake; `30 s` overall read/write limit for a clipboard image, `30 s` of silence for a file. |
 | Concurrency | At most `4` open clipboard images per daemon; a fifth is refused at `debug`. Fetching: one image per device, and a new one ends the fetch of the last. Files: one at a time per device. |
@@ -242,6 +242,7 @@ ignored.
 | `filename` | made harmless before use: one path component, at most 240 bytes, not hidden |
 | `lastModified` | time of the file in ms |
 | `numberOfFiles`, `totalPayloadSize` | how many files, and how many bytes, are sent together |
+| `again` | `true`: the same packet was sent on an older link already, see "A short break". Of our own, also for folders |
 | `text` | at most 256 KiB |
 | `url` | only `http://` and `https://`, at most 8 KiB |
 
@@ -270,6 +271,17 @@ Sending:
 - An empty file is a packet without `payloadSize` and without a connection.
 - Files that were dragged over the edge are sent the same way, when the button is let go. Before that the other
   computer hears only how many there are (`files` in `deskweave.kvm.enter`), and nothing of the button that is held.
+
+**A short break.** After sleep all links are closed, and new ones are there about 2 s later. A payload connection is one of
+its own and goes on. For what comes behind it:
+
+- Before each file but the first of a batch, both sides wait up to 8 s for a link with the device. That is less than the 10 s
+  after which a batch ends, so older versions keep it open, too. Nobody waits for a device that was unpaired.
+- If the link is replaced while nobody has fetched the announced file, the sender sends the packet once more on the new
+  link: the same `id`, port, name and size, and `again`. The port stays open all the time, for 30 s in all.
+- The receiver ignores a packet with `again` if the last file that this device announced has the same `id` (not 0), port, name and size,
+  unless it could not connect for that one. An older receiver takes it for another file and may report a failure, although the file is there.
+- If the connection of a file itself breaks, that file fails. Nothing goes on in the middle.
 
 ### Folder packets (`deskweave.files.folder`)
 
