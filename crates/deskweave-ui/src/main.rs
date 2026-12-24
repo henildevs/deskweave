@@ -2012,6 +2012,7 @@ impl Desk {
         }
         if self.away.is_some() {
             all["kvm"]["state"] = Value::Null;
+            all["kvm"]["lastEnd"] = Value::Null;
         }
         if all["kvm"]["lastEnd"] == self.lost {
             all["kvm"]["lastEnd"] = Value::Null;
@@ -2070,7 +2071,8 @@ impl Desk {
         known.away = !matches!(self.away, None | Some(Away::Starting));
         let version = &self.all["status"]["version"];
         let is_pairing = matches!(self.open, Open::Pair(_));
-        let is_alone = known.paused || matches!(known.undo, Some(Undo::Forgot(_)));
+        let is_alone =
+            known.paused || known.no_network || matches!(known.undo, Some(Undo::Forgot(_)));
         let on_top = self.on_top();
         known.bar = match &self.away {
             Some(Away::Starting) => (!self.opens).then(|| bar(w::STARTING.into(), "", "")),
@@ -3856,6 +3858,10 @@ mod tests {
         let mut device = asks("");
         device["paired"] = json!(true);
         let gone = answers::known(&json!({ "devices": { "devices": [device] } }), 0);
+        desk.all["status"]["addresses"] = json!([]);
+        desk.all["devices"]["devices"] = json!([{ "id": "b", "name": "b", "paired": true }]);
+        let text = view(&desk.known(), &desk.shown()).bar.text;
+        assert_eq!(text, w::NO_NETWORK, "nobody is there");
         desk.undo = Some(Undo::Forgot(gone.devices[0].clone().into()));
         assert_eq!(press(&desk), Act::Undo);
         desk.undo = None;
@@ -3879,6 +3885,10 @@ mod tests {
         assert!(problem(&desk).is_none());
         desk.all["kvm"] = end(now);
         assert!(problem(&desk).is_some());
+        desk.away = Some(Away::Stopped);
+        assert!(problem(&desk).is_none(), "the reason is not over there");
+        let view = view(&desk.known(), &desk.shown());
+        assert!(view.devices.iter().chain(&view.shelf).all(|d| !d.gone));
     }
 
     #[test]

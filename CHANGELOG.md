@@ -2,6 +2,8 @@
 
 ## Next
 
+- When a computer goes away while your pointer is there, the app shows it within about 5 seconds, not after a minute: with a crossed-out
+  Wi-Fi sign on its screen, and words that say what to look at.
 - Weave has a new logo: a W with five bands woven through it. The icon in the panel or beside the clock is a W, too, and what is below it says how
   things are.
 - Installing looks nicer: on a Mac a ribbon leads from Weave to Applications, and software centres on Linux show pictures of Weave.

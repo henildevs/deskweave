@@ -548,6 +548,7 @@ mod tests {
                 protocol_version: 8,
                 cert_der: cert.to_vec(),
                 addr: SocketAddr::new(ip, 1716),
+                ours: SocketAddr::new(ip, 1716),
                 incoming_capabilities: [TYPE_SHARE.to_owned()].into(),
                 outgoing_capabilities: [].into(),
                 listed: Features::default().capabilities(None),

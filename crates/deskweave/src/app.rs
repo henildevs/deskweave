@@ -328,15 +328,17 @@ async fn link_again(
 }
 
 /// After sleep or a break in the network one side can believe in the dead link for a minute, and does
-/// not listen to the other. So there is one more call soon, and one after that minute. A device that
-/// is away for longer calls us when it is back. If a firewall or a taken UDP port here stops that,
-/// the two stay apart until somebody looks for devices in the window or one of them starts anew.
-const LOST_CALLS: [Duration; 3] = [
+/// not listen to the other. So there is one more call soon, and two after that minute: it began when the
+/// last packet came there, up to 12 s before we gave up the link. A device that is away for longer calls
+/// us when it is back. If a firewall or a taken UDP port here stops that, the two stay apart until
+/// somebody looks for devices in the app or one of them starts anew.
+const LOST_CALLS: [Duration; 4] = [
     // The other side announces itself, but maybe a firewall here stops that. Then only we can make
     // the link, so we do the same a moment later.
     CALL_AGAIN_AFTER.saturating_mul(2),
     Duration::from_secs(12),
-    Duration::from_secs(60),
+    Duration::from_secs(48),
+    Duration::from_secs(12),
 ];
 
 async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr) {
