@@ -261,6 +261,8 @@ pub struct WaylandCapture {
     missed: Vec<u16>,
     /// The edge that took the input last.
     edge: Edge,
+    #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
+    say_stuck: fn(),
 }
 
 type Next = Option<Result<(CaptureHandle, CaptureEvent), CaptureError>>;
@@ -318,6 +320,8 @@ impl WaylandCapture {
             pressed: Vec::new(),
             missed: Vec::new(),
             edge: Edge::Left,
+            #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
+            say_stuck: || drop(tokio::task::spawn_local(crate::notify::linux::say_stuck())),
         }
     }
 
@@ -447,7 +451,7 @@ impl WaylandCapture {
                     #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
                     if e == super::edge_portal::STUCK {
                         // The window cannot be reached now.
-                        tokio::task::spawn_local(crate::notify::linux::say_stuck());
+                        (self.say_stuck)();
                     }
                     return Captured::Closed(e.into());
                 }
@@ -1124,6 +1128,24 @@ mod tests {
             repair.until += Duration::from_secs(3600); // So only this can end it:
             desk.stops();
             assert_eq!(soon(c.next()).await, Captured::GiveRelease(LEFT));
+        });
+    }
+
+    #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
+    #[test]
+    fn a_pop_up_says_that_the_mouse_is_stuck() {
+        use crate::kvm::edge_portal::tests::{ready, soon, takes, try_all};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static SAID: AtomicU32 = AtomicU32::new(0);
+        try_all(async {
+            let (desk, mut portal) = ready("46.0").await;
+            takes(&desk, &mut portal, 1).await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            c.say_stuck = || SAID.store(1, Ordering::Relaxed);
+            desk.stuck(true);
+            c.release().await;
+            assert!(matches!(soon(c.next()).await, Captured::Closed(_)));
+            assert_eq!(SAID.load(Ordering::Relaxed), 1);
         });
     }
 
