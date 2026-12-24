@@ -1139,6 +1139,93 @@ fn a_phone_has_its_own_ribbon() {
     }
 }
 
+/// The ribbon stands out from its ground by a soft shadow. On the light grey of who is not found yet it is no
+/// harder than on the colours.
+#[test]
+fn the_shadow_is_as_soft_on_every_ground() {
+    let c = open("found", Theme::Light, (1060, 640));
+    let pictures = c.app.global::<deskweave_ui::Pictures>();
+    let depth = |tone| {
+        let shades = c.app.global::<Look>().invoke_shades(tone);
+        let size = (1060, 960, -132.5, -120.0, 265.0, 240.0);
+        let (w, h, x, y, wide, high) = size;
+        let image = pictures.invoke_ribbon(shades, w, h, x, y, wide, high, Course::Beside);
+        let image = image.to_rgb8().unwrap();
+        // Where the ribbon is level: right below it, and where the shadow has ended.
+        let below = beside(-46.0).1 + 2.5 * 17.5;
+        let at = |more: f32| {
+            let (x, y) = ((-46.0 - x) * 4.0, (below + more - y) * 4.0);
+            let p = image.as_slice()[y as usize * w as usize + x as usize];
+            [p.r, p.g, p.b]
+        };
+        contrast(at(1.0), at(19.0))
+    };
+    let colours = COLOURS.map(depth);
+    let (least, most) = colours
+        .iter()
+        .fold((f32::MAX, 0.0), |(a, b), c| (c.min(a), c.max(b)));
+    assert!(least > 1.2, "a shadow is seen on each: {colours:?}");
+    let grey = depth(Tone::None);
+    assert!((1.2..=most).contains(&grey), "{grey}, and {colours:?}");
+}
+
+/// Its name is read over any other screen, and is where it was before.
+#[test]
+fn who_is_pulled_keeps_a_name_that_can_be_read() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for name in [
+            "Mac",
+            "A computer with a really long name, longer than its screen",
+        ] {
+            let (mut known, open) = made_up::situation("sending").unwrap();
+            known.devices.iter_mut().for_each(|d| d.here = true);
+            known.devices[0].name = name.into();
+            let c = open_this("sending", &known, &open, theme, (1060, 640));
+            c.draw();
+            let glasses: Vec<_> = c.any("Glass").iter().map(Rect::of).collect();
+            let named = |c: &Case| {
+                let mut all = c.by_id("Standing::name").into_iter();
+                let mine = all.rfind(|e| e.accessible_label().is_some_and(|l| l == name));
+                Rect::of(&mine.expect("its name"))
+            };
+            let (from, before) = (glasses[1].middle(), named(&c));
+            c.send(WindowEvent::PointerPressed {
+                position: from,
+                button: Left,
+            });
+            let plain = rgb(c.app.global::<Look>().get_plain().surface);
+            // Over this computer, and those to the left, above and below.
+            for i in [0, 2, 3, 4] {
+                let (to, half) = (glasses[i].middle(), glasses[i].bottom - glasses[i].y);
+                // So high that its name lies on the middle of that screen.
+                let to = LogicalPosition::new(to.x, to.y - half * 0.6 - 10.0);
+                c.point(to);
+                let now = named(&c);
+                let (x, y) = (to.x - from.x, to.y - from.y);
+                assert!(
+                    near(now.x - x, before.x) && near(now.y - y, before.y),
+                    "{now:?} {before:?}"
+                );
+                assert!(near(now.right - x, before.right), "{now:?} {before:?}");
+                let picture = c.draw();
+                let line = Rect::of(c.by_id("Standing::line").last().expect("the time left"));
+                let rows = [
+                    (now.x - 17.0, now.y - 1.0, now.right + 4.0),
+                    (now.x - 17.0, now.bottom + 1.0, now.right + 4.0),
+                    (line.x, line.bottom + 1.0, line.right),
+                ];
+                for (left, y, right) in rows {
+                    for x in left as i32..right as i32 {
+                        let is = picture.at(x as f32, y);
+                        let far = contrast(is, plain);
+                        assert!(far < 1.02, "{}: {i}: {is:?} at {x} {y}", c.what);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The picture stands still: nobody asks for it while nothing changes, and the same one is not drawn twice.
 #[test]
 fn no_ribbon_is_drawn_again() {

@@ -151,6 +151,15 @@ component Standing inherits Rectangle {
     }
     property <length> small: narrow ? 12px : 13px;
     property <bool> beside: device.place == Place.left || device.place == Place.right;
+    // While it is pulled it lies over other screens. On this ground its words can be read there, too.
+    if held: Rectangle {
+        x: name.x - 20px;
+        y: name.y - 3px;
+        width: name.width + 27px;
+        height: name.height + 6px;
+        border-radius: 7px;
+        background: Look.plain.surface;
+    }
     name := Words {
         // The dot before it stays inside the margin.
         x: Math.max((root.width - self.width) / 2, beside ? 14px - root.free : -root.width);
@@ -164,14 +173,20 @@ component Standing inherits Rectangle {
     if device.place != Place.middle: Dot { x: name.x - 14px; y: name.y + (name.height - self.height) / 2; device: root.device; }
     // The side of the open one says it itself.
     property <bool> tells: aimed && (Drag.on == device.id || !device.open);
-    if device.moving || device.line != "" || tells: line := Words {
-        x: (root.width - self.width) / 2;
+    if device.moving || device.line != "" || tells: Rectangle {
         y: name.y + 18px;
-        width: Math.min(self.preferred-width, root.width + root.gap);
-        text: root.tells ? Say.let-go : root.device.moving ? Now.left : root.device.line;
-        font-size: root.small;
-        font-weight: root.device.needs-you ? 600 : 400;
-        ink: root.device.needs-you ? Look.plain.main : Look.plain.second;
+        width: line.width + 14px;
+        height: line.height + 3px;
+        border-radius: 7px;
+        background: root.held ? Look.plain.surface : transparent;
+        line := Words {
+            y: 0;
+            width: Math.min(self.preferred-width, root.width + root.gap);
+            text: root.tells ? Say.let-go : root.device.moving ? Now.left : root.device.line;
+            font-size: root.small;
+            font-weight: root.device.needs-you ? 600 : 400;
+            ink: root.device.needs-you ? Look.plain.main : Look.plain.second;
+        }
     }
 }
 
@@ -242,6 +257,7 @@ export component Map inherits Rectangle {
     pure function y-of(place: Place) -> length {
         return gap-y - off-y + (place == Place.above ? 0 : place == Place.below ? 2 : 1) * (tall + gap-y);
     }
+    property <length> free: Math.max(x-of(Place.left), root.width - x-of(Place.right) - screen) - m;
     pure function on(place: Place, x: length, y: length) -> bool {
         return x > x-of(place) && x < x-of(place) + screen && y > y-of(place) && y < y-of(place) + tall;
     }
@@ -304,7 +320,7 @@ export component Map inherits Rectangle {
         device: device;
         pull(first, x, y) => { root.grab(first, device, self.x + x, self.y + y); }
         let-go(aimed) => { root.drop(aimed); }
-        Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; aimed: grab.aimed; free: Math.max(root.x-of(Place.left), root.width - root.x-of(Place.right) - root.screen) - root.m; narrow: root.narrow; gap: root.gap; across: root.screen + root.gap; down: root.tall + root.gap-y; }
+        Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; aimed: grab.aimed; free: root.free; narrow: root.narrow; gap: root.gap; across: root.screen + root.gap; down: root.tall + root.gap-y; }
     }
 
     // Nobody else is here yet.
@@ -393,6 +409,8 @@ export component Map inherits Rectangle {
         height: root.tall;
         held: true;
         device: root.held;
+        gap: root.gap;
+        free: root.free;
         across: root.screen + root.gap;
         down: root.tall + root.gap-y;
         narrow: root.narrow;

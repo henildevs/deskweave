@@ -95,6 +95,8 @@ fn ribbon(
             Strand::new(middle, along, bands, 17.5, (6.0, 2.0))
         }
     };
+    // On a light ground the same shadow would look much darker. Green is most of what we see as light.
+    let dark = ((255.0 - tones[0][1]) * 0.0024).min(0.32);
     // The one that passes under the other is a little darker.
     let (under, over) = match runs {
         Course::Beside => (None, Some(beside(1.0))),
@@ -110,10 +112,10 @@ fn ribbon(
             let right = (i as f32 + 0.5) / width as f32;
             let mut colour = mix(top, bottom, (right * 0.4 + down) / 1.16);
             if let Some(under) = &under {
-                under.paint(&mut colour, j, x + right * wide);
+                under.paint(&mut colour, dark, j, x + right * wide);
             }
             if let Some(over) = &over {
-                over.paint(&mut colour, i, y + down * high);
+                over.paint(&mut colour, dark, i, y + down * high);
             }
             *pixel = colour.map(|c| (c + 0.5) as u8).into();
         }
@@ -162,8 +164,8 @@ impl Strand {
         }
     }
 
-    /// `along`: which pixel. `across`: where in the world.
-    fn paint(&self, colour: &mut [f32; 3], along: usize, across: f32) {
+    /// `dark`: how much the shadow takes away. `along`: which pixel. `across`: where in the world.
+    fn paint(&self, colour: &mut [f32; 3], dark: f32, along: usize, across: f32) {
         let (middle, steep, shorter) = self.middle[along];
         // As if the ribbon were straight here. That is wrong by less than a twentieth of a band.
         let off = (across - middle) * shorter;
@@ -176,8 +178,8 @@ impl Strand {
         let cover = (at + 0.5).clamp(0.0, 1.0) * (5.0 * band - at + 0.5).clamp(0.0, 1.0);
         if cover < 1.0 {
             let away = off - (self.shadow.1 - self.shadow.0 * steep) * shorter;
-            let dark = ((half + 11.0 - away.abs()) * 0.0264).clamp(0.0, 0.32);
-            *colour = colour.map(|c| c * (1.0 - dark));
+            let near = ((half + 11.0 - away.abs()) * 0.0825).clamp(0.0, 1.0);
+            *colour = colour.map(|c| c * (1.0 - near * dark));
         }
         let edge = ((at / band + 0.5) as usize).clamp(1, 4);
         let next = (at - edge as f32 * band + 0.5).clamp(0.0, 1.0);
