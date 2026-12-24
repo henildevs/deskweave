@@ -375,6 +375,11 @@ impl Portal {
         self.release = Some(Instant::now() + RELEASE);
     }
 
+    /// From the first word of the portal about a capture until GNOME has really ended it.
+    pub fn is_away(&self) -> bool {
+        self.active.is_some() || self.release.is_some()
+    }
+
     /// The input is home again. A button that was let go before is not forgotten: home may still hold it.
     fn keep_buttons(&mut self) {
         self.ready.retain(|told| match told {

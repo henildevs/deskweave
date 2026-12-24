@@ -63,6 +63,8 @@ pub(super) struct Sending {
     pub(super) capture: Capture,
     /// The button that [`KvmManager::missed_release`] has pressed here, and must let go.
     pressed: Option<u16>,
+    /// What waits until home has the input: see [`Capture::is_away`].
+    pub(super) waiting: Vec<InjectOp>,
     pub(super) opening: bool,
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
@@ -92,6 +94,7 @@ impl Sending {
             config: KvmConfig::default(),
             capture: Capture::none("send off"),
             pressed: None,
+            waiting: Vec::new(),
             opening: false,
             failed: false,
             #[cfg(any(target_os = "macos", test))]
@@ -264,6 +267,7 @@ impl KvmManager {
         self.sending.carry.looks_anew();
         capture.close().await;
         self.give_release().await;
+        self.apply_waiting().await;
     }
 
     pub(super) async fn capture_failed(&mut self, reason: Reason) {
@@ -328,6 +332,7 @@ impl KvmManager {
             Captured::Event(kind) => self.on_input(kind, now).await,
             Captured::MissedRelease(code) => self.missed_release(code).await,
             Captured::GiveRelease(_) => self.give_release().await,
+            Captured::Home => {}
             Captured::TakeAgain(edge, px) => {
                 let (dx, dy) = match edge {
                     Edge::Left => (-px, 0.0),
@@ -335,15 +340,19 @@ impl KvmManager {
                     Edge::Top => (0.0, -px),
                     Edge::Bottom => (0.0, px),
                 };
-                self.apply_ops(&[InjectOp::Move { dx, dy }]).await;
+                self.apply_now(&[InjectOp::Move { dx, dy }]).await;
             }
             Captured::Escape => {
                 let key = |pressed| InjectOp::Key {
                     code: KEY_ESC,
                     pressed,
                 };
-                self.apply_ops(&[key(true), key(false)]).await;
+                self.apply_now(&[key(true), key(false)]).await;
             }
+        }
+        // Not only at `Captured::Home`: if a hand pushes on, it may be away again by then.
+        if !self.sending.capture.is_away() {
+            self.apply_waiting().await;
         }
     }
 
@@ -352,7 +361,7 @@ impl KvmManager {
     async fn missed_release(&mut self, code: u16) {
         debug!("kvm: a button was let go that home still holds");
         let pressed = true;
-        self.apply_ops(&[InjectOp::Button { code, pressed }]).await;
+        self.apply_now(&[InjectOp::Button { code, pressed }]).await;
         if self.backend.reason().is_some() {
             debug!("kvm: home cannot be told");
             self.sending.capture.cannot_repair().await;
@@ -369,10 +378,23 @@ impl KvmManager {
     pub(super) async fn give_release(&mut self) {
         if let Some(code) = self.sending.pressed.take() {
             let pressed = false;
-            // Not `apply_ops`, which may end the capture, too. If it fails, the next input tells.
+            // Not `apply_now`, which may end the capture, too. If it fails, the next input tells.
             let op = InjectOp::Button { code, pressed };
             if let Err(e) = self.backend.apply(op).await {
                 debug!("kvm: the button is not let go: {e}");
+            }
+        }
+    }
+
+    async fn apply_waiting(&mut self) {
+        if !self.sending.waiting.is_empty() {
+            self.sending.capture.injected().await;
+        }
+        for op in std::mem::take(&mut self.sending.waiting) {
+            // As in `give_release`.
+            if let Err(e) = self.backend.apply(op).await {
+                debug!("kvm: what waited gets lost: {e}");
+                return;
             }
         }
     }
@@ -478,7 +500,7 @@ impl KvmManager {
         // A key or a button of the other computer must reach its release at home.
         let peer = self.peers.get(&driven.device);
         let is_held = peer.is_some_and(|peer| peer.receiver.has_pressed());
-        held.button |= is_held;
+        held.button |= is_held || !self.sending.waiting.is_empty();
         match self.sending.crossing.motion(edge, outward, held, now) {
             Step::Pushing => {}
             Step::Idle => self.sending.capture.let_go().await,
@@ -2143,6 +2165,38 @@ mod tests {
             (h.state().as_str(), h.sent_types()),
             ("driving", vec!["enter".to_owned()])
         );
+    }
+
+    #[tokio::test]
+    async fn what_the_other_computer_sends_waits_until_home_has_the_input() {
+        let press = |pressed| InjectOp::Key { code: 30, pressed };
+        let mut h = Home::driven_from("left").await;
+        h.capture.is_away.set(true);
+        h.peer_key(3, true).await;
+        h.peer_key(4, false).await;
+        assert_eq!(h.rig.rec.take(), [], "we would get it ourselves");
+        assert_eq!(h.capture.injected.get(), 4, "the push here ends");
+        // The hand pushes on.
+        h.captured(Captured::Home).await;
+        h.hand_pushes(Edge::Left, Held::default()).await;
+        assert_eq!((h.state().as_str(), h.rig.rec.take()), ("driven", vec![]));
+        // What comes now is behind it.
+        h.capture.is_away.set(false);
+        h.peer_key(5, true).await;
+        assert_eq!(h.rig.rec.take(), []);
+        h.captured(Captured::Home).await;
+        assert_eq!(h.rig.rec.take(), [press(true), press(false), press(true)]);
+        h.captured(Captured::Home).await;
+        assert_eq!(h.rig.rec.take(), [], "once");
+
+        // Its session ends, and the capture, too: the key is let go all the same.
+        h.capture.is_away.set(true);
+        h.rig
+            .packet(packet::TYPE_KVM_LEAVE, json!({"route": 1}))
+            .await;
+        assert_eq!(h.rig.rec.take(), []);
+        h.rig.mgr.close_capture("test".into()).await;
+        assert_eq!(h.rig.rec.take(), [press(false)]);
     }
 
     // Capture.swift checkReturn(), called by InjectRelative.swift with the place after the motion.

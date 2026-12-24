@@ -426,7 +426,16 @@ impl WaylandCapture {
         }
     }
 
-    /// The computer that drives this one is in use, so what it sends must not get lost in a push here.
+    pub fn is_away(&self) -> bool {
+        match &self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(portal) => portal.is_away(),
+            Inner::Library(_) => false,
+        }
+    }
+
+    /// The computer that drives this one is about to send something, so a push here ends. With our own
+    /// portal it waits until home has the input. With the library its first motion or key can get lost.
     pub async fn injected(&mut self) {
         self.injected = Some(Instant::now());
         if matches!(self.mode, Mode::Pushing(..)) {
@@ -676,7 +685,9 @@ impl WaylandCapture {
                 }
                 Ok(Told::Anew) => Some(Captured::Anew),
                 #[cfg(feature = "drag")]
-                Ok(Told::Home) if self.drag.ending.is_some() => self.drag(DragSeen::Home).await,
+                Ok(Told::Home) if self.drag.ending.is_some() => {
+                    self.drag(DragSeen::Home).await.or(Some(Captured::Home))
+                }
                 Ok(Told::Lost) if self.mode == Mode::Driving => {
                     Some(Captured::Lost("the desktop took the input back".into()))
                 }
@@ -684,7 +695,7 @@ impl WaylandCapture {
                     self.release().await;
                     None
                 }
-                Ok(Told::Home) => self.repair(Seen::Home).await,
+                Ok(Told::Home) => self.repair(Seen::Home).await.or(Some(Captured::Home)),
                 Ok(Told::Begin(edge)) => self.begin(edge).await,
                 Ok(Told::Input(event)) => match (self.button(&event).await, self.mode) {
                     (Some(captured), _) => Some(captured),
@@ -1419,6 +1430,7 @@ mod tests {
             };
             repair.until += Duration::from_secs(3600); // So only this can end it:
             desk.stops();
+            assert_eq!(soon(c.next()).await, Captured::Home);
             assert_eq!(soon(c.next()).await, Captured::GiveRelease(LEFT));
         });
     }

@@ -44,6 +44,8 @@ pub enum Captured {
     TakeAgain(Edge, f64),
     /// Home has the input again, and Escape has to be pressed there: it ends what is dragged.
     Escape,
+    /// Home has the input again, so what is injected gets there: see [`Capture::is_away`].
+    Home,
     /// The input is no longer ours, for this reason.
     Lost(Reason),
     /// The capture ended, and cannot be used any more.
@@ -233,6 +235,18 @@ impl Capture {
         }
     }
 
+    /// What is injected now would come to us, and not to home. [`Captured::Home`] or the end of the
+    /// capture says when that is over. Only our own portal knows it.
+    pub fn is_away(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.is_away(),
+            #[cfg(test)]
+            Self::Recording(r) => r.is_away.get(),
+            _ => false,
+        }
+    }
+
     /// The answer to [`Captured::MissedRelease`] if nothing can be injected.
     pub async fn cannot_repair(&mut self) {
         match self {
@@ -357,6 +371,7 @@ pub mod tests {
         /// So many times it was told that something was injected.
         pub injected: Rc<std::cell::Cell<u32>>,
         pub is_wayland: Rc<std::cell::Cell<bool>>,
+        pub is_away: Rc<std::cell::Cell<bool>>,
         #[cfg(feature = "drag")]
         pub system: Rc<RefCell<Option<std::sync::Arc<dyn super::super::carry::System>>>>,
         #[cfg(feature = "drag")]
