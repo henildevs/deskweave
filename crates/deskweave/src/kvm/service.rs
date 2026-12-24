@@ -129,6 +129,8 @@ pub(super) async fn run(
 ) {
     let mut buf = vec![0u8; lane::MAX_DATAGRAM_LEN + 1];
     loop {
+        // A step can take long, and there may be hundreds in the queue: who asks to stop gets a turn after each.
+        tokio::task::yield_now().await;
         let sock = mgr.lane_socket.clone();
         let deadline = mgr.next_timer_deadline();
         tokio::select! {
@@ -163,9 +165,9 @@ pub(super) async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
             lane_keys,
             takes_enter,
             tx,
+            may,
         } => {
             mgr.on_peer_ready(device_id, peer_ip, lane_keys, tx, may, takes_enter)
-            may,
                 .await;
         }
         KvmEvent::LinkLost {

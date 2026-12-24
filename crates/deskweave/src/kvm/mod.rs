@@ -73,6 +73,9 @@ use self::sending::Sending;
 /// Most events in one `deskweave.kvm.events` packet. A TLS line has room for many thousands, and
 /// injecting them all would hold up everything else the daemon does.
 const MAX_EVENTS_PER_TLS_PACKET: usize = 256;
+/// Windows waits 300 ms with each step for a program that listens to all input and hangs (plan 19, R12). A step that
+/// took this long is the last one of its packet, apart from what lets something go: 256 would take over a minute.
+const SLOW_STEP: Duration = Duration::from_millis(100);
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
@@ -412,11 +415,11 @@ struct PeerState {
     receiver: Receiver,
     /// Weak: the link ends when the registry drops its sender.
     tx: WeakUnboundedSender<LinkMsg>,
+    /// Gone: it may not drive any more, and the news of that waits behind these packets.
+    may: Weak<()>,
     /// Its edge opens only then: else each push there would hold the pointer until it is clear that
     /// nobody answers.
     takes_enter: bool,
-    /// Gone: it may not drive any more, and the news of that waits behind these packets.
-    may: Weak<()>,
     /// The route of the last `enter` that we sent on this link.
     last_sent_route: u32,
 }
@@ -672,10 +675,10 @@ impl KvmManager {
         peer_ip: IpAddr,
         lane_keys: Option<RawLaneKeys>,
         tx: WeakUnboundedSender<LinkMsg>,
+        may: Weak<()>,
         takes_enter: bool,
     ) {
         if self.is_driving_device(&device_id) {
-        may: Weak<()>,
             self.remember_end("lost");
         }
         self.on_link_lost(&device_id).await;
@@ -684,10 +687,10 @@ impl KvmManager {
             lane: lane_keys.as_ref().map(Lane::new),
             receiver: Receiver::new(),
             tx,
+            may,
             takes_enter,
             last_sent_route: 0,
         };
-            may,
         self.peers.insert(device_id, peer);
         self.update_capture().await;
         // Without a window nobody asks.
@@ -735,12 +738,12 @@ impl KvmManager {
             debug!("kvm: ignoring {} without link keys", pkt.packet_type);
             return;
         };
-        let Some(route) = body_u32(&pkt, "route") else {
-            debug!("kvm: ignoring {} without a valid route", pkt.packet_type);
-            return;
         if peer.may.strong_count() == 0 {
             return;
         }
+        let Some(route) = body_u32(&pkt, "route") else {
+            debug!("kvm: ignoring {} without a valid route", pkt.packet_type);
+            return;
         };
         let now = Instant::now();
         peer.receiver.heard(now);
@@ -927,12 +930,19 @@ impl KvmManager {
     }
 
     async fn apply_ops(&mut self, ops: &[InjectOp]) {
+        let mut is_slow = false;
         for &op in ops {
+            if is_slow && !matches!(op, InjectOp::Warp { .. }) && !op.lets_go() {
+                continue;
+            }
             let op = match self.swap_control {
                 true => op.with_swapped_control(),
                 false => op,
             };
-            if let Err(e) = self.backend.apply(op).await {
+            let since = Instant::now();
+            let done = self.backend.apply(op).await;
+            is_slow |= cfg!(any(windows, test)) && since.elapsed() > SLOW_STEP;
+            if let Err(e) = done {
                 // The display server or the portal session is gone, and every held key with it. On a
                 // Mac the permission is gone, and nothing that we post counts any more.
                 let name = self.backend.name();
@@ -988,6 +998,8 @@ pub(crate) mod tests {
 
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+    use crate::devices::KvmEvent;
+
     use super::receiver::ScreenRect;
 
     /// The displays and the pointer, of a backend that knows them (macOS).
@@ -998,9 +1010,9 @@ pub(crate) mod tests {
     pub struct Recorder {
         ops: Rc<RefCell<Vec<InjectOp>>>,
         pub broken: Rc<Cell<bool>>,
-    use crate::devices::KvmEvent;
-
         hangs: Rc<Cell<bool>>,
+        /// How long each step takes.
+        slow: Rc<Cell<Duration>>,
         pub place: Rc<RefCell<Option<Place>>>,
     }
 
@@ -1009,6 +1021,7 @@ pub(crate) mod tests {
             if self.broken.get() {
                 return Err("connection closed".to_owned());
             }
+            std::thread::sleep(self.slow.get());
             self.ops.borrow_mut().push(op);
             Ok(())
         }
@@ -1045,6 +1058,8 @@ pub(crate) mod tests {
         pub rec: Recorder,
         pub peer_sock: UdpSocket,
         link_tx: UnboundedSender<LinkMsg>,
+        /// The devices may drive as long as this is there.
+        pub may: Rc<()>,
         link_rx: UnboundedReceiver<LinkMsg>,
     }
 
@@ -1058,8 +1073,6 @@ pub(crate) mod tests {
             // So that none is opened when it is driven.
             mgr.sending.opening = true;
             mgr.on_backend_opened(Backend::Recording(rec.clone())).await;
-        /// The devices may drive as long as this is there.
-        pub may: Rc<()>,
             assert!(mgr.is_active());
             let peer_sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
             let mut rig = Self {
@@ -1067,6 +1080,7 @@ pub(crate) mod tests {
                 rec,
                 peer_sock,
                 link_tx,
+                may: Rc::new(()),
                 link_rx,
             };
             rig.link(PEER, keys()).await;
@@ -1080,12 +1094,12 @@ pub(crate) mod tests {
 
         pub async fn link_with(
             &mut self,
-                may: Rc::new(()),
             device: &str,
             keys: Option<RawLaneKeys>,
             takes_enter: bool,
         ) {
             let tx = self.link_tx.downgrade();
+            let may = Rc::downgrade(&self.may);
             self.mgr
                 .on_peer_ready(device.to_owned(), LOCALHOST, keys, tx, may, takes_enter)
                 .await;
@@ -1099,7 +1113,6 @@ pub(crate) mod tests {
                 sent.push((name, Value::Object(packet.body)));
             }
             sent
-            let may = Rc::downgrade(&self.may);
         }
 
         pub async fn packet(&mut self, packet_type: &str, body: Value) {
@@ -1230,19 +1243,6 @@ pub(crate) mod tests {
         assert_eq!(rig.ping(1).await, Some(1));
     }
 
-    #[tokio::test]
-    async fn a_backend_that_fails_on_enter_leaves_no_session() {
-        let mut rig = Rig::new().await;
-        rig.rec.broken.set(true);
-        let enter = json!({"route": 1, "edge": "left", "position": 0.5});
-        rig.packet(packet::TYPE_KVM_ENTER, enter).await;
-        assert_eq!(rig.mgr.status_json()["state"], "home");
-    }
-
-    #[tokio::test]
-    async fn a_new_link_or_a_lost_one_releases_held_keys() {
-        let mut rig = Rig::new().await;
-        rig.hold_key(1).await;
     /// So many moves, in one packet each.
     fn moves(from: u32, count: u32) -> Vec<KvmEvent> {
         let step = |n: u32| {
@@ -1342,6 +1342,19 @@ pub(crate) mod tests {
         assert!(steps < 50, "{steps} steps although it was told to stop");
     }
 
+    #[tokio::test]
+    async fn a_backend_that_fails_on_enter_leaves_no_session() {
+        let mut rig = Rig::new().await;
+        rig.rec.broken.set(true);
+        let enter = json!({"route": 1, "edge": "left", "position": 0.5});
+        rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+        assert_eq!(rig.mgr.status_json()["state"], "home");
+    }
+
+    #[tokio::test]
+    async fn a_new_link_or_a_lost_one_releases_held_keys() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
         rig.link(PEER, keys()).await;
         assert_eq!(rig.rec.take(), [key(false)], "replaced link");
         rig.hold_key(1).await;
