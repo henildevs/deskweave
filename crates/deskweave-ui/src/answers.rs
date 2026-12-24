@@ -771,6 +771,10 @@ mod tests {
             "",
             "it is about the other"
         );
+        mac(&mut all)["features"]["kvm-send"] = json!("off");
+        assert_eq!(wrong(&all).0, "", "the pointer cannot go there any more");
+        mac(&mut all)["features"]["kvm-send"] = json!("on");
+        assert_eq!(wrong(&all).0, w::NO_ANSWER);
         all["kvm"]["lastEnd"]["why"] = json!("too_many");
         assert_eq!(wrong(&all).0, "", "nobody can do that now");
         mac(&mut all)["connected"] = json!(true);

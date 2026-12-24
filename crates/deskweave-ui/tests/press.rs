@@ -812,6 +812,20 @@ fn a_sign_says_who_is_gone() {
                 let far = contrast(picture.at(middle.x, middle.y), dark);
                 let is_drawn = if device.gone { far > 1.8 } else { far == 1.0 };
                 assert!(is_drawn, "{}: {}: {far}", c.what, device.name);
+                // In the middle, with room around it, and large enough to be seen.
+                let inside = Rect::of(glass);
+                let signs = c.any("Icon").into_iter().map(|e| Rect::of(&e));
+                let sign =
+                    signs.filter(|s| near(s.middle().x, middle.x) && near(s.middle().y, middle.y));
+                let sizes: Vec<_> = sign.map(|s| s.right - s.x).collect();
+                assert_eq!(sizes.len(), usize::from(device.gone), "{}", c.what);
+                let room = (inside.right - inside.x).min(inside.bottom - inside.y);
+                assert!(
+                    sizes
+                        .iter()
+                        .all(|s| (15.0..=30.0).contains(s) && *s < 0.8 * room),
+                    "{sizes:?} in {room}"
+                );
             }
         }
     }

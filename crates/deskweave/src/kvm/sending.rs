@@ -1352,8 +1352,10 @@ mod tests {
             // It is back, or another device comes.
             h.rig.link("another", None).await;
             assert_eq!(h.last_end(), "lost", "{case}");
+            let changes = h.rig.mgr.changes.subscribe();
             h.rig.link(PEER, None).await;
             assert_eq!(h.last_end(), Value::Null, "{case}");
+            assert!(changes.has_changed().expect("open"), "{case}: the app asks");
         }
 
         let mut h = Home::driving().await;
@@ -1398,6 +1400,8 @@ mod tests {
         h.captured(Captured::Lost(typed)).await;
         h.assert_home_once("a password", true, right);
         assert_eq!(h.last_end(), "password_field");
+        h.rig.link(PEER, None).await;
+        assert_eq!(h.last_end(), "password_field", "a new link changes nothing");
 
         // These also close the capture.
         let mut h = Home::driving().await;
