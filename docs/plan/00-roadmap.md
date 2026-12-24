@@ -198,7 +198,7 @@ tries on GitHub's Windows machines: [`19-windows.md`](19-windows.md). In this or
 - 19c: the window. 19d: icon beside the clock, pop-ups, starting at login.
 - 19a3: a refused port 1716 no longer ends the daemon, on any system.
 - 19e: clipboard. 19f1: files. 19f2: folders. 19f3: several files survive a short break of the link, on any system.
-- 19g1 to 19g3: being driven; turned on when a hand at that computer takes over (19g2).
+- 19g1 and 19g2: being driven; the switch appears when a hand at that computer takes over (19g2).
 - 19h0: one core for Mac and Windows. 19h1 to 19h3: driving others; turned on only when the mouse always comes home.
 - 19i: installer, and Windows in the release. Unsigned at first, so Windows warns, and the page says so.
 - 19j: dragging files over the edge, after the first Windows release.

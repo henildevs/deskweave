@@ -55,7 +55,7 @@ as on Linux, and it never asks for more rights than an ordinary program has.
 | Ctrl+Alt+Del, Win+L | always act on the computer with the keyboard. Win+L locks it, so the pointer comes home |
 | Remote desktop into this computer | clipboard and files work. Mouse and keyboard say "not while somebody uses this computer from far away" |
 | Windows keeps the port of the search (UDP 1716) for itself, or another program has it | Weave runs without hearing the search of others, and the window says so (19a3). Today the daemon ends |
-| No mouse at this computer | Windows may show no pointer while Weave moves it. Weave makes it visible, if the try in 19g3 shows that this can be done. Else the window says what to do |
+| No mouse at this computer | Windows may show no pointer while Weave moves it. The window of the other computer says what to do (part 5). Weave does not change the settings of Windows for it |
 
 **Who says it.** The window of the computer that drives, because there somebody is waiting: it hears the reason in `return` (part 5). The other one writes it into its log and shows it in its
 window. No pop-up. Afterwards nothing comes back by itself: whoever wants to go on pushes over the edge again. If the reason still holds, the pointer stays at home and the
@@ -83,25 +83,25 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19e** Clipboard | text and pictures both ways, secrets left out | see "The next part: 19e" | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550, tests 450 | 200 KB |
 | **19f1** Files | send and receive single files | `files/{disk,name,windows}.rs` | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
 | **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{windows,folder,disk}.rs`, `features.rs`, `words.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 60 KB |
-| **19f3** Files and a short break | several files arrive although the link was new for a moment | `files/{send,mod}.rs`. All systems | none | 60, tests 80 | 1 KB |
-| **19g1** Being driven | a Linux computer moves, clicks and types here. **Still turned off for people** | `kvm/{mod,windows,windows_keys}.rs` | `SendInput`, `EnumDisplayMonitors`, `GetSystemMetrics` | 400, tests 250 | 100 KB, most of it shared code that Windows does not have yet |
-| **19g2** Who is here comes first | a hand here takes over; more rights, lock and remote desktop give a reason; then it is turned on | `kvm/{windows_watch,mod,sending}.rs`, `protocol.md`, `words.rs` | raw input, `GetTokenInformation`, `SetWinEventHook`, `WTSRegisterSessionNotification` | 400, tests 200 | 20 KB |
-| **19g3** Seen and in step | the pointer can be seen without a mouse; Caps Lock and Num Lock agree | `kvm/{windows,windows_watch}.rs`; for the locks also `kvm/{sending,receiver,x11,x11_capture,macos}.rs`, `protocol.md` | `SystemParametersInfoW`, `GetKeyState` | 250, tests 150 | 5 KB |
+| **19f3** Files and a short break | several files arrive although the link was new for a moment | `files/{send,mod}.rs`. All systems | none | 90, tests 100 | 1 KB |
+| **19g1** Being driven | a Linux computer moves, clicks and types here, in the tests. In the program that people can try, **neither switch for the mouse is there** | `kvm/{mod,windows,windows_keys}.rs`, `features.rs` | `SendInput`, `EnumDisplayMonitors`, `GetSystemMetrics` | 400, tests 250 | 100 KB, most of it shared code that Windows does not have yet |
+| **19g2** Who is here comes first | a hand here takes over; more rights, lock and remote desktop give a reason; Caps Lock agrees. **Then the switch for being driven appears,** the one for driving not yet | `kvm/{windows_watch,windows,mod,sending,receiver,x11,x11_capture,macos}.rs`, `features.rs`, `protocol.md`, `words.rs` | raw input, `GetTokenInformation`, `SetWinEventHook`, `WTSRegisterSessionNotification` | 520, tests 300 | 20 KB |
 | **19h0** One core for "we hold the keyboard" | nothing new for people; Mac and Windows share the rules | `kvm/hold_core.rs` (new), `kvm/{mac_core,macos_capture}.rs` | none | 350, about as many go | 0 |
 | **19h1** Driving, the rules | the part of Windows without Windows: decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 250, tests 200 | 10 KB |
-| **19h2** Driving others | the pointer leaves over the edge and comes home; no old step goes across; killed and hanging programs free the mouse. **Still turned off for people** | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 600 | 25 KB |
-| **19h3** Always home | a lost hook, more rights, lock, sleep, our own menu, fast mice; then it is turned on | `kvm/{windows_capture,windows_watch}.rs` | none new: the news of 19g2 | 450 | 10 KB |
+| **19h2** Driving others | the pointer leaves over the edge and comes home; no old step goes across; killed and hanging programs free the mouse. **The switch is still not there** | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 600 | 25 KB |
+| **19h3** Always home | a lost hook, more rights, lock, sleep, our own menu, fast mice. **Then the switch for driving others appears** | `kvm/{windows_capture,windows_watch}.rs`, `features.rs` | none new: the news of 19g2 | 450 | 10 KB |
 | **19i** Installer and release | a double click installs, updates and removes it | `packaging/windows.nsi`, `scripts/try-windows.ps1`, `release.yml`, `release.py`, `install.md` | none | 400 | 0 |
 | **19j** Dragging files over the edge | later, after the first Windows release; begins with a try, like 07c | `kvm/windows_drag.rs` | `RegisterDragDrop` | 450 | 20 KB |
 
 **19a was two PRs:** 19a1 the control pipe with its tests, 19a2 the daemon and all the rest.
 
-**Order.** 19e, then 19f2, 19g1, 19g2, 19g3, 19h0, 19h1, 19h2, 19h3, 19i. Then the first Windows release, and 19j after it. In parallel, because they touch other files: 19a3 and 19f3
+**Order.** 19e, then 19f2, 19g1, 19g2, 19h0, 19h1, 19h2, 19h3, 19i. Then the first Windows release, and 19j after it. In parallel, because they touch other files: 19a3 and 19f3
 beside 19e, 19h0 beside 19f2 or 19g1. What has to be true: 19h0 before 19h1; 19g2 before 19h2, which uses its news; 19a3 and 19f3 before the release.
 
 **What was split in revision 3, and why.**
-- **19g into three.** 550 lines were planned before the lessons came. 19g1 is what Windows does with input, 19g2 what ends it, 19g3 what is missing for comfort. 19g1 alone would
-  leave a person at this computer without a way to take the mouse back, so it stays turned off until 19g2.
+- **19g into two.** 19g1 is what Windows does with input, 19g2 what ends it. 19g1 alone would leave a person at this computer without a way to take the mouse back.
+- **How a switch stays away.** The tests and the program to try are built from one list, `WINDOWS_FEATURES`, and 19g1 puts `kvm` into it. So on Windows `KVM_RECEIVE` counts as "not built" until 19g2, and `KVM_SEND` until
+  19h3, except in debug builds (`debug_assertions` in the line `built` of `features.rs`). CI tests debug builds; people get a release build. 19g2 and 19h3 each take one of these conditions away.
 - **19h0 out of 19h1.** Mac and Windows need the same rules for "we hold the keyboard". Written twice, each mistake is repaired twice. See part 6.
 - **19a3 and 19f3** are small, belong to all systems and hold up nobody.
 - The files on Windows are in `files/windows.rs`, where 19f1 left the empty places `Walk` and `Tree` for folders. 19h2 and 19h3 stay two: Windows needs more guards than a Mac.
@@ -116,7 +116,7 @@ something into Downloads. `budget.ps1` checks both. `if-addrs`, `ring`, `rustls`
 ### The next part: 19e, the clipboard
 
 **Done when:** on Windows, "Clipboard" can be turned on in the window. Text and pictures that are copied here arrive at a Linux computer, and the other way round. Passwords marked as such stay here. A
-program that hangs, or that blocks the clipboard, stops nothing for longer than itself. All limits below hold in CI.
+program that hangs, or that blocks the clipboard, stops neither the daemon nor the icon. All limits below hold in CI.
 
 **Not in it:** copied files, formatted text, the news of crossing for driving from here (19h2 calls the same function).
 
@@ -124,51 +124,54 @@ program that hangs, or that blocks the clipboard, stops nothing for longer than 
 |---|---|
 | `clipboard/windows.rs` (new, about 420 lines without tests) | the thread, its window, reading, writing |
 | `clipboard/dib.rs` (new, about 130 lines) | bitmap to PNG and back, on plain bytes, safe Rust. No call of Windows, so its tests run on Linux, too |
-| `clipboard/mod.rs` | `Backend::Windows` in the functions of `Backend`; `look_again()`, which does nothing elsewhere |
-| `clipboard/controller.rs` | on Windows the loop of Linux, and `look_again()` at each change of `registry.driven`. The Mac does the same there already |
+| `clipboard/mod.rs` | `Backend::Windows` in the functions of `Backend`; `look_again()`, which does nothing elsewhere; `DESKWEAVE_TEST_NO_CLIPBOARD` counts on Windows, too, because all programs there share one clipboard |
+| `clipboard/controller.rs` | on Windows the loop of Linux. One branch more, only there: when `registry.driven` changes, it leaves the inner loop (`next_change` holds the backend), calls `look_again()` and keeps `held`. The way of a command would throw away a picture that waits its 300 ms |
 | `windows_library.rs` (new, moved) | `has_all` out of `windows_thread.rs`, with the list of libraries as it is today; the clipboard asks only for `user32.dll` |
 | `build.rs`, `Cargo.toml`, `lib.rs` | `/DELAYLOAD` also for `clipboard` alone; `png` 0.18.1 only on Windows and only with `clipboard` (elsewhere only for the tests of `dib.rs`); `Win32_System_DataExchange`, `Win32_System_Memory` |
 | `words.rs` | the clipboard comes back into the sentences that leave it out on Windows today (`JUST_CONNECTED` and what stands beside it) |
 | `ci.yml`, `ci_plan.py`, `budget.ps1` | `clipboard` in `WINDOWS_FEATURES`; `clipboard/windows.rs` starts only the Windows jobs, `dib.rs` also `linux-tests`; `tests/clipboard.rs` starts the Windows jobs, too; the new measurements |
+| `scripts/windows-tests.ps1` | runs `--test clipboard` and `--test windows_clipboard` on their own, with `DESKWEAVE_TEST_CLIPBOARD=windows` and `--test-threads=1`, as the Mac does. In these two runs a line with `skipped (` is an error: today's check does not see it |
 | `architecture.md` | the thread `clipboard` in exception 5; section 8, the row of the clipboard; section 9, the numbers |
 
 **The functions of `clipboard/windows.rs`:**
 
 | Function | What it does |
 |---|---|
-| `WindowsBackend::open(images, limit)` | starts the thread and waits for it, at most 2 s. While an old thread still hangs there is no second one: "the clipboard does not answer" |
-| `next_change`, `has_ended`, `close` | as on X11. `close` waits 1.5 s at most, then the thread is left alone |
+| `WindowsBackend::open(images)` | starts the thread and does not wait for it. If it cannot work, `has_ended` says so. While it lives, a thread holds a lock; a new one first waits for that lock. So after a thread that hung, the next one starts by itself |
+| `next_change`, `has_ended`, `close` | as on X11. `next_change` only waits at a channel, so nothing is lost when it is dropped. `close` waits 1.5 s at most, then the thread is left alone |
 | `set_text`, `set_image`, `look_again` | the first two put the content into a slot, where a newer one replaces the older one, and post a message. `look_again` only posts a message of its own |
-| `run` | the window (`HWND_MESSAGE`), `AddClipboardFormatListener`, the loop of messages; at the end `RemoveClipboardFormatListener` and `DestroyWindow` |
-| `look` | the one way to a change: `GetClipboardSequenceNumber`; the same as last time: nothing. The owner is our window: only remember the number. Else `read` |
-| `open_clipboard` | five tries in 100 ms, then once more after 1 s by `SetTimer`; then give up with one line in the log, until the next change |
-| `read` | marks of secrets first, then text, then `PNG`, then `CF_DIBV5`. Copies while the clipboard is open, works on it when it is closed. Afterwards the number is read again: if it is another one, `look` once more |
-| `write` | `OpenClipboard` **with our window**, else [the content has no owner and is refused](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openclipboard); `EmptyClipboard`; the content; the mark "not to the cloud" |
-| `render` | `WM_RENDERFORMAT` for the bitmap; `WM_RENDERALLFORMATS` before the window goes, only if we still are the owner |
+| `run` | the window (`HWND_MESSAGE`); takes the number of the clipboard **before** it listens, and does not read what is there: that may be an old password, or something from a pause; then `AddClipboardFormatListener` and the loop of messages; at the end `RemoveClipboardFormatListener` and `DestroyWindow` |
+| `look` | the one way to a change, 100 ms after the news (`SetTimer`): right after it, access is [sometimes refused](https://learn.microsoft.com/en-us/answers/questions/1327362/wm-clipboardupdate-issue), and the three messages of one copy become one. The same number as last time: nothing. The owner is our window: only remember the number. Else `read` |
+| `open_clipboard` | five tries in 100 ms, then one each second (`SetTimer`), ten times; then one line in the log. For reading: until the next change. For writing: the content is dropped |
+| `read` | first asks the owner whether it lives (`SendMessageTimeoutW`, `WM_NULL`, `SMTO_ABORTIFHUNG`, 200 ms). No answer: do not open, and try again as `open_clipboard` does. Then text, `PNG`, `CF_DIBV5`, the first that is there; after a NULL it asks for no other. Copies while the clipboard is open, works on it when it is closed. The number is taken after the last `GetClipboardData` and **before** `CloseClipboard`: our own reading can raise it. Any mark of secrets: the content goes on with `concealed: true`, and the shared code decides (`sendConcealed`) |
+| `write` | prepares all memory first, so that a failure leaves the old content; `OpenClipboard` **with our window**, else [the content has no owner and is refused](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openclipboard); `EmptyClipboard`; text with `\r\n`, never `\r\r\n`, or `PNG` and the promise of `CF_DIBV5`, from which Windows makes the other bitmaps; the mark "not to the cloud". While it waits for its turn, a change by somebody else empties the slot: what was copied here is newer |
+| `render`, `forget` | `WM_RENDERFORMAT`: makes the bitmap, does not open the clipboard. `WM_RENDERALLFORMATS` before the window goes: opens it, and only if we still are the owner. [`WM_DESTROYCLIPBOARD`](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-destroyclipboard): somebody else has copied, so the PNG we kept is freed. It also comes during our own `EmptyClipboard`: no borrow and no lock may be held then |
 
 **Limits.** The sizes are guesses until the first build; CI then gets the measured value with the rule of "Features and budgets".
 
 | | Limit |
 |---|---|
 | Size of the daemon | the limit today is 2,293,760 bytes. A guess: 200 KB more, for the shared part that Windows did not have, our own and `png`. **More than 300 KB: stop and look what it is,** before the limit is raised |
-| Memory, clipboard on for a device that is away, icon off | nothing starts, so the limits of "icon off" stay: 2,048 KiB private, 10,240 KiB with shared pages, and user32 is not loaded |
-| Memory, thread at work, icon off | a guess: 300 KiB private more. To be measured with a device that is connected, in a test and not in `budget.ps1`, which has none |
+| Memory, clipboard on for a device that is away, icon off | the thread lives, as on Linux: 300 KiB private more than "icon off", a guess. `budget.ps1` gets a daemon for it, made like the one that may receive files. shell32 must not be loaded |
 | Processor time | the thread sleeps: 0 ms in 30 s. In CI 20 ms, as in the other rows |
 | Text | 262,144 bytes in UTF-8, as elsewhere. `GlobalSize` is looked at first: beyond 1,052,672 bytes nothing is copied (four times that, because letters have two bytes and line ends two letters there, and 4 KB, because Windows rounds up) |
 | Picture as PNG | `maxImageMB`, 10 at first |
 | Picture unpacked | new: 40 million pixels, four bytes each, so 160 MB for a moment. Three screens with 4K have 25 million. Without a limit, a PNG of a few KB could ask for gigabytes. Beyond it: from here nothing is sent; to here only `PNG` is offered, no bitmap |
-| Memory for a picture | one unpacked copy, no more: `png` reads and writes row by row. Two seconds later the daemon has it no longer |
+| Memory for a picture | two unpacked copies for a moment, up to 320 MB: that of Windows may not be used after `CloseClipboard`. `png` reads and writes row by row and adds none. How soon the daemon is small again is measured (a guess: 2 s) |
+| A program that hangs | if it hangs only after it has answered us, `GetClipboardData` waits [up to 30 s](https://devblogs.microsoft.com/oldnewthing/20220608-00/?p=106727), and in that time no program can copy or paste. Any program that pastes there would do the same |
 
 **Tests.**
 - *Everywhere (`dib.rs`):* 24 and 32 bits, rows from below and from above, the short and the newest header, colour masks, a width whose rows need filling, numbers that lie (width 0, 2^31, more rows than
   bytes), 40 million pixels and one more. 32 bits that call the fourth byte unused: if it is 0 everywhere, the picture is opaque; if not, it is transparency (a guess from reports; by hand with real programs).
 - *In CI on Windows,* in `tests/clipboard.rs` with a mode `windows` that uses the calls of Windows itself, and what only Windows has in `tests/windows_clipboard.rs`: text both ways with line ends and characters outside the first 65,536; a picture both ways; each of
   the four marks; the largest text and picture; 50 copies in a row, the last one arrives; what came from a device does not go back; what is the same is not written again.
-- *Two programs of our own in the test:* one holds the clipboard open for 300 ms (the change arrives with the try after 1 s) and one for ever (the daemon answers, the icon too, and the next copy after its end arrives). One
-  that owns the clipboard and never answers: the same.
-- *A change that Windows does not tell:* the test takes the listening away and copies: nothing comes. After `look_again` it comes, once.
+- *At the start:* what was in the clipboard before goes to nobody.
+- *Two programs of our own in the test:* one holds the clipboard open for 300 ms (the change arrives with the next try) and one for ever (the daemon answers, the icon too, and the next copy after its end arrives). One
+  that owns the clipboard and never answers: others can still open the clipboard. One that hangs only when it is asked for the content: after 30 s all goes on, also after off and on in between.
+- *A write that waits:* the clipboard is held, a text comes from a device, then somebody copies here: the copy stays. Without that copy the text is there after the release.
+- *A change that Windows does not tell:* a unit test in `windows.rs`, because `kvm` is not built there yet: no listening, a copy, nothing comes; after `look_again` it comes, once. The branch in the controller is tested in 19g2.
 - *The end:* a bitmap of us can be pasted after `deskweave stop`. Off and on 100 times: as many handles (`GetProcessHandleCount`) and windows as before.
-- *Off:* with the clipboard off, and the icon too, user32 is not loaded (`budget.ps1`).
+- *Off:* if no device may use the clipboard, and the icon is off, user32 is not loaded (`budget.ps1`).
 - *By hand, in the window, few steps:* a screenshot with Win+Shift+S to the other computer and back into Paint and an Office program; a password manager; Win+V shows what came, once; a large picture while the
   mouse moves.
 
@@ -209,8 +212,9 @@ Started "as administrator" it refuses to run: every ordinary program of the user
   every system. The icon never comes, and nobody learns why. This happens when another program holds the port for itself, or when Windows has set it aside. People report the
   second for computers with Hyper-V, WSL or Docker, which set aside whole blocks, and other ones after each restart.
   - *What people notice:* Weave runs. The window says under "No device found": "Another program or Windows itself uses port 1716. This computer does not hear when others search. It can
-    still be found, or connect by address." Found, because it goes on announcing itself, and mDNS (port 5353) still hears.
-  - *How:* if `bind_listen_socket` fails, take `bind_send_only_socket`, which is there already for port 0, with one warning in the log. `status` gets `udpBlocked: true`. No second port and no new try by
+    still be found, or connect by address." Found, because it announces itself at the start, when the network changes and when somebody searches here, and mDNS (port 5353) still hears.
+    A phone without mDNS that comes later is found only after a search here.
+  - *How:* if `bind_listen_socket` fails, take `bind_send_only_socket`, which is there already for port 0, with one warning in the log. `status` gets `udpBlocked: true`, but not with port 0, which the tests choose on purpose. No second port and no new try by
     a timer: others only call 1716. The next start tries again.
   - *If all 49 TCP ports are refused,* the daemon ends with a line in the log, and that stays: others do not accept a port outside of 1716 to 1764. No report of this was found.
   - *Test:* another socket holds the UDP port with `SO_EXCLUSIVEADDRUSE` (on Linux: without `SO_REUSEADDR`); the daemon starts, says `udpBlocked`, and a second daemon finds and pairs it. *By hand:* nothing. On a
@@ -224,7 +228,7 @@ tokio sleeps in one call of Windows, and a message loop in another. They cannot 
 | Thread | Lives while | Does |
 |---|---|---|
 | `windows` (19d2) | the icon is on | a hidden window: icon and its menu, end of the session. It only wakes the daemon |
-| `clipboard` (19e) | the clipboard is on for a device that is connected | a window that only gets messages: hears of changes, reads, writes, makes pictures |
+| `clipboard` (19e) | a paired device may use the clipboard, as on Linux, also while it is away | a window that only gets messages: hears of changes, reads, writes, makes pictures |
 | `input` (19g2) | a neighbour is open or this computer is driven | raw input, the hooks, and all news that brings the mouse home: program in front, desktop, lock, sleep, change of screens. Nothing else, because all input of the computer waits for it |
 
 `SendInput` is called on the thread of the daemon, never on `input` and never inside a hook: all input of the computer would wait for our own.
@@ -268,25 +272,14 @@ The window of `windows` is a real one, because a "message-only" window gets no b
 - **An `enter` while the reason holds** is answered at once with `return` and the same word. So nobody has a pointer that is nowhere.
 - **What was pressed before.** An administrator's program comes to the front while the other computer holds Shift: our release goes nowhere, and `SendInput` does not tell. Shift could stay down here. So we
   keep the list, and when an ordinary program is in front or the lock is gone, each key that `GetAsyncKeyState` still shows as down is released. Not tried; the first try of 19g2. *Test:* with the program of R4.
+- **No mouse here, no pointer.** Windows hides the pointer when there is no mouse. If `GetSystemMetrics(SM_MOUSEPRESENT)` is 0, the answer to `enter` says so with an optional `"mouse": false`, and the window of the other computer
+  says: "Its pointer may be invisible, because it has no mouse. Plug one in, or turn on Mouse Keys there: Settings, Accessibility, Mouse." Microsoft
+  [advises the same](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders) for its own program. We do not turn Mouse Keys on ourselves: it is a setting of the user, and reports about what it does do not agree.
+- **Caps Lock agrees.** *Noticed otherwise:* it is on at home and off there, so capitals come out the wrong way round. *How:* `enter` gets an optional `"capsLock": bool`. Before the first key the driven computer taps its own if it differs.
+  Coming home changes nothing at home. Who does not know it leaves the field out: Wayland, and older versions. Told by: the state of the pointer on X11, the flags of an event on a Mac, `GetKeyState` on Windows (19h2). Used by: Windows and X11; the
+  Mac keeps its own count. *Test:* on and off, on both sides: 4 cases without Windows, one with it. *By hand:* the light of a real keyboard.
 - *Tests:* a hand here, the program with more rights, the lock (as in R9), each with its word in `return`; an unknown word shows the general sentence. *By hand:* the real "Do you want to allow this app" and the real lock
   screen: the sentence stands on the other computer, and after the answer the pointer can cross again without touching this mouse; the screen of this computer is dark: does the first motion wake it?
-
-**19g3: seen and in step**
-
-- **No mouse here, no pointer.** *Noticed:* a small computer without a mouse is driven: windows react, but no pointer is seen. Windows hides it when there is no mouse. Microsoft's own program of this kind tells
-  people to [plug in an unused mouse or to turn on Mouse Keys](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders).
-  - *How:* only while driven, and only if `GetSystemMetrics(SM_MOUSEPRESENT)` is 0: Mouse Keys on, with `SystemParametersInfoW(SPI_SETMOUSEKEYS)` and `fWinIni` 0, so that nothing is saved in the settings of the user.
-    [`MKF_REPLACENUMBERS`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mousekeys) is set the opposite way of Num Lock, so that the number pad goes on doing what it does. No sound, no picture beside the clock.
-  - *Put back* when nobody drives, when a mouse is plugged in (`WM_INPUT_DEVICE_CHANGE`), and at the end. The old value stands in a small file as long as ours is set; after a crash the next start puts it back.
-    If somebody already uses Mouse Keys, we touch nothing.
-  - *Test:* set, put back, and put back after the daemon was killed. GitHub's machine has a mouse, so the question "is there one" gets a made-up answer. *By hand, before the code is written:* a computer without a mouse. Does the
-    pointer appear, does it stay when Mouse Keys goes off, does the number pad write numbers? Reports do not agree. **If it does not work, none of this is built,** and the window of the other computer says: "Its pointer may be
-    invisible, because it has no mouse. Plug one in, or turn on Mouse Keys there, in Settings, Accessibility."
-- **Caps Lock and Num Lock agree.** *Noticed:* Caps Lock is on at home and off there, so capitals come out the wrong way round. *How:* `enter` gets an optional `"locks": {"caps": bool, "num": bool}`. Before the first key the driven computer
-  taps a lock that differs. It says nothing back, and coming home changes nothing at home. Who does not know its locks leaves the field out: Wayland, and older versions. Num Lock is left out by a Mac, which has none. Told by: the state of the pointer on X11, the flags of an event on a Mac,
-  `GetKeyState` on Windows (19h2). Used by: Windows and X11; the Mac keeps its own count.
-  - *Test:* both locks, on and off, on both sides: 8 cases without Windows, one with it. *By hand:* the lights of a real keyboard.
-  - It touches three systems and the protocol. **If 19g3 grows beyond 400 lines, the locks become a PR of their own.**
 
 ### 6. Driving others (19h), and never losing the mouse
 
@@ -305,8 +298,10 @@ the same. So before 19h1 these rules get a file of their own, `kvm/hold_core.rs`
 - *When to stop:* if the shared file needs a third difference, or more than 450 lines, both keep a core of their own, and 19h1 is as large as planned before (500). The risk is high, because the Mac works today. That is why it is one PR with nothing else in it.
 
 **Steps from before the crossing (19h2).** *Noticed otherwise:* the pointer jumps on the other computer, or comes home and leaves again at once. A fast mouse has more steps waiting when we decide to cross, and they were meant for
-the old place. *How:* when both hooks are in and the pointer is in the middle, the time is taken (`GetTickCount`). What the hooks report with an [earlier time](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-msllhookstruct) is not sent. The
-numbers start again at 0 after 49 days, so the difference is taken without looking at overflow. The same millisecond counts as new. Raw input that is read many steps at once has no time for each; so when coming home, what is waiting there is read and thrown away before the edge counts again. *Test:* in the pure part, with times before, equal, after and across the zero; in CI 200 steps are sent
+the old place. *How:* when both hooks are in and the pointer is in the middle, the time is taken (`GetTickCount`). **Motion** that the hook reports with the [same or an earlier time](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-msllhookstruct) is not sent. Keys and buttons are
+never dropped by this rule, else a letter typed at the crossing would reach nobody. The same time counts as old, because [this clock moves in steps of 10 to 16 ms](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount): at most that much
+motion is lost. How fine the time in the hook is, nobody says; the first try measures it. The
+numbers start again at 0 after 49 days, so the difference is taken without looking at overflow. Raw input that is read many steps at once has no time for each; so when coming home, what is waiting there is read and thrown away before the edge counts again. *Test:* in the pure part, with times before, equal, after and across the zero, and a key at an equal time that goes across; in CI 200 steps are sent
 at once over the edge, and the first one there starts at the entry. *By hand:* a mouse with 1000 steps a second or more.
 
 **Clipboard at the crossing (19h2).** When the pointer leaves, `look_again` of 19e is called, before `enter` goes out. So what was copied a moment ago is there.
@@ -353,13 +348,13 @@ All three programs say in their manifest that they know each screen's scale. The
 - **A second look at each crossing.** *Noticed otherwise:* something was copied, and the other computer pastes the one before. People of other programs report that the news sometimes does not come. *How:* when the pointer
   comes or goes, [`GetClipboardSequenceNumber`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboardsequencenumber) is compared once more. It does not open the clipboard, so it costs nothing. 19e builds it and uses it when this
   computer is driven; 19h2 uses it when this computer drives.
-- **Reading can wait for the program that copied,** and that one may hang. So it has a thread of its own, see part 4. If another program holds the clipboard open: five
-  tries in 100 ms, and once more after 1 s. A copy that could not be read is lost, never the listening.
+- **Reading can wait for the program that copied,** and that one may hang. So it has a thread of its own, see part 4. If another program holds the clipboard open, we try
+  for about 10 s. A copy that could not be read is lost, never the listening.
 - **Our own content** is known by the owner (`GetClipboardOwner` is our window) and is not read. It needs no mark. What a clipboard program saves again is caught by the comparison that all systems have.
 - **Text:** `\r\n` there, `\n` on the wire, and the comparison against echoes uses the second form.
 - **Pictures:** the format `PNG` if it is there, else the bitmap that Windows always offers, made into PNG with the crate `png`. When we write: `PNG`, and a bitmap only when
   a program asks for it. Before the daemon ends, Windows asks for what is still missing (`WM_RENDERALLFORMATS`). We answer it, else the bitmap is gone with the daemon. Written in safe Rust, because the picture comes from another device. The limit for the size of the file stays; one for pixels is new.
-- **Secrets:** with `ExcludeClipboardContentFromMonitorProcessing`, or a zero in `CanIncludeInClipboardHistory` or `CanUploadToCloudClipboard`, nothing is sent, as on the other
+- **Secrets:** with `ExcludeClipboardContentFromMonitorProcessing`, or a zero in `CanIncludeInClipboardHistory` or `CanUploadToCloudClipboard`, the content counts as secret. It is sent only if somebody has turned that on, as on the other
   systems. The marks can be read (R1). Also the older `Clipboard Viewer Ignore`, which some password managers set.
 - **What we write is marked "not to the cloud",** so that Windows does not send text of another device to Microsoft. The history on this computer stays the user's choice.
 
@@ -381,8 +376,11 @@ All three programs say in their manifest that they know each screen's scale. The
   often arrives, because it has a connection of its own that nobody closes. But the next one finds no link, and **the rest of the ten fails** with "the device is not connected", although the link is back after about 2 s.
   - *How:* before each next file, the sender (`target` in `send.rs`) and the receiver (`receive` in `mod.rs`) wait up to 8 s for the link of the same device. 8, because the first call comes after about 2 s, and because a
     receiver gives up on a group of files after 10 s (`BATCH_GAP`), also in older versions. "Cancel" works meanwhile. A device that was removed is not waited for. The first file of a group does not wait.
+  - *An offer that got lost:* the news of the next file may lie in the old link when the receiving laptop falls asleep. Today the sender then waits 30 s and blames a firewall. So if the link was replaced while nobody has fetched the
+    file, the sender closes that offer and offers the same file once more, only once.
+  - *Phones:* they wait only 1 s for the next file, says our own code. The rest arrives there as a second group. Better than today, when it does not arrive.
   - *Not in it:* going on in the middle of a file. If the connection of the file itself dies, that file fails, and nothing half stays behind.
-  - *Test:* three files, `end_links` during the first one; all three arrive, once each. The device stays away: after 8 s the message of today. *By hand:* ten large files, close the lid for a moment, and for two minutes.
+  - *Test:* three files, `end_links` during the first one; all three arrive, once each. The link goes after the offer of the second and before it is fetched: the same. The device stays away: after 8 s the message of today. *By hand:* ten large files, close the lid for a moment, and for two minutes.
 - Sending: the button and dropping on the window. An entry in Explorer's menu is under "Later".
 
 ### 10. The window, icon and pop-ups
@@ -478,7 +476,7 @@ permission, so everything runs with high rights; a program with a lower label sh
 | driving: cross, old steps stay here, 150 times home, killed, hanging daemon, hanging thread, each hook gone, administrator in front, Ctrl held while crossing | AltGr and other layouts, arrows with Num Lock, Print Screen, Pause, a password manager, Office and Paint for pictures |
 | icon: menu, clicks, Explorer killed, a thread that hangs or ends, end of the session, no icon left after quitting; the news after sleep; a pop-up, once "do not disturb" is off (seen in 19d2) | "Turn off" in the Task Manager and what the window says then |
 | installer: install; update and remove **while daemon and window run**; the login value is gone | Windows 10 |
-| a refused port 1716; several files over a short break (all systems) | a computer without a mouse; the lights of Caps Lock and Num Lock |
+| a refused port 1716; several files over a short break (all systems) | a computer without a mouse; the light of Caps Lock |
 
 By hand only with a double click, and with a list of few steps for each part.
 
@@ -507,7 +505,7 @@ By hand only with a double click, and with a list of few steps for each part.
 | **SignPath may say no** | then it stays unsigned, or the Store |
 | Games and full screen | some read the mouse in their own way or hold it. Scroll Lock keeps the pointer here. Injected places instead of steps may not turn the view in a game |
 | Is the mouse blocked only when an administrator's program is in front, or also when it lies under the pointer? | tried only with both. In R12, at the start of 19g1 |
-| Does Windows swap injected buttons, too? Is the pointer visible with Mouse Keys, and what happens when it goes off? | only reports, and they do not agree about the second. R12 and a try by hand, before the code |
+| Does Windows swap injected buttons, too? | only reports. R12, before the code |
 | Windows sets port 1716 aside | only reports about blocks of ports. 19a3 makes it harmless for UDP |
 | How Windows names network adapters | `vEthernet (WSL (Hyper-V firewall))` and `vEthernet (nat)` were found, and `netif.rs` leaves both out. Other programs have names of their own |
 | Port 5353 beside Windows' own mDNS | works: Windows heard a Linux computer in each of 17 rounds (19a). But mDNS is sent through one adapter only, the one that Windows picks, by the same code as on Linux and Mac. A computer behind another adapter is found by the broadcasts, which go to all |
@@ -544,7 +542,7 @@ a hook that Windows itself throws out (we took it away ourselves), all of it wit
 
 ## Sources
 
-- Input: [keyboard hook](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc), [mouse hook, time limit](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc), [`SendInput`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput), [raw input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input), [its header](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputheader), [events](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants), [how they arrive](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook), [is there a mouse, are its buttons swapped](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetrics), [settings such as Mouse Keys](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow), [is a key down](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate), [state of the locks](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getkeystate)
+- Input: [keyboard hook](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc), [mouse hook, time limit](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc), [`SendInput`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput), [raw input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input), [its header](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputheader), [events](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants), [how they arrive](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook), [is there a mouse, are its buttons swapped](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetrics), [is a key down](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate), [state of the locks](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getkeystate)
 - Rights: [the question for permission](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works), [`uiAccess`](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview), [pipes](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights), [shared ports](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse), [session news](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change)
 - First start: [SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation), [Smart App Control](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions), [firewall](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules), [ways to publish](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/choose-distribution-path), [Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart), [free Store account](https://blogs.windows.com/windowsdeveloper/2025/09/10/free-developer-registration-for-individual-developers-on-microsoft-store/)
 - Clipboard and files: [formats and marks](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats), [owner](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata), [news](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-addclipboardformatlistener), [when a format is asked for](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderformat), [before the owner ends](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderallformats), [names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file), [long paths](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)
