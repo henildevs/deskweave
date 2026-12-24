@@ -49,4 +49,6 @@ pub mod tls;
 mod tray;
 pub mod trust;
 #[cfg(windows)]
+pub mod windows_log;
+#[cfg(windows)]
 mod windows_pipe;

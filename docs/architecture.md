@@ -209,6 +209,9 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   A message is cut after 2000 characters.
   Messages of the input crates that can hold typed keys are always left out. `WAYLAND_DEBUG=1` is a
   switch of the Wayland library itself, and it does show typed keys: never set it for `deskweaved`.
+- On Windows the daemon has no console. If nobody reads what it says, it writes that to `deskweaved.log` in its data
+  folder, which only the user can open: at most 4 MB, new at each start. The one before is kept as `deskweaved.old.log`,
+  so that the reason of a crash can still be read.
 - **Serialisation:** `serde` and `serde_json` only. Config files are JSON.
 - **Errors**, in new code: `Refusal` or `Reason` for what a person will read, a plain enum where the code decides by it, `String` only
   for what goes to the log. No `anyhow` or `thiserror`.

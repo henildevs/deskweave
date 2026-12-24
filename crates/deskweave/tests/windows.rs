@@ -163,6 +163,57 @@ fn stop_waits_until_the_pipe_is_gone() {
     daemon.join().expect("the daemon");
 }
 
+/// So the window starts it. A second one, which ends at once, does not touch what the first one wrote.
+#[test]
+fn when_nobody_listens_it_writes_a_log() {
+    let tmp = DaemonGuard::new_temp();
+    let log = tmp.path().join("DATA").join("deskweaved.log");
+    let said = || std::fs::read_to_string(&log).unwrap_or_default();
+    let start = || {
+        let mut command = Command::new(DAEMON_BIN);
+        let command = with_folders(&mut command, tmp.path());
+        common::spawn(command.stdout(Stdio::null()).stderr(Stdio::null()))
+    };
+    let mut last = String::new();
+    for _ in 0..2 {
+        let mut first = start();
+        let is_ready = wait_for(|| said().contains(&format!(" pid={} ", first.id())));
+        let before = said();
+        let mut second = start();
+        let gives_up = wait_for(|| second.try_wait().expect("look").is_some());
+        let after = said();
+        let mut stop = Command::new(common::CLI_BIN);
+        let stop = common::output(with_folders(&mut stop, tmp.path()).arg("stop"));
+        for child in [&mut second, &mut first] {
+            wait_for(|| child.try_wait().expect("look").is_some());
+            let _ = child.kill(); // if it still runs
+            let _ = child.wait();
+        }
+        assert!(is_ready && gives_up && stop.status.success(), "{stop:?}");
+        assert!(after.starts_with(&before), "{before} became {after}");
+        // The second time, too: it is new at each start.
+        assert_eq!(said().matches("ready socket=").count(), 1);
+        assert!(said().contains("stopped"));
+        assert_eq!(read_mode(&log), 0o600);
+        // Why the last one ended can still be read.
+        let old = std::fs::read_to_string(log.with_file_name("deskweaved.old.log"));
+        assert_eq!(old.unwrap_or_default(), last);
+        last = said();
+    }
+}
+
+/// Whether it comes true, in time.
+fn wait_for(mut is_so: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + LONG;
+    while Instant::now() < end {
+        if is_so() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
 /// Nothing is left over that keeps the next one from starting.
 #[test]
 fn after_a_crash_the_next_one_starts() {

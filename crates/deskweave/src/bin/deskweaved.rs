@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+// Windows opens a black console for every other kind of program. The tests need one, to close it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -69,7 +72,13 @@ fn main() -> ExitCode {
     }
 
     let log_level = std::env::var("DESKWEAVE_LOG").unwrap_or_else(|_| "info".to_owned());
-    logger(&log_level).init();
+    let mut logger = logger(&log_level);
+    #[cfg(windows)]
+    if let Some(log) = deskweave::windows_log::open() {
+        logger.target(env_logger::Target::Pipe(Box::new(log)));
+        std::panic::set_hook(Box::new(|why| log::error!("{why}")));
+    }
+    logger.init();
 
     let code = deskweave::daemon::run();
     ExitCode::from(u8::try_from(code).unwrap_or(1))
