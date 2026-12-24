@@ -401,7 +401,6 @@ pub fn leave() {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn an_older_daemon_gets_no_command() {
@@ -493,8 +492,12 @@ mod tests {
         let program =
             std::env::temp_dir().join(format!("deskweave-ui-ends-{}", std::process::id()));
         let says = "#!/bin/sh\necho '[INFO  a] first' >&2\necho '[ERROR a::b] no [x] folder' >&2\nexit 1\n";
-        std::fs::write(&program, says).expect("written");
-        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).expect("set");
+        // Not written by this process: a program that another test starts just then would hold the file
+        // open for writing for a moment, and Linux starts no such file ("Text file busy").
+        let mut write = Command::new("sh");
+        write.args(["-c", "printf %s \"$1\" > \"$0\" && chmod 700 \"$0\""]);
+        let written = write.arg(&program).arg(says).status();
+        assert!(written.expect("sh").success());
         let said = last_words(&program);
         std::fs::remove_file(&program).expect("removed");
         assert_eq!(said.as_deref(), Some("no [x] folder"));
