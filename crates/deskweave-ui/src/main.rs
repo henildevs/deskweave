@@ -2932,7 +2932,8 @@ mod tests {
         assert!(give(new(&|_| ()), "b", file()) == sent);
         assert!(give(new(&takes), "b", folder()) == sent);
         let (no, said, _) = give(new(&|_| ()), "b", folder());
-        assert_eq!((no, said.contains("cannot take folders")), (0, true));
+        let why = w::why("is_folder").expect("words").0;
+        assert_eq!((no, said.contains(why)), (0, true));
         let no = |said: &str, open: &Open| (0, said.to_owned(), open.clone());
         assert!(give(new(&takes), "", file()) == no(w::DROP_ON, &map));
         assert!(give(new(&takes), "b", vec![]) == no(w::NO_FILES, &map));
