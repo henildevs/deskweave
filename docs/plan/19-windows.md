@@ -1,6 +1,6 @@
 # 19: Windows
 
-Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c1, 19c2, 19d1 to 19d4 and 19f1. **Open:** all others. **Next:** 19e, its exact scope is at the end of "The parts".
+Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c, 19d, 19e, 19f1, 19f3, 19g1 and 19g2. **Open:** 19f2, 19g3, 19h, 19i and 19j. **Next:** 19f2, 19g3 and 19h0.
 Written after eleven runs on GitHub's Windows machines in a fork; numbers in brackets such as (R4) name the run, see "Tried". What was not tried says so. Revision 3 adds what
 other programs of this kind learned the hard way, from their documentation and from reports of their users. No code of them is used (#60).
 
@@ -86,6 +86,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19f3** Files and a short break | several files arrive although the link was new for a moment | `files/{send,mod}.rs`. All systems | none | 90, tests 100 | 1 KB |
 | **19g1** Being driven | a Linux computer moves, clicks and types here, in the tests. In the program that people can try, **neither switch for the mouse is there** | `kvm/{mod,windows,windows_keys}.rs`, `windows_library.rs` (moved, see 19e), `features.rs` | `SendInput`, `EnumDisplayMonitors`, `GetSystemMetrics`, `GetAsyncKeyState` | 580, tests 1100 | 164 KB (measured), most of it shared code that Windows did not have |
 | **19g2** Who is here comes first | a hand here takes over; more rights, lock and remote desktop give a reason. **Then the switch for being driven appears,** the one for driving not yet | `kvm/{windows_watch,windows,mod,sending,capture}.rs`, `pipe.rs`, `features.rs`, `protocol.md`, `{words,answers}.rs` | raw input, `GetTokenInformation`, `SetWinEventHook` | 520, tests 300 | 20 KB |
+| **19g3** Caps Lock agrees | capitals come out right although Caps Lock was on at one computer and off at the other; see part 5 | `kvm/{windows,mod,sending,receiver,x11,x11_capture,macos}.rs`, `protocol.md` | `GetKeyState` | 120, tests 80 | 1 KB |
 | **19h0** One core for "we hold the keyboard" | nothing new for people; Mac and Windows share the rules | `kvm/hold_core.rs` (new), `kvm/{mac_core,macos_capture}.rs` | none | 350, about as many go | 0 |
 | **19h1** Driving, the rules | the part of Windows without Windows: decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 250, tests 200 | 10 KB |
 | **19h2** Driving others | the pointer leaves over the edge and comes home; no old step goes across; killed and hanging programs free the mouse. **The switch is still not there** | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 600 | 25 KB |
@@ -95,7 +96,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 
 **19a was two PRs:** 19a1 the control pipe with its tests, 19a2 the daemon and all the rest.
 
-**Order.** 19e, then 19f2, 19g1, 19g2, 19h0, 19h1, 19h2, 19h3, 19i. Then the first Windows release, and 19j after it. In parallel, because they touch other files: 19a3 and 19f3
+**Order.** 19e, then 19f2, 19g1, 19g2, 19g3, 19h0, 19h1, 19h2, 19h3, 19i. Then the first Windows release, and 19j after it. In parallel, because they touch other files: 19a3 and 19f3
 beside 19e, 19h0 beside 19f2 or 19g1. What has to be true: 19h0 before 19h1; 19g2 before 19h2, which uses its news; 19a3 and 19f3 before the release.
 
 **What was split in revision 3, and why.**
@@ -299,11 +300,12 @@ The window of `windows` is a real one, because a "message-only" window gets no b
 - **No mouse here, no pointer.** Windows hides the pointer when there is no mouse. If `GetSystemMetrics(SM_MOUSEPRESENT)` is 0, the answer to `enter` (`deskweave.kvm.lane`) says so with an optional `"mouse": false`, and the window of the other computer
   says: "Its pointer may be invisible, because it has no mouse. Plug one in, or turn on Mouse Keys there: Settings, Accessibility, Mouse." Microsoft
   [advises the same](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders) for its own program. We do not turn Mouse Keys on ourselves: it is a setting of the user, and reports about what it does do not agree.
-- **Caps Lock agrees.** *Noticed otherwise:* it is on at home and off there, so capitals come out the wrong way round. *How:* `enter` gets an optional `"capsLock": bool`. Before the first key the driven computer taps its own if it differs. It is a pull request of its own, after 19g2, because it touches all systems.
+- **Caps Lock agrees.** *Noticed otherwise:* it is on at home and off there, so capitals come out the wrong way round. *How:* `enter` gets an optional `"capsLock": bool`. Before the first key the driven computer taps its own if it differs. It is a part of its own (19g3), because it touches all systems.
   Coming home changes nothing at home. Who does not know it leaves the field out: Wayland, and older versions. Told by: the state of the pointer on X11, the flags of an event on a Mac, `GetKeyState` on Windows (19h2). Used by: Windows and X11; the
   Mac keeps its own count. *Test:* on and off, on both sides: 4 cases without Windows, one with it. *By hand:* the light of a real keyboard.
-- **What it costs** (release build, 500 moves a second for 20 s, three rounds, share of one processor core): 5.2 to 5.9 % on x64 instead of 3.4 to 3.8 % without listening, and 8.3 to 9.9 % on ARM instead of 6.0 to 7.8 %.
-  Windows also reports our own moves to the thread, which drops them. While the pointer stands still, and while nobody drives: next to nothing (0 to 94 ms in 20 s, and 0 ms). The program grew by 13 KB.
+- **What it costs** (release build, 500 moves a second for 20 s, mean of three rounds, share of one processor core; a round differs from the next by up to 1.4 %). Windows also reports the moves of the other computer to the thread. So when it has read all
+  input, it rests for 10 ms. On x64: 5.2 % with the rest, 8.0 % without it, 5.0 % if nobody listens. On ARM: 7.2, 7.6 and 6.4 %. A hand here is noticed 5.5 ms later than it is made (at most 10.8 ms in 40 tries, x64) instead of 0.4 ms, while the other computer moves the
+  pointer. While it stands still: at most 141 ms in 20 s; while nobody drives: 0 ms. The program grew by 13 KB.
 - *Tests:* a hand here, the program with more rights, the lock (as in R9), each with its word in `return`; an unknown word shows the general sentence. *By hand:* the real "Do you want to allow this app" and the real lock
   screen: the sentence stands on the other computer, and after the answer the pointer can cross again without touching this mouse; the screen of this computer is dark: does the first motion wake it?
 
