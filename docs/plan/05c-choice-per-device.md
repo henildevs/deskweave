@@ -213,7 +213,7 @@ keys or for a `Notify` of the registry (`RemoveTrust`), and applies the settings
 
 | To whom | Lists |
 |---|---|
-| not paired | only `kdeconnect.ping`. Today a stranger in the network learns every feature we have. |
+| not paired | only `kdeconnect.ping`, and since issue #121 `deskweave.colour`. Today a stranger in the network learns every feature we have. |
 | paired | `kdeconnect.ping` and the types of what this device may use |
 
 `run_after_tls` works them out for each link, from the certificate of the TLS connection: only the certificate in the

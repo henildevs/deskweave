@@ -200,7 +200,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   and a policy does not lock it. For users: [features.md](features.md).
 
   A pause (`set_paused`, plan 06a) wins over every choice and forgets none: `allows` says no to
-  everything, and each link starts again with only ping. It lasts over a restart. Only the icon
+  everything, and each link starts again with only ping and the colour. It lasts over a restart. Only the icon
   stays, because its menu is the way back.
 
   The core cannot be switched off: identity, discovery broadcast, links, pairing and the
