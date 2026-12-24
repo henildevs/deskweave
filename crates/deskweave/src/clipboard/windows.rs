@@ -27,8 +27,10 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{
-    GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, HeapValidate,
+    GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HeapLock, HeapUnlock,
+    HeapWalk, PROCESS_HEAP_ENTRY,
 };
+use windows_sys::Win32::System::SystemServices::PROCESS_HEAP_ENTRY_BUSY;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
     KillTimer, MSG, PostMessageW, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetTimer,
@@ -505,7 +507,10 @@ impl Here {
         } else if has(TEXT) {
             data(TEXT, MAX_WIDE_BYTES).map(Found::Text)
         } else if largest > 0 && has(self.formats.png) {
-            data(self.formats.png, largest).map(Found::Png)
+            // A number in place of a picture can also be the address of something that is ours.
+            data(self.formats.png, largest)
+                .filter(|png| png.starts_with(b"\x89PNG\r\n\x1a\n"))
+                .map(Found::Png)
         } else if largest > 0 && has(BITMAP) {
             data(BITMAP, dib::MAX_BYTES).map(Found::Bitmap)
         } else {
@@ -578,25 +583,36 @@ fn has(format: u32) -> bool {
 /// The clipboard is open. None if its owner does not give it, if it is no memory, or larger than `most` or than
 /// what we can get.
 fn data(format: u32, most: usize) -> Option<Vec<u8>> {
-    // SAFETY: For a format with a name, Windows gives us whatever number its owner has put there. So only a block of
-    // our own heap is used: Windows has made it for us, and it stays as it is until the clipboard is closed. It is
-    // only read, and only as many bytes as it has.
+    // SAFETY: Only a number goes in.
+    copy_of(unsafe { GetClipboardData(format) }, most)
+}
+
+/// For a format with a name, Windows gives us whatever number its owner has put there. What takes such a number
+/// (`HeapValidate`, `GlobalSize`) ends the process for a wrong one. So it is only compared: Windows makes its copy for
+/// us in our heap, and tells us of each block in there.
+fn copy_of(start: HANDLE, most: usize) -> Option<Vec<u8>> {
+    // SAFETY: Only a block that is in use is read, only as many bytes as it has, and the lock keeps it until then.
     unsafe {
-        let memory = GetClipboardData(format);
-        let start = GlobalLock(memory);
-        // `GlobalSize` of something else ends the process.
-        if start.is_null() || HeapValidate(GetProcessHeap(), 0, start) == 0 {
+        let heap = GetProcessHeap();
+        if HeapLock(heap) == 0 {
             return None;
         }
-        let size = GlobalSize(memory);
+        let (mut block, mut is_there) = (PROCESS_HEAP_ENTRY::default(), false);
+        while !is_there && HeapWalk(heap, &raw mut block) != 0 {
+            let is_used = u32::from(block.wFlags) & PROCESS_HEAP_ENTRY_BUSY != 0;
+            is_there = is_used && block.lpData == start;
+        }
+        let size = if is_there { block.cbData as usize } else { 0 };
         let mut bytes = Vec::new();
         let fits = (1..=most).contains(&size) && bytes.try_reserve_exact(size).is_ok();
         if fits {
             bytes.extend_from_slice(std::slice::from_raw_parts(start.cast::<u8>(), size));
-        } else {
-            debug!("clipboard: skipped {size} bytes (over {most})");
         }
-        GlobalUnlock(memory);
+        // Before the log: who writes there now may wait for the heap.
+        HeapUnlock(heap);
+        if !fits {
+            debug!("clipboard: skipped {size} bytes (0: no memory; allowed: {most})");
+        }
         fits.then_some(bytes)
     }
 }
@@ -631,6 +647,8 @@ fn give(format: u32, memory: HANDLE) {
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
+
+    use windows_sys::Win32::System::Memory::{HeapAlloc, HeapCreate};
 
     use super::*;
 
@@ -685,6 +703,47 @@ mod tests {
             }
         };
         assert!(timeout(Duration::from_secs(10), so).await.is_ok());
+    }
+
+    #[test]
+    fn only_a_block_of_our_heap_that_is_in_use_is_read() {
+        let block = vec![7_u8; 1000];
+        let start = block.as_ptr();
+        assert_eq!(copy_of(start as HANDLE, 1000).as_ref(), Some(&block));
+        assert_eq!(copy_of(start as HANDLE, 999), None, "too large");
+        // SAFETY: The lock keeps all as it is, and nothing is read here.
+        let (unused, other) = unsafe {
+            let heap = GetProcessHeap();
+            HeapLock(heap);
+            let mut part = PROCESS_HEAP_ENTRY::default();
+            while HeapWalk(heap, &raw mut part) != 0
+                && u32::from(part.wFlags) & PROCESS_HEAP_ENTRY_BUSY != 0
+            {}
+            // The list also names what is free, and larger areas of which not all can be read.
+            assert!(part.cbData > 0, "all is in use, so this tests nothing");
+            let read = copy_of(part.lpData, usize::MAX);
+            HeapUnlock(heap);
+            (read, HeapAlloc(HeapCreate(0, 0, 0), 0, 1000))
+        };
+        assert_eq!(unused, None, "not in use");
+        let ours = copy_of as *const () as usize & !15;
+        let stack = (&raw const block).addr() & !15;
+        for number in [
+            0,
+            0x10,
+            0x18,
+            0x7ffe_0100,
+            0x7ffe_0108,
+            usize::MAX,
+            other.addr(),
+            ours,
+            stack,
+            start.addr() + 16,
+            start.addr() - 16,
+        ] {
+            let number = std::ptr::without_provenance_mut(number);
+            assert_eq!(copy_of(number, 9_999_999), None, "{number:p}");
+        }
     }
 
     #[tokio::test]

@@ -35,6 +35,8 @@ use super::*;
 pub const TEXT: u32 = 13;
 /// Bitmaps with the short header. Windows makes them from those with the newest.
 const BITMAP: u32 = 8;
+/// Those that the daemon reads.
+const NEWEST: u32 = 17;
 /// A bitmap that only the screen of this computer knows.
 const OF_THE_SCREEN: u32 = 2;
 /// So much longer than `GetClipboardData` waits for a program that hangs.
@@ -571,9 +573,26 @@ fn what_other_programs_do_to_it_does_not_end_the_daemon() {
         return;
     };
     // In place of memory, a number: an address that every program can read, one that looks like memory that can be
-    // moved, and one that nobody can read.
-    for number in [0x7ffe_0100, 0x7ffe_0108, 0x10] {
-        for (name, kind) in [("CanUploadToCloudClipboard", "hidden"), ("PNG", "other")] {
+    // moved, some that nobody can read, and one in a library that lies at the same place in all programs.
+    // SAFETY: The name ends with a zero.
+    let library = unsafe { GetModuleHandleW(w!("ntdll.dll")) }.addr();
+    let numbers = [
+        0x7ffe_0100,
+        0x7ffe_0108,
+        0x7ffe_0102,
+        0x10,
+        0x18,
+        library,
+        usize::MAX,
+    ];
+    let (mark, png) = (format("CanUploadToCloudClipboard"), format("PNG"));
+    for number in numbers {
+        for (name, kind) in [
+            (mark, "hidden"),
+            (png, "other"),
+            (TEXT, "other"),
+            (NEWEST, "other"),
+        ] {
             let program = Program::new();
             let open = program.open();
             if kind == "hidden" {
@@ -581,13 +600,17 @@ fn what_other_programs_do_to_it_does_not_end_the_daemon() {
             } else {
                 open.copy(&[]);
             }
-            give_a_number(format(name), number);
+            give_a_number(name, number);
             drop(open);
             drop(program); // it would not answer
             test.last_is(kind);
             test.copies_text(&format!("after {name} {number}"));
         }
     }
+    // Memory, but no picture.
+    copy(&[(png, b"a password")]);
+    test.last_is("other");
+    test.copies_text("after no picture");
     for window in windows(&test.daemon) {
         for message in [WM_CLOSE, WM_QUIT] {
             // SAFETY: Only numbers go over.
