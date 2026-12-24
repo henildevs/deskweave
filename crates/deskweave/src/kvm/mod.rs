@@ -680,6 +680,7 @@ impl KvmManager {
     }
 
     /// `at`: when it came.
+    #[expect(clippy::too_many_lines, reason = "one arm for each kind of packet")]
     pub async fn handle_packet(
         &mut self,
         device_id: &str,

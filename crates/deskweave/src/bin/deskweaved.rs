@@ -2,6 +2,7 @@
 
 // Windows opens a black console for every other kind of program. The tests need one, to close it.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
 use std::io::Write;
 use std::process::ExitCode;

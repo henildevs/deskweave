@@ -418,6 +418,10 @@ impl Registry {
     }
 
     /// Registers a verified link. Returns `Some((link_id, paired))` if accepted, or `None` if refused.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "first every reason to refuse, then one new state; the order matters"
+    )]
     pub fn add_link(
         &mut self,
         meta: LinkMeta,
@@ -681,6 +685,10 @@ impl Registry {
         self.trust.save_seen();
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a flat list: one arm for each effect"
+    )]
     pub fn apply_effects(&mut self, device_id: &str, effects: Vec<PairEffect>) {
         if !effects.is_empty() {
             self.changes.mark(changes::DEVICES);
@@ -793,8 +801,12 @@ impl Registry {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each kind of packet, and the gate between them"
+    )]
     pub fn handle_packet(&mut self, device_id: &str, link_id: u64, pkt: Packet) {
-        let Some((name, is_paired, peer_ip, peer_cert_der, peer_spki)) =
+        let Some((name, is_paired, peer_ip, peer_cert_der)) =
             self.devices.get(device_id).and_then(|d| {
                 if d.link.as_ref().is_none_or(|l| l.id != link_id) {
                     return None;
@@ -804,7 +816,6 @@ impl Registry {
                     d.paired,
                     d.peer_addr.map(|a| a.ip().to_canonical()),
                     d.cert_der.clone(),
-                    tls::cert_spki_der(&d.cert_der),
                 ))
             })
         else {
@@ -822,6 +833,7 @@ impl Registry {
                 let locked =
                     peer_ip.is_some_and(|ip| self.pair_failures.locked(ip, Instant::now()));
                 let our_spki = self.our_spki.clone();
+                let peer_spki = tls::cert_spki_der(&peer_cert_der);
                 let effects = match self.devices.get_mut(device_id) {
                     Some(entry) => entry.pairing.on_pair_packet(
                         wants_pair,

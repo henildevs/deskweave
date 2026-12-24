@@ -96,8 +96,7 @@ impl Default for DaemonOptions {
             udp_port: "0".to_owned(),
             discovery_targets: String::new(),
             discovery_targets_unset: false,
-            // PLAN-QUESTION: Keep mDNS off by default in shared test helpers so existing tests
-            // never bind port 5353 or collide with the parallel budget.sh run.
+            // No test uses the real mDNS port: the daemon that budget.sh measures may run beside it.
             mdns: false,
             mdns_port: None,
             icon: false,

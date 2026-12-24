@@ -269,6 +269,10 @@ fn dragged_files(files: &Rc<Files>) -> crate::kvm::carry::Files {
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "a straight list of what starts and stops; the order matters"
+)]
 async fn serve(
     sock_path: &Path,
     config_dir: PathBuf,
