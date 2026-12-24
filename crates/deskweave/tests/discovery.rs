@@ -3,7 +3,7 @@
 mod common;
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,7 @@ use deskweave::limits::{MAX_CALLS_PER_SENDER, PAIR_FAIL_LIMIT, RATE_LIMIT_WINDOW
 use deskweave::packet::{self, Packet};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::json;
+use socket2::{Domain, Protocol, Socket, Type};
 
 #[test]
 fn udp_announcement_discovers_and_connects() {
@@ -35,6 +36,66 @@ fn udp_announcement_discovers_and_connects() {
             && b.find_device(&a.device_id)
                 .is_some_and(|d| d["connected"] == true)
     });
+}
+
+/// As a program that shares the port with nobody.
+fn keep(port: u16) -> std::io::Result<Socket> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    #[cfg(windows)]
+    socket.set_exclusive_address(true)?;
+    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
+    Ok(socket)
+}
+
+#[test]
+fn a_taken_port_only_makes_the_search_deaf() {
+    let (port, port_b) = (free_udp_port(), free_udp_port());
+    let other_program = keep(port).expect("bind");
+    let start = || {
+        DaemonGuard::start(DaemonOptions {
+            udp_port: port.to_string(),
+            discovery_targets: format!("127.0.0.1:{port_b}"),
+            ..DaemonOptions::default()
+        })
+    };
+    let blocked = |d: &DaemonGuard| {
+        let status = d.ipc_call("status", serde_json::Map::new());
+        status.result.expect("a status")["udp_blocked"].clone()
+    };
+    let a = start();
+    assert_eq!(blocked(&a), true);
+    let said = a.run_cli(&["status"]);
+    let said = String::from_utf8_lossy(&said.stdout);
+    let line = format!("udp port {port} is in use by another program");
+    assert!(said.contains(&line), "{said}");
+
+    // One that comes later is found by a search here, and the two can be paired.
+    let b = DaemonGuard::start(DaemonOptions {
+        udp_port: port_b.to_string(),
+        ..DaemonOptions::default()
+    });
+    assert_eq!(blocked(&b), false);
+    assert!(a.run_cli(&["refresh"]).status.success());
+    a.wait_for_link(&b.device_id);
+    b.wait_for_link(&a.device_id);
+    assert!(a.run_cli(&["pair", &b.device_id]).status.success());
+    let state =
+        |d: &DaemonGuard, id: &str| d.find_device(id).expect("listed")["pair_state"].clone();
+    wait_until("B is asked", || {
+        state(&b, &a.device_id) == "requested_by_peer"
+    });
+    assert!(b.run_cli(&["accept", &a.device_id]).status.success());
+    wait_until("they are paired", || {
+        state(&a, &b.device_id) == "paired" && state(&b, &a.device_id) == "paired"
+    });
+
+    // The next start hears again. Who wants the port for itself after that does not get it.
+    drop(other_program);
+    assert_eq!(blocked(&a), true, "only a start tries again");
+    let again = start();
+    assert_eq!(blocked(&again), false);
+    assert!(keep(port).is_err());
+    assert_eq!(blocked(&again), false);
 }
 
 #[test]
@@ -269,6 +330,19 @@ fn a_call_without_an_answer_is_tried_once_more() {
     let listener = pair.announce();
     let _silent = Pair::answer(&listener);
     drop(Pair::answer(&listener));
+}
+
+/// Nothing else would bring it back before it announces itself once more, and that may take hours.
+#[test]
+fn a_device_that_announces_itself_during_a_second_call_that_fails_is_called() {
+    let pair = Pair::new('0');
+    let listener = pair.announce();
+    drop(Pair::answer(&listener));
+    let second = Pair::answer(&listener);
+    let again = pair.announce();
+    thread::sleep(Duration::from_millis(50)); // the daemon hears it before the call ends
+    drop(second);
+    drop(Pair::answer(&again));
 }
 
 /// Else two devices that both cannot be called would ask each other for ever.
@@ -687,9 +761,15 @@ fn gets_in(pair: &Pair, mut attack: impl FnMut() + Send) -> (bool, bool) {
         let accepted = pair.is_accepted(&mut pair.connect(), true);
         thread::sleep(Duration::from_millis(1200));
         let listener = pair.announce();
-        thread::sleep(Duration::from_millis(1000));
+        // The daemon first gives the other one 500 ms, and a busy computer adds to that.
+        let start = Instant::now();
+        let mut called = listener.accept().is_ok();
+        while !called && start.elapsed() < common::WAIT_TIMEOUT {
+            thread::sleep(Duration::from_millis(25));
+            called = listener.accept().is_ok();
+        }
         done.store(true, Ordering::Relaxed);
-        (accepted, listener.accept().is_ok())
+        (accepted, called)
     })
 }
 
@@ -727,11 +807,14 @@ fn somebody_who_uses_the_id_of_a_device_cannot_keep_it_out() {
     assert_eq!(gets_in(&pair, announces), (true, true), "announcements");
 
     let identity = packet::encode(&Packet::connection_identity(&pair.id, "False", None));
-    let mut open = Vec::new();
+    let mut open = std::collections::VecDeque::new();
     let calls = || {
         let mut call = connect_from_elsewhere(&pair);
         let _ = call.write_all(&identity);
-        open.push(call);
+        open.push_back(call);
+        if open.len() > 500 {
+            open.pop_front(); // a test may have 1024 files open
+        }
     };
     assert_eq!(gets_in(&pair, calls), (true, true), "calls");
 }
