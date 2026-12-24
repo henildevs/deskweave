@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use deskweave_core::ipc;
@@ -39,6 +40,9 @@ const IMAGE_SETTLES: Duration = Duration::from_millis(300);
 enum ClipboardCmd {
     Text(String, String),
     Image(String, Vec<u8>),
+    /// The device has lost the right to what it sent.
+    #[cfg(windows)]
+    DropWaiting,
 }
 
 pub struct ClipboardController {
@@ -117,7 +121,7 @@ impl ClipboardController {
                 max_bytes,
             ))),
             max_image_mb: Cell::new(cfg.max_image_mb),
-            image_cfg: Rc::new(Cell::new((cfg.images, max_bytes))),
+            image_cfg: Arc::new(AtomicUsize::new(if cfg.images { max_bytes } else { 0 })),
             payload_state,
             transfers: Tasks::default(),
             fetches: RefCell::default(),
@@ -155,6 +159,23 @@ impl ClipboardController {
         sync.notes.retain(|id, _| gets_images(id));
         if sync.notes.len() != before {
             registry.changes.mark(crate::changes::CLIPBOARD);
+        }
+    }
+
+    /// On Windows what a device sent can wait for seconds, while another program keeps the clipboard open. It goes
+    /// with the right.
+    #[cfg(windows)]
+    pub fn drop_waiting(&self, registry: &Registry) {
+        let current = &self.sync.borrow().current;
+        let right = match current.kind {
+            "image" => features::CLIPBOARD_IMAGES,
+            _ => features::CLIPBOARD,
+        };
+        if let Some(device) = &current.device
+            && !registry.allows(device, right)
+            && let Some(tx) = &*self.cmd_tx.borrow()
+        {
+            let _ = tx.send(ClipboardCmd::DropWaiting);
         }
     }
 
@@ -196,7 +217,7 @@ impl ClipboardController {
         if self.reader_task.borrow().is_some() {
             return;
         }
-        let backend = ClipboardBackend::open(Rc::clone(&self.image_cfg), self.writes.clone());
+        let backend = ClipboardBackend::open(Arc::clone(&self.image_cfg), self.writes.clone());
         let name = backend.name();
         let reason = backend.reason().map(str::to_owned);
         *self.backend_name.borrow_mut() = name;
@@ -263,7 +284,8 @@ impl ClipboardController {
             s.notes.clear();
         }
         self.max_image_mb.set(new_cfg.max_image_mb);
-        self.image_cfg.set((new_cfg.images, max_bytes));
+        let largest = if new_cfg.images { max_bytes } else { 0 };
+        self.image_cfg.store(largest, Relaxed);
         if !new_cfg.sync {
             self.stop_backend().await;
             // Nearly always it is closed at once. If not, the other settings do not wait for it.
@@ -512,6 +534,12 @@ fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: Cli
             backend.set_image(&png);
             sync.borrow_mut().is_from(device, None, Some(&png));
         }
+        #[cfg(windows)]
+        ClipboardCmd::DropWaiting => {
+            if let ClipboardBackend::Windows(backend) = backend {
+                backend.drop_waiting();
+            }
+        }
     }
 }
 
@@ -555,11 +583,14 @@ async fn run_clipboard_backend(
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    let mut driven = link_ctx.registry.borrow().driven.subscribe();
     // The newest image, and when to send it: a moment after the first one.
     #[cfg(not(target_os = "macos"))]
     let mut held: Option<(clipboard::Change, Instant)> = None;
     #[cfg(not(target_os = "macos"))]
     loop {
+        let mut looks_again = false;
         let cmd = {
             // One future until something changes: on Wayland, content that is read half-way would
             // be lost if the timer ended it.
@@ -586,10 +617,18 @@ async fn run_clipboard_backend(
                             handle_local_change(image, &sync, &link_ctx, &payload_state, &transfers);
                         }
                     }
+                    // Only this ends the wait and keeps `held`.
+                    Ok(()) = driven.changed(), if cfg!(windows) => {
+                        looks_again = true;
+                        break None;
+                    }
                     cmd = cmd_rx.recv() => break Some(cmd),
                 }
             }
         };
+        if looks_again {
+            backend.look_again();
+        }
         let Some(cmd) = cmd else {
             continue;
         };

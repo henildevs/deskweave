@@ -22,6 +22,7 @@ const ALLOWED: &[&str] = &[
     "simple-dns",
     "libc",
     "windows-sys",
+    "png",
     "x11rb",
     "wayland-client",
     "wayland-protocols",

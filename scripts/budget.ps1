@@ -66,23 +66,28 @@ try {
     $start = Start-Program idle 17160
     if (!$Window) {
         # Windows' own libraries for the icon cost memory, but only with the icon on: that is the first one.
-        foreach ($name in 'off', 'files') {
+        foreach ($name in 'off', 'files', 'clipboard') {
             $config = (New-Item -ItemType Directory "$folder\$name\CONFIG").FullName
             '{ "icon": false }' | Set-Content "$config\config.json"
         }
         $null = Start-Program off 17180
-        # The last one may receive files from the first one, which never connects. Without such a device it would
-        # not look for the Downloads folder, and be as light as the first one.
+        # The last two may receive files from the first one, or use its clipboard, and it never connects. Without
+        # such a device they would be as light as the one with the icon off.
         $id = [regex]::Match((Get-Content -Raw "$folder\idle\DATA\deskweaved.log"), 'ready .* device=(\S+)').Groups[1].Value
-        $trusted = (New-Item -ItemType Directory "$folder\files\DATA\trusted").FullName
-        @{
-            deviceId = $id; deviceName = 'Away'; deviceType = 'laptop'; protocolVersion = 8; pairedAt = 1
-            certificate = [IO.File]::ReadAllText("$folder\idle\DATA\identity\cert.pem"); allow = @('files-receive', 'files-send')
-        } | ConvertTo-Json | Set-Content "$trusted\$id.json"
+        $may = [ordered]@{ files = 'files-receive', 'files-send'; clipboard = 'clipboard', 'clipboard-images' }
+        foreach ($name in $may.Keys) {
+            $trusted = (New-Item -ItemType Directory "$folder\$name\DATA\trusted").FullName
+            @{
+                deviceId = $id; deviceName = 'Away'; deviceType = 'laptop'; protocolVersion = 8; pairedAt = 1
+                certificate = [IO.File]::ReadAllText("$folder\idle\DATA\identity\cert.pem"); allow = $may[$name]
+            } | ConvertTo-Json | Set-Content "$trusted\$id.json"
+        }
         $null = Start-Program files 17170
         Wait-Answer 'receive: on' 'files'
         # Until a hand here can take the mouse back (plan 19g2), nobody may be able to turn this on.
         Wait-Answer 'control +\(not built in\)\s+be-controlled +\(not built in\)' 'features'
+        $null = Start-Program clipboard 17190
+        Wait-Answer 'sync on, .* backend windows' 'clipboard'
     }
     Start-Sleep 10
     # Windows counts this time in ticks of 16 ms: wake-ups shorter than that can be missed.
@@ -96,7 +101,7 @@ try {
         @('`deskweave-ui` file size', (Get-Item $program).Length, 6291456, 'bytes'),
         @('Window: time until it shows', $start, 250, 'ms')
     ) : @(
-        @('`deskweaved` file size', (Get-Item $daemon).Length, 2457600, 'bytes'),
+        @('`deskweaved` file size', (Get-Item $daemon).Length, 2686976, 'bytes'),
         @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes')
     )
     foreach ($name in $processes.Keys) {
@@ -106,11 +111,12 @@ try {
         $when, $cpu, $total, $own = 'idle', 20, 13312, 2432
         if ($name -eq 'off') { $when, $cpu, $total, $own = 'icon off', 20, 10240, 2048 }
         if ($name -eq 'files') { $when, $cpu, $total, $own = 'files for a device that is away', 20, 12928, 2304 }
+        if ($name -eq 'clipboard') { $when, $cpu, $total, $own = 'clipboard for a device that is away', 20, 11392, 2176 }
         if ($Window) { $when, $cpu, $total, $own = 'window', 35, 27648, 7680 }
         $names = $process.Modules.ModuleName
-        $late = @($names -match '^(user32|shell32|imm32)\.dll$').Count
-        $expected = @{ idle = 3; off = 0 }[$name]
-        if (!$Window -and $null -ne $expected -and $late -ne $expected) { throw "${name}: $names" }
+        $late = ($names -match '^(user32|shell32|imm32)\.dll$' | Sort-Object) -join ' '
+        $expected = @{ idle = '^imm32.dll shell32.dll user32.dll$'; off = '^$'; clipboard = '^(imm32.dll )?user32.dll$' }[$name]
+        if (!$Window -and $expected -and $late -notmatch $expected) { throw "${name}: $names" }
         # The threads are not counted: Windows adds some of its own, and takes them away again.
         $rows += @(
             @("CPU time over 30 s, $when", ($process.TotalProcessorTime.TotalMilliseconds - $before[$name]), $cpu, 'ms'),

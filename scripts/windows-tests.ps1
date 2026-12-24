@@ -13,6 +13,7 @@ if ($LASTEXITCODE) { throw 'no second user' }
 $env:DESKWEAVE_TEST_USER = "other:$password"
 $env:DESKWEAVE_TEST_ADMIN = '1'
 $env:DESKWEAVE_TEST_MULTICAST = '1'
+$env:DESKWEAVE_TEST_NETCHANGE = '1'
 
 # Windows 11 asks about each program that listens, in front of the windows of the tests.
 Set-NetFirewallProfile -All -NotifyOnListen False
@@ -43,6 +44,20 @@ Remove-Item env:DESKWEAVE_TEST_KVM
 $passed = @($driven -match '^test by_windows::\S+ \.\.\. ok$').Count
 $there = @(Select-String '^#\[test\]' crates/deskweave/tests/kvm/windows.rs).Count
 if ($driven -match 'skipped \(' -or !$there -or $passed -ne $there) { throw "not everything was tested: $passed of $there" }
+
+# All programs share one clipboard. So its tests run alone, one after the other.
+$env:DESKWEAVE_TEST_CLIPBOARD = 'windows'
+$said = foreach ($tests in @('--lib', 'clipboard::windows'), @('--test', 'clipboard')) {
+    cargo test -p deskweave --locked --no-default-features --features $Features @tests -- --show-output --test-threads=1 |
+        Tee-Object -Variable part | Out-Host
+    if ($LASTEXITCODE) { exit 1 }
+    $part
+}
+Remove-Item env:DESKWEAVE_TEST_CLIPBOARD
+$untested = $said -match 'skipped \('
+$missing = 'clipboard::windows::tests::what_is_old_or_too_late_goes_nowhere', 'by_windows::text_keeps_its_lines_and_all_letters' |
+    Where-Object { !($said -match "^test $_ \.\.\. ok$") }
+if ($missing -or $untested) { throw "not everything was tested: $missing $untested" }
 
 # The tests run as an administrator. Most people are none: so once the whole way as the second user, first
 # without a folder for keys and settings, then with it.
