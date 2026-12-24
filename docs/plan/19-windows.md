@@ -302,6 +302,8 @@ The window of `windows` is a real one, because a "message-only" window gets no b
 - **Caps Lock agrees.** *Noticed otherwise:* it is on at home and off there, so capitals come out the wrong way round. *How:* `enter` gets an optional `"capsLock": bool`. Before the first key the driven computer taps its own if it differs. It is a pull request of its own, after 19g2, because it touches all systems.
   Coming home changes nothing at home. Who does not know it leaves the field out: Wayland, and older versions. Told by: the state of the pointer on X11, the flags of an event on a Mac, `GetKeyState` on Windows (19h2). Used by: Windows and X11; the
   Mac keeps its own count. *Test:* on and off, on both sides: 4 cases without Windows, one with it. *By hand:* the light of a real keyboard.
+- **What it costs** (release build, 500 moves a second for 20 s, three rounds, share of one processor core): 5.2 to 5.9 % on x64 instead of 3.4 to 3.8 % without listening, and 8.3 to 9.9 % on ARM instead of 6.0 to 7.8 %.
+  Windows also reports our own moves to the thread, which drops them. While the pointer stands still, and while nobody drives: next to nothing (0 to 94 ms in 20 s, and 0 ms). The program grew by 13 KB.
 - *Tests:* a hand here, the program with more rights, the lock (as in R9), each with its word in `return`; an unknown word shows the general sentence. *By hand:* the real "Do you want to allow this app" and the real lock
   screen: the sentence stands on the other computer, and after the answer the pointer can cross again without touching this mouse; the screen of this computer is dark: does the first motion wake it?
 
