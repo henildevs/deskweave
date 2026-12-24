@@ -257,7 +257,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | the core as it is built (19a), with `mdns`, `notifications`, `icon` | 1.97 MB; private 1.4 to 1.5 MB, 8.1 to 8.6 MB with shared pages after a minute; 0 ms | |
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
 | the same with half of the C runtime inside (19c1) | 2.02 MB, 21 KB more | 2.10 MB until the next part |
-| the same with the icon (19d) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | private 2.25 MB, 13 MB; with the icon off as before |
+| the same with the icon (19d) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | private 2.4 MB, 13 MB; with the icon off as before |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with made-up devices | 5.69 MB; private 6.2 MB, 24 MB with shared pages; 0 ms at rest (R6) | 6.3 MB; private 9 MB, 30 MB |
@@ -268,7 +268,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 with `/DELAYLOAD`, so they come at the first use, and with the icon off they never come. If it is turned off while the daemon runs, they stay until the next start. The flag that keeps
 libraries to Windows' own folder (`/DEPENDENTLOADFLAG`, 19c1) counts only for the others, so the thread of the icon first tells Windows the same with `SetDefaultDllDirectories`,
 then loads these libraries and looks for the newest functions in them. A call into one that is missing would end the daemon; so it says "no icon in the panel" and goes on without.
-`budget.ps1` lays wrong libraries beside the program and looks which ones were loaded, in both cases. To open the window the daemon calls `CreateProcessW` itself: Rust's `Command`
+`budget.ps1` lays wrong libraries beside the program and looks which ones were loaded, in both cases. The limit of 2432 KiB is a tenth above the largest run (2220). To open the window the daemon calls `CreateProcessW` itself: Rust's `Command`
 would add 55 KB. The path is quoted and also given on its own, and no handle is passed on.
 
 For comparison: an empty program with tokio, rustls and both hooks has 1.03 MB and 1.3 MB private memory (R1).

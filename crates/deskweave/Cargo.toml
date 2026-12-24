@@ -29,7 +29,7 @@ kvm-portal = ["kvm", "input-emulation/libei", "input-capture/libei", "dep:reis",
 drag = ["files", "kvm", "dep:objc2-foundation", "dep:objc2-app-kit", "objc2-foundation/NSURL", "objc2-app-kit/NSPasteboardItem", "core-graphics/elcapitan"]
 notifications = ["dep:zbus"]
 # In the panel of Linux and Windows. Does nothing on macOS.
-icon = ["dep:zbus", "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_LibraryLoader", "windows-sys/Win32_System_Threading", "windows-sys/Win32_UI_HiDpi", "windows-sys/Win32_UI_Input_Ime", "windows-sys/Win32_UI_Shell"]
+icon = ["dep:zbus", "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_LibraryLoader", "windows-sys/Win32_System_Threading", "windows-sys/Win32_UI_Accessibility", "windows-sys/Win32_UI_HiDpi", "windows-sys/Win32_UI_Input_Ime", "windows-sys/Win32_UI_Shell"]
 
 [dependencies]
 deskweave-core = { path = "../deskweave-core", version = "0.1.0" }

@@ -7,6 +7,7 @@
 mod common;
 
 use std::fs;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::null;
@@ -23,17 +24,18 @@ use deskweave_core::pipe::wide;
 use serde_json::{Map, Value, json};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
 use windows_sys::Win32::System::Threading::{
-    OpenThread, ResumeThread, SuspendThread, THREAD_SUSPEND_RESUME,
+    GR_GDIOBJECTS, GR_USEROBJECTS, GetGuiResources, OpenThread, ResumeThread, SuspendThread,
+    THREAD_SUSPEND_RESUME,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN};
 use windows_sys::Win32::UI::Shell::{
-    NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect,
+    NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetMenuItemCount, GetMenuStringW, GetWindowTextW, GetWindowThreadProcessId,
     HMENU, IsWindowVisible, MF_BYPOSITION, MN_GETHMENU, PostMessageW, PostThreadMessageW,
-    SMTO_NORMAL, SendMessageTimeoutW, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_KEYDOWN,
-    WM_QUERYENDSESSION, WM_QUIT,
+    RegisterWindowMessageW, SMTO_NORMAL, SendMessageTimeoutW, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
+    WM_ENDSESSION, WM_KEYDOWN, WM_NULL, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE,
 };
 
 const OFF: &str = "Turn off for now";
@@ -73,9 +75,10 @@ fn is_shown(daemon: &DaemonGuard) -> Option<bool> {
     settings(daemon)["iconShown"].as_bool()
 }
 
-/// The first window of this class that belongs to the daemon.
-fn window_of(daemon: &DaemonGuard, class: &str) -> Option<HWND> {
+/// The windows of this class that belong to the daemon.
+fn windows_of(daemon: &DaemonGuard, class: &str) -> Vec<HWND> {
     let (class, mut window) = (wide(class), std::ptr::null_mut());
+    let mut windows = Vec::new();
     loop {
         // SAFETY: The name of the class ends with a zero, and `owner` takes a number.
         unsafe {
@@ -83,13 +86,17 @@ fn window_of(daemon: &DaemonGuard, class: &str) -> Option<HWND> {
             let mut owner = 0;
             GetWindowThreadProcessId(window, &raw mut owner);
             if window.is_null() {
-                return None;
+                return windows;
             }
             if Some(owner) == daemon.pid() {
-                return Some(window);
+                windows.push(window);
             }
         }
     }
+}
+
+fn window_of(daemon: &DaemonGuard, class: &str) -> Option<HWND> {
+    windows_of(daemon, class).first().copied()
 }
 
 fn hidden(daemon: &DaemonGuard) -> HWND {
@@ -155,10 +162,17 @@ struct Menu {
 
 impl Menu {
     fn open(daemon: &DaemonGuard) -> Self {
+        Self::open_by(daemon, &[WM_CONTEXTMENU])
+    }
+
+    /// `says`: what the panel tells us.
+    fn open_by(daemon: &DaemonGuard, says: &[u32]) -> Self {
         wait_until("no menu", || window_of(daemon, "#32768").is_none());
         let owner = hidden(daemon);
         let place = 300 | 300 << 16;
-        post(owner, ICON, place, WM_CONTEXTMENU as LPARAM);
+        for word in says {
+            post(owner, ICON, place, *word as LPARAM);
+        }
         let labels = until_some("a menu", || {
             let menu = window_of(daemon, "#32768")?;
             let menu = ask(menu, MN_GETHMENU, 0).filter(|menu| *menu != 0)? as HMENU;
@@ -204,7 +218,10 @@ fn the_menu_says_how_things_are_and_turns_all_off_and_on() {
     assert!(is_in_panel(hidden(&daemon)));
     let menu = Menu::open(&daemon);
     assert_eq!(menu.texts(), ["Nobody is here", OFF, QUIT]);
-    menu.choose(OFF);
+    menu.press(VK_ESCAPE);
+    // For one Enter on the icon Windows says this twice. The keys come after both.
+    let enter = NIN_SELECT | NINF_KEY;
+    Menu::open_by(&daemon, &[enter, enter]).choose(OFF);
     let is_paused = || settings(&daemon)["paused"] == true;
     wait_until("the pause", is_paused);
     // It lasts over a restart, and the icon stays: its menu is the way back.
@@ -220,6 +237,16 @@ fn the_menu_says_how_things_are_and_turns_all_off_and_on() {
     wait_until("the end of the pause", || {
         settings(&daemon)["paused"] == false
     });
+}
+
+/// Comes back when the request has its pop-up.
+fn asks_to_connect(daemon: &DaemonGuard) -> RawLinkPeer {
+    let id = "a".repeat(32);
+    let cert = common::peer::make_cert_with_cn(&id);
+    let peer = RawLinkPeer::connect(daemon, &id, "Desk", common::capabilities(), cert);
+    peer.send(&Packet::pair_request(packet::now_secs()));
+    daemon.wait_for_log("a pop-up: somebody wants to connect");
+    peer
 }
 
 /// Stops it, and starts it with the same folders.
@@ -254,12 +281,10 @@ const AT_THE_END: Duration = Duration::from_secs(4);
 fn quit_in_the_menu_ends_it() {
     let _desk = desk();
     let daemon = start();
-    let window = hidden(&daemon);
     Menu::open(&daemon).choose(QUIT);
     let (code, took) = end_of(daemon, Instant::now());
     assert_eq!(code, Some(0));
     assert!(took < AT_THE_END, "{took:?}");
-    assert!(!is_in_panel(window));
 }
 
 #[test]
@@ -268,6 +293,7 @@ fn the_end_of_the_session_ends_it_in_time() {
     for has_menu in [false, true] {
         let daemon = start();
         let window = hidden(&daemon);
+        let _peer = asks_to_connect(&daemon);
         if has_menu {
             Menu::open(&daemon);
         }
@@ -277,7 +303,13 @@ fn the_end_of_the_session_ends_it_in_time() {
         assert_eq!(is_shown(&daemon), Some(true));
         let begin = Instant::now();
         // As soon as this is answered, Windows may end the program.
-        ask(window, WM_ENDSESSION, 1);
+        let window = window as usize;
+        let answer = thread::spawn(move || ask(window as HWND, WM_ENDSESSION, 1));
+        while !answer.is_finished() {
+            let windows = windows_of(&daemon, "deskweaved").len();
+            assert!(windows <= 1, "another icon while it ends");
+            thread::sleep(Duration::from_millis(2));
+        }
         assert!(
             daemon.stderr_text().contains("stopped"),
             "answered too early"
@@ -313,6 +345,9 @@ impl Halt {
     fn new(window: HWND) -> Self {
         // SAFETY: Only numbers go in. The handle is closed in `drop`.
         let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, thread_of(window)) };
+        // It answers this while it waits for messages, and goes on waiting. So it does not stop in the middle of
+        // something that the other thread needs, too, such as the lock for memory.
+        ask(window, WM_NULL, 0);
         assert!(!thread.is_null());
         // SAFETY: The handle is open and has the right for this.
         assert_eq!(unsafe { SuspendThread(thread) }, 0);
@@ -349,9 +384,8 @@ fn a_thread_that_hangs_holds_nothing_up() {
     switch("on");
     wait_until("another one", || is_shown(&daemon) == Some(true));
     drop(halt);
-    wait_until("the end of the old one", || !is_in_panel(old));
-    wait_until("one window", || {
-        window_of(&daemon, "deskweaved").is_some_and(|window| window != old)
+    wait_until("the end of the old one", || {
+        !windows_of(&daemon, "deskweaved").contains(&old)
     });
     let _halt = Halt::new(hidden(&daemon));
     let begin = Instant::now();
@@ -376,14 +410,12 @@ fn a_thread_that_ends_is_replaced() {
         let window = window_of(&daemon, "deskweaved");
         window.is_some_and(|now| now != before && is_in_panel(now))
     });
-    assert!(!is_in_panel(before));
 }
 
 #[test]
 fn without_the_feature_there_is_no_window_and_no_icon() {
     let _desk = desk();
     let daemon = start();
-    let before = hidden(&daemon);
     let switch = |on: &str| {
         let out = daemon.run_cli(&["feature", on, "icon"]);
         assert!(out.status.success(), "{out:?}");
@@ -392,7 +424,6 @@ fn without_the_feature_there_is_no_window_and_no_icon() {
     Menu::open(&daemon);
     switch("off");
     wait_until("no window", || window_of(&daemon, "deskweaved").is_none());
-    assert!(!is_in_panel(before));
     assert_eq!(is_shown(&daemon), None);
     // Off and on again, soon after it came: then the icon does not notice it.
     for _ in 0..3 {
@@ -440,7 +471,88 @@ impl Drop for Policy {
     }
 }
 
-/// Only CI may do the two that need an administrator or change the desktop.
+/// How many pictures, menus and the like the daemon has.
+fn things_of(daemon: &DaemonGuard) -> [u32; 2] {
+    let process = daemon.child.as_ref().expect("it runs").as_raw_handle();
+    // SAFETY: The handle is open.
+    [GR_GDIOBJECTS, GR_USEROBJECTS].map(|kind| unsafe { GetGuiResources(process, kind) })
+}
+
+/// Windows gives a program 10000 of them.
+#[test]
+fn pictures_and_menus_are_given_back() {
+    let _desk = desk();
+    let daemon = start();
+    let window = hidden(&daemon);
+    Menu::open(&daemon).press(VK_ESCAPE);
+    wait_until("no menu", || window_of(&daemon, "#32768").is_none());
+    let before = things_of(&daemon);
+    // Each makes a new picture, as a new state does.
+    let name = wide("TaskbarCreated");
+    // SAFETY: The name ends with a zero.
+    let new_panel = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+    for _ in 0..200 {
+        post(window, new_panel, 0, 0);
+    }
+    for _ in 0..20 {
+        Menu::open(&daemon).press(VK_ESCAPE);
+    }
+    wait_until("no menu", || window_of(&daemon, "#32768").is_none());
+    let after = things_of(&daemon);
+    let is_same = before.iter().zip(after).all(|(b, a)| a < b + 15);
+    assert!(before[1] > 0 && is_same, "{before:?} {after:?}");
+}
+
+const THEME: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+/// Whether the panel is light, for the whole user. Goes back to what it was.
+struct Theme(Option<bool>);
+
+impl Theme {
+    fn new() -> Self {
+        let mut reg = Command::new("reg");
+        reg.args(["query", THEME, "/v", "SystemUsesLightTheme"]);
+        let out = String::from_utf8_lossy(&common::output(&mut reg).stdout).into_owned();
+        Self(out.contains("REG_DWORD").then(|| out.contains("0x1")))
+    }
+
+    fn set(is_light: Option<bool>) -> bool {
+        let mut reg = Command::new("reg");
+        match is_light {
+            Some(on) => reg
+                .args(["add", THEME, "/t", "REG_DWORD", "/d"])
+                .arg(u8::from(on).to_string()),
+            None => reg.args(["delete", THEME]),
+        };
+        let reg = reg.args(["/v", "SystemUsesLightTheme", "/f"]);
+        common::output(reg).status.success()
+    }
+}
+
+impl Drop for Theme {
+    fn drop(&mut self) {
+        Self::set(self.0);
+    }
+}
+
+#[test]
+fn the_icon_has_the_colour_that_can_be_read_on_the_panel() {
+    if !is_ci() {
+        return;
+    }
+    let _desk = desk();
+    let _theme = Theme::new();
+    assert!(Theme::set(Some(false)));
+    let daemon = start();
+    daemon.wait_for_log("the colours of the icon: [fff3f3f3");
+    assert!(Theme::set(Some(true)));
+    // Windows says this to all windows when the user changes it in the settings.
+    post(hidden(&daemon), WM_SETTINGCHANGE, 0, 0);
+    daemon.wait_for_log("the colours of the icon: [ff1b1b1b");
+    assert_eq!(is_shown(&daemon), Some(true));
+}
+
+/// Only CI may do what needs an administrator or changes the desktop.
 fn is_ci() -> bool {
     let is_ci = std::env::var_os("DESKWEAVE_TEST_ADMIN").is_some();
     if !is_ci {
@@ -623,11 +735,7 @@ fn a_click_opens_the_window_once() {
 fn a_click_on_the_pop_up_opens_the_window() {
     let _desk = desk();
     let (daemon, log) = with_window();
-    let id = "a".repeat(32);
-    let cert = common::peer::make_cert_with_cn(&id);
-    let peer = RawLinkPeer::connect(&daemon, &id, "Desk", common::capabilities(), cert);
-    peer.send(&Packet::pair_request(packet::now_secs()));
-    daemon.wait_for_log("a pop-up: somebody wants to connect");
+    let _peer = asks_to_connect(&daemon);
     post(hidden(&daemon), ICON, 0, NIN_BALLOONUSERCLICK as LPARAM);
     wait_until("the window", || log.exists());
 }

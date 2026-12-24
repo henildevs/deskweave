@@ -294,7 +294,7 @@ the size and the memory (footprint) count.
 
 On Windows `scripts/budget.ps1` does the same for the daemon and the command: size, memory (all of it, and what
 only the daemon uses) and CPU time at rest. Windows counts that time in steps of 16 ms. The icon needs libraries of
-Windows for windows and the shell, so with it on (as on a new install) the daemon may use 2304 KiB of its own and 13312 KiB
+Windows for windows and the shell, so with it on (as on a new install) the daemon may use 2432 KiB of its own and 13312 KiB
 in all. With it off the limits are 2048 and 10240 KiB: those libraries are loaded at the first use (plan 19).
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
