@@ -33,6 +33,7 @@ pub fn status_command(req: &ipc::Request, app: &AppState) -> Response {
         device_name: app.link_ctx.identity.device_name.clone(),
         tcp_port: app.tcp_port,
         udp_port: app.udp_port,
+        udp_blocked: app.udp_blocked,
         addresses,
         #[cfg(feature = "mdns")]
         mdns: app.mdns.borrow().is_some(),

@@ -52,6 +52,8 @@ pub struct AppState {
     pub applied: RefCell<Config>,
     pub tcp_port: u16,
     pub udp_port: u16,
+    /// The system or another program keeps that port, so we do not hear when others search.
+    pub udp_blocked: bool,
     pub adapters: Rc<RefCell<Vec<Adapter>>>,
     pub extra_targets: Vec<SocketAddrV4>,
     pub discovery_targets_override: Option<Vec<SocketAddr>>,

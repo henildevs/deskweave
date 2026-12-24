@@ -406,6 +406,9 @@ deduplicated list in order:
 When `DESKWEAVE_DISCOVERY_TARGETS` is set (even empty), it replaces this entire list.
 Announcements are sent at startup, on `deskweave refresh`, and after a network change.
 
+If the system refuses UDP port `1716`, because another program holds it for itself, the daemon announces from any free port
+and does not hear the announcements of others. `status` then has `"udp_blocked": true`. The next start tries again.
+
 ### mDNS (`_kdeconnect._udp.local`)
 
 Enabled by default (`"mdns": true` in `config.json`). Uses a single UDP socket bound to

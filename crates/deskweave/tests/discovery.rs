@@ -3,7 +3,7 @@
 mod common;
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,7 @@ use deskweave::limits::{MAX_CALLS_PER_SENDER, PAIR_FAIL_LIMIT, RATE_LIMIT_WINDOW
 use deskweave::packet::{self, Packet};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::json;
+use socket2::{Domain, Protocol, Socket, Type};
 
 #[test]
 fn udp_announcement_discovers_and_connects() {
@@ -35,6 +36,66 @@ fn udp_announcement_discovers_and_connects() {
             && b.find_device(&a.device_id)
                 .is_some_and(|d| d["connected"] == true)
     });
+}
+
+/// As a program that shares the port with nobody.
+fn keep(port: u16) -> std::io::Result<Socket> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    #[cfg(windows)]
+    socket.set_exclusive_address(true)?;
+    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
+    Ok(socket)
+}
+
+#[test]
+fn a_taken_port_only_makes_the_search_deaf() {
+    let (port, port_b) = (free_udp_port(), free_udp_port());
+    let other_program = keep(port).expect("bind");
+    let start = || {
+        DaemonGuard::start(DaemonOptions {
+            udp_port: port.to_string(),
+            discovery_targets: format!("127.0.0.1:{port_b}"),
+            ..DaemonOptions::default()
+        })
+    };
+    let blocked = |d: &DaemonGuard| {
+        let status = d.ipc_call("status", serde_json::Map::new());
+        status.result.expect("a status")["udp_blocked"].clone()
+    };
+    let a = start();
+    assert_eq!(blocked(&a), true);
+    let said = a.run_cli(&["status"]);
+    let said = String::from_utf8_lossy(&said.stdout);
+    let line = format!("udp port {port} is in use by another program");
+    assert!(said.contains(&line), "{said}");
+
+    // One that comes later is found by a search here, and the two can be paired.
+    let b = DaemonGuard::start(DaemonOptions {
+        udp_port: port_b.to_string(),
+        ..DaemonOptions::default()
+    });
+    assert_eq!(blocked(&b), false);
+    assert!(a.run_cli(&["refresh"]).status.success());
+    a.wait_for_link(&b.device_id);
+    b.wait_for_link(&a.device_id);
+    assert!(a.run_cli(&["pair", &b.device_id]).status.success());
+    let state =
+        |d: &DaemonGuard, id: &str| d.find_device(id).expect("listed")["pair_state"].clone();
+    wait_until("B is asked", || {
+        state(&b, &a.device_id) == "requested_by_peer"
+    });
+    assert!(b.run_cli(&["accept", &a.device_id]).status.success());
+    wait_until("they are paired", || {
+        state(&a, &b.device_id) == "paired" && state(&b, &a.device_id) == "paired"
+    });
+
+    // The next start hears again. Who wants the port for itself after that does not get it.
+    drop(other_program);
+    assert_eq!(blocked(&a), true, "only a start tries again");
+    let again = start();
+    assert_eq!(blocked(&again), false);
+    assert!(keep(port).is_err());
+    assert_eq!(blocked(&again), false);
 }
 
 #[test]

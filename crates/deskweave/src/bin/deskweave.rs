@@ -413,6 +413,12 @@ fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
                 println!("repair or delete that file, then start deskweaved again");
             }
             println!("device {name} ({id}), tcp {tcp}, udp {udp_str}, mdns {mdns_str}");
+            if result["udp_blocked"] == true {
+                println!(
+                    "udp port {udp} is in use by another program or kept by the system: this computer does not hear when others search"
+                );
+                println!("free that port, then start deskweaved again");
+            }
             let addr_list: Vec<&str> = addrs.iter().filter_map(Value::as_str).collect();
             if addr_list.is_empty() {
                 println!("addresses: none");

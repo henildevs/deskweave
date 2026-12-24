@@ -110,6 +110,14 @@ pub const NOTHING_WHY: &str = if cfg!(target_os = "macos") {
 } else {
     "Both have to be in the same network."
 };
+/// Instead of that, if this computer cannot hear on the port of the search.
+pub const PORT_TAKEN: &str = if cfg!(windows) {
+    "Another program or Windows itself uses port 1716. This computer does not hear when others search. \
+     It can still be found, or connect by address."
+} else {
+    "Another program uses port 1716. This computer does not hear when others search. \
+     It can still be found, or connect by address."
+};
 pub const ITS_ADDRESS: &str = "Address of the other computer";
 pub const TYPE_IT: &str = "Its settings show it under Help, or Keys and help.";
 pub const EXAMPLE: &str = "192.168.1.20";
