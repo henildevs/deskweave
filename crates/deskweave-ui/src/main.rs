@@ -1281,7 +1281,7 @@ impl Desk {
         // `'photos/secret': Permission denied`. In a folder it can be anything.
         let name = said
             .strip_prefix('\'')
-            .and_then(|said| said.rsplit_once('\''));
+            .and_then(|said| said.rsplit_once("': ")); // Windows' own words can have a `'`, too
         match (why, name) {
             ("cannot_read", Some((name, _))) => {
                 let text = w::why(why).map_or("", |why| why.1);
@@ -3390,7 +3390,16 @@ mod tests {
             (
                 "is_folder",
                 "'photos' is a folder, and Phone cannot take folders",
-                "This device cannot take folders. Choose the files in it.",
+                if cfg!(windows) {
+                    "Folders cannot be sent from Windows yet. Choose the files in it."
+                } else {
+                    "This device cannot take folders. Choose the files in it."
+                },
+            ),
+            (
+                "cannot_read",
+                "'a.txt': Le chemin d'accès est introuvable.",
+                "a.txt cannot be read. Is it ",
             ),
             ("cannot_read", "something", "A file cannot be read. Is it "),
             (

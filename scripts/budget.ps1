@@ -93,7 +93,7 @@ try {
         $process.Refresh()
         # Downloads is known to a part of Windows (shell32) that takes memory of its own.
         $when, $cpu, $total, $own = 'idle', 20, 10240, 2048
-        if ($name -eq 'files') { $when, $cpu, $total, $own = 'files for a device that is away', 20, 15488, 2816 }
+        if ($name -eq 'files') { $when, $cpu, $total, $own = 'files for a device that is away', 20, 12928, 2304 }
         if ($Window) { $when, $cpu, $total, $own = 'window', 35, 27648, 7680 }
         # The threads are not counted: Windows adds some of its own, and takes them away again.
         $rows += @(

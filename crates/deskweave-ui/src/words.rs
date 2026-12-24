@@ -545,6 +545,11 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "Files cannot be saved there",
             "Choose another folder in the settings.",
         ),
+        // Until 19f2 it is this computer that cannot.
+        "is_folder" if cfg!(windows) => (
+            "Folders cannot be sent from Windows yet",
+            "Choose the files in it.",
+        ),
         "is_folder" => ("This device cannot take folders", "Choose the files in it."),
         "folder_too_big" => (
             "This folder is too big",
@@ -563,6 +568,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "not_got" => (
             "The files could not be fetched",
             concat!("A firewall on the other computer may block ", name!(), "."),
+        ),
+        "too_many" if cfg!(windows) => (
+            "Too many at once",
+            "Send fewer files, or wait for those on their way.",
         ),
         "too_many" => (
             "Too many at once",

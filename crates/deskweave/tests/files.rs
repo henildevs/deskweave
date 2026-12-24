@@ -2872,7 +2872,10 @@ fn a_folder_needs_little_memory() {
 #[test]
 fn a_folder_is_neither_taken_nor_sent_on_windows() {
     let computer = Computer::sending(&[]);
-    let phone = computer.device(0);
+    // As on Linux: it can take folders, but we cannot send them.
+    let mut lists = common::capabilities();
+    lists.incoming.push(packet::TYPE_FOLDER);
+    let phone = computer.device_that_lists(0, lists);
     for list in ["incomingCapabilities", "outgoingCapabilities"] {
         let list = phone.peer.listed.body_string_list(list);
         assert!(list.iter().any(|t| t == packet::TYPE_SHARE), "{list:?}");
