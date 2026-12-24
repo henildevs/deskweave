@@ -107,20 +107,38 @@ pub fn configure_tcp(stream: &TcpStream) {
     }
 }
 
+/// `tcp_connection_info` in macOS' `netinet/tcp.h`. The one of `libc` is longer: there each of the 16
+/// marks for a fast start has a number of its own, and here they are bits of one.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct Info {
+    _state: [u8; 4],
+    _options: u32,
+    tcpi_flags: u32,
+    tcpi_rto: u32,
+    _sizes: [u32; 9],
+    _marks: u32,
+    _sent: [u64; 3],
+    tcpi_rxpackets: u64,
+    _rest: [u64; 3],
+}
+#[cfg(target_os = "macos")]
+const _: () = assert!(size_of::<Info>() == 112 && std::mem::offset_of!(Info, tcpi_rxpackets) == 80);
+
 /// What this system knows about a connection: whether something waits for an answer that the other
 /// side has room for, and how many packets came so far. The other *system* answers: also while a
 /// program there is busy or hangs. `None`: it cannot be known.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn wire(socket: RawFd) -> Option<(bool, u64)> {
     #[cfg(target_os = "macos")]
-    use libc::{TCP_CONNECTION_INFO as INFO, tcp_connection_info as Info};
+    use libc::TCP_CONNECTION_INFO as INFO;
     #[cfg(target_os = "linux")]
     use libc::{TCP_INFO as INFO, tcp_info as Info};
     /// `TCPCI_FLAG_LOSSRECOVERY` in macOS' `netinet/tcp.h`.
     #[cfg(target_os = "macos")]
     const LOSS_RECOVERY: u32 = 1;
     #[cfg(target_os = "macos")]
-    const NEEDED: usize = std::mem::offset_of!(Info, tcpi_rxbytes);
+    const NEEDED: usize = std::mem::offset_of!(Info, _rest);
     #[cfg(target_os = "linux")]
     const NEEDED: usize = std::mem::offset_of!(Info, tcpi_notsent_bytes);
 
@@ -897,25 +915,37 @@ mod tests {
         /// Its program hangs, and its system has no more room for what we send.
         Hangs,
         /// Nothing gets there any more.
-        #[cfg(target_os = "linux")]
         Gone,
-        /// The same, but not for long.
-        #[cfg(target_os = "linux")]
+        /// It answers, and is gone when it is checked again.
+        GoneLater,
+        /// It is gone, but not for long.
         BackSoon,
-        /// The same, but nobody asks whether it is there.
-        #[cfg(target_os = "linux")]
+        /// It is gone, but nobody asks whether it is there.
         Unasked,
     }
 
-    /// Whether the system of this end takes what comes. If not, it drops it without a word, as if
-    /// the network was gone: nothing here has so many hops left.
-    #[cfg(target_os = "linux")]
-    fn hears(socket: &socket2::Socket, hears: bool) {
-        let hops: libc::c_int = if hears { 0 } else { 255 };
-        let len = libc::socklen_t::try_from(size_of_val(&hops)).expect("small");
-        let (fd, value) = (socket.as_raw_fd(), (&raw const hops).cast());
+    /// Whether this end of a connection within this computer is there for the other one. If not, that one
+    /// hears nothing, as if the network was gone. Needs no rights.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn is_there(socket: &socket2::Socket, there: bool) {
+        // What comes is dropped: nothing here has so many hops left.
+        #[cfg(target_os = "linux")]
+        let (option, value) = (libc::IP_MINTTL, if there { 0 } else { 255 });
+        // What it answers has to leave through the network card, and there is no way.
+        #[cfg(target_os = "macos")]
+        let (option, value) = (
+            libc::IP_BOUND_IF,
+            if there {
+                0
+            } else {
+                // SAFETY: the name ends with a zero.
+                unsafe { libc::if_nametoindex(c"en0".as_ptr()) }
+            },
+        );
+        let len = libc::socklen_t::try_from(size_of_val(&value)).expect("small");
+        let (fd, value) = (socket.as_raw_fd(), (&raw const value).cast());
         // SAFETY: `value` points to `len` bytes that live until the call is over.
-        let done = unsafe { libc::setsockopt(fd, libc::IPPROTO_IP, libc::IP_MINTTL, value, len) };
+        let done = unsafe { libc::setsockopt(fd, libc::IPPROTO_IP, option, value, len) };
         assert_eq!(done, 0);
     }
 
@@ -926,8 +956,10 @@ mod tests {
         let (ctx, id) = (it.ctx, it.id);
         let (ended_tx, mut ended) = mpsc::unbounded_channel();
         ctx.registry.borrow_mut().set_ended_tx(ended_tx);
+        // Room for what is sent to the one that hangs, more on this side than on that one.
+        let sending = SockRef::from(it.ours.get_ref().0).set_send_buffer_size(2_000_000);
+        sending.expect("a large buffer");
         let ours = it.ours.get_ref().0.as_raw_fd();
-        #[cfg(target_os = "linux")]
         let theirs = (SockRef::from(it.theirs.get_ref().0).try_clone()).expect("their socket");
         let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None);
         let link = tokio::task::spawn_local(link);
@@ -937,6 +969,7 @@ mod tests {
         let mut lines = BufReader::new(read).lines();
         let tx = sender(&ctx, &id).await;
         let ping = |text: &str| assert!(tx.send(LinkMsg::Send(Packet::ping(Some(text)))).is_ok());
+        let check = || assert!(tx.send(LinkMsg::Check).is_ok());
         // The answer to the start of the link may come late, and counts as one.
         while wire(ours).expect("this system says it").0 {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -944,37 +977,36 @@ mod tests {
 
         let start = Instant::now();
         if after == After::Hangs {
-            ping(&"x".repeat(900_000));
+            theirs.set_recv_buffer_size(10_000).expect("a small buffer");
+            ping(&"x".repeat(300_000));
         }
-        #[cfg(target_os = "linux")]
-        let stops_hearing = matches!(after, After::Gone | After::BackSoon | After::Unasked);
-        #[cfg(target_os = "linux")]
-        if stops_hearing {
-            hears(&theirs, false);
+        if matches!(after, After::Gone | After::BackSoon | After::Unasked) {
+            is_there(&theirs, false);
         }
-        #[cfg(target_os = "linux")]
-        let is_asked = after != After::Unasked;
-        #[cfg(not(target_os = "linux"))]
-        let is_asked = true;
-        if is_asked {
-            assert!(tx.send(LinkMsg::Check).is_ok());
+        if after != After::Unasked {
+            check();
         }
         if after != After::Quiet {
             ping("after the check");
         }
 
         let later = async {
-            tokio::time::sleep(ANSWER_WAIT / 3).await;
-            #[cfg(target_os = "linux")]
-            if after == After::BackSoon {
-                hears(&theirs, true);
+            if after == After::GoneLater {
+                tokio::time::sleep(ANSWER_WAIT * 7 / 6).await;
+                is_there(&theirs, false);
+                check();
+                ping("after the second check");
             }
-            if is_asked {
+            tokio::time::sleep(ANSWER_WAIT / 3).await;
+            if after == After::BackSoon {
+                is_there(&theirs, true);
+            }
+            if after != After::Unasked {
                 // Another one gives it no more time.
-                assert!(tx.send(LinkMsg::Check).is_ok());
+                check();
             }
             // Until the second one would be over, too.
-            let end = Instant::now() + ANSWER_WAIT + Duration::from_millis(500);
+            let end = Instant::now() + ANSWER_WAIT * 7 / 6;
             while Instant::now() < end {
                 if after == After::Busy {
                     ping("more");
@@ -991,13 +1023,12 @@ mod tests {
             () = later => {}
         }
         assert!(ctx.registry.borrow().has_link(&id));
-        #[cfg(target_os = "linux")]
-        if after == After::Unasked {
-            return None;
-        }
-        ping("after the check");
-        while !(lines.next_line().await.expect("read").expect("a line")).contains("after the check")
-        {
+        if !matches!(after, After::Unasked | After::GoneLater) {
+            ping("after the check");
+            (theirs.set_recv_buffer_size(2_000_000)).expect("a large buffer again");
+            while !(lines.next_line().await.expect("read").expect("a line"))
+                .contains("after the check")
+            {}
         }
         None
     }
@@ -1005,38 +1036,30 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(flavor = "current_thread")]
     async fn a_check_ends_only_the_link_to_a_device_that_is_gone() {
-        let limit = 5 * ANSWER_WAIT;
         let check = async |after| {
-            let ends = tokio::time::timeout(limit, ends_after(after)).await;
+            let ends = tokio::time::timeout(10 * ANSWER_WAIT, ends_after(after)).await;
             ends.unwrap_or_else(|_| panic!("{after:?} takes too long"))
         };
-        let there = async {
-            let ends = tokio::join!(
+        let all = async {
+            tokio::join!(
                 check(After::Answers),
                 check(After::Quiet),
                 check(After::Busy),
-                check(After::Hangs)
-            );
-            assert_eq!(ends, (None, None, None, None));
-        };
-        #[cfg(target_os = "linux")]
-        let gone = async {
-            let (gone, back, unasked) = tokio::join!(
-                check(After::Gone),
+                check(After::Hangs),
                 check(After::BackSoon),
-                check(After::Unasked)
-            );
-            assert_eq!((back, unasked), (None, None));
-            let gone = gone.expect("the link ends");
-            assert!(
-                gone >= ANSWER_WAIT && gone < ANSWER_WAIT * 4 / 3,
-                "{gone:?}"
-            );
+                check(After::Unasked),
+                check(After::Gone),
+                check(After::GoneLater)
+            )
         };
-        #[cfg(not(target_os = "linux"))]
-        let gone = async {};
-        let all = async { tokio::join!(there, gone) };
-        tokio::task::LocalSet::new().run_until(all).await;
+        let ends = tokio::task::LocalSet::new().run_until(all).await;
+        let (answers, quiet, busy, hangs, back, unasked, gone, later) = ends;
+        assert_eq!((answers, quiet, busy, hangs), (None, None, None, None));
+        assert_eq!((back, unasked), (None, None));
+        for (ends, wait) in [(gone, ANSWER_WAIT), (later, ANSWER_WAIT * 13 / 6)] {
+            let ends = ends.expect("the link ends");
+            assert!(ends >= wait && ends < wait + ANSWER_WAIT / 3, "{ends:?}");
+        }
     }
 
     // Review fix (PR #4): a read cancelled halfway through a line must not lose its bytes.
