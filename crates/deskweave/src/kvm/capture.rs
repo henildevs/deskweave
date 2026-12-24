@@ -38,7 +38,8 @@ pub enum Captured {
     /// The input is home again. The button of [`Self::MissedRelease`] may be let go there.
     GiveRelease(u16),
     /// The same as [`Self::MissedRelease`], but the input was given back a moment ago. The pointer
-    /// must be moved out through this edge once more, by so many pixels.
+    /// must be moved out through this edge once more, by so many pixels. Also after a drag has ended,
+    /// but then only to just before the edge.
     TakeAgain(Edge, f64),
     /// Home has the input again, and Escape has to be pressed there: it ends what is dragged.
     Escape,

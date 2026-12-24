@@ -3,8 +3,8 @@
 //! Files that are dragged on GNOME: which ones, and how their drag ends here before the pointer crosses.
 //! GNOME lets the program know, and drops nothing, when Escape is pressed. While the input is ours, that
 //! would come to us. So it is given back first, far inside the edge, because the hand still pushes.
-//! Then GNOME refuses the list, and with the next touch of the edge the pointer may cross. The numbers
-//! were measured, see `docs/plan/07c-drag.md`.
+//! Then GNOME refuses the list, and we put the pointer back to where the hand is. With the next touch of
+//! the edge it may cross. The numbers were measured, see `docs/plan/07c-drag.md`.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -22,6 +22,9 @@ use crate::features::Reason;
 const READ_WAIT: Duration = Duration::from_millis(100);
 /// How far inside the pointer is given back.
 pub const INSIDE: f64 = 200.0;
+/// And how far it is put back when the drag has ended. The last pixels are for the hand: if it does not
+/// push any more, nothing crosses.
+pub const BACK: f64 = INSIDE - 4.0;
 /// Until the desktop says that it has the input again.
 const HOME_WAIT: Duration = Duration::from_secs(1);
 /// From Escape until the drag has ended. It took 3 ms.
@@ -142,6 +145,8 @@ pub enum Todo {
     /// Ask whether something is dragged. An older question does not count any more.
     Ask,
     Wait,
+    /// Move the pointer outward by [`BACK`], and wait.
+    Back,
     Cross,
     GiveUp(Reason),
 }
@@ -186,7 +191,7 @@ impl Ending {
                     return Todo::Cross;
                 }
                 (self.step, self.until) = (Step::Ended, now + REACH_WAIT);
-                Todo::Wait
+                Todo::Back
             }
             (Step::Ended, Seen::Nothing(false)) => {
                 Todo::GiveUp("something else is dragged now".into())
@@ -256,7 +261,7 @@ mod tests {
         let after = [Home, Nothing(false), Nothing(true), At(EDGE), Nothing(true)];
         assert_eq!(
             run(&after),
-            [Todo::Escape, Todo::Ask, Todo::Wait, Todo::Ask, Todo::Cross]
+            [Todo::Escape, Todo::Ask, Todo::Back, Todo::Ask, Todo::Cross]
         );
         let before = [Home, At(EDGE), Nothing(false), Nothing(true)];
         assert_eq!(

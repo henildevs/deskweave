@@ -495,6 +495,7 @@ impl WaylandCapture {
         let (ending, _) = self.drag.ending.as_mut()?;
         let result = match (ending.on(seen, Instant::now()), self.ask) {
             (DragTodo::Wait, _) => return None,
+            (DragTodo::Back, _) => return Some(Captured::TakeAgain(self.edge, x_drag::BACK)),
             (DragTodo::Escape, Some(ask)) => {
                 self.asking = Some(ask(None));
                 return Some(Captured::Escape);
@@ -1521,7 +1522,8 @@ mod tests {
             assert_eq!(c.settles().await, None);
             assert!(ended.try_recv().is_err(), "it is still dragged");
             c.ask = Some(free);
-            assert_eq!(c.settles().await, None);
+            let back = Captured::TakeAgain(Edge::Right, x_drag::BACK);
+            assert_eq!(c.settles().await, Some(back), "to where the hand is");
             assert!(ended.try_recv().is_err(), "the pointer is not at the edge");
             assert_eq!(c.begin(Edge::Right).await, None);
             assert!(c.start().is_err(), "nobody has answered");
