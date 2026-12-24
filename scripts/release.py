@@ -143,6 +143,7 @@ def self_test():
     # The key that signs the Mac app: one job has it, only on main, and starts nothing that could read it. The others check it.
     bare = {job: re.sub(r"#.*", "", text) for job, text in jobs.items()}
     assert [job for job, text in bare.items() if "secrets." in text or "environment:" in text] == ["mac"], "who has the key"
+    assert "secrets." not in workflow.split("\njobs:\n")[0], "a secret for every step"
     assert "    environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}\n" in bare["mac"]
     assert re.findall(r"scripts/\S+", bare["mac"]) == ["scripts/mac-app.sh"] and "cargo" not in bare["mac"], "a program beside the key"
     assert "      RELEASED: ${{ github.ref == 'refs/heads/main' }}\n" in bare["mac-try"]
