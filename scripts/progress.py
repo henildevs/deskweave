@@ -55,6 +55,16 @@ def tests_at(commit):
     return len(out.splitlines())
 
 
+def written(log):
+    """{commit: lines added and taken away} from `git log --format=%x00%H --numstat`; not what a tool writes."""
+    sizes = {}
+    for block in log.split("\0")[1:]:
+        commit, *files = block.split("\n")
+        rows = [f.split("\t") for f in files if f and not f.endswith((".lock", ".svg", "LICENSE"))]
+        sizes[commit] = sum(int(plus) + int(minus) for plus, minus, _ in rows if plus != "-")
+    return sizes
+
+
 def result(conclusion, jobs):
     """A run that a newer push replaced says nothing about the code, unless a job had failed by then."""
     if conclusion == "success":
@@ -97,7 +107,7 @@ def ci_on_main(commit, branch):
 
 
 def merged_steps(saved):
-    """The steps, and (when, title) of each change of any kind that was merged."""
+    """The steps, and (when, title, lines) of each change of any kind that was merged."""
     fields = "number,title,createdAt,mergedAt,mergeCommit,isCrossRepository,headRefName"
     prs = json.loads(run("gh", "pr", "list", "-R", REPO, "--state", "merged", "--base", "main",
                          "-L", "500", "--json", fields))
@@ -118,7 +128,8 @@ def merged_steps(saved):
         step.update(number=pr["number"], id=match[1], title=clean(pr["title"]),
                     opened=pr["createdAt"], merged=pr["mergedAt"], tests=tests_at(commit))
         steps.append(step)
-    return steps, sorted((when(pr["mergedAt"]), pr["title"]) for pr in prs)
+    sizes = written(run("git", "log", "--format=%x00%H", "--numstat"))
+    return steps, sorted((when(pr["mergedAt"]), pr["title"], sizes.get(pr["mergeCommit"]["oid"], 0)) for pr in prs)
 
 
 def roadmap(text, done):
@@ -139,8 +150,8 @@ def roadmap(text, done):
     return entries
 
 
-COLORS = {"dark": ("#f2f3ee", "#a3a8ad", "#1b2026", "#a9cbdf", "#10151a"),
-          "light": ("#1b1f22", "#5f656a", "#f2f3ee", "#4f7f9c", "#ffffff")}
+COLORS = {"dark": ("#f2f3ee", "#a3a8ad", "#1b2026", "#a9cbdf"),
+          "light": ("#1b1f22", "#5f656a", "#f2f3ee", "#4f7f9c")}
 
 
 def drawing(width, height, title, parts):
@@ -153,25 +164,26 @@ def words(x, y, text, color, size, extra=""):
 
 
 def road(entries, merged, now, mode):
-    """Days from left to right, milestones from top to bottom, a dot for the changes of one day."""
-    ink, soft, back, line, on_line = COLORS[mode]
+    """Days from left to right, milestones from top to bottom, the bigger a dot, the more was written that day."""
+    ink, soft, back, line = COLORS[mode]
     days = [now.date() - timedelta(days=n) for n in range(13, -1, -1)]
     days = [d for d in days if d >= merged[0][0].date()]
     cells = {}
-    for t, title in merged:
+    for t, title, lines in merged:
         match = re.match(r"(?:Plan )?(\d\d)[a-z]?\d*:", title)
         key = (match[1] if match else "", t.date())
-        cells[key] = cells.get(key, 0) + 1
+        cells[key] = cells.get(key, 0) + lines
     rows = []
     for number in sorted({i[:2] for i, *_ in entries}):
         if any((number, d) in cells for d in days):
             _, title, state, ready, parts = next(e for e in entries if e[0][:2] == number)
             rows.append((number, re.split(r"[,(]", title)[0].strip(), f"{ready} of {parts} parts" if state == "started" else state))
     rows.append(("", "Checks, documents, repairs", ""))
+    most = max([lines for (_, d), lines in cells.items() if d in days] + [1])
     first, last, top, step = 270, 770, 52, 38
     high = top + len(rows) * step + 8
     out = [f'<rect width="900" height="{high}" rx="14" fill="{back}"/>']
-    out.append(words(18, 30, "Changes finished each day", soft, 13))
+    out.append(words(18, 30, "The bigger, the more was written", soft, 13))
     at = {d: first + (n + .5) * (last - first) / len(days) for n, d in enumerate(days)}
     out += [words(x, 30, f"{d:%-d %b}", soft, 13, 'text-anchor="middle"') for d, x in at.items()]
     for n, (number, title, state) in enumerate(rows):
@@ -180,16 +192,15 @@ def road(entries, merged, now, mode):
         out.append(words(18, y + 5, title, ink if number else soft, 15, 'font-weight="700"' if now_here else ""))
         out.append(words(882, y + 5, state, ink if now_here else soft, 13, 'text-anchor="end"'))
         for d, x in at.items():
-            if many := cells.get((number, d)):
-                color = line if number else soft
-                out.append(f'<circle cx="{x:.1f}" cy="{y}" r="{min(9 + many ** .5 * 2, 17):.1f}" fill="{color}"/>')
-                out.append(words(x, y + 4.5, str(many), on_line, 13, 'font-weight="700" text-anchor="middle"'))
-    return drawing(900, high, "Changes for each milestone, day by day", out)
+            if (number, d) in cells:
+                size = max(17 * (cells[number, d] / most) ** .5, 3)
+                out.append(f'<circle cx="{x:.1f}" cy="{y}" r="{size:.1f}" fill="{line if number else soft}"/>')
+    return drawing(900, high, "Work on each milestone, day by day", out)
 
 
 def chart(tiles, start, end, mode):
     """Tiles beside each other: (title, number, points, limits). Tiles with limits share one scale."""
-    ink, soft, back, line, _ = COLORS[mode]
+    ink, soft, back, line = COLORS[mode]
     high, gap = 190, 16
     width = (900 - gap * (len(tiles) - 1)) / len(tiles)
     span = max((end - start).total_seconds(), 1)
@@ -271,7 +282,7 @@ def page(steps, merged, entries, releases, now):
     lines += [
         "## Are we on the road?", "",
         f"**{done} of {len(entries)} milestones are done.** Now: {here or 'nothing is started'}. [The whole road](Roadmap)", "",
-        picture("road", "Changes for each milestone, day by day"), "",
+        picture("road", "Work on each milestone, day by day"), "",
         "On the road, the dots wander down to the right. Grey dots are work that belongs to no milestone.", "",
         "## Are we still light?", "",
         "**Memory at rest**", "", picture("memory"), "",
@@ -301,7 +312,8 @@ def self_test():
     files = [{"name": "a.deb", "download_count": 3}, {"name": "SHA256SUMS", "download_count": 9}]
     out = dict(tag_name="v0.1.0", published_at="2026-01-01T00:00:00Z", assets=files, draft=False, prerelease=False)
     now, entries = when("2026-01-02T00:00:00Z"), roadmap(text, {"01", "04a"})
-    merged = [(when(step["merged"]), title) for title in ("01: First", "04a1: x", "Plan 04: y", "Repair <b>")]
+    sizes = {"01: First": 100, "04a1: x": 300, "Plan 04: y": 100, "Repair <b>": 1}
+    merged = [(when(step["merged"]), title, lines) for title, lines in sizes.items()]
     text, charts = page([step], merged, entries, [{**out, "draft": True}, out], now)
     assert "Weave 0.1.0**, since 1 January 2026, downloaded 3 times" in text and "100 %" in charts["works-dark"]
     assert "Mouse (KVM), 1 of 2 parts" in text and "Linux: not measured, Mac: 4.1 MB" in text
@@ -309,8 +321,8 @@ def self_test():
     assert "limit 8.2" in charts["memory-light"] != charts["memory-dark"] and "limit" not in charts["works-dark"]
     late = chart([("Windows", "", [(when("2026-01-09T00:00:00Z"), 1)], [])], when("2026-01-01T00:00:00Z"), when("2026-01-10T00:00:00Z"), "dark")
     assert ">measured since</text>" in late and ">9 January</text>" in late and "measured since" not in charts["memory-dark"]
-    assert ">Changes finished each day</text>" in charts["road-light"]
-    assert charts["road-light"].count("<circle") == 3 and ">2</text>" in charts["road-light"]
+    assert re.findall(r' r="([\d.]+)"', charts["road-light"]) == ["8.5", "17.0", "3.0"]
+    assert written("\0a1\n\n3\t4\tx.rs\n9\t9\tCargo.lock\n-\t-\tb.png\n\0b2\n") == {"a1": 7, "b2": 0}
     assert STEP.match("19f3: Files")[1] == "19f3" and STEP.match("02b: x")[1] == "02b" and not STEP.match("Plan 19: x")
     windows = "| Total memory (working set), idle | 12336 KiB | <= 13312 KiB | ok |"
     assert budget(windows) == {"rss": [12336, 13312]}
