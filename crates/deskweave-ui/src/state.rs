@@ -798,6 +798,7 @@ pub fn together(known: &Known, id: &str) -> Vec<&'static str> {
 }
 
 /// Both halves. The left one is this computer, the right one the other.
+#[expect(clippy::too_many_lines, reason = "a flat list: one arm for each step")]
 fn pair(known: &Known, step: &Step) -> (Part, Part) {
     let mut other = &Other::default();
     let (mut left, mut right) = match step {

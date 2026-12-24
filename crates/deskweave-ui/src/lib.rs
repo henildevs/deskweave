@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The window of Deskweave. It decides nothing: it shows a [`state::View`] and says what was pressed.
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 slint::include_modules!();
 #[cfg(test)]
 #[path = "../../deskweave-core/src/name_test.rs"]

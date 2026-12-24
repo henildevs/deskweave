@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
+
 pub mod ipc;
 pub mod name;
 #[cfg(test)]

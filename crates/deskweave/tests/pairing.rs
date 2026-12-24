@@ -424,7 +424,7 @@ fn error_codes_and_order() {
         ErrorCode::BadArgs
     );
 
-    // Connect, pair, stop B -> ping offline -> not_connected
+    // Connect, pair, stop B -> ping, accept and pair offline -> not_connected
     connect_and_wait(&a, &b);
     let mut args = Map::new();
     args.insert("id".to_owned(), json!(b.device_id));
@@ -452,10 +452,10 @@ fn error_codes_and_order() {
         a.find_device(&b_id)
             .is_some_and(|d| d["connected"] == false)
     });
-    assert_eq!(
-        a.ipc_call("ping", args).error.expect("err").code,
-        ErrorCode::NotConnected
-    );
+    for cmd in ["ping", "accept", "pair"] {
+        let error = a.ipc_call(cmd, args.clone()).error.expect("err");
+        assert_eq!(error.code, ErrorCode::NotConnected, "{cmd}");
+    }
 }
 
 #[test]

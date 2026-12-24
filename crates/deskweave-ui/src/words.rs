@@ -471,6 +471,10 @@ pub fn forgot_us(it: &str) -> String {
     format!("{} does not know this computer any more.", start(&the(it)))
 }
 /// What the daemon says in one word (`why`): what, and what can be done.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a flat list: two sentences for each word"
+)]
 pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
     Some(match word {
         "no_answer" => (

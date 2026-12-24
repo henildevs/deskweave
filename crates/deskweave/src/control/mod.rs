@@ -33,8 +33,7 @@ use crate::memory::release_memory;
 #[cfg(feature = "clipboard")]
 use clipboard::clipboard_command;
 use devices::{
-    accept_command, choice_command, connect_command, device_command, pair_command, ping_command,
-    reject_command, unpair_command,
+    choice_command, connect_command, device_command, pair_command, pairing_command, ping_command,
 };
 #[cfg(feature = "files")]
 use files::{files_command, send_command};
@@ -134,11 +133,9 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
                 discovery::announce(&app.udp_socket, &app.link_ctx, app.tcp_port, &targets).await;
             ipc::ok(req.id, json!({ "announced": n }))
         }
-        "pair" => pair_command(req, &app),
-        "accept" => accept_command(req, &app),
-        "reject" => reject_command(req, &app),
-        "unpair" => unpair_command(req, &app),
-        "ping" => ping_command(req, &app),
+        "pair" => answer(req.id, pair_command(req, &app)),
+        "accept" | "reject" | "unpair" => answer(req.id, pairing_command(req, &app)),
+        "ping" => answer(req.id, ping_command(req, &app)),
         "allow" | "deny" => {
             let changed = choice_command(req, &app, req.cmd == "allow").await;
             answer(req.id, changed)

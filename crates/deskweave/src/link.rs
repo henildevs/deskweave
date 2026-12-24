@@ -269,6 +269,10 @@ pub async fn connect_outgoing(
 }
 
 /// Handles an accepted TCP connection (we become the TLS client).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one check after the other, each with its own line in the log"
+)]
 pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: SocketAddr) {
     let ip = addr.ip().to_canonical();
     if ctx
@@ -450,6 +454,10 @@ fn export_lane_keys(tls_stream: &TlsStream<TcpStream>, addr: SocketAddr) -> Opti
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the checks of a new link, then its loop; can be split there"
+)]
 async fn run_after_tls(
     ctx: Rc<LinkContext>,
     tls_stream: TlsStream<TcpStream>,
