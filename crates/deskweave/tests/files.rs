@@ -2870,7 +2870,12 @@ fn a_folder_that_is_broken_off_is_never_complete() {
     zeros.set_len(1000).expect("shrink");
     assert!(stream.is_broken_off());
     let error = computer.wait_for_failure(transfer);
-    assert_eq!(error, "'long/zeros': it became shorter while it was sent");
+    let zeros_at = Path::new("long").join("zeros");
+    let expected = format!(
+        "'{}': it became shorter while it was sent",
+        zeros_at.display()
+    );
+    assert_eq!(error, expected);
     zeros.set_len(LONG).expect("set length");
 
     let (_, mut stream) = start(&other);

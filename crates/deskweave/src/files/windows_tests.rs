@@ -425,7 +425,10 @@ fn files_that_are_only_in_the_cloud_are_sent() {
         // until it was taken.
         unsafe {
             let asked = (*asked).Anonymous.FetchData;
-            let content = vec![b'c'; asked.RequiredLength as usize];
+            // Whole blocks, up to the end of the file.
+            let from = asked.RequiredFileOffset & !4095;
+            let to = (asked.RequiredFileOffset + asked.RequiredLength + 4095) & !4095;
+            let content = vec![b'c'; (to.min((*info).FileSize) - from) as usize];
             let what = cloud::CF_OPERATION_INFO {
                 StructSize: size_of::<cloud::CF_OPERATION_INFO>() as u32,
                 Type: cloud::CF_OPERATION_TYPE_TRANSFER_DATA,
@@ -439,8 +442,8 @@ fn files_that_are_only_in_the_cloud_are_sent() {
             };
             let data = &raw mut answer.Anonymous.TransferData;
             (*data).Buffer = content.as_ptr().cast();
-            (*data).Offset = asked.RequiredFileOffset;
-            (*data).Length = asked.RequiredLength;
+            (*data).Offset = from;
+            (*data).Length = content.len() as i64;
             cloud::CfExecute(&raw const what, &raw mut answer);
         }
     }

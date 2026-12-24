@@ -229,6 +229,20 @@ mod tests {
         ] {
             assert_eq!(clean_name(name, false), name);
         }
+        // In a received folder, `.local` changes nothing outside of it. All else is as above.
+        for name in [".local", ".env.local", "app.exe.LOCAL"] {
+            assert_eq!(clean_name(name, true), name);
+        }
+        if cfg!(windows) {
+            for (raw, clean) in [
+                (".lnk", ".lnk.download"),
+                ("a.local.lnk", "a.local.lnk.download"),
+                ("NUL.local", "_NUL.local"),
+                ("desktop.ini", "_desktop.ini"),
+            ] {
+                assert_eq!(clean_name(raw, true), clean);
+            }
+        }
         // There is still room for the longest number, and it stays the last ending.
         let long = clean_name(&format!("{}.lnk", "n".repeat(300)), false);
         assert!(numbered(&long, 999, false).len() <= 255);

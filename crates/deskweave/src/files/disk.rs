@@ -397,7 +397,11 @@ pub fn check_files(
         // `..` has no name of its own.
         let path = match path.file_name() {
             Some(_) => path,
+            #[cfg(unix)]
             None => path.canonicalize().unwrap_or(path),
+            // The other one would write `C:\` in the long form, and Windows goes by the names here, too.
+            #[cfg(windows)]
+            None => std::path::absolute(&path).unwrap_or(path),
         };
         let (kind, problem) = match (fs::metadata(&path), takes_no_folders) {
             (Ok(meta), _) if meta.is_file() => {
@@ -757,7 +761,10 @@ impl Tree {
         let hidden_folder = make_hidden(&path)?;
         let hidden = path.as_os_str().len() - folder.as_os_str().len();
         let longest = 1 + numbered(&name, MAX_NUMBER, true).len();
-        let real = folder.canonicalize()?.as_os_str().len();
+        // Some disks of other makers cannot tell on Windows.
+        let real = folder
+            .canonicalize()
+            .map_or(0, |real| real.as_os_str().len());
         let by_links = real.saturating_sub(folder.as_os_str().len());
         Ok(Self {
             reader: Reader::default(),
@@ -1384,7 +1391,8 @@ mod tests {
                 tree.write(&mut stream)?;
             }
             assert!(tree.is_complete());
-            tree.finish(&Weak::new())
+            let wanted = std::sync::Arc::new(());
+            tree.finish(&std::sync::Arc::downgrade(&wanted))
         }
 
         pub fn received(&self) -> Vec<String> {
