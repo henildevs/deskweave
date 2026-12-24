@@ -378,6 +378,9 @@ pub fn choice(
         "clipboard" => ("Clipboard", "Copy on one, paste on the other"),
         "files" => ("Files", "Send and receive"),
         "files without folders" => ("Files", "Send and receive, no folders"),
+        "drag" if cfg!(target_os = "linux") => {
+            ("Files over the edge", "Drag them there, only on GNOME")
+        }
         "drag" => ("Files over the edge", "Drag them there and let go"),
         "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
         "be-controlled" if on => ("Its mouse and keyboard", "It can control this computer"),
