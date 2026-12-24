@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! What the window asks of Windows: its dialog for files, its Explorer, and where things are on the screen.
+use crate::chooser::Chosen;
+use crate::drag::Hand;
+use deskweave_ui::App;
+use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use slint::winit_030::{WinitWindowAccessor, winit::window::Window};
+use slint::{ComponentHandle, PhysicalPosition, PhysicalSize, Timer, TimerMode};
+use std::path::PathBuf;
+use std::ptr::null_mut;
+use std::time::Duration;
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize,
+};
+use windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetActiveWindow, GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+};
+use windows::Win32::UI::Shell::{
+    FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FileOpenDialog,
+    IFileOpenDialog, SHOpenFolderAndSelectItems, SHParseDisplayName, SIGDN_FILESYSPATH,
+};
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::core::{HSTRING, Result};
+
+/// In a thread of its own: `does` may wait for the user, or for an Explorer that hangs.
+fn with_shell<T>(does: impl FnOnce() -> Result<T>) -> Result<T> {
+    // SAFETY: Each success gets its `CoUninitialize`, in the same thread, when `does` has let go of all.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    let done = does();
+    // SAFETY: See above.
+    unsafe { CoUninitialize() };
+    done
+}
+
+pub fn choose(title: &'static str, folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
+    // SAFETY: It only asks. The dialog stays in front of this window, which takes no press meanwhile.
+    let owner = unsafe { GetActiveWindow() }.0 as isize;
+    std::thread::spawn(move || {
+        let chosen = with_shell(|| ask(title, folder, HWND(owner as *mut _)));
+        then(chosen.map_err(|e| e.to_string()));
+    });
+}
+
+fn ask(title: &str, folder: bool, owner: HWND) -> Result<Vec<PathBuf>> {
+    let kind = if folder {
+        FOS_PICKFOLDERS
+    } else {
+        FOS_ALLOWMULTISELECT
+    };
+    // SAFETY: `with_shell` has prepared this thread. Each text lives until its call is done, and each
+    // name of a file is freed once.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        // Else it holds on to the folder that was looked at last, such as one on a USB stick.
+        let kind = kind | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
+        dialog.SetOptions(dialog.GetOptions()? | kind)?;
+        dialog.SetTitle(&HSTRING::from(title))?;
+        match dialog.Show(Some(owner)) {
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(Vec::new()),
+            shown => shown?,
+        }
+        let chosen = dialog.GetResults()?;
+        let path = |i| {
+            let name = chosen.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = name.to_hstring().to_os_string().into();
+            CoTaskMemFree(Some(name.0.cast()));
+            Ok(path)
+        };
+        (0..chosen.GetCount()?).map(path).collect()
+    }
+}
+
+/// `then` hears if it did not work, and whether the file is there.
+pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
+    std::thread::spawn(move || {
+        let shown = with_shell(|| {
+            let mut item = null_mut();
+            // SAFETY: The name lives until the call is done; `item` takes what is freed below, once.
+            unsafe {
+                let name = HSTRING::from(path.as_os_str());
+                SHParseDisplayName(&name, None, &raw mut item, 0, None)?;
+                let shown = SHOpenFolderAndSelectItems(item, None, 0);
+                CoTaskMemFree(Some(item.cast()));
+                shown
+            }
+        });
+        if shown.is_err() {
+            then(path.exists());
+        }
+    });
+}
+
+pub fn handle(window: &Window) -> Option<HWND> {
+    let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    Some(HWND(handle.hwnd.get() as *mut _))
+}
+
+/// Windows says it at any time, also during a drag.
+pub fn hand(window: &Window) -> Option<Hand> {
+    // SAFETY: It only asks.
+    let is_down = |button: i32| unsafe { GetAsyncKeyState(button) } < 0;
+    if ![VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+        .map(|b| is_down(i32::from(b.0)))
+        .contains(&true)
+    {
+        return Some(Hand::Up);
+    }
+    let mut at = POINT::default();
+    // SAFETY: The window is ours and lives, and both only write to `at`.
+    unsafe {
+        GetCursorPos(&raw mut at).ok()?;
+        ScreenToClient(handle(window)?, &raw mut at).ok().ok()?;
+    }
+    let scale = window.scale_factor() as f32;
+    Some(Hand::Holds(at.x as f32 / scale, at.y as f32 / scale))
+}
+
+/// What the linker is told counts only for the libraries that a program names. This is for those that it
+/// loads later, so that nobody can put one beside it.
+pub fn load_only_from_windows() {
+    // SAFETY: Only a number goes in. It cannot fail with this one since Windows 8.
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+
+/// Call it before the window is shown: Windows also opens it partly outside, or larger than the screen.
+pub fn place(app: &App) {
+    let screen = |window: &Window| {
+        let mut screen = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..MONITORINFO::default()
+        };
+        // SAFETY: The window is ours and lives, and `screen` says how large it is.
+        unsafe {
+            let monitor = MonitorFromWindow(handle(window)?, MONITOR_DEFAULTTONEAREST);
+            GetMonitorInfoW(monitor, &raw mut screen).ok().ok()?;
+        }
+        let at = window.outer_position().ok()?;
+        Some((screen.rcWork, at.x, at.y)) // without the taskbar
+    };
+    let window = app.window();
+    if let Some((free, x, y)) = window.with_winit_window(screen).flatten() {
+        app.set_room((free.bottom - free.top) as f32 / window.scale_factor());
+        let (x, y, width, height) = inside(&free, x, y, window.size());
+        window.set_size(PhysicalSize::new(width, height));
+        window.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+/// The scale has changed: Windows makes the window as much larger, also past the end of the screen. The
+/// taskbar grows a moment later, and who just moves the window to another screen still holds it.
+pub fn place_again(app: slint::Weak<App>) {
+    thread_local!(static SETTLES: Timer = Timer::default());
+    let mut left = 10;
+    let look = move || {
+        let Some(app) = app.upgrade() else { return };
+        let is_free = |window: &Window| {
+            let as_usual = window.is_minimized() != Some(true) && !window.is_maximized();
+            as_usual.then(|| matches!(hand(window), Some(Hand::Up)))
+        };
+        match app.window().with_winit_window(is_free).flatten() {
+            Some(false) => return,
+            Some(true) => place(&app),
+            None => left = 1,
+        }
+        left -= 1;
+        if left == 0 {
+            SETTLES.with(Timer::stop);
+        }
+    };
+    SETTLES.with(|t| t.start(TimerMode::Repeated, Duration::from_millis(100), look));
+}
+
+fn inside(free: &RECT, x: i32, y: i32, size: PhysicalSize) -> (i32, i32, u32, u32) {
+    let fit = |at: i32, size: u32, from: i32, to: i32| {
+        let size = size.min((to - from).unsigned_abs());
+        (at.min(to - size as i32).max(from), size)
+    };
+    let (x, width) = fit(x, size.width, free.left, free.right);
+    let (y, height) = fit(y, size.height, free.top, free.bottom);
+    (x, y, width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_opens_inside_the_screen() {
+        // One to the left of the main one, with the taskbar below.
+        let free = RECT {
+            left: -1280,
+            top: 0,
+            right: 0,
+            bottom: 680,
+        };
+        let size = PhysicalSize::new(1060, 672);
+        for (x, y, expected) in [
+            (-1270, 4, (-1270, 4, 1060, 672)),
+            (-200, 300, (-1060, 8, 1060, 672)),
+            (-2000, -50, (-1280, 0, 1060, 672)),
+        ] {
+            assert_eq!(inside(&free, x, y, size), expected);
+        }
+        let twice = PhysicalSize::new(2120, 1344);
+        assert_eq!(inside(&free, -200, 300, twice), (-1280, 0, 1280, 680));
+    }
+}

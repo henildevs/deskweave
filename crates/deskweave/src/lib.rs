@@ -47,6 +47,9 @@ pub mod policy;
 #[cfg(windows)]
 #[path = "windows_policy.rs"]
 pub mod policy;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/common/put_program.rs"]
+mod put_program;
 pub mod tls;
 mod tray;
 pub mod trust;

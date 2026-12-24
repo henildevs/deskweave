@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Files and folders that somebody drags over the window, and lets go there. winit tells of them on a
-//! Mac and on X11, but not where they are: that we ask ourselves. On Wayland it tells nothing, so there we listen ourselves, on
+//! Mac, on X11 and on Windows, but not where they are: that we ask ourselves. On Wayland it tells nothing, so there we listen ourselves, on
 //! the connection that the window has already.
-use slint::winit_030::winit::{event::WindowEvent, window::Window};
+use slint::winit_030::winit::event::WindowEvent;
+#[cfg(unix)]
+use slint::winit_030::winit::window::Window;
 use std::path::PathBuf;
 
-// A Mac tells of each file by itself, and so never needs two of these.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+// A Mac and Windows tell of each file by itself, and so never need two of these.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum Held {
     /// Where, in the window. `None`: ask `hand`.
     Over(Option<(f32, f32)>),
@@ -15,7 +17,7 @@ pub enum Held {
     LetGo,
     /// The names of all of them, and how many are not on this computer.
     Dropped(Vec<PathBuf>, usize),
-    /// Let go, too: X11 and a Mac say each by itself.
+    /// Let go, too: X11, a Mac and Windows say each by itself.
     File(PathBuf),
 }
 
@@ -77,6 +79,9 @@ pub fn hand(window: &Window) -> Option<Hand> {
     };
     Some(Hand::Holds(at.x as f32, y as f32))
 }
+
+#[cfg(windows)]
+pub use crate::windows_shell::hand;
 
 #[cfg(target_os = "linux")]
 pub use wayland::Listener;
