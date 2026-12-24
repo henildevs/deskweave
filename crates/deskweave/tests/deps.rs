@@ -116,3 +116,41 @@ fn the_lockfile_has_one_zbus() {
     let contents = fs::read_to_string(&lock_path).expect("read Cargo.lock");
     assert_eq!(contents.matches("name = \"zbus\"\n").count(), 1);
 }
+
+/// See "Direction of the imports" in docs/architecture.md.
+#[test]
+fn features_import_neither_the_daemon_nor_each_other() {
+    const FEATURES: [&str; 6] = ["clipboard", "files", "icon", "kvm", "mdns", "notify"];
+    let inside = |folder: &Path| -> Vec<_> {
+        let entries = fs::read_dir(folder).expect("read a folder");
+        entries.map(|e| e.expect("an entry").path()).collect()
+    };
+    let mut found = 0;
+    for path in inside(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src")) {
+        let name = path.file_stem().and_then(|name| name.to_str());
+        let feature = name.expect("a name").trim_start_matches("windows_");
+        if !FEATURES.contains(&feature) {
+            continue;
+        }
+        found += 1;
+        let mut paths = vec![path.clone()];
+        while let Some(path) = paths.pop() {
+            if path.is_dir() {
+                paths.extend(inside(&path));
+                continue;
+            }
+            let text = fs::read_to_string(&path).expect("read a source file");
+            for import in text.split("crate::").skip(1) {
+                let end = import.find(|c: char| c != '_' && !c.is_alphanumeric());
+                let module = &import[..end.unwrap_or(import.len())];
+                // The pop-ups of `kvm` are the only thing that one feature has from another.
+                let is_fine = module == feature
+                    || (feature, module) == ("kvm", "notify")
+                    || !FEATURES.contains(&module)
+                        && !["app", "control", "daemon", ""].contains(&module);
+                assert!(is_fine, "{} imports crate::{module}", path.display());
+            }
+        }
+    }
+    assert!(found >= FEATURES.len(), "only {found} features found");
+}
