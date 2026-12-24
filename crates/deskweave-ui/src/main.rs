@@ -1993,7 +1993,7 @@ impl Desk {
     /// What the daemon said, and over it what only this window knows.
     #[expect(
         clippy::too_many_lines,
-        reason = "mostly the list of what the bar can say; the first that fits wins"
+        reason = "one thing after the other that only the window knows, then the choice of the bar"
     )]
     fn known(&self) -> Known {
         let mut all = self.all.clone();
