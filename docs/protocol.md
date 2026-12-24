@@ -342,6 +342,7 @@ The payload is a row of records. Numbers are little-endian. A name is a `u16` le
   tell the receiver of a reset any more. Versions up to 0.1.1 do close it.
 - **A sender that stops a folder closes with a TCP reset**, also after its own end. The receiver looks for that after each
   step and right before the final name, and then deletes the folder. A stop in the very last moment can come too late.
+  Between two Macs a reset right behind the end gets lost (macOS drops it): the folder is then kept, complete.
 - The sender counts all folders of a batch before its first packet. It follows no link in a folder (on Windows also no
   junction), and leaves out what is not a file or folder. Files that are only in a cloud drive are fetched.
 - Accepted: a `.git` arrives with its configuration, and git runs commands that stand in it. It is like an
