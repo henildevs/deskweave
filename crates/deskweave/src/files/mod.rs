@@ -914,25 +914,16 @@ impl Files {
         Some(entry)
     }
 
-    /// Waits until this finds something. Each change can bring it.
-    async fn when<T>(&self, find: impl Fn() -> Option<T>) -> T {
-        let mut changes = self.ctx.registry.borrow().changes.subscribe();
-        loop {
-            if let Some(found) = find() {
-                return found;
-            }
-            let _ = changes.changed().await; // the registry lives as long as we do
-        }
-    }
-
     /// After a short break the link comes back. Not to a device that was removed.
     async fn wait_for_link(&self, device: &str) {
-        let is_over = || {
+        let is_away = || {
             let registry = self.ctx.registry.borrow();
             let device = registry.devices.get(device);
-            (device.is_none_or(|d| d.link.is_some() || !d.paired)).then_some(())
+            device.is_some_and(|d| d.link.is_none() && d.paired)
         };
-        let _ = tokio::time::timeout(self.link_wait, self.when(is_over)).await;
+        let mut changes = self.ctx.registry.borrow().changes.subscribe();
+        let back = async { while is_away() && changes.changed().await.is_ok() {} };
+        let _ = tokio::time::timeout(self.link_wait, back).await;
     }
 
     /// The connection for this file, `None` for an empty one.

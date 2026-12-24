@@ -379,11 +379,8 @@ impl Files {
             Content::File(file) => Some(file.size),
             Content::Folder(_) => None,
         };
-        let new_link = async |old: &OfferTarget| {
-            let is_new = |to: &OfferTarget| !to.tx.same_channel(&old.tx);
-            self.when(|| target().ok().filter(is_new)).await
-        };
-        let accept = payload::accept_peer(server_cfg, &self.limits, to, packet, size, new_link);
+        let link = Some((&*self.ctx.registry, device));
+        let accept = payload::accept_peer(server_cfg, &self.limits, to, packet, size, link);
         let mut stream = accept.await.map_err(|e| match (e, target()) {
             (PayloadError::Timeout, Err(refusal)) => gone(refusal),
             (PayloadError::Timeout, Ok(_)) => {
