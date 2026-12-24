@@ -359,7 +359,8 @@ holds changed copies of other people's packages, each with its licence and the r
   - On Wayland, keys that are held when control returns go to the program in front, because input
     cannot be held back after the capture ends.
   - Caps Lock becomes the same at a crossing only where the system tells and takes it: a computer with X11 or a Mac
-    tells it, one with X11 or Windows follows. With Wayland nobody does.
+    tells it, one with X11 or Windows follows. A driven Mac follows for what is typed from there; its own light stays
+    as it is. With Wayland nobody does.
   - On Wayland, a driven computer does not see its own mouse and keyboard. Using them does not
     take control back, as it does on X11.
   - On Wayland without our own capture (all but GNOME 46 and 48 to 50), losing the capture to the

@@ -253,8 +253,11 @@ impl MacosBackend {
             InjectOp::KeyRepeat { code } => self.hand.repeat(code),
             InjectOp::Scroll { axis, v120 } => self.hand.wheel(axis, v120),
             InjectOp::ScrollSmooth { axis, value } => self.hand.smooth(axis, value),
-            // `hand` keeps its own count.
-            InjectOp::CapsLock { .. } => None,
+            // The letters carry it. That of this Mac itself stays as it is.
+            InjectOp::CapsLock { on } => {
+                self.hand.caps_lock = on;
+                None
+            }
         };
         // One event that macOS does not create is lost. The next one counts again: it may be a release.
         if let Some(post) = post {

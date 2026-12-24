@@ -301,11 +301,12 @@ The window of `windows` is a real one, because a "message-only" window gets no b
   says: "Its pointer may be invisible, because it has no mouse. Plug one in, or turn on Mouse Keys there: Settings, Accessibility, Mouse." Microsoft
   [advises the same](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders) for its own program. We do not turn Mouse Keys on ourselves: it is a setting of the user, and reports about what it does do not agree.
 - **Caps Lock agrees.** *Noticed otherwise:* it is on at home and off there, so capitals come out the wrong way round. *How:* `enter` gets an optional `"capsLock": bool`. Before the first key the driven computer taps its own if it differs. It is a part of its own (19g3), because it touches all systems.
-  Coming home changes nothing at home. Who does not know it leaves the field out: Wayland, and older versions. Told by: the state of the pointer on X11, the flags of an event on a Mac, `GetKeyState` on Windows (19h2). Used by: Windows and X11; the
-  Mac keeps its own count. *Test:* on and off, on both sides: 4 cases without Windows, one with it. *By hand:* the light of a real keyboard.
+  Coming home changes nothing at home. Who does not know it leaves the field out: Wayland, and older versions. Told by: the state of the pointer on X11, the flags of an event on a Mac, `GetKeyState` on Windows (19h2). Used by: Windows and X11, and a
+  Mac for its own count. *Test:* on and off, on both sides: 4 cases without Windows, one with it. *By hand:* the light of a real keyboard.
   **As built:** the state counts, not the key. On X11 the server says which key is Caps Lock, so if people have made Escape or Ctrl of it, nothing is pressed, and if another key is Caps Lock, that one is tapped.
-  Windows does not say it, so the first tap may reach a program that makes something else of the key. Everywhere: a tap that did not switch it is the last one, until being driven is turned off and on. While somebody
-  there holds the key, it is left alone. Not done: a Windows that is set to end Caps Lock with Shift stays as it is, and a driven Mac does not follow yet.
+  Windows does not say it, so the first tap may reach a program that makes something else of the key. Everywhere: a tap that did not switch it is the last one until the state changes in another way. While somebody
+  there holds the key, it is left alone. A driven Mac takes it over into its own count, and its light stays as it is. Not done: a Windows that is set to end Caps Lock with
+  Shift, and an X11 with the Japanese layout, where the key is Caps Lock only with Shift, stay as they are.
 - **What it costs** (release build, 500 moves a second for 20 s, mean of three rounds, share of one processor core; a round differs from the next by up to 1.4 %). Windows also reports the moves of the other computer to the thread. So when it has read all
   input, it rests for 10 ms. On x64: 5.2 % with the rest, 8.0 % without it, 5.0 % if nobody listens. On ARM: 7.2, 7.6 and 6.4 %. While the other computer moves the pointer, a hand here is noticed after 5 to 6 ms, at most 11.5 (40 tries on each system),
   instead of at most 1.2 ms. While it stands still: at most 141 ms in 20 s; while nobody drives: 0 ms. The program grew by 13 KB.

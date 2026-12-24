@@ -58,8 +58,8 @@ pub struct X11Backend {
     rem_x: f64,
     rem_y: f64,
     scroll: ScrollAccum,
-    /// A tap of Caps Lock did not switch it, so it does something else here.
-    caps_fails: bool,
+    /// A tap of Caps Lock did not switch it, and it was so then. There is no second try before it has changed.
+    caps_failed: Option<bool>,
 }
 
 impl X11Backend {
@@ -90,7 +90,7 @@ impl X11Backend {
             rem_x: 0.0,
             rem_y: 0.0,
             scroll: ScrollAccum::new(),
-            caps_fails: false,
+            caps_failed: None,
         })
     }
 
@@ -157,13 +157,15 @@ impl X11Backend {
     /// Taps Caps Lock if it is not `on` as it should be.
     fn caps_lock(&mut self, on: bool) -> Result<(), String> {
         let text = |e: ReplyError| e.to_string();
-        if self.caps_fails || self.caps_is_on().map_err(text)? == on {
+        let was = self.caps_is_on().map_err(text)?;
+        self.caps_failed = self.caps_failed.filter(|at| *at == was);
+        if was == on || self.caps_failed.is_some() {
             return Ok(());
         }
         if let Some(key) = self.caps_lock_key().map_err(text)? {
             self.fake(KEY_PRESS_EVENT, key, x11rb::NONE, 0, 0)?;
             self.fake(KEY_RELEASE_EVENT, key, x11rb::NONE, 0, 0)?;
-            self.caps_fails = self.caps_is_on().map_err(text)? != on;
+            self.caps_failed = (self.caps_is_on().map_err(text)? == was).then_some(was);
         }
         Ok(())
     }

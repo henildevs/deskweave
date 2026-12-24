@@ -242,8 +242,9 @@ pub struct WindowsBackend {
     /// let go, Windows may have another number for this place: Shift with Num Lock, or another layout.
     down: Vec<(u16, u16)>,
     refused: Refused,
-    /// A tap of Caps Lock did not switch it, so another program makes something else of it, or Windows itself does.
-    caps_fails: bool,
+    /// A tap of Caps Lock did not switch it, and it was so then: another program makes something else of the key, or
+    /// input was blocked. There is no second try before it has changed.
+    caps_failed: Option<bool>,
     /// Only while another computer drives this one.
     pub watch: Option<Watch>,
 }
@@ -402,12 +403,14 @@ impl WindowsBackend {
     fn caps_lock(&mut self, on: bool) -> bool {
         // SAFETY: takes a number and only answers. Right at once, also after an event of our own (R12).
         let is_on = || unsafe { GetKeyState(VK_CAPITAL.into()) } & 1 != 0;
-        if self.caps_fails || is_on() == on || is_down(VK_CAPITAL) {
+        let was = is_on();
+        self.caps_failed = self.caps_failed.filter(|at| *at == was);
+        if was == on || self.caps_failed.is_some() || is_down(VK_CAPITAL) {
             return true;
         }
         // By its number: at its place some layouts have another key.
         let done = tap(VK_CAPITAL, 0x3A);
-        self.caps_fails = done && is_on() != on;
+        self.caps_failed = (done && is_on() == was).then_some(was);
         done
     }
 
@@ -439,7 +442,8 @@ fn forget(number: u16) -> bool {
 fn tap(number: u16, scan: u16) -> bool {
     forget(number);
     let up = key(number, scan, KEYEVENTF_KEYUP);
-    key(number, scan, 0).send() && up.send() && look_after(number, up)
+    let sent = key(number, scan, 0).send() && up.send();
+    look_after(number, up) && sent
 }
 
 /// Whether the release had an effect. If not, it is tried again until it has.

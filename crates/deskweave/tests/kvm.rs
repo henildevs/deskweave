@@ -707,7 +707,7 @@ fn enter_with_caps_lock(peer: &mut PairedPeer, route: u32, caps_lock: &Value) {
 fn kvm_x11_caps_lock_becomes_as_at_the_other_computer() {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, GrabStatus, KeyButMask};
+    use x11rb::protocol::xproto::{Allow, ConnectionExt as _, GrabMode, GrabStatus, KeyButMask};
     use x11rb::protocol::xtest::ConnectionExt as _;
     use x11rb::wrapper::ConnectionExt as _;
     const CAPS_LOCK: u8 = 58 + 8;
@@ -787,12 +787,30 @@ fn kvm_x11_caps_lock_becomes_as_at_the_other_computer() {
     settings("");
     assert_eq!(enter(on()), (true, vec![CAPS_LOCK]), "as before");
     assert_eq!(enter(off()), (false, vec![CAPS_LOCK]));
+    // A program holds all keys back for a moment, as a menu may do it. Our tap comes late, and then it is wrong.
+    let grab = conn.grab_keyboard(false, root, x11rb::CURRENT_TIME, mode, GrabMode::SYNC);
+    let grab = grab.expect("ask").reply().expect("answer");
+    assert_eq!(grab.status, GrabStatus::SUCCESS);
+    assert_eq!(enter(on()), (false, vec![]));
+    assert_eq!(enter(off()), (false, vec![]));
+    conn.allow_events(Allow::ASYNC_KEYBOARD, x11rb::CURRENT_TIME)
+        .expect("go on");
+    assert_eq!((presses(), is_on()), (vec![CAPS_LOCK], true));
+    assert_eq!(enter(off()), (false, vec![CAPS_LOCK]));
+    assert_eq!(enter(on()), (true, vec![CAPS_LOCK]));
+    assert_eq!(enter(off()), (false, vec![CAPS_LOCK]));
+
     // It has its name and does what Ctrl does. Nobody can see that, so it is tried once.
     settings("caps:ctrl_modifier");
     assert_eq!(enter(on()), (false, vec![CAPS_LOCK]));
     assert_eq!(enter(on()), (false, vec![]));
 
+    // Switched by hand, that is over, and it is tried again.
     settings("");
+    by_hand(CAPS_LOCK, true);
+    by_hand(CAPS_LOCK, false);
+    assert_eq!((is_on(), presses()), (true, vec![CAPS_LOCK]));
+    assert_eq!(enter(off()), (false, vec![CAPS_LOCK]));
     assert_eq!(daemon.stop().code(), Some(0));
 }
 

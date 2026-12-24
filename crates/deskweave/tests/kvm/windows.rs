@@ -655,7 +655,7 @@ fn caps_lock_becomes_as_at_the_other_computer() {
     by_hand(KEYEVENTF_KEYUP);
     set(false);
 
-    // A tap without an effect is the last one, but the key itself still works.
+    // A tap without an effect is the last one, but the key itself still works, and then this does, too.
     let blocked = Blocked::new();
     driver.enter_with_caps_lock(true);
     drop(blocked);
@@ -666,7 +666,10 @@ fn caps_lock_becomes_as_at_the_other_computer() {
     driver.done();
     screen.gets(&TAP);
     assert!(is_on(VK_CAPITAL));
-    set(false);
+    for on in [false, true, false] {
+        driver.enter_with_caps_lock(on);
+        assert_eq!(is_on(VK_CAPITAL), on);
+    }
     assert_eq!(daemon.stop().code(), Some(0));
 }
 
