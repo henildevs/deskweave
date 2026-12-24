@@ -114,7 +114,7 @@ try {
         if ($name -eq 'off') { $when, $cpu, $total, $own = 'icon off', 20, 10240, 2048 }
         if ($name -eq 'files') { $when, $cpu, $total, $own = 'files for a device that is away', 20, 12928, 2304 }
         if ($name -eq 'clipboard') { $when, $cpu, $total, $own = 'clipboard for a device that is away', 20, 11392, 2176 }
-        if ($name -eq 'driven') { $when, $cpu, $total, $own = 'be controlled by a device that is away', 20, 11392, 2176 }
+        if ($name -eq 'driven') { $when, $cpu, $total, $own = 'be controlled by a device that is away', 20, 10624, 2048 }
         if ($Window) { $when, $cpu, $total, $own = 'window', 35, 27648, 7680 }
         $names = $process.Modules.ModuleName
         $late = ($names -match '^(user32|shell32|imm32)\.dll$' | Sort-Object) -join ' '

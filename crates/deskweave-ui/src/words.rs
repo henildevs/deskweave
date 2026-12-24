@@ -744,6 +744,8 @@ pub const NO_PANEL: &str = if cfg!(windows) {
 };
 pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
     "Swap Control and Command"
+} else if cfg!(windows) {
+    "Swap Ctrl and the Windows key"
 } else {
     "Swap Ctrl and Super"
 };
