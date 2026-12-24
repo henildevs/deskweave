@@ -1224,9 +1224,6 @@ impl Desk {
         if known.paused || known.away {
             return;
         }
-        if cfg!(windows) {
-            return self.say(w::gets_none("")); // until 19f
-        }
         let Some(device) = known.device(&to) else {
             let is_alone = known.devices.is_empty();
             return self.say(if is_alone { w::NOBODY } else { w::DROP_ON }.into());
@@ -2931,18 +2928,6 @@ mod tests {
             (desk.tried.len(), said.unwrap_or_default(), desk.open)
         };
         let (map, side) = (Open::Map, Open::Device("b".into()));
-        if cfg!(windows) {
-            let away = |device: &mut Value| device["connected"] = json!(false);
-            for (change, to) in [
-                (&takes as &dyn Fn(&mut Value), "b"),
-                (&takes, ""),
-                (&away, "b"),
-            ] {
-                let expected = (0, w::gets_none(""), map.clone());
-                assert!(give(new(change), to, file()) == expected);
-            }
-            return;
-        }
         let sent = (1, String::new(), map.clone());
         assert!(give(new(&|_| ()), "b", file()) == sent);
         assert!(give(new(&takes), "b", folder()) == sent);

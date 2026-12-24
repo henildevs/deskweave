@@ -2878,6 +2878,8 @@ fn a_folder_is_neither_taken_nor_sent_on_windows() {
         assert!(list.iter().any(|t| t == packet::TYPE_SHARE), "{list:?}");
         assert!(!list.iter().any(|t| t == packet::TYPE_FOLDER), "{list:?}");
     }
+    let listed = computer.daemon.find_device(&phone.peer.id);
+    assert_eq!(listed.expect("listed")["takesFolders"], false);
     phone.announce_folder("x", json!({}), -1);
     phone.sync();
     assert!(phone.is_not_called());

@@ -231,9 +231,9 @@ pub fn the(name: &str) -> String {
 }
 
 // One device
-// On Windows each part takes its word out of these three when it comes (docs/plan/19-windows.md).
+// On Windows each part takes its word out of these two when it comes (docs/plan/19-windows.md).
 pub const JUST_CONNECTED: &str = if cfg!(windows) {
-    "Connected. Mouse and keyboard, clipboard and files do not work on Windows yet."
+    "Connected. Mouse, keyboard and clipboard do not work on Windows yet."
 } else {
     "Connected."
 };
@@ -357,9 +357,6 @@ pub fn is_not_here(it: &str) -> String {
     format!("{} is not here. Send it when it is back.", start(&the(it)))
 }
 pub fn gets_none(it: &str) -> String {
-    if cfg!(windows) {
-        return "Files cannot be sent from Windows yet.".into();
-    }
     format!(
         "{} gets no files yet. Turn on “Files” first.",
         start(&the(it))
