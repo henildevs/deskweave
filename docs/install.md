@@ -93,9 +93,11 @@ If the firewall of your Mac is on, it asks about `deskweaved`, the part of Weave
 ### Updating and removing
 
 **Update:** in Weave, open the settings and press "Quit Weave". Then drag the new one to Applications and choose "Replace". macOS stops
-it once more, as at the first start. *(not tried)* Without a certificate from Apple, macOS takes the new version for another app. So if
-you share the mouse and keyboard: in System Settings, "Privacy & Security", "Accessibility", take Weave out of the list with "-",
-then turn sharing on again in Weave. The switch in that list can look on and still do nothing.
+it once more, as at the first start. *(not tried)*
+
+**Once, when you come from 0.1.0:** if you share the mouse and keyboard, macOS has to be asked again, because Weave is signed in another
+way since 0.1.1. In System Settings, "Privacy & Security", "Accessibility", take Weave out of the list with "-", then turn sharing on
+again in Weave. The switch in that list can look on and still do nothing. After that, updates should keep the permission. *(not tried by hand)*
 
 **From an external disk** Weave works too, but not "When you log in". It goes on when its window is closed, so press "Quit Weave" before
 you eject the disk. *(not tried)*
@@ -144,3 +146,4 @@ Weave does not look for new versions, and tells you nothing about them. On the
 
 On a Mac with Apple's command line tools: `git clone https://github.com/henildevs/deskweave`, then
 `deskweave/scripts/mac-app.sh`. It builds Weave and puts it into Applications. macOS does not stop what this Mac has built itself.
+But each build is another app for macOS: if you share the mouse and keyboard, allow it again after each one, as described above for 0.1.0.

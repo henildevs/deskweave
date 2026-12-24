@@ -1,5 +1,11 @@
 # What is new in Weave
 
+## 0.1.1
+
+- On a Mac, an update should no longer take the permission "Accessibility" away. **If you come from 0.1.0, allow it one last time:** take Weave out
+  of that list in System Settings, and turn sharing on again in Weave.
+- A computer whose connection was lost is called more than once, so it is back sooner after sleep.
+
 ## 0.1.0
 
 **This is an early version, and things may still change.** It was tried a lot on GitHub's machines, and only a little by

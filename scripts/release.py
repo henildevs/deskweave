@@ -140,6 +140,13 @@ def self_test():
         assert not re.search(r"cache", re.sub(r"#.*", "", text)), f"{job}: a release takes nothing from a cache"
     assert not re.search(r"checkout|scripts/|cargo", re.sub(r"#.*", "", jobs["draft"])), "code in the job that may write"
     assert set(re.search(r"needs: \[(.*)\]", jobs["draft"])[1].split(", ")) == set(jobs) - {"draft", "mac-half"}
+    # The key that signs the Mac app: one job has it, only on main, and starts nothing that could read it. The others check it.
+    bare = {job: re.sub(r"#.*", "", text) for job, text in jobs.items()}
+    assert [job for job, text in bare.items() if "secrets." in text or "environment:" in text] == ["mac"], "who has the key"
+    assert "secrets." not in workflow.split("\njobs:\n")[0], "a secret for every step"
+    assert "    environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}\n" in bare["mac"]
+    assert re.findall(r"scripts/\S+", bare["mac"]) == ["scripts/mac-app.sh"] and "cargo" not in bare["mac"], "a program beside the key"
+    assert "      RELEASED: ${{ github.ref == 'refs/heads/main' }}\n" in bare["mac-try"]
     here = "github.repository == 'henildevs/deskweave'"  # a fork makes nothing that looks like our release
     assert f"    if: inputs.draft && github.ref == 'refs/heads/main' && {here}\n" in jobs["draft"]
     assert f"    if: {here} " in jobs["check"]
@@ -154,7 +161,7 @@ def self_test():
         assert "| tee " not in piece or re.search(r"^        shell: bash$", piece, re.M), "without `shell: bash` a pipe hides an error"
         assert "actions/upload-artifact@" not in piece or "if-no-files-found: error" in piece, piece
     systems = "['ubuntu:22.04', 'ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:45', 'opensuse/leap:16.0']"
-    assert f"        system: {systems}\n" in jobs["linux-try"] and "        os: [macos-15-intel, macos-26]\n" in jobs["mac-try"]
+    assert f"        system: {systems}\n" in jobs["linux-try"] and "        os: [macos-26-intel, macos-15-intel, macos-26]\n" in jobs["mac-try"]
     assert "sha256sum --check --strict" in jobs["linux-try"] and "shasum -a 256 -c" in jobs["mac-try"]
     assert re.search(r"uses: actions/attest@.*\n        with:\n          subject-path: files/\*\n", jobs["draft"])
     for script in re.findall(r"^( +)run: \|\n((?:\1  .*\n|\n)+)", workflow, re.M):

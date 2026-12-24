@@ -58,6 +58,18 @@ volume=$(sed -n 's,.*<string>\(/Volumes/.*\)</string>.*,\1,p' "$tmp/attached")
 apps=("$volume"/*.app)
 [ ${#apps[@]} = 1 ] && [ -d "${apps[0]}" ] || no "not one app in the image"
 
+# RELEASED=true: signed with our certificate. By its fingerprint macOS knows each version as the same app, so it never
+# changes. All else is signed "ad hoc".
+flags="adhoc,runtime"
+if [ "${RELEASED:-}" = true ]; then
+  flags=runtime
+  fits() { # <the ID> <what has it>
+    codesign --verify -R="identifier \"$1\" and certificate leaf = H\"5cd60947045a067aa69dc7bc87ad398a7801ba70\"" "$2" ||
+      no "macOS would take $1 for another program than in the last version"
+  }
+  fits io.github.henildevs.deskweave "${apps[0]}"
+  fits deskweaved "${apps[0]}/Contents/MacOS/deskweaved" # started at login, macOS may ask for it alone
+fi
 signed() { codesign --verify --deep --strict --all-architectures "$1" || no "the signature is broken"; }
 # Before the start: macOS answers a broken one with a question on the screen, and waits.
 signed "${apps[0]}"
@@ -88,7 +100,7 @@ for program in deskweave deskweaved deskweave-ui; do
   [ -z "$homes" ] || [ "$homes" = /Users/runner/ ] || no "$program contains the path of a home folder, and not GitHub's"
   for kind in $kinds; do
     says=$(codesign -dv --arch "$kind" "$app/Contents/MacOS/$program" 2>&1)
-    grep -q '^CodeDirectory .*flags=.*(adhoc,runtime)' <<< "$says" || no "$program for $kind has no hardened runtime"
+    grep -q "^CodeDirectory .*flags=.*($flags)" <<< "$says" || no "$program for $kind is not signed with \"$flags\""
     # No Mac at GitHub is that old, so nobody would notice.
     oldest=$(vtool -arch "$kind" -show-build "$app/Contents/MacOS/$program" | awk '$1 == "minos" || $1 == "version" { print $2; exit }')
     if [ -z "$oldest" ] || ! printf '%s\n' "$oldest" 13.0 | sort -V -C; then no "$program for $kind needs macOS \"$oldest\""; fi
@@ -102,6 +114,11 @@ done
 
 echo "Started: a window, and a daemon that answers."
 cli() { limit 20 "$app/Contents/MacOS/deskweave" "$@"; }
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$(dirname "$0")/../Cargo.toml" "$(dirname "$0")/../crates/deskweave/Cargo.toml" | head -1)
+for program in deskweave deskweaved; do # the half for this Mac says it; the other one is from the same build
+  its=$(limit 20 "$app/Contents/MacOS/$program" --version)
+  [ "$its" = "$program $version" ] || no "$program says \"$its\", and Cargo.toml says \"$version\""
+done
 answers() { cli status > "$tmp/status" 2>&1; }
 opens "$app"
 within 30 "the window" runs -ui
