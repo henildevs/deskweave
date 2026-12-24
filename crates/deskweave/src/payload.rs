@@ -569,13 +569,14 @@ mod tests {
                     panic!("no first packet");
                 };
                 let mut new = connect(second).1;
-                let Some(LinkMsg::Send(mut again)) = new.recv().await else {
+                let limit = Duration::from_secs(8);
+                let again = tokio::time::timeout(limit, new.recv()).await;
+                let Ok(Some(LinkMsg::Send(mut again))) = again else {
                     panic!("no second packet");
                 };
                 assert_eq!(again.body.remove("again"), Some(true.into()));
                 assert_eq!(before, again);
                 let port = again.payload_port().expect("a port");
-                let limit = Duration::from_secs(8);
                 dial(Arc::clone(&client), here, port, &cert, limit).await
             };
             let (accepted, fetched) = tokio::join!(accept, fetch);

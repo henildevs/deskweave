@@ -914,12 +914,12 @@ impl Files {
         Some(entry)
     }
 
-    /// After a short break the link comes back. Not to a device that was removed.
+    /// After a short break the link comes back. The transfers of a device that is unpaired end meanwhile.
     async fn wait_for_link(&self, device: &str) {
         let is_away = || {
             let registry = self.ctx.registry.borrow();
             let device = registry.devices.get(device);
-            device.is_some_and(|d| d.link.is_none() && d.paired)
+            device.is_some_and(|d| d.link.is_none())
         };
         let mut changes = self.ctx.registry.borrow().changes.subscribe();
         let back = async { while is_away() && changes.changed().await.is_ok() {} };
