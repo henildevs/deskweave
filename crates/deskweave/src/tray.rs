@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What the icon shows of the daemon, and what a press on it does. How it gets on the screen is in `icon.rs`,
+//! which knows nothing of the daemon.
+#![cfg(all(feature = "icon", target_os = "linux"))]
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use log::warn;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+
+use crate::app::{AppState, set_paused};
+use crate::pairing::PairState;
+use crate::{changes, features, icon};
+
+#[derive(Default)]
+pub struct Tray {
+    /// Whether there is a panel that shows the icon. `None`: not known yet.
+    pub shown: Cell<Option<bool>>,
+    /// The program of the window that we have started.
+    window_runs: Cell<bool>,
+    /// The daemon ends.
+    ends: Cell<bool>,
+}
+
+/// `None`: the icon is not possible here. `shutdown` ends the daemon.
+pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option<JoinHandle<()>> {
+    app.features.check(features::ICON).ok()?;
+    let (app, shutdown) = (Rc::clone(app), Rc::clone(shutdown));
+    Some(tokio::task::spawn_local(async move {
+        let changes = app.link_ctx.registry.borrow().changes.clone();
+        let press = |press| pressed(&app, &shutdown, press);
+        let stops = || app.tray.ends.get();
+        let shown = |shown| {
+            if app.tray.shown.replace(Some(shown)) != Some(shown) {
+                changes.mark(changes::SETTINGS);
+            }
+        };
+        let wait = std::env::var("DESKWEAVE_ICON_WAIT_MS").ok();
+        let wait = wait.filter(|_| is_test).and_then(|ms| ms.parse().ok());
+        let wait = wait.map(Duration::from_millis);
+        icon::run(&changes, || view(&app), press, stops, shown, wait).await;
+    }))
+}
+
+pub async fn stop(app: &AppState, tray: Option<JoinHandle<()>>) {
+    let Some(tray) = tray else { return };
+    app.tray.ends.set(true);
+    let changes = app.link_ctx.registry.borrow().changes.clone();
+    changes.mark(changes::SETTINGS);
+    let _ = tokio::time::timeout(2 * icon::TIME_TO_LEAVE, tray).await;
+}
+
+fn view(app: &AppState) -> Option<icon::View> {
+    if !app.applied.borrow().icon {
+        return None;
+    }
+    let registry = app.link_ctx.registry.borrow();
+    let name = |id: &str| registry.shown_name(id).unwrap_or("?").to_owned();
+    // Always in the same order.
+    let here = registry.trust.iter().map(|device| &*device.device_id);
+    let here = here.filter(|id| registry.has_link(id));
+    let requests = registry.devices.values();
+    let requests = requests.filter(|d| d.pairing.state() == PairState::RequestedByPeer);
+    let requests = requests.map(|device| icon::Request {
+        key: (
+            device.id.clone(),
+            device.pairing.pending_code().unwrap_or_default().to_owned(),
+        ),
+        name: device.name.clone(),
+        is_phone: features::PHONES.contains(&&*device.device_type),
+    });
+    // Without both features nothing is added below.
+    #[cfg_attr(not(any(feature = "kvm", feature = "files")), allow(unused_mut))]
+    let mut view = icon::View {
+        requests: requests.collect(),
+        paused: app.features.is_paused(),
+        connected: here.map(name).collect(),
+        window: window_program().is_some(),
+        ..icon::View::default()
+    };
+    #[cfg(feature = "kvm")]
+    if let Ok(kvm) = &app.kvm {
+        let (state, device) = &*kvm.pointer.borrow();
+        view.pointer = (state, device.as_deref().map(name).unwrap_or_default());
+    }
+    #[cfg(feature = "files")]
+    if let Ok(files) = &app.files {
+        let moving = files.moving().into_iter();
+        let moving = moving.map(|(id, device, comes)| (id, name(&device), comes));
+        view.moving = moving.collect();
+    }
+    #[cfg(feature = "drag")]
+    {
+        (view.note, view.again) = crate::dropped::note(app);
+    }
+    Some(view)
+}
+
+fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
+    match press {
+        icon::Press::GoHome =>
+        {
+            #[cfg(feature = "kvm")]
+            if let Ok(kvm) = &app.kvm {
+                kvm.go_home();
+            }
+        }
+        icon::Press::Stop(_id) => {
+            #[cfg(feature = "files")]
+            if let Ok(files) = &app.files {
+                // It may have ended in this moment.
+                let _ = files.cancel(_id);
+            }
+        }
+        icon::Press::Pause(on) => {
+            let app = Rc::clone(app);
+            tokio::task::spawn_local(async move {
+                match set_paused(&app, on).await {
+                    Ok(None) => {}
+                    Ok(Some(reason)) => warn!("{}", reason.text),
+                    Err(refusal) => warn!("{}", refusal.1),
+                }
+            });
+        }
+        icon::Press::Open => open_window(app),
+        icon::Press::Quit => shutdown.notify_one(),
+    }
+}
+
+/// The program of the window. It lies next to this one, also after an update has replaced both.
+fn window_program() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?.with_file_name("deskweave-ui");
+    program.is_file().then_some(program)
+}
+
+fn open_window(app: &Rc<AppState>) {
+    if let Some(window) = app.window.borrow().upgrade() {
+        window.notify_one();
+        return;
+    }
+    // It has not said yet that it is there.
+    if app.tray.window_runs.get() {
+        return;
+    }
+    let Some(program) = window_program() else {
+        return;
+    };
+    let null = std::process::Stdio::null;
+    let mut command = std::process::Command::new(program);
+    command.stdin(null()).stdout(null()).stderr(null());
+    // Before it starts, so that its end cannot be missed.
+    let started = signal(SignalKind::child()).and_then(|ended| Ok((ended, command.spawn()?)));
+    match started {
+        Ok((mut ended, mut window)) => {
+            app.tray.window_runs.set(true);
+            let app = Rc::clone(app);
+            tokio::task::spawn_local(async move {
+                while matches!(window.try_wait(), Ok(None)) {
+                    ended.recv().await;
+                }
+                app.tray.window_runs.set(false);
+            });
+        }
+        Err(e) => warn!("cannot open the window: {e}"),
+    }
+}
