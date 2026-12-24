@@ -2,6 +2,9 @@
 
 ## 0.1.0
 
+**This is an early version, and things may still change.** It was tried a lot on GitHub's machines, and only a little by
+hand so far. If something goes wrong, please [tell us](https://github.com/henildevs/deskweave/issues).
+
 The first release. Weave joins your computers with Linux and macOS, and your Android phone. Everything stays in your
 own network: there is no account and no server.
 
@@ -14,9 +17,8 @@ own network: there is no account and no server.
 - Copy text or a picture on one computer, and paste it on the other. What a password manager marks as secret stays
   where it is.
 - Send files and whole folders, by a button or by dropping them on the device in the window.
-  From a Mac, and from Linux with GNOME 46, 48, 49 or 50, you can also drag them over the edge of the screen, once you have
-  turned that on for the device. A
-  computer with Linux then says where they are, and shows them in their folder.
+  From a Mac, and from Linux with GNOME 46, 48, 49 or 50, you can also drag them over the edge of the screen, once you
+  have turned that on for the device. A computer with Linux then says where they are, and shows them in their folder.
 - With an Android phone, through the free app KDE Connect: see its notifications on your computer and answer
   them, share what you copy, and send files.
 - Turn everything off for now with one press. An administrator can lock features off.
@@ -32,7 +34,6 @@ own network: there is no account and no server.
 
 **Good to know**
 
-- This is an early version, and things may still change.
 - Apple has not checked the app for the Mac. macOS stops it at the first start, and again after each update.
 - On a Mac, sharing the mouse and keyboard needs the permission "Accessibility". It has to be given again after each
   update.
@@ -40,5 +41,6 @@ own network: there is no account and no server.
   Ubuntu 22.04 and Debian 12 are older: there it works only in a session with X11 ("Ubuntu on Xorg").
 - With Wayland on KDE, sway or Hyprland, let go of the mouse button before you go over the edge. Otherwise what you hold
   may hang on the pointer until the next click.
+- If the mouse ever does not come back on GNOME, Super+Shift+Escape brings it home.
 - While a password is typed on a Mac, macOS keeps the keyboard for it.
 - Both devices have to be in the same network. A guest network often keeps them apart, and a firewall may be in the way.
