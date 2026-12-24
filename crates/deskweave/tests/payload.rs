@@ -640,7 +640,8 @@ fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             };
-            tokio::time::timeout(Duration::from_secs(2), closed)
+            // Windows asks a closed port again and again for 2 s.
+            tokio::time::timeout(Duration::from_secs(10), closed)
                 .await
                 .expect("listener must be closed after timeout");
             assert_eq!(state.open_offers(), 0);

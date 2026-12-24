@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use deskweave_core::ipc;
@@ -117,7 +118,7 @@ impl ClipboardController {
                 max_bytes,
             ))),
             max_image_mb: Cell::new(cfg.max_image_mb),
-            image_cfg: Rc::new(Cell::new((cfg.images, max_bytes))),
+            image_cfg: Arc::new(AtomicUsize::new(if cfg.images { max_bytes } else { 0 })),
             payload_state,
             transfers: Tasks::default(),
             fetches: RefCell::default(),
@@ -196,7 +197,7 @@ impl ClipboardController {
         if self.reader_task.borrow().is_some() {
             return;
         }
-        let backend = ClipboardBackend::open(Rc::clone(&self.image_cfg), self.writes.clone());
+        let backend = ClipboardBackend::open(Arc::clone(&self.image_cfg), self.writes.clone());
         let name = backend.name();
         let reason = backend.reason().map(str::to_owned);
         *self.backend_name.borrow_mut() = name;
@@ -263,7 +264,8 @@ impl ClipboardController {
             s.notes.clear();
         }
         self.max_image_mb.set(new_cfg.max_image_mb);
-        self.image_cfg.set((new_cfg.images, max_bytes));
+        let largest = if new_cfg.images { max_bytes } else { 0 };
+        self.image_cfg.store(largest, Relaxed);
         if !new_cfg.sync {
             self.stop_backend().await;
             // Nearly always it is closed at once. If not, the other settings do not wait for it.
@@ -541,11 +543,14 @@ async fn run_clipboard_backend(
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    let mut driven = link_ctx.registry.borrow().driven.subscribe();
     // The newest image, and when to send it: a moment after the first one.
     #[cfg(not(target_os = "macos"))]
     let mut held: Option<(clipboard::Change, Instant)> = None;
     #[cfg(not(target_os = "macos"))]
     loop {
+        let mut looks_again = false;
         let cmd = {
             // One future until something changes: on Wayland, content that is read half-way would
             // be lost if the timer ended it.
@@ -572,10 +577,18 @@ async fn run_clipboard_backend(
                             handle_local_change(image, &sync, &link_ctx, &payload_state, &transfers);
                         }
                     }
+                    // Only this ends the wait and keeps `held`.
+                    Ok(()) = driven.changed(), if cfg!(windows) => {
+                        looks_again = true;
+                        break None;
+                    }
                     cmd = cmd_rx.recv() => break Some(cmd),
                 }
             }
         };
+        if looks_again {
+            backend.look_again();
+        }
         let Some(cmd) = cmd else {
             continue;
         };

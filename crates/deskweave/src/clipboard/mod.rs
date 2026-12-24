@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux/clip.js
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
-use log::{debug, warn};
+use log::debug;
+#[cfg(not(windows))]
+use log::warn;
 use ring::digest;
 use serde_json::{Value, json};
 use tokio::task::{AbortHandle, JoinSet};
@@ -16,10 +20,14 @@ use crate::identity::DEFAULT_MAX_IMAGE_MB;
 use crate::packet::{self, Packet};
 
 pub mod controller;
+#[cfg(any(windows, test))]
+mod dib;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(windows)]
+pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
@@ -30,8 +38,8 @@ const MAX_SHOWN_CHARS: usize = 500;
 const SAVED_AGAIN: Duration = Duration::from_secs(2);
 pub const PNG_SIGNATURE: &[u8; 8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// Shared single-thread image config `(enabled, max_image_bytes)` read by platform backends.
-pub type SharedImageConfig = Rc<Cell<(bool, usize)>>;
+/// The largest image that the backends read, in bytes, and 0 for none. On Windows another thread reads this.
+pub type SharedImageConfig = Arc<AtomicUsize>;
 
 /// Running tasks that end together when the feature is turned off. The set keeps the ones that
 /// are done, small as they are then, until the next one starts.
@@ -485,12 +493,18 @@ impl Sync {
             debug!("clipboard: ignoring incoming packet (sync off)");
             return None;
         }
-        if self.last.as_deref() == Some(content) {
+        // Another Windows computer may send two letters for the end of a line. What is copied here again has
+        // one, and would go back as something new.
+        let content = match cfg!(windows) {
+            true => content.replace("\r\n", "\n"),
+            false => content.to_owned(),
+        };
+        if self.last.as_ref() == Some(&content) {
             return None;
         }
-        self.last = Some(content.to_owned());
+        self.last = Some(content.clone());
         self.copies = self.copies.wrapping_add(1);
-        Some(content.to_owned())
+        Some(content)
     }
 
     /// Process an incoming `kdeconnect.clipboard.connect` packet.
@@ -581,6 +595,8 @@ pub enum Backend {
     Wayland(Box<wayland::WaylandBackend>),
     #[cfg(target_os = "macos")]
     Macos(macos::MacosBackend),
+    #[cfg(windows)]
+    Windows(windows::WindowsBackend),
     None {
         reason: String,
     },
@@ -593,15 +609,17 @@ impl Backend {
         }
     }
 
-    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     pub fn open(image_cfg: SharedImageConfig, writes: Tasks) -> Self {
+        // On Linux the tests take away the display. A Mac and Windows have only one clipboard, and it belongs
+        // to whoever runs them.
+        #[cfg(not(target_os = "linux"))]
+        if std::env::var_os("DESKWEAVE_TEST_NO_CLIPBOARD").is_some() {
+            return Self::none("in a test");
+        }
+
         #[cfg(target_os = "macos")]
         {
-            // Elsewhere the tests take away the display. A Mac has only one clipboard, and it belongs
-            // to whoever runs them.
-            if std::env::var_os("DESKWEAVE_TEST_NO_CLIPBOARD").is_some() {
-                return Self::none("in a test");
-            }
             match macos::MacosBackend::open(image_cfg) {
                 Ok(b) => Self::Macos(b),
                 Err(reason) => {
@@ -615,7 +633,7 @@ impl Backend {
         {
             let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
             if has_wayland {
-                match wayland::WaylandBackend::open(Rc::clone(&image_cfg), writes) {
+                match wayland::WaylandBackend::open(Arc::clone(&image_cfg), writes) {
                     Ok(b) => return Self::Wayland(Box::new(b)),
                     Err(e) => {
                         debug!("clipboard: Wayland data-control unavailable ({e}); trying X11");
@@ -644,18 +662,17 @@ impl Backend {
             Self::None { reason }
         }
 
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let _ = image_cfg;
-            let reason = "no display".to_owned();
-            warn!("clipboard: {reason}");
-            Self::None { reason }
-        }
+        #[cfg(windows)]
+        Self::Windows(windows::WindowsBackend::open(image_cfg))
     }
 
     pub async fn close(self) {
         #[cfg(target_os = "linux")]
         if let Self::X11(backend) = self {
+            backend.close().await;
+        }
+        #[cfg(windows)]
+        if let Self::Windows(backend) = self {
             backend.close().await;
         }
     }
@@ -668,6 +685,8 @@ impl Backend {
             Self::Wayland(b) => b.backend_name(),
             #[cfg(target_os = "macos")]
             Self::Macos(_) => "macos",
+            #[cfg(windows)]
+            Self::Windows(_) => "windows",
             Self::None { .. } => "none",
         }
     }
@@ -687,6 +706,8 @@ impl Backend {
             Self::Wayland(b) => b.next_change().await,
             #[cfg(target_os = "macos")]
             Self::Macos(b) => b.next_change().await,
+            #[cfg(windows)]
+            Self::Windows(b) => b.next_change().await,
             Self::None { .. } => std::future::pending().await,
         }
     }
@@ -700,6 +721,8 @@ impl Backend {
             Self::Wayland(b) => b.has_ended(),
             #[cfg(target_os = "macos")]
             Self::Macos(_) => false,
+            #[cfg(windows)]
+            Self::Windows(b) => b.has_ended,
             Self::None { .. } => false,
         }
     }
@@ -712,6 +735,8 @@ impl Backend {
             Self::Wayland(b) => b.set_text(text),
             #[cfg(target_os = "macos")]
             Self::Macos(b) => b.set_text(text),
+            #[cfg(windows)]
+            Self::Windows(b) => b.set_text(text),
             Self::None { .. } => {}
         }
     }
@@ -724,7 +749,18 @@ impl Backend {
             Self::Wayland(b) => b.set_image(png),
             #[cfg(target_os = "macos")]
             Self::Macos(b) => b.set_image(png),
+            #[cfg(windows)]
+            Self::Windows(b) => b.set_image(png),
             Self::None { .. } => {}
+        }
+    }
+
+    /// Windows sometimes does not tell of a copy. Whoever goes to another computer wants to paste it there.
+    #[cfg(not(target_os = "macos"))]
+    pub fn look_again(&self) {
+        #[cfg(windows)]
+        if let Self::Windows(backend) = self {
+            backend.look_again();
         }
     }
 

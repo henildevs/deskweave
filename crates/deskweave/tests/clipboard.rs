@@ -2,6 +2,9 @@
 
 #![cfg(feature = "clipboard")]
 
+#[cfg(windows)]
+#[path = "clipboard/windows.rs"]
+mod by_windows;
 mod common;
 
 use std::fs;
@@ -29,7 +32,7 @@ static CLIP_LOCK: Mutex<()> = Mutex::new(());
 
 fn clipboard_mode() -> Option<String> {
     match std::env::var("DESKWEAVE_TEST_CLIPBOARD").ok() {
-        Some(v) if matches!(v.as_str(), "x11" | "wayland" | "macos") => Some(v),
+        Some(v) if matches!(v.as_str(), "x11" | "wayland" | "macos" | "windows") => Some(v),
         _ => None,
     }
 }
@@ -37,12 +40,16 @@ fn clipboard_mode() -> Option<String> {
 fn require_mode(test_name: &str) -> Option<String> {
     let mode = clipboard_mode();
     if mode.is_none() {
-        println!("{test_name}: skipped (set DESKWEAVE_TEST_CLIPBOARD=x11|wayland|macos)");
+        println!("{test_name}: skipped (set DESKWEAVE_TEST_CLIPBOARD=x11|wayland|macos|windows)");
     }
     mode
 }
 
 fn write_system_clipboard(mode: &str, text: &str) {
+    #[cfg(windows)]
+    if mode == "windows" {
+        return by_windows::copy(&[(by_windows::TEXT, &by_windows::wide(text))]);
+    }
     let (prog, args): (&str, &[&str]) = match mode {
         "x11" => ("xclip", &["-selection", "clipboard"]),
         "wayland" => ("wl-copy", &[]),
@@ -65,6 +72,10 @@ fn write_system_clipboard(mode: &str, text: &str) {
 }
 
 fn read_system_clipboard(mode: &str) -> String {
+    #[cfg(windows)]
+    if mode == "windows" {
+        return by_windows::text();
+    }
     let (prog, args): (&str, &[&str]) = match mode {
         "x11" => ("xclip", &["-o", "-selection", "clipboard"]),
         "wayland" => ("wl-paste", &["-n"]),
@@ -97,6 +108,8 @@ fn wait_for_clipboard(mode: &str, expected: &str, timeout: Duration) {
 
 fn write_system_clipboard_png(mode: &str, png: &[u8]) {
     match mode {
+        #[cfg(windows)]
+        "windows" => by_windows::copy(&[(by_windows::format("PNG"), png)]),
         "x11" => {
             let mut child = spawn(
                 Command::new("xclip")
@@ -154,6 +167,8 @@ pb.setDataForType(d, $.NSPasteboardTypePNG);
 
 fn read_system_clipboard_png(mode: &str) -> Vec<u8> {
     match mode {
+        #[cfg(windows)]
+        "windows" => by_windows::paste(by_windows::format("PNG")).unwrap_or_default(),
         "x11" => {
             let out = output(Command::new("xclip").args([
                 "-o",
@@ -500,6 +515,11 @@ fn check_backend(daemon: &DaemonGuard) {
             "unexpected wayland backend: {backend}"
         ),
         "macos" => assert_eq!(backend, "macos"),
+        #[cfg(windows)]
+        "windows" => {
+            assert_eq!(backend, "windows");
+            by_windows::wait_for_its_window(daemon);
+        }
         _ => unreachable!(),
     }
 }
@@ -872,6 +892,10 @@ fn what_was_copied_last_is_known_and_a_text_of_a_device_can_be_shown() {
         // Wayland reports it as a copy of its own.
         if mode == "wayland" && texts.get() <= 2 {
             thread::sleep(Duration::from_millis(300));
+        }
+        // Else it may come after the next copy.
+        if mode == "windows" {
+            wait_for_clipboard(&mode, &text, Duration::from_secs(3));
         }
         let status = status();
         assert_eq!(status["text"], json!(text));
@@ -1298,6 +1322,8 @@ fn concealed_skipped_then_allowed() {
     let _owner1 = X11ConcealedOwner::start(secret1);
     #[cfg(target_os = "macos")]
     set_macos_concealed(secret1);
+    #[cfg(windows)]
+    by_windows::copy_a_secret(secret1);
 
     assert!(
         peer.recv_clipboard(Duration::from_millis(700)).is_none(),
@@ -1313,6 +1339,8 @@ fn concealed_skipped_then_allowed() {
     let _owner2 = X11ConcealedOwner::start(secret2);
     #[cfg(target_os = "macos")]
     set_macos_concealed(secret2);
+    #[cfg(windows)]
+    by_windows::copy_a_secret(secret2);
 
     // macOS: `osascript` takes about a second to start on CI runners, then the daemon notices the
     // change on its next 500 ms check, so allow 5 s (review fix, PR #12).
@@ -1996,6 +2024,11 @@ fn text_wins_over_image() {
     let _owner = X11TextAndImageOwner::start(sample, TINY_PNG);
     #[cfg(target_os = "macos")]
     set_macos_text_and_png(sample, TINY_PNG);
+    #[cfg(windows)]
+    by_windows::copy(&[
+        (by_windows::format("PNG"), TINY_PNG),
+        (by_windows::TEXT, &by_windows::wide(sample)),
+    ]);
 
     let pkt = peer
         .recv_matching(Duration::from_secs(2), |p| {
@@ -2347,7 +2380,7 @@ fn the_window_that_reads_stays_until_the_last_answer() {
     // STRING. So many of them are answered before the daemon ends.
     for (answered, case) in (0..=3).flat_map(|n| cases.map(|case| (n, case))) {
         let mut backend = rt.block_on(async {
-            let images = std::rc::Rc::new(std::cell::Cell::new((true, 1000)));
+            let images = Arc::new(std::sync::atomic::AtomicUsize::new(1000));
             Backend::open(images, Tasks::default())
         });
         assert_eq!(backend.name(), "x11");
@@ -2429,7 +2462,7 @@ fn what_was_copied_stays_in_no_window() {
     let rt = rt.enable_all().build().expect("runtime");
     let open = || {
         rt.block_on(async {
-            let images = std::rc::Rc::new(std::cell::Cell::new((true, 1000)));
+            let images = Arc::new(std::sync::atomic::AtomicUsize::new(1000));
             Backend::open(images, Tasks::default())
         })
     };
@@ -2495,7 +2528,7 @@ fn a_text_that_lost_a_piece_is_not_taken_for_all_of_it() {
     let mut rt = tokio::runtime::Builder::new_current_thread();
     let rt = rt.enable_all().build().expect("runtime");
     let mut backend = rt.block_on(async {
-        let images = std::rc::Rc::new(std::cell::Cell::new((true, 1000)));
+        let images = Arc::new(std::sync::atomic::AtomicUsize::new(1000));
         Backend::open(images, Tasks::default())
     });
     let mut read = |time: Duration| {

@@ -13,6 +13,7 @@ if ($LASTEXITCODE) { throw 'no second user' }
 $env:DESKWEAVE_TEST_USER = "other:$password"
 $env:DESKWEAVE_TEST_ADMIN = '1'
 $env:DESKWEAVE_TEST_MULTICAST = '1'
+$env:DESKWEAVE_TEST_NETCHANGE = '1'
 
 # A new user of Windows 11 is asked about privacy first, and has no icons beside the clock until then.
 if (Get-Process UserOOBEBroker, WWAHost, CloudExperienceHost* -ErrorAction SilentlyContinue) {
@@ -30,6 +31,17 @@ $untested = $said -match 'nothing tested|^skipped: '
 $missing = 'another_user_is_refused', 'a_change_of_the_network_is_noticed' |
     Where-Object { !($said -match "^test $_ \.\.\. ok$") }
 if ($missing -or $untested) { throw "not everything was tested: $missing $untested" }
+
+# All programs share one clipboard. So its tests run alone, one after the other.
+$env:DESKWEAVE_TEST_CLIPBOARD = 'windows'
+$said = foreach ($tests in @('--lib', 'clipboard::windows'), @('--test', 'clipboard')) {
+    cargo test -p deskweave --locked --no-default-features --features $Features @tests -- --show-output --test-threads=1 |
+        Tee-Object -Variable part | Out-Host
+    if ($LASTEXITCODE) { exit 1 }
+    $part
+}
+Remove-Item env:DESKWEAVE_TEST_CLIPBOARD
+if ($skipped = $said -match 'skipped \(') { throw "not everything was tested: $skipped" }
 
 # The tests run as an administrator. Most people are none: so once the whole way as the second user, first
 # without a folder for keys and settings, then with it.
