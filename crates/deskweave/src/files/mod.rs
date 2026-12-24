@@ -121,9 +121,6 @@ struct Entry {
     connection: Option<Connection>,
 }
 
-/// What tells an announced file from all others: the number of its packet, port, name and size.
-type Offer = (i64, Option<u16>, String, Option<u64>);
-
 struct Device {
     waiting: VecDeque<Entry>,
     /// Receives the files one after the other.
@@ -265,8 +262,9 @@ struct State {
     transfers: VecDeque<Transfer>,
     /// Those that send to us now.
     devices: HashMap<String, Device>,
-    /// The last one of each device, unless we could not fetch it. It may be announced again.
-    last_offers: HashMap<String, Offer>,
+    /// The last file that each device announced, unless we could not fetch it: the number of its packet, and the
+    /// port, as an empty one can have the same number. It may be announced again.
+    last_offers: Vec<(String, i64, Option<u16>)>,
     changes: Changes,
 }
 
@@ -675,7 +673,7 @@ impl Files {
             state.transfers.shrink_to_fit();
             if direction == In {
                 state.devices = HashMap::new();
-                state.last_offers = HashMap::new();
+                state.last_offers = Vec::new();
             }
         }
         drop(running.guard);
@@ -790,17 +788,12 @@ impl Files {
         let Some(guard) = self.guard(In) else {
             return;
         };
-        let is_folder = packet.packet_type == packet::TYPE_FOLDER;
-        let name = packet.body_str(if is_folder { "name" } else { "filename" });
-        let name = name.map(|name| name::clean_name(name, false));
-        let name = name.unwrap_or_else(|| packet::now_millis().to_string());
-        let size = announced_size(packet).filter(|_| !is_folder);
         let port = payload::port_in_range(packet, &self.limits).ok();
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
         // The link was replaced, and the sender cannot know that we have it.
-        let offer = (packet.id, port, name.clone(), size);
-        let is_known = packet.id != 0 && state.last_offers.get(device) == Some(&offer);
+        let offer = (device.to_owned(), packet.id, port);
+        let is_known = state.last_offers.contains(&offer);
         if is_known && packet.body_bool("again") == Some(true) {
             debug!("files: {device} announced a file again");
             return;
@@ -814,7 +807,9 @@ impl Files {
             return;
         }
         let number = |key| u64::try_from(packet.body_i64(key).unwrap_or(0)).unwrap_or(0);
+        let is_folder = packet.packet_type == packet::TYPE_FOLDER;
         let folder = is_folder.then(|| (number("entries"), number("bytes")));
+        let size = announced_size(packet).filter(|_| !is_folder);
         let transfer = match state.open_batch(device) {
             Some((id, _)) => id,
             None => {
@@ -831,11 +826,14 @@ impl Files {
         if let Some(batch) = state.batch(transfer) {
             batch.waiting += 1;
         }
-        state.last_offers.insert(device.to_owned(), offer);
+        state.last_offers.retain(|(from, ..)| from != device);
+        state.last_offers.push(offer);
+        let name = packet.body_str(if is_folder { "name" } else { "filename" });
+        let name = name.map(|name| name::clean_name(name, false));
         let entry = Entry {
             id: packet.id,
             transfer,
-            name,
+            name: name.unwrap_or_else(|| packet::now_millis().to_string()),
             size,
             folder,
             port,
@@ -974,8 +972,9 @@ impl Files {
         let connected = self.connect(device, &mut entry).await;
         if connected.is_err() {
             // If it is announced again, that is a new try.
+            let offer = (device.to_owned(), entry.id, entry.port);
             let offers = &mut self.state.borrow_mut().last_offers;
-            offers.retain(|from, offer| from != device || offer.0 != entry.id);
+            offers.retain(|last| *last != offer);
         }
         let stream = connected?;
         let (name, modified) = (entry.name, entry.modified);
