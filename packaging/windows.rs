@@ -12,6 +12,14 @@ fn describe(program: &str, icon: Option<&str>) {
     let packaging = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging").replace('\\', "/");
     println!("cargo:rerun-if-changed={packaging}");
     let icon = icon.map_or(String::new(), |icon| format!("1 ICON \"{packaging}/{icon}\""));
+    // The name stands only there, for all systems.
+    let name = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../deskweave-core/src/name.rs"
+    ))
+    .lines()
+    .find_map(|line| line.trim().strip_prefix('"')?.strip_suffix('"'))
+    .expect("the name");
     let version = env!("CARGO_PKG_VERSION");
     let [major, minor, patch] = [
         env!("CARGO_PKG_VERSION_MAJOR"),
@@ -30,10 +38,10 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "Weave"
+            VALUE "FileDescription", "{name}"
             VALUE "FileVersion", "{version}"
             VALUE "OriginalFilename", "{program}.exe"
-            VALUE "ProductName", "Weave"
+            VALUE "ProductName", "{name}"
             VALUE "ProductVersion", "{version}"
         END
     END
