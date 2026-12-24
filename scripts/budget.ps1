@@ -15,11 +15,13 @@ $wrong = @('vcruntime140.dll', 'iphlpapi.dll')
 foreach ($file in $daemon, $command) {
     $needs = [regex]::Matches([Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($file)), '(?i)[\w-]+\.dll').Value | Sort-Object -Unique
     "$(Split-Path -Leaf $file) names: $needs"
-    if ($needs -match 'vcruntime|msvcp') { throw "$file needs the C runtime" }
+    if ($missing = $needs -match 'vcruntime|msvcp') { throw "$file needs $missing, which Windows does not have" }
     $wrong += $needs
 }
 
-$folder = (New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) "dwb-$PID")).FullName
+$folder = Join-Path ([IO.Path]::GetTempPath()) "dwb-$PID"
+if (Test-Path $folder) { Remove-Item -Recurse -Force $folder } # of a run that failed
+$folder = (New-Item -ItemType Directory $folder).FullName
 foreach ($name in 'RUNTIME', 'CONFIG', 'DATA') { Set-Item "env:DESKWEAVE_${name}_DIR" "$folder\$name" }
 $env:DESKWEAVE_DISCOVERY_TARGETS = ''
 

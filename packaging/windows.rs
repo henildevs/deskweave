@@ -6,7 +6,7 @@ fn describe(program: &str, icon: Option<&str>) {
     let set = |name| std::env::var(name).unwrap_or_default();
     if set("PROFILE") == "release" && !set("CARGO_CFG_TARGET_FEATURE").contains("crt-static") {
         println!(
-            "cargo::error=RUSTFLAGS from outside hides .cargo/config.toml: add -Ctarget-feature=+crt-static to it"
+            "cargo::error=.cargo/config.toml is not used, because RUSTFLAGS is set or the build was started outside the repository: put -Ctarget-feature=+crt-static into RUSTFLAGS"
         );
     }
     let packaging = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging").replace('\\', "/");
