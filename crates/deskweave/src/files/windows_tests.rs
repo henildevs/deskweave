@@ -579,7 +579,14 @@ fn files_that_are_only_in_the_cloud_are_sent() {
         make("out/sub", &name, false);
         let (stream, content, _) = read_all(&mut t.walk()).expect("read");
         assert_eq!(content, 300_000);
-        assert!(stream.iter().filter(|b| **b == b'c').count() == 300_000);
+        let photo = &stream[stream.len() - "UE".len() - 300_000..][..300_000];
+        let wrong = photo.iter().position(|b| *b != b'c');
+        assert_eq!(
+            wrong,
+            None,
+            "{} of them",
+            photo.iter().filter(|b| **b != b'c').count()
+        );
         fs::remove_file(t.at("out/sub").join(name)).expect("remove");
     }
     make("out/sub", "photo", false);
