@@ -53,6 +53,20 @@ $said = foreach ($tests in @('--lib', 'clipboard::windows'), @('--test', 'clipbo
     if ($LASTEXITCODE) { exit 1 }
     $part
 }
+# Windows has two kinds of heap, and what one forgives ends the process in the other. Programs for ARM get the newer one,
+# those for Intel the older one. So the test for wrong memory runs once more with the newer one. It says which one it had.
+$options = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\deskweaved.exe'
+try {
+    $null = New-Item -Force $options
+    Set-ItemProperty $options FrontEndHeapDebugOptions 8 -Type DWord
+    cargo test -p deskweave --locked --no-default-features --features $Features --test clipboard -- --show-output what_other_programs_do |
+        Tee-Object -Variable part
+    if ($LASTEXITCODE) { throw 'not with the segment heap' }
+    if (!($part -match '^heap of the daemon: segment$')) { throw 'the segment heap was not tried' }
+} finally {
+    # An error here must not hide the first one.
+    Remove-Item $options -ErrorAction Continue
+}
 Remove-Item env:DESKWEAVE_TEST_CLIPBOARD
 $untested = $said -match 'skipped \('
 $missing = 'clipboard::windows::tests::what_is_old_or_too_late_goes_nowhere', 'by_windows::text_keeps_its_lines_and_all_letters' |

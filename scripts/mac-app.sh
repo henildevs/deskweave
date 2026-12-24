@@ -137,12 +137,16 @@ no_other() {
 }
 no_other
 
-export PATH="$PATH:$HOME/.cargo/bin"
-if ! command -v cargo > /dev/null; then
-  echo "Rust is missing: getting it from rustup.rs into your home folder."
+# In front, and rustup, not just any cargo: that of Homebrew does not read rust-toolchain.toml.
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+if ! command -v rustup > /dev/null; then
+  echo "Getting Rust from rustup.rs into your home folder."
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
     sh -s -- -y -q --no-modify-path --profile minimal --default-toolchain none
 fi
+# The rustup of Homebrew has its cargo in another folder.
+cargo=$(rustup which cargo)
+export PATH="${cargo%/*}:$PATH"
 
 # Whatever cargo's settings on this Mac say: the programs land here, they are the ones just built, and
 # they do not carry the name of this home folder.
