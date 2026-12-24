@@ -13,9 +13,7 @@ on:
 permissions:
   contents: write # the wiki
   actions: read
-  checks: read
   pull-requests: read
-  statuses: read
 
 jobs:
   progress:

@@ -14,27 +14,47 @@ import json
 import re
 import subprocess
 import sys
+import textwrap
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from statistics import median
 from urllib.parse import quote
 
 REPO = "henildevs/deskweave"
-KIB_PER_MB = 1e6 / 1024
 STEP = re.compile(r"^(\d\d[a-z]?\d*):")
-# The CI job that measures each system.
-SYSTEMS = {"Linux": "linux", "Mac": "macos-intel", "Windows": "windows"}
-# Rows of scripts/budget.sh and budget.ps1 in the logs of these jobs: the measured value and its limit.
-# The wording changed once, so both forms are here.
-BUDGET = {
-    "size": re.compile(r"`deskweaved` file size \| (\d+) bytes \| <= (\d+)"),
-    "rss": re.compile(r"(?:RSS(?: after 10 s idle|\), idle)|Total memory \(working set\), idle) \| (\d+) KiB \| <= (\d+)"),
-    "cpu": re.compile(r"CPU time over 30 s,? idle \| (\d+) ms \| <= (\d+)"),
+# The CI jobs that measure each system. The job of the app was called "window" once.
+JOBS = {
+    "Linux": {"linux": "", "linux-tests": "service", "(window|app) \\(ubuntu.*": "app"},
+    "Mac": {"macos-intel": "", "macos-tests": "service", "(window|app) \\(macos.*": "app", "mac-image": ""},
+    "Windows": {"windows": "", "windows-tests": "service", "windows-(window|app)": "app"},
 }
+# A row that scripts/budget.sh or budget.ps1 writes: the name, the measured value and its limit.
+ROW = re.compile(r"\| ([^|\n]+) \| (\d+)(?: (bytes|KiB|ms))? \| <= (\d+)")
+# Every row is shown. These words make its name readable; a new row needs nothing here.
+OLD = [("size", "Size, background part", "bytes"), ("rss", "Memory, at rest", "KiB"), ("cpu", "Processor time in 30 s, at rest", "ms")]
+NAMES = [
+    (r"`deskweaved` file size", "Size, background part"), (r"`deskweave` file size", "Size, command"),
+    (r"Window: file size|`deskweave-ui` file size", "Size, app"), (r"`deskweaved` RSS after 10 s idle", "Memory, idle"),
+    (r"Total memory \(working set\), window|Window: (total )?memory", "Memory, app"),
+    (r"Own memory \(private\), window|Window: own memory", "Own memory, app"), (r"CPU time over 30 s, window", "Window: CPU time over 30 s, at rest"),
+    (r"Total memory", "Memory"), (r" \([A-Za-z ]+\)", ""), (r"CPU time over (\d+) s", r"Processor time in \1 s"),
+    (r"CPU time", "Processor time"), (r"^Window: (.)", lambda m: "App: " + m[1].lower()), (r"\bidle$", "at rest"), (r"[`<>]", ""),
+]
 
 
-def budget(log):
-    found = {name: rows.search(log) for name, rows in BUDGET.items()}
-    return {name: [int(m[1]), int(m[2])] for name, m in found.items() if m}
+def measurements(log):
+    """{readable name: [value, limit, unit]} of every row in the log of a job."""
+    found = {}
+    for name, value, unit, limit in ROW.findall(log):
+        for old, new in NAMES:
+            name = re.sub(old, new, name)
+        found[name.strip()] = [int(value), int(limit), unit]
+    return found
+
+
+def passed(log):
+    """How many different tests ran and passed. The same name twice counts once."""
+    return len(set(re.findall(r"test (\S+)(?: - should panic)? \.\.\. ok", log)))
 
 
 def run(*cmd, check=True):
@@ -46,13 +66,15 @@ def when(text):
 
 
 def clean(text):
-    """Titles are written by whoever opens the pull request: no markup, no links."""
+    """Plain words: no markup, no links."""
     return re.sub(r"://|www\.", " ", re.sub(r"[^\w .,:()+/-]", "", text))[:90]
 
 
-def tests_at(commit):
-    out = run("git", "grep", "-hE", r"^\s*#\[(tokio::)?test\b", commit, "--", "crates", check=False)
-    return len(out.splitlines())
+def code_at(commit):
+    """How much there is to look after."""
+    lines = run("git", "grep", "-c", "", commit, "--", "crates/*.rs", check=False).splitlines()
+    libraries = run("git", "show", f"{commit}:Cargo.lock", check=False).count("[[package]]")
+    return {"lines": sum(int(line.rsplit(":", 1)[1]) for line in lines), "libraries": libraries}
 
 
 def written(log):
@@ -73,17 +95,25 @@ def result(conclusion, jobs):
 
 
 def measured(runs):
-    """{system: its budget rows}, each from the newest of these runs that measured it."""
-    found = {}
-    for each in runs:
-        if len(found) == len(SYSTEMS):
-            break
-        jobs = json.loads(run("gh", "api", f"repos/{REPO}/actions/runs/{each['id']}/jobs?per_page=100"))["jobs"]
-        for system, name in SYSTEMS.items():
-            job = next((j for j in jobs if j["name"] == name and j["conclusion"] == "success"), None)
-            if job and system not in found:
-                rows = budget(run("gh", "run", "view", "-R", REPO, "--job", str(job["id"]), "--log", check=False))
-                found.update({system: rows} if rows else {})
+    """{system: {"rows": ..., "tests": {part: number}, "log": address}} from the newest of these runs that has each job.
+
+    Logs at GitHub can have holes. So tests are counted in two runs, and the larger number is taken.
+    """
+    found, seen = {}, []
+    for each in runs[:8]:  # a job that did not run in the newest 8 runs was not needed
+        for job in json.loads(run("gh", "api", f"repos/{REPO}/actions/runs/{each['id']}/jobs?per_page=100"))["jobs"]:
+            for system, names in JOBS.items():
+                known = next((n for n in names if re.fullmatch(n, job["name"])), None)
+                if known is None or job["conclusion"] != "success" or seen.count((system, known)) > bool(names[known]):
+                    continue
+                seen.append((system, known))
+                log = run("gh", "run", "view", "-R", REPO, "--job", str(job["id"]), "--log")
+                one = found.setdefault(system, {"rows": {}, "tests": {}, "log": ""})
+                one["rows"] = {**measurements(log), **one["rows"]}
+                if (part := names[known]) and (count := passed(log)):  # a log without any test says nothing
+                    one["tests"][part] = max(count, one["tests"].get(part, 0))
+                if not names[known]:
+                    one["log"] = one["log"] or f"https://github.com/{REPO}/actions/runs/{each['id']}/job/{job['id']}"
     return found
 
 
@@ -95,7 +125,7 @@ def ci_on_main(commit, branch):
     if not runs:
         return None, {}
     # After a merge main does not repeat what passed in the pull request, so the numbers may be there.
-    asked = f"repos/{REPO}/actions/workflows/ci.yml/runs?event=pull_request&per_page=10&branch={quote(branch)}"
+    asked = f"repos/{REPO}/actions/workflows/ci.yml/runs?event=pull_request&per_page=100&branch={quote(branch)}"
     asked = json.loads(run("gh", "api", asked))["workflow_runs"]
     rows = measured(runs[:1] + [r for r in asked if (r["head_repository"] or {}).get("full_name") == REPO])
     # A failure that a second try hides is still a failure.
@@ -121,12 +151,16 @@ def merged_steps(saved):
             step["main"] = None
         if not step["main"] or "systems" not in step:
             main, rows = ci_on_main(commit, pr["headRefName"])
-            # GitHub forgets old runs; what was saved stays. Early steps saved only Linux, as `budget`.
-            old = {"Linux": step.pop("budget")} if step.get("budget") else {}
-            step["systems"] = {**old, **step.get("systems", {}), **rows}
+            # GitHub forgets old runs; what was saved stays. Early steps saved three rows of Linux, as `budget`.
+            old = step.pop("budget", None) or {}
+            rows_then = {name: [*old[key], unit] for key, name, unit in OLD if key in old}
+            before = {"Linux": {"rows": rows_then, "tests": {}, "log": ""}} if rows_then else {}
+            step["systems"] = {**before, **step.get("systems", {}), **rows}
             step["main"] = step["main"] or main
-        step.update(number=pr["number"], id=match[1], title=clean(pr["title"]),
-                    opened=pr["createdAt"], merged=pr["mergedAt"], tests=tests_at(commit))
+        hours = (when(pr["mergedAt"]) - when(pr["createdAt"])).total_seconds() / 3600
+        step.update(number=pr["number"], id=match[1], merged=pr["mergedAt"], hours=round(hours, 1), **code_at(commit))
+        for old in ("title", "opened", "tests"):
+            step.pop(old, None)
         steps.append(step)
     sizes = written(run("git", "log", "--format=%x00%H", "--numstat"))
     return steps, sorted((when(pr["mergedAt"]), pr["title"], sizes.get(pr["mergeCommit"]["oid"], 0)) for pr in prs)
@@ -168,16 +202,19 @@ def road(entries, merged, now, mode):
     ink, soft, back, line = COLORS[mode]
     days = [now.date() - timedelta(days=n) for n in range(13, -1, -1)]
     days = [d for d in days if d >= merged[0][0].date()]
+    # A part that is done belongs to the row of its number; one that is not has its own.
+    own, numbers = {i for i, _, state, *_ in entries if state != "done"}, {i[:2] for i, *_ in entries}
     cells = {}
     for t, title, lines in merged:
-        match = re.match(r"(?:Plan )?(\d\d)[a-z]?\d*:", title)
-        key = (match[1] if match else "", t.date())
-        cells[key] = cells.get(key, 0) + lines
+        match = re.match(r"(?:Plan )?((\d\d)[a-z]?)\d*:", title)
+        row = "" if not match else match[1] if match[1] in own else match[2] if match[2] in numbers else ""
+        cells[row, t.date()] = cells.get((row, t.date()), 0) + lines
     rows = []
-    for number in sorted({i[:2] for i, *_ in entries}):
-        if any((number, d) in cells for d in days):
-            _, title, state, ready, parts = next(e for e in entries if e[0][:2] == number)
-            rows.append((number, re.split(r"[,(]", title)[0].strip(), f"{ready} of {parts} parts" if state == "started" else state))
+    for i, title, state, ready, parts in entries:
+        row = i if i in own else i[:2]
+        if row not in [r[0] for r in rows] and any((row, d) in cells for d in days):
+            title = textwrap.shorten(re.split(r"[,(]", title)[0], 32, placeholder="...")
+            rows.append((row, title, f"{ready} of {parts} parts" if state == "started" else "built" if state == "done" else state))
     rows.append(("", "Checks, documents, repairs", ""))
     most = max([lines for (_, d), lines in cells.items() if d in days] + [1])
     first, last, top, step = 270, 770, 52, 38
@@ -185,7 +222,7 @@ def road(entries, merged, now, mode):
     out = [f'<rect width="900" height="{high}" rx="14" fill="{back}"/>']
     out.append(words(18, 30, "The bigger, the more was written", soft, 13))
     at = {d: first + (n + .5) * (last - first) / len(days) for n, d in enumerate(days)}
-    out += [words(x, 30, f"{d:%-d %b}", soft, 13, 'text-anchor="middle"') for d, x in at.items()]
+    out += [words(x, 30, f"{d:%-d %b}", soft, 13, 'text-anchor="middle"') for d, x in list(at.items())[::-1][::2 if len(days) > 9 else 1]]
     for n, (number, title, state) in enumerate(rows):
         y, now_here = top + (n + .5) * step, "parts" in state
         out.append(f'<line x1="{first}" x2="{last}" y1="{y}" y2="{y}" stroke="{soft}" stroke-opacity=".3"/>')
@@ -198,137 +235,302 @@ def road(entries, merged, now, mode):
     return drawing(900, high, "Work on each milestone, day by day", out)
 
 
-def chart(tiles, start, end, mode):
-    """Tiles beside each other: (title, number, points, limits). Tiles with limits share one scale."""
-    ink, soft, back, line = COLORS[mode]
-    high, gap = 190, 16
-    width = (900 - gap * (len(tiles) - 1)) / len(tiles)
+def shown(value, unit):
+    """For people: 5409312 bytes is "5.4 MB"."""
+    size = value * {"bytes": 1, "KiB": 1024}.get(unit, 0)
+    if size:
+        return f"{size / 1e6:.1f} MB" if size >= 1e6 else f"{size / 1e3:.0f} KB"
+    return f"{value:,.0f} {unit}".strip()
+
+
+def trend(points):
+    """The change over the last 10 steps, in words."""
+    if len(points) < 2:
+        return ""
+    before, now = points[max(0, len(points) - 11)][1], points[-1][1]
+    change = round(100 * (now - before) / before) if before else 0
+    return f"{change:+d} %" if change else "steady"
+
+
+def line_of(points, start, end, box, most):
+    """The way of a stepped line in a box (left, right, base, height), and the height of its end."""
+    left, right, base, high = box
     span = max((end - start).total_seconds(), 1)
-    shared = max([v for tile in tiles for _, v in tile[2] + tile[3]] + [0])
+    at = [(left + max((t - start).total_seconds(), 0) / span * (right - left), base - v / most * high) for t, v in points]
+    way = f"M{at[0][0]:.1f} {at[0][1]:.1f}" + "".join(f"H{x:.1f}V{y:.1f}" for x, y in at[1:]) + f"H{right:.1f}"
+    return way, at[0][0], at[-1][1]
+
+
+def chart(tiles, start, end, mode, same=True):
+    """Three tiles beside each other: (title, [(label, number, points)]), the largest line first.
+
+    Each line ends at its number. All tiles share one scale if they show the same thing.
+    """
+    ink, soft, back, line = COLORS[mode]
+    high, gap = 196, 16
+    width = (900 - gap * (len(tiles) - 1)) / len(tiles)
+    tallest = [max([v for *_, points in series for _, v in points] + [0]) or 1 for _, series in tiles]
     out = []
-    for k, (title, number, points, limits) in enumerate(tiles):
-        left = k * (width + gap)
-        first, last, base = left + 18, left + width - 18, high - 32
-        most = (shared if limits else max([v for _, v in points] + [0])) or 1
-
-        def path(series):
-            at = [(first + max((t - start).total_seconds(), 0) / span * (last - first), base - v / most * 72) for t, v in series]
-            return at, f"M{at[0][0]:.1f} {at[0][1]:.1f}" + "".join(f"H{x:.1f}V{y:.1f}" for x, y in at[1:]) + f"H{last:.1f}"
-
-        out += [f'<rect x="{left:.1f}" width="{width:.1f}" height="{high}" rx="14" fill="{back}"/>',
-                words(first, 29, title, soft, 14), words(last, 30, number, ink, 22, 'font-weight="700" text-anchor="end"'),
-                words(first, base + 19, f"{start:%-d %b}", soft, 12),
-                words(last, base + 19, f"{end:%-d %b}", soft, 12, 'text-anchor="end"')]
-        if points:
-            at, d = path(points)
-            out += [f'<path d="{d}V{base}H{at[0][0]:.1f}Z" fill="{line}" fill-opacity=".18"/>',
-                    f'<path d="{d}" fill="none" stroke="{line}" stroke-width="2" stroke-linejoin="round"/>',
-                    f'<circle cx="{last:.1f}" cy="{at[-1][1]:.1f}" r="4" fill="{line}"/>']
-            if at[0][0] - first > 120:  # an empty start would look like a mistake
-                out += [f'<line x1="{first}" x2="{at[0][0]:.1f}" y1="{base}" y2="{base}" stroke="{soft}" stroke-opacity=".5"/>',
-                        words((first + at[0][0]) / 2, base - 28, "measured since", soft, 13, 'text-anchor="middle"'),
-                        words((first + at[0][0]) / 2, base - 11, f"{points[0][0]:%-d %B}", soft, 13, 'text-anchor="middle"')]
-        if limits:
-            at, d = path(limits)
-            out += [f'<path d="{d}" fill="none" stroke="{soft}" stroke-dasharray="4 4"/>',
-                    words(last, at[-1][1] - 6, f"limit {limits[-1][1]:.1f}", soft, 12, 'text-anchor="end"')]
+    for k, (title, series) in enumerate(tiles):
+        left = k * (width + gap) + 18
+        right, base = left + width - 122, high - 34
+        series = [each for each in series if each[2]]
+        out += [f'<rect x="{left - 18:.1f}" width="{width:.1f}" height="{high}" rx="14" fill="{back}"/>',
+                words(left, 29, title, ink, 15, 'font-weight="700"'),
+                words(left, base + 20, f"{start:%-d %b}", soft, 12), words(right, base + 20, f"{end:%-d %b}", soft, 12, 'text-anchor="end"')]
+        if not series:
+            out.append(words(left, base - 30, "not measured yet", soft, 13))
+            continue
+        if way := trend(series[0][2]):
+            out.append(words(left + width - 36, 29, f"{way} in 10 steps" if way != "steady" else way, soft, 12, 'text-anchor="end"'))
+        begin, under = right, None
+        for n, (label, number, points) in enumerate(series):
+            way, first, y = line_of(points, start, end, (left, right, base, 104), max(tallest) if same else tallest[k])
+            begin = min(begin, first)
+            color = line if n == 0 else ink
+            out += [f'<path d="{way}V{base}H{first:.1f}Z" fill="{line}" fill-opacity=".18"/>',
+                    f'<path d="{way}" fill="none" stroke="{color}" stroke-width="2" stroke-linejoin="round"/>',
+                    f'<circle cx="{right:.1f}" cy="{y:.1f}" r="4" fill="{color}"/>']
+            y = max(y, under + 32) if under else min(y, base - 34 * (len(series) - 1) - 8)
+            out += [words(right + 11, y + 4, number, ink, 16, 'font-weight="700"'), words(right + 11, y + 18, label, soft, 12)]
+            under = y
+        if begin - left > 100:  # an empty start would look like a mistake
+            out += [f'<line x1="{left}" x2="{begin:.1f}" y1="{base}" y2="{base}" stroke="{soft}" stroke-opacity=".5"/>',
+                    words((left + begin) / 2, base - 26, "measured since", soft, 12, 'text-anchor="middle"'),
+                    words((left + begin) / 2, base - 10, f"{min(p[0][0] for *_, p in series):%-d %B}", soft, 12, 'text-anchor="middle"')]
     return drawing(900, high, "Weave in numbers", out)
 
 
+def table(rows, start, end, mode):
+    """Every measurement of one system: its name, its way until today, its value, its limit and its trend."""
+    ink, soft, back, line = COLORS[mode]
+    step, top = 30, 40
+    high = top + step * len(rows) + 10
+    out = [f'<rect width="900" height="{high}" rx="14" fill="{back}"/>',
+           *(words(x, 26, text, soft, 12, 'text-anchor="end"') for x, text in ((690, "now"), (785, "limit"), (882, "10 steps")))]
+    for n, (name, points, limit, unit) in enumerate(rows):
+        y = top + (n + .5) * step
+        way, _, y_end = line_of(points, start, end, (490, 600, y + 9, 18), max(v for _, v in points) or 1)
+        out += [words(18, y + 5, textwrap.shorten(name, 74, placeholder="..."), ink, 13),
+                f'<path d="{way}" fill="none" stroke="{line}" stroke-width="1.5"/>', f'<circle cx="600" cy="{y_end:.1f}" r="2.5" fill="{line}"/>',
+                words(690, y + 5, shown(points[-1][1], unit), ink, 13, 'font-weight="700" text-anchor="end"'),
+                words(785, y + 5, shown(limit, unit), soft, 13, 'text-anchor="end"'), words(882, y + 5, trend(points), soft, 13, 'text-anchor="end"')]
+    return drawing(900, high, "Every measurement", out)
+
+
+def history(steps, system, names, field="rows"):
+    """[(when, sum of these values)]. A value that a step did not measure is still the one before."""
+    known, points = {}, []
+    for s in steps:
+        values = s["systems"].get(system, {}).get(field, {})
+        new = {n: values[n][0] if field == "rows" else values[n] for n in names if n in values}
+        known.update(new)
+        if new and len(known) == len(names):
+            points.append((when(s["merged"]), sum(known.values())))
+    return points
+
+
+def fold(title, *inside):
+    return ["<details><summary>" + title + "</summary>", "", *inside, "", "</details>"]
+
+
 def page(steps, merged, entries, releases, now):
-    site = f"https://github.com/{REPO}"
+    site, start = f"https://github.com/{REPO}", when(steps[0]["merged"])
     done = sum(state == "done" for _, _, state, *_ in entries)
-    started = [e for e in entries if e[2] == "started"]
-    checked = [s for s in steps if s["main"] in ("passed", "failed")]
+    here = " and ".join(f"{title}, {ready} of {parts} parts" for _, title, state, ready, parts in entries if state == "started")
 
-    def tile(system, name, unit):
-        rows = [(when(s["merged"]), s["systems"][system][name]) for s in steps if name in s["systems"].get(system, {})]
-        points, limits = ([(t, values[which] / unit) for t, values in rows] for which in (0, 1))
-        return system, f"{points[-1][1]:.1f} MB" if points else "not measured", points, limits
+    def lines(system, unit, field, *wanted):
+        found = [(label, history(steps, system, names, field)) for label, names in wanted]
+        return [(label, shown(points[-1][1], unit) if points else "", points) for label, points in found]
 
-    def green(n):
-        last = checked[max(0, n - 9):n + 1]
-        return 100 * sum(s["main"] == "passed" for s in last) / len(last)
-
-    share = [(when(s["merged"]), green(n)) for n, s in enumerate(checked)]
-    rows = {
-        "memory": [tile(system, "rss", KIB_PER_MB) for system in SYSTEMS],
-        "size": [tile(system, "size", 1e6) for system in SYSTEMS],
-        "works": [("Automated tests", str(steps[-1]["tests"]), [(when(s["merged"]), s["tests"]) for s in steps], []),
-                  ("Green at the first try, last 10 steps", f"{share[-1][1]:.0f} %" if share else "no result yet", share, [])],
+    base, app = "Size, background part", "Size, app"
+    tiles = {
+        "size": [(s, lines(s, "bytes", "rows", ("everything", [base, app, "Size, command"]), ("background", [base]))) for s in JOBS],
+        "memory": [(s, lines(s, "KiB", "rows", ("app open", ["Memory, at rest", "Memory, app"]), ("app closed", ["Memory, at rest"]))) for s in JOBS],
+        "tests": [(s, lines(s, "", "tests", ("passed", ["service", "app"]))) for s in JOBS],
     }
-    start = when(steps[0]["merged"])
-    charts = {f"{name}-{mode}": chart(tiles, start, now, mode) for name, tiles in rows.items() for mode in COLORS}
-    charts |= {f"road-{mode}": road(entries, merged, now, mode) for mode in COLORS}
+    times = [when(s["merged"]) for s in steps]
+    hours = [(t, median(s["hours"] for s in steps[max(0, n - 9):n + 1])) for n, (t, s) in enumerate(zip(times, steps))]
+    grows = [("Lines of code", [("with tests", f"{steps[-1]['lines']:,}", [(t, s["lines"]) for t, s in zip(times, steps)])]),
+             ("Libraries of others", [("on all systems", str(steps[-1]["libraries"]), [(t, s["libraries"]) for t, s in zip(times, steps)])]),
+             ("Time to merge", [("last 10 steps", f"{hours[-1][1]:.1f} h", hours)])]
+    drawn = {f"{name}-{mode}": chart(three, start, now, mode) for name, three in tiles.items() for mode in COLORS}
+    drawn |= {f"grows-{mode}": chart(grows, start, now, mode, same=False) for mode in COLORS}
+    drawn |= {f"road-{mode}": road(entries, merged, now, mode) for mode in COLORS}
 
-    def picture(name, said=None):
-        said = said or ", ".join(f"{title}: {number}" for title, number, *_ in rows[name])
+    def picture(name, said=""):
+        said = said or "; ".join(f"{title}: " + ", ".join(f"{number} {label}" for label, number, _ in series)
+                                 for title, series in (tiles | {"grows": grows})[name])
         return ('<picture><source media="(prefers-color-scheme: dark)" '
-                f'srcset="images/progress-{name}-dark.svg"><img alt="{said}" '
+                f'srcset="images/progress-{name}-dark.svg"><img alt="{html.escape(said)}" '
                 f'src="images/progress-{name}-light.svg" width="100%"></picture>')
 
-    here = " and ".join(f"{title}, {ready} of {parts} parts" for _, title, _, ready, parts in started)
-    lines = [
+    every, logs = [], []
+    for system in JOBS:
+        names = {}
+        for s in steps[-10:]:  # what has not been measured for 10 steps is gone
+            one = s["systems"].get(system, {})
+            names.update(one.get("rows", {}))
+            if one.get("log"):
+                log = f"[{system}]({one['log']})"
+        if not names:
+            continue
+        rows = [(name, history(steps, system, [name]), limit, unit) for name, (_, limit, unit) in sorted(names.items())]
+        drawn |= {f"every-{system.lower()}-{mode}": table(rows, start, now, mode) for mode in COLORS}
+        said = "; ".join(f"{name}: {shown(points[-1][1], unit)} of {shown(limit, unit)}" for name, points, limit, unit in rows)
+        every += [*fold(f"All {len(rows)} measurements on {system}", picture(f"every-{system.lower()}", said)), ""]
+        logs.append(log)
+
+    results = [s["main"] for s in steps]
+    out = next((r for r in releases if not r["draft"] and not r["prerelease"]), None)
+    count = sum(a["download_count"] for a in out["assets"] if a["name"] != "SHA256SUMS") if out else 0
+    text = [
         "<!-- Written by scripts/progress.py. Changes made here are lost. -->",
         "",
         '<picture><source media="(prefers-color-scheme: dark)" srcset="images/numbers-dark.svg">'
         '<img alt="In numbers" src="images/numbers-light.svg" width="100%"></picture>',
         "",
-    ]
-    if out := next((r for r in releases if not r["draft"] and not r["prerelease"]), None):
-        count = sum(a["download_count"] for a in out["assets"] if a["name"] != "SHA256SUMS")
-        lines += [f"**Out now: Weave {clean(out['tag_name']).removeprefix('v')}**, since {when(out['published_at']):%-d %B %Y}, "
-                  f"downloaded {count} times. [Get it]({site}/releases/latest)", ""]
-    lines += [
+        *([f"**Out now: Weave {clean(out['tag_name']).removeprefix('v')}**, since {when(out['published_at']):%-d %B %Y}. "
+           f"[Get it]({site}/releases/latest)", ""] if out else []),
         "## Are we on the road?", "",
-        f"**{done} of {len(entries)} milestones are done.** Now: {here or 'nothing is started'}. [The whole road](Roadmap)", "",
+        f"**{done} of {len(entries)} milestones are built.** Now: {here or 'nothing is started'}. [The whole road](Roadmap)", "",
         picture("road", "Work on each milestone, day by day"), "",
-        "On the road, the dots wander down to the right. Grey dots are work that belongs to no milestone.", "",
+        *fold("How to read this",
+              "- The dots wander down to the right as long as the work follows the road.",
+              "- A bigger dot means more lines written that day. Lines are not effort: a hard repair can be one line.",
+              "- Grey dots are work that belongs to no milestone.",
+              "- \"Built\" means: in the program, and all checks passed. What people have tried by hand is in "
+              "[Workflow](Workflow#tried-by-hand)."), "",
         "## Are we still light?", "",
-        "**Memory at rest**", "", picture("memory"), "",
-        "**Size of the program**", "", picture("size"), "",
-        "A change that goes over a limit does not go in. Both numbers are those of the part that always runs.", "",
+        "**Size**", "", picture("size"), "",
+        "**Memory**", "", picture("memory"), "",
+        *every,
+        *fold("How this is measured",
+              "- After each step, on fresh computers at GitHub, not on computers that people use. There the numbers can differ.",
+              "- \"Background\" is the part that always runs. \"Everything\" is that, the app and the command.",
+              "- Each system counts memory in its own way. Compare a system with its own past, not with the others.",
+              "- A change over a limit does not go in. We have raised limits when a feature was worth it; that is a decision, never an accident.",
+              f"- The newest logs, for people with an account at GitHub: {', '.join(logs) or 'none yet'}."), "",
         "## Does it still work?", "",
-        picture("works"), "",
-        "Every change must pass all tests before it goes in. The second number says how often nothing had to be "
-        "repaired or repeated after that.", "",
-        f"<sub>Written by itself on {now:%-d %B %Y, %H:%M} UTC. [All changes]({site}/pulls?q=is%3Apr+is%3Amerged)</sub>",
+        "**Tests that ran and passed**", "", picture("tests"), "",
+        *fold("How this is counted",
+              "- Different tests that really ran on that system, read from the logs. A change goes in only if all of them pass.",
+              "- A log can have holes. Then the number is too small, never too large.",
+              f"- After a merge, everything was green at the first try in {results.count('passed')} of "
+              f"{results.count('passed') + results.count('failed')} steps. For {len(results) - results.count('passed') - results.count('failed')} "
+              "more there is no answer, because the next change came first.",
+              "- Tests cannot replace people: real mice, screens and networks are tried by hand."), "",
+        "## Are we growing too fast?", "", picture("grows"), "",
+        *fold("What this means",
+              "- More code and more libraries mean more to look after. If they grow without a new feature, something is wrong.",
+              "- The time is the median from the opened to the merged pull request.",
+              *([f"- The files of {clean(out['tag_name']).removeprefix('v')} were downloaded {count} times, our own trials included."] if out else [])), "",
+        f"<sub>Written by itself on {now:%-d %B %Y, %H:%M} UTC, after every run of the checks. "
+        f"[How]({site}/blob/main/scripts/progress.py) · [All changes]({site}/pulls?q=is%3Apr+is%3Amerged)</sub>",
     ]
-    return "\n".join(lines) + "\n", charts
+    return "\n".join(text) + "\n", drawn
 
 
 def self_test():
     text = "### 01 First\nx\n### 04 Mouse (KVM)\nParts: 04a, 04b\n### 05 Later\n"
-    assert [e[2] for e in roadmap(text, {"01", "04a"})] == ["done", "started", "open"]
+    entries = roadmap(text, {"01", "04a"})
+    assert [e[2] for e in entries] == ["done", "started", "open"]
     assert roadmap(text, {"01", "04a", "04b"})[1] == ("04", "Mouse (KVM)", "done", 2, 2)
-    assert "http://" not in clean("05: http://a.b") and "www." not in clean("05: ww<w.a.b")
+    assert roadmap("### 19 W\nParts: 19a, 19f1, 19f2\n", {"19a1", "19a2", "19f1"})[0][2:] == ("started", 2, 3)
+    assert STEP.match("19f3: Files")[1] == "19f3" and STEP.match("02b: x")[1] == "02b" and not STEP.match("Plan 19: x")
+    assert "<" not in clean("01: <img src=x> [a](http://b) | c") and "|" not in clean("a | b") and "www." not in clean("ww<w.a.b")
+
     assert result("success", ["success", "skipped"]) == "passed"
     assert result("cancelled", ["success", "cancelled"]) == result("failure", ["cancelled"]) == "replaced"
     assert result("cancelled", ["failure", "cancelled"]) == result("startup_failure", []) == "failed"
-    assert "<" not in clean("01: <img src=x> [a](http://b) | c") and "|" not in clean("a | b")
-    assert roadmap("### 19 W\nParts: 19a, 19f1, 19f2\n", {"19a1", "19a2", "19f1"})[0][2:] == ("started", 2, 3)
-    step = dict(number=1, id="01", title="01: First", merged="2026-01-01T06:00:00Z", tests=5, main="passed",
-                systems={"Mac": {"rss": [4000, 8000]}})
-    files = [{"name": "a.deb", "download_count": 3}, {"name": "SHA256SUMS", "download_count": 9}]
-    out = dict(tag_name="v0.1.0", published_at="2026-01-01T00:00:00Z", assets=files, draft=False, prerelease=False)
-    now, entries = when("2026-01-02T00:00:00Z"), roadmap(text, {"01", "04a"})
-    sizes = {"01: First": 100, "04a1: x": 300, "Plan 04: y": 100, "Repair <b>": 1}
-    merged = [(when(step["merged"]), title, lines) for title, lines in sizes.items()]
-    text, charts = page([step], merged, entries, [{**out, "draft": True}, out], now)
-    assert "Weave 0.1.0**, since 1 January 2026, downloaded 3 times" in text and "100 %" in charts["works-dark"]
-    assert "Mouse (KVM), 1 of 2 parts" in text and "Linux: not measured, Mac: 4.1 MB" in text
-    assert "Out now" not in page([step], merged, entries, [], now)[0]
-    assert "limit 8.2" in charts["memory-light"] != charts["memory-dark"] and "limit" not in charts["works-dark"]
-    late = chart([("Windows", "", [(when("2026-01-09T00:00:00Z"), 1)], [])], when("2026-01-01T00:00:00Z"), when("2026-01-10T00:00:00Z"), "dark")
-    assert ">measured since</text>" in late and ">9 January</text>" in late and "measured since" not in charts["memory-dark"]
-    assert re.findall(r' r="([\d.]+)"', charts["road-light"]) == ["8.5", "17.0", "3.0"]
-    assert written("\0a1\n\n3\t4\tx.rs\n9\t9\tCargo.lock\n-\t-\tb.png\n\0b2\n") == {"a1": 7, "b2": 0}
-    assert STEP.match("19f3: Files")[1] == "19f3" and STEP.match("02b: x")[1] == "02b" and not STEP.match("Plan 19: x")
-    windows = "| Total memory (working set), idle | 12336 KiB | <= 13312 KiB | ok |"
-    assert budget(windows) == {"rss": [12336, 13312]}
-    old = "| `deskweaved` RSS after 10 s idle | 5912 KiB | <= 7168 KiB | ok |"
-    new = "| Total memory (RSS), idle | 5892 KiB | <= 7168 KiB | ok |\n| CPU time over 30 s, idle | 0 ms | <= 20 ms |"
-    assert budget(old) == {"rss": [5912, 7168]} and budget(new) == {"rss": [5892, 7168], "cpu": [0, 20]}
+
+    log = ("| `deskweaved` RSS after 10 s idle | 5912 KiB | <= 7168 KiB | ok |\n| `deskweaved` file size | 5 bytes | <= 9 bytes | ok |\n"
+           "| Window: memory (PSS) | 20 KiB | <= 30 KiB | ok |\n| Window: wakeups over 10 s, at rest | 3 | <= 5 | ok |\n"
+           "test a::b ... ok\ntest a::b ... ok\ntest c - should panic ... ok\ntest d ... FAILED\n")
+    windows = ("| Total memory (working set), idle | 12336 KiB | <= 13312 KiB | ok |\n| `deskweave-ui` file size | 7 bytes | <= 8 bytes | ok |\n"
+               "| Total memory (working set), window | 9 KiB | <= 10 KiB | ok |\n| CPU time over 30 s, icon off | 0 ms | <= 20 ms | ok |")
+    assert measurements(log) == {"Memory, at rest": [5912, 7168, "KiB"], "Size, background part": [5, 9, "bytes"],
+                                 "Memory, app": [20, 30, "KiB"], "App: wakeups over 10 s, at rest": [3, 5, ""]}
+    assert measurements(windows) == {"Memory, at rest": [12336, 13312, "KiB"], "Size, app": [7, 8, "bytes"],
+                                     "Memory, app": [9, 10, "KiB"], "Processor time in 30 s, icon off": [0, 20, "ms"]}
+    assert passed(log) == 2
+    assert written("\0a1\n\n3\t4\tx.rs\n9\t9\tCargo.lock\n9\t9\ta.svg\n9\t9\tLICENSE\n-\t-\tb.png\n\0b2\n") == {"a1": 7, "b2": 0}
+    assert (shown(5409312, "bytes"), shown(3000, "bytes"), shown(7000, "KiB"), shown(0, "ms"), shown(1025, "")) == (
+        "5.4 MB", "3 KB", "7.2 MB", "0 ms", "1,025")
+    assert trend([(0, 1), (1, 100)] + [(n, 110) for n in range(10)]) == "+10 %" and trend([(0, 5), (1, 5)]) == "steady"
+
+    # From GitHub's answers to the saved steps, with a made-up GitHub.
+    def pull(n, title, fork=False):
+        return dict(number=n, title=title, createdAt=f"2026-01-0{n}T00:00:00Z", mergedAt=f"2026-01-0{n}T06:00:00Z", headRefName="b",
+                    isCrossRepository=fork, mergeCommit={"oid": f"c{n}"})
+
+    def ran(number, name, repo=REPO):
+        return dict(id=number, status="completed", head_repository={"full_name": repo})
+
+    def job(number, name, conclusion="success"):
+        return {"id": number, "name": name, "conclusion": conclusion}
+
+    answers = [
+        ("pr list", [pull(1, "01: a"), pull(2, "02: b", fork=True), pull(3, "03: c"), pull(4, "Repair")]),
+        ("branch=main", {"workflow_runs": [ran(9, "main")]}),
+        ("event=pull_request", {"workflow_runs": [ran(2, "a stranger's", "x/y"), ran(1, "ours"), ran(5, "ours"), ran(6, "ours")]}),
+        ("runs/9/jobs", {"jobs": [job(90, "linux", "failure"), job(91, "windows")]}),
+        ("runs/2/jobs", {"jobs": [job(20, "macos-intel")]}),
+        ("runs/1/jobs", {"jobs": [job(10, "linux"), job(11, "windows"), job(12, "app (ubuntu-24.04)"), job(13, "minimal"), job(14, "linux-tests")]}),
+        ("runs/5/jobs", {"jobs": [job(50, "window (ubuntu-22.04)"), job(51, "linux")]}), ("runs/6/jobs", {"jobs": [job(60, "app (ubuntu-24.04)")]}),
+        ("attempts/1/jobs", {"jobs": [job(1, "linux")]}), ("attempts/1", {"conclusion": "success"}),
+    ]
+    logs = {"10": log, "12": "test e ... ok\n", "50": "test e ... ok\ntest f ... ok\n", "51": windows, "60": log + "test g ... ok\ntest h ... ok\n", "91": windows, "11": log, "13": log, "14": "nothing", "20": log, "90": log}
+
+    def fake(*cmd, check=True):
+        if "--log" in cmd:
+            return logs[cmd[-2]]
+        if cmd[0] == "git":
+            return {"log": "\0c1\n\n1\t1\ta.rs\n\0c4\n\n5\t0\tb\n", "grep": "c1:a.rs:7\nc1:b.rs:3\n", "show": "[[package]]\n" * 4}[cmd[1]]
+        return json.dumps(next(answer for part, answer in answers if part in " ".join(cmd)))
+
+    global run
+    real, run = run, fake
+    try:
+        steps, merged = merged_steps({"3": {"main": "failed", "budget": {"rss": [1, 2]}, "title": "x"}})
+        again, _ = merged_steps({str(s["number"]): dict(s, systems={}) for s in steps})
+    finally:
+        run = real
+    assert [s["id"] for s in steps] == ["01", "03"] and [m[2] for m in merged] == [2, 0, 0, 5]
+    first, third = steps
+    assert (first["main"], first["hours"], first["lines"], first["libraries"]) == ("passed", 6, 10, 4)
+    assert first["systems"]["Linux"]["rows"] == measurements(log) and first["systems"]["Linux"]["tests"] == {"app": 2}
+    assert first["systems"]["Windows"]["rows"] == measurements(windows) and "Mac" not in first["systems"]
+    assert "/runs/1/job/10" in first["systems"]["Linux"]["log"]
+    assert third["main"] == "failed" and "title" not in third and "budget" not in third
+    assert again[0]["systems"] == {}  # what is saved is not asked for again
+
+    # A value that a step did not measure is still the one before.
+    size = ["Size, background part", "Size, app"]
+    some = [dict(first, merged=f"2026-01-0{n}T00:00:00Z", systems={"Linux": {"rows": rows, "tests": {}, "log": ""}}) for n, rows in enumerate(
+        ({size[0]: [5, 9, ""]}, {size[1]: [2, 9, ""]}, {}, {size[0]: [6, 9, ""]}), 1)]
+    assert [v for _, v in history(some, "Linux", size)] == [7, 8]
+
+    now = when("2026-01-20T00:00:00Z")
+    out = dict(tag_name="v0.1.0", published_at="2026-01-01T00:00:00Z", draft=False, prerelease=False,
+               assets=[{"name": "a.deb", "download_count": 3}, {"name": "SHA256SUMS", "download_count": 9}])
+    others = [{**out, "tag_name": "v9", "draft": True}, {**out, "tag_name": "v8", "prerelease": True}]
+    text, charts = page(steps, merged, entries, [*others, out], now)
+    assert "Weave 0.1.0**, since 1 January 2026" in text and "0.1.0 were downloaded 3 times" in text
+    assert "1 of 3 milestones are built.** Now: Mouse (KVM), 1 of 2 parts" in text
+    assert "first try in 1 of 2 steps. For 0 more" in text and "not measured yet" in charts["size-dark"]
+    assert "All 4 measurements on Linux" in text and "measurements on Mac" not in text
+    assert "Out now" not in page(steps, merged, entries, others, now)[0]
+    assert all(f'images/progress-{name}.svg"' in text for name in charts) and charts["memory-light"] != charts["memory-dark"]
+    assert all(svg.startswith("<svg") and svg.endswith("</svg>\n") for svg in charts.values())
+    late = chart([("x", [("y", "1", [(when("2026-01-09T00:00:00Z"), 1)])])], when("2026-01-01T00:00:00Z"), when("2026-01-10T00:00:00Z"), "dark")
+    assert ">measured since</text>" in late and ">9 January</text>" in late
+
+    later = [("18a", "First, x", "done", 1, 1), ("18b", "A <b> title that is far too long for its row", "open", 0, 1)]
+    work = [(when("2025-12-01T00:00:00Z"), "18a: long ago", 9999), (now, "18a1: x", 100), (now, "Plan 18b: y", 25), (now, "77: z", 0)]
+    drawn = road(later, work, now, "dark")
+    assert re.findall(r' r="([\d.]+)"', drawn) == ["17.0", "8.5", "3.0"]
+    assert ">First</text>" in drawn and "A &lt;b&gt; title that is far too..." in drawn and drawn.count(" Jan</text>") == 7
     print("ok")
 
 
