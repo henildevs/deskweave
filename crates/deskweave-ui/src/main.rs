@@ -1120,8 +1120,9 @@ impl Desk {
                 }
                 later(Duration::from_secs(20), move |desk| {
                     if desk.turned == turn {
-                        let (it, what, why) = (Other::default(), w::NOTHING, w::NOTHING_WHY);
-                        let nothing = Stopped(it, what.into(), why.into(), Some(String::new()));
+                        let (it, what) = (Other::default(), w::NOTHING);
+                        let why = w::nothing_why(desk.all["status"]["udp_blocked"] == true);
+                        let nothing = Stopped(it, what.into(), why, Some(String::new()));
                         desk.open = Open::Pair(nothing);
                     }
                 });
@@ -2427,6 +2428,33 @@ mod tests {
         devices.expect("a list").push(mine);
         desk.follow();
         assert!(matches!(desk.open, Open::Pair(Step::What(_))));
+    }
+
+    #[test]
+    fn who_finds_nothing_learns_that_the_port_is_taken() {
+        on_the_clock(desk(Step::Add, json!({})));
+        for (status, says) in [
+            (json!({ "udp_blocked": true }), true),
+            (json!({ "udp_blocked": false }), false),
+            (json!({}), false), // an older daemon
+        ] {
+            with(|desk| {
+                desk.all["status"] = status;
+                desk.open = Open::Pair(Step::Add);
+                desk.act(Act::Look, "");
+            });
+            let why = || {
+                DESK.with_borrow(|desk| match &desk.as_ref().expect("a window").open {
+                    Open::Pair(Step::Stopped(_, _, why, Some(_))) => why.clone(),
+                    _ => String::new(),
+                })
+            };
+            after(19);
+            assert_eq!(why(), "", "it still looks");
+            after(2);
+            assert_eq!(why().contains("port 1716"), says);
+            assert!(why().starts_with("Both have to be in the same network"));
+        }
     }
 
     #[test]

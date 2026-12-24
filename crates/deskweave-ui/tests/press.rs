@@ -242,6 +242,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("worked", &[BACK, ("Done", "Done ")]),
     ("back", &[BACK, ("Done", "Done ")]),
     ("not-found", &[BACK, ("Try again", "Look "), A_PHONE]),
+    ("port-taken", &[BACK, ("Try again", "Look "), A_PHONE]),
     ("typed", &[BACK, ("Try again", "Look "), A_PHONE]),
     ("no-answer", &[BACK, ("Try again", "Look ")]),
     ("clocks", &[BACK, ("Try again", "Look ")]),

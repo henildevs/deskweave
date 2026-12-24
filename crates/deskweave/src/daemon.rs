@@ -12,9 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use deskweave_core::paths;
-#[cfg(unix)]
-use log::warn;
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
@@ -312,24 +310,18 @@ async fn serve(
         }
     };
 
-    let (udp_socket, udp_listen) = if cfg.udp_port == 0 {
-        match discovery::bind_send_only_socket() {
-            Ok(s) => (Rc::new(s), false),
-            Err(e) => {
-                error!("failed to bind send-only UDP socket: {e}");
-                return 1;
-            }
-        }
-    } else {
-        match discovery::bind_listen_socket(cfg.udp_port) {
-            Ok(s) => (Rc::new(s), true),
-            Err(e) => {
-                error!(
-                    "failed to bind UDP discovery socket on port {}: {e}",
-                    cfg.udp_port
-                );
-                return 1;
-            }
+    let listening = match cfg.udp_port {
+        0 => None,
+        port => discovery::bind_listen_socket(port)
+            .inspect_err(|e| warn!("cannot hear the search of others on UDP port {port}: {e}"))
+            .ok(),
+    };
+    let udp_listen = listening.is_some();
+    let udp_socket = match listening.map_or_else(discovery::bind_send_only_socket, Ok) {
+        Ok(s) => Rc::new(s),
+        Err(e) => {
+            error!("failed to bind send-only UDP socket: {e}");
+            return 1;
         }
     };
 
@@ -447,6 +439,7 @@ async fn serve(
         applied,
         tcp_port,
         udp_port: cfg.udp_port,
+        udp_blocked: cfg.udp_port != 0 && !udp_listen,
         adapters: Rc::clone(&adapters),
         extra_targets,
         discovery_targets_override: cfg.discovery_targets_override,
