@@ -37,7 +37,7 @@ pub struct Known {
     /// The icon is on, but nothing on this desktop shows it.
     pub no_panel: bool,
     pub paused: bool,
-    /// This computer has no address, so nobody can be connected.
+    /// This computer has no address in a local network, and nobody is connected.
     pub no_network: bool,
     /// Deskweave does not run, or does not answer.
     pub away: bool,

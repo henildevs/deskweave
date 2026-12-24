@@ -2,7 +2,7 @@
 
 ## Next
 
-- When a computer goes away while your pointer is there, the window shows it within about 5 seconds, not after a minute: with a crossed-out
+- When a computer goes away while your pointer is there, the app shows it within about 5 seconds, not after a minute: with a crossed-out
   Wi-Fi sign on its screen, and words that say what to look at.
 
 ## 0.1.1

@@ -472,12 +472,13 @@ pub const LOST: &str = "The connection was lost";
 pub const NO_ANSWER: &str = "It does not answer";
 pub const NO_ANSWER_WHY: &str =
     "Your pointer is back here. Look whether it is awake and in the same network.";
-/// The same, but the computer is still connected.
+/// The same, but the computer is still connected, or nobody knows yet that it is not. So nothing says
+/// that the pointer can go there again.
 pub const CAME_BACK: &str = "Your pointer is back here";
-pub const CAME_BACK_WHY: &str = "It was interrupted. You can go over the edge again.";
-/// Below the bar each device says only that it is not here.
-pub const NO_NETWORK: &str = "This computer is in no network. When it is back in one, your devices \
-                              connect by themselves.";
+pub const CAME_BACK_WHY: &str = "It was interrupted.";
+/// Below the bar each device says only that it is not here. "Local": it can still reach the internet.
+pub const NO_NETWORK: &str = "This computer is not in a local network. Once it is, your devices connect \
+                              by themselves.";
 pub const DRIVEN: &str = "It uses this computer now";
 pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
 pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";
