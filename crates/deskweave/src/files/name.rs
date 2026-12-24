@@ -30,7 +30,53 @@ pub fn clean_name(raw: &str, may_hide: bool) -> String {
         name = format!("{}{extension}", &stem[..stem.floor_char_boundary(room)]);
     }
     let name = name.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
-    if name.is_empty() { "file" } else { name }.to_owned()
+    let name = if name.is_empty() { "file" } else { name };
+    // Last, because what was cut away before can leave such a name.
+    if cfg!(windows) {
+        let is_special = is_device(name) || name.eq_ignore_ascii_case("desktop.ini");
+        let before = ["", "_"][usize::from(is_special)];
+        let after = ["", ".download"][usize::from(is_for_explorer(name))];
+        return format!("{before}{name}{after}");
+    }
+    name.to_owned()
+}
+
+/// Endings that the Explorer never shows, whatever its settings say: `invoice.pdf.lnk` looks like a PDF. Of
+/// some it reads the content already to show the folder, and that can lead to another computer. The list is
+/// what has `NeverShowExt` in the registry of Windows Server 2025 and Windows 11, and `.local`, which changes
+/// where a program beside it finds its libraries.
+fn is_for_explorer(name: &str) -> bool {
+    const ENDINGS: [&str; 15] = [
+        "accountpicture-ms",
+        "appref-ms",
+        "desklink",
+        "library-ms",
+        "lnk",
+        "local",
+        "mapimail",
+        "mydocs",
+        "pif",
+        "scf",
+        "search-ms",
+        "searchconnector-ms",
+        "url",
+        "website",
+        "zfsendtotarget",
+    ];
+    let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending);
+    // `x.{...}` is shown as `x`, and is what the class with this number makes of it.
+    ending.starts_with('{') || ENDINGS.iter().any(|e| ending.eq_ignore_ascii_case(e))
+}
+
+/// Names that belong to Windows itself, in every folder and with every ending: what is written to `NUL.txt` is
+/// gone, and `COM1` is a plug. Three raised digits count as digits.
+fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let stem = stem.to_ascii_uppercase();
+    let port = stem.strip_prefix("COM").or(stem.strip_prefix("LPT"));
+    let number =
+        port.and_then(|number| number.strip_suffix(|c| "123456789\u{b9}\u{b2}\u{b3}".contains(c)));
+    number == Some("") || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&&*stem)
 }
 
 /// Characters that hide text, turn it around or break the line: `Report<U+202E>fdp.exe` looks like
@@ -107,6 +153,84 @@ mod tests {
             assert!(got.len() <= MAX_BYTES, "{raw:?}");
             let parts: Vec<_> = Path::new(&got).components().collect();
             assert!(matches!(parts[..], [Component::Normal(_)]), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn names_that_belong_to_windows() {
+        for device in [
+            "CON",
+            "nul",
+            "Aux.txt",
+            "PRN.a.b",
+            "COM1",
+            "com9.x",
+            "LPT3",
+            "COM\u{b9}",
+            "lpt\u{b2}.x",
+            "NUL .txt",
+            "conin$",
+            "CONOUT$",
+        ] {
+            assert!(is_device(device), "{device}");
+            let clean = match cfg!(windows) {
+                true => format!("_{device}"),
+                false => device.to_owned(),
+            };
+            assert_eq!(clean_name(device, true), clean);
+        }
+        for file in [
+            "", "CONTACT", "a.CON", "COM", "COM0", "COM10", "COMa", "LPT", "_NUL", "nul_", "$",
+            "\u{b9}",
+        ] {
+            assert!(!is_device(file), "{file}");
+        }
+        // Only what is cut away makes it one.
+        let long = clean_name(&format!("NUL{}x", " ".repeat(300)), false);
+        assert_eq!(long, ["NUL", "_NUL"][usize::from(cfg!(windows))]);
+    }
+
+    #[test]
+    fn names_that_the_explorer_treats_specially() {
+        for (raw, clean) in [
+            ("invoice.pdf.lnk", "invoice.pdf.lnk.download"),
+            ("a.LnK", "a.LnK.download"),
+            ("a.url. . ", "a.url.download"),
+            (".lnk", "_lnk"),
+            ("a.\u{200b}scf", "a.scf.download"),
+            (
+                "a.{645FF040-5081-101B-9F08-00AA002F954E}",
+                "a.{645FF040-5081-101B-9F08-00AA002F954E}.download",
+            ),
+            ("a.searchConnector-ms", "a.searchConnector-ms.download"),
+            ("app.exe.local", "app.exe.local.download"),
+            ("CON.lnk", "_CON.lnk.download"),
+            ("Desktop.INI", "_Desktop.INI"),
+            ("desktop.ini .", "_desktop.ini"),
+        ] {
+            let got = clean_name(raw, false);
+            if cfg!(windows) {
+                assert_eq!(got, clean);
+            } else {
+                assert!(!got.contains("download"), "{got}");
+            }
+        }
+        for name in [
+            "a.lnk.txt",
+            "lnk",
+            "a.lnkx",
+            "local",
+            "a{b}",
+            "my desktop.ini",
+            "a.pdf",
+        ] {
+            assert_eq!(clean_name(name, false), name);
+        }
+        // There is still room for the longest number, and it stays the last ending.
+        let long = clean_name(&format!("{}.lnk", "n".repeat(300)), false);
+        assert!(numbered(&long, 999, false).len() <= 255);
+        if cfg!(windows) {
+            assert_eq!(numbered("a.lnk.download", 2, false), "a.lnk 2.download");
         }
     }
 

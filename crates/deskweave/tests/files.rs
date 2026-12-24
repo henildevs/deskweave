@@ -12,7 +12,10 @@ mod finder;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink; // for an administrator, as in CI
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -154,6 +157,8 @@ impl Computer {
     fn device_that_lists(&self, n: u16, lists: Capabilities) -> Device<'_> {
         let id = format!("{n}").repeat(32);
         let listener = self.listeners[usize::from(n)].try_clone().expect("clone");
+        // Windows does not copy this.
+        listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().expect("address").port();
         Device {
             computer: self,
@@ -220,7 +225,7 @@ fn why(error: &str) -> Option<&'static str> {
         ("payload I/O error", "broken_off"),
         ("became shorter", "cannot_read"),
         ("is not a file", "cannot_read"),
-        ("No such file", "cannot_read"),
+        (NO_FILE, "cannot_read"),
         ("more than 10000 files", "too_many"),
         ("wait already", "too_many"),
         ("is a folder", "is_folder"),
@@ -234,6 +239,19 @@ fn why(error: &str) -> Option<&'static str> {
     ];
     let known = words.iter().find(|(text, _)| error.contains(text));
     known.map(|(_, why)| *why)
+}
+
+/// What the system says about a file that is not there.
+const NO_FILE: &str = match cfg!(windows) {
+    true => "The system cannot find the file specified",
+    false => "No such file",
+};
+
+/// Of the last change, in ms.
+fn modified(path: impl AsRef<Path>) -> u128 {
+    let time = fs::metadata(path).and_then(|meta| meta.modified());
+    let since = time.expect("a time").duration_since(SystemTime::UNIX_EPOCH);
+    since.expect("after 1970").as_millis()
 }
 
 fn options(ports: u16, count: u16) -> DaemonOptions {
@@ -420,7 +438,7 @@ fn finish(mut stream: Tls, content: &[u8]) {
 fn is_closed(stream: &mut TcpStream) -> bool {
     match std::io::copy(stream, &mut std::io::sink()) {
         Ok(_) => true,
-        Err(e) => e.kind() == ErrorKind::ConnectionReset,
+        Err(e) => [ErrorKind::ConnectionReset, ErrorKind::ConnectionAborted].contains(&e.kind()),
     }
 }
 
@@ -458,9 +476,18 @@ fn a_file_arrives_with_its_time_and_without_execute_bits() {
     assert_eq!(computer.names(), ["run.sh"]);
     assert!(computer.content("run.sh") == content);
     let path = computer.downloads().join("run.sh");
-    let meta = fs::metadata(&path).expect("metadata");
-    assert_eq!(meta.mtime(), 1_600_000_000);
-    assert_eq!(meta.permissions().mode() & 0o111, 0);
+    assert_eq!(modified(&path), 1_600_000_000_000);
+    #[cfg(unix)]
+    {
+        let meta = fs::metadata(&path).expect("metadata");
+        assert_eq!(meta.permissions().mode() & 0o111, 0);
+    }
+    #[cfg(windows)]
+    {
+        let mark = format!("{}:Zone.Identifier", path.display());
+        let mark = fs::read_to_string(mark).expect("the mark");
+        assert_eq!(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
     assert_eq!(done["kind"], "file");
     assert_eq!(done["filesDone"], 1);
     assert_eq!(done["bytesDone"], content.len());
@@ -580,6 +607,7 @@ fn a_transfer_that_is_stopped_leaves_nothing() {
     stopped_transfers_leave_nothing(false);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_that_is_stopped_leaves_nothing() {
     stopped_transfers_leave_nothing(true);
@@ -753,6 +781,7 @@ fn links_and_texts_are_listed_and_never_opened() {
         let path = opened.path().join(name);
         let script = format!("#!/bin/sh\necho \"$0 $*\" >> {}\n", log.display());
         fs::write(&path, script).expect("write script");
+        #[cfg(unix)]
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
     }
     let path = std::env::var("PATH").unwrap_or_default();
@@ -805,7 +834,8 @@ fn a_chosen_folder_is_used_while_it_exists() {
     let computer = Computer::start(&[]);
     let phone = computer.device(0);
     let chosen = computer.daemon.tmp.path().join("chosen");
-    for wrong in ["relative", "/does/not/exist"] {
+    let nowhere = computer.daemon.tmp.path().join("does/not/exist");
+    for wrong in ["relative", &nowhere.to_string_lossy()] {
         let args = Map::from_iter([("folder".to_owned(), json!(wrong))]);
         let error = computer.daemon.ipc_call("files", args).error;
         let why = (wrong != "relative").then_some("folder_missing");
@@ -814,12 +844,14 @@ fn a_chosen_folder_is_used_while_it_exists() {
     // Nobody can make a file there, not even root.
     let locked = if cfg!(target_os = "macos") {
         "/System"
+    } else if cfg!(windows) {
+        r"C:\System Volume Information"
     } else {
         "/sys"
     };
     for locked in [locked, "/proc"] {
         if !Path::new(locked).exists() {
-            continue; // a Mac has no /proc
+            continue; // a Mac has no /proc, nor has Windows
         }
         let args = Map::from_iter([("folder".to_owned(), json!(locked))]);
         let error = computer.daemon.ipc_call("files", args).error;
@@ -878,14 +910,23 @@ fn only_partial_files_that_nobody_writes_are_swept() {
     make(".deskweave-xyz.part", old);
     make("other.part", old);
     let link = downloads.join(".deskweave-bbbbbbbbbbbbbbbb.part");
-    std::os::unix::fs::symlink(downloads.join("other.part"), &link).expect("link");
-    let age = output(
-        Command::new("touch")
-            .args(["-h", "-t", "202001010000"])
-            .arg(&link),
-    )
-    .status;
-    assert!(age.success());
+    symlink(downloads.join("other.part"), &link).expect("link");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const NO_LINK: u32 = 0x0020_0000; // FILE_FLAG_OPEN_REPARSE_POINT
+        let mut options = fs::File::options();
+        let itself = options.write(true).custom_flags(NO_LINK).open(&link);
+        let itself = itself.expect("open the link");
+        itself.set_modified(old).expect("set time");
+    }
+    #[cfg(unix)]
+    {
+        let mut touch = Command::new("touch");
+        let touch = touch.args(["-h", "-t", "202001010000"]).arg(&link);
+        assert!(output(touch).status.success());
+    }
+    #[cfg(unix)]
     let left = |name: &str| {
         let folder = downloads.join(name);
         fs::create_dir_all(folder.join("deep")).expect("mkdir");
@@ -895,14 +936,18 @@ fn only_partial_files_that_nobody_writes_are_swept() {
         folder.set_permissions(mode).expect("chmod");
         folder
     };
-    let crashed = left(".deskweave-dddddddddddddddd.part");
-    crashed.set_modified(old).expect("set time");
-    left(".deskweave-eeeeeeeeeeeeeeee.part"); // not a day old
+    #[cfg(unix)]
+    {
+        let crashed = left(".deskweave-dddddddddddddddd.part");
+        crashed.set_modified(old).expect("set time");
+        left(".deskweave-eeeeeeeeeeeeeeee.part"); // not a day old
+    }
     let _phone = computer.device(0);
     let kept = [
         ".deskweave-aaaaaaaaaaaaaaaa.part",
         ".deskweave-bbbbbbbbbbbbbbbb.part",
         ".deskweave-cccccccccccccccc.part",
+        #[cfg(unix)]
         ".deskweave-eeeeeeeeeeeeeeee.part",
         ".deskweave-xyz.part",
         "other.part",
@@ -1178,9 +1223,9 @@ fn hostile_names_stay_in_the_folder_and_replace_nothing() {
     fs::write(&outside, "untouched").expect("write");
     let downloads = computer.downloads();
     fs::create_dir(&downloads).expect("mkdir");
-    std::os::unix::fs::symlink(&outside, downloads.join("a.txt")).expect("link");
+    symlink(&outside, downloads.join("a.txt")).expect("link");
     let nowhere = computer.daemon.tmp.path().join("nowhere");
-    std::os::unix::fs::symlink(&nowhere, downloads.join("b.txt")).expect("link");
+    symlink(&nowhere, downloads.join("b.txt")).expect("link");
     let before = names_in(computer.daemon.tmp.path());
     let names = [
         "a.txt",
@@ -1319,12 +1364,13 @@ fn a_batch_is_sent_one_file_at_a_time() {
     let first = fs::read("Cargo.toml").expect("read");
     let last = some_bytes(700_000);
     let empty = computer.file("secret-empty", b"");
-    let other = computer.file("secret \u{1b}[31m\n", &last);
+    // Windows has no such names.
+    let name = ["secret \u{1b}[31m\n", "secret \u{e9} other"][usize::from(cfg!(windows))];
+    let other = computer.file(name, &last);
     let link = "https://example.org/secret-page";
     let bytes = first.len() + last.len();
     let body = |name: &str, path: &str| {
-        let meta = fs::metadata(path).expect("metadata");
-        let modified = meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000;
+        let modified = u64::try_from(modified(path)).expect("small");
         json!({
             "filename": name, "lastModified": modified,
             "numberOfFiles": 3, "totalPayloadSize": bytes,
@@ -1352,7 +1398,7 @@ fn a_batch_is_sent_one_file_at_a_time() {
         assert_eq!(json!(shares[2].body), body("secret-empty", &empty));
         assert_eq!(shares[2].payload_size, None);
         assert!(shares[2].payload_transfer_info.is_none());
-        assert_eq!(json!(shares[3].body), body("secret \u{1b}[31m\n", &other));
+        assert_eq!(json!(shares[3].body), body(name, &other));
         assert!(phone.fetch(&shares[3]).rest() == (last.clone(), true));
         command.join().expect("the command")
     });
@@ -1380,8 +1426,10 @@ fn one_wrong_item_stops_the_whole_command() {
     };
     let (folder, pipe, missing) = (path("folder"), path("pipe"), path("missing"));
     fs::create_dir(&folder).expect("mkdir");
+    #[cfg(unix)]
     assert!(output(Command::new("mkfifo").arg(&pipe)).status.success());
-    for (wrong, error) in [
+    #[cfg(unix)]
+    let special = [
         (
             &*folder,
             "'folder' is a folder, and Phone cannot take folders",
@@ -1389,19 +1437,38 @@ fn one_wrong_item_stops_the_whole_command() {
         ("/", "'/' is a folder, and Phone cannot take folders"),
         (&*pipe, "'pipe' is not a file"),
         ("/dev/null", "'null' is not a file"),
-        (&*missing, "'missing': No such file"),
-        ("", "'' cannot be sent"),
-    ] {
+    ];
+    #[cfg(windows)]
+    let special = [
+        (
+            &*folder,
+            "'folder' is a folder, and Weave on Windows cannot take folders",
+        ),
+        (r"C:\", "Weave on Windows cannot take folders"),
+        (r"\\.\pipe\nobody", "'nobody': "),
+        ("NUL", r"'\\.\NUL': "),
+        ("CON", r"'\\.\CON': "),
+    ];
+    let no_file = format!("'missing': {NO_FILE}");
+    let usual = [(&*missing, &*no_file), ("", "'' cannot be sent")];
+    for (wrong, error) in special.into_iter().chain(usual) {
         let args = ["send", "Phone", "https://example.org/", &good, wrong];
         let stderr = computer.cli_fails(&args);
         assert!(stderr.contains(error), "{stderr}");
     }
     // After `--`, this is a file.
     let stderr = computer.cli_fails(&["send", "Phone", "--", "https://example.org/a"]);
-    assert!(stderr.contains("'a': No such file"), "{stderr}");
-    let many = [&["send", "Phone"][..], &["x"; 30_000]].concat();
+    // Windows makes one `/` of two, and there is no folder `https:`, or it says that the name is wrong.
+    let error = ["'a': No such file", "'a': "][usize::from(cfg!(windows))];
+    assert!(stderr.contains(error), "{stderr}");
+    // A command has at most 32767 characters there, so the daemon is what refuses them.
+    let (many, error) = match cfg!(windows) {
+        true => (16_000, "more than 10000 files at once"),
+        false => (30_000, "too many at once"),
+    };
+    let many = [&["send", "Phone"][..], &vec!["x"; many]].concat();
     let stderr = computer.cli_fails(&many);
-    assert!(stderr.contains("too many at once"), "{stderr}");
+    assert!(stderr.contains(error), "{stderr}");
     let stderr = computer.cli_fails(&["send", "Nobody", &good]);
     assert!(stderr.contains("device not found"), "{stderr}");
 
@@ -1874,7 +1941,8 @@ fn what_is_checked_before_a_slow_disk_is_checked_again_after_it() {
 fn the_command_fails_if_a_file_was_not_sent() {
     let computer = Computer::sending(&[SHORT_LIMIT]);
     let mut phone = computer.device(0);
-    let path = computer.file("a\u{1b}[31m", b"1");
+    // Windows has no such name.
+    let path = computer.file(["a\u{1b}[31m", "a"][usize::from(cfg!(windows))], b"1");
     let start = |n: usize| {
         let command = spawn(
             Command::new(env!("CARGO_BIN_EXE_deskweave"))
@@ -1911,8 +1979,9 @@ fn the_command_fails_if_a_file_was_not_sent() {
 
     phone.choose("allow", &["files-send"]);
     let missing = computer.cli_fails(&["send", "Phone", "/missing\u{1b}[31m"]);
+    let error = ["No such file", "error: "][usize::from(cfg!(windows))];
     assert!(
-        missing.contains("No such file") && !missing.contains('\u{1b}'),
+        missing.contains(error) && !missing.contains('\u{1b}'),
         "{missing:?}"
     );
 }
@@ -2059,6 +2128,7 @@ fn a_firewall_is_not_blamed_for_a_connection_that_came_about() {
     assert!(!silent.contains("firewall"), "{silent}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_arrives_complete_or_not_at_all() {
     let computer = Computer::start(&[SHORT_LIMIT]);
@@ -2099,8 +2169,7 @@ fn a_folder_arrives_complete_or_not_at_all() {
         assert_eq!(names_in(&path), [".hidden", "a_b", "last"]);
         assert_eq!(names_in(&path.join("a_b")), ["empty", "long"]);
         assert!(computer.content(&format!("{name}/a_b/long")) == long);
-        let meta = fs::metadata(path.join(".hidden")).expect("metadata");
-        assert_eq!(meta.mtime(), 1_600_000_000);
+        assert_eq!(modified(path.join(".hidden")), 1_600_000_000_000);
         #[cfg(target_os = "macos")]
         for deep in ["a_b/long", "a_b", ""] {
             let deep = path.join(deep);
@@ -2177,6 +2246,7 @@ fn a_folder_arrives_complete_or_not_at_all() {
 }
 
 /// The proper end of the receiver means "saved": not one moment before the folder has its name.
+#[cfg(unix)]
 #[test]
 fn a_folder_is_there_before_the_sender_hears_of_it() {
     let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "300")]);
@@ -2193,6 +2263,7 @@ fn a_folder_is_there_before_the_sender_hears_of_it() {
 }
 
 /// What the sender announces can be a lie. The check goes on while the folder comes.
+#[cfg(unix)]
 #[test]
 fn folders_that_would_fill_the_disk_are_refused() {
     let (bytes, files) = ((130_u64 << 20).to_string(), "10500".to_owned());
@@ -2242,6 +2313,7 @@ fn folders_that_would_fill_the_disk_are_refused() {
 }
 
 /// Without a limit for one job this would take a minute, and the answer would have a warning.
+#[cfg(unix)]
 #[test]
 fn a_slow_disk_does_not_hold_up_the_end_of_a_folder() {
     let computer = Computer::sending(&[("DESKWEAVE_DISK_DELAY_MS", "10")]);
@@ -2290,6 +2362,7 @@ fn a_slow_disk_does_not_hold_up_the_end_of_a_folder() {
     assert!(other.shares().is_empty());
 }
 
+#[cfg(unix)]
 impl Computer {
     /// A folder with so many files of 4 KiB in subfolders, and one link.
     fn folder(&self, name: &str, files: usize) -> String {
@@ -2297,6 +2370,7 @@ impl Computer {
     }
 }
 
+#[cfg(unix)]
 fn make_folder(path: &Path, files: usize) -> String {
     fs::create_dir_all(path).expect("mkdir");
     for n in 0..files {
@@ -2304,10 +2378,11 @@ fn make_folder(path: &Path, files: usize) -> String {
         fs::create_dir_all(&sub).expect("mkdir");
         fs::write(sub.join(n.to_string()), some_bytes(4096)).expect("write");
     }
-    std::os::unix::fs::symlink("/etc", path.join("link")).expect("link");
+    symlink("/etc", path.join("link")).expect("link");
     path.to_str().expect("utf-8").to_owned()
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_is_one_item_of_a_batch() {
     let computer = Computer::sending(&[]);
@@ -2355,6 +2430,7 @@ fn a_folder_is_one_item_of_a_batch() {
     assert!(!computer.daemon.stderr_text().contains("secret"));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_that_is_broken_off_is_never_complete() {
     let computer = Computer::sending(&[]);
@@ -2401,6 +2477,7 @@ fn a_folder_that_is_broken_off_is_never_complete() {
 }
 
 /// 33 folders in each other: the user hears it before anything is sent.
+#[cfg(unix)]
 #[test]
 fn a_folder_that_is_too_big_is_not_sent() {
     let computer = Computer::sending(&[]);
@@ -2415,6 +2492,7 @@ fn a_folder_that_is_too_big_is_not_sent() {
 }
 
 /// It asks again when the turn of the folder comes.
+#[cfg(unix)]
 #[test]
 fn a_device_that_does_not_know_folders_any_more() {
     let computer = Computer::sending(&[]);
@@ -2446,6 +2524,7 @@ fn a_device_that_does_not_know_folders_any_more() {
 
 /// A slow stick there needs longer than the limit of 1.5 s until something more fits into the
 /// connection. More than its buffers hold has to be on the way for that.
+#[cfg(unix)]
 #[test]
 fn a_blocked_folder_may_take_longer_than_a_file() {
     let computer = Computer::sending(&[SHORT_LIMIT, ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "5000")]);
@@ -2489,6 +2568,7 @@ fn a_blocked_folder_may_take_longer_than_a_file() {
 }
 
 /// All of the folder is on the way, and the slow disk there says now and then that it is still busy.
+#[cfg(unix)]
 #[test]
 fn a_device_that_is_still_busy_gets_more_time() {
     let computer = Computer::sending(&[SHORT_LIMIT, ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "4000")]);
@@ -2551,6 +2631,7 @@ fn a_device_that_is_still_busy_gets_more_time() {
 }
 
 /// A folder with so many files of one byte: some seconds of work for the slow disk of the other computer.
+#[cfg(unix)]
 fn many_files(computer: &DaemonGuard, files: usize) -> String {
     let many = computer.tmp.path().join("many");
     fs::create_dir(&many).expect("mkdir");
@@ -2560,6 +2641,7 @@ fn many_files(computer: &DaemonGuard, files: usize) -> String {
     many.display().to_string()
 }
 
+#[cfg(unix)]
 #[test]
 fn a_disk_that_needs_longer_than_the_sender_waits() {
     // Also for 256 files: without a sign of life after half a second it would fail.
@@ -2573,6 +2655,7 @@ fn a_disk_that_needs_longer_than_the_sender_waits() {
 }
 
 /// The sender has sent all of it, also its end, and waits. What is stopped then is not saved.
+#[cfg(unix)]
 #[test]
 fn a_folder_that_is_stopped_after_its_end_leaves_nothing() {
     let [a, b] = two_different_computers(&[], &[("DESKWEAVE_DISK_DELAY_MS", "10")]);
@@ -2606,6 +2689,7 @@ fn a_folder_that_is_stopped_after_its_end_leaves_nothing() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_that_may_not_be_read_is_named_but_not_in_the_log() {
     let computer = Computer::sending(&[]);
@@ -2634,6 +2718,7 @@ fn a_folder_that_may_not_be_read_is_named_but_not_in_the_log() {
 /// Each disk needs longer for 256 files than the other side waits, so both have to give a sign of life
 /// before that. And what comes behind a folder does not have to wait for its disk, also not with the next
 /// command.
+#[cfg(unix)]
 #[test]
 fn slow_disks_stop_neither_a_folder_nor_what_is_behind_it() {
     // A file is one step for each disk: 256 of them take 3.3 s. The limits are not shorter, because a busy
@@ -2668,6 +2753,7 @@ fn slow_disks_stop_neither_a_folder_nor_what_is_behind_it() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn files_and_folders_between_two_computers() {
     let [a, b] = two_computers(&[
@@ -2779,4 +2865,154 @@ fn a_folder_needs_little_memory() {
         // Each time a little stays, up to 450 KiB after 30 times.
         wait_until("the memory is given back", || memory(&b) <= rest + 200);
     }
+}
+
+/// Windows cannot do folders yet (plan 19f2), and does not say that it can.
+#[cfg(windows)]
+#[test]
+fn a_folder_is_neither_taken_nor_sent_on_windows() {
+    let computer = Computer::sending(&[]);
+    // As on Linux: it can take folders, but we cannot send them.
+    let mut lists = common::capabilities();
+    lists.incoming.push(packet::TYPE_FOLDER);
+    let phone = computer.device_that_lists(0, lists);
+    for list in ["incomingCapabilities", "outgoingCapabilities"] {
+        let list = phone.peer.listed.body_string_list(list);
+        assert!(list.iter().any(|t| t == packet::TYPE_SHARE), "{list:?}");
+        assert!(!list.iter().any(|t| t == packet::TYPE_FOLDER), "{list:?}");
+    }
+    let listed = computer.daemon.find_device(&phone.peer.id);
+    assert_eq!(listed.expect("listed")["takesFolders"], false);
+    phone.announce_folder("x", json!({}), -1);
+    phone.sync();
+    assert!(phone.is_not_called());
+    assert!(computer.names().is_empty() && computer.transfers().len() == 1); // the text
+}
+
+/// A scanner holds the complete file, and the person cancels meanwhile. The last name shows how it looks.
+#[cfg(windows)]
+#[test]
+fn a_file_that_was_cancelled_does_not_appear_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    phone.announce("a", 5);
+    let mut stream = phone.accept();
+    stream.write_all(b"12").expect("send");
+    stream.flush().expect("flush");
+    wait_until("a partial file", || computer.names().len() == 1);
+    let part = computer.downloads().join(&computer.names()[0]);
+    // Others may read and write it meanwhile, but not rename or delete it.
+    let held = fs::File::options().read(true).share_mode(1 | 2).open(part);
+    stream.write_all(b"345").expect("send");
+    drop(stream);
+    // Time to begin with the end. If that was too short, this test only sees less.
+    thread::sleep(Duration::from_millis(300));
+    let id = computer.transfers()[0]["id"].to_string();
+    computer.cli(&["files", "cancel", &id]);
+    drop(held.expect("open"));
+    wait_until("nothing", || computer.names().is_empty());
+    assert_eq!(computer.transfers()[0]["state"], "cancelled");
+
+    phone.send_file("invoice.pdf.lnk", b"1");
+    let done = computer.wait_for("done");
+    assert_eq!(computer.names(), ["invoice.pdf.lnk.download"]);
+    assert!(
+        done.to_string().contains("invoice.pdf.lnk.download"),
+        "{done}"
+    );
+}
+
+/// A small disk of its own, in a file. Only for an administrator.
+#[cfg(windows)]
+struct SmallDisk {
+    file: PathBuf,
+}
+
+#[cfg(windows)]
+impl SmallDisk {
+    /// Its folder is `at`, and it has the file system of USB sticks, which knows no marks.
+    fn new(file: PathBuf, at: &Path) -> Self {
+        fs::create_dir(at).expect("mkdir");
+        let disk = Self { file };
+        disk.diskpart(&format!(
+            "create vdisk file=\"{}\" maximum=200\nattach vdisk\ncreate partition primary\n\
+             format fs=fat32 quick\nassign mount=\"{}\"\n",
+            disk.file.display(),
+            at.display()
+        ));
+        disk
+    }
+
+    fn pull_out(&self) {
+        // `diskpart` may say here that it is not even there.
+        let command = format!("Dismount-DiskImage -ImagePath '{}'", self.file.display());
+        let out = output(Command::new("powershell").args(["-NoProfile", "-Command", &command]));
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    fn diskpart(&self, script: &str) {
+        let path = self.file.with_extension("txt");
+        fs::write(&path, script).expect("write");
+        let out = output(Command::new("diskpart").arg("/s").arg(&path));
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_real_disk_that_is_small_and_goes_away() {
+    if std::env::var_os("DESKWEAVE_TEST_ADMIN").is_none() {
+        eprintln!("no administrator, nothing tested");
+        return;
+    }
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let at = computer.daemon.tmp.path().join("stick");
+    let disk = SmallDisk::new(computer.daemon.tmp.path().join("disk.vhdx"), &at);
+    computer.cli(&["files", "folder", &at.to_string_lossy()]);
+    let names = || {
+        let mut names = names_in(&at);
+        names.retain(|name| name != "System Volume Information");
+        names
+    };
+
+    let content = some_bytes(3_000_000);
+    phone.send_file("NUL.jpg", &content);
+    computer.wait_for("done");
+    phone.announce("nul.JPG", 0);
+    wait_until("both", || names() == ["_NUL.jpg", "_nul 2.JPG"]);
+    assert!(fs::read(at.join("_NUL.jpg")).expect("read") == content);
+
+    // 100 MB stay free, so there is no room for this.
+    phone.announce("big", 110 << 20);
+    assert!(is_closed(&mut phone.accept().sock));
+    let failed = computer.wait_for("failed");
+    assert_eq!(failed["error"], "not enough free disk space");
+
+    phone.announce("half", 50 << 20);
+    let mut stream = phone.accept();
+    let block = some_bytes(1 << 20);
+    stream.write_all(&block).expect("send");
+    wait_until("a partial file", || names().len() == 3);
+    thread::scope(|scope| {
+        let pull = scope.spawn(|| disk.pull_out());
+        // That can take longer than the limit for silence.
+        while !pull.is_finished() {
+            let _ = stream.write_all(&[0; 1000]);
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let sent = (0..45).take_while(|_| stream.write_all(&block).is_ok());
+    let _ = sent.count();
+    let _ = stream.flush();
+    drop(stream);
+    let failed = computer.wait_for("failed");
+    let error = failed["error"].as_str().expect("an error");
+    assert!(error.contains("os error"), "{error}");
+    // Meanwhile the next ones go to Downloads.
+    phone.send_file("after", b"1");
+    wait_until("the next file", || computer.names() == ["after"]);
+    assert_eq!(computer.files(json!({}))["why"], "folder_missing");
 }

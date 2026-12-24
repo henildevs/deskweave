@@ -233,7 +233,7 @@ pub fn the(name: &str) -> String {
 // One device
 // On Windows each part takes its word out of these two when it comes (docs/plan/19-windows.md).
 pub const JUST_CONNECTED: &str = if cfg!(windows) {
-    "Connected. Mouse and keyboard, clipboard and files do not work on Windows yet."
+    "Connected. Mouse, keyboard and clipboard do not work on Windows yet."
 } else {
     "Connected."
 };
@@ -347,9 +347,6 @@ pub fn is_not_here(it: &str) -> String {
     format!("{} is not here. Send it when it is back.", start(&the(it)))
 }
 pub fn gets_none(it: &str) -> String {
-    if cfg!(windows) {
-        return "Files cannot be sent from Windows yet.".into();
-    }
     format!(
         "{} gets no files yet. Turn on “Files” first.",
         start(&the(it))
@@ -546,6 +543,11 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "Files cannot be saved there",
             "Choose another folder in the settings.",
         ),
+        // Until 19f2 it is this computer that cannot.
+        "is_folder" if cfg!(windows) => (
+            "Folders cannot be sent from Windows yet",
+            "Choose the files in it.",
+        ),
         "is_folder" => ("This device cannot take folders", "Choose the files in it."),
         "folder_too_big" => (
             "This folder is too big",
@@ -564,6 +566,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "not_got" => (
             "The files could not be fetched",
             concat!("A firewall on the other computer may block ", name!(), "."),
+        ),
+        "too_many" if cfg!(windows) => (
+            "Too many at once",
+            "Send fewer files, or wait for those on their way.",
         ),
         "too_many" => (
             "Too many at once",

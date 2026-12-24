@@ -263,6 +263,7 @@ mod tests {
             &read(&deep(MAX_DEPTH + 1), 100).expect_err("too deep")
         ));
         // A stick can say so about a file.
+        #[cfg(unix)]
         assert!(!is_too_big(&io::Error::from_raw_os_error(libc::EFBIG)));
         // Beside each other they are fine.
         assert!(read(&b"D\x01\0aU".repeat(100), 100).is_ok());

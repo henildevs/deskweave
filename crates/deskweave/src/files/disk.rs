@@ -4,14 +4,22 @@
 //! Every use of the disk by the files feature. A disk can take seconds to answer, so all of it runs
 //! in tokio's blocking pool, and never on the daemon's own thread.
 
+#[cfg(unix)]
 use std::ffi::{CStr, CString, OsStr};
-use std::fs::{self, DirBuilder, File, FileTimes, OpenOptions};
+#[cfg(unix)]
+use std::fs::DirBuilder;
+use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::{
+    ffi::OsStrExt,
+    fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use log::debug;
@@ -19,9 +27,18 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc::Sender, oneshot};
 
+#[cfg(unix)]
 use super::dir::{self, Dir, Kind};
+#[cfg(unix)]
 use super::folder::{self, MAX_BYTES, MAX_DEPTH, MAX_ENTRIES, MAX_RECORD, Reader, Record, too_big};
-use super::name::{clean_name, numbered};
+#[cfg(unix)]
+use super::name::clean_name;
+use super::name::numbered;
+#[cfg(windows)]
+use super::windows;
+#[cfg(windows)]
+pub use super::windows::{Tree, Walk};
+#[cfg(unix)]
 use crate::memory::release_memory;
 
 /// This much of the disk stays free, whatever another device sends.
@@ -30,12 +47,15 @@ const RESERVE_FILES: u64 = 10_000;
 /// The free space is checked again each time this much was written.
 const CHECK_EVERY: u64 = 16 * 1024 * 1024;
 /// And after so many files and folders of one folder.
+#[cfg(unix)]
 const CHECK_EVERY_ENTRIES: u64 = 1000;
 /// So many files and folders of one folder are handled in one job. So a cancel, or turning off, never
 /// waits long for a slow disk.
+#[cfg(unix)]
 const TRIP: usize = 256;
 /// Or for so long, if the disk is even slower. The other side gives up after 30 s without a byte, and
 /// turning the feature off waits only 2 s.
+#[cfg(unix)]
 const TRIP_TIME: Duration = Duration::from_millis(500);
 const MAX_NUMBER: u32 = 999;
 const PART_PREFIX: &str = ".deskweave-";
@@ -44,6 +64,7 @@ const PART_RANDOM_BYTES: usize = 8;
 const PART_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 /// An empty file in each hidden folder. Only this user can put one into a folder with the mode 0700, so
 /// [`sweep`] knows it from a private folder that somebody else gave our kind of name.
+#[cfg(unix)]
 const MARKER: &CStr = c".deskweave-partial";
 
 /// What a test can change about the disk.
@@ -119,6 +140,10 @@ pub fn folder(chosen: &str) -> io::Result<PathBuf> {
     if path.is_absolute() && path.is_dir() {
         return Ok(path.to_owned());
     }
+    #[cfg(windows)]
+    if FAKE.get().is_none() {
+        return windows::downloads();
+    }
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
     let home = PathBuf::from(home.ok_or_else(|| io::Error::other("no home folder"))?);
     Ok(downloads(&home))
@@ -167,8 +192,9 @@ fn xdg_downloads(text: &str, home: &Path) -> Option<PathBuf> {
     (dir.is_absolute() && dir.components().ne(home.components())).then_some(dir)
 }
 
-/// Checks that `size` more bytes, and so many more files, leave the reserve free.
-fn check_space(folder: &Path, size: u64, more_files: u64) -> io::Result<()> {
+/// The free bytes, and how many files there is room for, if there is a limit.
+#[cfg(unix)]
+fn free_space(folder: &Path) -> io::Result<(u64, Option<u64>)> {
     let path = CString::new(folder.as_os_str().as_bytes())?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: `path` ends with a zero byte, and `stat` has room for the result.
@@ -185,14 +211,23 @@ fn check_space(folder: &Path, size: u64, more_files: u64) -> io::Result<()> {
         stat.f_files as u64,
         stat.f_favail as u64,
     );
+    // Some file systems (btrfs) have no limit, and say 0.
+    let free_files = (files != 0).then_some(free_files);
+    Ok((blocks.saturating_mul(block_size), free_files))
+}
+
+/// Checks that `size` more bytes, and so many more files, leave the reserve free.
+fn check_space(folder: &Path, size: u64, more_files: u64) -> io::Result<()> {
+    #[cfg(windows)]
+    let (free, free_files) = (windows::free_bytes(folder)?, None);
+    #[cfg(unix)]
+    let (free, free_files) = free_space(folder)?;
     let fake = FAKE.get();
-    let free = fake.and_then(|f| f.free_bytes.as_ref());
-    let free = free.map(|bytes| bytes.load(Ordering::Relaxed));
-    let free = free.unwrap_or_else(|| blocks.saturating_mul(block_size));
+    let fake_bytes = fake.and_then(|f| f.free_bytes.as_ref());
+    let free = fake_bytes.map_or(free, |bytes| bytes.load(Ordering::Relaxed));
     let fake_files = fake.and_then(|f| f.free_files.as_ref());
     let fake_files = fake_files.map(|files| files.load(Ordering::Relaxed));
-    // Some file systems (btrfs) have no limit, and say 0.
-    let free_files = fake_files.or((files != 0).then_some(free_files));
+    let free_files = fake_files.or(free_files);
     if has_room(free, free_files, size, more_files) {
         Ok(())
     } else {
@@ -261,7 +296,7 @@ impl Partial {
         fs::create_dir_all(&folder)?; // Downloads may not be there yet
         check_space(&folder, size, 0)?;
         let (file, path) = create_part(&folder)?;
-        mark_as_received(&file);
+        mark_as_received(&file, &path);
         Ok(Self {
             file: Some(file),
             path,
@@ -282,10 +317,24 @@ impl Partial {
     }
 
     /// Gives the complete file its name, or the next free one. Never replaces anything.
-    pub fn finish(mut self, name: &str, modified: Option<SystemTime>) -> io::Result<PathBuf> {
+    /// `wanted`: on Windows this can wait for somebody else, and stops when that has no owner any more.
+    pub fn finish(
+        mut self,
+        name: &str,
+        modified: Option<SystemTime>,
+        #[cfg_attr(unix, expect(unused_variables))] wanted: &Weak<()>,
+    ) -> io::Result<PathBuf> {
         enter();
+        #[cfg(windows)]
+        let end = Instant::now() + windows::HELD; // for all names together
+        #[cfg(windows)]
+        let (dest, ()) = first_free(&self.folder, name, |to| {
+            windows::rename(&self.path, to, end, wanted)
+        })?;
+        #[cfg(unix)]
         let (dest, _) = claim_name(&self.folder, name)?;
         // The system made `dest` for us, so this replaces only our own empty file.
+        #[cfg(unix)]
         if let Err(e) = fs::rename(&self.path, &dest) {
             let _ = fs::remove_file(&dest);
             return Err(e);
@@ -307,13 +356,18 @@ impl Drop for Partial {
         run_off_daemon_thread(&self.pool, move || {
             enter();
             drop(file);
-            if let Err(e) = fs::remove_file(&path) {
+            if let Err(e) = remove_file(&path) {
                 debug!("files: a partial file could not be deleted: {}", e.kind());
             }
             drop(guard);
         });
     }
 }
+
+#[cfg(unix)]
+use std::fs::remove_file;
+#[cfg(windows)]
+use windows::remove_file;
 
 /// Something that the user chose.
 pub struct Item {
@@ -379,10 +433,16 @@ pub fn check_files(
 /// Whether a file or folder can be read.
 pub fn try_open(path: &Path) -> io::Result<()> {
     enter();
-    // Does not wait, should there be a named pipe by now.
+    open_to_read(path).map(drop)
+}
+
+fn open_to_read(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.read(true).custom_flags(libc::O_NONBLOCK);
-    options.open(path).map(drop)
+    options.read(true);
+    // Does not wait, should there be a named pipe by now. On Windows that is no path in a folder.
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK);
+    options.open(path)
 }
 
 /// A file that is being sent.
@@ -405,10 +465,7 @@ impl Source {
         };
         // Before opening it, too: that alone can start something, if it is a device.
         only_file(fs::metadata(path)?)?;
-        // Does not wait, should there be a named pipe by now.
-        let mut options = OpenOptions::new();
-        let options = options.read(true).custom_flags(libc::O_NONBLOCK);
-        let file = options.open(path)?;
+        let file = open_to_read(path)?;
         let meta = only_file(file.metadata()?)?;
         let modified = meta.modified().ok();
         let modified = modified.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
@@ -458,6 +515,7 @@ impl Drop for Source {
 }
 
 /// A folder that is being sent, or only counted: everything in it, one after the other.
+#[cfg(unix)]
 pub struct Walk {
     /// The open folders. Each one is in the one before it.
     dirs: Vec<Dir>,
@@ -473,6 +531,7 @@ pub struct Walk {
     guard: Sender<()>,
 }
 
+#[cfg(unix)]
 impl Walk {
     pub fn open(path: &Path, name: &str, pool: Handle, guard: Sender<()>) -> io::Result<Self> {
         enter();
@@ -607,11 +666,13 @@ impl Walk {
 }
 
 /// It went away, or something else has its name now.
+#[cfg(unix)]
 fn has_gone(e: &io::Error) -> bool {
     let code = e.raw_os_error();
     matches!(code, Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR))
 }
 
+#[cfg(unix)]
 impl Drop for Walk {
     fn drop(&mut self) {
         let open = (std::mem::take(&mut self.dirs), self.file.take());
@@ -633,6 +694,7 @@ impl Drop for Walk {
 /// Other users may be allowed to write into the folder for received files, and so to rename the hidden
 /// one and to put something else in its place. So everything goes through the open folders, and nothing
 /// that our path leads to by now is changed or deleted.
+#[cfg(unix)]
 pub struct Tree {
     reader: Reader,
     /// The open folders, each in the one before it. The first one is the hidden folder. It is locked, so
@@ -659,6 +721,7 @@ pub struct Tree {
     guard: Sender<()>,
 }
 
+#[cfg(unix)]
 struct New {
     name: String,
     /// The number that is tried next.
@@ -667,6 +730,7 @@ struct New {
     time: Option<i64>,
 }
 
+#[cfg(unix)]
 impl Tree {
     /// `size`: how many files and folders the sender announced, and their bytes. Only for a first look
     /// at the free space, it can be a lie.
@@ -789,7 +853,7 @@ impl Tree {
         };
         match made {
             Ok(made) => {
-                mark_as_received(&made);
+                mark_as_received(&made, &self.at);
                 if let Some(time) = new.time {
                     self.file = Some((made, time));
                     self.at.pop();
@@ -896,15 +960,18 @@ impl Tree {
     }
 }
 
+#[cfg(unix)]
 fn finished() -> io::Error {
     io::Error::other("already finished")
 }
 
+#[cfg(unix)]
 fn somebody_else() -> io::Error {
     io::Error::other("somebody else changes the folder for received files")
 }
 
 /// Whether this path is this very folder, and not something else that has its name by now.
+#[cfg(unix)]
 fn is_at(path: &Path, dir: &File) -> bool {
     let same = |a: fs::Metadata, b: fs::Metadata| (a.dev(), a.ino()) == (b.dev(), b.ino());
     let there = fs::symlink_metadata(path);
@@ -913,6 +980,7 @@ fn is_at(path: &Path, dir: &File) -> bool {
 
 /// Opens the hidden folder that we just made, and locks it. Between the two, another user can have put
 /// something else in its place: then this is an error, and what is there stays as it is.
+#[cfg(unix)]
 fn take_hidden(path: &Path) -> io::Result<File> {
     let hidden = dir::open_folder(path)?;
     // Not every file system can. There `sweep` leaves it alone for ever.
@@ -936,12 +1004,13 @@ fn take_hidden(path: &Path) -> io::Result<File> {
     }
     check_empty()?; // from here on nobody else can put anything into it
     dir::make_file(&hidden, MARKER)?;
-    mark_as_received(&hidden);
+    mark_as_received(&hidden, path);
     Ok(hidden)
 }
 
 /// Deletes all that is in our hidden folder, wherever it is by now, and the folder itself if it still has
 /// its name.
+#[cfg(unix)]
 fn delete_hidden(hidden: &File, path: &Path) -> io::Result<()> {
     Dir::of(hidden)?.clear(MARKER)?;
     // The last one, or `sweep` would not take what is left if this breaks off. It can be gone already.
@@ -953,6 +1022,7 @@ fn delete_hidden(hidden: &File, path: &Path) -> io::Result<()> {
 }
 
 /// Whether this open folder is a hidden one of ours that nobody has filled for a day.
+#[cfg(unix)]
 fn is_left_over(folder: &File) -> io::Result<bool> {
     let meta = folder.metadata()?;
     Ok(meta.uid() == dir::this_user()
@@ -968,6 +1038,7 @@ fn is_old(meta: &fs::Metadata) -> bool {
     age.is_ok_and(|age| age.unwrap_or_default() >= PART_MAX_AGE)
 }
 
+#[cfg(unix)]
 impl Drop for Tree {
     fn drop(&mut self) {
         if self.dirs.is_empty() {
@@ -1000,19 +1071,33 @@ pub fn create_empty(
     fs::create_dir_all(folder)?;
     check_space(folder, 0, 0)?;
     let (path, file) = claim_name(folder, name)?;
-    mark_as_received(&file);
+    mark_as_received(&file, &path);
     set_modified(&file, modified);
     Ok(path)
 }
 
-/// Creates an empty file with the first free name: `a.txt`, `a 2.txt`, ... The system decides what is
-/// free. A link counts as taken, wherever it leads.
+/// Creates an empty file with the first free name.
 fn claim_name(folder: &Path, name: &str) -> io::Result<(PathBuf, File)> {
+    first_free(folder, name, |path| {
+        OpenOptions::new().write(true).create_new(true).open(path)
+    })
+}
+
+/// The first name that `make` does not find taken: `a.txt`, `a 2.txt`, ... The system decides what is free.
+/// A link counts as taken, wherever it leads.
+fn first_free<T>(
+    folder: &Path,
+    name: &str,
+    make: impl Fn(&Path) -> io::Result<T>,
+) -> io::Result<(PathBuf, T)> {
     for n in 1..=MAX_NUMBER {
         let path = folder.join(numbered(name, n, false));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
+        match make(&path) {
+            Ok(made) => return Ok((path, made)),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            // What Windows says about a folder with this name is "access denied".
+            #[cfg(windows)]
+            Err(_) if fs::symlink_metadata(&path).is_ok() => {}
             Err(e) => return Err(e),
         }
     }
@@ -1031,12 +1116,17 @@ fn set_modified(file: &File, modified: Option<SystemTime>) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn mark_as_received(_file: &File) {}
+#[cfg(not(any(target_os = "macos", windows)))]
+fn mark_as_received(_file: &File, _path: &Path) {}
+
+#[cfg(windows)]
+fn mark_as_received(_file: &File, path: &Path) {
+    windows::mark_as_received(path);
+}
 
 /// Lets macOS check a received program before it runs, like one from a browser.
 #[cfg(target_os = "macos")]
-fn mark_as_received(file: &File) {
+fn mark_as_received(file: &File, _path: &Path) {
     use std::os::fd::AsRawFd;
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     let value = format!(
@@ -1076,13 +1166,15 @@ pub fn sweep(folder: &Path) -> io::Result<()> {
         let lock = || {
             // Others may write into the folder too: no link by now, and no waiting for a pipe.
             let mut options = OpenOptions::new();
-            let options = options
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-            let file = options.open(entry.path()).ok()?;
+            #[cfg(unix)]
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            #[cfg(windows)]
+            options.custom_flags(windows::NO_LINK);
+            let file = options.read(true).open(entry.path()).ok()?;
             file.try_lock().is_ok().then_some(file)
         };
         if meta.is_dir() {
+            #[cfg(unix)] // Windows has none yet
             if let Some(folder) = lock().filter(|folder| is_left_over(folder).unwrap_or(false)) {
                 let _ = delete_hidden(&folder, &entry.path());
             }
@@ -1105,7 +1197,7 @@ fn is_part_name(name: &str) -> bool {
         })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))] // most are about folders; `tests/files.rs` tries the rest on Windows, too
 mod tests {
     use super::*;
 

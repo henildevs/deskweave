@@ -145,6 +145,9 @@ in the KDE Connect app of your phone, or on the other computer.
   If that folder is gone (a drive that is unplugged), they go to Downloads meanwhile.
 - **Nothing is ever opened by itself**, and nothing pops up yet. `deskweave files` lists what came.
 - A file never replaces another one: the second `photo.jpg` becomes `photo 2.jpg`.
+- On Windows some names are changed, because Windows would hide their ending or treat them in a special way:
+  `invoice.pdf.lnk` becomes `invoice.pdf.lnk.download`, `desktop.ini` becomes `_desktop.ini`, and `NUL`
+  becomes `_NUL`. The list shows the new name. If you trust the sender, give the file its old name again.
 - A folder is there when all of it has come, and not before. It never replaces or fills another one: the
   second `Photos` becomes `Photos 2`.
 - A link or text that a device shares is copied to your clipboard only if this device may use

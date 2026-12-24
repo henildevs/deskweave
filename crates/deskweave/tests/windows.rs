@@ -67,6 +67,7 @@ fn nobody_can_take_the_port_over() {
 
 /// For a daemon that this file starts itself.
 fn with_folders<'a>(command: &'a mut Command, folder: &Path) -> &'a mut Command {
+    common::own_home(command, folder);
     for name in ["RUNTIME", "CONFIG", "DATA"] {
         command.env(format!("DESKWEAVE_{name}_DIR"), folder.join(name));
     }
