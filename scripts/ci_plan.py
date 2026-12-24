@@ -42,7 +42,7 @@ WINDOWS = {"windows", "windows-tests", "windows-window"}
 DAEMON = ALL - {"window", "windows-window", "mac-image", "gnome"}  # they need only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
-    (r"docs/.*\.md$|[^/]*\.md$|\.gitignore$|\.github/pull_request_template\.md$", set()),
+    (r"docs/.*\.md$|docs/images/.*\.(svg|png)$|[^/]*\.md$|\.gitignore$|\.github/pull_request_template\.md$", set()),
     (r"packaging/(about\.toml|copyright|icon\.png|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"window", "mac-image"}),
     (r"packaging/windows", {"windows", "windows-window"}),
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"window"}),
@@ -138,7 +138,7 @@ def self_test():
     other_ends = daemon - WINDOWS | {"window"}  # for what Windows does not have yet
     on_linux = {"lint", "features", "minimal", "linux", "linux-tests", "interop", "android"}
     expected = {
-        "docs/a.md": set(), "README.md": set(), "deny.toml": set(),
+        "docs/a.md": set(), "docs/images/readme/a.svg": set(), "docs/images/a.png": set(), "docs/images/a.svg.rs": ALL, "README.md": set(), "deny.toml": set(),
         "scripts/progress.py": set(), ".github/workflows/progress.yml": set(),
         "scripts/stored_builds.py": set(), ".github/workflows/stored-builds.yml": set(),
         "scripts/release.py": set(), ".github/workflows/release.yml": set(),
@@ -284,6 +284,9 @@ def self_test():
     # Text is only text as long as no code includes it.
     for source in (root / "crates").rglob("*.rs"):
         assert not re.search(r'(include\w*!\(|#\[path)[^;]*?(\.md"|docs/)', source.read_text()), source
+    # The same for the pictures of the documents.
+    for source in [*(root / "crates").rglob("*"), *(root / "packaging").rglob("*")]:
+        assert not source.is_file() or b"docs/images" not in source.read_bytes(), source
     print("ok")
 
 
