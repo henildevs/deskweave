@@ -310,7 +310,7 @@ struct Click {
 pub struct Hand {
     buttons: BTreeSet<i64>,
     modifiers: BTreeSet<u16>,
-    caps_lock: bool,
+    pub(super) caps_lock: bool,
     /// The last one of each button.
     clicks: [Option<Click>; 5],
     /// The button that was pressed last.
@@ -769,6 +769,11 @@ mod tests {
         assert_eq!(hand.flags(&post), FLAG_CAPS_LOCK | FLAG_NOT_COALESCED);
         assert_eq!(hand.key(KEY_CAPS_LOCK, false), None);
         let letter = hand.key(30, true).unwrap();
+        assert_eq!(hand.flags(&letter), FLAG_CAPS_LOCK);
+        let post = hand.key(KEY_CAPS_LOCK, true).unwrap();
+        assert_eq!(hand.flags(&post), FLAG_NOT_COALESCED);
+        // Told at a crossing, and the next press counts from there.
+        hand.caps_lock = true;
         assert_eq!(hand.flags(&letter), FLAG_CAPS_LOCK);
         let post = hand.key(KEY_CAPS_LOCK, true).unwrap();
         assert_eq!(hand.flags(&post), FLAG_NOT_COALESCED);
