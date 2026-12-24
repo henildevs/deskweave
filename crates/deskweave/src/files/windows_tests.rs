@@ -64,6 +64,15 @@ fn mark_of(path: &Path) -> io::Result<Vec<u8>> {
     fs::read(format!("{}:Zone.Identifier", path.display()))
 }
 
+/// Waits for it, but not for ever.
+fn until(is_true: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_true() {
+        assert!(start.elapsed() < windows::HELD, "it does not come");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// With the prefix that takes everything literally.
 fn literal(path: &Path) -> PathBuf {
     path.canonicalize().expect("it is there")
@@ -315,20 +324,12 @@ fn a_file_in_the_folder_that_somebody_holds() {
     let wanted = Arc::new(());
     let still = Arc::downgrade(&wanted);
 
-    let until = |is_true: &dyn Fn() -> bool| {
-        let start = Instant::now();
-        while !is_true() {
-            assert!(start.elapsed() < windows::HELD, "it does not come");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
-
     // The marker goes right before the first try.
     let (tree, held) = start();
     let marker = tree.path.join(".deskweave-partial");
     std::thread::scope(|scope| {
         let finish = scope.spawn(|| tree.finish(&still));
-        until(&|| !marker.exists());
+        until(|| !marker.exists());
         assert!(!t.at("in/x").exists());
         drop(held);
         let got = finish.join().expect("no panic").expect("it waits for that");
@@ -343,9 +344,9 @@ fn a_file_in_the_folder_that_somebody_holds() {
         let wanted = Arc::new(());
         let still = Arc::downgrade(&wanted);
         let finish = scope.spawn(move || tree.finish(&still));
-        until(&|| !marker.exists());
+        until(|| !marker.exists());
         drop(wanted);
-        until(&|| marker.exists()); // it has given up
+        until(|| marker.exists()); // it has given up
         drop(held);
         let e = finish.join().expect("no panic").expect_err("cancelled");
         assert_eq!(e.to_string(), "cancelled");
@@ -381,9 +382,7 @@ fn a_disk_that_deletes_later() {
     std::thread::scope(|scope| {
         scope.spawn(|| {
             // The marker goes right before the folder.
-            while hidden.join(".deskweave-partial").exists() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            until(|| !hidden.join(".deskweave-partial").exists());
             let e = Dir::of(&folder).and_then(|dir| dir.file(c"a"));
             assert!(has_gone(&e.expect_err("it is being deleted")));
             drop(read);
