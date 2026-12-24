@@ -744,10 +744,9 @@ mod tests {
                 .map(|list| identity.body_string_list(list));
             assert_eq!(incoming, [packet::TYPE_PING]);
             let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
-            let files = match (cfg!(feature = "files"), cfg!(windows)) {
-                (false, _) => &files[..0],
-                (true, true) => &files[..1], // plan 19f2
-                (true, false) => &files[..],
+            let files = match cfg!(feature = "files") {
+                false => &files[..0],
+                true => &files[..],
             };
             assert_eq!(outgoing, [&[packet::TYPE_PING], files].concat());
 
