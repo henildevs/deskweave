@@ -190,8 +190,10 @@ impl KvmManager {
             peer.is_some_and(|peer| peer.takes_enter)
         };
         let free = self.sending.driving.is_none() && self.sending.driven.is_none();
-        let open = placed.iter().copied().filter(connected);
-        let open: Vec<Edge> = open.filter(|_| free).collect();
+        let open: Vec<Edge> = placed.iter().copied().filter(connected).collect();
+        let hand = open.iter().copied().chain(self.sending.back);
+        let hand = hand.filter(|_| self.sending.driven.is_some()).collect();
+        let open: Vec<Edge> = open.into_iter().filter(|_| free).collect();
         let may_drag = |edge: &Edge| {
             let device = self.sending.neighbour(*edge);
             device.is_some_and(|device| self.sending.config.drags.contains(device))
@@ -203,6 +205,7 @@ impl KvmManager {
             placed,
             back: self.sending.back,
             driven: self.sending.driven.is_some(),
+            hand,
         };
         #[cfg(feature = "drag")]
         if watch != self.sending.watch {
@@ -305,6 +308,11 @@ impl KvmManager {
                     self.on_push(edge, outward, position, held, now).await;
                 }
             }
+            Captured::HandPush {
+                edge,
+                outward,
+                held,
+            } => self.on_hand_push(edge, outward, held, now).await,
             Captured::AtBackEdge => {
                 if let Some(driven) = &mut self.sending.driven {
                     driven.from_edge = Some(0.0);
@@ -451,11 +459,38 @@ impl KvmManager {
         match self.sending.crossing.motion(edge, outward, held, now) {
             Step::Pushing => {}
             Step::Idle => self.sending.capture.let_go().await,
+            Step::Cross => self.cross(edge, position, held, now).await,
+        }
+    }
+
+    async fn cross(&mut self, edge: Edge, position: Option<f64>, held: Held, now: Instant) {
+        if let Err(e) = self.drive(edge, position, held, None, now).await {
+            let device = self.sending.neighbour(edge).cloned();
+            self.say_why(device.as_deref(), &e);
+            self.sending.capture.let_go().await;
+        }
+    }
+
+    /// The same as [`Self::on_push`] while another computer drives this one: ends that, and goes over if
+    /// it may.
+    async fn on_hand_push(&mut self, edge: Edge, outward: f64, mut held: Held, now: Instant) {
+        let Some(driven) = &self.sending.driven else {
+            return self.on_push(edge, outward, None, held, now).await;
+        };
+        held.scroll_lock = driven.locked;
+        // A key or a button of the other computer must reach its release at home.
+        let peer = self.peers.get(&driven.device);
+        let is_held = peer.is_some_and(|peer| peer.receiver.has_pressed());
+        held.button |= is_held;
+        match self.sending.crossing.motion(edge, outward, held, now) {
+            Step::Pushing => {}
+            Step::Idle => self.sending.capture.let_go().await,
             Step::Cross => {
-                if let Err(e) = self.drive(edge, position, held, None, now).await {
-                    let device = self.sending.neighbour(edge).cloned();
-                    self.say_why(device.as_deref(), &e);
-                    self.sending.capture.let_go().await;
+                self.take_back("the mouse here was pushed against the edge", now)
+                    .await;
+                match self.sending.watch.open.contains(&edge) {
+                    true => self.cross(edge, None, held, now).await,
+                    false => self.sending.capture.let_go().await,
                 }
             }
         }
@@ -934,6 +969,9 @@ impl KvmManager {
     /// The motion that this computer just injected. Moving away from the edge ends the arrival
     /// guard, and on Wayland and macOS this is also the only motion there is to see at the edge.
     pub(super) async fn on_injected(&mut self, ops: &[InjectOp], now: Instant) {
+        if !ops.is_empty() {
+            self.sending.capture.injected().await;
+        }
         let mut asked = None;
         for op in ops {
             let InjectOp::Move { dx, dy } = *op else {
@@ -1923,6 +1961,159 @@ mod tests {
         moves(&mut h, -50.0).await;
         assert_eq!(h.state(), "home");
         assert_eq!(h.rig.sent(), [("return".to_owned(), json!({"route": 1}))]);
+    }
+
+    impl Home {
+        /// The same on Wayland, where the peer has let the key go again, and is at `edge`, too.
+        async fn driven_from(edge: &str) -> Self {
+            let mut h = Self::driven().await;
+            h.rig.mgr.apply_config(settings(edge)).await;
+            h.peer_key(2, false).await;
+            h.rig.rec.take();
+            h
+        }
+
+        async fn peer_key(&mut self, seq: u32, pressed: bool) {
+            let press = json!({"seq": seq, "moveSeq": 0, "fence": [0, 0],
+                "key": {"code": 30, "pressed": pressed}});
+            let events = json!({"route": 1, "events": [press]});
+            self.rig.packet(packet::TYPE_KVM_EVENTS, events).await;
+        }
+
+        async fn hand_pushes(&mut self, edge: Edge, held: Held) {
+            self.now += Duration::from_secs(1);
+            for _ in 0..4 {
+                let outward = 50.0;
+                self.captured(Captured::HandPush {
+                    edge,
+                    outward,
+                    held,
+                })
+                .await;
+                self.now += Duration::from_millis(50);
+            }
+        }
+    }
+
+    // Issue 119.
+    #[tokio::test]
+    async fn on_wayland_a_hand_here_leads_the_pointer_away() {
+        let free = Held::default();
+        // To the computer that drives this one, or to any other.
+        for (edge, name) in [(Edge::Left, "left"), (Edge::Right, "right")] {
+            let mut h = Home::driven_from(name).await;
+            let hand = h.capture.watched.borrow().hand.clone();
+            assert!(hand.contains(&edge) && hand.contains(&Edge::Left));
+            h.hand_pushes(edge, free).await;
+            assert_eq!(
+                (h.state().as_str(), h.capture.take()),
+                ("driving", vec!["start".to_owned()])
+            );
+            assert_eq!(
+                h.sent_types(),
+                ["return", "enter"],
+                "in this order, or it is ignored there"
+            );
+            assert_eq!(h.capture.watched.borrow().hand, []);
+        }
+
+        // It may not go there: nobody is placed there, or that computer does not allow it.
+        for (name, allows) in [("right", true), ("left", false)] {
+            let mut h = Home::driven_from(name).await;
+            if !allows {
+                h.rig.link_with(PEER, None, false).await;
+                h.rig.hold_key(1).await;
+                h.peer_key(2, false).await;
+                h.capture.take();
+                h.rig.sent();
+            }
+            h.hand_pushes(Edge::Left, free).await;
+            let ended = ("home", vec!["return".to_owned()]);
+            assert_eq!((h.state().as_str(), h.sent_types()), ended, "{name}");
+            assert_eq!(h.capture.take(), ["let go"], "{name}");
+            // And its mouse does not come back at once.
+            let enter = json!({"route": 2, "edge": "left", "position": 0.5});
+            h.rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+            assert_eq!((h.state().as_str(), h.sent_types()), ended, "{name}");
+        }
+
+        // The input cannot be taken: the pointer is at home, and free.
+        let mut h = Home::driven_from("left").await;
+        *h.capture.refuses.borrow_mut() = Some("busy".into());
+        h.hand_pushes(Edge::Left, free).await;
+        assert_eq!(
+            (h.state().as_str(), h.sent_types()),
+            ("home", vec!["return".to_owned()])
+        );
+        assert_eq!(h.capture.take(), ["let go"]);
+    }
+
+    #[tokio::test]
+    async fn a_hand_here_needs_the_same_push_as_at_home() {
+        let free = Held::default();
+        let button = Held {
+            button: true,
+            ..free
+        };
+        let mut h = Home::driven_from("left").await;
+        h.hand_pushes(Edge::Left, button).await;
+        assert_eq!(
+            (h.state().as_str(), h.capture.take()),
+            ("driven", vec!["let go".to_owned(); 4])
+        );
+
+        // Scroll Lock over there.
+        let lock = |on| json!({"route": 1, "on": on});
+        h.rig.packet(packet::TYPE_KVM_LOCK, lock(true)).await;
+        h.hand_pushes(Edge::Left, free).await;
+        assert_eq!(h.state(), "driven");
+        h.rig.packet(packet::TYPE_KVM_LOCK, lock(false)).await;
+
+        // Its key goes to the program here, and must be let go there, too.
+        h.peer_key(3, true).await;
+        h.capture.take();
+        h.hand_pushes(Edge::Left, free).await;
+        assert_eq!(
+            (h.state().as_str(), h.capture.take()),
+            ("driven", vec!["let go".to_owned(); 4])
+        );
+        h.peer_key(4, false).await;
+        assert_eq!(
+            h.capture.injected.get(),
+            4,
+            "each time, so that nothing gets lost"
+        );
+        h.rig.sent();
+
+        // Not far enough, too soon, and with a pause.
+        h.now += Duration::from_secs(1);
+        for (outward, pause) in [(50.0, 700), (50.0, 10), (50.0, 0)] {
+            let (edge, held) = (Edge::Left, free);
+            h.captured(Captured::HandPush {
+                edge,
+                outward,
+                held,
+            })
+            .await;
+            assert_eq!(h.state(), "driven");
+            h.now += Duration::from_millis(pause);
+        }
+        assert_eq!(
+            h.capture.take(),
+            Vec::<String>::new(),
+            "it is held meanwhile"
+        );
+
+        // The other computer leaves in the middle: the same push goes on.
+        h.rig
+            .packet(packet::TYPE_KVM_LEAVE, json!({"route": 1}))
+            .await;
+        assert_eq!(h.state(), "home");
+        h.hand_pushes(Edge::Left, free).await;
+        assert_eq!(
+            (h.state().as_str(), h.sent_types()),
+            ("driving", vec!["enter".to_owned()])
+        );
     }
 
     // Capture.swift checkReturn(), called by InjectRelative.swift with the place after the motion.

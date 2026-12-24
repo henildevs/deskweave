@@ -315,6 +315,13 @@ The first time after each start, a pop-up on Linux says where the pointer is and
 
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
 
+While another computer controls this one, its own mouse still works. On X11, Windows and a Mac, using it ends
+the control at once. On Wayland, Weave sees that mouse only at an edge that leads to a computer: push it
+there as always. That ends the control, and the pointer goes over. If `control` is not allowed for the
+computer there, only the control ends. Such a push does not count while the other computer holds a
+key or a button, or within a quarter of a second after its mouse or keyboard was used. Files that you drag
+stay here then. This was tried on GNOME and sway. KDE goes the same way, but it was not tried there.
+
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the
 desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:
 when the first device gets it, and when Weave starts.

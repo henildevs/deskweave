@@ -23,6 +23,12 @@ pub enum Captured {
         position: Option<f64>,
         held: Held,
     },
+    /// While driven (Wayland): the same for a hand here, and not for what the other computer sends.
+    HandPush {
+        edge: Edge,
+        outward: f64,
+        held: Held,
+    },
     /// While driving: the input to send. While driven (X11): what a local device does.
     Motion {
         dx: f64,
@@ -65,6 +71,8 @@ pub struct Watch {
     /// The edge that leads back to the computer that drives this one, or did last.
     pub back: Option<Edge>,
     pub driven: bool,
+    /// Meanwhile: where a hand here can end that, on Wayland, which shows it only at an edge.
+    pub hand: Vec<Edge>,
 }
 
 pub enum Capture {
@@ -215,6 +223,17 @@ impl Capture {
         }
     }
 
+    /// What the other computer sent was injected just now.
+    pub async fn injected(&mut self) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.injected().await,
+            #[cfg(test)]
+            Self::Recording(r) => r.injected.set(r.injected.get() + 1),
+            _ => {}
+        }
+    }
+
     /// The answer to [`Captured::MissedRelease`] if nothing can be injected.
     pub async fn cannot_repair(&mut self) {
         match self {
@@ -336,6 +355,8 @@ pub mod tests {
         pub watched: Rc<RefCell<Watch>>,
         /// Why it does not begin.
         pub refuses: Rc<RefCell<Option<Reason>>>,
+        /// So many times it was told that something was injected.
+        pub injected: Rc<std::cell::Cell<u32>>,
         #[cfg(feature = "drag")]
         pub system: Rc<RefCell<Option<std::sync::Arc<dyn super::super::carry::System>>>>,
         #[cfg(feature = "drag")]

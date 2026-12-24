@@ -280,9 +280,24 @@ Hotkeys are handled only while driving, and never forwarded:
 - **Local input takes control back.** Real local input on the driven computer releases
   everything and sends `return` (TwinDesk `kvm.js`). Sources of local input:
   - X11: XI raw events from a device other than the XTest one.
-  - Wayland: input outside our virtual devices is not visible to us. Documented limitation.
+  - Wayland: input outside our virtual devices is visible only at an edge: see below.
 - **Emergency on the driven side.** If the X11 driven side sees the chord on a real device, it
   releases and sends `return`.
+
+### A hand at a driven computer (Wayland)
+
+Added later (issue 119). While driven, `Begin` gave the input back at once, so the mouse of this computer never got out.
+
+- **Tried first**, on GNOME 46.0, 48 and 50.1: after `Begin` the portal gives us the motion of a hand and our own, one by one, in the
+  order in which they were made, and with nothing that says which is which. The time in them is GNOME's for both. Our own came back within
+  1 ms, and within 44 ms with twice as many busy programs as processors.
+- **So we tell them apart by the clock.** Within 250 ms after the last thing that we injected, `Begin` is taken for our own, and gives the input
+  back at once, as before. Later it is a hand. Then the input stays with us, and its motion goes through the same `crossing` as at home.
+- As soon as anything is injected, the input goes back, so what the other computer sends is not lost in a push here, and its own motion
+  never counts twice. Nothing counts either while that computer holds a key or a button: home has to see the release.
+- When it crosses, the session ends first (`return`), and only then `enter` goes out, if the edge leads to a computer that may be
+  controlled. Both packets are old, so the other computer needs no new version. For a second it cannot come in again.
+- A window or a file in the hand stays here, as the desktop is asked the same as at home. Files do not cross then.
 
 ## Feature switch
 
@@ -382,7 +397,7 @@ right of A:
 - [ ] `docs/architecture.md` lists the limitations:
   - Wayland: the return position;
   - Wayland: held keys after `release()`;
-  - Wayland: local input on the driven side is not seen;
+  - Wayland: local input on the driven side is seen only at an edge;
   - Wayland: a receiver ignores the entry position, because 04a does not warp on Wayland;
   - X11: absolute pointers never cross;
   - X11: the screen cannot lock while driving.
