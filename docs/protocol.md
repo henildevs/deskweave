@@ -181,6 +181,8 @@ Sent on each local clipboard change to the devices that may use `clipboard`.
 #### `kdeconnect.clipboard.connect`
 
 Sent once per newly connected or newly paired capable peer that may use `clipboard`, if a last text is set.
+Not if an image was sent or received after that text and the peer takes images (`clipboard-images`): the older text could
+replace the image there. The image itself is not sent again.
 (Note: the upstream KDE Connect `protocol.md` example mistakenly writes `"type": "kdeconnect.clipboard"`;
 the real packet type on the wire is `kdeconnect.clipboard.connect`.)
 
@@ -205,17 +207,22 @@ Deskweave rules for images:
 - Text wins when a clipboard offers both text and image targets.
 - PNG bytes are passed through unchanged; on macOS, `public.tiff` is converted to PNG via AppKit `NSBitmapImageRep` when no `public.png` or string type is present.
 - Incoming payloads must start with the 8-byte PNG signature `89 50 4E 47 0D 0A 1A 0A`.
-- Loop prevention tracks the SHA-256 of the last image sent or received alongside the text guard.
+- Loop prevention tracks the SHA-256 of the last image sent or received. It counts only until the next text.
 - A clipboard manager may take over a copied image and offer the same picture with other bytes. So a
   copied image is sent 300 ms after it appeared (on Linux), and only the newest one. An image as wide and high
   as the one that a device sent less than 2 s ago is not sent back.
+- An image that is still being fetched when a text comes from a device, something copied here is sent, or another image is
+  offered, is dropped: what is newer stays.
 - From a device that may not use `clipboard-images`, `kdeconnect.clipboard.file` packets are ignored
   without fetching. On the sender, `deskweave clipboard` says after 30 s that the image was not
   fetched.
 
 #### Concealed items and loop prevention
 
-- Deskweave remembers the last text sent or received; a local change equal to it is not sent (preventing echo loops).
+- Deskweave remembers the last text sent or received; a local change equal to it is not sent (preventing echo loops),
+  and an incoming one is not applied. After an image the same text counts as new, except in `kdeconnect.clipboard.connect`
+  (Weave 0.1.0 sends its last text there also after an image), and except for a local change less than 2 s after a device
+  sent that text, if nothing else was copied here since: this is our own write, reported late.
 - Empty text is not sent.
 - Concealed items are skipped by default (`"clipboard": {"sendConcealed": false, "maxImageMB": 10}` in `config.json`):
   - Linux (X11 and Wayland): `x-kde-passwordManagerHint` with value `secret`.
