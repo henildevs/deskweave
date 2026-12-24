@@ -3,7 +3,7 @@
 //! Sending files, folders and links to a paired device.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -127,12 +127,15 @@ impl Files {
             let msg = format!("more than {MAX_FILES} files at once");
             return Err(bad_args(msg, Some("too_many")));
         }
-        if !paths.iter().all(|path| path.starts_with('/')) {
+        if !paths.iter().all(|path| Path::new(path).is_absolute()) {
             return Err(bad_args("every path must be absolute".to_owned(), None));
         }
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         let no_folders = self.target(device, packet::TYPE_FOLDER).is_err();
-        let no_folders = no_folders.then(|| self.shown_name(device));
+        let no_folders = no_folders.then(|| match cfg!(windows) {
+            true => concat!(deskweave_core::name!(), " on Windows").to_owned(), // until plan 19f2
+            false => self.shown_name(device),
+        });
         let check = move || {
             let checked = disk::check_files(paths, no_folders.as_deref())?;
             if let Some(first) = checked.0.first().filter(|_| opens_first) {

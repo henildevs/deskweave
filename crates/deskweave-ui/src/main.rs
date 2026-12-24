@@ -1224,9 +1224,6 @@ impl Desk {
         if known.paused || known.away {
             return;
         }
-        if cfg!(windows) {
-            return self.say(w::gets_none("")); // until 19f
-        }
         let Some(device) = known.device(&to) else {
             let is_alone = known.devices.is_empty();
             return self.say(if is_alone { w::NOBODY } else { w::DROP_ON }.into());
@@ -1284,7 +1281,7 @@ impl Desk {
         // `'photos/secret': Permission denied`. In a folder it can be anything.
         let name = said
             .strip_prefix('\'')
-            .and_then(|said| said.rsplit_once('\''));
+            .and_then(|said| said.rsplit_once("': ")); // Windows' own words can have a `'`, too
         match (why, name) {
             ("cannot_read", Some((name, _))) => {
                 let text = w::why(why).map_or("", |why| why.1);
@@ -2931,23 +2928,12 @@ mod tests {
             (desk.tried.len(), said.unwrap_or_default(), desk.open)
         };
         let (map, side) = (Open::Map, Open::Device("b".into()));
-        if cfg!(windows) {
-            let away = |device: &mut Value| device["connected"] = json!(false);
-            for (change, to) in [
-                (&takes as &dyn Fn(&mut Value), "b"),
-                (&takes, ""),
-                (&away, "b"),
-            ] {
-                let expected = (0, w::gets_none(""), map.clone());
-                assert!(give(new(change), to, file()) == expected);
-            }
-            return;
-        }
         let sent = (1, String::new(), map.clone());
         assert!(give(new(&|_| ()), "b", file()) == sent);
         assert!(give(new(&takes), "b", folder()) == sent);
         let (no, said, _) = give(new(&|_| ()), "b", folder());
-        assert_eq!((no, said.contains("cannot take folders")), (0, true));
+        let why = w::why("is_folder").expect("words").0;
+        assert_eq!((no, said.contains(why)), (0, true));
         let no = |said: &str, open: &Open| (0, said.to_owned(), open.clone());
         assert!(give(new(&takes), "", file()) == no(w::DROP_ON, &map));
         assert!(give(new(&takes), "b", vec![]) == no(w::NO_FILES, &map));
@@ -3405,7 +3391,16 @@ mod tests {
             (
                 "is_folder",
                 "'photos' is a folder, and Phone cannot take folders",
-                "This device cannot take folders. Choose the files in it.",
+                if cfg!(windows) {
+                    "Folders cannot be sent from Windows yet. Choose the files in it."
+                } else {
+                    "This device cannot take folders. Choose the files in it."
+                },
+            ),
+            (
+                "cannot_read",
+                "'a.txt': Le chemin d'accès est introuvable.",
+                "a.txt cannot be read. Is it ",
             ),
             ("cannot_read", "something", "A file cannot be read. Is it "),
             (

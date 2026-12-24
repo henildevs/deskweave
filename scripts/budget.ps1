@@ -24,7 +24,6 @@ foreach ($file in $programs + $command) {
 $folder = Join-Path ([IO.Path]::GetTempPath()) "dwb-$PID"
 if (Test-Path $folder) { Remove-Item -Recurse -Force $folder } # of a run that failed
 $folder = (New-Item -ItemType Directory $folder).FullName
-foreach ($name in 'RUNTIME', 'CONFIG', 'DATA') { Set-Item "env:DESKWEAVE_${name}_DIR" "$folder\$name" }
 $env:DESKWEAVE_DISCOVERY_TARGETS = ''
 
 # In a folder where somebody has put wrong libraries: bound to one of them it does not start.
@@ -32,69 +31,108 @@ Copy-Item ($programs + $command) $folder
 $wrong | ForEach-Object { Copy-Item "$env:SystemRoot\System32\version.dll" "$folder\$_" }
 $program = "$folder\$(Split-Path -Leaf $programs[0])"
 $command = "$folder\deskweave.exe"
-# Windows' own libraries for the icon cost memory, but only with the icon on: that is the first run.
-$rows = foreach ($icon in $Window ? @('on') : @('on', 'off')) {
+
+# Each daemon has its own folders. The one that is used also gets the commands.
+function Use-Daemon($name) {
+    foreach ($part in 'RUNTIME', 'CONFIG', 'DATA') { Set-Item "env:DESKWEAVE_${part}_DIR" "$folder\$name\$part" }
+}
+function Wait-Answer($text, $question) {
+    foreach ($try in 1..100) {
+        $answer = & $command $question 2>&1 | Out-String
+        if (!$LASTEXITCODE -and $answer -match $text) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "'$question' does not say '$text': $answer"
+}
+$processes = [ordered]@{}
+function Start-Program($name, $port) {
+    Use-Daemon $name
+    $env:DESKWEAVE_UDP_PORT, $env:DESKWEAVE_MDNS_PORT = $port, ($port + 1)
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $process = Start-Process $program -PassThru
+    $process = $processes[$name] = Start-Process $program -PassThru
     $null = $process.Handle # else Windows forgets the exit code
-    try {
-        while ($Window -and !$process.MainWindowHandle) {
-            if ($clock.Elapsed.TotalSeconds -gt 20) { throw 'no window' }
-            Start-Sleep -Milliseconds 10
-            $process.Refresh()
-        }
-        $start = $clock.ElapsedMilliseconds
-        foreach ($try in 1..100) {
-            & $command status *> $null
-            if (!$LASTEXITCODE) { break }
-            Start-Sleep -Milliseconds 100
-        }
-        if ($LASTEXITCODE) { throw 'the daemon does not answer' }
-        Start-Sleep 10
-        # Windows counts this time in ticks of 16 ms: wake-ups shorter than that can be missed.
+    while ($Window -and !$process.MainWindowHandle) {
+        if ($clock.Elapsed.TotalSeconds -gt 20) { throw 'no window' }
+        Start-Sleep -Milliseconds 10
         $process.Refresh()
-        $before = $process.TotalProcessorTime.TotalMilliseconds
-        if ($icon -eq 'on') { Start-Sleep 30 }
+    }
+    $clock.ElapsedMilliseconds
+    Wait-Answer '' 'status'
+}
+try {
+    $start = Start-Program idle 17160
+    if (!$Window) {
+        # Windows' own libraries for the icon cost memory, but only with the icon on: that is the first one.
+        foreach ($name in 'off', 'files') {
+            $config = (New-Item -ItemType Directory "$folder\$name\CONFIG").FullName
+            '{ "icon": false }' | Set-Content "$config\config.json"
+        }
+        $null = Start-Program off 17180
+        # The last one may receive files from the first one, which never connects. Without such a device it would
+        # not look for the Downloads folder, and be as light as the first one.
+        $id = [regex]::Match((Get-Content -Raw "$folder\idle\DATA\deskweaved.log"), 'ready .* device=(\S+)').Groups[1].Value
+        $trusted = (New-Item -ItemType Directory "$folder\files\DATA\trusted").FullName
+        @{
+            deviceId = $id; deviceName = 'Away'; deviceType = 'laptop'; protocolVersion = 8; pairedAt = 1
+            certificate = [IO.File]::ReadAllText("$folder\idle\DATA\identity\cert.pem"); allow = @('files-receive', 'files-send')
+        } | ConvertTo-Json | Set-Content "$trusted\$id.json"
+        $null = Start-Program files 17170
+        Wait-Answer 'receive: on' 'files'
+    }
+    Start-Sleep 10
+    # Windows counts this time in ticks of 16 ms: wake-ups shorter than that can be missed.
+    $before = @{}
+    foreach ($name in $processes.Keys) {
+        $processes[$name].Refresh()
+        $before[$name] = $processes[$name].TotalProcessorTime.TotalMilliseconds
+    }
+    Start-Sleep 30
+    $rows = $Window ? @(
+        @('`deskweave-ui` file size', (Get-Item $program).Length, 6291456, 'bytes'),
+        @('Window: time to start, with the daemon', $start, 250, 'ms')
+    ) : @(
+        @('`deskweaved` file size', (Get-Item $daemon).Length, 2293760, 'bytes'),
+        @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes')
+    )
+    foreach ($name in $processes.Keys) {
+        $process = $processes[$name]
         $process.Refresh()
+        # Downloads is known to a part of Windows (shell32) that takes memory of its own.
+        $when, $cpu, $total, $own = 'idle', 20, 13312, 2432
+        if ($name -eq 'off') { $when, $cpu, $total, $own = 'icon off', 20, 10240, 2048 }
+        if ($name -eq 'files') { $when, $cpu, $total, $own = 'files for a device that is away', 20, 12928, 2304 }
+        if ($Window) { $when, $cpu, $total, $own = 'window', 35, 27648, 7680 }
         $names = $process.Modules.ModuleName
         $late = @($names -match '^(user32|shell32|imm32)\.dll$').Count
-        if (!$Window -and $late -ne @{ on = 3; off = 0 }[$icon]) { throw "with the icon ${icon}: $names" }
-        $process.Modules.FileName | Where-Object { $_ -like "*\dwb-$PID\*.dll" } | ForEach-Object { throw "loaded: $_" }
+        $expected = @{ idle = 3; off = 0 }[$name]
+        if (!$Window -and $null -ne $expected -and $late -ne $expected) { throw "${name}: $names" }
         # The threads are not counted: Windows adds some of its own, and takes them away again.
+        $rows += @(
+            @("CPU time over 30 s, $when", ($process.TotalProcessorTime.TotalMilliseconds - $before[$name]), $cpu, 'ms'),
+            @("Total memory (working set), $when", ($process.WorkingSet64 / 1KB), $total, 'KiB'),
+            @("Own memory (private), $when", ($process.PrivateMemorySize64 / 1KB), $own, 'KiB')
+        )
+        $process.Modules.FileName | Where-Object { $_ -like "*\dwb-$PID\*.dll" } | ForEach-Object { throw "loaded: $_" }
         if ($Window) {
-            , @('`deskweave-ui` file size', (Get-Item $program).Length, 6291456, 'bytes')
-            , @('Window: time to start, with the daemon', $start, 250, 'ms')
-            , @('Window: CPU time over 30 s, at rest', ($process.TotalProcessorTime.TotalMilliseconds - $before), 35, 'ms')
-            , @('Window: total memory (working set)', ($process.WorkingSet64 / 1KB), 27648, 'KiB')
-            , @('Window: own memory (private)', ($process.PrivateMemorySize64 / 1KB), 7680, 'KiB')
             $null = $process.CloseMainWindow()
             if (!$process.WaitForExit(5000)) { throw 'the window does not close' }
-        } elseif ($icon -eq 'on') {
-            , @('`deskweaved` file size', (Get-Item $daemon).Length, 2162688, 'bytes')
-            , @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes')
-            , @('CPU time over 30 s, idle', ($process.TotalProcessorTime.TotalMilliseconds - $before), 20, 'ms')
-            , @('Total memory (working set), idle', ($process.WorkingSet64 / 1KB), 13312, 'KiB')
-            , @('Own memory (private), idle', ($process.PrivateMemorySize64 / 1KB), 2432, 'KiB')
-            & $command feature off icon | Out-Null
-        } else {
-            , @('Total memory, icon off', ($process.WorkingSet64 / 1KB), 10240, 'KiB')
-            , @('Own memory, icon off', ($process.PrivateMemorySize64 / 1KB), 2048, 'KiB')
         }
-        & $command stop | Out-Null
+        Use-Daemon $name
+        & $command stop
         if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'it does not end as it should' }
         $end = [Diagnostics.Stopwatch]::StartNew()
-        while (Get-Process deskweaved -ErrorAction Ignore) {
+        while ($Window -and (Get-Process deskweaved -ErrorAction Ignore)) {
             if ($end.Elapsed.TotalSeconds -gt 5) { throw 'the daemon stays' }
             Start-Sleep -Milliseconds 50
         }
-        $log = Get-Content -Raw "$folder\DATA\deskweaved.log"
+        $log = Get-Content -Raw "$folder\$name\DATA\deskweaved.log"
         if ($log -notmatch 'ready socket=' -or $log -notmatch 'stopped') { throw 'the daemon wrote no log' }
-    } catch {
-        Get-Content "$folder\DATA\deskweaved.log" -ErrorAction Ignore | Out-Host
-        throw
-    } finally {
-        if (!$process.HasExited) { $process.Kill() }
     }
+} catch {
+    Get-Content "$folder\*\DATA\deskweaved.log" -ErrorAction Ignore
+    throw
+} finally {
+    $processes.Values | Where-Object { !$_.HasExited } | ForEach-Object { $_.Kill() }
 }
 Remove-Item -Recurse -Force $folder
 
@@ -108,5 +146,5 @@ foreach ($row in $rows) {
     $table += "| $what | $measured $unit | <= $limit $unit | $status |"
 }
 $table
-if ($env:GITHUB_STEP_SUMMARY) { @("## Budget: Windows$($Window ? ', window' : '')", '') + $table + '' | Add-Content $env:GITHUB_STEP_SUMMARY }
+if ($env:GITHUB_STEP_SUMMARY) { @('## Budget: Windows', '') + $table + '' | Add-Content $env:GITHUB_STEP_SUMMARY }
 if ($over) { exit 1 }

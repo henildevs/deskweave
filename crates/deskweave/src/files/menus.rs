@@ -71,6 +71,10 @@ impl Menus {
 }
 
 fn write_all(program: &str, devices: &[(String, String)]) -> io::Result<()> {
+    // A test in this library runs with the home folder of whoever started it. `sync` has tests of its own.
+    if cfg!(test) {
+        return Ok(());
+    }
     let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty());
     let folder = |name, default| {
         let folder = variable(name)

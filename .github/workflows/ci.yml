@@ -26,7 +26,7 @@ env:
   CARGO_HTTP_TIMEOUT: 10
   CARGO_NET_RETRY: 10
   # What works on Windows so far. scripts/ci_plan.py knows which files the others need.
-  WINDOWS_FEATURES: mdns,notifications,icon
+  WINDOWS_FEATURES: mdns,notifications,icon,files
 
 jobs:
   # Which jobs have something new to check? See scripts/ci_plan.py. The last step of each job notes
