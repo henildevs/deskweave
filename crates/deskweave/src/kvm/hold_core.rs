@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Derived from TwinDesk (GPL-3.0-only) @ 1004343: mac-helper/Sources/macshare-helper/Capture.swift
 
 //! The rules while the mouse and the keyboard of this computer belong to another one: what goes there,
 //! what the programs here get nevertheless, what is held back afterwards, and when all of it comes home
@@ -22,8 +23,7 @@ pub const RELEASE_WAIT: Duration = Duration::from_secs(3);
 /// A key or a button. The part of the system gives each a number of its own.
 pub type Thing = u32;
 
-/// What somebody did.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What somebody did. Without `Debug`: a key must not get into the log by accident.
 pub enum Did {
     /// To the right and down.
     Move(i64, i64),
