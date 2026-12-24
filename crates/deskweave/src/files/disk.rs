@@ -494,14 +494,26 @@ impl Source {
 
 /// Reads until the buffer is full or nothing of `left` is left. Exactly what was announced is sent: a
 /// longer file is cut, and a shorter one is an error.
-/// Only whole blocks until the last one: with others, Windows fails to fetch a file that is only in a cloud drive.
+/// Whole blocks until the last one, and on Windows also into whole blocks of the buffer: otherwise it often fails
+/// to fetch a file that is only in a cloud drive.
 fn read_exactly(file: &File, left: &mut u64, buffer: &mut Vec<u8>) -> io::Result<u64> {
-    let room = (buffer.capacity() - buffer.len()) as u64;
+    let end = buffer.len();
+    let start = if cfg!(windows) {
+        end.next_multiple_of(4096)
+    } else {
+        end
+    };
+    let room = buffer.capacity().saturating_sub(start) as u64;
     let wanted = if room < *left { room & !4095 } else { *left };
+    if wanted == 0 {
+        return Ok(0);
+    }
+    buffer.resize(start, 0);
     let len = file.take(wanted).read_to_end(buffer)? as u64;
     if len < wanted {
         return Err(io::Error::other("it became shorter while it was sent"));
     }
+    buffer.drain(end..start);
     *left -= len;
     Ok(len)
 }

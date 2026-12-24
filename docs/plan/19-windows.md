@@ -404,7 +404,7 @@ All three programs say in their manifest that they know each screen's scale. The
 - **Links in a folder that is sent** (symbolic links, junctions, everything that [stands for something else](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-point-tags), sockets) are left out and counted, as on Linux: "3 items were not sent". So
   are names that are no proper text.
 - **Files of a cloud drive that are not on this computer** (OneDrive and others) are reparse points, too, but do not stand for something else, and their tag says so. They are sent: reading
-  [brings them here](https://learn.microsoft.com/en-us/windows/win32/cfapi/build-a-cloud-file-sync-engine), as copying them does. They have to be read in whole blocks of 4096 bytes: with other sizes, Windows failed nearly every time (error 327 or 23, R16), and the names between the files of a folder make others. Counting the folder downloads nothing. If the program of the drive does not run or has no network, the transfer ends and names the
+  [brings them here](https://learn.microsoft.com/en-us/windows/win32/cfapi/build-a-cloud-file-sync-engine), as copying them does. They have to be read in whole blocks of 4096 bytes, and into memory that begins at such a block of our buffer. Otherwise Windows failed in up to 95 of 100 reads (error 327, 23 or 1, R16 and R17), and a second try worked. The names between the files of a folder make both uneven, so the content is read at the next block and then moved. Counting the folder downloads nothing. If the program of the drive does not run or has no network, the transfer ends and names the
   file. Tried with a small cloud drive of our own in the test, **not with OneDrive itself**. **Known limit:** if one needs longer than 30 s for its next piece, the receiver gives up.
 - **Something else holds a new file,** such as a virus scanner: the last rename and each deletion are tried for up to 5 s. "Cancel" works meanwhile, but while a file has to be deleted that somebody holds, the transfer ends up to 5 s later. What cannot be deleted stays hidden, and goes with the clean-up after a day. Some disks (FAT32, exFAT, shared
   ones) delete a file only when everybody has closed it: that is waited for, too. **The clean-up** goes 32 folders deep, as deep as we make them. What is deeper is not from us: it stays, and is not looked at again.
@@ -587,6 +587,7 @@ For 19f2, on 2026-12-24, on Windows Server 2025 and on Windows 11, ARM, with the
 | R14 | 51621182856 | folders that are held, swapped and turned into junctions; links; files of a cloud drive of our own, with its program and without; a shared disk |
 | R15 | 51621474613 | how Windows tells of a reset |
 | R16 | 51625688437 | reading files of a cloud drive in pieces of different size: 25 files each time, eight ways |
+| R17 | 51642378488 | the same with an even and an uneven place in memory: 150 files each time, eight ways |
 
 **Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds, a computer without a mouse, ports that are set aside,
 a hook that Windows itself throws out (we took it away ourselves), all of it with a real mouse and keyboard.
