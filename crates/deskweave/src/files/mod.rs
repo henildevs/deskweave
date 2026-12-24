@@ -119,6 +119,8 @@ struct Entry {
     modified: Option<SystemTime>,
     /// Only the first waiting entry with content has one.
     connection: Option<Connection>,
+    /// The connection could not be made. That the task has ended can also mean the opposite.
+    has_failed: Rc<Cell<bool>>,
 }
 
 struct Device {
@@ -800,6 +802,14 @@ impl Files {
         let is_known = state.last_offers.contains(&offer);
         if is_known && packet.body_bool("again") == Some(true) {
             debug!("files: {device} announced a file again");
+            // It still waits its turn, and the first call was in vain.
+            if let Some(device_state) = state.devices.get_mut(device)
+                && let Some(entry) = device_state.waiting.back_mut()
+                && entry.has_failed.take()
+            {
+                (entry.peer_ip, entry.connection) = (peer_ip, None);
+                self.connect_first(device, device_state);
+            }
             return;
         }
         let waiting = state.devices.get(device).map_or(0, |d| d.waiting.len());
@@ -844,6 +854,7 @@ impl Files {
             peer_ip,
             modified: modified_time(packet),
             connection: None,
+            has_failed: Rc::default(),
         };
         let device_state = state.devices.entry(device.to_owned());
         let device_state = device_state.or_insert_with(|| {
@@ -872,9 +883,12 @@ impl Files {
             return;
         };
         let (cfg, ip) = (Arc::clone(&self.ctx.client_cfg), entry.peer_ip);
+        let has_failed = Rc::clone(&entry.has_failed);
         entry.connection = Some(Task::spawn(async move {
             // The sender may answer only when the file before this one is done.
-            payload::dial(cfg, ip, port, &cert, Duration::MAX).await
+            let connection = payload::dial(cfg, ip, port, &cert, Duration::MAX).await;
+            has_failed.set(connection.is_err());
+            connection
         }));
     }
 

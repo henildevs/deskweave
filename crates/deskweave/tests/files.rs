@@ -1801,6 +1801,33 @@ fn a_file_that_could_not_be_fetched_can_come_again() {
     wait_until("the file", || computer.names() == ["a"]);
 }
 
+/// A slow disk still has the file before it when the news comes again.
+#[test]
+fn a_waiting_file_is_called_again() {
+    let computer = Computer::start(&[("DESKWEAVE_DISK_DELAY_MS", "1500")]);
+    let mut phone = computer.device(0);
+    phone.offer(1, "a", 1, false);
+    finish(phone.accept(), b"1");
+    let port = phone.port;
+    phone.port -= 4; // nobody is there
+    phone.offer(2, "b", 1, false);
+    computer
+        .daemon
+        .wait_for_log(&format!("connect to port {}", phone.port));
+    phone.listener = TcpListener::bind((Ipv4Addr::LOCALHOST, phone.port)).expect("bind");
+    phone.listener.set_nonblocking(true).expect("nonblocking");
+    phone.offer(2, "b", 1, true);
+    let second = phone.accept();
+    assert!(
+        !computer.names().contains(&"a".to_owned()),
+        "too late to see it"
+    );
+    finish(second, b"2");
+    phone.port = port;
+    wait_until("both files", || computer.names() == ["a", "b"]);
+    assert_eq!(computer.transfers().len(), 1);
+}
+
 /// The first call did not get through, or was ended here.
 #[test]
 fn a_repeated_offer_can_be_a_new_try() {
