@@ -80,6 +80,20 @@ Fits none of your devices: notifications
 | `(not built in)` | this program was built without it |
 | `(off for now)` | you turned everything off with `pause on` |
 
+## The colour of a computer
+
+Each computer has one colour, and every app shows it in that colour. So orange on this screen is the same computer as
+orange on the other one.
+
+- **To change it,** open the settings in the app **on that computer** and press a colour. The others follow at once. Nothing is
+  interrupted, also no file on its way.
+- **Crossed out** is a colour that a paired device already has.
+- **If two paired computers have the same colour,** one of them takes a free one by itself: the one whose colour nobody picked. If that does not
+  decide it, the ID does. There are six colours, so with more than six computers two may look the same.
+- **A phone, and a computer with another program or an older Weave,** cannot tell a colour. Each app gives them a free one, and you can
+  change it in the app under "Name and colour". The other computers do not learn that.
+- A colour that you chose earlier for a computer counts until that computer has this version, too.
+
 ## Everything off for now
 
 `deskweave pause on` turns everything off for all devices, also what is on its way. They stay paired

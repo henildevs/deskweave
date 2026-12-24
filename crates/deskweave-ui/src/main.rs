@@ -1060,12 +1060,6 @@ impl Desk {
         let device = entry(&self.all, &it.id);
         let nothing = together(&self.known(), &it.id).is_empty();
         let is_phone = answers::is_phone(device);
-        // So that it keeps its colour when another one is forgotten.
-        if let Some((colour, _)) = TONES.iter().find(|t| t.1 == it.tone)
-            && device["colour"].is_null()
-        {
-            self.set("device", json!({ "id": it.id, "colour": colour }));
-        }
         self.open = if nothing || is_phone {
             Open::Device(it.id)
         } else {
@@ -1494,7 +1488,11 @@ impl Desk {
             Act::Colour => {
                 let chosen = TONES.iter().find(|t| COLOURS.get(index) == Some(&t.1));
                 if let Some((colour, _)) = chosen {
-                    self.set("device", json!({ "id": id, "colour": colour }));
+                    let (what, args) = match self.open {
+                        Open::Settings => ("settings", json!({ "colour": colour })),
+                        _ => ("device", json!({ "id": id, "colour": colour })),
+                    };
+                    self.set(what, args);
                 }
             }
             Act::Place => self.put(&id, PLACES.get(index).copied().unwrap_or(Place::Nowhere)),
@@ -2231,6 +2229,13 @@ mod tests {
                 "2",
                 "device",
                 json!({ "id": "b", "colour": "sky" }),
+            ),
+            (
+                &Open::Settings,
+                Act::Colour,
+                "5",
+                "settings",
+                json!({ "colour": "slate" }),
             ),
             (
                 &Open::Settings,

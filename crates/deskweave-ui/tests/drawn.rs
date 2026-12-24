@@ -1094,7 +1094,7 @@ fn a_press_answers_only_what_was_asked() {
             ("forget", "map-5", "Forget", "ForgetNow mac"),
             ("settings", "keys", "Keys and help", "Keys "),
         ] {
-            if from == "settings" && size.1 < 640 {
+            if from == "settings" && size.1 < 790 {
                 // There this button has to be scrolled to.
                 continue;
             }
