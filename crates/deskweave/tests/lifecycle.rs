@@ -4,13 +4,18 @@ mod common;
 
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use deskweave_core::ipc::{self, ErrorCode};
+use deskweave_core::paths;
+#[cfg(windows)]
+use deskweave_core::pipe::Pipe as UnixStream;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -19,6 +24,7 @@ const CLI_BIN: &str = env!("CARGO_BIN_EXE_deskweave");
 
 struct DaemonGuard {
     child: Option<Child>,
+    #[cfg_attr(windows, expect(dead_code))] // read by tests of Unix only
     log: fs::File,
     _tmp: TempDir,
     runtime_dir: PathBuf,
@@ -28,7 +34,7 @@ impl DaemonGuard {
     fn new_temp() -> TempDir {
         tempfile::Builder::new()
             .prefix("dw")
-            .tempdir_in("/tmp")
+            .tempdir_in(common::TMP.as_path())
             .expect("create temp runtime dir")
     }
 
@@ -45,7 +51,7 @@ impl DaemonGuard {
         // so budget.sh can run in parallel. Disable mDNS in lifecycle tests via config.json.
         fs::create_dir_all(&config_dir).expect("create config dir");
         fs::write(config_dir.join("config.json"), config).expect("write config.json");
-        let log = tempfile::tempfile().expect("a file for the log");
+        let log = common::log_file(&tmp);
         let mut child = Command::new(DAEMON_BIN)
             .env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &config_dir)
@@ -81,9 +87,10 @@ impl DaemonGuard {
     }
 
     fn socket_path(&self) -> PathBuf {
-        self.runtime_dir.join("ctl.sock")
+        paths::socket_in(&self.runtime_dir)
     }
 
+    #[cfg(unix)]
     fn stderr_text(&self) -> String {
         common::whole_log(&self.log)
     }
@@ -202,6 +209,7 @@ fn stop_command_stops_daemon_and_removes_socket() {
     assert!(!sock.exists(), "ctl.sock should be removed after stop");
 }
 
+#[cfg(unix)]
 #[test]
 fn sigterm_and_sigint_stop_cleanly() {
     for sig in ["-TERM", "-INT"] {
@@ -221,6 +229,7 @@ fn sigterm_and_sigint_stop_cleanly() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn stale_regular_file_socket_is_removed() {
     let tmp = DaemonGuard::new_temp();
@@ -240,6 +249,7 @@ fn stale_regular_file_socket_is_removed() {
     assert!(out.status.success());
 }
 
+#[cfg(unix)]
 #[test]
 fn runtime_dir_and_socket_permissions() {
     let daemon = DaemonGuard::start();
@@ -357,7 +367,7 @@ fn oversized_line_gets_too_large_and_closes() {
 fn damaged_settings_are_told_and_stay() {
     let bad = "{\"deviceName\": \"Desk\",";
     let daemon = DaemonGuard::start_with(DaemonGuard::new_temp(), bad);
-    let file = daemon._tmp.path().join("config/config.json");
+    let file = daemon._tmp.path().join("config").join("config.json");
     let status = daemon.run_cli(&["status"]);
     assert!(status.status.success());
     let text = String::from_utf8_lossy(&status.stdout);
@@ -392,7 +402,7 @@ fn damaged_settings_are_told_and_stay() {
     // Whole JSON, but one value of the wrong kind.
     let odd = r#"{"mdns": "no", "files": {"receive": true, "folder": "/chosen"}}"#;
     let daemon = DaemonGuard::start_with(DaemonGuard::new_temp(), odd);
-    let file = daemon._tmp.path().join("config/config.json");
+    let file = daemon._tmp.path().join("config").join("config.json");
     refuses(&daemon, &file, odd);
 
     let whole = DaemonGuard::start();

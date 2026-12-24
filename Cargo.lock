@@ -961,6 +961,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "windows-sys 0.61.2",
  "x11rb 0.14.0",
  "x509-cert",
  "zbus",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,6 +11,8 @@ use std::time::{Duration, Instant};
 use deskweave::features::{self, PHONES, WORDS, Word};
 use deskweave::packet::sanitize_name;
 use deskweave_core::ipc::{self, ErrorCode, Request, Response};
+#[cfg(windows)]
+use deskweave_core::pipe::Pipe as UnixStream;
 use deskweave_core::{name, paths};
 use serde_json::{Map, Value, json};
 
@@ -82,6 +85,7 @@ const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 enum SendError {
     NotRunning,
+    Busy,
     BadResponse,
     TooLong,
     Io(std::io::Error),
@@ -118,6 +122,7 @@ fn send_request(
         Err(e) if e.kind() == ErrorKind::ConnectionRefused || e.kind() == ErrorKind::NotFound => {
             return Err(SendError::NotRunning);
         }
+        Err(e) if cfg!(windows) && e.kind() == ErrorKind::TimedOut => return Err(SendError::Busy),
         Err(e) => return Err(SendError::Io(e)),
     };
 
@@ -146,6 +151,10 @@ fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<
         Ok(r) => r,
         Err(SendError::NotRunning) => {
             eprintln!("deskweaved is not running");
+            return Err(ExitCode::from(1));
+        }
+        Err(SendError::Busy) => {
+            eprintln!("error: deskweaved is busy; try again");
             return Err(ExitCode::from(1));
         }
         Err(SendError::BadResponse) => {
@@ -419,6 +428,17 @@ fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
     }
 }
 
+#[cfg(not(windows))]
+fn is_gone(sock_path: &Path) -> bool {
+    !sock_path.exists()
+}
+
+/// Looking opens the pipe, and then it is busy for the next one who looks. That is not gone.
+#[cfg(windows)]
+fn is_gone(pipe: &Path) -> bool {
+    UnixStream::connect(pipe).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
 fn cmd_stop(sock_path: &Path) -> ExitCode {
     if let Err(code) = call_daemon(sock_path, "shutdown", Map::new()) {
         return code;
@@ -426,7 +446,7 @@ fn cmd_stop(sock_path: &Path) -> ExitCode {
 
     let deadline = Instant::now() + STOP_TIMEOUT;
     loop {
-        if !sock_path.exists() {
+        if is_gone(sock_path) {
             println!("stopped");
             return ExitCode::SUCCESS;
         }

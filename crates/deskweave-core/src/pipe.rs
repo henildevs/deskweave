@@ -17,12 +17,13 @@ use windows_sys::Win32::Foundation::{
     LocalFree, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_KERNEL_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
     GetAce, GetTokenInformation, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    PSECURITY_DESCRIPTOR, PSID, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+    TOKEN_USER, TokenElevationType, TokenElevationTypeFull, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OVERLAPPED, ReadFile, SECURITY_IDENTIFICATION, WriteFile,
@@ -87,26 +88,64 @@ fn owned(handle: HANDLE) -> OwnedHandle {
     unsafe { OwnedHandle::from_raw_handle(handle) }
 }
 
-/// The user who runs this program, as Windows writes it: `S-1-5-21-...`.
-pub fn user() -> io::Result<String> {
+/// What Windows knows of this program. A `TOKEN_USER` and the longest SID have 84 bytes; `u64` for the
+/// alignment. The caller owns the buffer, because an answer can hold pointers into it.
+fn about_us(what: TOKEN_INFORMATION_CLASS, buffer: &mut [u64; 16]) -> io::Result<()> {
     let mut token = null_mut();
     // SAFETY: The handle of the own process is always valid; `token` takes the new handle.
     check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) })?;
     let token = owned(token);
-    // A `TOKEN_USER` and the longest SID have 84 bytes; `u64` for the alignment.
-    let (mut buffer, mut length) = ([0u64; 16], 0);
+    let mut length = 0;
     // SAFETY: The buffer can be written, and its size is right.
     check(unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
-            TokenUser,
+            what,
             buffer.as_mut_ptr().cast(),
-            size_of_val(&buffer) as u32,
+            size_of_val(buffer) as u32,
             &raw mut length,
         )
-    })?;
-    // SAFETY: On success the buffer starts with a `TOKEN_USER`, whose SID lies in the same buffer.
+    })
+}
+
+/// Whether it runs "as administrator", while the other programs of this user do not. Where all of them
+/// are administrators, Windows has no such difference.
+pub fn is_raised() -> io::Result<bool> {
+    let mut buffer = [0; 16];
+    about_us(TokenElevationType, &mut buffer)?;
+    Ok(buffer[0] as i32 == TokenElevationTypeFull)
+}
+
+/// The user who runs this program, as Windows writes it: `S-1-5-21-...`.
+pub fn user() -> io::Result<String> {
+    let mut buffer = [0; 16];
+    about_us(TokenUser, &mut buffer)?;
+    // SAFETY: On success the buffer starts with a `TOKEN_USER`, whose SID lies in the same buffer. That
+    // stays where it is until the end.
     unsafe { sid_text((*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid) }
+}
+
+/// The owner of a file or folder, written like [`user`].
+pub fn owner(path: &Path) -> io::Result<String> {
+    let (mut sid, mut rights) = (null_mut(), null_mut());
+    // SAFETY: The name ends with a zero; `sid` points into `rights`, which `Rights` frees after its use.
+    unsafe {
+        let error = GetNamedSecurityInfoW(
+            wide(path).as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &raw mut sid,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &raw mut rights,
+        );
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        let _rights = Rights(rights);
+        sid_text(sid)
+    }
 }
 
 /// # Safety

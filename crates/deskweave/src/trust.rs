@@ -326,6 +326,7 @@ pub fn der_to_cert_pem(der: &[u8]) -> String {
 pub(crate) mod tests {
     use super::*;
     use crate::identity;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     /// A paired laptop. Its certificate is only good enough for memory.
@@ -379,17 +380,21 @@ pub(crate) mod tests {
             .expect("save");
 
         let file_path = tmp.path().join("trusted").join(format!("{id}.json"));
+        #[cfg(unix)]
         let dir_mode = fs::metadata(tmp.path().join("trusted"))
             .expect("stat dir")
             .permissions()
             .mode()
             & 0o777;
+        #[cfg(unix)]
         let file_mode = fs::metadata(&file_path)
             .expect("stat file")
             .permissions()
             .mode()
             & 0o777;
+        #[cfg(unix)]
         assert_eq!(dir_mode, 0o700);
+        #[cfg(unix)]
         assert_eq!(file_mode, 0o600);
 
         let reloaded = TrustStore::load(tmp.path()).expect("reload");

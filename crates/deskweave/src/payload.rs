@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::error::Error;
 use std::fmt;
 use std::io::ErrorKind;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +18,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, client, server};
 
 use crate::devices::LinkMsg;
 use crate::link::{self, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT};
+use crate::netif;
 use crate::packet::Packet;
 use crate::tls;
 
@@ -210,7 +211,7 @@ pub fn parse_payload_fields(
 
 fn bind_payload_listener(limits: &PayloadLimits) -> Result<(TcpListener, u16), PayloadError> {
     for port in limits.port_min..=limits.port_max {
-        match std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)) {
+        match netif::listen(port) {
             Ok(std_listener) => {
                 std_listener.set_nonblocking(true)?;
                 let listener = TcpListener::from_std(std_listener)?;

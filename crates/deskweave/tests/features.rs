@@ -4,7 +4,9 @@
 
 mod common;
 
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use common::{DaemonGuard, DaemonOptions};
@@ -401,6 +403,7 @@ fn a_policy_locks_one_half_of_kvm_and_files() {
 }
 
 #[test]
+#[cfg(unix)] // the policy of Windows is no file: windows_policy.rs
 fn a_policy_that_cannot_be_trusted_locks_everything() {
     let tmp = DaemonGuard::new_temp();
     let folder = tmp.path().join("policy");
@@ -423,6 +426,7 @@ fn a_policy_that_cannot_be_trusted_locks_everything() {
 
 /// Only a file changes: nothing is started or ended.
 #[test]
+#[cfg(unix)]
 fn starting_at_login_is_one_file_that_the_command_reads_back() {
     let daemon = DaemonGuard::start(DaemonOptions::default());
     let login = |args: &[&str]| {
@@ -481,7 +485,7 @@ fn starting_at_login_is_one_file_that_the_command_reads_back() {
 }
 
 #[test]
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn the_entry_for_the_login_goes_to_the_users_own_config_folder() {
     let tmp = DaemonGuard::new_temp();
     let own = tmp.path().join("own");

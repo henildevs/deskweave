@@ -19,6 +19,13 @@ pub struct Login {
 impl Login {
     /// `anywhere`: only for tests, whose programs can be in a temporary folder.
     pub fn new(anywhere: bool) -> Self {
+        if cfg!(windows) {
+            // Without a path there is nothing to read or to remove, and turning it on says why.
+            return Self {
+                file: Some(PathBuf::new()),
+                program: Err("starting at login does not work on Windows yet"),
+            };
+        }
         let program = std::env::current_exe().ok();
         let program = program.and_then(|path| path.into_os_string().into_string().ok());
         Self {
@@ -234,6 +241,7 @@ mod tests {
         assert!(!file.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_refusal_is_told() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -303,7 +311,7 @@ mod tests {
 
     /// From linux-autostart.js: the line is read as the specification says.
     #[test]
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     fn every_path_is_started() {
         use std::os::unix::fs::PermissionsExt;
 

@@ -753,6 +753,7 @@ fn who_was_unpaired_while_away_hears_it_at_the_next_link() {
     not_paired(&a, &b.device_id);
 }
 
+#[cfg(unix)]
 fn connect_again(a: &DaemonGuard, b: &DaemonGuard) {
     let addr = format!("127.0.0.1:{}", b.tcp_port);
     wait_until("the next link", || {
@@ -912,6 +913,7 @@ fn who_asks_again_and_again_is_ignored() {
 
 /// The link is dead, but nobody has noticed it yet: our no never arrives. The other side sends
 /// nothing by itself, so we say it again at the next link.
+#[cfg(unix)] // Windows cannot stop a program for a while
 #[test]
 fn a_no_that_is_lost_with_the_link_is_said_again() {
     for no in ["unpair", "reject"] {
