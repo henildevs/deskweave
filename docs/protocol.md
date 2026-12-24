@@ -222,7 +222,7 @@ Deskweave rules for images:
 - Deskweave remembers the last text sent or received; a local change equal to it is not sent (preventing echo loops),
   and an incoming one is not applied. After an image the same text counts as new, except in `kdeconnect.clipboard.connect`
   (Weave 0.1.0 sends its last text there also after an image), and except for a local change less than 2 s after a device
-  sent that text: this is our own write, reported late.
+  sent that text, if nothing else was copied here since: this is our own write, reported late.
 - Empty text is not sent.
 - Concealed items are skipped by default (`"clipboard": {"sendConcealed": false, "maxImageMB": 10}` in `config.json`):
   - Linux (X11 and Wayland): `x-kde-passwordManagerHint` with value `secret`.

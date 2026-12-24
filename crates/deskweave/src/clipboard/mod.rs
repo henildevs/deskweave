@@ -297,6 +297,7 @@ impl Sync {
             self.set_last_text(text, Some(Instant::now()));
         } else {
             self.last_image = png.map(sha256);
+            self.remote_image = self.current.pixels.map(|pixels| (pixels, Instant::now()));
         }
     }
 
@@ -385,6 +386,7 @@ impl Sync {
             return None;
         }
         self.set_last_text(text.to_owned(), None);
+        self.remote_image = None; // our own image is not reported after what is newer here
         self.copies = self.copies.wrapping_add(1);
         self.last_change_ms = now_ms;
         Some(Packet::clipboard(text))
@@ -430,6 +432,7 @@ impl Sync {
             return None;
         }
         self.last_image = Some(hash);
+        self.remote_text = None; // our own text is not reported after what is newer here
         self.copies = self.copies.wrapping_add(1);
         self.last_change_ms = now_ms;
         Some((
@@ -1111,7 +1114,9 @@ mod tests {
     #[test]
     fn what_a_device_sent_does_not_go_back_when_it_is_reported_late() {
         let mut s = with_images();
+        let phone = || "phone".to_owned();
         s.on_remote("text").expect("new");
+        s.is_from(phone(), Some("text".to_owned()), None);
         s.on_remote_image(PNG.to_vec()).expect("new");
         assert!(s.on_local_change("text", false, 1000).is_none());
         assert!(s.on_link(true).is_none(), "the image is still the newest");
@@ -1121,6 +1126,14 @@ mod tests {
         assert!(s.on_local_image(PNG, false, 1000).is_none());
         assert!(s.on_local_change("text", false, 1000).is_none());
 
+        // Something is copied here just before the image is written, which a clipboard manager saves again.
+        s.on_remote_image(PNG.to_vec()).expect("new");
+        s.on_local_change("mine", false, 1000).expect("new");
+        s.is_from(phone(), None, Some(PNG));
+        let again = [PNG, b"again"].concat();
+        assert!(s.on_local_image(&again, false, 1000).is_none());
+        s.on_remote("text").expect("new");
+
         // Later somebody has copied it here.
         s.on_remote_image(PNG.to_vec()).expect("new");
         s.remote_text = Instant::now().checked_sub(SAVED_AGAIN);
@@ -1128,6 +1141,20 @@ mod tests {
         // And what was copied here has no such wait.
         assert!(s.on_remote_image(PNG.to_vec()).is_some());
         assert!(s.on_local_change("text", false, 3000).is_some());
+    }
+
+    /// What came from a device is the newest no more, so this is no late report.
+    #[test]
+    fn what_a_person_copies_here_after_another_copy_does_not_wait() {
+        let mut s = with_images();
+        s.on_remote("text").expect("new");
+        s.on_local_image(PNG, false, 1000).expect("new");
+        assert!(s.on_local_change("text", false, 1001).is_some());
+
+        let theirs = [PNG, b"theirs"].concat();
+        s.on_remote_image(theirs.clone()).expect("new");
+        s.on_local_change("mine", false, 1002).expect("new");
+        assert!(s.on_local_image(&theirs, false, 1003).is_some());
     }
 
     #[test]
