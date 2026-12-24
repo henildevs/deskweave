@@ -40,6 +40,7 @@ impl DaemonGuard {
 
     fn start_in(tmp: TempDir) -> Self {
         // Disable mDNS and the icon: see below.
+        // No test uses the real mDNS port: the daemon that budget.sh measures may run beside it.
         Self::start_with(tmp, "{\"mdns\":false,\"icon\":false}")
     }
 
@@ -47,8 +48,6 @@ impl DaemonGuard {
         let runtime_dir = tmp.path().join("runtime");
         let config_dir = tmp.path().join("config");
         let data_dir = tmp.path().join("data");
-        // PLAN-QUESTION: Plan 02b forbids tests from using mDNS port 5353 without an override
-        // so budget.sh can run in parallel. Disable mDNS in lifecycle tests via config.json.
         fs::create_dir_all(&config_dir).expect("create config dir");
         fs::write(config_dir.join("config.json"), config).expect("write config.json");
         let log = common::log_file(&tmp);
@@ -134,16 +133,11 @@ fn status_and_status_json() {
     let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
     let first_line = stdout.lines().next().expect("status first line");
     let expected_prefix = format!("deskweaved {VERSION} is running (pid {pid}, up ");
-    // PLAN-QUESTION: Plan 02 bumps IPC_VERSION to 2 and adds a second line to `deskweave status`,
-    // while also saying "Change nothing else in that file" for tests/lifecycle.rs. Updated these
-    // assertions to match the plan 02 contract so `cargo test --workspace` passes.
     assert!(
         first_line.starts_with(&expected_prefix) && first_line.ends_with(" s)"),
         "unexpected status output: {stdout:?}"
     );
     let second_line = stdout.lines().nth(1).expect("status second line");
-    // PLAN-QUESTION: Plan 02b changes status line 2 to include `mdns <on|off>` and adds line 3
-    // `addresses: ...`; update lifecycle.rs assertions to match plan 02b.
     assert!(
         second_line.starts_with("device ") && second_line.ends_with(", udp off, mdns off"),
         "unexpected status second line: {second_line:?}"
@@ -372,7 +366,6 @@ fn multiple_requests_and_errors_on_one_connection() {
     let r3 = ipc::decode_response(line.as_bytes()).expect("decode r3");
     assert_eq!(r3.id, 2);
     assert!(r3.ok);
-    // PLAN-QUESTION: See status_and_status_json above regarding IPC_VERSION.
     assert_eq!(r3.result.expect("result")["ipc"], 4);
 }
 
