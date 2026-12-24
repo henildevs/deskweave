@@ -2,7 +2,7 @@
 # Only for a machine of CI: it makes a second user, and one test changes the network.
 param([Parameter(Mandatory)][string] $Features)
 $ErrorActionPreference = 'Stop'
-if (!$env:CI) { throw 'this changes the computer: only for a machine of CI' }
+if (!$env:CI -or !$env:GITHUB_ACTIONS) { throw 'this changes the computer: only for a machine of CI' }
 
 # Nobody prints it, and GitHub hides it if somebody does. It has what Windows asks for, in 14 characters:
 # with more, `net user` stops and asks.
@@ -40,7 +40,9 @@ cargo test -p deskweave --locked --no-default-features --features $Features --te
     Tee-Object -Variable driven
 if ($LASTEXITCODE) { exit 1 }
 Remove-Item env:DESKWEAVE_TEST_KVM
-if ($driven -match 'skipped \(' -or !($driven -match '^test by_windows::\S+ \.\.\. ok$')) { throw 'not everything was tested' }
+$passed = @($driven -match '^test by_windows::\S+ \.\.\. ok$').Count
+$there = @(Select-String '^#\[test\]' crates/deskweave/tests/kvm/windows.rs).Count
+if ($driven -match 'skipped \(' -or !$there -or $passed -ne $there) { throw "not everything was tested: $passed of $there" }
 
 # The tests run as an administrator. Most people are none: so once the whole way as the second user, first
 # without a folder for keys and settings, then with it.
