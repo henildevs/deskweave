@@ -157,7 +157,7 @@ nightly:** no nightly compiler, and no builds of `main` among the releases.
 | `/usr/bin/deskweave`, `deskweaved`, `deskweave-ui` | in one folder, because each looks for the others beside itself |
 | `/usr/share/applications/deskweave.desktop` | "Weave" in the list of programs. The file has the technical name of the window, or Wayland shows no icon |
 | `/usr/share/icons/hicolor/512x512/apps/deskweave.png` | the icon |
-| `/usr/share/metainfo/io.github.henildevs.deskweave.metainfo.xml` | AppStream: name, text and licence for programs that list software |
+| `/usr/share/metainfo/io.github.henildevs.deskweave.metainfo.xml` | AppStream: name, text, licence, two pictures and the colours for programs that list software |
 | `/usr/share/doc/deskweave/` | `copyright` with our licence, `licences.txt` for all libraries, `font-license.txt` |
 
 - **The icon:** a W with five bands woven through it, on a rounded square (an icon of another shape is made smaller by macOS 26 and put on a grey
@@ -184,6 +184,9 @@ nightly:** no nightly compiler, and no builds of `main` among the releases.
   choosing files.
 - **No older system is needed for building.** What is built on Ubuntu 24.04 runs on 22.04: two functions of glibc 2.39 are used only where they exist.
   Tried. If a new compiler changes that, the test on 22.04 fails.
+- **The pictures in a software centre** are those of the README, loaded from the tag of the release (`v@VERSION@`, filled in by `package-linux.sh`, which
+  stops if a picture is not in the repository). Nobody can move such a tag, so a new picture on `main` changes nothing for a version that is out, and
+  a release needs no step by hand. Until the release is published, the addresses of its packages lead nowhere.
 - **Starting at login stays as it is,** one file in the home folder. A systemd service would be a second way for the same.
 
 **In the disk image:** `Weave.app` and a link to Applications. Made by `scripts/mac-app.sh image`, from programs that are built already. In the
@@ -193,6 +196,12 @@ app: the three programs in `Contents/MacOS`, each for both kinds of processor, a
 - **Its libraries for Apple's systems** (`objc2` and its relatives, `block2`, `dispatch`, `objc-sys`, eleven names) bring no file with their licence, and
   the names of some stand nowhere in them. So `licences.hbs` says who wrote them, as their repository does. `scripts/check-licences.sh` looks for
   names that are missing, for the packages and for the image.
+- **Its look:** a picture with a ribbon that runs through the W to Applications, and no bars around it. `packaging/mac-image/` has the picture, and
+  `DS_Store`, the file in which Finder keeps places and sizes. `mac-app.sh` copies both, and Apple's own `tiffutil` joins the picture for usual and
+  for sharp screens. `layout.py` there says what is where; it wrote `DS_Store`, and it checks each image in `try-mac-image.sh`. A program that makes
+  such images (`dmgbuild`) would have been the other way, but it would run with its libraries in the job that has the key for signing.
+- **To change it:** the numbers in `layout.py`, then `layout.py write`. The ribbon meets the bands in the icon only at this place and size, so a new icon
+  needs a new picture. Then look at it on a real screen, light and dark: no check sees whether it is beautiful.
 
 ## Changes in the program
 
