@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Start, one window, and what each press does. The daemon has the state; here is only what it does
 //! not have: what is open, what is working, and what can be taken back.
+// Windows opens a black console for every other kind of program.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod answers;
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod by_hand;
 mod chooser;
 mod daemon;
 mod drag;
+#[cfg(all(test, unix))]
+#[path = "../../deskweave/tests/common/put_program.rs"]
+mod put_program;
 #[cfg(all(test, target_os = "linux"))]
 mod real;
+#[cfg(all(test, windows))]
+mod windows_real;
+#[cfg(windows)]
+mod windows_shell;
 
 use answers::{EDGES, TONES, entries, entry};
 use daemon::{Answers, Away, News, No, Steps};
@@ -234,6 +245,8 @@ fn release_later() {
 
 /// The window stays hidden until it is clear that there is no other one.
 fn open() -> Result<App, slint::PlatformError> {
+    #[cfg(windows)]
+    windows_shell::load_only_from_windows();
     daemon::was_replaced(); // the first call remembers which file this is
     let app = window()?;
     let (start, wanted) = channel();
@@ -244,6 +257,8 @@ fn open() -> Result<App, slint::PlatformError> {
         .on_placed(|id, place| with(|desk| desk.put(&id, place)));
     #[cfg(target_os = "linux")]
     let is_first = std::cell::Cell::new(true);
+    #[cfg(windows)]
+    let scaled = app.as_weak();
     app.window().on_winit_window_event(move |_, event| {
         // From now on it has a connection to the desktop.
         #[cfg(target_os = "linux")]
@@ -276,6 +291,8 @@ fn open() -> Result<App, slint::PlatformError> {
                     desk.look_at("kvm");
                 }
             }),
+            #[cfg(windows)]
+            WindowEvent::ScaleFactorChanged { .. } => windows_shell::place_again(scaled.clone()),
             _ => {}
         }
         EventResult::Propagate
@@ -660,6 +677,7 @@ impl Desk {
             // Its last changes. They must not look as if it went on.
             News::Answers(_) if self.away == Some(Away::Ending) => {}
             News::Away(away) => self.lose(away),
+            News::Slow => self.slow(),
             News::Answers(answers) => {
                 self.opens = false;
                 if self.away.take().is_some() {
@@ -677,9 +695,16 @@ impl Desk {
             }
         }
         if !app.window().is_visible() {
+            #[cfg(windows)]
+            windows_shell::place(&app);
             app.show()
                 .expect("the display is there: the loop runs on it");
         }
+    }
+
+    /// It is not there after a moment, as it should be.
+    fn slow(&mut self) {
+        self.opens = false;
     }
 
     /// Without Deskweave this window knows nothing of the others any more.
@@ -1198,6 +1223,9 @@ impl Desk {
         // The window says that it is off, and how that ends.
         if known.paused || known.away {
             return;
+        }
+        if cfg!(windows) {
+            return self.say(w::gets_none("")); // until 19f
         }
         let Some(device) = known.device(&to) else {
             let is_alone = known.devices.is_empty();
@@ -2044,6 +2072,8 @@ impl Desk {
             Some(Away::Starting) => (!self.opens).then(|| bar(w::STARTING.into(), "", "")),
             Some(Away::Ending) => Some(bar(w::ENDING.into(), "", "")),
             Some(Away::NotStarted(why)) if why == w::MOVE_FIRST => Some(bar(why.clone(), "", "")),
+            #[cfg(windows)]
+            Some(Away::NotStarted(why)) if why == w::NOT_RAISED => Some(bar(why.clone(), "", "")),
             Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
             Some(Away::NotStarted(why)) => {
                 let why = why.split(" (os error").next().unwrap_or_default();
@@ -2901,6 +2931,18 @@ mod tests {
             (desk.tried.len(), said.unwrap_or_default(), desk.open)
         };
         let (map, side) = (Open::Map, Open::Device("b".into()));
+        if cfg!(windows) {
+            let away = |device: &mut Value| device["connected"] = json!(false);
+            for (change, to) in [
+                (&takes as &dyn Fn(&mut Value), "b"),
+                (&takes, ""),
+                (&away, "b"),
+            ] {
+                let expected = (0, w::gets_none(""), map.clone());
+                assert!(give(new(change), to, file()) == expected);
+            }
+            return;
+        }
         let sent = (1, String::new(), map.clone());
         assert!(give(new(&|_| ()), "b", file()) == sent);
         assert!(give(new(&takes), "b", folder()) == sent);
@@ -3284,6 +3326,8 @@ mod tests {
         desk.lose(Away::Starting);
         assert_eq!(says(&desk), None, "the window has just been opened");
         assert!(!desk.known().away, "nothing goes away for a moment");
+        desk.slow();
+        assert_eq!(says(&desk).as_deref(), Some(w::STARTING));
         let not_started = Away::NotStarted("no such file (os error 2)".into());
         for away in [Away::Stopped, Away::Silent, not_started] {
             desk.lose(away.clone());

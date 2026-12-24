@@ -5,6 +5,7 @@
 mod made_up;
 
 use deskweave_ui::state::{COLOURS, Known, Open, Other, Step, View, view};
+use deskweave_ui::words::{ICON, JUST_CONNECTED};
 use deskweave_ui::{App, Do, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window};
 use i_slint_backend_testing::{ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
@@ -467,8 +468,10 @@ fn every_switch_and_icon_says_what_it_does() {
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match name {
             "settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "SwapControl "]
+                .into_iter()
+                .filter(|name| !cfg!(windows) || *name != "AtLogin ") // not there yet
                 .map(String::from)
-                .into(),
+                .collect(),
             _ if states.is_empty() => vec![],
             _ => {
                 assert_eq!(states.len(), words.len(), "{}", c.what);
@@ -817,6 +820,10 @@ fn the_first_and_the_smallest_window() {
     };
     use i_slint_core::items::Orientation::{Horizontal, Vertical};
     assert_eq!((least(Horizontal), least(Vertical)), (380.0, 480.0));
+    for (room, expected) in [(432.0, 432.0), (1032.0, 480.0)] {
+        app.set_room(room);
+        assert_eq!(least(Vertical), expected);
+    }
 }
 
 /// The curves have their true size and place. Slint fits a path into its size minus the stroke, so a
@@ -1098,7 +1105,7 @@ fn the_settings_say_if_nothing_shows_the_icon() {
     ] {
         let (known, open) = made_up::situation(name).unwrap();
         let lines = view(&known, &open).right.lines;
-        let icon = lines.iter().find(|l| l.name == "Icon in the panel");
+        let icon = lines.iter().find(|l| l.name == ICON);
         assert_eq!(icon.unwrap().text, text);
     }
 }
@@ -1122,10 +1129,10 @@ fn how_things_are_is_said() {
             "You control it now. Move past the left edge to go back, or press Right Alt twice.",
             "Go past the right edge",
         ),
-        ("working", "Connected.", "Turning on"),
+        ("working", JUST_CONNECTED, "Turning on"),
         (
             "half",
-            "Connected.",
+            JUST_CONNECTED,
             "Waits until the \u{2068}MacBook\u{2069} allows it, too",
         ),
         (
@@ -1134,7 +1141,7 @@ fn how_things_are_is_said() {
             "Use yours on it",
         ),
         ("sending", "Gets your files.", "Go past the right edge"),
-        ("problem", "Connected.", "Use yours on it"),
+        ("problem", JUST_CONNECTED, "Use yours on it"),
     ] {
         let (known, open) = made_up::situation(name).unwrap();
         let right = view(&known, &open).right;
