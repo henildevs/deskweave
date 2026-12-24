@@ -277,8 +277,9 @@ fn run(shared: Arc<Shared>, tell: UnboundedSender<Change>) {
             here.take();
             here.has_news();
             let mut message = MSG::default();
+            // It gives 0 for WM_QUIT, which any program can send. Only `is_off` ends this.
             while !here.shared.is_off.load(SeqCst)
-                && GetMessageW(&raw mut message, null_mut(), 0, 0) > 0
+                && GetMessageW(&raw mut message, null_mut(), 0, 0) != -1
             {
                 DispatchMessageW(&raw const message);
             }

@@ -26,7 +26,7 @@ use windows_sys::Win32::System::Threading::GetProcessHandleCount;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GWLP_WNDPROC,
     GetMessageW, GetWindowThreadProcessId, HWND_MESSAGE, MSG, PostMessageW, SetWindowLongPtrW,
-    WM_CLOSE, WM_RENDERFORMAT,
+    WM_CLOSE, WM_QUIT, WM_RENDERFORMAT,
 };
 use windows_sys::core::w;
 
@@ -589,8 +589,10 @@ fn what_other_programs_do_to_it_does_not_end_the_daemon() {
         }
     }
     for window in windows(&test.daemon) {
-        // SAFETY: Only numbers go over.
-        assert_ne!(unsafe { PostMessageW(window, WM_CLOSE, 0, 0) }, 0);
+        for message in [WM_CLOSE, WM_QUIT] {
+            // SAFETY: Only numbers go over.
+            assert_ne!(unsafe { PostMessageW(window, message, 0, 0) }, 0);
+        }
     }
     test.copies_text("it still has its window");
 }
