@@ -1,5 +1,10 @@
 # What is new in Weave
 
+## Next
+
+- When a computer goes away while your pointer is there, the window shows it within about 5 seconds, not after a minute: with a crossed-out
+  Wi-Fi sign on its screen, and words that say what to look at.
+
 ## 0.1.1
 
 - On a Mac, an update should no longer take the permission "Accessibility" away. **If you come from 0.1.0, allow it one last time:** take Weave out

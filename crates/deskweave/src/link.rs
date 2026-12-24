@@ -2,6 +2,8 @@
 
 use std::cell::RefCell;
 use std::net::{IpAddr, SocketAddr};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::os::fd::{AsRawFd, RawFd};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,6 +31,10 @@ pub const IDENTITY_TIMEOUT: Duration = Duration::from_secs(1);
 /// Longer than any device refuses another call: 500 ms here, 1 s on Android
 /// (`MILLIS_DELAY_BETWEEN_CONNECTIONS_TO_SAME_DEVICE`).
 pub const CALL_AGAIN_AFTER: Duration = Duration::from_millis(1100);
+
+/// Time for the other system to answer after [`LinkMsg::Check`]. Meanwhile this one sends again what
+/// got no answer, after about 0.2, 0.6 and 1.4 s.
+const ANSWER_WAIT: Duration = Duration::from_secs(3);
 
 pub enum ReadLine {
     Eof,
@@ -99,6 +105,47 @@ pub fn configure_tcp(stream: &TcpStream) {
     if let Err(e) = sock_ref.set_tcp_user_timeout(Some(Duration::from_secs(60))) {
         debug!("failed to set TCP_USER_TIMEOUT: {e}");
     }
+}
+
+/// What this system knows about a connection: whether something waits for an answer that the other
+/// side has room for, and how many packets came so far. The other *system* answers: also while a
+/// program there is busy or hangs. `None`: it cannot be known.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wire(socket: RawFd) -> Option<(bool, u64)> {
+    #[cfg(target_os = "macos")]
+    use libc::{TCP_CONNECTION_INFO as INFO, tcp_connection_info as Info};
+    #[cfg(target_os = "linux")]
+    use libc::{TCP_INFO as INFO, tcp_info as Info};
+    /// `TCPCI_FLAG_LOSSRECOVERY` in macOS' `netinet/tcp.h`.
+    #[cfg(target_os = "macos")]
+    const LOSS_RECOVERY: u32 = 1;
+    #[cfg(target_os = "macos")]
+    const NEEDED: usize = std::mem::offset_of!(Info, tcpi_rxbytes);
+    #[cfg(target_os = "linux")]
+    const NEEDED: usize = std::mem::offset_of!(Info, tcpi_notsent_bytes);
+
+    let mut info = std::mem::MaybeUninit::<Info>::zeroed();
+    let mut len = libc::socklen_t::try_from(size_of::<Info>()).ok()?;
+    let to = info.as_mut_ptr().cast();
+    // SAFETY: `to` has room for `len` bytes, and the system writes no more.
+    let result = unsafe { libc::getsockopt(socket, libc::IPPROTO_TCP, INFO, to, &raw mut len) };
+    // An older system knows less, and says how much.
+    if result != 0 || usize::try_from(len).ok()? < NEEDED {
+        return None;
+    }
+    // SAFETY: it has only numbers, and all of it was zero before.
+    let info = unsafe { info.assume_init() };
+    // macOS counts only packets with data, so it also has to be sending again without an answer. The
+    // timer for that (`rto`) does not run for what waits for room there.
+    #[cfg(target_os = "macos")]
+    let waits = info.tcpi_rto > 0 && info.tcpi_flags & LOSS_RECOVERY != 0;
+    #[cfg(target_os = "macos")]
+    let came = info.tcpi_rxpackets;
+    #[cfg(target_os = "linux")]
+    let waits = info.tcpi_unacked > 0;
+    #[cfg(target_os = "linux")]
+    let came = info.tcpi_segs_in.into();
+    Some((waits, came))
 }
 
 /// Whether to call a device that announced itself. Returns what the call has to keep until it ends.
@@ -469,6 +516,12 @@ async fn run_after_tls(
     let lane_keys = export_lane_keys(&tls_stream, addr);
     #[cfg(not(feature = "kvm"))]
     let lane_keys = None;
+    // It is open until the end of this function, as both halves are.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let socket = tls_stream.get_ref().0.as_raw_fd();
+    // On Windows the usual limits stay.
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let (socket, wire) = ((), |()| None::<(bool, u64)>);
     let (read_half, mut write_half) = tokio::io::split(tls_stream);
     let mut reader = BufReader::new(read_half);
 
@@ -583,6 +636,8 @@ async fn run_after_tls(
 
     // Lives outside the loop: `select!` may drop the read future halfway through a line.
     let mut line_buf = Vec::new();
+    // Only after `LinkMsg::Check`: when to look, and how many packets had come before.
+    let mut check: Option<(tokio::time::Instant, u64)> = None;
 
     let is_lost = loop {
         tokio::select! {
@@ -627,7 +682,23 @@ async fn run_after_tls(
                             break true;
                         }
                     }
+                    Some(LinkMsg::Check) => {
+                        let until = tokio::time::Instant::now() + ANSWER_WAIT;
+                        check = check.or_else(|| wire(socket).map(|(_, came)| (until, came)));
+                    }
                     Some(LinkMsg::Close) | None => break false,
+                }
+            }
+            came_before = async {
+                match check {
+                    Some((until, came)) => { tokio::time::sleep_until(until).await; came }
+                    None => std::future::pending().await,
+                }
+            } => {
+                check = None;
+                if wire(socket) == Some((true, came_before)) {
+                    debug!("{device_id} does not answer any more");
+                    break true;
                 }
             }
         }
@@ -693,10 +764,18 @@ mod tests {
         assert!(server.tx != server.rx, "one key per direction");
     }
 
-    /// Whatever a module puts on the link: what this device may not get is not written.
-    #[tokio::test(flavor = "current_thread")]
-    async fn the_link_writes_only_what_is_allowed() {
-        use crate::features::FEATURES;
+    /// A paired device that may get files, and a connection with it, before any packet.
+    struct Paired {
+        ctx: Rc<LinkContext>,
+        id: String,
+        theirs: TlsStream<TcpStream>,
+        ours: TlsStream<TcpStream>,
+        addr: SocketAddr,
+        their_cert: Vec<u8>,
+        _tmp: tempfile::TempDir,
+    }
+
+    async fn paired() -> Paired {
         use crate::trust::{TrustStore, tests::device};
 
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -724,16 +803,47 @@ mod tests {
             pair_timeout: Duration::from_secs(1),
             test_mode: true,
         });
-        let local = tokio::task::LocalSet::new();
-        local.spawn_local(run_after_tls(
-            Rc::clone(&ctx),
-            server,
+        Paired {
+            ctx,
+            id,
+            theirs: client,
+            ours: server,
             addr,
             their_cert,
-            None,
-        ));
+            _tmp: tmp,
+        }
+    }
+
+    /// What the device says of itself at the start of a link.
+    fn hello(id: &str) -> Vec<u8> {
+        let lists = crate::packet::Capabilities {
+            incoming: Vec::new(),
+            outgoing: Vec::new(),
+        };
+        packet::encode(&Packet::encrypted_identity(id, "Peer", "phone", &lists))
+    }
+
+    async fn sender(ctx: &LinkContext, id: &str) -> mpsc::UnboundedSender<LinkMsg> {
+        while !ctx.registry.borrow().has_link(id) {
+            tokio::task::yield_now().await;
+        }
+        let registry = ctx.registry.borrow();
+        let link = registry.devices[id].link.as_ref();
+        link.expect("a link").tx.clone()
+    }
+
+    /// Whatever a module puts on the link: what this device may not get is not written.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_link_writes_only_what_is_allowed() {
+        use crate::features::FEATURES;
+
+        let it = paired().await;
+        let (ctx, id) = (it.ctx, it.id);
+        let local = tokio::task::LocalSet::new();
+        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None);
+        local.spawn_local(link);
         let peer = async {
-            let (read, mut write) = tokio::io::split(client);
+            let (read, mut write) = tokio::io::split(it.theirs);
             let mut lines = BufReader::new(read).lines();
             let mut next = async || {
                 let line = lines.next_line().await.expect("read").expect("a line");
@@ -751,22 +861,9 @@ mod tests {
             };
             assert_eq!(outgoing, [&[packet::TYPE_PING], files].concat());
 
-            let lists = crate::packet::Capabilities {
-                incoming: Vec::new(),
-                outgoing: Vec::new(),
-            };
-            let hello = Packet::encrypted_identity(&id, "Peer", "phone", &lists);
-            let hello = packet::encode(&hello);
-            write.write_all(&hello).await.expect("write");
+            write.write_all(&hello(&id)).await.expect("write");
             write.flush().await.expect("flush");
-            while !ctx.registry.borrow().has_link(&id) {
-                tokio::task::yield_now().await;
-            }
-            let link = ctx.registry.borrow().devices[&id]
-                .link
-                .as_ref()
-                .map(|l| l.tx.clone());
-            let link = link.expect("a link");
+            let link = sender(&ctx, &id).await;
             for expected in [files, &[]] {
                 // `files-drag` sends the same as `files-send`.
                 let features = FEATURES.iter().filter(|f| f.id != "files-drag");
@@ -786,6 +883,159 @@ mod tests {
             }
         };
         local.run_until(peer).await;
+    }
+
+    /// What the device does after it was checked.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum After {
+        Answers,
+        /// The same, but nothing is sent that it could answer.
+        Quiet,
+        /// Its program hangs, and something is always on the way to it.
+        Busy,
+        /// Its program hangs, and its system has no more room for what we send.
+        Hangs,
+        /// Nothing gets there any more.
+        #[cfg(target_os = "linux")]
+        Gone,
+        /// The same, but not for long.
+        #[cfg(target_os = "linux")]
+        BackSoon,
+        /// The same, but nobody asks whether it is there.
+        #[cfg(target_os = "linux")]
+        Unasked,
+    }
+
+    /// Whether the system of this end takes what comes. If not, it drops it without a word, as if
+    /// the network was gone: nothing here has so many hops left.
+    #[cfg(target_os = "linux")]
+    fn hears(socket: &socket2::Socket, hears: bool) {
+        let hops: libc::c_int = if hears { 0 } else { 255 };
+        let len = libc::socklen_t::try_from(size_of_val(&hops)).expect("small");
+        let (fd, value) = (socket.as_raw_fd(), (&raw const hops).cast());
+        // SAFETY: `value` points to `len` bytes that live until the call is over.
+        let done = unsafe { libc::setsockopt(fd, libc::IPPROTO_IP, libc::IP_MINTTL, value, len) };
+        assert_eq!(done, 0);
+    }
+
+    /// The time until the link ends, if it does.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn ends_after(after: After) -> Option<Duration> {
+        let it = paired().await;
+        let (ctx, id) = (it.ctx, it.id);
+        let (ended_tx, mut ended) = mpsc::unbounded_channel();
+        ctx.registry.borrow_mut().set_ended_tx(ended_tx);
+        let ours = it.ours.get_ref().0.as_raw_fd();
+        #[cfg(target_os = "linux")]
+        let theirs = (SockRef::from(it.theirs.get_ref().0).try_clone()).expect("their socket");
+        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None);
+        let link = tokio::task::spawn_local(link);
+        let (read, mut write) = tokio::io::split(it.theirs);
+        write.write_all(&hello(&id)).await.expect("write");
+        write.flush().await.expect("flush");
+        let mut lines = BufReader::new(read).lines();
+        let tx = sender(&ctx, &id).await;
+        let ping = |text: &str| assert!(tx.send(LinkMsg::Send(Packet::ping(Some(text)))).is_ok());
+        // The answer to the start of the link may come late, and counts as one.
+        while wire(ours).expect("this system says it").0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+
+        let start = Instant::now();
+        if after == After::Hangs {
+            ping(&"x".repeat(900_000));
+        }
+        #[cfg(target_os = "linux")]
+        let stops_hearing = matches!(after, After::Gone | After::BackSoon | After::Unasked);
+        #[cfg(target_os = "linux")]
+        if stops_hearing {
+            hears(&theirs, false);
+        }
+        #[cfg(target_os = "linux")]
+        let is_asked = after != After::Unasked;
+        #[cfg(not(target_os = "linux"))]
+        let is_asked = true;
+        if is_asked {
+            assert!(tx.send(LinkMsg::Check).is_ok());
+        }
+        if after != After::Quiet {
+            ping("after the check");
+        }
+
+        let later = async {
+            tokio::time::sleep(ANSWER_WAIT / 3).await;
+            #[cfg(target_os = "linux")]
+            if after == After::BackSoon {
+                hears(&theirs, true);
+            }
+            if is_asked {
+                // Another one gives it no more time.
+                assert!(tx.send(LinkMsg::Check).is_ok());
+            }
+            // Until the second one would be over, too.
+            let end = Instant::now() + ANSWER_WAIT + Duration::from_millis(500);
+            while Instant::now() < end {
+                if after == After::Busy {
+                    ping("more");
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            _ = link => {
+                assert!(!ctx.registry.borrow().has_link(&id));
+                assert_eq!(ended.recv().await, Some((id, it.addr)), "called again");
+                return Some(start.elapsed());
+            }
+            () = later => {}
+        }
+        assert!(ctx.registry.borrow().has_link(&id));
+        #[cfg(target_os = "linux")]
+        if after == After::Unasked {
+            return None;
+        }
+        ping("after the check");
+        while !(lines.next_line().await.expect("read").expect("a line")).contains("after the check")
+        {
+        }
+        None
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_check_ends_only_the_link_to_a_device_that_is_gone() {
+        let limit = 5 * ANSWER_WAIT;
+        let check = async |after| {
+            let ends = tokio::time::timeout(limit, ends_after(after)).await;
+            ends.unwrap_or_else(|_| panic!("{after:?} takes too long"))
+        };
+        let there = async {
+            let ends = tokio::join!(
+                check(After::Answers),
+                check(After::Quiet),
+                check(After::Busy),
+                check(After::Hangs)
+            );
+            assert_eq!(ends, (None, None, None, None));
+        };
+        #[cfg(target_os = "linux")]
+        let gone = async {
+            let (gone, back, unasked) = tokio::join!(
+                check(After::Gone),
+                check(After::BackSoon),
+                check(After::Unasked)
+            );
+            assert_eq!((back, unasked), (None, None));
+            let gone = gone.expect("the link ends");
+            assert!(
+                gone >= ANSWER_WAIT && gone < ANSWER_WAIT * 4 / 3,
+                "{gone:?}"
+            );
+        };
+        #[cfg(not(target_os = "linux"))]
+        let gone = async {};
+        let all = async { tokio::join!(there, gone) };
+        tokio::task::LocalSet::new().run_until(all).await;
     }
 
     // Review fix (PR #4): a read cancelled halfway through a line must not lose its bytes.

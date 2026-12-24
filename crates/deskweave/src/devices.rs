@@ -33,6 +33,8 @@ pub const MAX_UNPAIRED_LINKS: usize = 42;
 pub enum LinkMsg {
     /// The link sends it only if the device may get it.
     Send(Packet),
+    /// The device is silent. Ends the link soon if its system does not answer what is sent next.
+    Check,
     /// Ends the link. Dropping the registry's sender may not be enough: a transfer has one too.
     Close,
 }
@@ -596,9 +598,14 @@ impl Registry {
         self.end_link(device_id, link_id, true);
     }
 
-    /// After sleep. They still look alive here, but the others can have given them up long ago.
-    pub fn end_links(&mut self) {
-        let linked = |d: &DeviceEntry| d.link.as_ref().map(|link| (d.id.clone(), link.id));
+    /// After sleep, or for the devices in a network that is gone. They still look alive here, but the
+    /// others can have given them up long ago, or nothing gets there any more.
+    pub fn end_links(&mut self, is_gone: impl Fn(IpAddr) -> bool) {
+        let gone = |link: &&ActiveLink| is_gone(link.addr.ip().to_canonical());
+        let linked = |d: &DeviceEntry| {
+            let link = d.link.as_ref().filter(gone)?;
+            Some((d.id.clone(), link.id))
+        };
         let links: Vec<_> = self.devices.values().filter_map(linked).collect();
         for (device_id, link_id) in links {
             if let Some(link) = &self.devices[&device_id].link {
@@ -1320,12 +1327,15 @@ mod tests {
     #[test]
     fn after_sleep_each_link_is_made_anew() {
         let mut probe = Probe::new(&[]);
-        probe.registry.end_links();
+        let elsewhere = |ip: IpAddr| !ip.is_loopback();
+        probe.registry.end_links(elsewhere);
+        assert!(probe.registry.has_link(ID), "only another network is gone");
+        probe.registry.end_links(|_| true);
         assert!(!probe.registry.has_link(ID));
         let mut messages = std::iter::from_fn(|| probe.link.try_recv().ok());
         assert!(messages.any(|message| matches!(message, LinkMsg::Close)));
         assert!(probe.registry.trust.get(ID).is_some(), "still paired");
-        probe.registry.end_links();
+        probe.registry.end_links(|_| true);
     }
 
     /// `deny <device> clipboard` while the pointer is there: nobody lost anything.

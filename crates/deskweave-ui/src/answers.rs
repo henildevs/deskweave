@@ -207,14 +207,23 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     if is_on(device, "files") && is_text(&all["files"]["why"]) {
         return Some(explain(&text(&all["files"]["why"]), ""));
     }
-    // Nothing has to be done about this one, so it comes last and can be put away.
+    interrupted(all, device, now)
+}
+
+/// Why the pointer, or what it carried, did not stay on this device. Nothing has to be done about it,
+/// so it comes last and can be put away.
+fn interrupted(all: &Value, device: &Value, now: u64) -> Option<Problem> {
+    let (kvm, id) = (&all["kvm"], &device["id"]);
     let (end, a_while) = (&kvm["lastEnd"], 10 * 60);
     let is_new = end["at"].as_u64().is_some_and(|at| at + a_while > now);
     if end["device"] != *id || !is_new || !is_on(device, "control") {
         return None;
     }
     let (title, text) = match end["why"].as_str()? {
-        "lost" => (w::LOST, w::LOST_WHY),
+        "lost" if !is_here(device) => (w::NO_ANSWER, w::NO_ANSWER_WHY),
+        // All others are about a computer that is there.
+        _ if !is_here(device) => return None,
+        "lost" => (w::CAME_BACK, w::CAME_BACK_WHY),
         // It did not even begin, or the files stayed here.
         why @ ("password_field" | "too_many" | "is_folder" | "cannot_read" | "peer_refused"
         | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end" | "drag_slow"
@@ -224,8 +233,13 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     };
     Some(Problem {
         press: press(w::OK, Act::None, "lost"),
-        ..say(title, text)
+        title: title.into(),
+        text: text.into(),
     })
+}
+
+fn is_here(device: &Value) -> bool {
+    device["connected"] == true
 }
 
 /// Whether macOS has not allowed something yet, or cannot watch the edge right now, for example while
@@ -393,6 +407,10 @@ pub fn known(all: &Value, now: u64) -> Known {
     };
     let is_paused = all["devices"]["paused"] == true;
     let paired = paired(all);
+    let addresses = status["addresses"].as_array();
+    // One that is connected in another way knows better.
+    let no_network =
+        addresses.is_some_and(Vec::is_empty) && !paired.iter().any(|device| is_here(device));
     let devices = paired.iter().zip(tones(&paired)).map(|(device, tone)| {
         let id = text(&device["id"]);
         let ended = &kvm["lastEnd"];
@@ -405,7 +423,7 @@ pub fn known(all: &Value, now: u64) -> Known {
                 _ => Kind::Screen,
             },
             place: place(all, &id),
-            here: device["connected"] == true,
+            here: is_here(device),
             choices: choices(device),
             folders: device["takesFolders"] == true,
             added: when(&device["pairedAt"]),
@@ -413,7 +431,12 @@ pub fn known(all: &Value, now: u64) -> Known {
             emergency: ended["why"] == "emergency"
                 && ended["device"] == id
                 && !is_on(device, "control"),
-            problem: problem(all, device, now),
+            problem: match is_here(device) {
+                true => problem(all, device, now),
+                // The other reason is on top.
+                false if no_network => None,
+                false => interrupted(all, device, now),
+            },
             message: message(all, |m| m["device"] == id),
             // Without the switch the daemon does not say it either.
             copied: if is_paused || !is_on(device, "clipboard") {
@@ -455,6 +478,7 @@ pub fn known(all: &Value, now: u64) -> Known {
         swap_control: (kvm["swapControl"].as_bool()).filter(|_| kvm["receive"] == true),
         no_panel: settings["iconShown"] == false,
         paused: is_paused,
+        no_network: no_network && !paired.is_empty(),
         pointer: match kvm["state"].as_str() {
             Some("driving") => text(&kvm["device"]),
             _ => String::new(),
@@ -612,7 +636,7 @@ mod tests {
     #[test]
     fn not_here() {
         let side = side(&all(), "away");
-        assert_eq!(side.said.text, w::not_here("2 hours ago"));
+        assert_eq!(side.said.text, w::not_here("2 hours ago", false));
         assert!(side.lines.is_empty());
     }
 
@@ -623,6 +647,32 @@ mod tests {
             device["connected"] = json!(false);
         }
         assert!(known(&all, NOW).devices.iter().all(|d| !d.here));
+        assert!(!known(&all, NOW).no_network);
+    }
+
+    #[test]
+    fn this_computer_is_in_no_network() {
+        let mut all = all();
+        all["kvm"]["lastEnd"] = json!({ "why": "lost", "device": "mac", "at": NOW });
+        all["status"]["addresses"] = json!([]);
+        assert!(!known(&all, NOW).no_network, "somebody is connected");
+        for device in all["devices"]["devices"].as_array_mut().expect("a list") {
+            device["connected"] = json!(false);
+        }
+        let known = known(&all, NOW);
+        let view = view(&known, &Open::Device("mac".into()));
+        assert_eq!(view.bar.text, w::NO_NETWORK);
+        // The reason stands on top, and only there.
+        assert_eq!(view.right.said.problem.title, "");
+        assert_eq!(view.right.said.text, w::not_here("", true));
+        assert_ne!(view.right.said.text, w::not_here("", false));
+        assert!(view.devices[1..].iter().all(|d| d.gone));
+
+        all["devices"]["devices"] = json!([]);
+        assert!(
+            !self::known(&all, NOW).no_network,
+            "there is nobody to miss"
+        );
     }
 
     #[test]
@@ -711,9 +761,19 @@ mod tests {
     fn lost_while_the_pointer_was_there() {
         let mut all = all();
         all["kvm"]["lastEnd"] = json!({ "why": "lost", "device": "mac", "at": NOW });
-        assert_eq!(wrong(&all).0, w::LOST);
+        assert_eq!(wrong(&all).0, w::CAME_BACK);
         all["kvm"]["captureWhy"] = json!("not_possible");
-        assert_ne!(wrong(&all).0, w::LOST, "this is more important");
+        assert_ne!(wrong(&all).0, w::CAME_BACK, "this is more important");
+        mac(&mut all)["connected"] = json!(false);
+        assert_eq!(wrong(&all), (w::NO_ANSWER.into(), w::OK.into()));
+        assert_eq!(
+            side(&all, "away").said.problem.title,
+            "",
+            "it is about the other"
+        );
+        all["kvm"]["lastEnd"]["why"] = json!("too_many");
+        assert_eq!(wrong(&all).0, "", "nobody can do that now");
+        mac(&mut all)["connected"] = json!(true);
         all["kvm"]["captureWhy"] = Value::Null;
         all["kvm"]["lastEnd"]["why"] = json!("a new word");
         assert_eq!(wrong(&all).0, "");
@@ -883,7 +943,7 @@ mod tests {
     #[test]
     fn a_connection_that_was_lost_long_ago_is_no_news() {
         let mut all = all();
-        for (ago, title) in [(60, w::LOST), (3600, "")] {
+        for (ago, title) in [(60, w::CAME_BACK), (3600, "")] {
             all["kvm"]["lastEnd"] = json!({ "why": "lost", "device": "mac", "at": NOW - ago });
             assert_eq!(wrong(&all).0, title);
         }

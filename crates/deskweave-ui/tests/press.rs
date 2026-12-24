@@ -347,6 +347,16 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("nothing-on", &[ALL]),
     ("not-here", &[ALL, ("Forget this device", "Forget kitchen")]),
+    (
+        "gone",
+        &[ALL, ("OK", "None "), ("Forget this device", "Forget mac")],
+    ),
+    ("phone-gone", &[ALL, ("Forget this device", "Forget phone")]),
+    ("no-network", &[]),
+    (
+        "no-network-device",
+        &[ALL, ("Forget this device", "Forget mac")],
+    ),
     ("paused-device", &[ALL, ("Turn on again", "Resume ")]),
     (
         "settings",
@@ -775,6 +785,33 @@ fn a_dot_says_who_is_here() {
                     c.what,
                     device.name
                 );
+            }
+        }
+    }
+}
+
+/// The line of the sign goes through the middle of the screen.
+#[test]
+fn a_sign_says_who_is_gone() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for (name, size, gone) in [
+            ("gone", (1060, 640), 3),
+            ("no-network", (1060, 640), 6),
+            ("no-network", (380, 480), 6),
+            ("paused", (1060, 640), 0),
+        ] {
+            let c = open(name, theme, size);
+            let picture = c.draw();
+            let dark = rgb(c.app.global::<Look>().get_glass_off());
+            let glasses = c.any("Glass");
+            let devices: Vec<_> = c.view.devices.iter().chain(&c.view.shelf).collect();
+            assert_eq!(glasses.len(), devices.len(), "{}", c.what);
+            assert_eq!(devices.iter().filter(|d| d.gone).count(), gone, "{name}");
+            for (glass, device) in glasses.iter().zip(devices).filter(|(_, d)| !d.here) {
+                let middle = Rect::of(glass).middle();
+                let far = contrast(picture.at(middle.x, middle.y), dark);
+                let is_drawn = if device.gone { far > 1.8 } else { far == 1.0 };
+                assert!(is_drawn, "{}: {}: {far}", c.what, device.name);
             }
         }
     }

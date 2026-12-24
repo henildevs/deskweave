@@ -147,6 +147,10 @@ pub const NAMES: &[&str] = &[
     "message",
     "message-away",
     "not-here",
+    "gone",
+    "phone-gone",
+    "no-network",
+    "no-network-device",
     "working",
     "half",
     "over-there",
@@ -308,6 +312,35 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             })
         }
         "not-here" => Open::Device("kitchen".into()),
+        "gone" => {
+            (known.devices[0].here, known.devices[0].last) = (false, w::ago(0));
+            known.devices[0].problem = Some(Problem {
+                title: w::NO_ANSWER.into(),
+                text: w::NO_ANSWER_WHY.into(),
+                press: Press {
+                    text: w::OK.into(),
+                    main: true,
+                    ..Press::default()
+                },
+            });
+            mac()
+        }
+        "phone-gone" => {
+            let phone = known.devices.iter_mut().find(|d| d.id == "phone")?;
+            (phone.here, phone.last) = (false, w::ago(0));
+            Open::Device("phone".into())
+        }
+        "no-network" | "no-network-device" => {
+            known.no_network = true;
+            for device in &mut known.devices {
+                (device.here, device.last) = (false, w::ago(0));
+            }
+            if name == "no-network" {
+                Open::Map
+            } else {
+                mac()
+            }
+        }
         "working" => {
             known.devices[0].choices[0].1 = Switch::Working;
             mac()

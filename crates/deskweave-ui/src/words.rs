@@ -278,13 +278,19 @@ pub fn come_back(edge: &str) -> String {
 pub fn on_there(it: &str) -> String {
     format!("Waits until {} allows it, too", the(it))
 }
-pub fn not_here(last: &str) -> String {
+/// `no_network`: the reason is this computer, and stands on top.
+pub fn not_here(last: &str, no_network: bool) -> String {
     let when = if last.is_empty() {
         String::new()
     } else {
         format!(" It was here {last}.")
     };
-    format!("Not here.{when} It connects by itself when it is back.")
+    let then = if no_network {
+        ""
+    } else {
+        " It connects by itself when it is back."
+    };
+    format!("Not here.{when}{then}")
 }
 pub const IS_WAITING: &str = "Waiting";
 pub const IS_MOVING: &str = "On the way";
@@ -462,7 +468,16 @@ pub const DID_NOT_WORK: &str = "That did not work";
 pub const LOCKED: &str = "The pointer stays here";
 pub const LOCKED_WHY: &str = "Scroll Lock is on. Press it again to go on.";
 pub const LOST: &str = "The connection was lost";
-pub const LOST_WHY: &str = "Your pointer was there. It is back here.";
+/// The pointer was on another computer, which is not connected any more. From there nothing says why.
+pub const NO_ANSWER: &str = "It does not answer";
+pub const NO_ANSWER_WHY: &str =
+    "Your pointer is back here. Look whether it is awake and in the same network.";
+/// The same, but the computer is still connected.
+pub const CAME_BACK: &str = "Your pointer is back here";
+pub const CAME_BACK_WHY: &str = "It was interrupted. You can go over the edge again.";
+/// Below the bar each device says only that it is not here.
+pub const NO_NETWORK: &str = "This computer is in no network. When it is back in one, your devices \
+                              connect by themselves.";
 pub const DRIVEN: &str = "It uses this computer now";
 pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
 pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";

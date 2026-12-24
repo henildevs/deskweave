@@ -23,7 +23,10 @@ export enum Act {
 export struct Press { text: string, act: Act, of: string, main: bool }
 export struct Device {
     id: string, name: string, line: string, tone: Tone, kind: Kind, place: Place,
-    here: bool, needs-you: bool, open: bool, pointer: bool, moving: bool,
+    here: bool,
+    // It is not connected. With everything turned off none is here, and none is gone.
+    gone: bool,
+    needs-you: bool, open: bool, pointer: bool, moving: bool,
     // Files can be sent to it now.
     gets: bool,
 }

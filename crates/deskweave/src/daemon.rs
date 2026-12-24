@@ -4,7 +4,7 @@ use std::cell::RefCell;
 #[cfg(unix)]
 use std::fs::{self, Permissions};
 use std::io::ErrorKind;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -477,10 +477,12 @@ async fn serve(
         tokio::task::spawn_local(netwatch::watch(initial_key_set, move |adapters, slept| {
             let app_inner = Rc::clone(&app_watch);
             async move {
-                *app_inner.adapters.borrow_mut() = adapters;
-                if slept {
-                    app_inner.link_ctx.registry.borrow_mut().end_links();
-                }
+                let before = app_inner.adapters.replace(adapters);
+                let is_near = |adapters: &[netif::Adapter], ip| matches!(ip, IpAddr::V4(ip) if discovery::is_near(adapters, &[], ip));
+                let is_gone = |ip| {
+                    slept || is_near(&before, ip) && !is_near(&app_inner.adapters.borrow(), ip)
+                };
+                (app_inner.link_ctx.registry.borrow_mut()).end_links(is_gone);
                 (app_inner.link_ctx.registry.borrow().changes).mark(changes::SETTINGS);
                 let targets = current_targets(&app_inner);
                 if !targets.is_empty() {

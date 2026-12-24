@@ -175,7 +175,7 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     let d = DaemonGuard::start_in(tmp, options);
 
     let mut watcher = Watcher::start(&d, json!({})).expect("watch");
-    let _cleanup = DummyGuard;
+    let cleanup = DummyGuard;
     for args in [
         &["ip", "link", "add", "dw0", "type", "dummy"][..],
         &["ip", "addr", "add", "10.77.0.1/24", "dev", "dw0"][..],
@@ -206,6 +206,27 @@ fn network_change_linux_announces_on_new_dummy_interface() {
         std::thread::sleep(Duration::from_millis(50));
     }
     watcher.hears("settings");
+
+    // When that network is gone, so is who was connected in it, and at once.
+    let other = DaemonGuard::start(DaemonOptions::default());
+    let out = d.run_cli(&["connect", &format!("10.77.0.1:{}", other.tcp_port)]);
+    assert!(out.status.success(), "{out:?}");
+    let is_connected = || {
+        let device = d.find_device(&other.device_id);
+        device.is_some_and(|device| device["connected"] == true)
+    };
+    common::wait_until("connected", is_connected);
+    // Another network comes, and this one stays.
+    let more = ["ip", "addr", "add", "10.79.0.1/24", "dev", "dw0"];
+    let status = std::process::Command::new("sudo").args(more).status();
+    assert!(status.expect("run sudo ip").success());
+    common::wait_until("the new address is used", || {
+        d.stderr_text().contains("10.79.0.255:1716")
+    });
+    assert!(is_connected(), "its network is still there");
+    drop(cleanup);
+    common::wait_until("gone with the network", || !is_connected());
+
     for line in d.stderr_text().lines() {
         if line.contains("network changed") || line.contains("10.77.0.255:1716") {
             println!("ran: {line}");
