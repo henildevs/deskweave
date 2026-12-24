@@ -15,9 +15,7 @@ use super::capture::{Capture, Captured, Watch};
 use super::carry::{self, Carry, Taken};
 use super::crossing::{ARRIVAL_INWARD_PX, CrossModifier, Crossing, Held, Step, outward};
 use super::drive::{Drive, Out};
-#[cfg(feature = "drag")]
-use super::keys::KEY_ESC;
-use super::keys::{Hotkey, KEY_SCROLL_LOCK, Keys, LocalMouse};
+use super::keys::{Hotkey, KEY_ESC, KEY_SCROLL_LOCK, Keys, LocalMouse};
 use super::lane::{EventKind, LaneBody};
 use super::receiver::{EDGES, Edge, InjectOp};
 use super::{KvmCtl, KvmManager, bind_lane_socket, body_u32};
@@ -323,6 +321,13 @@ impl KvmManager {
                 };
                 self.apply_ops(&[InjectOp::Move { dx, dy }]).await;
             }
+            Captured::Escape => {
+                let key = |pressed| InjectOp::Key {
+                    code: KEY_ESC,
+                    pressed,
+                };
+                self.apply_ops(&[key(true), key(false)]).await;
+            }
         }
     }
 
@@ -429,7 +434,7 @@ impl KvmManager {
         }
         held.scroll_lock = self.sending.locked;
         #[cfg(feature = "drag")]
-        if self.drag_pushes(edge, outward, position, held, now) {
+        if self.drag_pushes(edge, outward, position, held, now).await {
             return;
         }
         match self.sending.crossing.motion(edge, outward, held, now) {
@@ -457,7 +462,7 @@ impl KvmManager {
 
     /// The same as [`Self::on_push`] for what is dragged. Returns `false` if it is not for this.
     #[cfg(feature = "drag")]
-    fn drag_pushes(
+    async fn drag_pushes(
         &mut self,
         edge: Edge,
         outward: f64,
@@ -480,46 +485,82 @@ impl KvmManager {
             ..held
         };
         let step = self.sending.crossing.motion(edge, outward, held, now);
+        if step == Step::Idle && !self.sending.carry.is_asked() {
+            self.sending.capture.let_go().await;
+        }
         if step == Step::Cross
             && let Some(device) = self.sending.neighbour(edge).cloned()
-            && let Some(system) = self.sending.capture.drags()
             && let Some(files) = self.files.clone()
-            && let Some(is_over) = self.sending.carry.ask(edge, position, device.clone())
+            && let Some(is_over) = self.sending.carry.ask(edge, position)
         {
             let ctl_tx = self.ctl_tx.clone();
-            let files = match self.sending.crossing.needs_key() {
-                true => Err(Reason::new("drag_cross_key", "a key is set for crossing")),
-                false => Ok(files),
+            let capture = &mut self.sending.capture;
+            let files = if self.sending.crossing.needs_key() {
+                Err(Reason::new("drag_cross_key", "a key is set for crossing"))
+            } else if capture.injects_escape() && self.backend.reason().is_some() {
+                let text =
+                    "first let a device control this computer: that is how the drag is ended";
+                Err(Reason::new("drag_needs_control", text))
+            } else {
+                Ok(files)
             };
-            let ask = async move {
-                let answer = carry::take(system, files, device, is_over).await;
-                let _ = ctl_tx.send(KvmCtl::DragAnswered(answer));
-            };
-            carry::spawn(Box::pin(ask));
+            let answer = capture.take(files, device.clone(), is_over);
+            carry::spawn(Box::pin(async move {
+                let answer = match answer {
+                    Some(answer) => answer.await,
+                    None => Err("no file can cross here".into()),
+                };
+                let _ = ctl_tx.send(KvmCtl::DragAnswered(device, answer));
+            }));
         }
         true
     }
 
     #[cfg(feature = "drag")]
-    pub(super) async fn on_drag_answered(&mut self, answer: Result<Taken, Reason>, now: Instant) {
-        let Some(asked) = self.sending.carry.answered() else {
-            return debug!("kvm: a drag was given up");
-        };
-        let (edge, device) = (asked.edge, Some(asked.device.as_str()));
-        let result = match answer {
-            Ok((paths, clicks)) => {
-                let carried = Some((clicks, paths.len()));
-                let driving = self.drive(edge, asked.position, Held::default(), carried, now);
-                driving.await.map(|()| paths)
+    pub(super) async fn on_drag_answered(
+        &mut self,
+        device: &str,
+        answer: Result<Taken, Reason>,
+        now: Instant,
+    ) {
+        let asked = self.sending.carry.answered();
+        let result = match (answer, asked) {
+            (Ok((paths, clicks)), asked) => {
+                let driving = match asked {
+                    Some(asked) => {
+                        let carried = Some((clicks, paths.len()));
+                        let none = Held::default();
+                        let driving = self.drive(asked.edge, asked.position, none, carried, now);
+                        driving.await
+                    }
+                    None => Err("the push has ended".into()),
+                };
+                // The drag has ended here, so they hear of it, unless they let go themselves.
+                let is_held = driving.is_ok() || self.sending.capture.still_held(clicks);
+                driving.map(|()| paths).map_err(|e| match e.why {
+                    None if is_held => Reason::new("drag_no_end", e.text),
+                    _ => e,
+                })
             }
-            // A window, or marked text: that happens all the time.
-            Err(e) if e.why.is_none() => return debug!("kvm: a drag stays here: {}", e.text),
-            Err(e) => Err(e),
+            // The next push may have begun.
+            (Err(e), None) if e.why != Some("drag_no_end") => {
+                return debug!("kvm: a drag was given up: {}", e.text);
+            }
+            (Err(e), _) => Err(e),
         };
         match result {
-            Ok(paths) => self.sending.carry.begin(paths),
-            Err(e) => self.say_why(device, &e),
+            Ok(paths) => return self.sending.carry.begin(paths),
+            // A window, or marked text: that happens all the time.
+            Err(e) if e.why.is_none() => debug!("kvm: a drag stays here: {}", e.text),
+            Err(e) => self.files_stay(Some(device), &e),
         }
+        self.sending.capture.let_go().await;
+    }
+
+    #[cfg(feature = "drag")]
+    fn files_stay(&mut self, device: Option<&str>, reason: &Reason) {
+        self.news.borrow_mut().stays(&reason.text);
+        self.say_why(device, reason);
     }
 
     /// The files that were let go over there do not go there after all.
@@ -529,7 +570,7 @@ impl KvmManager {
         if self.is_driving_device(device) && !self.sending.carry.has_files() {
             self.say_let_go(0);
         }
-        self.say_why(Some(device), reason);
+        self.files_stay(Some(device), reason);
     }
 
     /// Tells the driven computer that the files were let go there, and how many, or that none will come.
@@ -619,13 +660,12 @@ impl KvmManager {
         let position = position.unwrap_or(0.5);
         // While the capture starts, no release is reported.
         #[cfg(feature = "drag")]
-        if let Some((clicks, _)) = carried {
-            let system = self.sending.capture.drags();
-            if !system.is_some_and(|system| system.button() == (true, clicks)) {
-                self.sending.capture.stop(edge, position).await;
-                self.close_unused_lane();
-                return Err("the button was let go".into());
-            }
+        if let Some((clicks, _)) = carried
+            && !self.sending.capture.still_held(clicks)
+        {
+            self.sending.capture.stop(edge, position).await;
+            self.close_unused_lane();
+            return Err("the button was let go".into());
         }
         let port = self.lane_port;
         #[cfg_attr(not(feature = "drag"), expect(unused_mut))]
@@ -2035,6 +2075,7 @@ mod tests {
         use tokio::task::LocalSet;
 
         use super::super::super::carry::tests::Fake;
+        use super::super::super::news::About;
         use super::*;
 
         const LEFT: u16 = 272;
@@ -2278,6 +2319,11 @@ mod tests {
                 drags.answered().await;
                 assert_eq!(drags.home.state(), "home");
                 assert_eq!(drags.home.last_end(), "is_folder");
+                let stays = |drags: &Drags| {
+                    let news = drags.home.rig.mgr.news.borrow();
+                    matches!(&news.about, Some(About::Stays(why)) if why == "a test")
+                };
+                assert!(stays(&drags));
                 assert!(drags.mac.world().escapes.is_empty());
                 // The next push asks again.
                 drags.refuses.set(None);
@@ -2292,6 +2338,7 @@ mod tests {
                 drags.assert_let_go(1, &[2], "refused").await;
                 drags.answered().await;
                 drags.assert_says(&[0], "none will come");
+                assert!(stays(&drags));
                 assert_eq!(drags.home.last_end(), "too_many");
                 assert_eq!(drags.home.state(), "driving");
                 // The pointer is on another one by now, or brings the next files.
@@ -2301,6 +2348,24 @@ mod tests {
                 let mut drags = Drags::carrying(true).await;
                 drags.home.rig.mgr.on_drop_refused(PEER, &reason);
                 drags.assert_says(&[], "the next files");
+            })
+            .await;
+        }
+
+        /// The push has ended before the answer. That matters only if the drag is lost, too.
+        #[tokio::test]
+        async fn a_late_refusal_is_told_only_after_escape() {
+            local(async {
+                for (why, told) in [
+                    ("drag_no_end", "drag_no_end".into()),
+                    ("is_folder", Value::Null),
+                ] {
+                    let mut drags = Drags::new().await;
+                    let answer = Err(Reason::new(why, "a test"));
+                    let answer = KvmCtl::DragAnswered(PEER.to_owned(), answer);
+                    drags.home.rig.mgr.handle_ctl(answer).await;
+                    assert_eq!(drags.home.last_end(), told, "{why}");
+                }
             })
             .await;
         }
@@ -2325,6 +2390,61 @@ mod tests {
             .await;
         }
 
+        /// On GNOME our Escape needs what lets others control this computer.
+        #[tokio::test]
+        async fn without_the_right_to_press_escape_nothing_crosses() {
+            local(async {
+                let mut drags = Drags::new().await;
+                drags.home.capture.injects_escape.set(true);
+                drags.push().await;
+                drags.answered().await;
+                assert_eq!(drags.home.state(), "driving", "it has the right");
+
+                let mut drags = Drags::new().await;
+                drags.home.capture.injects_escape.set(true);
+                drags.home.rig.mgr.backend = super::super::super::Backend::none("off");
+                drags.push().await;
+                drags.answered().await;
+                assert_eq!(drags.home.state(), "home");
+                assert_eq!(drags.home.last_end(), "drag_needs_control");
+                assert!(drags.mac.world().escapes.is_empty());
+                assert_eq!(drags.home.capture.take(), ["let go"]);
+            })
+            .await;
+        }
+
+        /// The capture says that home has the input again.
+        #[tokio::test]
+        async fn escape_is_pressed_and_let_go_at_home() {
+            local(async {
+                let mut drags = Drags::new().await;
+                drags.home.captured(Captured::Escape).await;
+                let keys = [true, false].map(|pressed| InjectOp::Key { code: 1, pressed });
+                assert_eq!(drags.home.rig.rec.take(), keys);
+            })
+            .await;
+        }
+
+        /// GNOME holds the pointer at the edge, so every push that ends must give it back.
+        #[tokio::test]
+        async fn a_push_that_ends_lets_go_but_not_while_a_drag_is_asked_about() {
+            local(async {
+                let mut drags = Drags::new().await;
+                drags.drag_by(50.0, Some(0.5)).await;
+                assert!(drags.home.capture.take().is_empty(), "it goes on");
+                drags.drag_by(-1.0, None).await;
+                assert_eq!(drags.home.capture.take(), ["let go"]);
+                drags.push().await;
+                for _ in 0..3 {
+                    drags.drag_by(1.0, Some(0.5)).await;
+                }
+                assert!(drags.home.capture.take().is_empty(), "asked");
+                drags.answered().await;
+                assert_eq!(drags.home.capture.take(), ["start"]);
+            })
+            .await;
+        }
+
         #[tokio::test]
         async fn nothing_is_sent_to_a_computer_that_did_not_answer_yet() {
             local(async {
@@ -2344,7 +2464,8 @@ mod tests {
                 drags.answered().await;
                 assert_eq!(drags.home.state(), "home");
                 assert_eq!(drags.home.last_end(), Value::Null);
-                assert!(drags.home.capture.take().is_empty());
+                assert!(drags.home.rig.mgr.news.borrow().about.is_none());
+                assert_eq!(drags.home.capture.take(), ["let go"]);
 
                 // The device may not get dragged files: nobody is asked.
                 drags.home.rig.mgr.apply_config(settings("right")).await;
@@ -2370,11 +2491,18 @@ mod tests {
                         drags.home.rig.link("other", None).await;
                     }
                     drags.push().await;
-                    // It takes 600 ms of a clock that only the questions move, and nobody has read the
-                    // answer yet.
+                    drags.home.capture.take();
+                    // The drag has ended, and nobody has read the answer yet.
+                    let answer = drags.ctl.recv().await.expect("open");
                     match case {
-                        "leaves" => drags.drag_by(-1.0, None).await,
-                        "let go" => drags.home.push_by(Edge::Right, 1.0).await,
+                        "leaves" => {
+                            drags.drag_by(-1.0, None).await;
+                            assert_eq!(drags.home.capture.take(), ["let go"], "at once");
+                        }
+                        "let go" => {
+                            drags.mac.world().let_go();
+                            drags.home.push_by(Edge::Right, 1.0).await;
+                        }
                         "link" => {
                             drags.home.rig.mgr.on_link_lost(PEER).await;
                             drags.home.rig.link(PEER, None).await;
@@ -2395,8 +2523,15 @@ mod tests {
                         }
                         _ => drags.home.rig.mgr.handle_ctl(KvmCtl::GoHome).await,
                     }
-                    drags.answered().await;
+                    drags.home.rig.mgr.handle_ctl(answer).await;
                     assert_eq!(drags.home.state(), "home", "{case}");
+                    // Who did not let go has lost their drag, and hears of it.
+                    let why = match case {
+                        "let go" => Value::Null,
+                        _ => "drag_no_end".into(),
+                    };
+                    assert_eq!(drags.home.last_end(), why, "{case}");
+                    assert_eq!(drags.home.capture.take().last().unwrap(), "let go");
                     drags.assert_let_go(0, &[], case).await;
                 }
             })
@@ -2418,8 +2553,8 @@ mod tests {
                     drags.home.rig.mgr.handle_ctl(ctl).await;
                     assert_eq!(drags.home.state(), "home", "{case}");
                     let started: &[&str] = match case {
-                        "no capture" => &[],
-                        _ => &["start", "stop Right 0.25"],
+                        "no capture" => &["let go"],
+                        _ => &["start", "stop Right 0.25", "let go"],
                     };
                     assert_eq!(drags.home.capture.take(), started, "{case}");
                     assert!(drags.home.sent_types().is_empty(), "{case}");

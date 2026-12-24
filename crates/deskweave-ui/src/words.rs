@@ -378,6 +378,9 @@ pub fn choice(
         "clipboard" => ("Clipboard", "Copy on one, paste on the other"),
         "files" => ("Files", "Send and receive"),
         "files without folders" => ("Files", "Send and receive, no folders"),
+        "drag" if cfg!(target_os = "linux") => {
+            ("Files over the edge", "Drag them there, only on GNOME")
+        }
         "drag" => ("Files over the edge", "Drag them there and let go"),
         "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
         "be-controlled" if on => ("Its mouse and keyboard", "It can control this computer"),
@@ -539,7 +542,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "drag_keys" => (
             "A key was held",
-            "Files go over the edge only without Shift, Control, Option and Command.",
+            "Files go over the edge only while no key is held.",
         ),
         "drag_cross_key" => (
             "Files cannot go over the edge",
@@ -551,7 +554,19 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "drag_no_end" => (
             "The files stayed here",
-            "The program they are in did not let go of them. Try again.",
+            "They did not get over the edge. Try again, and keep pushing.",
+        ),
+        "drag_slow" => (
+            "The files stayed here",
+            "Their disk takes too long to answer. Try again.",
+        ),
+        "drag_needs_control" => (
+            "Files cannot go over the edge yet",
+            concat!(
+                "Let a device control this computer first. ",
+                name!(),
+                " needs that to end the drag here."
+            ),
         ),
         "drag_off" => (
             "It gets no dragged files now",

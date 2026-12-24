@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Run by gnome-desktop-test.sh, which says what this is. With `window NAME` it is a window to drag and to mark text in."""
+"""Run by gnome-desktop-test.sh, which says what this is. With `window NAME` it is a window to drag and to mark text in,
+and with `window NAME FILE...` one to drag these files out of."""
 import json
 import os
 import subprocess
@@ -15,9 +16,9 @@ WIDTH, HEIGHT = 1280, 720
 SHELL, REMOTE = "org.gnome.Shell", "org.gnome.Mutter.RemoteDesktop"
 
 
-def window(name):
+def window(name, *paths):
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk
+    from gi.repository import Gdk, GObject, Gtk
     loop = GLib.MainLoop()
     win = Gtk.Window(title=name, default_width=360, default_height=260)
     win.set_titlebar(Gtk.HeaderBar())
@@ -26,6 +27,15 @@ def window(name):
     scrolled = Gtk.ScrolledWindow(child=text, overlay_scrolling=False)
     win.set_child(scrolled)
     say = lambda *what: print(*what, flush=True)
+    if paths:
+        files = Gdk.FileList.new_from_list([Gio.File.new_for_path(path) for path in paths])
+        label = Gtk.Label(label="files")
+        win.set_child(label)
+        drag = Gtk.DragSource(actions=Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        drag.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(GObject.Value(Gdk.FileList, files)))
+        drag.connect("drag-begin", lambda *_: say("begins"))
+        drag.connect("drag-end", lambda _source, _drag, delete: say("has to delete them" if delete else "ends"))
+        label.add_controller(drag)
     text.get_buffer().connect("mark-set", lambda _b, _at, mark: mark.get_name() == "insert" and say("marked"))
     scrolled.get_vadjustment().connect("value-changed", lambda _: say("scrolled"))
     win.connect("close-request", lambda _: loop.quit())
@@ -34,7 +44,7 @@ def window(name):
 
 
 if sys.argv[1] == "window":
-    window(sys.argv[2])
+    window(*sys.argv[2:])
     sys.exit()
 
 BIN, ROUNDS, DIR = sys.argv[1], int(sys.argv[2]), os.environ["TRY_DIR"]
@@ -266,6 +276,34 @@ def hold_scroll_bar():
     mouse.drag(0, 5)
 
 
+def hold_files():
+    place("files", 500, 300)
+    mouse.to(680, 440)
+    begins = lines("files", "begins")
+    mouse.drag(8, 0)
+    wait("drag", lambda: lines("files", "begins") > begins)
+
+
+def files_cross(paths):
+    there = [f"{DIR}/Downloads/{os.path.basename(path)}" for path in paths]
+    ends = lines("files", "ends")
+    hold_files()
+    since = time.monotonic()
+    mouse.push()
+    crossed = comes(driving, 3)
+    took = time.monotonic() - since
+    mouse.rest()
+    check("files cross", crossed and lines("files", "ends") > ends, f"after {took:.2f} s, and are not dragged here any more")
+    check("nothing arrives before the button is let go", not any(map(os.path.exists, there)))
+    mouse.button(False)
+    check("they arrive", comes(lambda: all(map(os.path.exists, there)), 10))
+    for path in filter(os.path.exists, there):
+        os.remove(path)
+    go_home()
+    check("they are still here", all(map(os.path.exists, paths)) and not lines("files", "has to delete"))
+    check("a file is let go", not still_held())
+
+
 def still_held():
     """No button is held. Does something still follow the pointer?"""
     mouse.to(700, 500)
@@ -306,7 +344,12 @@ def main():
     # XWayland runs only while a program uses it. The clipboard does that in a real session, and is off here.
     start("x11", [sys.executable, __file__, "window", "x11"], **env, GDK_BACKEND="x11")
     start("window", [sys.executable, __file__, "window", "window"], **env, GDK_BACKEND="wayland")
-    wait("windows", lambda: frame("window") and frame("x11"), 40)
+    files = [f"{DIR}/file {i}.txt" for i in range(100)]
+    for path in files:
+        with open(path, "w") as f:
+            f.write(path)
+    start("files", [sys.executable, __file__, "window", "files", *files], **env, GDK_BACKEND="wayland")
+    wait("windows", lambda: frame("window") and frame("x11") and frame("files"), 40)
     mouse = Mouse()
 
     start("xvfb", ["Xvfb", ":77", "-screen", "0", "1280x800x24", "-nolisten", "tcp"])
@@ -328,6 +371,8 @@ def main():
         a.cli("connect", f"127.0.0.1:{b.port}")
         time.sleep(0.5)
     b.cli("allow", id_a, "be-controlled")
+    b.cli("allow", id_a, "files")
+    a.cli("allow", id_b, "drag")
     a.cli("kvm", "place", id_b, "right")
     allow(a, "allow", id_b, "be-controlled")
     allow(a, "allow", id_b, "control")
@@ -336,6 +381,8 @@ def main():
     for _ in range(ROUNDS):
         crossed, took = bare()
         check("the bare pointer crosses", crossed, f"after {took:.2f} s")
+    for _ in range(ROUNDS):
+        files_cross(files)
     for name, hold in ("a window", hold_window), ("marked text", hold_text), ("a scroll bar", hold_scroll_bar), \
             ("dragged text", hold_dragged_text):
         for _ in range(ROUNDS):

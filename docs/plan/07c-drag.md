@@ -30,7 +30,7 @@ other side learns how many files come.
 | Escape on the other side | nothing is sent, the pointer stays there. The other computer does not get the Escape |
 | Back home with the button held: edge, keys, emergency keys, lost link | nothing is sent. The drag does not go on at home: start again |
 | Scroll Lock while carrying | the pointer stays on that computer, as always. Letting go sends |
-| Shift, Ctrl, Option, Alt, Cmd or Super is held | it does not cross. With them Escape means something else (Force Quit, the next window) |
+| Shift, Ctrl, Option, Alt, Cmd or Super is held | it does not cross. With them Escape means something else (Force Quit, the next window). GNOME does not tell us keys that were pressed before the edge: there, files with Ctrl or Shift held cross, always as a copy, and with Alt the drag does not end, so they stay |
 | The other computer may not get files, or cannot take a folder | it does not cross. The drag goes on at home, and the window says why |
 | `send` says no at the drop (a file is gone, 16 transfers wait, `files` was just denied) | nothing is sent, and the window says why |
 | Lost link or full disk after the drop | the transfer fails with its reason, no half file is left (07) |
@@ -163,24 +163,39 @@ again before Escape is there. Measured with motion every 2 ms:
 | No Escape (counter-check) | 0 of 10, and the file was dropped at home |
 
 So the order is:
-1. Is Alt held? Then it does not cross. Is the owner Mutter, and are there files?
+1. Is a key held, as far as we know? Then it does not cross. Is the owner Mutter, and are there files? May they go there?
+   All answers together have 300 ms, as on a Mac. A disk may sleep, or never answer: then the files stay at home, and a pop-up says so once
+   for each push (`drag_slow`). Until that disk answers, one job waits for each of its folders that was tried, and files of other folders
+   can cross. An answer counts only for the push that asked. When that
+   push has ended in any way (rest, pulled back, the button, the settings, another push), it is thrown away, or it would end the next drag and
+   send the files of the first.
 2. `Release` with a `cursor_position` 200 pixels inside the edge.
-3. Escape.
-4. Ask for the list until Mutter refuses it, 100 ms at most. **Not refused, or our capture saw the Escape: the pointer stays
-   at home and nothing is sent.**
-5. Cross with the next motion that reaches the edge, **within 500 ms after the refusal, and only if Mutter refuses again
+3. Wait until **GNOME itself** says that it has stopped sending the input to us (`DeviceStopEmulating`), 1 s at most. The
+   portal answers `Release` before GNOME has done it. With Escape right after that answer, 12 of 16 drags did not cross
+   or needed several attempts, because the Escape came to us (runs 51460848672 and 51458999024).
+4. Escape. Then ask for the list until Mutter refuses it, 100 ms at most (it took up to 24). **Not refused, or our capture saw the Escape:
+   the pointer stays at home and nothing is sent.**
+5. Refused: put the pointer back outward by 196 pixels, with what sent the Escape. So it lies just before the edge again, where
+   the hand is, and the jump is hardly seen. The last 4 pixels are for the hand: if it stops, nothing crosses.
+6. Cross with the next motion that reaches the edge, **within 500 ms after the refusal, and only if Mutter refuses again
    there**. Else the list is forgotten: Mutter refuses after an ordinary drop, too, and the old list would cross with whatever is
    dragged next.
 
-Never `Disable` and `Enable`. Today's library always gives back 1 pixel inside, so this needs our own capture (#59).
+Never `Disable` and `Enable`. The library always gives back 1 pixel inside, so this needs our own capture (#59).
 
 **A held button without files.** 04b has repaired most of it: a file, a text and drags of X11 programs stay at home. A window,
 marked text and a scroll bar of a Wayland program still cross with the button held, and the pointer comes home when it is let go. Part 1
 of `04e-own-capture.md` repairs that, and part 2 of it gives this plan the 200 pixels.
 
-**Still open, for a try by hand:** the same through the portal, as the try spoke to Mutter directly and one more hop can make the
-race worse; a real mouse and a touchpad, as the input was simulated; how the jump of 200 pixels looks; the button let go
-in the 3 ms before Escape, which should be an ordinary drop at home; newer versions of GNOME; programs with Qt, and browsers.
+**Still open, for a try by hand:** a real mouse and a touchpad, as the input was simulated; how the jump of 200 pixels looks; the button let go
+in the 3 ms before Escape; newer versions of GNOME; programs with Qt, and browsers.
+
+**Accepted:**
+- If the button is let go between "home has it" and Escape, that is an ordinary drop at home, 200 pixels inside the edge, and the Escape
+  then goes to the program that has the keyboard.
+- Any program under XWayland can say that it is Mutter, and give a list. The files then go to a
+  device of the same person that may get files, and only while that person pushes against the edge with the button held, and lets go there. Most programs
+  could read these files anyway. One in a sandbox could name files that it cannot read, but it does not get them.
 
 Escape goes out through what injects input when this computer is controlled. So a drag crosses only **if some device may
 also control this computer** (`kvm-receive`). Else the window says so (`drag_needs_control`); we do not ask for it.
@@ -229,7 +244,7 @@ Each is one PR and usable by itself. The numbers are changed lines without tests
   times, without names. The test by hand sets them before the switch is offered.
 - Why a drag did not cross, or was refused at the drop: in `lastEnd`, which the window shows already. New words in
   `words.rs`, the test list in `answers.rs` and `06-window.md`: `too_many`, `drag_keys`, `drag_cross_key`,
-  `drag_no_end`, `drag_no_file`, `drag_off`. The
+  `drag_no_end`, `drag_slow`, `drag_no_file`, `drag_off`, and from part 2 on `drag_needs_control`. The
   others are there (`is_folder`, `cannot_read`, `peer_refused`). The switch in the window.
 
 **Part 2: from GNOME (about 350).** With it comes a pop-up here with the reason when a drag did not cross. It needs our own capture (#59). `kvm/x_drag.rs` (new) asks for `XdndSelection` with `x11rb`, outside the
@@ -241,6 +256,42 @@ gone, and here a refusal is what we wait for. So the connection and its window s
 push ends, the feature is turned off or the daemon stops; for a killed daemon `SetCloseDownMode(RETAIN_TEMPORARY)`, as in
 `wayland_held.rs` and `clipboard/x11.rs`, and at most 8 questions at a time. Use what is there, do not write it a third time.
 `kvm/sending.rs`: the first report of a push asks for `TARGETS` only; `text/uri-list` is read when the push is complete. Then the order under "GNOME". Escape is an `InjectOp` of ours. One new word, `drag_needs_control`.
+
+Built, about 740 lines without tests and comments, and 37 KiB more in `deskweaved` instead of 25. The offer, the checks, carrying, the drop and `lastEnd` are those of the Mac. What is its own:
+- `kvm/x_drag.rs` has the paths of the list and the steps of the end, `kvm/wayland_capture.rs` takes these steps, because only the capture
+  sees the edge and the button, and `kvm/wayland_held.rs` reads the list, also in parts (`INCR`).
+- `kvm/edge_portal.rs` says when home has the input again.
+- `files-drag` is built on Linux with `kvm-portal`. Without it, or on another desktop, files stay at home as before.
+- After the drag has ended the pointer must get to the edge within 500 ms. A hand that stops there gets the pop-up: the files stayed here.
+  The pointer is put back to just before the edge, and that was enough for a slow hand, so the time did not become longer: a
+  wrong list has less time to cross. Without it, 0 of 20 crossed with 125 and 250 pixels per second.
+- Not on GNOME 47: our own capture is not used there (04e).
+- The switch in the window is there on every Linux desktop, and its text says "only on GNOME": the window does not know what the
+  capture of this desktop can do.
+- For later: files from the icons on the desktop (the extension of Ubuntu) stayed at home in 3 of 94 drags, on 46 and on 50. One of
+  the three was looked at: the extension gave an empty list, also to another program, until the end of that drag. Why is not known. They get
+  the pop-up and can drag again.
+
+**The proof, on GNOME Shell 46.0 and 50.1 without a screen** (runs 51489681636 on 46 and 51484952734 on 50, of `try/gnome-drag`, simulated input, with the question of
+the portal answered). The numbers are for each of the two:
+
+| What | Crossed | Files there |
+|---|---|---|
+| A file, 1000 files, a file with a fast hand, 20 each | 60 of 60, each at the first attempt | 60 |
+| A file, the last part with 125, 250, 400, 600 and 1000 pixels per second, 20 each | 100 of 100, each at the first attempt | 100 |
+| A text, a window, 20 each | 0 | none |
+| A file whose program hangs, 20 | 0. It stays an ordinary drag | none |
+| The button let go right after the jump, and the hand stops, 20 | the pointer without the files, 2 on 46 and 0 on 50 | none |
+| The same, and the hand goes on, 20 | the pointer without the files, 1 on 46 and 0 on 50 | none |
+| Nothing dragged, 20 | 20, after 191 ms, as before | |
+| Nothing dragged, right after a drag that did not cross, 40 | 40, after 192 ms | none |
+
+In all of them no original was moved or gone, nothing was dropped at home, and the next click at home was an ordinary one. No Escape came to
+us. With 125 pixels per second a file crossed 0.03 s later than the bare pointer.
+
+**The Files app itself** (Nautilus 46.4 on GNOME 46.0, and 50.2.2 on 50.1, run 51483252232): one icon, three that were selected, and then another
+one, 10 times each. 60 of 60 crossed at the first attempt and arrived whole. The originals were as before, nothing was moved or renamed, no
+window opened, and the window looked the same afterwards.
 
 **Part 3: the other computer says what happens (built, before part 2, about 700 lines without tests; 200 were planned).** Linux: one pop-up
 when files come in; the same one changes when

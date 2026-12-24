@@ -996,6 +996,12 @@ pub(super) mod tests {
             context.flush().expect("flush");
         }
 
+        /// Where the pointer was given back last.
+        #[cfg(feature = "drag")]
+        pub fn given_back(&self) -> Option<(f64, f64)> {
+            self.world.borrow().given_back.last().map(|(_, at)| *at)
+        }
+
         /// GNOME has taken the input back.
         pub fn stops(&self) {
             let world = self.world.borrow();

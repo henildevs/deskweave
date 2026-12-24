@@ -1147,7 +1147,10 @@ mod tests {
             part.lines.iter().map(row).collect()
         };
         let (off, on) = (Switch::Off, Switch::On);
-        let says = "Drag them there and let go".to_owned();
+        let says = w::choice("drag", false, false, None)
+            .expect("known")
+            .1
+            .to_string();
         assert_eq!(
             rows(&[("control", off), ("files", off), ("drag", off)]),
             [("drag on".into(), says.clone())]

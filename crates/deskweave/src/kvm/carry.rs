@@ -5,6 +5,8 @@
 //! doubt nothing crosses and nothing is sent. No call into the system, so that it is tested
 //! everywhere: `mac_drag.rs` has those of a Mac.
 
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -20,7 +22,7 @@ use crate::features::Reason;
 
 /// For all questions about a drag together, until Escape. A pasteboard was seen that did not answer for
 /// 12 s. This and the next three come from simulated input on one Mac.
-const ASK_WAIT: Duration = Duration::from_millis(300);
+pub const ASK_WAIT: Duration = Duration::from_millis(300);
 /// From Escape until the drag is seen to have ended. It took 0.6 s: the picture slides back first.
 const END_WAIT: Duration = Duration::from_secs(1);
 /// So many looks in a row must find no picture of a drag, 50 ms from the first to the last: right after
@@ -81,6 +83,51 @@ pub type Files =
 /// [`System::button`] since the first question.
 pub type Taken = (Vec<String>, u64);
 
+/// Who goes on pushing asks again within this time, and has heard it already.
+const AGAIN: Duration = Duration::from_secs(2);
+
+pub fn too_slow() -> Reason {
+    Reason::new("drag_slow", "their disk takes too long to answer")
+}
+
+/// The folders whose disk has not answered yet, and when somebody asked about them last. A disk may sleep, or
+/// never answer. Until it does, one job waits for it and not one for each push. Files of other folders
+/// are not held up.
+#[derive(Clone, Default)]
+pub struct Slow(Rc<RefCell<Vec<(PathBuf, tokio::time::Instant)>>>);
+
+impl Slow {
+    /// The answer of `check` about `paths`, if it comes in time.
+    // ponytail: goes by the folder of the first path, and a dead disk gets a job for each of its folders.
+    pub async fn ask(
+        &self,
+        paths: &[String],
+        check: Pin<Box<dyn Future<Output = Result<(), Reason>>>>,
+    ) -> Result<(), Reason> {
+        let folder = paths.first().and_then(|path| Path::new(path).parent());
+        let folder = folder.unwrap_or(Path::new("/")).to_owned();
+        let now = tokio::time::Instant::now();
+        if let Some((_, last)) = self.0.borrow_mut().iter_mut().find(|(f, _)| *f == folder) {
+            return Err(match now - std::mem::replace(last, now) < AGAIN {
+                true => "their disk still does not answer".into(),
+                false => too_slow(),
+            });
+        }
+        self.0.borrow_mut().push((folder.clone(), now));
+        let (tx, rx) = oneshot::channel();
+        let waiting = Rc::clone(&self.0);
+        spawn(Box::pin(async move {
+            let answer = check.await;
+            waiting.borrow_mut().retain(|(f, _)| *f != folder);
+            let _ = tx.send(answer);
+        }));
+        match tokio::time::timeout(ASK_WAIT, rx).await {
+            Ok(Ok(answer)) => answer,
+            _ => Err(too_slow()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Drag {
     clicks: u64,
@@ -129,37 +176,39 @@ fn ask(system: &dyn System) -> Found {
 
 /// Ends the drag here. `by`: no Escape after that. `is_over`: nobody waits for it any more.
 fn end(system: &dyn System, drag: Drag, by: Instant, is_over: &AtomicBool) -> Result<(), Reason> {
-    let goes_on = || match is_over.load(Ordering::Relaxed) {
-        true => Err(Reason::from("the push has ended")),
-        false => Ok(()),
-    };
     no_modifier(system)?;
     if look(system)? != drag {
         return Err("it is another drag now".into());
     }
-    goes_on()?;
+    if is_over.load(Ordering::Relaxed) {
+        return Err("the push has ended".into());
+    }
     if system.now() > by {
-        return Err("the answers came too late".into());
+        return Err(too_slow());
     }
     system.escape(drag.program);
+    // From here on they hear why, unless they let go themselves.
+    let no_end = |text| Err(Reason::new("drag_no_end", text));
     let (by, mut gone) = (system.now() + END_WAIT, 0);
     loop {
         let is_gone = system.picture() == Picture::None;
         gone = if is_gone { gone + 1 } else { 0 };
         // Before the button and the time are looked at: these may take long.
         let sign = (gone == LOOKS).then(|| (no_modifier(system), system.counts()));
-        goes_on()?;
+        // First: letting go ends the push, too.
         if system.button() != (true, drag.clicks) {
             return Err("the button was let go".into());
         }
+        if is_over.load(Ordering::Relaxed) {
+            return no_end("the push has ended");
+        }
         if system.now() > by {
-            let text = "the drag did not end here";
-            return Err(Reason::new("drag_no_end", text));
+            return no_end("the drag did not end here");
         }
         if let Some((keys, counts)) = sign {
             return match counts {
                 Some((_, count)) if count == drag.count => keys,
-                _ => Err("something else is dragged now".into()),
+                _ => no_end("something else is dragged now"),
             };
         }
         system.rest(LOOK_EVERY);
@@ -200,7 +249,7 @@ pub async fn take(
     let asked = after();
     // Else macOS may ask about the folder, long after the drag.
     if system.now() > by {
-        return Err("the list of files came too late".into());
+        return Err(too_slow());
     }
     files?(device, paths.clone(), false).await?;
     let checked = after();
@@ -219,12 +268,16 @@ pub async fn take(
     Ok((paths, clicks))
 }
 
+/// Boxed as in `files`, for the same reason.
+pub type Taking = Pin<Box<dyn Future<Output = Result<Taken, Reason>>>>;
+
 /// A drag that pushes at an edge, and is asked about or ends now.
 #[derive(Debug)]
 pub struct Asked {
     pub edge: Edge,
     pub position: Option<f64>,
-    pub device: String,
+    /// Also set by the capture, as soon as the push that asked has ended there. Each question has its own,
+    /// so an answer never counts for a later push.
     is_over: Arc<AtomicBool>,
 }
 
@@ -263,12 +316,7 @@ pub struct Carry {
 
 impl Carry {
     /// The push of a drag is complete. `None`: another question hangs.
-    pub fn ask(
-        &mut self,
-        edge: Edge,
-        position: Option<f64>,
-        device: String,
-    ) -> Option<Arc<AtomicBool>> {
+    pub fn ask(&mut self, edge: Edge, position: Option<f64>) -> Option<Arc<AtomicBool>> {
         if std::mem::replace(&mut self.is_busy, true) {
             return None;
         }
@@ -276,16 +324,20 @@ impl Carry {
         self.state = State::Asked(Asked {
             edge,
             position,
-            device,
             is_over: Arc::clone(&is_over),
         });
         Some(is_over)
     }
 
+    pub fn is_asked(&self) -> bool {
+        matches!(self.state, State::Asked(_))
+    }
+
     /// The pointer moved at `edge`, or away from it without a `position`.
     pub fn moved(&mut self, edge: Edge, position: Option<f64>, is_held: bool) {
         if let State::Asked(asked) = &mut self.state {
-            if !is_held || asked.edge == edge && position.is_none() {
+            let is_over = asked.is_over.load(Ordering::Relaxed);
+            if is_over || !is_held || asked.edge == edge && position.is_none() {
                 self.forget();
             } else if asked.edge == edge {
                 asked.position = position;
@@ -305,7 +357,7 @@ impl Carry {
     pub fn answered(&mut self) -> Option<Asked> {
         self.is_busy = false;
         match std::mem::take(&mut self.state) {
-            State::Asked(asked) => Some(asked),
+            State::Asked(asked) => (!asked.is_over.load(Ordering::Relaxed)).then_some(asked),
             other => {
                 self.state = other;
                 None
@@ -554,7 +606,7 @@ pub mod tests {
                 w.why_not = Some(Reason::new("password_field", ""));
             }),
             // Nothing is asked about the files any more. That would let go, which is told first.
-            ("the list of files came too late", |w| {
+            ("drag_slow", |w| {
                 w.listing = Duration::from_millis(301);
                 w.when_asked = World::let_go;
             }),
@@ -570,7 +622,7 @@ pub mod tests {
                 w.when_asked = |w| w.count += 1;
             }),
             ("drag_keys", |w| w.when_asked = |w| w.flags = 0x2_0000),
-            ("the answers came too late", |w| {
+            ("drag_slow", |w| {
                 w.when_asked = |w| w.now += Duration::from_millis(301);
             }),
         ];
@@ -594,7 +646,7 @@ pub mod tests {
             ("drag_keys", |w| {
                 w.then.insert(0, (100, |w| w.flags = 0x10_0000))
             }),
-            ("something else is dragged now", |w| {
+            ("drag_no_end", |w| {
                 w.then.insert(0, (300, |w| w.count += 1));
             }),
             ("drag_no_end", |w| w.then.clear()),
@@ -614,6 +666,67 @@ pub mod tests {
         let is_over = AtomicBool::new(true);
         assert!(end(&*fake, drag, by, &is_over).is_err());
         assert!(fake.world().escapes.is_empty());
+
+        // It comes after Escape, so the drag is lost.
+        static IS_OVER: AtomicBool = AtomicBool::new(false);
+        let ends: Change = |_| IS_OVER.store(true, Ordering::Relaxed);
+        fake.world().then.insert(0, (100, ends));
+        let lost = end(&*fake, drag, by, &IS_OVER).expect_err("over");
+        assert_eq!(lost.why, Some("drag_no_end"));
+
+        // They let go, which ends the push, too. That is no news for them.
+        static LET_GO: AtomicBool = AtomicBool::new(false);
+        let fake = Fake::new();
+        let lets_go: Change = |w| {
+            w.let_go();
+            LET_GO.store(true, Ordering::Relaxed);
+        };
+        fake.world().then.insert(0, (100, lets_go));
+        let done = end(&*fake, drag, by, &LET_GO).expect_err("let go");
+        assert_eq!(done.why, None, "{}", done.text);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_disk_that_does_not_answer_holds_up_only_its_folder() {
+        let test = async {
+            let slow = Slow::default();
+            let ask = async |path: &str, job: oneshot::Receiver<()>| {
+                let check = Box::pin(async move { job.await.map_err(|_| "a refusal".into()) });
+                let begin = tokio::time::Instant::now();
+                let answer = slow.ask(&[path.to_owned()], check).await;
+                assert!(begin.elapsed() <= ASK_WAIT + Duration::from_millis(1));
+                answer.map_err(|e| (e.why, e.text))
+            };
+            let says = |answer: Result<(), (Option<&'static str>, String)>| answer.unwrap_err().0;
+            let job = || oneshot::channel::<()>();
+            let good = || {
+                let (done, job) = job();
+                done.send(()).expect("open");
+                job
+            };
+            let (answers, sleeps) = job();
+            assert_eq!(says(ask("/nas/a", sleeps).await), Some("drag_slow"));
+            // Somebody goes on pushing: one job, and it was told.
+            for _ in 0..5 {
+                let (unused, asked) = job();
+                assert_eq!(says(ask("/nas/b", asked).await), None);
+                assert!(unused.is_closed(), "one more job waits");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            assert_eq!(ask("/home/a", good()).await, Ok(()), "another folder");
+            // A new try hears of it again.
+            tokio::time::sleep(AGAIN).await;
+            assert_eq!(says(ask("/nas/a", good()).await), Some("drag_slow"));
+            answers.send(()).expect("it still waits");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert_eq!(ask("/nas/a", good()).await, Ok(()), "it is awake");
+            let (gone, refuses) = job();
+            drop(gone);
+            let refused = ask("/nas/a", refuses).await;
+            assert_eq!(refused, Err((None, "a refusal".to_owned())));
+            assert!(slow.0.borrow().is_empty());
+        };
+        tokio::task::LocalSet::new().run_until(test).await;
     }
 
     #[test]
@@ -646,10 +759,18 @@ pub mod tests {
         assert_eq!(carry.input(click(272, false)), Input::Keep);
     }
 
+    impl Carry {
+        fn flag(&mut self) {
+            if let State::Asked(asked) = &self.state {
+                asked.is_over.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
     #[test]
     fn one_question_at_a_time_and_an_old_answer_counts_for_nothing() {
         let mut carry = Carry::default();
-        let ask = |carry: &mut Carry| carry.ask(Edge::Right, Some(0.5), "peer".to_owned());
+        let ask = |carry: &mut Carry| carry.ask(Edge::Right, Some(0.5));
         let is_over = ask(&mut carry).expect("asked");
         assert!(ask(&mut carry).is_none(), "it hangs");
         carry.moved(Edge::Top, None, true);
@@ -663,6 +784,18 @@ pub mod tests {
             |c| c.moved(Edge::Right, Some(0.5), false),
             Carry::looks_anew,
             Carry::forget,
+            // The capture says that the push has ended, and the next one is at the same edge or at another.
+            |c| {
+                c.flag();
+                assert!(c.is_asked());
+                c.moved(Edge::Right, Some(0.5), true);
+                assert!(!c.is_asked(), "this push did not ask");
+            },
+            |c| {
+                c.flag();
+                c.moved(Edge::Top, Some(0.5), true);
+            },
+            Carry::flag,
         ]
         .into_iter()
         .enumerate()

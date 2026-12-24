@@ -347,6 +347,9 @@ holds changed copies of other people's packages, each with its licence and the r
     46 to 50 a window that is moved, marking text and a scroll bar stay at home, too: for a moment
     there is a see-through X11 window along the edge, which only a pointer without a button gets
     into (`docs/plan/04e-own-capture.md`). An open menu counts as a held button there.
+    Files that are dragged can cross on these versions, once a device may get them: when the push is
+    complete, the same kind of short X11 connection reads their list, and an Escape from here ends the
+    drag (`docs/plan/07c-drag.md`). There is no such connection without a push.
   - What crosses all the same comes back when the button is let go: anything held while XWayland
     does not run, and a window, marking or a scroll bar on other versions of GNOME. Home has missed
     that release, and gets it again through what injects input. **So this needs a device that may

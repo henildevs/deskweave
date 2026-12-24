@@ -34,6 +34,8 @@ pub mod wayland_held;
 pub mod x11;
 #[cfg(target_os = "linux")]
 pub mod x11_capture;
+#[cfg(all(feature = "drag", target_os = "linux"))]
+mod x_drag;
 
 #[cfg(feature = "drag")]
 use std::cell::RefCell;
@@ -86,7 +88,8 @@ pub enum KvmCtl {
     CaptureFailed(Reason),
     /// What became of the drag that pushed at an edge.
     #[cfg(feature = "drag")]
-    DragAnswered(Result<carry::Taken, Reason>),
+    /// For this device.
+    DragAnswered(String, Result<carry::Taken, Reason>),
     /// The files that were dropped cannot go to this device.
     #[cfg(feature = "drag")]
     DropRefused(String, Reason),
@@ -491,7 +494,9 @@ impl KvmManager {
             KvmCtl::CaptureOpened(capture) => self.on_capture_opened(capture).await,
             KvmCtl::CaptureFailed(reason) => self.capture_failed(reason).await,
             #[cfg(feature = "drag")]
-            KvmCtl::DragAnswered(answer) => self.on_drag_answered(answer, Instant::now()).await,
+            KvmCtl::DragAnswered(device, answer) => {
+                self.on_drag_answered(&device, answer, Instant::now()).await;
+            }
             #[cfg(feature = "drag")]
             KvmCtl::DropRefused(device, reason) => self.on_drop_refused(&device, &reason),
         }

@@ -402,19 +402,31 @@ fn open_window(app: &Rc<AppState>) {
 #[cfg(feature = "drag")]
 fn dragged_files(files: &Rc<Files>) -> crate::kvm::carry::Files {
     let files = Rc::clone(files);
+    let slow = crate::kvm::carry::Slow::default();
     Rc::new(move |device, paths, sends| {
-        let files = Rc::clone(&files);
-        Box::pin(async move {
+        let (files, slow) = (Rc::clone(&files), slow.clone());
+        let asked = if sends { Vec::new() } else { paths.clone() };
+        let answer = Box::pin(async move {
             let answer = match sends {
                 true => files.send_dragged(&device, paths).await,
                 false => files.check(&device, paths).await,
             };
             // The sentences have names of files, and these go into the log.
             answer.map_err(|refusal| features::Reason {
-                text: "the files cannot go there".to_owned(),
+                text: match refusal.2 {
+                    Some("cannot_read") => "a file cannot be read",
+                    Some("too_many") => "these are too many at once",
+                    Some("is_folder") => "that device cannot take folders",
+                    _ => "they cannot go there now",
+                }
+                .to_owned(),
                 why: refusal.2,
             })
-        })
+        });
+        if sends {
+            return answer;
+        }
+        Box::pin(async move { slow.ask(&asked, answer).await })
     })
 }
 
@@ -1049,7 +1061,8 @@ mod drag_tests {
                 assert!(files.moving().is_empty(), "it was only a question");
 
                 // The right to send files alone is not enough, also if it was taken away meanwhile.
-                let may = allow == both && cfg!(target_os = "macos");
+                let is_built = cfg!(any(target_os = "macos", feature = "kvm-portal"));
+                let may = allow == both && is_built;
                 let why = ask("one", true).await.map(|refusal| refusal.why);
                 assert_eq!(why, (!may).then_some(Some("drag_off")));
                 assert_eq!(files.moving().len(), usize::from(may));
