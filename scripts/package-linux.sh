@@ -47,6 +47,10 @@ done
 fill deskweave.desktop > "$tmp/desktop"
 put 644 "$tmp/desktop" usr/share/applications/deskweave.desktop
 fill io.github.henildevs.deskweave.metainfo.xml > "$tmp/metainfo"
+# Software centres load its pictures from the tag of this release, which nobody can move: a later picture changes nothing.
+while read -r picture; do
+  [ -f "${picture#https://raw.githubusercontent.com/henildevs/deskweave/v"$version"/}" ] || no "$picture will not exist"
+done < <(sed -n 's|.*<image>\(.*\)</image>.*|\1|p' "$tmp/metainfo")
 put 644 "$tmp/metainfo" usr/share/metainfo/io.github.henildevs.deskweave.metainfo.xml
 put 644 packaging/icon.png usr/share/icons/hicolor/512x512/apps/deskweave.png
 { fill copyright; cat LICENSE; } > "$tmp/copyright"

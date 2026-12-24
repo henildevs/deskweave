@@ -42,8 +42,9 @@ WINDOWS = {"windows", "windows-tests", "windows-app"}
 DAEMON = ALL - {"app", "windows-app", "mac-image", "gnome"}  # they need only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
+    (r"docs/images/readme/window-(light|dark)\.png$", {"app"}),  # the Linux packages name them
     (r"docs/.*\.md$|docs/images/.*\.(svg|png)$|[^/]*\.md$|\.gitignore$|\.github/pull_request_template\.md$", set()),
-    (r"packaging/icon-mac\.png$", {"mac-image"}),
+    (r"packaging/(icon-mac\.png$|mac-image/)", {"mac-image"}),
     (r"packaging/(about\.toml|copyright|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"app", "mac-image"}),
     (r"packaging/windows", {"windows", "windows-app"}),
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"app"}),
@@ -140,12 +141,12 @@ def self_test():
     other_ends = daemon - WINDOWS | {"app"}  # for what Windows does not have yet
     on_linux = {"lint", "features", "minimal", "linux", "linux-tests", "interop", "android"}
     expected = {
-        "docs/a.md": set(), "docs/images/readme/a.svg": set(), "docs/images/a.png": set(), "docs/images/a.svg.rs": ALL, "README.md": set(), "deny.toml": set(),
+        "docs/a.md": set(), "docs/images/readme/a.svg": set(), "docs/images/a.png": set(), "docs/images/readme/window-dark.png": {"app"}, "docs/images/a.svg.rs": ALL, "README.md": set(), "deny.toml": set(),
         "scripts/progress.py": set(), ".github/workflows/progress.yml": set(),
         "scripts/stored_builds.py": set(), ".github/workflows/stored-builds.yml": set(),
         "scripts/release.py": set(), ".github/workflows/release.yml": set(),
         "packaging/control": {"app"}, "LICENSE": {"app", "mac-image"},  # they are in what people install
-        "packaging/icon.png": {"app"}, "packaging/icon-mac.png": {"mac-image"}, "packaging/copyright": {"app", "mac-image"},
+        "packaging/icon.png": {"app"}, "packaging/icon-mac.png": {"mac-image"}, "packaging/mac-image/layout.py": {"mac-image"}, "packaging/copyright": {"app", "mac-image"},
         "packaging/about.toml": {"app", "mac-image"}, "packaging/licences.hbs": {"app", "mac-image"},
         "scripts/check-licences.sh": {"app", "mac-image"},
         "scripts/mac-app.sh": {"mac-image"}, "scripts/try-mac-image.sh": {"mac-image"},
@@ -288,9 +289,10 @@ def self_test():
     # Text is only text as long as no code includes it.
     for source in (root / "crates").rglob("*.rs"):
         assert not re.search(r'(include\w*!\(|#\[path)[^;]*?(\.md"|docs/)', source.read_text()), source
-    # The same for the pictures of the documents.
+    # The same for the pictures of the documents, but for those with a rule of their own.
     for source in [*(root / "crates").rglob("*"), *(root / "packaging").rglob("*")]:
-        assert not source.is_file() or b"docs/images" not in source.read_bytes(), source
+        for picture in re.findall(rb"docs/images[\w./-]*", source.read_bytes()) if source.is_file() else []:
+            assert jobs_of(picture.decode()), f"{source} names {picture}"
     print("ok")
 
 
