@@ -62,6 +62,8 @@ mod put_program;
 pub mod tls;
 mod tray;
 pub mod trust;
+#[cfg(all(windows, any(feature = "icon", feature = "clipboard")))]
+mod windows_library;
 #[cfg(windows)]
 pub mod windows_log;
 #[cfg(windows)]
