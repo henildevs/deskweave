@@ -118,6 +118,8 @@ impl Drop for DaemonGuard {
     }
 }
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[test]
 fn status_and_status_json() {
     let daemon = DaemonGuard::start();
@@ -131,7 +133,7 @@ fn status_and_status_json() {
     );
     let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
     let first_line = stdout.lines().next().expect("status first line");
-    let expected_prefix = format!("deskweaved 0.1.0 is running (pid {pid}, up ");
+    let expected_prefix = format!("deskweaved {VERSION} is running (pid {pid}, up ");
     // PLAN-QUESTION: Plan 02 bumps IPC_VERSION to 2 and adds a second line to `deskweave status`,
     // while also saying "Change nothing else in that file" for tests/lifecycle.rs. Updated these
     // assertions to match the plan 02 contract so `cargo test --workspace` passes.
@@ -160,7 +162,7 @@ fn status_and_status_json() {
     );
     let json_line = String::from_utf8(out.stdout).expect("utf8 json");
     let val: Value = serde_json::from_str(json_line.trim()).expect("valid json");
-    assert_eq!(val["version"], "0.1.0");
+    assert_eq!(val["version"], VERSION);
     assert_eq!(val["ipc"], 4);
     assert_eq!(val["pid"], pid);
     assert!(val["uptime_ms"].is_u64());
@@ -461,7 +463,7 @@ fn cli_and_daemon_version_and_bad_args() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "deskweaved 0.1.0"
+        format!("deskweaved {VERSION}")
     );
 
     let out = Command::new(CLI_BIN)
@@ -471,7 +473,7 @@ fn cli_and_daemon_version_and_bad_args() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "deskweave 0.1.0"
+        format!("deskweave {VERSION}")
     );
 
     let out = Command::new(DAEMON_BIN)

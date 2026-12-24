@@ -43,6 +43,7 @@ DAEMON = ALL - {"window", "mac-image", "gnome"}  # they need only the program it
 RULES = [
     (r"docs/.*\.md$|[^/]*\.md$|\.gitignore$|\.github/pull_request_template\.md$", set()),
     (r"packaging/(about\.toml|copyright|icon\.png|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"window", "mac-image"}),
+    (r"packaging/windows", {"windows"}),
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"window"}),
     (r"scripts/(mac-app|try-mac-image)\.sh$", {"mac-image"}),
     (r"scripts/progress\.py$|\.github/workflows/progress\.yml$", set()),
@@ -65,7 +66,7 @@ RULES = [
     (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS),
     (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests", "gnome"} - WINDOWS),
     (r"crates/deskweave-ui/|vendor/", {"window", "mac-image"}),
-    (r"crates/deskweave/Cargo\.toml$", ALL),
+    (r"crates/deskweave/(Cargo\.toml|build\.rs)$", ALL),
     (r"crates/deskweave/src/(bin/|login\.rs$)", ALL),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
     (r"crates/deskweave/src/kvm/", ALL - {"mac-image"} - WINDOWS),
@@ -148,7 +149,7 @@ def self_test():
         "scripts/interop-kdeconnect.sh": {"interop"},
         "scripts/interop-android.sh": {"android"},
         "scripts/gnome-desktop-test.sh": {"gnome"}, "scripts/gnome-desktop-test.py": {"gnome"},
-        "scripts/budget.ps1": {"windows"}, "scripts/windows-tests.ps1": {"windows-tests"},
+        "scripts/budget.ps1": {"windows"}, "packaging/windows.rs": {"windows"}, "scripts/windows-tests.ps1": {"windows-tests"},
         "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": WINDOWS,
         "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": WINDOWS,
         "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": other_ends | {"gnome"},
@@ -166,7 +167,7 @@ def self_test():
         "vendor/icu_segmenter_data/Cargo.toml": {"window", "mac-image"},
         "crates/deskweave/src/README.md": ALL - {"mac-image", "gnome"}, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
-        "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
+        "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, "crates/deskweave/build.rs": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
     }
 
     def tree(path=None, line="100644 blob 2"):

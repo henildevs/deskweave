@@ -66,7 +66,8 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 |---|---|---|---|---|---|
 | **19a** The core runs | daemon and command find, pair and ping a Linux computer | `deskweave-core/{paths,pipe}.rs`, `control/mod.rs`, `daemon.rs`, `fsutil.rs`, `policy.rs`, `netwatch.rs`, `netif.rs`, `identity.rs`, `discovery.rs`, `mdns.rs`, both programs in `bin/` | named pipe, security descriptor, `RegGetValueW`, `NotifyUnicastIpAddressChange` | 600 | 2.03 MB in all (R6) |
 | **19b** CI and budgets | the shared tests pass there, sizes and memory have limits | `tests/common/`, `scripts/budget.ps1`, `ci.yml`, `ci_plan.py`, `architecture.md` | none | 450 | 0 |
-| **19c** The window | it opens, pairs and changes settings | `deskweave-ui/src/{daemon,chooser,drag,main,words}.rs`, `build.rs`, a manifest | pipe as in 19a, `IFileOpenDialog`, `SHOpenFolderAndSelectItems` | 450 | window 5.7 MB (R6) |
+| **19c1** Programs of Windows | the daemon opens no console and writes a log; icon, name and version | `windows_log.rs`, `deskweave/build.rs`, `packaging/windows.*`, `pipe.rs` (`shutdown`) | `GetFileType`, `SetEvent` | 350 | 21 KB, 16 of them the icon |
+| **19c2** The window | it opens, pairs and changes settings | `deskweave-ui/src/{daemon,chooser,drag,main,words}.rs`, `build.rs`, a manifest | pipe as in 19a, `IFileOpenDialog`, `SHOpenFolderAndSelectItems` | 650 | window 5.7 MB (R6) |
 | **19d** Icon, pop-ups, login | closing the window leaves an icon; it starts at login; logging out ends it cleanly | `windows_thread.rs`, `windows_icon.rs`, `login.rs`, `icon.rs` (its `View` is shared), `features.rs` | `Shell_NotifyIconW`, a hidden window, `RegSetValueExW`, `WM_ENDSESSION` | 550 | 40 KB |
 | **19e** Clipboard | text and pictures both ways, secrets left out | `clipboard/{mod,windows}.rs` | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550 | 150 KB |
 | **19f1** Files | send and receive single files | `files/{disk,name,windows}.rs` | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
@@ -88,7 +89,9 @@ the places in `disk.rs` that use it, mostly for folders. The capture of the Mac 
 
 **Crates.** `windows-sys` 0.61.2, already in the tree through tokio and `socket2`: only declarations, so it costs nothing by itself. The window has the
 crate `windows` 0.62.2 through Slint, and uses that for the file dialog. New in the daemon, only on Windows: `png` 0.18.1, which the tests of the window use
-already (19e). New for building only, 19c: `embed-resource`, for icon, version and manifest; its version is pinned there. `if-addrs`, `ring`, `rustls`, `rcgen`,
+already (19e). New for building only, 19c: `embed-resource`, for icon, version and manifest; its version is pinned there. Of the C runtime, `vcruntime` is linked in, as a computer
+without Visual Studio or a game may lack it. The rest (`ucrt`) is a part of Windows 10 and 11. Other libraries come only from the folder of Windows, not from the one of the program: anybody can put
+something into Downloads. `budget.ps1` checks both. `if-addrs`, `ring`, `rustls`, `rcgen`,
 `socket2` build as they are.
 
 **How far away are we?** `deskweave-core` builds today. The daemon stops at 25 errors in five files, with `files` at 42 in seven, the window at 12 (R2). They
@@ -106,7 +109,7 @@ come in layers, so there are more behind them. With about 40 changed lines, a th
 - **Both sides check.** Somebody else could own the name first. The daemon makes the *first* instance, or stops. The command and the window look at the owner of
   the pipe before the first word, and connect so that the other side may not act in their name (`SECURITY_IDENTIFICATION`).
 - **The command and the window** use blocking reads with a time limit. A plain `File` on a pipe has none, so `pipe.rs` wraps an overlapped read and write,
-  about 120 lines, for both. It has no `shutdown`, which `leave()` in the window needs: 19c finds another way.
+  about 120 lines, for both. `shutdown`, which `leave()` in the window needs, is an event that all clones share (19c1).
 
 ### 2. One daemon for each user
 
@@ -220,7 +223,7 @@ All three programs say in their manifest that they know each screen's scale. The
 
 - **Slint draws the same window** with the software renderer: tried on GitHub's machine, looks as on Linux (R6). All three programs share the design; only words change ("beside the clock").
 - Daemon and window are marked as window programs, else a black console opens beside them (seen in R2). The command stays a console program. Without a console the daemon writes its
-  log to `%LOCALAPPDATA%\deskweave\deskweaved.log`, new at each start.
+  log to `%LOCALAPPDATA%\deskweave\deskweaved.log`, new at each start (the one before is kept) and again from the top after 4 MB.
 - **Pop-ups** through the icon (`NIF_INFO`): Windows accepted one in 19 ms (R6), without another library. At most 63 and 255 characters, and no buttons. Pop-ups with buttons need an
   entry in the start menu with an ID and a large library: "Later". With the icon off there are none.
 
@@ -255,8 +258,9 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | the core as it is built (19a), with `mdns`, `notifications`, `icon` | 1.97 MB; private 1.4 to 1.5 MB, 8.1 to 8.6 MB with shared pages after a minute; 0 ms | |
 | the same with `files` for single files (19f1) | 2.14 MB; private 1.4 to 1.5 MB, 8.4 MB with shared pages; 0 ms | 2,162,688 bytes in `budget.ps1` instead of 2,097,152: files need 163 KB, and the limit is the measured size, rounded up to the next 32 KiB |
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
+| the same with half of the C runtime inside (19c1) | 2.02 MB, 21 KB more | 2.10 MB until the next part |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
-| Command | 0.30 MB, without `files` (R6) | 0.6 MB |
+| Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with made-up devices | 5.69 MB; private 6.2 MB, 24 MB with shared pages; 0 ms at rest (R6) | 6.3 MB; private 9 MB, 30 MB |
 | Window, from the start until it stands there | 27 to 73 ms, six starts, until Windows knows the window (R7) | 500 ms |
 | Installer | 2.98 MB, still without `files` (R7) | 4 MB |

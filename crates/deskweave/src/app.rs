@@ -46,12 +46,8 @@ pub struct AppState {
     pub watchers: Rc<()>,
     /// Tells the watcher that is a window to come to the front. Gone with that watcher.
     pub window: RefCell<Weak<Notify>>,
-    /// The program of the window that we have started.
     #[cfg(all(feature = "icon", target_os = "linux"))]
-    pub window_runs: std::cell::Cell<bool>,
-    /// Whether there is a panel that shows the icon. `None`: not known yet.
-    #[cfg(all(feature = "icon", target_os = "linux"))]
-    pub icon_shown: std::cell::Cell<Option<bool>>,
+    pub tray: crate::tray::Tray,
     /// The settings that the modules have now.
     pub applied: RefCell<Config>,
     pub tcp_port: u16,
@@ -118,7 +114,7 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     let before = app.applied.replace(config.clone());
     #[cfg(all(feature = "icon", target_os = "linux"))]
     if before.icon != config.icon {
-        app.icon_shown.set(None);
+        app.tray.shown.set(None);
     }
     let mut warning = None;
     #[cfg(feature = "clipboard")]

@@ -26,7 +26,6 @@ use tokio::sync::Notify;
 
 use crate::app::{AppState, current_targets};
 use crate::changes;
-use crate::daemon::ShutdownSignal;
 use crate::discovery;
 use crate::features::{self, Reason, Refusal};
 use crate::link::{ReadLine, read_line_limited};
@@ -182,7 +181,7 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
     }
 }
 
-pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: ShutdownSignal) {
+pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: Rc<Notify>) {
     #[cfg(unix)]
     let (read_half, mut write_half) = stream.into_split();
     #[cfg(windows)]
@@ -248,7 +247,7 @@ pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: 
         }
 
         if req.cmd == "shutdown" {
-            shutdown.trigger();
+            shutdown.notify_one();
             break;
         }
         // A list of thousands of files.

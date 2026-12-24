@@ -1,0 +1,6 @@
+# Only for Windows. A computer without the C runtime of Microsoft could not start the programs, and one
+# that lies beside them, in Downloads, would be loaded.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]

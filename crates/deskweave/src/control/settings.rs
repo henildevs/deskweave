@@ -167,7 +167,7 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
         settings["icon"] = json!(config.icon);
     }
     #[cfg(all(feature = "icon", target_os = "linux"))]
-    if let Some(shown) = app.icon_shown.get().filter(|_| app.applied.borrow().icon) {
+    if let Some(shown) = app.tray.shown.get().filter(|_| app.applied.borrow().icon) {
         settings["iconShown"] = json!(shown);
     }
     Ok(with_warning(settings, warning))
