@@ -18,9 +18,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
     MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyExW, SendInput, VK_CANCEL, VK_CONTROL, VK_DECIMAL,
-    VK_LBUTTON, VK_LCONTROL, VK_MBUTTON, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3,
-    VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_PAUSE, VK_RBUTTON,
-    VK_XBUTTON1, VK_XBUTTON2,
+    VK_LBUTTON, VK_MBUTTON, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5,
+    VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_PAUSE, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
@@ -130,20 +129,16 @@ const PAD: [u16; 13] = [
     VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD0, VK_DECIMAL,
 ];
 
-/// What can go down with the key at this place: its number and place each. 0: nothing more. The layout of the program
-/// in front decides, and Num Lock, and with AltGr Windows presses the left Ctrl, too.
-fn can_press(scan: u16) -> [(u16, u16); 2] {
+/// The numbers that the key at this place can go down with: that of the layout of the program in front, and on the
+/// number pad the digit, too. 0: none.
+fn can_press(scan: u16) -> [u16; 2] {
     // SAFETY: they take numbers and only answer. Without a window or a thread it is the layout of our own.
     let number = unsafe {
         let front = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
         MapVirtualKeyExW(scan.into(), MAPVK_VSC_TO_VK_EX, GetKeyboardLayout(front)) as u16
     };
-    let more = match scan {
-        0xE038 => (VK_LCONTROL, 0x1D),
-        0x47..=0x53 => (PAD[usize::from(scan - 0x47)], scan),
-        _ => (0, 0),
-    };
-    [(number, scan), more]
+    let digit = scan.checked_sub(0x47).and_then(|n| PAD.get(usize::from(n)));
+    [number, digit.copied().unwrap_or(0)]
 }
 
 /// A key goes up or down by its place, or by its number in Windows if that is not 0.
@@ -232,9 +227,9 @@ pub struct WindowsBackend {
     part: (f64, f64),
     /// Parts of the wheel's units that are not sent yet: down, right.
     units: [f64; 2],
-    /// What went down with each key that is pressed from there: its evdev code, the number then, and the place. When it is
+    /// What went down with each key that is pressed from there: its evdev code, and the number then. When it is
     /// let go, Windows may have another number for this place: Shift with Num Lock, or another layout.
-    down: Vec<(u16, u16, u16)>,
+    down: Vec<(u16, u16)>,
     refused: Refused,
 }
 
@@ -357,17 +352,17 @@ impl WindowsBackend {
         if pressed {
             let can = can_press(scan);
             // Somebody here may hold it, too. What only waits for its release is ours.
-            let ours = can.map(|(number, _)| forget(number) || !is_down(number));
+            let ours = can.map(|number| forget(number) || !is_down(number));
             let sent = key(0, scan, 0).send();
-            for ((number, scan), ours) in can.into_iter().zip(ours) {
+            for (number, ours) in can.into_iter().zip(ours) {
                 if ours && is_down(number) {
-                    self.down.push((code, number, scan));
+                    self.down.push((code, number));
                 }
             }
             return sent;
         }
         let mut done = key(0, scan, KEYEVENTF_KEYUP).send();
-        for (_, number, scan) in self.down.extract_if(.., |down| down.0 == code) {
+        for (_, number) in self.down.extract_if(.., |down| down.0 == code) {
             let up = key(number, scan, KEYEVENTF_KEYUP);
             if is_down(number) {
                 up.send();
