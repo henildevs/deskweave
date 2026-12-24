@@ -200,6 +200,19 @@ fn is_down(key: u16) -> bool {
     unsafe { GetAsyncKeyState(key.into()) < 0 }
 }
 
+/// Every key and button that is down. 0 to 6 are the buttons, and 7 is nothing.
+fn all_down() -> Vec<u16> {
+    (1..=254).filter(|key| is_down(*key)).collect()
+}
+
+fn num_lock(on: bool) {
+    // SAFETY: only asks.
+    if (unsafe { GetKeyState(VK_NUMLOCK.into()) } & 1 != 0) != on {
+        by_hand(VK_NUMLOCK, KEYEVENTF_EXTENDEDKEY);
+        by_hand(VK_NUMLOCK, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+    }
+}
+
 fn pointer() -> (i32, i32) {
     let mut at = POINT { x: 0, y: 0 };
     // SAFETY: the place is ours to write.
@@ -448,6 +461,16 @@ fn programs_get_the_buttons_and_the_wheel() {
         "wheel -1",
     ]);
 
+    // What is left of a turn, 0.9 units here, does not go over to the next session.
+    let part = json!({"axis": "vertical", "value": 0.3});
+    driver.event("scrollSmooth", part.clone());
+    driver.say(packet::TYPE_KVM_LEAVE, json!({}));
+    driver.enter_window();
+    driver.event("scrollSmooth", part);
+    driver.event("scroll", turn("horizontal", 5));
+    driver.done();
+    screen.gets(&["sideways 5"]);
+
     // The setting changes while a button is down: nothing stays down.
     for (code, before) in [(LEFT, 0), (LEFT, 1), (RIGHT, 0), (RIGHT, 1)] {
         swap(before);
@@ -532,6 +555,169 @@ fn programs_get_the_keys_of_the_layout_here() {
     // Nothing of what was typed is in the log.
     let log = daemon.stderr_text();
     assert!(!log.contains("\"key\"") && !log.contains("code"), "{log}");
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+/// Windows gives a place another number while its key is held: with Num Lock and Shift, or by another layout.
+#[test]
+fn no_key_stays_down_if_windows_calls_it_something_else_meanwhile() {
+    const PAD_4: u16 = 75;
+    let Some(_guard) = on_windows("windows_numbers") else {
+        return;
+    };
+    let mut daemon = start_daemon();
+    let mut driver = Driver::new(&daemon);
+    let screen = Screen::open();
+    screen.set_layout("00000409");
+    num_lock(true);
+    assert_eq!(all_down(), [0; 0]);
+    let mut wrong = Vec::new();
+    // `None`: the pointer leaves with all that is still held.
+    let ways: [&[Option<(u16, bool)>]; 6] = [
+        &[
+            Some((SHIFT, true)),
+            Some((PAD_4, true)),
+            Some((SHIFT, false)),
+            Some((PAD_4, false)),
+        ],
+        &[
+            Some((SHIFT, true)),
+            Some((PAD_4, true)),
+            Some((PAD_4, false)),
+            Some((SHIFT, false)),
+        ],
+        &[
+            Some((PAD_4, true)),
+            Some((SHIFT, true)),
+            Some((PAD_4, false)),
+            Some((SHIFT, false)),
+        ],
+        &[
+            Some((PAD_4, true)),
+            Some((69, true)),
+            Some((69, false)),
+            Some((PAD_4, false)),
+        ],
+        &[Some((SHIFT, true)), Some((PAD_4, true)), None],
+        &[Some((PAD_4, true)), Some((SHIFT, true)), None],
+    ];
+    for way in ways {
+        num_lock(true);
+        driver.enter_window();
+        for step in way {
+            match step {
+                Some((code, pressed)) => driver.key(*code, *pressed),
+                None => driver.say(packet::TYPE_KVM_LEAVE, json!({})),
+            }
+        }
+        // Over the same link, so it is answered after all of them.
+        driver.enter_window();
+        if !all_down().is_empty() {
+            wrong.push(format!("{way:?}: {:02X?}", all_down()));
+        }
+    }
+
+    // With Num Lock an arrow is not the digit at the same place.
+    for (code, number) in [
+        (97, VK_RCONTROL),
+        (103, VK_UP),
+        (105, VK_LEFT),
+        (106, VK_RIGHT),
+        (108, VK_DOWN),
+        (114, VK_VOLUME_DOWN),
+        (115, VK_VOLUME_UP),
+        (PAD_4, VK_NUMPAD4),
+    ] {
+        num_lock(true);
+        driver.key(code, true);
+        driver.done();
+        let was_down = is_down(number);
+        driver.key(code, false);
+        driver.done();
+        if !was_down || !all_down().is_empty() {
+            wrong.push(format!("{code}: {was_down} {:02X?}", all_down()));
+        }
+    }
+    num_lock(false);
+
+    for (code, before, after) in [
+        (A, "00000409", "0000040C"),
+        (21, "00000409", "00000407"),
+        (ALT_GR, "00000407", "00000409"),
+        (ALT_GR, "00000409", "00000407"),
+    ] {
+        for leaves in [false, true] {
+            screen.set_layout(before);
+            driver.enter_window();
+            driver.key(code, true);
+            driver.done();
+            assert!(!all_down().is_empty());
+            screen.set_layout(after);
+            if leaves {
+                driver.say(packet::TYPE_KVM_LEAVE, json!({}));
+            } else {
+                driver.key(code, false);
+            }
+            driver.enter_window();
+            if !all_down().is_empty() {
+                wrong.push(format!(
+                    "{code} {before} {after} {leaves}: {:02X?}",
+                    all_down()
+                ));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+    let log = daemon.stderr_text();
+    assert!(!log.contains("did not take"), "it had to try again");
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+/// The fast way. On Windows a datagram that is too large is an error, and so is an answer that nobody takes.
+#[test]
+fn bad_datagrams_do_not_stop_the_lane() {
+    let Some(_guard) = on_windows("windows_lane") else {
+        return;
+    };
+    let mut daemon = start_daemon();
+    let mut driver = Driver::new(&daemon);
+    driver.route = 1;
+    let port = driver.peer.enter_and_get_lane_port(1, "left", 0.5);
+    let start = pointer().0;
+    let mut moves = 0;
+    let mut goes_on = |driver: &mut Driver, after: &str| {
+        moves += 1;
+        let dx = f64::from(moves) * 10.0;
+        let step = LaneBody::Move {
+            route: 1,
+            move_seq: moves,
+            event_seq: 0,
+            dx,
+            dy: 0.0,
+        };
+        driver.peer.send_lane(port, &step);
+        // Nothing goes over TLS meanwhile: that would wake the daemon. After 3 s of silence it wakes by itself.
+        let since = Instant::now();
+        wait_until(after, || pointer().0 == start + moves.cast_signed() * 10);
+        assert!(since.elapsed() < Duration::from_secs(2), "{after} waited");
+    };
+    goes_on(&mut driver, "a move");
+    let stranger = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let send = |len: usize| {
+        let sent = stranger.send_to(&vec![7; len], ("127.0.0.1", port));
+        assert_eq!(sent.expect("send"), len);
+    };
+    send(300);
+    goes_on(&mut driver, "a move after a stranger");
+    (0..20).for_each(|_| send(2000));
+    goes_on(&mut driver, "a move after what is too large");
+    // It asks, and is gone when the answer comes.
+    let gone = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let kept = std::mem::replace(&mut driver.peer.udp, gone);
+    driver.peer.send_lane(port, &LaneBody::Ping { t_us: 1 });
+    driver.peer.udp = kept;
+    goes_on(&mut driver, "a move after an answer to nobody");
+    goes_on(&mut driver, "one more");
     assert_eq!(daemon.stop().code(), Some(0));
 }
 
@@ -695,43 +881,57 @@ fn a_refused_release_is_made_up_for() {
     driver.done();
     assert!(is_free());
 
-    // The same if being driven is turned off meanwhile.
-    driver.enter_window();
-    driver.holds(&HELD);
-    let blocked = Blocked::new();
+    // The same if being driven is turned off meanwhile, and on again.
     let id = driver.peer.id.clone();
-    daemon.choose("deny", &id, daemon.allow);
-    assert_eq!(get_kvm_status(&daemon)["backend"], "none");
-    assert!(!is_free(), "it was not blocked");
-    drop(blocked);
-    wait_until("let go although it is off", is_free);
-    daemon.choose("allow", &id, daemon.allow);
-    driver.connect_again(&daemon);
+    for is_on_again in [false, true] {
+        driver.enter_window();
+        driver.holds(&HELD);
+        let blocked = Blocked::new();
+        daemon.choose("deny", &id, daemon.allow);
+        assert_eq!(get_kvm_status(&daemon)["backend"], "none");
+        assert!(!is_free(), "it was not blocked");
+        if !is_on_again {
+            drop(blocked);
+            wait_until("let go although it is off", is_free);
+            daemon.choose("allow", &id, daemon.allow);
+            driver.connect_again(&daemon);
+            continue;
+        }
+        daemon.choose("allow", &id, daemon.allow);
+        driver.connect_again(&daemon);
+        driver.enter("left", 0.5);
+        drop(blocked);
+        driver.key(SHIFT, true);
+        driver.done();
+        wait_until("let go of the rest", || {
+            !is_down(VK_A) && !is_down(VK_LBUTTON)
+        });
+        assert!(is_down(VK_LSHIFT), "an old release undid a new press");
+        driver.key(SHIFT, false);
+        driver.done();
+    }
+    assert_eq!(daemon.stop().code(), Some(0));
 
     // The daemon ends while it is blocked: it waits, but not for ever.
     for in_time in [true, false] {
+        // A new one, because it says only once a minute that something was refused.
+        let mut daemon = start_daemon();
+        let mut driver = Driver::new(&daemon);
         driver.enter_window();
         driver.key(SHIFT, true);
         driver.done();
-        let blocked = Blocked::new();
+        let mut blocked = Some(Blocked::new());
         let since = Instant::now();
         std::thread::scope(|scope| {
-            let ends = scope.spawn(|| daemon.stop());
-            if in_time {
-                std::thread::sleep(Duration::from_millis(500));
-                drop(blocked);
-                assert_eq!(ends.join().expect("no panic").code(), Some(0));
-                assert!(!is_down(VK_LSHIFT), "it did not wait");
-            } else {
-                assert_eq!(ends.join().expect("no panic").code(), Some(0));
-                drop(blocked);
-                by_hand(VK_LSHIFT, KEYEVENTF_KEYUP);
-            }
+            scope.spawn(|| daemon.run_cli(&["stop"]));
+            daemon.wait_for_log(REFUSED);
+            assert!(is_down(VK_LSHIFT), "it was not blocked");
+            blocked.take_if(|_| in_time);
         });
+        assert_eq!(daemon.stop().code(), Some(0));
         assert!(since.elapsed() < Duration::from_secs(4), "too long");
-        if in_time {
-            daemon = start_daemon();
-            driver = Driver::new(&daemon);
-        }
+        assert_ne!(is_down(VK_LSHIFT), in_time, "it did not wait");
+        drop(blocked);
+        by_hand(VK_LSHIFT, KEYEVENTF_KEYUP);
     }
 }

@@ -6,11 +6,9 @@
 use std::cell::RefCell;
 use std::mem::size_of;
 use std::ptr::null_mut;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use log::warn;
-use tokio::task::JoinHandle;
 use windows_sys::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -19,8 +17,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyExW, SendInput, VK_CANCEL, VK_CONTROL, VK_LBUTTON,
-    VK_MBUTTON, VK_PAUSE, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+    MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyExW, SendInput, VK_CANCEL, VK_CONTROL, VK_DECIMAL,
+    VK_LBUTTON, VK_LCONTROL, VK_MBUTTON, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3,
+    VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_PAUSE, VK_RBUTTON,
+    VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
@@ -124,13 +124,40 @@ fn button(code: u16, swapped: bool) -> Option<(u16, Event, Event)> {
     Some((number, event(down), event(up)))
 }
 
-/// The number that Windows has now for the key at this place: it goes by the layout of the program in front.
-/// On the number pad it is that of the arrows, also with Num Lock.
-fn number_of(scan: u16) -> u16 {
+/// Digits and the point of the number pad, 0x47 to 0x53. Without Num Lock, and with Shift, their places are arrows.
+const PAD: [u16; 13] = [
+    VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, 0, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, 0, VK_NUMPAD1,
+    VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD0, VK_DECIMAL,
+];
+
+/// What can go down with the key at this place: its number and place each. 0: nothing more. The layout of the program
+/// in front decides, and Num Lock, and with AltGr Windows presses the left Ctrl, too.
+fn can_press(scan: u16) -> [(u16, u16); 2] {
     // SAFETY: they take numbers and only answer. Without a window or a thread it is the layout of our own.
-    unsafe {
+    let number = unsafe {
         let front = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
         MapVirtualKeyExW(scan.into(), MAPVK_VSC_TO_VK_EX, GetKeyboardLayout(front)) as u16
+    };
+    let more = match scan {
+        0xE038 => (VK_LCONTROL, 0x1D),
+        0x47..=0x53 => (PAD[usize::from(scan - 0x47)], scan),
+        _ => (0, 0),
+    };
+    [(number, scan), more]
+}
+
+/// A key goes up or down by its place, or by its number in Windows if that is not 0.
+fn key(number: u16, scan: u16, flags: u32) -> Event {
+    let place = if number == 0 { KEYEVENTF_SCANCODE } else { 0 };
+    let later = if scan > 0xFF {
+        KEYEVENTF_EXTENDEDKEY
+    } else {
+        0
+    };
+    Event::Key {
+        number,
+        scan: scan & 0xFF,
+        flags: place | later | flags,
     }
 }
 
@@ -145,6 +172,15 @@ fn is_down(number: u16) -> bool {
 fn share(number: i32, start: i32, len: i32) -> i32 {
     let from_start = i64::from(number) - i64::from(start);
     ((2 * from_start + 1) * 32768 / i64::from(len.max(1))) as i32
+}
+
+/// `at` on a desktop of several screens, as `SendInput` wants it. It starts at `(x, y)`, which is negative if a screen is
+/// left of the main one or above it.
+fn place((x, y): (i32, i32), desktop: ScreenRect) -> (i32, i32) {
+    (
+        share(x, desktop.x, desktop.width.cast_signed()),
+        share(y, desktop.y, desktop.height.cast_signed()),
+    )
 }
 
 fn metric(index: i32) -> i32 {
@@ -184,18 +220,41 @@ fn screens() -> Vec<ScreenRect> {
     list
 }
 
+thread_local! {
+    /// What stayed down although we let it go: its number, and the release. [`let_go`] goes on with them, also if being
+    /// driven is turned off. One list for the program: turned on again, a new press has to count there, too.
+    static HELD: RefCell<Vec<(u16, Event)>> = const { RefCell::new(Vec::new()) };
+}
+
 #[derive(Default)]
 pub struct WindowsBackend {
     /// Where the pointer is inside of its pixel.
     part: (f64, f64),
     /// Parts of the wheel's units that are not sent yet: down, right.
     units: [f64; 2],
-    /// What stayed down although we let it go: its number, and the release. The task goes on with them, also if this
-    /// backend is closed.
-    held: Rc<RefCell<Vec<(u16, Event)>>>,
-    letting_go: Option<JoinHandle<()>>,
-    refused: u32,
+    /// What went down with each key that is pressed from there: its evdev code, the number then, and the place. When it is
+    /// let go, Windows may have another number for this place: Shift with Num Lock, or another layout.
+    down: Vec<(u16, u16, u16)>,
+    refused: Refused,
+}
+
+/// Steps that Windows did not take.
+#[derive(Default)]
+struct Refused {
+    steps: u32,
     told: Option<Instant>,
+}
+
+impl Refused {
+    /// How many to tell of now: at the first one, then once a minute at most.
+    fn count(&mut self, now: Instant) -> Option<u32> {
+        self.steps += 1;
+        if self.told.is_some_and(|at| now - at < TELL_EVERY) {
+            return None;
+        }
+        self.told = Some(now);
+        Some(std::mem::take(&mut self.steps))
+    }
 }
 
 impl WindowsBackend {
@@ -237,8 +296,8 @@ impl WindowsBackend {
                 self.wheel(axis, value * 120.0 / SMOOTH_PER_NOTCH)
             }
         };
-        if !done {
-            self.count_refused();
+        if !done && let Some(steps) = self.refused.count(Instant::now()) {
+            warn!("kvm: Windows did not take {steps} steps of input");
         }
     }
 
@@ -256,14 +315,16 @@ impl WindowsBackend {
         pixel == (x, y) || self.put(pixel)
     }
 
-    fn put(&self, (x, y): (i32, i32)) -> bool {
-        let across = |number, start, len| share(number, metric(start), metric(len));
+    fn put(&self, at: (i32, i32)) -> bool {
+        let desktop = ScreenRect {
+            x: metric(SM_XVIRTUALSCREEN),
+            y: metric(SM_YVIRTUALSCREEN),
+            width: metric(SM_CXVIRTUALSCREEN).unsigned_abs(),
+            height: metric(SM_CYVIRTUALSCREEN).unsigned_abs(),
+        };
         Event::Mouse {
             flags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-            at: (
-                across(x, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN),
-                across(y, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN),
-            ),
+            at: place(at, desktop),
             data: 0,
         }
         .send()
@@ -274,7 +335,8 @@ impl WindowsBackend {
             return true;
         };
         if pressed {
-            return self.press(number, down);
+            forget(number);
+            return down.send();
         }
         let sent = up.send();
         // If the user has changed the setting since the press, Windows may take the first release for the other button.
@@ -282,7 +344,7 @@ impl WindowsBackend {
         if is_down(number) {
             up.send();
         }
-        self.look_after(number, up) && sent
+        look_after(number, up) && sent
     }
 
     fn press_key(&mut self, code: u16, pressed: bool) -> bool {
@@ -292,61 +354,39 @@ impl WindowsBackend {
         let Some(scan) = scan_code(code) else {
             return true;
         };
-        let later = if scan > 0xFF {
-            KEYEVENTF_EXTENDEDKEY
-        } else {
-            0
-        };
-        let key = |up| Event::Key {
-            number: 0,
-            scan: scan & 0xFF,
-            flags: KEYEVENTF_SCANCODE | later | up,
-        };
-        let number = number_of(scan);
         if pressed {
-            self.press(number, key(0))
-        } else {
-            self.release(number, key(KEYEVENTF_KEYUP))
+            let can = can_press(scan);
+            // Somebody here may hold it, too. What only waits for its release is ours.
+            let ours = can.map(|(number, _)| forget(number) || !is_down(number));
+            let sent = key(0, scan, 0).send();
+            for ((number, scan), ours) in can.into_iter().zip(ours) {
+                if ours && is_down(number) {
+                    self.down.push((code, number, scan));
+                }
+            }
+            return sent;
         }
+        let mut done = key(0, scan, KEYEVENTF_KEYUP).send();
+        for (_, number, scan) in self.down.extract_if(.., |down| down.0 == code) {
+            let up = key(number, scan, KEYEVENTF_KEYUP);
+            if is_down(number) {
+                up.send();
+            }
+            done &= look_after(number, up);
+        }
+        done
     }
 
     /// Its place is a chain of codes that `SendInput` has no form for, so it goes in by its number. The real key
     /// says that it is up at once, and with Ctrl it is another one: Break.
     fn pause(&mut self) -> bool {
-        let (number, scan, later) = if is_down(VK_CONTROL) {
-            (VK_CANCEL, 0x46, KEYEVENTF_EXTENDEDKEY)
-        } else {
-            (VK_PAUSE, 0x45, 0)
+        let (number, scan) = match is_down(VK_CONTROL) {
+            true => (VK_CANCEL, 0xE046),
+            false => (VK_PAUSE, 0x45),
         };
-        let key = |up| Event::Key {
-            number,
-            scan,
-            flags: later | up,
-        };
-        self.press(number, key(0)) && self.release(number, key(KEYEVENTF_KEYUP))
-    }
-
-    fn press(&mut self, number: u16, down: Event) -> bool {
-        self.held.borrow_mut().retain(|held| held.0 != number);
-        down.send()
-    }
-
-    fn release(&mut self, number: u16, up: Event) -> bool {
-        let sent = up.send();
-        self.look_after(number, up) && sent
-    }
-
-    /// Whether the release had an effect. If not, it is tried again until it has.
-    fn look_after(&mut self, number: u16, up: Event) -> bool {
-        if !is_down(number) {
-            return true;
-        }
-        self.held.borrow_mut().push((number, up));
-        if self.letting_go.as_ref().is_none_or(JoinHandle::is_finished) {
-            let held = Rc::clone(&self.held);
-            self.letting_go = Some(tokio::task::spawn_local(let_go(held)));
-        }
-        false
+        forget(number);
+        let up = key(number, scan, KEYEVENTF_KEYUP);
+        key(number, scan, 0).send() && up.send() && look_after(number, up)
     }
 
     fn wheel(&mut self, axis: ScrollAxis, units: f64) -> bool {
@@ -363,48 +403,216 @@ impl WindowsBackend {
         units == 0 || Event::mouse(flags, units).send()
     }
 
-    fn count_refused(&mut self) {
-        self.refused += 1;
-        if self.told.is_none_or(|at| at.elapsed() >= TELL_EVERY) {
-            let steps = std::mem::take(&mut self.refused);
-            warn!("kvm: Windows did not take {steps} steps of input");
-            self.told = Some(Instant::now());
-        }
-    }
-
     /// Waits until everything is let go. The caller has a limit; after it the task goes on alone.
     pub async fn shutdown(self) {
-        if let Some(task) = self.letting_go {
-            let _ = task.await;
-        }
+        let_go(try_again).await;
     }
 }
 
-/// Tries once a second until nothing stays down that the other computer has let go. Input that a program blocks is
-/// free again at the latest when that program ends, and a locked computer has let go of everything itself.
-async fn let_go(held: Rc<RefCell<Vec<(u16, Event)>>>) {
-    while !held.borrow().is_empty() {
-        tokio::time::sleep(AGAIN).await;
-        // What is up already may be pressed by somebody here a moment later: it is left alone.
-        held.borrow_mut()
-            .retain(|(number, up)| is_down(*number) && !(up.send() && !is_down(*number)));
+/// This number is pressed anew, so an old release of it counts no more. Whether there was one.
+fn forget(number: u16) -> bool {
+    HELD.with_borrow_mut(|held| held.extract_if(.., |held| held.0 == number).count() > 0)
+}
+
+/// Whether the release had an effect. If not, it is tried again until it has.
+fn look_after(number: u16, up: Event) -> bool {
+    if !is_down(number) {
+        return true;
     }
+    let is_first = HELD.with_borrow_mut(|held| {
+        held.push((number, up));
+        held.len() == 1
+    });
+    if is_first {
+        tokio::task::spawn_local(let_go(try_again));
+    }
+    false
+}
+
+/// Looks once a second until nothing stays down that the other computer has let go. Input that a program blocks is
+/// free again at the latest when that program ends, and a locked computer has let go of everything itself.
+async fn let_go(mut look: impl FnMut()) {
+    while !HELD.with_borrow(Vec::is_empty) {
+        tokio::time::sleep(AGAIN).await;
+        look();
+    }
+}
+
+fn try_again() {
+    // What is up already may be pressed by somebody here a moment later: it is left alone.
+    HELD.with_borrow_mut(|held| {
+        held.retain(|(number, up)| is_down(*number) && !(up.send() && !is_down(*number)));
+    });
 }
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
     use super::*;
 
     /// As Windows does it (R12). GitHub's machines have one screen, so several are made up here.
     #[test]
-    fn each_pixel_of_a_large_desktop_is_hit() {
-        // One screen; one left of the main one and one above it; three with 4K.
-        for (start, len) in [(0, 1024), (-1920, 4480), (-1440, 2520), (-3840, 11520)] {
-            for number in start..start + len {
-                let pixel = i64::from(share(number, start, len)) * i64::from(len) / 65536;
-                assert_eq!(pixel as i32 + start, number, "{start} {len}");
+    fn each_pixel_of_several_screens_is_hit() {
+        let desktop = |x, y, width, height| ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let hit =
+            |to: i32, start: i32, len: u32| (i64::from(to) * i64::from(len) / 65536) as i32 + start;
+        for desktop in [
+            desktop(0, 0, 1024, 768),
+            // A screen left of the main one and one above it, a tall one, and three with 4K.
+            desktop(-1920, -1080, 4480, 2520),
+            desktop(-1440, -700, 2520, 2560),
+            desktop(-3840, 0, 11520, 2160),
+        ] {
+            let ScreenRect {
+                x,
+                y,
+                width,
+                height,
+            } = desktop;
+            for step in 0..width.max(height).cast_signed() {
+                let at = (
+                    x + step % width.cast_signed(),
+                    y + step % height.cast_signed(),
+                );
+                let to = place(at, desktop);
+                assert_eq!(
+                    (hit(to.0, x, width), hit(to.1, y, height)),
+                    at,
+                    "{desktop:?}"
+                );
             }
         }
+    }
+
+    /// Each key of the table, on a US keyboard, against the numbers that Windows has for these places.
+    #[test]
+    fn each_place_has_the_key_that_is_meant() {
+        // SAFETY: the name ends with a zero. The layout is only loaded, no program changes to it.
+        let layout = unsafe { LoadKeyboardLayoutW(windows_sys::w!("00000409"), KLF_NOTELLSHELL) };
+        let number = |code| {
+            let scan = scan_code(code).expect("a place");
+            // SAFETY: takes numbers and only answers.
+            unsafe { MapVirtualKeyExW(scan.into(), MAPVK_VSC_TO_VK_EX, layout) as u16 }
+        };
+        let row = |from: u16, keys: &[u16]| {
+            for (code, want) in (from..).zip(keys) {
+                assert_eq!(number(code), *want, "evdev {code}");
+            }
+        };
+        let text = |from, text: &str| row(from, &text.bytes().map(u16::from).collect::<Vec<_>>());
+        row(1, &[VK_ESCAPE]);
+        text(2, "1234567890");
+        row(12, &[VK_OEM_MINUS, VK_OEM_PLUS, VK_BACK, VK_TAB]);
+        text(16, "QWERTYUIOP");
+        row(26, &[VK_OEM_4, VK_OEM_6, VK_RETURN, VK_LCONTROL]);
+        text(30, "ASDFGHJKL");
+        row(39, &[VK_OEM_1, VK_OEM_7, VK_OEM_3, VK_LSHIFT, VK_OEM_5]);
+        text(44, "ZXCVBNM");
+        row(
+            51,
+            &[
+                VK_OEM_COMMA,
+                VK_OEM_PERIOD,
+                VK_OEM_2,
+                VK_RSHIFT,
+                VK_MULTIPLY,
+                VK_LMENU,
+                VK_SPACE,
+                VK_CAPITAL,
+            ],
+        );
+        row(59, &(VK_F1..=VK_F10).collect::<Vec<_>>());
+        row(
+            71,
+            &[
+                VK_HOME,
+                VK_UP,
+                VK_PRIOR,
+                VK_SUBTRACT,
+                VK_LEFT,
+                VK_CLEAR,
+                VK_RIGHT,
+                VK_ADD,
+                VK_END,
+                VK_DOWN,
+                VK_NEXT,
+                VK_INSERT,
+                VK_DELETE,
+            ],
+        );
+        row(69, &[VK_NUMLOCK, VK_SCROLL]);
+        row(86, &[VK_OEM_102, VK_F11, VK_F12]);
+        row(
+            96,
+            &[VK_RETURN, VK_RCONTROL, VK_DIVIDE, VK_SNAPSHOT, VK_RMENU],
+        );
+        row(
+            102,
+            &[
+                VK_HOME, VK_UP, VK_PRIOR, VK_LEFT, VK_RIGHT, VK_END, VK_DOWN, VK_NEXT, VK_INSERT,
+                VK_DELETE,
+            ],
+        );
+        row(113, &[VK_VOLUME_MUTE, VK_VOLUME_DOWN, VK_VOLUME_UP]);
+        row(125, &[VK_LWIN, VK_RWIN, VK_APPS, VK_BROWSER_STOP]);
+        row(140, &[VK_LAUNCH_APP2]);
+        row(
+            155,
+            &[
+                VK_LAUNCH_MAIL,
+                VK_BROWSER_FAVORITES,
+                VK_LAUNCH_APP1,
+                VK_BROWSER_BACK,
+                VK_BROWSER_FORWARD,
+            ],
+        );
+        row(
+            163,
+            &[
+                VK_MEDIA_NEXT_TRACK,
+                VK_MEDIA_PLAY_PAUSE,
+                VK_MEDIA_PREV_TRACK,
+                VK_MEDIA_STOP,
+            ],
+        );
+        row(
+            171,
+            &[VK_LAUNCH_MEDIA_SELECT, VK_BROWSER_HOME, VK_BROWSER_REFRESH],
+        );
+        row(183, &(VK_F13..=VK_F24).collect::<Vec<_>>());
+        row(217, &[VK_BROWSER_SEARCH]);
+    }
+
+    #[test]
+    fn refused_steps_are_told_once_a_minute() {
+        let start = Instant::now();
+        let mut refused = Refused::default();
+        let mut at = |seconds| refused.count(start + Duration::from_secs(seconds));
+        assert_eq!(
+            [at(0), at(1), at(59), at(60), at(61), at(200)],
+            [Some(1), None, None, Some(3), None, Some(2)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_looks_once_a_second_until_nothing_is_held() {
+        let start = tokio::time::Instant::now();
+        let mut looks = Vec::new();
+        HELD.with_borrow_mut(|held| held.push((VK_F24, key(VK_F24, 0x76, KEYEVENTF_KEYUP))));
+        let look = || {
+            looks.push(start.elapsed().as_secs());
+            if looks.len() == 3 {
+                assert!(forget(VK_F24) && !forget(VK_F24));
+            }
+        };
+        let_go(look).await;
+        assert_eq!(looks, [1, 2, 3]);
     }
 
     #[test]
@@ -421,6 +629,6 @@ mod tests {
             code: 0x2ff,
             pressed: true,
         });
-        assert_eq!(backend.refused, 0);
+        assert_eq!(backend.refused.steps, 0);
     }
 }
