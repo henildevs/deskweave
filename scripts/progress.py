@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 REPO = "henildevs/deskweave"
 KIB_PER_MB = 1e6 / 1024
-STEP = re.compile(r"^(\d\d[a-z]?):")
+STEP = re.compile(r"^(\d\d[a-z]?)\d*:")  # 19f3 is a piece of 19f
 # Rows of scripts/budget.sh in the log of the CI job "linux": the measured value and its limit.
 # The wording changed once, so both forms are here.
 BUDGET = {
@@ -135,6 +135,16 @@ def roadmap(text, done):
     return entries
 
 
+def versions(releases):
+    """Each version that people can get, the newest first, and how often its files were downloaded."""
+    out = [r for r in releases if not r["draft"]]
+    if not out:
+        return []
+    rows = [f"- **{clean(r['tag_name']).removeprefix('v')}**, {when(r['published_at']):%-d %b %Y}: downloaded "
+            f"**{sum(a['download_count'] for a in r['assets'] if a['name'] != 'SHA256SUMS')}** times" for r in out]
+    return ["## Versions", "", *rows[:5], ""]
+
+
 def chart(panels, start, end, dark):
     """Small charts above each other on one time axis; each is (title, unit, points, limits)."""
     ink, soft, grid, axis, line, back = (
@@ -210,7 +220,7 @@ def open_work():
     return rows
 
 
-def page(steps, entries, working, now):
+def page(steps, entries, working, now, releases=()):
     start = when(steps[0]["opened"])
     took = [(when(s["merged"]) - when(s["opened"])).total_seconds() for s in steps]
     checked = [s for s in steps if s["main"] in ("passed", "failed")]
@@ -238,6 +248,7 @@ def page(steps, entries, working, now):
         "",
         f"Updated by itself on {now:%Y-%m-%d %H:%M} UTC, after every CI run.",
         "",
+        *versions(releases),
         "## Speed", "",
         f"- Steps merged: **{len(steps)}**",
         f"- Of these, in the last 7 days: **{week}**",
@@ -299,6 +310,11 @@ def self_test():
     text, charts = page([step], roadmap(text, {"01"}), [], when("2026-01-02T00:00:00Z"))
     assert "6.0 h" in text and "not measured" in text and "0 of 0" in text
     assert charts["dark"] != charts["light"] and charts["light"].endswith("</svg>\n")
+    files = [{"name": "a.deb", "download_count": 3}, {"name": "SHA256SUMS", "download_count": 9}]
+    out = dict(tag_name="v0.1.0", published_at="2026-01-01T00:00:00Z", assets=files, draft=False)
+    assert versions([{**out, "draft": True}]) == [] and "## Versions" not in text
+    assert versions([out])[2] == "- **0.1.0**, 1 Jan 2026: downloaded **3** times"
+    assert STEP.match("19f3: Files")[1] == "19f" and STEP.match("02b: x")[1] == "02b" and not STEP.match("Plan 19: x")
     old = "| `deskweaved` RSS after 10 s idle | 5912 KiB | <= 7168 KiB | ok |"
     new = "| Total memory (RSS), idle | 5892 KiB | <= 7168 KiB | ok |\n| CPU time over 30 s, idle | 0 ms | <= 20 ms |"
     assert budget(old) == {"rss": [5912, 7168]} and budget(new) == {"rss": [5892, 7168], "cpu": [0, 20]}
@@ -313,7 +329,8 @@ def main():
     saved = json.loads(data.read_text()) if data.exists() else {}
     steps = merged_steps(saved)
     entries = roadmap(Path("docs/plan/00-roadmap.md").read_text(), {s["id"] for s in steps})
-    text, charts = page(steps, entries, open_work(), datetime.now(timezone.utc))
+    text, charts = page(steps, entries, open_work(), datetime.now(timezone.utc),
+                        json.loads(run("gh", "api", f"repos/{REPO}/releases")))
     (wiki / "Progress.md").write_text(text)
     for mode, svg in charts.items():
         (wiki / "images" / f"progress-{mode}.svg").write_text(svg)
