@@ -49,8 +49,11 @@ pub static TMP: LazyLock<PathBuf> = LazyLock::new(|| match cfg!(windows) {
 pub fn own_home<'a>(cmd: &'a mut Command, home: &Path) -> &'a mut Command {
     cmd.env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("XDG_DATA_HOME", home.join(".local/share"))
-        .env("DESKWEAVE_TEST_MODE", "1")
+        .env("XDG_DATA_HOME", home.join(".local/share"));
+    if cfg!(windows) {
+        cmd.env("DESKWEAVE_TEST_MODE", "1");
+    }
+    cmd
 }
 
 /// How much of a daemon's log a failed test shows.
@@ -205,7 +208,9 @@ impl DaemonGuard {
             .policy
             .unwrap_or_else(|| tmp.path().join("none/policy.json"));
         cmd.env("DESKWEAVE_POLICY_FILE", policy);
-        if !opts.test_mode {
+        if opts.test_mode {
+            cmd.env("DESKWEAVE_TEST_MODE", "1");
+        } else {
             cmd.env_remove("DESKWEAVE_TEST_MODE");
         }
         if let Some(ms) = opts.pair_timeout_ms {

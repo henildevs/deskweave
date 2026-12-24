@@ -22,7 +22,6 @@ foreach ($file in $daemon, $command) {
 $folder = Join-Path ([IO.Path]::GetTempPath()) "dwb-$PID"
 if (Test-Path $folder) { Remove-Item -Recurse -Force $folder } # of a run that failed
 $folder = (New-Item -ItemType Directory $folder).FullName
-foreach ($name in 'RUNTIME', 'CONFIG', 'DATA') { Set-Item "env:DESKWEAVE_${name}_DIR" "$folder\$name" }
 $env:DESKWEAVE_DISCOVERY_TARGETS = ''
 
 # In a folder where somebody has put wrong libraries: bound to one of them it does not start.
@@ -30,39 +29,72 @@ Copy-Item $daemon, $command $folder
 $wrong | ForEach-Object { Copy-Item "$env:SystemRoot\System32\version.dll" "$folder\$_" }
 $program = "$folder\deskweaved.exe"
 $command = "$folder\deskweave.exe"
-$process = Start-Process $program -PassThru
-$null = $process.Handle # else Windows forgets the exit code
-try {
+
+# Each daemon has its own folders. The one that is used also gets the commands.
+function Use-Daemon($name) {
+    foreach ($part in 'RUNTIME', 'CONFIG', 'DATA') { Set-Item "env:DESKWEAVE_${part}_DIR" "$folder\$name\$part" }
+}
+function Wait-Answer($text, $question) {
     foreach ($try in 1..100) {
-        & $command status *> $null
-        if (!$LASTEXITCODE) { break }
+        $answer = & $command $question 2>&1 | Out-String
+        if (!$LASTEXITCODE -and $answer -match $text) { return }
         Start-Sleep -Milliseconds 100
     }
-    if ($LASTEXITCODE) { throw 'the daemon does not answer' }
+    throw "'$question' does not say '$text': $answer"
+}
+$processes = [ordered]@{}
+function Start-Daemon($name, $port) {
+    Use-Daemon $name
+    $env:DESKWEAVE_UDP_PORT, $env:DESKWEAVE_MDNS_PORT = $port, ($port + 1)
+    $processes[$name] = Start-Process $program -PassThru
+    $null = $processes[$name].Handle # else Windows forgets the exit code
+    Wait-Answer '' 'status'
+}
+try {
+    Start-Daemon idle 17160
+    # The second one may receive files from the first one, which never connects. Without such a device it would
+    # not look for the Downloads folder, and be as light as the first one.
+    $id = [regex]::Match((Get-Content -Raw "$folder\idle\DATA\deskweaved.log"), 'ready .* device=(\S+)').Groups[1].Value
+    $trusted = (New-Item -ItemType Directory "$folder\files\DATA\trusted").FullName
+    @{
+        deviceId = $id; deviceName = 'Away'; deviceType = 'laptop'; protocolVersion = 8; pairedAt = 1
+        certificate = [IO.File]::ReadAllText("$folder\idle\DATA\identity\cert.pem"); allow = @('files-receive', 'files-send')
+    } | ConvertTo-Json | Set-Content "$trusted\$id.json"
+    Start-Daemon files 17170
+    Wait-Answer 'receive: on' 'files'
     Start-Sleep 10
     # Windows counts this time in ticks of 16 ms: wake-ups shorter than that can be missed.
-    $process.Refresh()
-    $before = $process.TotalProcessorTime.TotalMilliseconds
+    $before = @{}
+    foreach ($name in $processes.Keys) { $before[$name] = $processes[$name].TotalProcessorTime.TotalMilliseconds }
     Start-Sleep 30
-    $process.Refresh()
-    # The threads are not counted: Windows adds some of its own, and takes them away again.
     $rows = @(
         @('`deskweaved` file size', (Get-Item $daemon).Length, 2195456, 'bytes'),
-        @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes'),
-        @('CPU time over 30 s, idle', ($process.TotalProcessorTime.TotalMilliseconds - $before), 20, 'ms'),
-        @('Total memory (working set), idle', ($process.WorkingSet64 / 1KB), 10240, 'KiB'),
-        @('Own memory (private), idle', ($process.PrivateMemorySize64 / 1KB), 2048, 'KiB')
+        @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes')
     )
-    $process.Modules.FileName | Where-Object { $_ -like "*\dwb-$PID\*.dll" } | ForEach-Object { throw "loaded: $_" }
-    & $command stop
-    if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'the daemon does not end as it should' }
-    $log = Get-Content -Raw "$folder\DATA\deskweaved.log"
-    if ($log -notmatch 'ready socket=' -or $log -notmatch 'stopped') { throw 'the daemon wrote no log' }
+    foreach ($name in $processes.Keys) {
+        $process = $processes[$name]
+        $process.Refresh()
+        # Downloads is known to a part of Windows (shell32) that takes memory of its own.
+        $when, $total, $own = 'idle', 10240, 2048
+        if ($name -eq 'files') { $when, $total, $own = 'files for a device that is away', 15488, 2816 }
+        # The threads are not counted: Windows adds some of its own, and takes them away again.
+        $rows += @(
+            @("CPU time over 30 s, $when", ($process.TotalProcessorTime.TotalMilliseconds - $before[$name]), 20, 'ms'),
+            @("Total memory (working set), $when", ($process.WorkingSet64 / 1KB), $total, 'KiB'),
+            @("Own memory (private), $when", ($process.PrivateMemorySize64 / 1KB), $own, 'KiB')
+        )
+        $process.Modules.FileName | Where-Object { $_ -like "*\dwb-$PID\*.dll" } | ForEach-Object { throw "loaded: $_" }
+        Use-Daemon $name
+        & $command stop
+        if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'the daemon does not end as it should' }
+        $log = Get-Content -Raw "$folder\$name\DATA\deskweaved.log"
+        if ($log -notmatch 'ready socket=' -or $log -notmatch 'stopped') { throw 'the daemon wrote no log' }
+    }
 } catch {
-    Get-Content "$folder\DATA\deskweaved.log" -ErrorAction Ignore
+    Get-Content "$folder\*\DATA\deskweaved.log" -ErrorAction Ignore
     throw
 } finally {
-    if (!$process.HasExited) { $process.Kill() }
+    $processes.Values | Where-Object { !$_.HasExited } | ForEach-Object { $_.Kill() }
 }
 Remove-Item -Recurse -Force $folder
 

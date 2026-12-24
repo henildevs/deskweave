@@ -212,7 +212,7 @@ All three programs say in their manifest that they know each screen's scale. The
   shown, which can lead to another computer. They are `.lnk`, `.url`, `.pif`, `.scf`, `.website`, `.appref-ms`, `.library-ms`, `.search-ms`, `.searchConnector-ms`,
   `.accountpicture-ms`, `.desklink`, `.mapimail`, `.mydocs`, `.ZFSendToTarget`: all that have `NeverShowExt` in the registry of Windows Server 2025 and Windows 11 (read there;
   Microsoft does not describe that value). Also `.{...}`, which [the Explorer hides, too](https://learn.microsoft.com/en-us/windows/win32/shell/nse-junction), and `.local`, which changes where
-  a program finds its libraries. `desktop.ini` gets a `_` in front. For 19f2: in a received folder, `.local` and `desktop.ini` are often there for a good reason.
+  a program finds its libraries. **Known limit:** other programs can add more that are never shown, such as Office (`.mam`, `.xnk` and others). `desktop.ini` gets a `_` in front. For 19f2: in a received folder, `.local` and `desktop.ini` are often there for a good reason.
 - **Long paths** work without any setting: 537 characters (R2), because Rust writes them in the long form.
 - **Mark of the web.** Every received file gets `Zone.Identifier` with zone 3, as it gets the quarantine mark on a Mac. It survives the rename at the end (R2). Office then opens it
   protected, and programs are checked. Disks without such marks (FAT) go without, with a line in the log.
@@ -260,6 +260,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
 | the same with half of the C runtime inside (19c1) | 2.02 MB, 21 KB more | 2.10 MB until 19f1 |
 | and with `files` for single files (19f1) | 2.18 MB, 163 KB more; private 1.4 MB, 8 MB with shared pages; 0 ms | 2.20 MB until the next part: the measured size, rounded up to the next 32 KiB |
+| a daemon that may receive files (19f1) | private 2.0 to 2.5 MB, 10.7 to 13.6 MB with shared pages; 0 ms; the higher values on ARM | private 2,816 KiB, 15,488 KiB with shared pages: the highest of 18 measurements on both systems, plus 10 percent, rounded up to the next 128 KiB. Only shell32 knows where Downloads is, and it takes this memory. A daemon with files off does not load it and keeps its 2 MB. The registry would be lighter, but [Microsoft advises against it](https://devblogs.microsoft.com/oldnewthing/20031103-00/?p=41973), and the icon loads shell32 anyway |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with made-up devices | 5.69 MB; private 6.2 MB, 24 MB with shared pages; 0 ms at rest (R6) | 6.3 MB; private 9 MB, 30 MB |

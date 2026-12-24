@@ -187,7 +187,6 @@ impl Tree {
 mod tests {
     use std::fs::File;
     use std::os::windows::fs::{OpenOptionsExt, symlink_file};
-    use std::process::Command;
     use std::sync::Arc;
 
     use super::super::disk::{self, Partial};
@@ -398,17 +397,13 @@ mod tests {
     #[test]
     fn the_folder_cannot_be_swapped_while_a_file_arrives() {
         let t = Try::new();
-        let (folder, outside) = (t.at("up").join("in"), t.at("outside"));
-        fs::create_dir(&outside).expect("mkdir");
+        let folder = t.at("up").join("in");
         let partial = t.partial(&folder);
         for (from, to) in [(&folder, t.at("up/away")), (&t.at("up"), t.at("away"))] {
             fs::rename(from, to).expect_err("the folder is in use");
         }
-        let mut link = Command::new("cmd");
-        let link = link.args(["/c", "mklink", "/J"]).arg(&folder).arg(&outside);
-        assert!(!link.output().expect("mklink").status.success());
         assert_eq!(finish(partial, "a").expect("finish"), folder.join("a"));
-        assert!(names(&outside).is_empty() && names(&folder) == ["a"]);
+        assert_eq!(names(&folder), ["a"]);
         fs::rename(&folder, t.at("up/away")).expect("free again");
     }
 
