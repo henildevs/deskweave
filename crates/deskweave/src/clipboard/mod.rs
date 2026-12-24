@@ -152,6 +152,8 @@ pub struct Sync {
     /// Size in pixels of the image that last came from a device, and when.
     remote_image: Option<([u8; 8], Instant)>,
     last_change_ms: i64,
+    /// The same when `last` was set. An image after it must not make the text look newer than it is.
+    last_text_ms: i64,
     /// Counts what was copied here and what came from a device, an image when it is offered.
     copies: u32,
     current: Current,
@@ -187,6 +189,7 @@ impl Sync {
             last_image: None,
             remote_image: None,
             last_change_ms: 0,
+            last_text_ms: 0,
             copies: 0,
             current: NOTHING,
             notes: BTreeMap::new(),
@@ -303,6 +306,7 @@ impl Sync {
 
     fn set_last_text(&mut self, text: String, from_device: Option<Instant>) {
         self.last = Some(text);
+        self.last_text_ms = self.last_change_ms;
         self.remote_text = from_device;
         self.last_image = None;
     }
@@ -385,10 +389,10 @@ impl Sync {
             debug!("clipboard: skipped concealed item");
             return None;
         }
+        self.last_change_ms = now_ms;
         self.set_last_text(text.to_owned(), None);
         self.remote_image = None; // our own image is not reported after what is newer here
         self.copies = self.copies.wrapping_add(1);
-        self.last_change_ms = now_ms;
         Some(Packet::clipboard(text))
     }
 
@@ -544,7 +548,7 @@ impl Sync {
         }
         self.last
             .as_ref()
-            .map(|text| Packet::clipboard_connect(text, self.last_change_ms))
+            .map(|text| Packet::clipboard_connect(text, self.last_text_ms))
     }
 }
 
@@ -1163,6 +1167,9 @@ mod tests {
         s.on_local_change("text", false, 1000).expect("new");
         s.on_local_image(PNG, false, 2000).expect("new");
         assert!(s.on_link(true).is_none());
+        // With its own time: a device without images may have copied something at 1500.
+        let to_text_only = s.on_link(false).expect("sent");
+        assert_eq!(to_text_only.body_i64("timestamp"), Some(1000));
         // Weave 0.1.0 sends the text all the same.
         assert!(s.on_remote_connect("text", 3000).is_none());
         assert!(s.on_link(true).is_none(), "the image is still the newest");
