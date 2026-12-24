@@ -287,17 +287,18 @@ By hand only from 19c on, with a double click, and with a list of few steps for 
 
 | Job | Runs for | Minutes |
 |---|---|---|
-| `windows`: clippy, build, limits, installer from 19i on | everything that can change the daemon | about 6 without stored builds, 2 to 3 with (2 for the daemon, R5) |
-| `windows-tests` | the same, and tests | about 5, at the same time as `windows` |
+| `windows`: clippy, build, limits, installer from 19i on | everything that can change the daemon | 4 without stored builds, 2 with (measured in 19b) |
+| `windows-tests` | the same, and tests | 4 without stored builds, 3 with, at the same time as `windows` |
 | `windows-window` | the window, 19c on | 8 without stored builds (R6), about 3 with |
 
 - **Stored builds:** GitHub keeps 10 GB for a repository and then throws out the oldest. About 6 are used, 1.6 of them by the window on Linux alone. **Windows gets at most 1 GB.** Stored, from
   `main` only: Rust itself, and the libraries for `windows`, `windows-tests` and `windows-window`, one profile each. Not stored: anything of `windows-11-arm`, installers, NSIS, our own
-  crates. 19b measures it. Over 1 GB the window goes first; it then takes 8 minutes.
+  crates. 19b measured 691 MB: Rust itself 278, `windows` 213, `windows-tests` 200. Over 1 GB the window goes first; it then takes 8 minutes.
 - The stored builds do not notice a changed `[profile]`: `rust-cache` reads the `Cargo.toml` of each crate, and ours has the profiles in the one above them. So the Windows jobs put
   `hashFiles('Cargo.toml')` into its `key`. The jobs we have share this gap; a small PR of its own.
 
-- `ci_plan.py`: a file `windows*.rs` or `*.nsi` starts only these jobs. A file for X11, Wayland or the Mac does not start them. `features` checks two builds for Windows, none and all.
+- `ci_plan.py`: a file `windows*.rs` or `*.nsi` starts only these jobs. A file for X11, Wayland or the Mac does not start them. `windows` itself checks the builds with no feature and with all, so that
+  `features` gets no slower.
 - Pull requests use `windows-2025`. `windows-11-arm` runs the tests after a merge, as Apple silicon does. Windows machines did not make us wait in any of the runs, unlike Macs.
 - `release.yml` gets the jobs `windows` and `windows-try`. The draft has one file more, with its sum and its statement of origin.
 
