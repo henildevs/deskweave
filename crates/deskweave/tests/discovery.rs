@@ -273,15 +273,15 @@ fn a_call_without_an_answer_is_tried_once_more() {
 
 /// Nothing else would bring it back before it announces itself once more, and that may take hours.
 #[test]
-fn a_device_that_announces_itself_after_two_failed_calls_is_called_at_once() {
+fn a_device_that_announces_itself_during_a_second_call_that_fails_is_called() {
     let pair = Pair::new('0');
     let listener = pair.announce();
     drop(Pair::answer(&listener));
-    drop(Pair::answer(&listener));
-    wait_until("the end of both calls", || {
-        pair.daemon.stderr_text().matches(FAILED).count() == 2
-    });
-    drop(Pair::answer(&pair.announce()));
+    let second = Pair::answer(&listener);
+    let again = pair.announce();
+    thread::sleep(Duration::from_millis(50)); // the daemon hears it before the call ends
+    drop(second);
+    drop(Pair::answer(&again));
 }
 
 /// Else two devices that both cannot be called would ask each other for ever.
