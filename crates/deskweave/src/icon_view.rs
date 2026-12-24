@@ -344,8 +344,8 @@ const W: [(f32, f32); 22] = [
 ];
 
 /// The W stands still, and what is below it tells the state; two bars if all is off. Row by row, `side`
-/// pixels each, and `side` is even: how much of each pixel is covered, up to 255. Made for 24 pixels. Level
-/// and upright edges are at whole pixels, so they are sharp in each size.
+/// pixels each: how much of each pixel is covered, up to 255. Made for 24 pixels. `side` is even and at least
+/// 16. Level and upright edges are at whole pixels, so they are sharp in each size.
 pub fn draw(state: State, side: usize) -> Vec<u8> {
     let size = side as f32;
     let whole = |of_24: f32| (of_24 * size / 24.0).round().max(1.0);
@@ -492,6 +492,15 @@ mod tests {
         for side in SIDES {
             let nobody = draw(Nobody, side);
             let (top, foot) = ends(&rows(&nobody, side));
+            assert!(
+                2 * (foot - top) > side && top <= side / 12,
+                "the W with {side}"
+            );
+            let last = &draw(Away, side)[side * (side - 1)..];
+            assert!(
+                last.iter().any(|&part| part > 0),
+                "unused space with {side}"
+            );
             for edge in [top, foot - 1] {
                 let row = &nobody[edge * side..][..side];
                 assert!(row.contains(&255), "the W with {side} is cut or not sharp");
@@ -514,6 +523,7 @@ mod tests {
             let off = draw(Off, side);
             let (first, end) = ends(&rows(&off, side));
             assert_eq!(first, side - end, "in the middle with {side}");
+            assert!(5 * (end - first) >= 3 * side, "short bars with {side}");
             let bars = &off[first * side..][..side];
             assert!(
                 off[first * side..end * side]
