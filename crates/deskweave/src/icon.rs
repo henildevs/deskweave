@@ -713,16 +713,21 @@ impl zvariant::DynamicType for Body {
     }
 }
 
-/// Width, height, and the pixels: alpha, red, green and blue.
+/// Width, height, and the pixels: alpha, red, green and blue. The colour is the full one, also where the
+/// pixel is partly covered: panels read it like a PNG.
 type Picture = (i32, i32, Vec<u8>);
 
 /// Seen as well on a white panel as on a black one. The state is told by the shape alone.
-const GREY: [u8; 4] = [0xff, 0x80, 0x84, 0x88];
+const GREY: [u8; 3] = [0x80, 0x84, 0x88];
 
 fn pictures(state: State) -> Vec<Picture> {
     let picture = |side: usize| {
         let size = i32::try_from(side).unwrap_or_default();
-        let pixel = |on| if on { GREY } else { [0; 4] };
+        let [red, green, blue] = GREY;
+        let pixel = |covered| match covered {
+            0 => [0; 4],
+            _ => [covered, red, green, blue],
+        };
         let pixels = draw(state, side).into_iter().flat_map(pixel);
         (size, size, pixels.collect())
     };
@@ -740,11 +745,37 @@ mod tests {
         };
         assert_eq!((small.0, small.1, small.2.len()), (22, 22, 22 * 22 * 4));
         assert_eq!((large.0, large.1, large.2.len()), (44, 44, 44 * 44 * 4));
-        let (clear, grey) = ([0; 4], [0xff, 0x80, 0x84, 0x88]);
-        // The first pixels in the middle row: the edge of a computer.
-        assert_eq!(&small.2[..4], &clear);
-        assert_eq!(&small.2[22 * 4 * 10..][..4], &grey);
-        assert_eq!(&large.2[44 * 4 * 20..][..4], &grey);
+        for (side, picture) in [(22, &small.2), (44, &large.2)] {
+            let covered = draw(State::Nobody, side);
+            assert!(covered.iter().any(|part| (1..255).contains(part)));
+            for (pixel, part) in picture.chunks(4).zip(covered) {
+                let grey = [part, 0x80, 0x84, 0x88];
+                assert_eq!(pixel, if part == 0 { [0; 4] } else { grey });
+            }
+        }
+    }
+
+    /// The same grey on both panels.
+    #[test]
+    fn the_states_can_be_told_apart_on_a_light_and_a_dark_panel() {
+        use State::{Away, Connected, Moving, Nobody, Off, Used};
+        for panel in [0xf6u8, 0x1c] {
+            let seen = [Nobody, Connected, Away, Used, Moving, Off].map(|state| {
+                let pixels = pictures(state).swap_remove(0).2;
+                let mixed = pixels.chunks(4).map(|pixel| {
+                    let part = f32::from(pixel[0]) / 255.0;
+                    f32::from(pixel[2]) * part + f32::from(panel) * (1.0 - part)
+                });
+                mixed.collect::<Vec<_>>()
+            });
+            for (i, one) in seen.iter().enumerate() {
+                for other in &seen[..i] {
+                    let both = one.iter().zip(other);
+                    let clear = both.filter(|(a, b)| (**a - **b).abs() > 50.0).count();
+                    assert!(clear >= 22, "picture {i} on {panel:x}: {clear}");
+                }
+            }
+        }
     }
 
     #[test]

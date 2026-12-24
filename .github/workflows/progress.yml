@@ -13,9 +13,7 @@ on:
 permissions:
   contents: write # the wiki
   actions: read
-  checks: read
   pull-requests: read
-  statuses: read
 
 jobs:
   progress:
@@ -26,7 +24,7 @@ jobs:
     concurrency: # on the job, so that a skipped run never replaces a waiting one
       group: progress
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
     steps:

@@ -99,9 +99,10 @@ The commands `clipboard on`, `clipboard images on`, `kvm receive on`, `kvm send 
 
 ## The icon in the panel (Linux, Windows)
 
-Its picture tells how things are: nobody is here, connected, the pointer is on another computer,
-another computer uses this one, something is on its way, or turned off for now. The menu says the
-same in words. There you can bring the pointer back, stop what is being sent or received, turn
+It is a W, and what is below it tells how things are: nothing (nobody is here), a wave (connected), an
+arrow to the right (the pointer is on another computer), an arrow to the left (another computer uses this
+one), or a box on a line (something is on its way). Two bars without a W: turned off for now. The menu
+says the same in words. There you can bring the pointer back, stop what is being sent or received, turn
 everything off for now and on again, open the window, and quit. After you quit, no device can reach
 this computer until Weave starts again.
 

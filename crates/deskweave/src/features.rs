@@ -736,15 +736,11 @@ mod tests {
         assert!(!config.clipboard.images && !config.kvm.send && !config.notifications.receive);
         // What is in no feature never passes, and the list for each has only its own types.
         assert!(!f.may_receive(b, "kdeconnect.runcommand") && !f.may_send(b, "kdeconnect.sms"));
-        assert_eq!(
-            f.capabilities(Some(a)).incoming,
-            [
-                packet::TYPE_PING,
-                share,
-                packet::TYPE_SHARE_UPDATE,
-                packet::TYPE_FOLDER
-            ]
-        );
+        let mut files = vec![packet::TYPE_PING, share, packet::TYPE_SHARE_UPDATE];
+        if !cfg!(windows) {
+            files.push(packet::TYPE_FOLDER); // no folders there until plan 19f2
+        }
+        assert_eq!(f.capabilities(Some(a)).incoming, files);
         assert_eq!(f.capabilities(Some(a)).outgoing, [packet::TYPE_PING]);
         let nobody = f.capabilities(None);
         assert_eq!(
