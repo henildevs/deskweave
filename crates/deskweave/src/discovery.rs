@@ -28,9 +28,14 @@ pub fn parse_announce_to(entries: &[String]) -> Vec<SocketAddrV4> {
     out
 }
 
+/// Whether a paired device can be called at its last address. Outside of the networks we are in now
+/// that would tell a stranger who we are, unless the user has named the address.
+pub fn is_near(adapters: &[Adapter], extra: &[SocketAddrV4], ip: Ipv4Addr) -> bool {
+    adapters.iter().any(|a| a.reaches(ip)) || extra.iter().any(|a| *a.ip() == ip)
+}
+
 /// `last_seen`: where the paired devices were last. A phone whose screen is off does not hear
-/// broadcasts, but it hears what is sent to it alone. An address outside of the networks we are in
-/// now is left out: it would tell a stranger who we are.
+/// broadcasts, but it hears what is sent to it alone.
 pub fn announce_targets(
     adapters: &[Adapter],
     extra: &[SocketAddrV4],
@@ -53,7 +58,7 @@ pub fn announce_targets(
         push_unique(addr);
     }
     for ip in last_seen {
-        if adapters.iter().any(|a| a.reaches(ip)) {
+        if is_near(adapters, &[], ip) {
             push_unique(SocketAddrV4::new(ip, packet::UDP_PORT));
         }
     }
@@ -242,5 +247,9 @@ mod tests {
         .map(|s| s.parse().expect("valid addr"))
         .collect();
         assert_eq!(targets, expected);
+
+        let near = |ip: &str| is_near(&adapters, &extra, ip.parse().expect("ip"));
+        assert!(near("10.0.0.200") && near("100.64.86.80"));
+        assert!(!near("10.0.1.7"), "a stranger can have it");
     }
 }
