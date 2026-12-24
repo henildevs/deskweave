@@ -191,6 +191,8 @@ pub struct PopUp {
     /// As they came.
     pub buttons: Vec<String>,
     pub can_reply: bool,
+    /// GNOME shows it over a full-screen program and in "Do not disturb", until it is closed.
+    pub urgent: bool,
     pub icon: Option<PathBuf>,
 }
 
@@ -496,6 +498,7 @@ impl Store {
                 text: e.text.clone(),
                 buttons: e.buttons.clone(),
                 can_reply: e.reply_id.is_some(),
+                urgent: false,
                 icon: icon.flatten().map(|f| f.path.clone()),
                 device_name,
             }));

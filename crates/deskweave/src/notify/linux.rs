@@ -84,7 +84,27 @@ pub async fn say_where(name: String) {
         device_name: name,
         ..PopUp::default()
     };
-    let show = async { show(&mut None, &bus_path()?, &pop_up, &|| true, &mut |_| ()).await };
+    show_once(&pop_up).await;
+}
+
+/// The desktop has the pointer, and does not give it back by itself.
+#[cfg(feature = "kvm-portal")]
+pub async fn say_stuck() {
+    show_once(&stuck()).await;
+}
+
+#[cfg(feature = "kvm-portal")]
+fn stuck() -> PopUp {
+    PopUp {
+        title: "The desktop does not answer".to_owned(),
+        from: "If the mouse does not come back by itself, press Super+Shift+Escape.".to_owned(),
+        urgent: true,
+        ..PopUp::default()
+    }
+}
+
+async fn show_once(pop_up: &PopUp) {
+    let show = async { show(&mut None, &bus_path()?, pop_up, &|| true, &mut |_| ()).await };
     if let Err(problem) = show.await {
         debug!("kvm: no pop-up: {problem}");
     }
@@ -323,7 +343,7 @@ impl Bus {
             actions.extend(["inline-reply", "Reply"]);
         }
         let mut hints = HashMap::from([
-            ("urgency", Value::U8(1)),
+            ("urgency", Value::U8(urgency(pop_up))),
             // Else one click makes GNOME close all of ours.
             ("resident", Value::Bool(true)),
             // KDE Connect on this computer does not send it back to the phone.
@@ -372,6 +392,10 @@ fn to_service(name: &str, method: &str, body: &(impl Serialize + DynamicType)) -
     message.destination(name)?.interface(NAME)?.build(body)
 }
 
+fn urgency(pop_up: &PopUp) -> u8 {
+    if pop_up.urgent { 2 } else { 1 }
+}
+
 /// The specification allows markup in the body only, and only some desktops read it.
 fn body(from: &str, text: &str, markup: bool) -> String {
     let mut body = format!("{from}\n{text}");
@@ -387,6 +411,13 @@ fn body(from: &str, text: &str, markup: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn only_a_stuck_mouse_is_urgent() {
+        assert_eq!(urgency(&stuck()), 2);
+        assert_eq!(urgency(&PopUp::default()), 1);
+    }
 
     #[test]
     fn only_a_desktop_that_reads_markup_gets_it_escaped() {
