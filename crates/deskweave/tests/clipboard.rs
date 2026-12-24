@@ -1965,6 +1965,56 @@ fn incoming_image_applies_and_does_not_echo() {
     assert!(!d.stderr_text().contains("998877.PNG"));
 }
 
+/// First what is copied here, then what a device sends.
+#[test]
+fn the_same_text_after_an_image_gets_through() {
+    let Some(mode) = require_mode("the_same_text_after_an_image") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        allow: &["clipboard"],
+        ..Default::default()
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770015", "SamePeer");
+    peer.pair_with(&d);
+    let next = || peer.recv_clipboard(Duration::from_secs(10));
+
+    // Each one gets there before the next one is copied.
+    for _ in 0..2 {
+        write_system_clipboard(&mode, "same");
+        let text = next().expect("the text");
+        assert_eq!(text.body_str("content"), Some("same"));
+        write_system_clipboard_png(&mode, TINY_PNG);
+        let image = next().expect("the image");
+        assert_eq!(image.packet_type, packet::TYPE_CLIPBOARD_FILE);
+        let limits = deskweave::payload::PayloadLimits {
+            port_min: pmin,
+            port_max: pmax,
+            timeout: Duration::from_secs(5),
+        };
+        assert_eq!(peer.fetch_payload(&image, &limits), TINY_PNG);
+    }
+
+    let theirs = [TINY_PNG, b"theirs"].concat();
+    for _ in 0..2 {
+        peer.send(&Packet::clipboard("same"));
+        wait_for_clipboard(&mode, "same", Duration::from_secs(10));
+        let server = peer.offer_payload("1.png", theirs.clone(), pmin);
+        wait_for_clipboard_png(&mode, &theirs, Duration::from_secs(10));
+        server.join().expect("payload server finished");
+    }
+    let echo = peer.recv_clipboard(Duration::from_secs(1));
+    assert!(echo.is_none(), "it went back");
+    d.stop();
+}
+
 #[test]
 fn text_wins_over_image() {
     let Some(mode) = require_mode("text_wins_over_image") else {
