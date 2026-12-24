@@ -1000,9 +1000,10 @@ impl KvmManager {
         } else {
             ops
         };
-        if self.sending.capture.is_away() || !self.sending.waiting.is_empty() {
+        if self.sending.capture.is_away() {
             self.sending.waiting.extend(ops);
         } else {
+            self.apply_waiting().await;
             self.apply_now(ops).await;
         }
     }

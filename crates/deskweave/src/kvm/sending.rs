@@ -386,7 +386,7 @@ impl KvmManager {
         }
     }
 
-    async fn apply_waiting(&mut self) {
+    pub(super) async fn apply_waiting(&mut self) {
         if !self.sending.waiting.is_empty() {
             self.sending.capture.injected().await;
         }
@@ -2183,9 +2183,18 @@ mod tests {
         // What comes now is behind it.
         h.capture.is_away.set(false);
         h.peer_key(5, true).await;
-        assert_eq!(h.rig.rec.take(), []);
-        h.captured(Captured::Home).await;
         assert_eq!(h.rig.rec.take(), [press(true), press(false), press(true)]);
+        h.capture.is_away.set(true);
+        h.peer_key(6, false).await;
+        h.peer_key(7, true).await;
+        h.capture.is_away.set(false);
+        h.captured(Captured::Home).await;
+        assert_eq!(h.rig.rec.take(), [press(false), press(true)]);
+        assert_eq!(
+            h.capture.injected.get(),
+            9,
+            "it may come back to us only now"
+        );
         h.captured(Captured::Home).await;
         assert_eq!(h.rig.rec.take(), [], "once");
 
@@ -2197,6 +2206,15 @@ mod tests {
         assert_eq!(h.rig.rec.take(), []);
         h.rig.mgr.close_capture("test".into()).await;
         assert_eq!(h.rig.rec.take(), [press(false)]);
+    }
+
+    #[tokio::test]
+    async fn what_waits_is_not_for_the_next_backend() {
+        let mut h = Home::driven_from("left").await;
+        h.capture.is_away.set(true);
+        h.peer_key(3, true).await;
+        h.rig.mgr.close_backend("test".to_owned()).await;
+        assert_eq!(h.rig.mgr.sending.waiting, []);
     }
 
     // Capture.swift checkReturn(), called by InjectRelative.swift with the place after the motion.

@@ -319,7 +319,8 @@ While another computer controls this one, its own mouse still works. On X11, Win
 the control at once. On Wayland, Weave sees that mouse only at an edge that leads to a computer: push it
 there as always. That ends the control, and the pointer goes over. If `control` is not allowed for the
 computer there, only the control ends. Such a push does not count while the other computer holds a
-key or a button, or within a quarter of a second after its mouse or keyboard was used. Files that you drag
+key or a button or has Scroll Lock on, or within a quarter of a second after its mouse or keyboard was used.
+So a mouse over there that trembles on its table keeps the pointer here, too. Files that you drag
 stay here then. This was tried on GNOME and sway. KDE goes the same way, but it was not tried there.
 
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the

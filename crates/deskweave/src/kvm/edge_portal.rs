@@ -375,9 +375,9 @@ impl Portal {
         self.release = Some(Instant::now() + RELEASE);
     }
 
-    /// From the first word of the portal about a capture until GNOME has really ended it.
+    /// From the first sign of a capture, which comes before the portal's, until GNOME has really ended it.
     pub fn is_away(&self) -> bool {
-        self.active.is_some() || self.release.is_some()
+        self.is_early() || self.active.is_some() || self.release.is_some()
     }
 
     /// The input is home again. A button that was let go before is not forgotten: home may still hold it.
@@ -1188,6 +1188,7 @@ pub(super) mod tests {
                 }
             };
             soon(early).await;
+            assert!(portal.is_away());
             desk.says("Activated", 1, (1920.0, 300.0)).await;
             for told in [
                 Told::Begin(Edge::Right),
@@ -1352,15 +1353,19 @@ pub(super) mod tests {
             takes(&desk, &mut portal, 1).await;
             desk.says("Deactivated", 1, (0.0, 0.0)).await;
             assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
+            assert!(!portal.is_away());
             desk.says("Activated", 2, (1920.0, 300.0)).await;
             assert_eq!(soon(portal.next()).await, Ok(Told::Begin(Edge::Right)));
+            assert!(portal.is_away());
             desk.stuck(true);
             portal.release(1.0);
             desk.stops();
             desk.sends(Some(2), &[button(0)]);
             assert_eq!(soon(portal.next()).await, Ok(Told::Input(button(0))));
+            assert!(portal.is_away(), "not home before GNOME has done it");
             desk.stops();
             assert_eq!(soon(portal.next()).await, Ok(Told::Home));
+            assert!(!portal.is_away());
         });
     }
 

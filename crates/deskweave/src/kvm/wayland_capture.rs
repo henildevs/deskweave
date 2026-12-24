@@ -685,15 +685,13 @@ impl WaylandCapture {
                 }
                 Ok(Told::Anew) => Some(Captured::Anew),
                 #[cfg(feature = "drag")]
-                Ok(Told::Home) if self.drag.ending.is_some() => {
-                    self.drag(DragSeen::Home).await.or(Some(Captured::Home))
-                }
+                Ok(Told::Home) if self.drag.ending.is_some() => self.drag(DragSeen::Home).await,
                 Ok(Told::Lost) if self.mode == Mode::Driving => {
                     Some(Captured::Lost("the desktop took the input back".into()))
                 }
                 Ok(Told::Lost) => {
                     self.release().await;
-                    None
+                    Some(Captured::Home)
                 }
                 Ok(Told::Home) => self.repair(Seen::Home).await.or(Some(Captured::Home)),
                 Ok(Told::Begin(edge)) => self.begin(edge).await,
@@ -1432,6 +1430,22 @@ mod tests {
             desk.stops();
             assert_eq!(soon(c.next()).await, Captured::Home);
             assert_eq!(soon(c.next()).await, Captured::GiveRelease(LEFT));
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn it_tells_when_the_desktop_itself_took_the_input_home() {
+        use crate::kvm::edge_portal::tests::{ready, soon, takes, try_all};
+        try_all(async {
+            let (desk, mut portal) = ready("46.0").await;
+            takes(&desk, &mut portal, 1).await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            c.mode = Mode::Pushing(Edge::Right, Instant::now() + Duration::from_secs(3600));
+            assert!(c.is_away());
+            desk.says("Deactivated", 1, (0.0, 0.0)).await;
+            assert_eq!(soon(c.next()).await, Captured::Home);
+            assert!(!c.is_away());
         });
     }
 
