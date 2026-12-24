@@ -138,8 +138,8 @@ def roadmap(text, done):
 def chart(panels, start, end, dark):
     """Small charts above each other on one time axis; each is (title, unit, points, limits)."""
     ink, soft, grid, axis, line, back = (
-        ("#efefef", "#9c9c9c", "#303030", "#474747", "#338ced", "#191919") if dark else
-        ("#191919", "#666666", "#e7e7e7", "#c2c2c2", "#257de0", "#ffffff"))
+        ("#efefef", "#9c9c9c", "#303030", "#474747", "#a9cbdf", "#0d1117") if dark else
+        ("#191919", "#666666", "#e7e7e7", "#c2c2c2", "#5f8ba6", "#ffffff"))
     width, left, right, height, gap = 760, 44, 92, 104, 58
     total = 14 + len(panels) * (height + gap) + 6
     span = max((end - start).total_seconds(), 1)
@@ -165,7 +165,7 @@ def chart(panels, start, end, dark):
         for value in (0, high / 1.08):
             out.append(f'<line x1="{left}" x2="{width - right}" y1="{y(value):.1f}" y2="{y(value):.1f}" '
                        f'stroke="{grid if value else axis}"/>')
-            out.append(text(left - 8, y(value) + 4, f"{value:.3g}", soft, 11, 'text-anchor="end"'))
+            out.append(text(left - 8, y(value) + 4, f"{value:.0f}" if value >= 100 else f"{value:.3g}", soft, 11, 'text-anchor="end"'))
         def steps_line(series, style):
             path = f"M{x(series[0][0]):.1f} {y(series[0][1]):.1f}"
             for t, v in series[1:]:
@@ -233,22 +233,25 @@ def page(steps, entries, working, now):
     lines = [
         "<!-- Written by scripts/progress.py. Changes made here are lost. -->",
         "",
+        '<picture><source media="(prefers-color-scheme: dark)" srcset="images/numbers-dark.svg">'
+        '<img alt="In numbers" src="images/numbers-light.svg" width="100%"></picture>',
+        "",
         f"Updated by itself on {now:%Y-%m-%d %H:%M} UTC, after every CI run.",
         "",
-        "| Speed | |", "|---|---|",
-        f"| Steps merged | **{len(steps)}** |",
-        f"| Of these, in the last 7 days | **{week}** |",
-        f"| Usual time from pull request to merge | **{hours(median(took))}** |",
-        f"| Roadmap | **{count['done']} of {len(entries)}** done, {count['started']} started |",
+        "## Speed", "",
+        f"- Steps merged: **{len(steps)}**",
+        f"- Of these, in the last 7 days: **{week}**",
+        f"- Usual time from pull request to merge: **{hours(median(took))}**",
+        f"- Roadmap: **{count['done']} of {len(entries)}** done, {count['started']} started",
         "",
-        "| Quality | |", "|---|---|",
-        f"| Main branch passed at the first try after a step was merged | **{good} of {len(checked)}** |",
-        f"| Automated tests | **{steps[-1]['tests']}** |",
+        "## Quality", "",
+        f"- Main branch passed at the first try after a step was merged: **{good} of {len(checked)}**",
+        f"- Automated tests: **{steps[-1]['tests']}**",
         "",
-        "| Lightness, on Linux | Now, and the limit |", "|---|---|",
-        f"| Memory while idle | {tile('rss', KIB_PER_MB, '{:.1f} MB')} |",
-        f"| Processor time used in 30 s of idling | {tile('cpu', 1, '{:.0f} ms')} |",
-        f"| Size of the program | {tile('size', 1e6, '{:.1f} MB')} |",
+        "## Lightness, on Linux", "",
+        f"- Memory while idle: {tile('rss', KIB_PER_MB, '{:.1f} MB')}",
+        f"- Processor time used in 30 s of idling: {tile('cpu', 1, '{:.0f} ms')}",
+        f"- Size of the program: {tile('size', 1e6, '{:.1f} MB')}",
         "",
         '<picture><source media="(prefers-color-scheme: dark)" srcset="images/progress-dark.svg">'
         '<img alt="Steps merged, automated tests, memory and program size over time. The table below has the '
@@ -260,7 +263,7 @@ def page(steps, entries, working, now):
         "## Being worked on", "",
         *(["| Pull request | Step | State | Checks |", "|---|---|---|---|", *working] if working else ["Nothing is open."]),
         "",
-        "## Every step", "",
+        "## Every step", "", "<details><summary>Show the table</summary>", "",
         "| Step | Merged (UTC) | Time to merge | Tests | Memory | Processor, 30 s idle | Size | Main after the merge |",
         "|---|---|---|---|---|---|---|---|",
     ]
@@ -268,8 +271,9 @@ def page(steps, entries, working, now):
         lines.append(f"| [{s['title']}](https://github.com/{REPO}/pull/{s['number']}) | {when(s['merged']):%d %b %H:%M} "
                      f"| {hours(seconds)} | {s['tests']} | {cell(s, 'rss', KIB_PER_MB, '{:.1f} MB')} "
                      f"| {cell(s, 'cpu', 1, '{:.0f} ms')} | {cell(s, 'size', 1e6, '{:.1f} MB')} | {s['main'] or 'no result yet'} |")
-    lines += ["", "## Roadmap", "", "| | Entry | State |", "|---|---|---|"]
+    lines += ["", "</details>", "", "## Roadmap", "", "<details><summary>Show the table</summary>", "", "| | Entry | State |", "|---|---|---|"]
     lines += [f"| {i} | {title} | {state} |" for i, title, state in entries]
+    lines += ["", "</details>"]
     panels = [
         ("Steps merged", "", [(start, 0)] + [(when(s["merged"]), n) for n, s in enumerate(steps, 1)], []),
         ("Automated tests", "", [(when(s["merged"]), s["tests"]) for s in steps], []),
