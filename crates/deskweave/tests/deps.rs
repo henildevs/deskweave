@@ -34,6 +34,7 @@ const ALLOWED: &[&str] = &[
     "core-graphics",
     "core-foundation",
     "zbus",
+    "reis",
 ];
 
 fn is_dependencies_header(line: &str) -> bool {

@@ -256,7 +256,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `x509-cert` | Subject CN and the public key, for pinning and the verification code |
-| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; `x11rb` on X11; `core-graphics` on macOS | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
+| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; on GNOME 46 and 48 to 50 our own capture with `zbus` and `reis` (plan 04e); `x11rb` on X11; `core-graphics` on macOS | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS until there is an `.app` | The version that `input-emulation` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. None on macOS yet. |
@@ -335,8 +335,8 @@ holds changed copies of other people's packages, each with its licence and the r
     cannot be held back after the capture ends.
   - On Wayland, a driven computer does not see its own mouse and keyboard. Using them does not
     take control back, as it does on X11.
-  - On Wayland, losing the capture to the compositor (a lock screen, for example) is not reported
-    by `input-capture`. The mouse and keyboard work here again, but Deskweave notices only at the
+  - On Wayland without our own capture (all but GNOME 46 and 48 to 50), losing the capture to the
+    compositor (a lock screen, for example) is not reported by `input-capture`. The mouse and keyboard work here again, but Deskweave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.
   - On Wayland the desktop does not say that a mouse button is held when the pointer comes to the
     edge. On GNOME, Deskweave asks XWayland, but only if that runs already: with a file or a text
@@ -356,9 +356,9 @@ holds changed copies of other people's packages, each with its licence and the r
     machine) never crosses.
   - On X11 the screen cannot lock while the computer drives another one, because it has the grab
     that the lock screen needs. The other computer can.
-  - On GNOME and KDE every change of the layout, and every change of the edge a driven computer is
-    entered through, can bring the permission dialog again: `input-capture` starts a new portal
-    session for each.
+  - On GNOME and KDE every change of the screens, and every change of the edge a driven computer is
+    entered through, can bring the permission dialog again, as it needs a new portal session. Not
+    on GNOME 50, where the edges can be set again (`docs/plan/04e-own-capture.md`).
   - On GNOME and KDE the permission is asked again each time sending is turned on or Deskweave
     starts. Remembering it
     needs version 2 of the InputCapture portal and a newer `input-capture` (plan 04d).

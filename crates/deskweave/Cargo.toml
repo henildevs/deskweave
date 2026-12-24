@@ -24,7 +24,7 @@ kvm = [
     "dep:core-foundation", "dep:objc2",
 ]
 # GNOME and KDE on Wayland. Does nothing on macOS.
-kvm-portal = ["kvm", "input-emulation/libei", "input-capture/libei"]
+kvm-portal = ["kvm", "input-emulation/libei", "input-capture/libei", "dep:reis", "dep:zbus"]
 # Files over the edge. The switch is there only on macOS until part 2 of plan 07c.
 drag = ["files", "kvm", "dep:objc2-foundation", "dep:objc2-app-kit", "objc2-foundation/NSURL", "objc2-app-kit/NSPasteboardItem", "core-graphics/elcapitan"]
 notifications = ["dep:zbus"]
@@ -52,6 +52,9 @@ libc = "=0.2.192"
 tempfile = "=3.27.0"
 tokio = { version = "=1.55.0", default-features = false, features = ["test-util"] }  # a clock for tests
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "=5.19.0", default-features = false, features = ["bus-impl", "tokio"] }  # a test plays the bus
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # PLAN-QUESTION: Plan 03 lists x11rb features ["xfixes", "allow-unsafe-code"], but in x11rb 0.14.0
 # allow-unsafe-code compiles xcb_ffi with #[link(name = "xcb")] unless dl-libxcb is enabled, which
@@ -69,6 +72,8 @@ futures-core = { version = "=0.3.34", optional = true, default-features = false 
 
 # Already in the tree. One version for both, or two D-Bus stacks are linked.
 zbus = { version = "=5.19.0", optional = true, default-features = false, features = ["tokio"] }
+# Already in the tree, through `input-capture`.
+reis = { version = "=0.7.1", optional = true, default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = { version = "=0.10.1", optional = true, default-features = false }
