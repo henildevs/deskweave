@@ -56,6 +56,11 @@ pub fn small(file: impl BufRead, fit: (u32, u32)) -> Option<SharedPixelBuffer<Rg
         return None;
     }
     let mut reader = decoder.read_info().ok()?;
+    // `png` 0.18.1 panics at a palette that ends in the middle of a colour.
+    let palette = reader.info().palette.as_ref();
+    if palette.is_some_and(|p| p.len() % 3 != 0) {
+        return None;
+    }
     let colours = reader.output_color_type().0.samples();
     let scale = [(fit.0, width), (fit.1, height)].map(|(fit, side)| fit as f32 / side as f32);
     let scale = scale[0].min(scale[1]).min(1.0);
@@ -119,6 +124,26 @@ mod tests {
         writer.write_image_data(rows).expect("written");
         writer.finish().expect("written");
         file
+    }
+
+    fn with_palette(bytes: usize) -> Vec<u8> {
+        let mut file = Vec::new();
+        let mut png = Encoder::new(&mut file, 1, 1);
+        png.set_color(ColorType::Indexed);
+        png.set_palette(vec![9; bytes]);
+        let mut writer = png.write_header().expect("a header");
+        writer.write_image_data(&[0]).expect("written");
+        writer.finish().expect("written");
+        file
+    }
+
+    /// One of 85 bytes ended the app each time that the page of its computer was open.
+    #[test]
+    fn a_palette_that_ends_in_the_middle_of_a_colour() {
+        assert!(small(&with_palette(3)[..], FIT).is_some());
+        for bytes in [1, 2, 4, 5, 299] {
+            assert!(small(&with_palette(bytes)[..], FIT).is_none(), "{bytes}");
+        }
     }
 
     fn grey(width: u32, height: u32, of: impl Fn(u32, u32) -> u8) -> Vec<u8> {
