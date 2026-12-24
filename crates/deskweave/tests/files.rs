@@ -982,12 +982,19 @@ fn only_partial_files_that_nobody_writes_are_swept() {
     let crashed = left(".deskweave-dddddddddddddddd.part");
     crashed.set_modified(old).expect("set time");
     left(".deskweave-eeeeeeeeeeeeeeee.part"); // not a day old
+    // More folders in each other than we ever make. The program lives on, and leaves it alone.
+    let name = ".deskweave-ffffffffffffffff.part";
+    let deeper = left(name);
+    fs::create_dir_all(downloads.join(name).join("d/".repeat(40))).expect("mkdir");
+    deeper.set_modified(old).expect("set time");
+    drop((crashed, deeper));
     let _phone = computer.device(0);
     let kept = [
         ".deskweave-aaaaaaaaaaaaaaaa.part",
         ".deskweave-bbbbbbbbbbbbbbbb.part",
         ".deskweave-cccccccccccccccc.part",
         ".deskweave-eeeeeeeeeeeeeeee.part",
+        ".deskweave-ffffffffffffffff.part",
         ".deskweave-xyz.part",
         "other.part",
     ];
@@ -3092,6 +3099,44 @@ fn a_folder_that_is_stopped_after_its_end_leaves_nothing() {
         let downloads = b.tmp.path().join("Downloads");
         wait_until("nothing is left", || names_in(&downloads).is_empty());
     }
+}
+
+/// The end is here, and right behind it the sender stops it after all. Only the last look sees that.
+#[cfg(unix)] // Windows forgets what came before a reset, also the end
+#[test]
+fn a_folder_that_is_stopped_together_with_its_end_leaves_nothing() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    phone.announce_folder("Photos", json!({}), -1);
+    let mut stream = phone.accept();
+    // It writes when its buffer of 256 KiB is full, or at the end: so just as much, without the end.
+    let content = some_bytes(256 * 1024 - file("a", b"", 0).len() - 1);
+    let all = [file("a", &content, 0), b"E".to_vec()].concat();
+    stream.write_all(&all).expect("send");
+    stream.flush().expect("send");
+    wait_until("all is on the disk", || {
+        computer.wait_for("running")["bytesDone"] == content.len()
+    });
+    // It sleeps until both are there.
+    let pid = computer.daemon.pid().expect("pid").to_string();
+    let signal = |name: &str| {
+        let sent = output(Command::new("kill").args([name, &pid]));
+        assert!(sent.status.success(), "{sent:?}");
+    };
+    signal("-STOP");
+    wait_until("it sleeps", || {
+        let state = output(Command::new("ps").args(["-o", "state=", "-p", &pid]));
+        state.stdout.trim_ascii_start().starts_with(b"T")
+    });
+    let socket = socket2::SockRef::from(&stream.sock);
+    let reset = socket.set_linger(Some(Duration::ZERO));
+    reset.expect("a reset at the end");
+    finish(stream, b"");
+    signal("-CONT");
+    let failed = computer.wait_for("failed");
+    let error = failed["error"].as_str().expect("an error");
+    assert!(error.contains("the folder is incomplete after"), "{error}");
+    computer.wait_until_empty();
 }
 
 #[cfg(unix)]

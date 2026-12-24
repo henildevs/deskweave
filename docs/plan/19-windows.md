@@ -1,6 +1,6 @@
 # 19: Windows
 
-Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c1, 19c2, 19d1 to 19d4, 19f1 and 19f2. **Open:** all others. **Next:** 19e, its exact scope is at the end of "The parts".
+Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c1, 19c2, 19d1 to 19d4, 19f1 and 19f2. **Open:** all others.
 Written after eleven runs on GitHub's Windows machines in a fork; numbers in brackets such as (R4) name the run, see "Tried". What was not tried says so. Revision 3 adds what
 other programs of this kind learned the hard way, from their documentation and from reports of their users. No code of them is used (#60).
 
@@ -406,7 +406,9 @@ All three programs say in their manifest that they know each screen's scale. The
 - **Files of a cloud drive that are not on this computer** (OneDrive and others) are reparse points, too, but do not stand for something else, and their tag says so. They are sent: reading
   [brings them here](https://learn.microsoft.com/en-us/windows/win32/cfapi/build-a-cloud-file-sync-engine), as copying them does. They have to be read in whole blocks of 4096 bytes: with other sizes, Windows failed nearly every time (error 327 or 23, R16), and the names between the files of a folder make others. Counting the folder downloads nothing. If the program of the drive does not run or has no network, the transfer ends and names the
   file. Tried with a small cloud drive of our own in the test, **not with OneDrive itself**. **Known limit:** if one needs longer than 30 s for its next piece, the receiver gives up.
-- **Something else holds a new file,** such as a virus scanner: the last rename and each deletion are tried for up to 5 s. "Cancel" works meanwhile. What cannot be deleted stays hidden, and goes with the clean-up after a day.
+- **Something else holds a new file,** such as a virus scanner: the last rename and each deletion are tried for up to 5 s. "Cancel" works meanwhile, but while a file has to be deleted that somebody holds, the transfer ends up to 5 s later. What cannot be deleted stays hidden, and goes with the clean-up after a day. Some disks (FAT32, exFAT, shared
+  ones) delete a file only when everybody has closed it: that is waited for, too. **The clean-up** goes 32 folders deep, as deep as we make them. What is deeper is not from us: it stays, and is not looked at again.
+- **Known limit when sending:** a program on this computer can ask Windows to tell it before somebody else opens a file (an "oplock"). Then opening that file waits until the program lets go, and with it one thread of ours.
 - **A stop after the end of the folder.** The sender closes with a reset, and the receiver looks for it before the last rename. Windows tells of a reset only to somebody who reads, and never after the other side has closed the connection
   properly (R15). So a sender now ends a folder with the end of TLS only, on every system. **Known limit:** an older Weave still closes; if it stops a folder in that last moment, a Windows computer can keep it.
 - **Long paths** in a folder work (over 800 characters tested), at most 32 767. The Explorer itself has trouble with some over 260, and says so when one is opened.

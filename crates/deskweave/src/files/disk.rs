@@ -26,7 +26,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc::Sender, oneshot};
 
-use super::dir::{self, Dir, Kind};
+use super::dir::{self, Dir};
 use super::folder::{self, MAX_BYTES, MAX_DEPTH, MAX_ENTRIES, MAX_RECORD, Reader, Record, too_big};
 use super::name::{clean_name, numbered};
 #[cfg(windows)]
@@ -516,6 +516,16 @@ impl Drop for Source {
     }
 }
 
+/// What a name in a folder is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// With its size.
+    File(u64),
+    Folder,
+    /// A link, a pipe, a device ...
+    Other,
+}
+
 /// A folder that is being sent, or only counted: everything in it, one after the other.
 pub struct Walk {
     /// The open folders. Each one is in the one before it.
@@ -761,7 +771,7 @@ impl Tree {
         let hidden_folder = make_hidden(&path)?;
         let hidden = path.as_os_str().len() - folder.as_os_str().len();
         let longest = 1 + numbered(&name, MAX_NUMBER, true).len();
-        // Some disks of other makers cannot tell on Windows.
+        // If the system cannot tell (some disks on Windows), it still refuses what is too long itself.
         let real = folder
             .canonicalize()
             .map_or(0, |real| real.as_os_str().len());
@@ -1073,16 +1083,38 @@ fn delete_hidden(
     hidden: &File,
     #[cfg_attr(windows, expect(unused_variables))] path: &Path,
 ) -> io::Result<()> {
-    Dir::of(hidden)?.clear(MARKER)?;
+    let is_ours = clear(&mut Dir::of(hidden)?, MAX_DEPTH)?;
     // The last one, or `sweep` would not take what is left if this breaks off. It can be gone already.
     let _ = dir::remove(hidden, MARKER, false);
-    #[cfg(windows)]
-    when_free(windows::HELD, || dir::delete(hidden))?;
-    #[cfg(unix)]
-    if is_at(path, hidden) {
-        fs::remove_dir(path)?; // never more than an empty folder
+    if !is_ours {
+        return Err(too_big()); // without the marker, nobody tries this again
     }
-    Ok(())
+    #[cfg(windows)]
+    let deleted = when_free(windows::HELD, || dir::delete(hidden));
+    #[cfg(unix)]
+    let deleted = match is_at(path, hidden) {
+        true => fs::remove_dir(path), // never more than an empty folder
+        false => Ok(()),
+    };
+    deleted.inspect_err(|_| {
+        let _ = dir::make_file(hidden, MARKER);
+    })
+}
+
+/// Deletes all that is in our hidden folder, but not the marker, and follows no link. `deeper`: so many folders
+/// can still be in each other. `false`: there are more, so somebody else made them, and the rest stays.
+fn clear(dir: &mut Dir, deeper: usize) -> io::Result<bool> {
+    while let Some(name) = dir.next()? {
+        if deeper == MAX_DEPTH && *name == *MARKER {
+            continue;
+        }
+        let is_folder = dir.kind(&name)? == Kind::Folder;
+        if is_folder && (deeper == 0 || !clear(&mut dir.child(&name)?, deeper - 1)?) {
+            return Ok(false);
+        }
+        dir.remove(&name, is_folder)?;
+    }
+    Ok(true)
 }
 
 /// Whether this open folder is a hidden one of ours that nobody has filled for a day.
@@ -1228,30 +1260,33 @@ pub fn sweep(folder: &Path) -> io::Result<()> {
         let Ok(meta) = entry.metadata() else {
             continue; // of a link, not of its target
         };
-        let lock = || {
-            // Others may write into the folder too: no link by now, and no waiting for a pipe.
-            let mut options = OpenOptions::new();
-            #[cfg(unix)]
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-            #[cfg(windows)]
-            options.custom_flags(windows::NO_LINK);
-            let file = options.read(true).open(entry.path()).ok()?;
-            file.try_lock().is_ok().then_some(file)
-        };
+        let path = entry.path();
         if meta.is_dir() {
             #[cfg(unix)]
-            let folder = lock();
+            let folder = take(&path);
             #[cfg(windows)]
-            let folder = dir::take_folder(&entry.path()).ok();
+            let folder = dir::take_folder(&path).ok();
             if let Some(folder) = folder.filter(|folder| is_left_over(folder).unwrap_or(false)) {
-                let _ = delete_hidden(&folder, &entry.path());
+                let _ = delete_hidden(&folder, &path);
             }
         // An empty file may have been made just now, and is not locked yet.
-        } else if meta.is_file() && (is_old(&meta) || meta.len() > 0 && lock().is_some()) {
-            let _ = fs::remove_file(entry.path());
+        } else if meta.is_file() && (is_old(&meta) || meta.len() > 0 && take(&path).is_some()) {
+            let _ = fs::remove_file(path);
         }
     }
     Ok(())
+}
+
+/// Opens it, unless somebody else holds it. Others may write into the folder, too: no link by now, and no waiting
+/// for a pipe.
+fn take(path: &Path) -> Option<File> {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    options.custom_flags(windows::NO_LINK);
+    let file = options.read(true).open(path).ok()?;
+    file.try_lock().is_ok().then_some(file)
 }
 
 fn is_part_name(name: &str) -> bool {
@@ -1465,13 +1500,14 @@ mod tests {
         }
         fs::create_dir(t.at("out/empty folder")).expect("mkdir");
         let epoch = SystemTime::UNIX_EPOCH;
-        for (path, time) in [
+        let times = [
             (
                 "out/empty",
                 epoch + Duration::from_millis(1_600_000_000_123),
             ),
             ("out/a/b/c/long", epoch - Duration::from_millis(1500)),
-        ] {
+        ];
+        for (path, time) in times {
             let file = File::options().write(true).open(t.at(path)).expect("open");
             file.set_modified(time).expect("set time");
         }
@@ -1498,10 +1534,13 @@ mod tests {
         assert_eq!(arrived, t.at("in/Photos"));
         assert_eq!(list(&arrived), expected);
         assert!(fs::read(arrived.join("a/b/c/long")).expect("read") == long);
-        for path in ["empty", "a/b/c/long", ".git/config"] {
-            let ms = |dir: &str| time_in_ms(&fs::metadata(t.at(dir).join(path)).expect("meta"));
-            assert_eq!(ms("in/Photos"), ms("out"), "{path}");
+        let time = |path: &str| fs::metadata(t.at(path)).and_then(|meta| meta.modified());
+        let time = |path: &str| time(path).expect("a time");
+        for (path, set) in times {
+            assert_eq!(time(&path.replace("out", "in/Photos")), set, "{path}");
         }
+        let cut = time("out/.git/config").duration_since(time("in/Photos/.git/config"));
+        assert!(cut.expect("not later") < Duration::from_millis(1));
     }
 
     #[cfg(target_os = "linux")] // a Mac takes only UTF-8
@@ -1864,6 +1903,51 @@ mod tests {
         assert!(running.exists());
     }
 
+    /// Without a limit, a folder that is deep enough ended the whole program, at each start.
+    #[test]
+    fn a_folder_that_is_deeper_than_ours_stays() {
+        let t = Try::new();
+        let make = |n: u8, depth: usize| {
+            let hidden = t.at(&format!("in/.deskweave-{n:016x}.part"));
+            let deepest = hidden.join(["d"].repeat(depth).join("/"));
+            fs::create_dir_all(&deepest).expect("mkdir");
+            fs::write(deepest.join("last"), b"1").expect("write");
+            fs::write(hidden.join(".deskweave-partial"), b"").expect("write");
+            #[cfg(unix)]
+            fs::set_permissions(&hidden, fs::Permissions::from_mode(0o700)).expect("chmod");
+            make_old(&hidden);
+            (hidden, deepest)
+        };
+        for depth in [MAX_DEPTH + 1, 40] {
+            let (hidden, deepest) = make(1, depth);
+            sweep(&t.at("in")).expect("sweep");
+            assert!(deepest.join("last").exists(), "{depth}");
+            // It is not tried again.
+            assert!(!hidden.join(".deskweave-partial").exists());
+        }
+        sweep_until_gone(&make(2, MAX_DEPTH).0);
+    }
+
+    /// A link that came between the look at a name and opening it.
+    #[test]
+    fn the_sweep_opens_no_link() {
+        let t = Try::new();
+        t.write("theirs/.deskweave-partial", b"");
+        link(t.at("theirs"), t.at("in/folder"));
+        link(t.at("theirs/.deskweave-partial"), t.at("in/file"));
+        #[cfg(unix)]
+        for name in ["in/folder", "in/file"] {
+            assert!(take(&t.at(name)).is_none(), "{name}");
+        }
+        // Windows opens the link itself, and nothing behind it.
+        #[cfg(windows)]
+        {
+            assert!(dir::take_folder(&t.at("in/folder")).is_err());
+            let file = take(&t.at("in/file")).expect("the link");
+            assert!(file.metadata().expect("metadata").is_symlink());
+        }
+    }
+
     /// Another user may write into the receive folder: moves our hidden folder away, and puts something
     /// else in its place. Played with renames.
     #[cfg(unix)]
@@ -1973,7 +2057,11 @@ mod tests {
             make(2, 0o755, Some("")),
             make(3, 0o700, Some("something")),
         ];
+        let marker = make(5, 0o700, None).join(".deskweave-partial");
+        fs::create_dir(&marker).expect("mkdir");
+        make_old(marker.parent().expect("a parent"));
         sweep_until_gone(&make(4, 0o700, Some("")));
+        assert!(marker.with_file_name("letter").exists());
         for path in theirs {
             assert!(path.join("letter").exists(), "{path:?}");
         }

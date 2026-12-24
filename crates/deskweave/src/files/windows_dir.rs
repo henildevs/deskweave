@@ -36,6 +36,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
+use super::disk::Kind;
 use super::windows::{HELD, MARK, NO_LINK};
 use crate::fsutil::when_free;
 
@@ -50,15 +51,6 @@ const ANYBODY: u32 = STAYS | FILE_SHARE_DELETE;
 const STANDS_FOR_ANOTHER: u32 = 0x2000_0000;
 /// Bytes of a listing that are asked for at once: 33 listings can be open.
 const LISTING: usize = 16 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// With its size.
-    File(u64),
-    Folder,
-    /// A link of any kind.
-    Other,
-}
 
 #[derive(Debug)]
 pub struct Dir {
@@ -86,7 +78,7 @@ impl Dir {
     fn list(folder: File) -> Self {
         Self {
             folder,
-            listing: vec![0; LISTING / 8],
+            listing: Vec::new(),
             at: None,
             began: false,
             kind: Kind::Other,
@@ -106,18 +98,9 @@ impl Dir {
         open_at(&self.folder, name, read, FILE_OPEN, 0)
     }
 
-    /// Deletes all that is in it, but not what has the name `keep`, and follows no link.
-    pub fn clear(&mut self, keep: &CStr) -> io::Result<()> {
-        while let Some(name) = self.next()? {
-            if *name == *keep {
-                continue;
-            }
-            if self.kind == Kind::Folder {
-                self.child(&name)?.clear(c"")?;
-            }
-            remove(&self.folder, &name, false)?;
-        }
-        Ok(())
+    /// Deletes a file, a link or an empty folder in this folder.
+    pub fn remove(&self, name: &CStr, is_folder: bool) -> io::Result<()> {
+        remove(&self.folder, name, is_folder)
     }
 
     /// The next name in the listing, without `.` and `..`. `None`: that was all. A name that is no proper text
@@ -166,6 +149,7 @@ impl Dir {
             true => FileFullDirectoryInfo,
             false => FileFullDirectoryRestartInfo,
         };
+        self.listing.resize(LISTING / 8, 0);
         let (handle, to) = (self.folder.as_raw_handle(), self.listing.as_mut_ptr());
         // SAFETY: The folder is open, and `to` has room for so many bytes.
         let asked =
@@ -245,7 +229,7 @@ pub fn mark_as_received(folder: &File, name: &CStr) -> io::Result<()> {
     open_at(folder, &mark, access, FILE_OPEN_IF, 0)?.write_all(MARK)
 }
 
-/// Deletes a file, an empty folder or a link, in this folder.
+/// Deletes a file, an empty folder or a link, in this folder. Only Unix has to know which it is.
 pub fn remove(folder: &File, name: &CStr, _is_folder: bool) -> io::Result<()> {
     let itself = FILE_OPEN_REPARSE_POINT;
     when_free(HELD, || {
@@ -266,7 +250,17 @@ pub fn delete(it: &File) -> io::Result<()> {
         Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     };
     let later = FILE_DISPOSITION_INFO { DeleteFile: true };
+    #[cfg(test)]
+    if ONLY_LATER.get() {
+        return set(it, FileDispositionInfo, &later);
+    }
     set(it, FileDispositionInfoEx, &now).or_else(|_| set(it, FileDispositionInfo, &later))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Deletes like a disk that knows only the older way.
+    pub static ONLY_LATER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn set<T>(it: &File, class: FILE_INFO_BY_HANDLE_CLASS, to: &T) -> io::Result<()> {

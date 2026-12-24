@@ -109,6 +109,10 @@ fn all_that_a_listing_can_have() {
         all.push((name.into_string().expect("utf-8"), kind));
     }
     assert!(dir.next().expect("still the end").is_none());
+    // An error is not the end: the folder would arrive short.
+    let no_folder = File::open(out.join("NUL")).expect("open");
+    let e = Dir::of(&no_folder).expect("open").next();
+    assert_eq!(e.expect_err("no folder").raw_os_error(), Some(87));
     all.sort_by(|a, b| a.0.cmp(&b.0));
     expected.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(all, expected);
@@ -311,10 +315,20 @@ fn a_file_in_the_folder_that_somebody_holds() {
     let wanted = Arc::new(());
     let still = Arc::downgrade(&wanted);
 
+    let until = |is_true: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !is_true() {
+            assert!(start.elapsed() < windows::HELD, "it does not come");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    // The marker goes right before the first try.
     let (tree, held) = start();
+    let marker = tree.path.join(".deskweave-partial");
     std::thread::scope(|scope| {
         let finish = scope.spawn(|| tree.finish(&still));
-        std::thread::sleep(Duration::from_millis(100));
+        until(&|| !marker.exists());
         assert!(!t.at("in/x").exists());
         drop(held);
         let got = finish.join().expect("no panic").expect("it waits for that");
@@ -325,8 +339,13 @@ fn a_file_in_the_folder_that_somebody_holds() {
     // Nobody wants it any more: it does not appear later, and is deleted when that one lets go.
     let (tree, held) = start();
     std::thread::scope(|scope| {
-        let finish = scope.spawn(|| tree.finish(&Weak::new()));
-        std::thread::sleep(Duration::from_millis(100));
+        let marker = tree.path.join(".deskweave-partial");
+        let wanted = Arc::new(());
+        let still = Arc::downgrade(&wanted);
+        let finish = scope.spawn(move || tree.finish(&still));
+        until(&|| !marker.exists());
+        drop(wanted);
+        until(&|| marker.exists()); // it has given up
         drop(held);
         let e = finish.join().expect("no panic").expect_err("cancelled");
         assert_eq!(e.to_string(), "cancelled");
@@ -344,6 +363,44 @@ fn a_file_in_the_folder_that_somebody_holds() {
     drop(held);
     sweep_until_gone(&hidden);
     assert!(t.received().is_empty());
+}
+
+/// Some disks delete a file only when everybody has closed it, and its folder is not empty until then.
+#[test]
+fn a_disk_that_deletes_later() {
+    dir::ONLY_LATER.set(true);
+    let t = Try::new();
+    let start = |name: &str| {
+        let mut tree = t.tree(name);
+        tree.write(&mut put(&["a"])).expect("write");
+        let read = File::open(tree.path.join("a")).expect("open");
+        let (hidden, folder) = (tree.path.clone(), tree.dirs.remove(0));
+        (hidden, folder, read)
+    };
+    let (hidden, folder, read) = start("x");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // The marker goes right before the folder.
+            while hidden.join(".deskweave-partial").exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let e = Dir::of(&folder).and_then(|dir| dir.file(c"a"));
+            assert!(has_gone(&e.expect_err("it is being deleted")));
+            drop(read);
+        });
+        delete_hidden(&folder, &hidden).expect("it waits for that");
+    });
+    drop(folder);
+    assert!(!hidden.exists());
+
+    // Not for ever. The marker comes back, so `sweep` takes the rest when it is old.
+    let (hidden, folder, read) = start("x");
+    let e = delete_hidden(&folder, &hidden).expect_err("still open");
+    assert_eq!(e.kind(), ErrorKind::DirectoryNotEmpty);
+    drop((read, folder));
+    assert_eq!(list(&hidden), [".deskweave-partial"]);
+    make_old(&hidden);
+    sweep_until_gone(&hidden);
 }
 
 /// It is only read, so this does not delay the end.
@@ -389,7 +446,11 @@ fn a_folder_on_a_shared_disk() {
     let t = Try::new();
     t.write("out/sub/file", b"content");
     let there = literal(&t.at("in")).display().to_string();
-    let there = PathBuf::from(there.replace(r"\\?\C:", r"\\localhost\C$"));
+    let there = PathBuf::from(
+        there
+            .replace(r"\\?\", r"\\localhost\")
+            .replacen(':', "$", 1),
+    );
     let tree = || {
         let (pool, guard) = (t.pool.handle().clone(), t.guard.clone());
         Tree::create(there.clone(), "x".to_owned(), (0, 0), pool, guard).expect("create")

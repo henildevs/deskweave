@@ -143,7 +143,7 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Tries again for so long while somebody else holds the file. A virus scanner may just look at it: it is
-/// done in a moment.
+/// done in a moment. A folder is "not empty" as long as somebody holds a file that was deleted from it.
 #[cfg(windows)]
 pub fn when_free(
     wait: std::time::Duration,
@@ -161,9 +161,14 @@ pub fn when_free(
 
 #[cfg(windows)]
 fn is_in_use(error: &io::Error) -> bool {
-    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY, ERROR_SHARING_VIOLATION,
+    };
     let code = error.raw_os_error().map(|code| code as u32);
-    matches!(code, Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION))
+    matches!(
+        code,
+        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_DIR_NOT_EMPTY)
+    )
 }
 
 fn temp_path(path: &Path) -> PathBuf {
