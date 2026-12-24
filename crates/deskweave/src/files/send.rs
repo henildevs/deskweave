@@ -385,7 +385,8 @@ impl Files {
             Content::Folder(_) => None,
         };
         let link = may_repeat.then_some((&*self.ctx.registry, device));
-        let accept = payload::accept_peer(server_cfg, &self.limits, to, packet, size, link);
+        let (limits, first) = (&self.limits, &self.first_port);
+        let accept = payload::accept_peer(server_cfg, limits, to, packet, size, first, link);
         let mut stream = accept.await.map_err(|e| match (e, target()) {
             (PayloadError::Timeout, Err(refusal)) => gone(refusal),
             (PayloadError::Timeout, Ok(_)) => {

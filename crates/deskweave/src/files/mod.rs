@@ -16,7 +16,7 @@ mod send;
 #[cfg(windows)]
 mod windows;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::IpAddr;
@@ -502,6 +502,8 @@ struct Running {
 pub struct Files {
     ctx: Rc<LinkContext>,
     limits: PayloadLimits,
+    /// Where the next file to send looks for a free port.
+    first_port: Cell<u16>,
     batch_gap: Duration,
     folder_wait: Duration,
     link_wait: Duration,
@@ -535,6 +537,7 @@ impl Files {
         let files = Rc::new(Self {
             ctx: Rc::clone(ctx),
             limits,
+            first_port: Cell::new(limits.port_min),
             batch_gap,
             folder_wait,
             link_wait,

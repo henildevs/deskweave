@@ -209,8 +209,12 @@ pub fn parse_payload_fields(
     Ok((size as usize, port))
 }
 
-fn bind_payload_listener(limits: &PayloadLimits) -> Result<(TcpListener, u16), PayloadError> {
-    for port in limits.port_min..=limits.port_max {
+/// The first free port from `first` on, then from the begin.
+fn bind_payload_listener(
+    limits: &PayloadLimits,
+    first: u16,
+) -> Result<(TcpListener, u16), PayloadError> {
+    for port in (first..=limits.port_max).chain(limits.port_min..first) {
         match netif::listen(port) {
             Ok(std_listener) => {
                 std_listener.set_nonblocking(true)?;
@@ -247,21 +251,23 @@ async fn new_link(
 /// Announces `size` bytes with `packet` (`None`: nobody knows how many), and waits for the device to connect for them.
 ///
 /// The sender listens on the first free port in `limits.port_min..=limits.port_max` (default
-/// `1739..=1764`), sends the packet with `payloadSize` and `payloadTransferInfo.port` on the link,
+/// `1739..=1764`), beginning with `first_port`, sends the packet with `payloadSize` and `payloadTransferInfo.port` on the link,
 /// and accepts one connection from `target.peer_ip` within `limits.timeout`. The stream is returned
 /// only after the client certificate matched `target.cert_der` byte for byte.
 ///
 /// With `device` its link may be replaced meanwhile. The packet may be lost with the old one, so it goes out
-/// again over the new one, for the same port: the device may be connecting to it already.
+/// again over the new one, for the same port: the device may be connecting to it already. After that `first_port`
+/// is the next one: an older version keeps both packets, and with the second it would fetch another file from this port.
 pub(crate) async fn accept_peer(
     server_cfg: Arc<ServerConfig>,
     limits: &PayloadLimits,
     mut target: OfferTarget,
     mut packet: Packet,
     size: Option<u64>,
+    first_port: &Cell<u16>,
     device: Option<(&RefCell<Registry>, &str)>,
 ) -> Result<server::TlsStream<TcpStream>, PayloadError> {
-    let (listener, port) = match bind_payload_listener(limits) {
+    let (listener, port) = match bind_payload_listener(limits, first_port.get()) {
         Ok(v) => v,
         Err(e) => {
             warn!(
@@ -288,6 +294,7 @@ pub(crate) async fn accept_peer(
                     debug!("payload: a new link, offering port {port} again");
                     (target.peer_ip, target.tx) = new;
                     packet.body.insert("again".to_owned(), true.into());
+                    first_port.set(port.saturating_add(1));
                     let _ = target.tx.send(LinkMsg::Send(packet.clone()));
                     continue;
                 }
@@ -356,7 +363,17 @@ pub async fn offer(
         return Err(PayloadError::TooManyOffers);
     };
     let (limits, size) = (&state.limits, bytes.len() as u64);
-    let mut tls_stream = accept_peer(server_cfg, limits, target, packet, Some(size), None).await?;
+    let first_port = Cell::new(limits.port_min);
+    let accept = accept_peer(
+        server_cfg,
+        limits,
+        target,
+        packet,
+        Some(size),
+        &first_port,
+        None,
+    );
+    let mut tls_stream = accept.await?;
 
     match tokio::time::timeout(limits.timeout, async {
         tls_stream.write_all(&bytes).await?;
@@ -563,7 +580,8 @@ mod tests {
             packet.packet_type = TYPE_SHARE.to_owned();
             let link = Some((&registry, &*id));
             let server = Arc::clone(&server);
-            let accept = accept_peer(server, &limits, target, packet, Some(1), link);
+            let first_port = Cell::new(limits.port_min);
+            let accept = accept_peer(server, &limits, target, packet, Some(1), &first_port, link);
             let fetch = async {
                 let Some(LinkMsg::Send(before)) = old.recv().await else {
                     panic!("no first packet");
@@ -577,11 +595,21 @@ mod tests {
                 assert_eq!(again.body.remove("again"), Some(true.into()));
                 assert_eq!(before, again);
                 let port = again.payload_port().expect("a port");
+                assert_eq!(first_port.get(), port + 1, "for the next file");
                 dial(Arc::clone(&client), here, port, &cert, limit).await
             };
             let (accepted, fetched) = tokio::join!(accept, fetch);
             assert_eq!((accepted.is_ok(), fetched.is_ok()), (gets_it, gets_it));
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn behind_the_last_port_comes_the_first() {
+        let limits = PayloadLimits::default();
+        let behind = bind_payload_listener(&limits, PAYLOAD_PORT_MAX + 1).expect("a port");
+        assert!(behind.1 <= PAYLOAD_PORT_MAX);
+        let later = bind_payload_listener(&limits, PAYLOAD_PORT_MIN + 9).expect("a port");
+        assert!(later.1 >= PAYLOAD_PORT_MIN + 9);
     }
 
     #[test]

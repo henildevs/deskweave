@@ -1707,6 +1707,8 @@ fn files_behind_a_break_of_the_link_are_sent() {
         (&last.body["filename"], last.body.get("again")),
         (&json!("c"), None)
     );
+    // Weave 0.1.0 takes the repeated news for another file, and would call the old port for it.
+    assert_ne!(last.payload_port(), lost.payload_port());
     assert!(phone.fetch(&last).rest() == (b"c".to_vec(), true));
     wait_until("the end", || computer.transfer(transfer)["state"] == "done");
     assert_eq!(computer.transfer(transfer)["filesDone"], 3);
