@@ -25,12 +25,14 @@ use windows_sys::Win32::System::DataExchange::{
     GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
     OpenClipboard, RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HeapLock, HeapUnlock,
     HeapWalk, PROCESS_HEAP_ENTRY,
 };
 use windows_sys::Win32::System::SystemServices::PROCESS_HEAP_ENTRY_BUSY;
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
     KillTimer, MSG, PostMessageW, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetTimer,
@@ -509,7 +511,13 @@ impl Here {
         } else if largest > 0 && has(self.formats.png) {
             // A number in place of a picture can also be the address of something that is ours.
             data(self.formats.png, largest)
-                .filter(|png| png.starts_with(b"\x89PNG\r\n\x1a\n"))
+                .filter(|png| {
+                    let is_png = png.starts_with(b"\x89PNG\r\n\x1a\n");
+                    is_png || {
+                        debug!("clipboard: skipped a PNG that is none");
+                        false
+                    }
+                })
                 .map(Found::Png)
         } else if largest > 0 && has(BITMAP) {
             data(BITMAP, dib::MAX_BYTES).map(Found::Bitmap)
@@ -589,9 +597,12 @@ fn data(format: u32, most: usize) -> Option<Vec<u8>> {
 
 /// For a format with a name, Windows gives us whatever number its owner has put there. What takes such a number
 /// (`HeapValidate`, `GlobalSize`) ends the process for a wrong one. So it is only compared: Windows makes its copy for
-/// us in our heap, and tells us of each block in there.
+/// us in our heap, and tells us of each block in there. All other threads wait for the lock, so only the list is read
+/// under it. A number can be a block of another thread, which is gone a moment later: so Windows copies, and says no if
+/// it cannot.
 fn copy_of(start: HANDLE, most: usize) -> Option<Vec<u8>> {
-    // SAFETY: Only a block that is in use is read, only as many bytes as it has, and the lock keeps it until then.
+    // SAFETY: The list is read under the lock. Windows checks where it copies from. `bytes` has room for `size`, and
+    // gets its length when all of them are written.
     unsafe {
         let heap = GetProcessHeap();
         if HeapLock(heap) == 0 {
@@ -602,18 +613,20 @@ fn copy_of(start: HANDLE, most: usize) -> Option<Vec<u8>> {
             let is_used = u32::from(block.wFlags) & PROCESS_HEAP_ENTRY_BUSY != 0;
             is_there = is_used && block.lpData == start;
         }
-        let size = if is_there { block.cbData as usize } else { 0 };
-        let mut bytes = Vec::new();
-        let fits = (1..=most).contains(&size) && bytes.try_reserve_exact(size).is_ok();
-        if fits {
-            bytes.extend_from_slice(std::slice::from_raw_parts(start.cast::<u8>(), size));
-        }
-        // Before the log: who writes there now may wait for the heap.
         HeapUnlock(heap);
-        if !fits {
+        let size = if is_there { block.cbData as usize } else { 0 };
+        let (mut bytes, mut copied) = (Vec::<u8>::new(), 0);
+        let fits = (1..=most).contains(&size) && bytes.try_reserve_exact(size).is_ok();
+        let to = bytes.as_mut_ptr().cast();
+        if !fits
+            || ReadProcessMemory(GetCurrentProcess(), start, to, size, &raw mut copied) == 0
+            || copied != size
+        {
             debug!("clipboard: skipped {size} bytes (0: no memory; allowed: {most})");
+            return None;
         }
-        fits.then_some(bytes)
+        bytes.set_len(size);
+        Some(bytes)
     }
 }
 
@@ -648,7 +661,9 @@ fn give(format: u32, memory: HANDLE) {
 mod tests {
     use std::time::Instant;
 
-    use windows_sys::Win32::System::Memory::{HeapAlloc, HeapCreate};
+    use windows_sys::Win32::System::Memory::{
+        HeapAlloc, HeapCreate, PAGE_NOACCESS, VirtualProtect,
+    };
 
     use super::*;
 
@@ -707,10 +722,10 @@ mod tests {
 
     #[test]
     fn only_a_block_of_our_heap_that_is_in_use_is_read() {
-        let block = vec![7_u8; 1000];
+        let block = vec![7_u8; 1001];
         let start = block.as_ptr();
-        assert_eq!(copy_of(start as HANDLE, 1000).as_ref(), Some(&block));
-        assert_eq!(copy_of(start as HANDLE, 999), None, "too large");
+        assert_eq!(copy_of(start as HANDLE, 1001).as_ref(), Some(&block));
+        assert_eq!(copy_of(start as HANDLE, 1000), None, "too large");
         // SAFETY: The lock keeps all as it is, and nothing is read here.
         let (unused, other) = unsafe {
             let heap = GetProcessHeap();
@@ -738,12 +753,30 @@ mod tests {
             other.addr(),
             ours,
             stack,
+            start.addr() + 1,
             start.addr() + 16,
             start.addr() - 16,
         ] {
             let number = std::ptr::without_provenance_mut(number);
             assert_eq!(copy_of(number, 9_999_999), None, "{number:p}");
         }
+    }
+
+    /// As when another thread frees it: it is in the list, and a moment later it cannot be read.
+    #[test]
+    fn a_block_that_cannot_be_read_any_more_does_no_harm() {
+        let block = vec![7_u8; 5_000_000];
+        let middle = block.as_ptr().wrapping_add(2_500_000).cast();
+        let (mut before, mut none) = (0, 0);
+        // SAFETY: The page is in the middle of our block, and nobody else reads it until it is as before.
+        let read = unsafe {
+            assert_ne!(VirtualProtect(middle, 1, PAGE_NOACCESS, &raw mut before), 0);
+            let read = copy_of(block.as_ptr() as HANDLE, block.len());
+            assert_ne!(VirtualProtect(middle, 1, before, &raw mut none), 0);
+            read
+        };
+        assert_eq!(read, None);
+        assert!(copy_of(block.as_ptr() as HANDLE, block.len()) == Some(block));
     }
 
     #[tokio::test]
