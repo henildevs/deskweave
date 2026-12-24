@@ -22,13 +22,13 @@ TwinDesk's `shared/test/` unless a path is given.
 
 ## Foundations
 
-### 01 Workspace, daemon skeleton, control socket, CI and budgets
+### 01 Foundation, workspace, daemon skeleton, control socket, CI and budgets
 The daemon starts, holds one control socket, answers `status` and `shutdown`, and is measured
 in CI on Linux and Intel macOS.
 - Behaviour: `docs/local-api.md` (the role our control socket takes over), `shared/watchdog.js`
 - Tests: `lazy-features.js` (as a rule), `watchdog.js` (only "a sleeping computer is not a stall")
 
-### 02 Identity, discovery, connection and pairing
+### 02 Connecting, identity, discovery and pairing
 Device ID and certificate, UDP and mDNS discovery, the TLS connection, pairing with the
 verification code, the trust store, abuse limits. Interop with stock KDE Connect.
 - Behaviour: `linux/discovery.js`, `linux/identity.js`, `linux/hostpair.js`, `linux/link.js`,
@@ -98,7 +98,7 @@ features, and 05d shows only what fits the user's devices (`05c-choice-per-devic
   `shared/consent.js`, `shared/sidebar-model.js`
 - Tests: `lazy-features.js`, `modules.js`, `consent.test.js`, `sidebar-model.js` (the kinds of devices)
 
-### 06 Tray, settings window, autostart
+### 06 App and icon, settings, autostart
 Parts: 06a, 06b, 06c, 06d
 
 The `deskweave-ui` binary (Slint): connecting, a map of all screens, one side for the open device, files, the
@@ -190,7 +190,7 @@ Everything else about packaging, and what the first release shows to be missing.
 of a Mac.
 
 ### 19 Windows
-Parts: 19a, 19b, 19c, 19d, 19e, 19f, 19g, 19h, 19i, 19j
+Parts: 19a, 19b, 19c, 19d, 19e, 19f1, 19f2, 19f3, 19g1, 19g2, 19h0, 19h1, 19h2, 19h3, 19i, 19j
 
 Windows 11, computers only: the same daemon, command and window. Windows 10 should work, but nothing tests it. Plan, written after
 tries on GitHub's Windows machines: [`19-windows.md`](19-windows.md). In this order:
