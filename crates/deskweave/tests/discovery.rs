@@ -2,14 +2,13 @@
 
 mod common;
 
-use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use common::peer::{RawLinkPeer, make_cert_with_cn, matching_ck, raw_client_cfg};
-use common::{DaemonGuard, DaemonOptions, WAIT_TIMEOUT, free_udp_port, wait_until};
+use common::{DaemonGuard, DaemonOptions, free_udp_port, wait_until};
 use deskweave::limits::{MAX_CALLS_PER_SENDER, PAIR_FAIL_LIMIT, RATE_LIMIT_WINDOW};
 use deskweave::packet::{self, Packet};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -704,7 +703,7 @@ fn gets_in(pair: &Pair, mut attack: impl FnMut() + Send) -> (bool, bool) {
         // The daemon first gives the other one 500 ms, and a busy computer adds to that.
         let start = Instant::now();
         let mut called = listener.accept().is_ok();
-        while !called && start.elapsed() < WAIT_TIMEOUT {
+        while !called && start.elapsed() < common::WAIT_TIMEOUT {
             thread::sleep(Duration::from_millis(25));
             called = listener.accept().is_ok();
         }
@@ -747,7 +746,7 @@ fn somebody_who_uses_the_id_of_a_device_cannot_keep_it_out() {
     assert_eq!(gets_in(&pair, announces), (true, true), "announcements");
 
     let identity = packet::encode(&Packet::connection_identity(&pair.id, "False", None));
-    let mut open = VecDeque::new();
+    let mut open = std::collections::VecDeque::new();
     let calls = || {
         let mut call = connect_from_elsewhere(&pair);
         let _ = call.write_all(&identity);
