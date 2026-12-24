@@ -435,7 +435,7 @@ impl WaylandCapture {
     }
 
     /// The computer that drives this one is about to send something, so a push here ends. With our own
-    /// portal it waits until home has the input. With the library its first motion or key can get lost.
+    /// portal it waits until home has the input. With the library its first motion or key can get lost, and a key can hang.
     pub async fn injected(&mut self) {
         self.injected = Some(Instant::now());
         if matches!(self.mode, Mode::Pushing(..)) {
@@ -695,6 +695,13 @@ impl WaylandCapture {
                 }
                 Ok(Told::Home) => self.repair(Seen::Home).await.or(Some(Captured::Home)),
                 Ok(Told::Begin(edge)) => self.begin(edge).await,
+                Ok(Told::Input(Event::Keyboard(KeyboardEvent::Key { key, state, .. })))
+                    if self.watch.driven && self.is_away() =>
+                {
+                    let pressed = state != 0;
+                    let code = u16::try_from(key).ok();
+                    code.map(|code| Captured::Swallowed { code, pressed })
+                }
                 Ok(Told::Input(event)) => match (self.button(&event).await, self.mode) {
                     (Some(captured), _) => Some(captured),
                     (_, Mode::Free | Mode::Repairing(_)) => None,
@@ -1446,6 +1453,31 @@ mod tests {
             desk.says("Deactivated", 1, (0.0, 0.0)).await;
             assert_eq!(soon(c.next()).await, Captured::Home);
             assert!(!c.is_away());
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn while_driven_it_tells_which_key_did_not_get_home() {
+        use crate::kvm::edge_portal::tests::{ready, soon, try_all};
+        try_all(async {
+            for driven in [true, false] {
+                let (desk, portal) = ready("46.0").await;
+                let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+                c.watch.driven = driven;
+                let (time, key, state) = (0, 30, 0);
+                desk.sends(
+                    Some(1),
+                    &[Event::Keyboard(KeyboardEvent::Key { time, key, state })],
+                );
+                desk.says("Activated", 1, (1920.0, 300.0)).await;
+                if driven {
+                    let (code, pressed) = (30, false);
+                    let told = soon(c.next()).await;
+                    assert_eq!(told, Captured::Swallowed { code, pressed });
+                }
+                assert_eq!(soon(c.next()).await, Captured::Home);
+            }
         });
     }
 

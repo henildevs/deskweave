@@ -267,6 +267,10 @@ impl Receiver {
         self.pressed_count() > 0
     }
 
+    pub fn holds_key(&self, op: InjectOp) -> bool {
+        matches!(op, InjectOp::Key { code, .. } if self.pressed_keys.contains(&code))
+    }
+
     pub fn holds_button(&self) -> bool {
         !self.pressed_buttons.is_empty()
     }

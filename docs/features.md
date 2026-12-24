@@ -322,6 +322,8 @@ computer there, only the control ends. Such a push does not count while the othe
 key or a button or has Scroll Lock on, or within a quarter of a second after its mouse or keyboard was used.
 So a mouse over there that trembles on its table keeps the pointer here, too. Files that you drag
 stay here then. This was tried on GNOME and sway. KDE goes the same way, but it was not tried there.
+On KDE and sway, the first key that the other computer sends during such a push can get lost, and one that it
+lets go can stay pressed here until it is pressed again. On GNOME neither happens.
 
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the
 desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:

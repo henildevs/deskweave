@@ -332,6 +332,7 @@ impl KvmManager {
             Captured::Event(kind) => self.on_input(kind, now).await,
             Captured::MissedRelease(code) => self.missed_release(code).await,
             Captured::GiveRelease(_) => self.give_release().await,
+            Captured::Swallowed { code, pressed } => self.send_again(code, pressed).await,
             Captured::Home => {}
             Captured::TakeAgain(edge, px) => {
                 let (dx, dy) = match edge {
@@ -383,6 +384,22 @@ impl KvmManager {
             if let Err(e) = self.backend.apply(op).await {
                 debug!("kvm: the button is not let go: {e}");
             }
+        }
+    }
+
+    /// The other computer sent this key when the input had just become ours, and we did not know it yet.
+    /// A second release alone does nothing on GNOME, so the opposite goes first. That comes here, too,
+    /// and is no news. A key that a hand here lets go now gets home in the same way.
+    async fn send_again(&mut self, code: u16, pressed: bool) {
+        let op = InjectOp::Key { code, pressed };
+        let sent = match self.swap_control {
+            true => op.with_swapped_control(),
+            false => op,
+        };
+        if self.peers.values().any(|p| p.receiver.holds_key(sent)) == pressed {
+            let pressed = !pressed;
+            self.apply_now(&[InjectOp::Key { code, pressed }]).await;
+            self.sending.waiting.push(op);
         }
     }
 
@@ -2000,8 +2017,12 @@ mod tests {
         }
 
         async fn peer_key(&mut self, seq: u32, pressed: bool) {
+            self.peer_types(seq, 30, pressed).await;
+        }
+
+        async fn peer_types(&mut self, seq: u32, code: u16, pressed: bool) {
             let press = json!({"seq": seq, "moveSeq": 0, "fence": [0, 0],
-                "key": {"code": 30, "pressed": pressed}});
+                "key": {"code": code, "pressed": pressed}});
             let events = json!({"route": 1, "events": [press]});
             self.rig.packet(packet::TYPE_KVM_EVENTS, events).await;
         }
@@ -2206,6 +2227,28 @@ mod tests {
         assert_eq!(h.rig.rec.take(), []);
         h.rig.mgr.close_capture("test".into()).await;
         assert_eq!(h.rig.rec.take(), [press(false)]);
+    }
+
+    #[tokio::test]
+    async fn a_key_that_came_to_us_is_sent_home_again() {
+        let key = |code, pressed| InjectOp::Key { code, pressed };
+        let mut h = Home::driven_from("left").await;
+        h.rig.mgr.swap_control = true;
+        // Control over there is Super here.
+        let (sent, code) = (29, 125);
+        for (seq, pressed) in [(3, true), (4, false)] {
+            h.peer_types(seq, sent, pressed).await;
+            h.rig.rec.take();
+            h.capture.is_away.set(true);
+            // First the other one, which is not how it is now.
+            for pressed in [!pressed, pressed] {
+                h.captured(Captured::Swallowed { code, pressed }).await;
+            }
+            assert_eq!(h.rig.rec.take(), [key(code, !pressed)], "to us, too");
+            h.capture.is_away.set(false);
+            h.captured(Captured::Home).await;
+            assert_eq!(h.rig.rec.take(), [key(code, pressed)]);
+        }
     }
 
     #[tokio::test]

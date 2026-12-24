@@ -293,8 +293,15 @@ Added later (issue 119). While driven, `Begin` gave the input back at once, so t
   1 ms, and within 44 ms with twice as many busy programs as processors.
 - **So we tell them apart by the clock.** Within 250 ms after the last thing that we injected, `Begin` is taken for our own, and gives the input
   back at once, as before. Later it is a hand. Then the input stays with us, and its motion goes through the same `crossing` as at home.
-- As soon as anything is injected, the input goes back, so what the other computer sends is not lost in a push here, and its own motion
-  never counts twice. Nothing counts either while that computer holds a key or a button: home has to see the release.
+- As soon as the other computer sends anything, the input goes back, and what was pushed until then does not count any more: on a
+  desktop that is late several times in a row its motion alone would add up to a push. Nothing counts either while that computer
+  holds a key or a button.
+- **What it sends waits until the input is home**, in its order (about 5 ms). Otherwise GNOME gives it to us: on 46 and 50 the first
+  key after a touch was lost 40 times out of 40, and a key that was let go during a push here hung 15 to 21 times out of 40. Now 0.
+- GNOME may have taken the input a moment before we know it. Then the key comes to us, and `Captured::Swallowed` sends it home once
+  more. A second release alone does nothing there, so the opposite goes first, while the input is still ours.
+- **What remains:** motion of that moment is lost, a few pixels. With the library (KDE, sway) nothing says when the input is home, so
+  there the first motion or key can still get lost, and a key can hang until it is pressed again.
 - When it crosses, the session ends first (`return`), and only then `enter` goes out, if the edge leads to a computer that may be
   controlled. Both packets are old, so the other computer needs no new version. For a second it cannot come in again.
 - A window or a file in the hand stays here, as the desktop is asked the same as at home. Files do not cross then.

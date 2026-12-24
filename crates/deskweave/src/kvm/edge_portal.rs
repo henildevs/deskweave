@@ -381,9 +381,14 @@ impl Portal {
     }
 
     /// The input is home again. A button that was let go before is not forgotten: home may still hold it.
+    /// Nor is a key: see [`Captured::Swallowed`](super::capture::Captured::Swallowed).
     fn keep_buttons(&mut self) {
         self.ready.retain(|told| match told {
-            Told::Input(event) => matches!(event, Event::Pointer(PointerEvent::Button { .. })),
+            Told::Input(event) => matches!(
+                event,
+                Event::Pointer(PointerEvent::Button { .. })
+                    | Event::Keyboard(KeyboardEvent::Key { .. })
+            ),
             Told::Begin(_) => false,
             Told::Lost | Told::Home | Told::Anew => true,
         });
