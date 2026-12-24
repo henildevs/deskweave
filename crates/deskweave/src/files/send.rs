@@ -256,11 +256,14 @@ impl Files {
         let mut buffer = Vec::with_capacity(BUFFER_BYTES);
         let mut items = items.into_iter();
         let mut next = open_next(&mut items, guard).await;
-        let mut is_first = true;
+        let mut after_empty = None; // `None`: nothing before it
         while let Some((item, content)) = next {
             self.now_at(id, item.name());
             let content = content.map_err(cannot_read)?;
-            if !std::mem::take(&mut is_first) {
+            // Nobody says that an empty file has arrived. Only the fetching of the next one shows it, if both were
+            // announced on the same link. So that one fails with its link.
+            let may_repeat = after_empty != Some(true);
+            if after_empty == Some(false) {
                 self.wait_for_link(device).await;
             }
             let mut packet = match item.folder {
@@ -292,7 +295,8 @@ impl Files {
                 let sent = target.and_then(|to| send_packet(&to, packet));
                 sent.map_err(gone)?;
             } else {
-                let content = self.send_content(id, device, packet, content, buffer, wait, guard);
+                let to = (device, may_repeat);
+                let content = self.send_content(id, to, packet, content, buffer, wait, guard);
                 let mut stream;
                 (stream, buffer) = content.await?;
                 next = open_next(&mut items, guard).await;
@@ -311,6 +315,7 @@ impl Files {
             if let Some(batch) = self.state.borrow_mut().batch(id) {
                 batch.files_done += 1;
             }
+            after_empty = Some(is_empty);
         }
         Ok(())
     }
@@ -364,7 +369,7 @@ impl Files {
     async fn send_content(
         &self,
         id: u64,
-        device: &str,
+        (device, may_repeat): (&str, bool),
         packet: Packet,
         mut content: Content,
         mut buffer: Vec<u8>,
@@ -379,7 +384,7 @@ impl Files {
             Content::File(file) => Some(file.size),
             Content::Folder(_) => None,
         };
-        let link = Some((&*self.ctx.registry, device));
+        let link = may_repeat.then_some((&*self.ctx.registry, device));
         let accept = payload::accept_peer(server_cfg, &self.limits, to, packet, size, link);
         let mut stream = accept.await.map_err(|e| match (e, target()) {
             (PayloadError::Timeout, Err(refusal)) => gone(refusal),

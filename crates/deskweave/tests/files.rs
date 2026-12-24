@@ -1654,9 +1654,9 @@ fn a_transfer_can_be_stopped_from_both_sides() {
         let device = computer.daemon.find_device(&id);
         device.is_some_and(|d| d["connected"] == false)
     });
+    let start = Instant::now();
     let (content, ended) = stream.rest();
     assert!(ended && content.len() as u64 == LONG - 1000, "it goes on");
-    let start = Instant::now();
     let error = computer.wait_for_failure(transfer);
     assert_eq!(error, "'small': device is not connected");
     assert!(start.elapsed() > Duration::from_millis(900), "too early");
@@ -1727,6 +1727,24 @@ fn files_behind_a_break_of_the_link_are_sent() {
         computer.transfer(transfer)["state"] != "running"
     });
     assert!(start.elapsed() < Duration::from_secs(6), "it waited");
+}
+
+/// It has no connection, so nobody would notice that the news of it was lost.
+#[test]
+fn an_empty_file_that_may_be_lost_is_not_called_sent() {
+    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let mut phone = computer.device(0);
+    let paths = [("a", "a"), ("empty", ""), ("b", "b")];
+    let paths = paths.map(|(name, content)| computer.file(name, content.as_bytes()));
+    let transfer = computer.send(&phone.peer.id, &paths.each_ref().map(String::as_str));
+    assert!(phone.fetch(&phone.share_number(0)).rest().1);
+    // The device sleeps, and hears of neither.
+    wait_until("the news", || phone.shares().len() == 3);
+    phone.hang_up();
+    phone.peer.connect_again(&computer.daemon);
+    let error = computer.wait_for_failure(transfer);
+    assert!(error.starts_with("'b': "), "{error}");
+    assert!(phone.shares().is_empty());
 }
 
 #[test]
