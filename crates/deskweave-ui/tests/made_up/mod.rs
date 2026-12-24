@@ -167,6 +167,7 @@ pub const NAMES: &[&str] = &[
     "drag-side",
     "no-folders",
     "received",
+    "arrived",
     "copied",
     "problem",
     "nothing-on",
@@ -425,7 +426,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             }];
             mac()
         }
-        "received" => {
+        "received" | "arrived" => {
             let line = |name: &str, text: String| Line {
                 name: name.into(),
                 text: text.into(),
@@ -448,6 +449,9 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
                     deskweave_ui::words::came(12, "48.0 MB", "2 hours ago"),
                 ),
             ];
+            if name == "arrived" {
+                known.devices[0].arrived = vec![known.devices[0].received.remove(0)];
+            }
             mac()
         }
         "problem" => {

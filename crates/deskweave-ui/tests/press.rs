@@ -335,6 +335,16 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("coming", &[ALL, ("Stop", "Stop ")]),
     ("not-sent", &[ALL, ("Send the rest", "Rest "), SEND, FOLDER]),
     (
+        "arrived",
+        &[
+            ALL,
+            ("Show", "Reveal Invoice March.pdf"),
+            SEND,
+            FOLDER,
+            ("Show", "Reveal IMG_2041.jpg"),
+        ],
+    ),
+    (
         "received",
         &[
             ALL,
@@ -1321,7 +1331,7 @@ fn every_part_is_found() {
         let count = |kind: &str| c.any(kind).len();
         let both = |has: fn(&deskweave_ui::state::Part) -> usize| has(&v.left) + has(&v.right);
         let groups = |p: &deskweave_ui::state::Part| {
-            [&p.lines, &p.received, &p.copied, &p.messages].map(Vec::len)
+            [&p.lines, &p.received, &p.arrived, &p.copied, &p.messages].map(Vec::len)
         };
         let lines = groups(&v.left).into_iter().chain(groups(&v.right));
         if c.scrolls() {
