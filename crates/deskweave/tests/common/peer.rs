@@ -269,7 +269,7 @@ pub struct RawLinkPeer {
     /// The identity that the daemon sent.
     pub listed: Packet,
     /// The connection below the encryption.
-    pub line: socket2::Socket,
+    pub below: socket2::Socket,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -408,7 +408,7 @@ impl RawLinkPeer {
             });
         });
 
-        let (from, listed, line) = ready_rx.recv_timeout(Duration::from_secs(5)).ok()?;
+        let (from, listed, below) = ready_rx.recv_timeout(Duration::from_secs(5)).ok()?;
 
         let is_taken = daemon.takes_link(id, from, || send_tx.is_closed());
         is_taken.then(|| Self {
@@ -420,7 +420,7 @@ impl RawLinkPeer {
             name: name.to_owned(),
             lists,
             listed,
-            line,
+            below,
             thread: Some(thread),
         })
     }
@@ -479,5 +479,6 @@ impl RawLinkPeer {
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
+        let _ = self.below.shutdown(std::net::Shutdown::Both); // else it stays open until we are dropped
     }
 }

@@ -329,7 +329,8 @@ async fn link_again(
 
 /// After sleep or a break in the network one side can believe in the dead link for a minute, and does
 /// not listen to the other. So there is one more call soon, and one after that minute. A device that
-/// is away for longer calls us when it is back.
+/// is away for longer calls us when it is back. If a firewall here stops that, too, the two stay apart
+/// until somebody looks for devices in the window or one of them starts anew.
 const LOST_CALLS: [Duration; 3] = [
     // The other side announces itself, but maybe a firewall here stops that. Then only we can make
     // the link, so we do the same a moment later.
@@ -339,10 +340,33 @@ const LOST_CALLS: [Duration; 3] = [
 ];
 
 async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr) {
+    let last = |reg: &Registry| {
+        reg.paired(&device)
+            .map(|d| (d.last_connected, d.link.is_some()))
+    };
+    let Some((lost, _)) = last(&app.link_ctx.registry.borrow()) else {
+        return;
+    };
     for wait in LOST_CALLS {
-        let is_called = link_again(Rc::clone(&app), device.clone(), Some(address), wait).await;
-        let is_paired = (app.link_ctx.registry.borrow().trust.get(&device)).is_some();
-        if !is_called || !is_paired {
+        tokio::time::sleep(wait).await;
+        match last(&app.link_ctx.registry.borrow()) {
+            Some((_, true)) => {}
+            Some((at, false)) if at == lost => {
+                let is_near = match address.ip().to_canonical() {
+                    IpAddr::V4(ip) => {
+                        discovery::is_near(&app.adapters.borrow(), &app.extra_targets, ip)
+                    }
+                    IpAddr::V6(_) => false,
+                };
+                if !is_near && app.discovery_targets_override.is_none() {
+                    continue;
+                }
+            }
+            // Unpaired, or it was back and is lost again: that loss has its own calls.
+            _ => return,
+        }
+        let address = Some(address);
+        if !link_again(Rc::clone(&app), device.clone(), address, Duration::ZERO).await {
             return;
         }
     }

@@ -345,6 +345,34 @@ fn the_device_is_called_once_after_a_change() {
 /// link can end without a word from there: here by an error, after sleep by a timeout.
 #[test]
 fn a_lost_device_is_called_more_than_once() {
+    let (d, mut peer, ear) = lost_device();
+    let calls_within = |time: u64| {
+        let start = Instant::now();
+        let calls = std::iter::from_fn(|| {
+            (start.elapsed() < Duration::from_secs(time)).then(|| ear.recv(&mut [0; 8192]).is_ok())
+        });
+        calls.filter(|is_call| *is_call).count()
+    };
+    // The calls for the first loss are over when the device is back, also if it is lost again.
+    peer.connect_again(&d);
+    lose(&peer);
+    assert_eq!(calls_within(20), 2);
+    peer.connect_again(&d);
+    assert_eq!(calls_within(15), 0, "it is back");
+}
+
+#[test]
+fn a_lost_device_that_is_unpaired_is_not_called_again() {
+    let (d, _peer, ear) = lost_device();
+    assert!(d.run_cli(&["unpair", ID]).status.success());
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(15) {
+        assert!(ear.recv(&mut [0; 8192]).is_err(), "a call");
+    }
+}
+
+/// It has been called once.
+fn lost_device() -> (DaemonGuard, RawLinkPeer, UdpSocket) {
     let ear = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
     ear.set_read_timeout(Some(Duration::from_secs(3)))
         .expect("timeout");
@@ -352,27 +380,17 @@ fn a_lost_device_is_called_more_than_once() {
         discovery_targets: ear.local_addr().expect("address").to_string(),
         ..DaemonOptions::default()
     });
-    let mut peer = RawLinkPeer::connect_and_pair(&d, ID, "One");
-    let hears = || ear.recv(&mut [0; 8192]).is_ok();
+    let peer = RawLinkPeer::connect_and_pair(&d, ID, "One");
     // What it says at its start is over when it is silent for this long.
-    while hears() {}
-    let lose = |peer: &mut RawLinkPeer| {
-        peer.line.write_all(&[0; 64]).expect("not TLS");
-        wait_until("the end of the link", || peer.is_closed());
-        assert!(hears(), "soon");
-    };
-    lose(&mut peer);
-    let start = Instant::now();
-    while !hears() {
-        assert!(start.elapsed() < Duration::from_secs(20), "only once");
-    }
-    peer.connect_again(&d);
-    lose(&mut peer);
-    peer.connect_again(&d);
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(15) {
-        assert!(!hears(), "it is back");
-    }
+    while ear.recv(&mut [0; 8192]).is_ok() {}
+    lose(&peer);
+    assert!((0..3).any(|_| ear.recv(&mut [0; 8192]).is_ok()), "a call");
+    (d, peer, ear)
+}
+
+fn lose(peer: &RawLinkPeer) {
+    (&peer.below).write_all(&[0; 64]).expect("not TLS");
+    wait_until("the end of the link", || peer.is_closed());
 }
 
 /// Not the whole network: each phone that hears it would make a new link.
@@ -387,7 +405,7 @@ fn only_the_changed_device_is_called() {
         log_filter: Some("deskweave=debug".to_owned()),
         ..DaemonOptions::default()
     });
-    let _peer = RawLinkPeer::connect_and_pair(&d, ID, "One");
+    let mut peer = RawLinkPeer::connect_and_pair(&d, ID, "One");
     let targets = || {
         let log = d.stderr_text();
         let targets = log
@@ -400,6 +418,14 @@ fn only_the_changed_device_is_called() {
     choose(&d, "allow", ID, &["files"]);
     wait_until("the announcement", || targets().len() > before);
     assert_eq!(targets()[before..], ["[127.0.0.1:1716]"]);
+
+    // A lost device can be in another network now, and a stranger can have its address here. This
+    // address is in none of our networks.
+    peer.connect_again(&d);
+    let before = targets().len();
+    drop(peer);
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(targets().len(), before, "nobody is called");
 }
 
 /// A firewall can stop all that comes in. Then only that computer can make the link, also after a
