@@ -1247,15 +1247,22 @@ pub(super) mod tests {
         try_all(async {
             let (desk, mut portal) = ready("50.1").await;
             takes(&desk, &mut portal, 1).await;
-            let changed = |old: &str, new: &str| {
+            let changed = |from: &'static str, old: &str, new: &str| {
                 let signal = Message::signal("/org/freedesktop/DBus", BUS_NAME, "NameOwnerChanged");
-                let signal = signal.expect("signal").sender(BUS_NAME).expect("sender");
+                let signal = signal.expect("signal").sender(from).expect("sender");
                 signal.build(&(PORTAL, old, new)).expect("signal")
             };
             desk.asked("AddMatch", 1).await;
             // One that only begins is not one that has ended.
-            desk.bus.send(&changed("", THEM)).await.expect("send");
-            // And nobody else on the bus speaks for it.
+            desk.bus
+                .send(&changed(BUS_NAME, "", THEM))
+                .await
+                .expect("send");
+            // And nobody else on the bus speaks for it, or about it.
+            desk.bus
+                .send(&changed(":1.9", THEM, ""))
+                .await
+                .expect("send");
             let closed = Message::signal(SESSION, "org.freedesktop.portal.Session", "Closed");
             let closed = closed.expect("signal").sender(":1.9").expect("sender");
             let closed = closed.build(&()).expect("signal");
@@ -1263,7 +1270,10 @@ pub(super) mod tests {
             portal.release(1.0);
             desk.settles(&mut portal).await;
             takes(&desk, &mut portal, 2).await;
-            desk.bus.send(&changed(THEM, "")).await.expect("send");
+            desk.bus
+                .send(&changed(BUS_NAME, THEM, ""))
+                .await
+                .expect("send");
             let ended = soon(portal.next()).await;
             assert_eq!(ended, Err("the portal of the desktop ended".into()));
 
