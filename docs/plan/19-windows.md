@@ -383,7 +383,7 @@ All three programs say in their manifest that they know each screen's scale. The
 - **Links in a folder that is sent** (symbolic links, junctions, everything that [stands for something else](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-point-tags), sockets) are left out and counted, as on Linux: "3 items were not sent". So
   are names that are no proper text.
 - **Files of a cloud drive that are not on this computer** (OneDrive and others) are reparse points, too, but do not stand for something else, and their tag says so. They are sent: reading
-  [brings them here](https://learn.microsoft.com/en-us/windows/win32/cfapi/build-a-cloud-file-sync-engine), as copying them does. Counting the folder downloads nothing. If the program of the drive does not run or has no network, the transfer ends and names the
+  [brings them here](https://learn.microsoft.com/en-us/windows/win32/cfapi/build-a-cloud-file-sync-engine), as copying them does. They have to be read in whole blocks of 4096 bytes: with other sizes, Windows failed nearly every time (error 327 or 23, R16), and the names between the files of a folder make others. Counting the folder downloads nothing. If the program of the drive does not run or has no network, the transfer ends and names the
   file. Tried with a small cloud drive of our own in the test, **not with OneDrive itself**. **Known limit:** if one needs longer than 30 s for its next piece, the receiver gives up.
 - **Something else holds a new file,** such as a virus scanner: the last rename and each deletion are tried for up to 5 s. "Cancel" works meanwhile. What cannot be deleted stays hidden, and goes with the clean-up after a day.
 - **A stop after the end of the folder.** The sender closes with a reset, and the receiver looks for it before the last rename. Windows tells of a reset only to somebody who reads, and never after the other side has closed the connection
@@ -454,7 +454,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | and with `files` for single files (19f1) | 2.18 MB, 163 KB more; private 1.4 MB, 8 MB with shared pages; 0 ms | 2.20 MB until the icon: the measured size, rounded up to the next 32 KiB |
 | a daemon that may receive files (19f1) | private 2.0 to 2.5 MB, 10.7 to 13.6 MB with shared pages; 0 ms; the higher values on ARM | private 2,304 KiB, 12,928 KiB with shared pages: the highest of the measurements on x64, where CI looks (2,064 and 11,700 KiB), plus 10 percent, rounded up to the next 128 KiB. Only shell32 knows where Downloads is, and it takes this memory. A daemon with files off does not load it and keeps its 2 MB. The registry would be lighter, but [Microsoft advises against it](https://devblogs.microsoft.com/oldnewthing/20031103-00/?p=41973), and the icon loads shell32 anyway |
 | with the icon, too (19d, measured without `files`) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | 2.29 MB with files, start at login and waking from sleep: these add 84 KB (2,101,248 bytes instead of 2,017,280), rounded up to the next 32 KiB; private 2.4 MB, 13 MB; with the icon off as before |
-| and with folders (19f2) | 2.28 MB (2,284,544 bytes), 24,576 more; the memory did not change | as before |
+| and with folders (19f2) | 2.28 MB (2,284,544 bytes), 24,576 more; private 2.1 MB, 12.1 MB with shared pages, icon and files on | as before |
 | Everything | 2.7 to 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with its service (19c2) | 5.94 MB; private 6.9 MB, 25 MB with shared pages; 0 or 16 ms at rest | 6.3 MB; private 8 MB, 28 MB; 35 ms |
@@ -563,6 +563,7 @@ For 19f2, on 2026-12-24, on Windows Server 2025 and on Windows 11, ARM, with the
 |---|---|---|
 | R14 | 51621182856 | folders that are held, swapped and turned into junctions; links; files of a cloud drive of our own, with its program and without; a shared disk |
 | R15 | 51621474613 | how Windows tells of a reset |
+| R16 | 51625688437 | reading files of a cloud drive in pieces of different size: 25 files each time, eight ways |
 
 **Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds, a computer without a mouse, swapped buttons, ports that are set aside,
 a hook that Windows itself throws out (we took it away ourselves), all of it with a real mouse and keyboard.
