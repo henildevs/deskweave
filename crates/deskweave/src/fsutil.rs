@@ -136,18 +136,27 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(not(windows))]
 use std::fs::rename;
 
-/// A virus scanner may just look at one of the two files: it is done in a moment.
 #[cfg(windows)]
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    const TRIES: usize = 10;
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+    when_free(WAIT, || fs::rename(from, to))
+}
+
+/// Tries again for so long while somebody else holds the file. A virus scanner may just look at it: it is
+/// done in a moment.
+#[cfg(windows)]
+pub fn when_free(
+    wait: std::time::Duration,
+    mut act: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
     const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
-    for _ in 1..TRIES {
-        match fs::rename(from, to) {
-            Err(e) if is_in_use(&e) => std::thread::sleep(PAUSE),
+    let start = std::time::Instant::now();
+    loop {
+        match act() {
+            Err(e) if is_in_use(&e) && start.elapsed() < wait => std::thread::sleep(PAUSE),
             done => return done,
         }
     }
-    fs::rename(from, to)
 }
 
 #[cfg(windows)]

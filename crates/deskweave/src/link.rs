@@ -736,7 +736,11 @@ mod tests {
                 .map(|list| identity.body_string_list(list));
             assert_eq!(incoming, [packet::TYPE_PING]);
             let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
-            let files = &files[..if cfg!(feature = "files") { 2 } else { 0 }];
+            let files = match (cfg!(feature = "files"), cfg!(windows)) {
+                (false, _) => &files[..0],
+                (true, true) => &files[..1], // plan 19f2
+                (true, false) => &files[..],
+            };
             assert_eq!(outgoing, [&[packet::TYPE_PING], files].concat());
 
             let lists = crate::packet::Capabilities {

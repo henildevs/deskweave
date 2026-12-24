@@ -4,13 +4,17 @@
 //! (`deskweave.files.folder`). Nothing that arrives is ever opened. This is the list of transfers, and
 //! receiving; `send.rs` is sending.
 
+#[cfg(unix)]
 mod dir;
 pub mod disk;
+#[cfg_attr(windows, allow(dead_code))] // folders come there with plan 19f2
 mod folder;
 #[cfg(target_os = "linux")]
 mod menus;
 pub mod name;
 mod send;
+#[cfg(windows)]
+mod windows;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -946,11 +950,15 @@ impl Files {
             let text = format!("the {what} is incomplete after {bytes} bytes");
             return Err(Reason::new("broken_off", text));
         }
+        // A cancel drops this, and then no file appears any more.
+        let wanted = Arc::new(());
+        let still = Arc::downgrade(&wanted);
         let finish = move || match arrived {
-            Arriving::File(partial) => partial.finish(&name, modified),
+            Arriving::File(partial) => partial.finish(&name, modified, &still),
             Arriving::Folder(tree) => tree.finish(),
         };
         let path = disk::run(Some(guard.clone()), finish).await?;
+        drop(wanted);
         if is_folder {
             // The sender waits for this. Without it, it hears that something went wrong here.
             let _ = tokio::time::timeout(self.limits.timeout, stream.shutdown()).await;

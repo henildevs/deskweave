@@ -114,18 +114,31 @@ fn first() {
             matches!(step(&d.open), Step::Waiting(..))
         });
         there(&["accept", &code]);
+        until("what should work", |d| {
+            matches!(step(&d.open), Step::What(_))
+        });
+        press(Act::All, "");
+        until("the other one has to allow it too", |d| {
+            matches!(step(&d.open), Step::There(_)) && d.pending == 0
+        });
+        let me = look(|d| d.all["status"]["device_id"].as_str().map(str::to_owned));
+        there(&["allow", &me.expect("an ID"), "files"]);
         until("connected, and it says what is missing", |d| {
             matches!(d.open, Open::Device(_)) && page_text(d) == w::JUST_CONNECTED
         });
         let id = look(|d| opened(&d.open));
 
-        // Files that are dropped there.
+        // A file that is dropped there.
+        until("files can be sent", |d| {
+            d.known().device(&opened(&d.open)).is_some_and(|d| d.gets())
+        });
         let file = std::env::current_exe().expect("a path");
-        in_window(move |d| d.give(id, vec![(file, Some(1))], 0));
-        until("not from Windows", |d| {
-            d.bar
-                .as_ref()
-                .is_some_and(|bar| bar.text == w::gets_none(""))
+        let size = file.metadata().expect("it is there").len();
+        in_window(move |d| d.give(id, vec![(file, Some(size))], 0));
+        let home = PathBuf::from(std::env::var_os("OTHER").expect("set"));
+        let arrived = home.join("Downloads").join("window.exe");
+        at_last("the file is there", || {
+            arrived.metadata().ok().filter(|file| file.len() == size)
         });
 
         press(Act::Settings, "");
@@ -135,7 +148,7 @@ fn first() {
             let offers = |name| lines.iter().any(|line| line.name == name);
             d.all["settings"]["newName"] == "Another name"
                 && [w::BY_ITSELF, w::ICON].into_iter().all(offers)
-                && ![w::RECEIVED, w::SWAP_CONTROL].into_iter().any(offers)
+                && !offers(w::SWAP_CONTROL)
         });
 
         // Somebody ends the daemon.
@@ -459,6 +472,7 @@ fn a_window_on_windows() {
             command.env(format!("DESKWEAVE_{name}"), home.join(value));
         }
         command
+            .env("HOME", home) // there is its Downloads
             .env("DESKWEAVE_TEST_MODE", "1")
             .env("DESKWEAVE_TCP_PORT", "0");
         command
