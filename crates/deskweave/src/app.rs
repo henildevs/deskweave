@@ -46,7 +46,7 @@ pub struct AppState {
     pub watchers: Rc<()>,
     /// Tells the watcher that is a window to come to the front. Gone with that watcher.
     pub window: RefCell<Weak<Notify>>,
-    #[cfg(all(feature = "icon", target_os = "linux"))]
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
     pub tray: crate::tray::Tray,
     /// The settings that the modules have now.
     pub applied: RefCell<Config>,
@@ -112,10 +112,6 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     changes.mark(changes::SETTINGS);
     let config = app.features.config(&app.link_ctx.registry.borrow().trust);
     let before = app.applied.replace(config.clone());
-    #[cfg(all(feature = "icon", target_os = "linux"))]
-    if before.icon != config.icon {
-        app.tray.shown.set(None);
-    }
     let mut warning = None;
     #[cfg(feature = "clipboard")]
     app.clipboard.drop_notes(&app.link_ctx.registry.borrow());

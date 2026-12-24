@@ -51,7 +51,7 @@ example `deskweave deny "My phone" clipboard-images`:
 | `kvm-receive` | lets the device control the mouse and keyboard here | `be-controlled` |
 | `notifications-receive` | receives the notifications of the device | `notifications` |
 | `mdns` | finds other devices on networks that filter broadcasts | none, see below |
-| `icon` | shows an icon in the Linux panel, and who wants to connect | none, see below |
+| `icon` | shows an icon in the panel of Linux or beside the clock of Windows, and who wants to connect | none, see below |
 
 `mdns` and `icon` belong to no device and are on from the start. `deskweave feature off icon` turns
 the icon off for the whole computer, `deskweave feature on icon` on again.
@@ -97,7 +97,7 @@ away what it does not need. If you go back to an older version, everything is of
 The commands `clipboard on`, `clipboard images on`, `kvm receive on`, `kvm send on` and
 `notifications receive on` are gone. They now name the new one.
 
-## The icon in the panel (Linux)
+## The icon in the panel (Linux, Windows)
 
 Its picture tells how things are: nobody is here, connected, the pointer is on another computer,
 another computer uses this one, something is on its way, or turned off for now. The menu says the
@@ -112,6 +112,9 @@ KDE Plasma and most other desktops show such icons. GNOME needs the extension "A
 KStatusNotifierItem Support", which Ubuntu has already. Without it there is no icon, but the pop-up
 still comes. The settings in the window say so: "This desktop shows no such icons". You can leave the
 switch on: the icon comes as soon as there is a panel for it. On a Mac there is neither yet.
+
+Windows puts new icons behind the small arrow beside the clock. To see it always, drag it from there to the
+clock. A click opens the window, the other mouse button the menu. A click on the pop-up opens the window, too.
 
 ## Starting when you log in
 

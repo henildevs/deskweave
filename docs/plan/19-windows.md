@@ -69,7 +69,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19c1** Programs of Windows | the daemon opens no console and writes a log; icon, name and version | `windows_log.rs`, `deskweave/build.rs`, `packaging/windows.*`, `pipe.rs` (`shutdown`) | `GetFileType`, `SetEvent` | 350 | 21 KB, 16 of them the icon |
 | **19c2** The window | it opens, pairs and changes settings | `deskweave-ui/src/{daemon,chooser,drag,main,words}.rs`, `build.rs`, a manifest | pipe as in 19a, `IFileOpenDialog`, `SHOpenFolderAndSelectItems` | 650 | window 5.7 MB (R6) |
 | **19d1** One menu for two systems | nothing new | `icon_view.rs` (out of `icon.rs`), `tray.rs` | none | 60 | 0 |
-| **19d** Icon, pop-ups, login | closing the window leaves an icon; it starts at login; logging out ends it cleanly | `windows_thread.rs`, `windows_icon.rs`, `login.rs`, `icon.rs` (its `View` is shared), `features.rs` | `Shell_NotifyIconW`, a hidden window, `RegSetValueExW`, `WM_ENDSESSION` | 550 | 40 KB |
+| **19d2** Icon and pop-up | closing the window leaves an icon; logging out ends it cleanly | `windows_{thread,icon,start}.rs`, `tray.rs`, `features.rs` | `Shell_NotifyIconW`, a hidden window, `WM_ENDSESSION`, `CreateProcessW` | 800, tests 600 | 65 KB |
 | **19e** Clipboard | text and pictures both ways, secrets left out | `clipboard/{mod,windows}.rs` | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550 | 150 KB |
 | **19f1** Files | send and receive single files | `files/{disk,name}.rs`, `files/dir_windows.rs` begun | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
 | **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{dir_windows,folder,disk}.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 150 KB |
@@ -221,7 +221,10 @@ All three programs say in their manifest that they know each screen's scale. The
 - Daemon and window are marked as window programs, else a black console opens beside them (seen in R2). The command stays a console program. Without a console the daemon writes its
   log to `%LOCALAPPDATA%\deskweave\deskweaved.log`, new at each start (the one before is kept) and again from the top after 4 MB.
 - **Pop-ups** through the icon (`NIF_INFO`): Windows accepted one in 19 ms (R6), without another library. At most 63 and 255 characters, and no buttons. Pop-ups with buttons need an
-  entry in the start menu with an ID and a large library: "Later". With the icon off there are none.
+  entry in the start menu with an ID and a large library: "Later". With the icon off there are none. 19d2 has the one about somebody who wants to connect. Those of
+  a phone come later, over the same way.
+- **What the window does for the icon (19c2):** when the daemon says `front`, it calls `SetForegroundWindow`; the daemon has allowed that at the click. It calls the place "beside the clock". `iconShown: false` means here that
+  the panel does not answer. Closing the window needs nothing: the icon belongs to the daemon.
 
 ### 11. Sleep, end, login
 
@@ -254,11 +257,19 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | the core as it is built (19a), with `mdns`, `notifications`, `icon` | 1.97 MB; private 1.4 to 1.5 MB, 8.1 to 8.6 MB with shared pages after a minute; 0 ms | |
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
 | the same with half of the C runtime inside (19c1) | 2.02 MB, 21 KB more | 2.10 MB until the next part |
+| the same with the icon (19d) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | private 2.25 MB, 13 MB; with the icon off as before |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with made-up devices | 5.69 MB; private 6.2 MB, 24 MB with shared pages; 0 ms at rest (R6) | 6.3 MB; private 9 MB, 30 MB |
 | Window, from the start until it stands there | 27 to 73 ms, six starts, until Windows knows the window (R7) | 500 ms |
 | Installer | 2.98 MB, still without `files` (R7) | 4 MB |
+
+**Why the icon has limits of its own:** Windows loads user32, gdi32, shell32, windows.storage and combase for it, 0.7 MB private and 4.4 MB in all. The daemon links to them
+with `/DELAYLOAD`, so they come at the first use, and with the icon off they never come. If it is turned off while the daemon runs, they stay until the next start. The flag that keeps
+libraries to Windows' own folder (`/DEPENDENTLOADFLAG`, 19c1) counts only for the others, so the thread of the icon first tells Windows the same with `SetDefaultDllDirectories`,
+then loads these libraries and looks for the newest functions in them. A call into one that is missing would end the daemon; so it says "no icon in the panel" and goes on without.
+`budget.ps1` lays wrong libraries beside the program and looks which ones were loaded, in both cases. To open the window the daemon calls `CreateProcessW` itself: Rust's `Command`
+would add 55 KB. The path is quoted and also given on its own, and no handle is passed on.
 
 For comparison: an empty program with tokio, rustls and both hooks has 1.03 MB and 1.3 MB private memory (R1).
 
@@ -284,8 +295,9 @@ permission, so everything runs with high rights; a program with a lower label sh
 | pipe: another user, a second daemon, a stolen name | real mouse, touchpad, fast mouse; does it feel right |
 | clipboard: text, picture, marks of secrets, a program that hangs | screens with different scale, plugged in and out |
 | files: forbidden names, swap of a folder, mark of the web, full disk | lock, "Do you want to allow", sleep, change of user, remote desktop |
-| driven: each pixel, keys, wheel, a hand here takes over | pop-ups: GitHub's machine has "do not disturb" on, none was seen (R6) |
+| driven: each pixel, keys, wheel, a hand here takes over | after a real login: the icon is there once, the window stays closed; the icon at 100 to 200 percent; log out, restart and shut down without being held up |
 | driving: cross, 150 times home, killed, hanging daemon, hanging thread, each hook gone, administrator in front, Ctrl held while crossing | AltGr and other layouts, arrows with Num Lock, Print Screen, Pause, a password manager, Office and Paint for pictures |
+| icon: menu, clicks, Explorer killed, a thread that hangs or ends, end of the session, no icon left after quitting; a pop-up, once "do not disturb" is off (seen in 19d2) | |
 | installer: install; update and remove **while daemon and window run**; the login value is gone | Windows 10 |
 
 By hand only from 19c on, with a double click, and with a list of few steps for each part.

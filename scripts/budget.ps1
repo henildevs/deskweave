@@ -30,39 +30,49 @@ Copy-Item $daemon, $command $folder
 $wrong | ForEach-Object { Copy-Item "$env:SystemRoot\System32\version.dll" "$folder\$_" }
 $program = "$folder\deskweaved.exe"
 $command = "$folder\deskweave.exe"
-$process = Start-Process $program -PassThru
-$null = $process.Handle # else Windows forgets the exit code
-try {
-    foreach ($try in 1..100) {
-        & $command status *> $null
-        if (!$LASTEXITCODE) { break }
-        Start-Sleep -Milliseconds 100
+# Windows' own libraries for the icon cost memory, but only with the icon on: that is the first run.
+$rows = foreach ($icon in 'on', 'off') {
+    $process = Start-Process $program -PassThru
+    $null = $process.Handle # else Windows forgets the exit code
+    try {
+        foreach ($try in 1..100) {
+            & $command status *> $null
+            if (!$LASTEXITCODE) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        if ($LASTEXITCODE) { throw 'the daemon does not answer' }
+        Start-Sleep 10
+        # Windows counts this time in ticks of 16 ms: wake-ups shorter than that can be missed.
+        $process.Refresh()
+        $before = $process.TotalProcessorTime.TotalMilliseconds
+        if ($icon -eq 'on') { Start-Sleep 30 }
+        $process.Refresh()
+        $names = $process.Modules.ModuleName
+        $late = @($names -match '^(user32|shell32|imm32)\.dll$').Count
+        if ($late -ne @{ on = 3; off = 0 }[$icon]) { throw "with the icon ${icon}: $names" }
+        $process.Modules.FileName | Where-Object { $_ -like "*\dwb-$PID\*.dll" } | ForEach-Object { throw "loaded: $_" }
+        # The threads are not counted: Windows adds some of its own, and takes them away again.
+        if ($icon -eq 'on') {
+            , @('`deskweaved` file size', (Get-Item $daemon).Length, 2097152, 'bytes')
+            , @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes')
+            , @('CPU time over 30 s, idle', ($process.TotalProcessorTime.TotalMilliseconds - $before), 20, 'ms')
+            , @('Total memory (working set), idle', ($process.WorkingSet64 / 1KB), 13312, 'KiB')
+            , @('Own memory (private), idle', ($process.PrivateMemorySize64 / 1KB), 2304, 'KiB')
+            & $command feature off icon | Out-Null
+        } else {
+            , @('Total memory, icon off', ($process.WorkingSet64 / 1KB), 10240, 'KiB')
+            , @('Own memory, icon off', ($process.PrivateMemorySize64 / 1KB), 2048, 'KiB')
+        }
+        & $command stop | Out-Null
+        if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'the daemon does not end as it should' }
+        $log = Get-Content -Raw "$folder\DATA\deskweaved.log"
+        if ($log -notmatch 'ready socket=' -or $log -notmatch 'stopped') { throw 'the daemon wrote no log' }
+    } catch {
+        Get-Content "$folder\DATA\deskweaved.log" -ErrorAction Ignore | Out-Host
+        throw
+    } finally {
+        if (!$process.HasExited) { $process.Kill() }
     }
-    if ($LASTEXITCODE) { throw 'the daemon does not answer' }
-    Start-Sleep 10
-    # Windows counts this time in ticks of 16 ms: wake-ups shorter than that can be missed.
-    $process.Refresh()
-    $before = $process.TotalProcessorTime.TotalMilliseconds
-    Start-Sleep 30
-    $process.Refresh()
-    # The threads are not counted: Windows adds some of its own, and takes them away again.
-    $rows = @(
-        @('`deskweaved` file size', (Get-Item $daemon).Length, 2097152, 'bytes'),
-        @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes'),
-        @('CPU time over 30 s, idle', ($process.TotalProcessorTime.TotalMilliseconds - $before), 20, 'ms'),
-        @('Total memory (working set), idle', ($process.WorkingSet64 / 1KB), 10240, 'KiB'),
-        @('Own memory (private), idle', ($process.PrivateMemorySize64 / 1KB), 2048, 'KiB')
-    )
-    $process.Modules.FileName | Where-Object { $_ -like "*\dwb-$PID\*.dll" } | ForEach-Object { throw "loaded: $_" }
-    & $command stop
-    if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'the daemon does not end as it should' }
-    $log = Get-Content -Raw "$folder\DATA\deskweaved.log"
-    if ($log -notmatch 'ready socket=' -or $log -notmatch 'stopped') { throw 'the daemon wrote no log' }
-} catch {
-    Get-Content "$folder\DATA\deskweaved.log" -ErrorAction Ignore
-    throw
-} finally {
-    if (!$process.HasExited) { $process.Kill() }
 }
 Remove-Item -Recurse -Force $folder
 

@@ -483,7 +483,7 @@ fn the_settings_of_this_computer() {
         "startAtLogin": false,
     });
     // Only where there is an icon.
-    if cfg!(all(feature = "icon", target_os = "linux")) {
+    if cfg!(all(feature = "icon", not(target_os = "macos"))) {
         first["icon"] = json!(false);
     }
     assert_eq!(set(&daemon, json!({})), Ok(first.clone()));
@@ -539,7 +539,7 @@ fn the_settings_of_this_computer() {
         "name": "Küche 2", "look": "dark", "folder": "", "paused": false,
         "startAtLogin": false,
     });
-    if cfg!(all(feature = "icon", target_os = "linux")) {
+    if cfg!(all(feature = "icon", not(target_os = "macos"))) {
         expected["icon"] = json!(false);
     }
     assert_eq!(set(&daemon, json!({})), Ok(expected.clone()));

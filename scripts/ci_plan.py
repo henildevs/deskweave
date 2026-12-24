@@ -59,7 +59,7 @@ RULES = [
     (r"scripts/budget\.ps1$", {"windows"}),
     (r"scripts/windows-tests\.ps1$", {"windows-tests"}),
     # `windows` looks at their format, too.
-    (r"crates/deskweave/(src/windows[^/]*|tests/windows)\.rs$|crates/deskweave-core/(src|tests)/pipe\.rs$", WINDOWS),
+    (r"crates/deskweave/(src|tests)/windows[^/]*\.rs$|crates/deskweave-core/(src|tests)/pipe\.rs$", WINDOWS),
     (r"crates/deskweave/tests/(clipboard|files|kvm|kvm_capture)\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),

@@ -14,6 +14,13 @@ $env:DESKWEAVE_TEST_USER = "other:$password"
 $env:DESKWEAVE_TEST_ADMIN = '1'
 $env:DESKWEAVE_TEST_MULTICAST = '1'
 
+# A new user of Windows 11 is asked about privacy first, and has no icons beside the clock until then.
+if (Get-Process UserOOBEBroker, WWAHost, CloudExperienceHost* -ErrorAction SilentlyContinue) {
+    $null = New-Item -Force HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE
+    Set-ItemProperty HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE DisablePrivacyExperience 1 -Type DWord
+    Stop-Process -Force -Name UserOOBEBroker, WWAHost, CloudExperienceHost*, explorer -ErrorAction SilentlyContinue
+}
+
 cargo test -p deskweave -p deskweave-core --locked --no-default-features --features $Features --no-fail-fast -- --show-output |
     Tee-Object -Variable said
 if ($LASTEXITCODE) { exit 1 }

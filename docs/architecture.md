@@ -151,6 +151,9 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   4. macOS, while a drag pushes at an edge that files may cross: one job in the same pool asks what
      is dragged and ends the drag, for 1.3 s at most, unless macOS itself does not answer. Then no other
      one is asked. Whether the files may be sent is asked as in 3 (plan 07c).
+  5. Windows, while the icon is on: one more for a hidden window. Windows tells only windows about the icon, its menu
+     and the end of the session, and the daemon sleeps in another call. It shows what it is told and passes on what
+     happens, and sleeps otherwise. The daemon never waits for it without a limit (plan 19, part 4).
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread. The blocking
@@ -262,7 +265,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; on GNOME 46 and 48 to 50 our own capture with `zbus` and `reis` (plan 04e); `x11rb` on X11; `core-graphics` on macOS | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS until there is an `.app` | The version that `input-emulation` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
-| Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. None on macOS yet. |
+| Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). None on macOS yet. |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
 | Screen capture | `ashpd` + `pipewire` (Wayland), `x11rb` (X11), `screencapturekit` (macOS) | |
 | Video | `gpu-video` (MIT folder only), with `openh264` loaded at runtime as fallback | H.264 by default; no FFmpeg |
@@ -291,7 +294,9 @@ daemon running, CPU time and wakeups at rest, CPU time while files are sent (wit
 the size and the memory (footprint) count.
 
 On Windows `scripts/budget.ps1` does the same for the daemon and the command: size, memory (all of it, and what
-only the daemon uses) and CPU time at rest. Windows counts that time in steps of 16 ms.
+only the daemon uses) and CPU time at rest. Windows counts that time in steps of 16 ms. The icon needs libraries of
+Windows for windows and the shell, so with it on (as on a new install) the daemon may use 2304 KiB of its own and 13312 KiB
+in all. With it off the limits are 2048 and 10240 KiB: those libraries are loaded at the first use (plan 19).
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
 settings window under 30 MB; nothing at all for the media process while no session runs.
