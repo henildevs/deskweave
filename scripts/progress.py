@@ -74,8 +74,7 @@ def clean(text):
 def code_at(commit):
     """How much there is to look after."""
     lines = run("git", "grep", "-c", "", commit, "--", "crates/*.rs", check=False).splitlines()
-    libraries = run("git", "show", f"{commit}:Cargo.lock", check=False).count("\nsource = ")
-    return {"lines": sum(int(line.rsplit(":", 1)[1]) for line in lines), "libraries": libraries}
+    return {"lines": sum(int(line.rsplit(":", 1)[1]) for line in lines)}
 
 
 def written(log):
@@ -158,7 +157,7 @@ def merged_steps(saved, now):
                 step["asked"] = True
         hours = (when(pr["mergedAt"]) - when(pr["createdAt"])).total_seconds() / 3600
         step.update(number=number, id=STEP.match(pr["title"])[1], merged=pr["mergedAt"], hours=round(hours, 1), **code_at(commit))
-        for old in ("title", "opened", "tests", "main"):
+        for old in ("title", "opened", "tests", "main", "libraries"):
             step.pop(old, None)
         steps.append(step)
     sizes = written(run("git", "log", "--format=%x00%H", "--numstat"))
@@ -264,24 +263,22 @@ def line_of(points, start, end, box, most):
     return way, at[0][0], at[-1][1]
 
 
-def board(heads, rows, today, mode):
-    """One row for each name: a number, a line below it, the change, and how it got there (each drawn in its own scale)."""
+def board(cells, today, mode):
+    """Numbers beside each other: what it is, the number, a line below it, the change, and how it got there (each in its own scale)."""
     ink, soft, back, line = COLORS[mode]
-    high = 62 + 94 * len(rows)
-    out = [f'<rect width="900" height="{high}" rx="14" fill="{back}"/>', *(words(170 + 244 * n, 32, text, soft, 13) for n, text in enumerate(heads))]
-    for n, (name, cells) in enumerate(rows):
-        y = 52 + 94 * n
-        out += [f'<path d="M18 {y}H882" stroke="{soft}" stroke-opacity=".3"/>', words(18, y + 37, name, ink, 16, 'font-weight="700"')]
-        for x, (value, below, points) in zip((170, 414, 658), cells):
-            some = points[-20:]
-            low, most = min(v for _, v in some), max(v for _, v in some)
-            low -= max(.08 * most - (most - low), 0) / 2  # a small wobble stays small
-            span = max(most - low, .08 * most) or 1
-            at = [(x + 210 - 4 * (len(some) - 1 - k), y + 50 - (v - low) / span * 28) for k, (_, v) in enumerate(some)]
-            way = f"M{at[0][0]} {at[0][1]:.1f}" + "".join(f"H{a}V{b:.1f}" for a, b in at[1:])
-            out += [words(x, y + 37, value, ink, 21, 'font-weight="700"'), words(x, y + 58, below, soft, 12.5), words(x, y + 75, trend(points, today), soft, 12.5),
-                    f'<path d="{way}" fill="none" stroke="{line}" stroke-width="2"/><circle cx="{at[-1][0]}" cy="{at[-1][1]:.1f}" r="3.5" fill="{line}"/>']
-    return drawing(900, high, "Today", out)
+    out = [f'<rect width="900" height="156" rx="14" fill="{back}"/>', f'<path d="M18 52H882" stroke="{soft}" stroke-opacity=".3"/>',
+           words(18, 89, "Weave", ink, 16, 'font-weight="700"')]
+    for x, (head, value, below, points) in zip((170, 414, 658), cells):
+        some = points[-20:]
+        low, most = min(v for _, v in some), max(v for _, v in some)
+        low -= max(.08 * most - (most - low), 0) / 2  # a small wobble stays small
+        span = max(most - low, .08 * most) or 1
+        at = [(x + 210 - 4 * (len(some) - 1 - k), 102 - (v - low) / span * 28) for k, (_, v) in enumerate(some)]
+        way = f"M{at[0][0]} {at[0][1]:.1f}" + "".join(f"H{a}V{b:.1f}" for a, b in at[1:])
+        out += [words(x, 32, head, soft, 13), words(x, 89, value, ink, 21, 'font-weight="700"'), words(x, 110, below, soft, 12.5),
+                words(x, 127, trend(points, today), soft, 12.5), f'<path d="{way}" fill="none" stroke="{line}" stroke-width="2"/>'
+                f'<circle cx="{at[-1][0]}" cy="{at[-1][1]:.1f}" r="3.5" fill="{line}"/>']
+    return drawing(900, 156, "Growth", out)
 
 
 def together(title, tiles, times, today, mode):
@@ -431,20 +428,21 @@ def page(steps, merged, entries, releases, now):
     def three(*names, field="rows"):
         return {system: total(system, *names, field=field) for system in JOBS}
 
-    weight = [("Size, everything", "what you install", "bytes", three(base, app, "Size, command")),
+    weight = [("Size, everything", "app, background part and command", "bytes", three(base, app, "Size, command")),
               ("Size, background", "the part that always runs", "bytes", three(base)),
               ("Memory, app open", "while you look at it", "KiB", three(rest, "Memory, app")),
               ("Memory, app closed", "what stays all day", "KiB", three(rest))]
     tests = [("Tests that ran and passed", "a change goes in only if all of them pass", "", three("service", "app", field="tests"))]
     times = [when(s["merged"]) for s in steps]
     hours = [(t, median(s["hours"] for s in steps[max(0, n - 9):n + 1])) for n, (t, s) in enumerate(zip(times, steps))]
-    grows = [("Weave", [(f"{steps[-1]['lines']:,}", "with tests", [(t, s["lines"]) for t, s in zip(times, steps)]),
-                        (str(len(merged)), "since the start", [(t, n + 1) for n, (t, *_) in enumerate(merged)]), (f"{hours[-1][1]:.1f} h", "usual time lately", hours)])]
+    grows = [("Lines of code", f"{steps[-1]['lines']:,}", "with tests", [(t, s["lines"]) for t, s in zip(times, steps)]),
+             ("Changes", str(len(merged)), "since the start", [(t, n + 1) for n, (t, *_) in enumerate(merged)]),
+             ("Time to merge", f"{hours[-1][1]:.1f} h", "usual time lately", hours)]
     drawn = {}
     for mode in COLORS:
         drawn |= {f"road-{mode}": road(entries, merged, now, mode), f"weight-{mode}": together("Size and memory", weight, times, now.date(), mode),
                   f"tests-{mode}": together("Tests", tests, times, now.date(), mode),
-                  f"grows-{mode}": board(["Lines of code", "Changes", "Time to merge"], grows, now.date(), mode)}
+                  f"grows-{mode}": board(grows, now.date(), mode)}
 
     def told(tiles):
         return "; ".join(f"{head}: " + (", ".join(f"{system} {shown(points[-1][1], unit)}" for system, points in series.items() if points) or "not measured now")
@@ -465,7 +463,7 @@ def page(steps, merged, entries, releases, now):
         drawn |= {f"every-{system.lower()}-{mode}": table(rows, start, now, mode) for mode in COLORS}
         said = "; ".join(f"{name}: {shown(points[-1][1], unit)} of {shown(limit, unit)}" for name, points, limit, unit in rows)
         every += [f"**{system}, {len(rows)} measurements**", "", picture(f"every-{system.lower()}", said), ""]
-        logs += [f"[{system}]({log})"] if log else []
+        logs += [f"[{system}]({log.split('/job/')[0]})"] if log else []
 
     out = next((r for r in releases if not r["draft"] and not r["prerelease"]), None)
     count = sum(a["download_count"] for a in out["assets"] if a["name"] != "SHA256SUMS") if out else 0
@@ -488,13 +486,14 @@ def page(steps, merged, entries, releases, now):
               "[Workflow](Workflow#tried-by-hand)."), "",
         "## Are we still light?", "", picture("weight", told(weight)), "",
         "## Does it still work?", "", picture("tests", told(tests)), "",
-        "## Growing too fast?", "", picture("grows", ", ".join(f"{head}: {value}" for head, (value, *_) in zip(["Lines of code", "Changes", "Time to merge"], grows[0][1]))), "",
+        "## Growing too fast?", "", picture("grows", ", ".join(f"{head}: {value}" for head, value, *_ in grows)), "",
         *fold("<b>Every measurement</b>", *every),
         *fold("<b>Can I trust these numbers?</b>",
-              f"- **Nobody types them in.** A script reads them from the logs of our checks. See for yourself: {', '.join(logs) or 'no logs yet'} (needs a GitHub account).",
+              f"- **Nobody types them in.** A script reads them from the logs of our checks and from GitHub. See for yourself: {', '.join(logs) or 'no logs yet'} (needs a GitHub account).",
               "- **On your computer they can differ.** We measure on fresh computers at GitHub. The Mac there has an Intel chip.",
+              "- **The Mac download takes about twice as much.** It holds two versions, for Intel and for Apple chips. We measure one.",
               "- **Do not compare the memory of two systems.** Each counts it in its own way. With the app open, two measurements are added, and what both parts share counts twice.",
-              "- **Small print of the measurements.** 0 ms means less than one step of the clock, on Linux 10 ms. \"Own memory\" leaves out the program file and what is shared with others. On Windows, \"Files on\" is measured without the icon.",
+              "- **Small print of the measurements.** 0 ms means less than one step of the clock, on Linux 10 ms. \"Own memory\" leaves out the program file and what is shared with others. On Windows, \"Files on\" and \"Clipboard on\" are measured without the icon. In the charts each change takes the same width; under \"Every measurement\" it is real time.",
               "- **Tests cannot replace people.** Real mice, screens and networks are tried by hand.",
               *([f"- **Downloads of {clean(out['tag_name']).removeprefix('v')}:** {count}, our own trials included."] if out else [])), "",
         f"<sub>Written by itself on {now:%-d %B %Y, %H:%M} UTC, after every run of the checks. "
@@ -528,7 +527,7 @@ def self_test():
     day = when("2026-01-01T00:00:00Z")
     days = lambda *values: [(day + timedelta(days=n), v) for n, v in enumerate(values)]
     here = (day + timedelta(days=11)).date()
-    assert trend(days(1, 100, *[110] * 10), here) == "+10 % since 2 Jan" and trend(days(5), here) == ""
+    assert trend(days(100, 103), here) == "+3 % since 1 Jan" and trend(days(1, 100, *[110] * 10), here) == "+10 % since 2 Jan" and trend(days(5), here) == ""
     assert [trend(days(*v), (day + timedelta(days=1)).date()) for v in ((5, 5), (4, 2), (0, 9), (0, 0))] == [
         "steady since 1 Jan", "-50 % since 1 Jan", "from 0 since 1 Jan", "steady since 1 Jan"]
     # Many steps in one day: against the evening before, or "today" if there is none.
@@ -546,11 +545,11 @@ def self_test():
     four = together("t", [(str(n), "", "bytes", {"Linux": days(1)}) for n in range(4)], [day], here, "light")
     assert 'viewBox="0 0 900 520"' in four and all(f'<rect x="{x}" y="{y}"' in four for x in (0, 460) for y in (0, 270))
 
-    drawn = board(["Size"], [("Linux", [("5 MB", "below", days(1, 1, 3))])], here, "dark")
+    drawn = board([("Size", "5 MB", "below", days(1, 1, 3))], here, "dark")
     assert ">5 MB</text>" in drawn
     assert re.search(r'd="M\d+ 102.0H\d+V102.0H380V74.0"', drawn), drawn
     # A wobble of 1 % is not drawn as high as the tile.
-    drawn = board(["Size"], [("Linux", [("5 MB", "below", days(100, 101))])], here, "dark")
+    drawn = board([("Size", "5 MB", "below", days(100, 101))], here, "dark")
     high = [float(v) for v in re.search(r'd="M\d+ ([\d.]+)H\d+V([\d.]+)"', drawn).groups()]
     assert 3 < high[0] - high[1] < 4
 
@@ -577,6 +576,12 @@ def self_test():
     jobs = re.findall(r"^  ([\w-]+):$", (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(), flags=re.M)
     for name in (name.split(" ")[0] for names in JOBS.values() for name in names):
         assert any(re.fullmatch(name, job) for job in jobs), f"no job {name} in ci.yml"
+
+    # The names of jobs in finished runs, the old ones, too. Each pattern finds one of them.
+    real = {"Linux": ["linux", "linux-tests", "window (ubuntu-24.04)", "app (ubuntu-24.04)"], "Mac": ["macos-intel", "macos-tests", "window (macos-26-intel)", "app (macos-26-intel)", "mac-image"],
+            "Windows": ["windows", "windows-tests", "windows-window", "windows-app"]}
+    assert {system: [kind for name in names for pattern, kind in JOBS[system].items() if re.fullmatch(pattern, name)] for system, names in real.items()} == {
+        "Linux": ["", "service", "app", "app"], "Mac": ["", "service", "app", "app", ""], "Windows": ["", "service", "app", "app"]}
 
     # From GitHub's answers to the saved steps, with a made-up GitHub.
     def pull(n, title, fork=False):
@@ -610,13 +615,13 @@ def self_test():
                 raise subprocess.CalledProcessError(1, "gh", stderr="gone")
             return logs[cmd[-2]]
         if cmd[0] == "git":
-            return {"log": "\0c1\n\n1\t1\ta.rs\n\0c4\n\n5\t0\tb\n", "grep": "c1:a.rs:7\nc1:b.rs:3\n", "show": "[[package]]\nname = 1\n" + "[[package]]\nsource = 2\n" * 4}[cmd[1]]
+            return {"log": "\0c1\n\n1\t1\ta.rs\n\0c4\n\n5\t0\tb\n", "grep": "c1:a.rs:7\nc1:b.rs:3\n"}[cmd[1]]
         return json.dumps(next(answer for part, answer in answers if part in " ".join(cmd)))
 
     global run
     real, run = run, fake
     try:
-        saved = {"3": {"budget": {"rss": [1, 2]}, "title": "x", "main": "failed"}}
+        saved = {"3": {"budget": {"rss": [1, 2]}, "title": "x", "main": "failed", "libraries": 9}}
         steps, merged = merged_steps(saved, when("2026-01-05T09:00:00Z"))
         again, _ = merged_steps({str(s["number"]): dict(s, systems={}) for s in steps}, when("2026-01-05T09:00:00Z"))
         half = {"rows": {"Size, command": [1, 2, "bytes"]}, "tests": {"service": 9}, "log": "L"}
@@ -643,11 +648,11 @@ def self_test():
     assert one["Mac"] == half and one["Linux"]["tests"] == {"service": 9, "app": 2} and len(one["Linux"]["rows"]) == 5
     assert [s["id"] for s in steps] == ["01", "03", "05"] and [m[2] for m in merged] == [2, 0, 0, 5, 0]
     first, third, last = steps
-    assert (first["hours"], first["lines"], first["libraries"], first["asked"]) == (6, 10, 4, True)
+    assert (first["hours"], first["lines"], first["asked"]) == (6, 10, True)
     assert first["systems"]["Linux"]["rows"] == measurements(log) and first["systems"]["Linux"]["tests"] == {"app": 2}
     assert first["systems"]["Windows"]["rows"] == measurements(windows) and first["systems"]["Windows"]["tests"] == {"service": 2}
     assert "Mac" not in first["systems"] and "/runs/1/job/10" in first["systems"]["Linux"]["log"]
-    assert not {"title", "main", "budget"} & set(third) and "asked" not in last  # its checks still run
+    assert not {"title", "main", "budget", "libraries"} & set(third) and "asked" not in last  # its checks still run
     assert again[0]["systems"] == {}  # what is there is not asked for again
     assert [s["systems"] for s in forgotten] == [{}, {"Linux": {"rows": {"Memory, at rest": [1, 2, "KiB"]}, "tests": {}, "log": ""}}, {}]
 
@@ -672,7 +677,7 @@ def self_test():
     # Known values in, the right sums out. A row that nobody measures any more leaves the page.
     def step(n, rows, **more):
         one = {"rows": {name: [value * 10**6, 10**9, "bytes"] for name, value in rows.items()}, "tests": {"service": 5, "app": 2}, "log": f"L{n}"}
-        return dict(dict(number=n, id="01", merged=f"2026-01-{n:02}T00:00:00Z", hours=n, lines=n, libraries=n, systems={"Linux": one}), **more)
+        return dict(dict(number=n, id="01", merged=f"2026-01-{n:02}T00:00:00Z", hours=n, lines=n, systems={"Linux": one}), **more)
 
     parts = {"Size, background part": 5, "Size, app": 10, "Size, command": 1, "Memory, at rest": 7, "Memory, app": 14, "<b>": 1}
     text, _ = page([step(n, parts) for n in range(1, 13)], merged, entries, [], now)
@@ -684,6 +689,38 @@ def self_test():
     text, _ = page(gone, merged, entries, [], now)
     assert "Size, everything: not measured now; Size, background: Linux 5.0 MB" in text and "**Linux, 1 measurements**" in text
     assert "no logs yet" in page([step(1, {}, systems={})], merged, entries, [], now)[0]
+
+    # Two systems with values that grow. The last change is of the day before.
+    def both(n):
+        def one(*sizes):
+            names = ["Size, background part", "Size, app", "Size, command", "Memory, at rest", "Memory, app"]
+            return {name: [value, 500 * 10**6 - n * 10**6, "KiB" if "Memory" in name else "bytes"] for name, value in zip(names, sizes)}
+        mega = 10**6
+        return dict(number=n, id="01", merged=f"2026-01-{n:02}T00:00:00Z", hours=n * n, lines=100 * n, systems={
+            "Linux": {"rows": one((10 + n) * mega, 20 * mega, mega, 1000 * n, 5000), "tests": {"service": 100 + n, "app": 2}, "log": "https://x/runs/1/job/2"},
+            "Mac": {"rows": one((100 + n) * mega, 50 * mega, 2 * mega, 3000 * n, 7000), "tests": {"service": 50 + n, "app": 3}, "log": "https://x/runs/3/job/4"}})
+    text, charts = page([both(n) for n in range(1, 13)], [(day + timedelta(days=n), "x", 1) for n in (0, 0, 2, 11)], entries, [{**out, "tag_name": "v1<b>"}],
+                        when("2026-01-13T09:00:00Z"))
+    assert ('alt="Size, everything: Linux 43.0 MB, Mac 164.0 MB; Size, background: Linux 22.0 MB, Mac 112.0 MB; '
+            'Memory, app open: Linux 17.4 MB, Mac 44.0 MB; Memory, app closed: Linux 12.3 MB, Mac 36.9 MB"') in text, text
+    assert 'alt="Tests that ran and passed: Linux 114, Mac 65"' in text and "Lines of code: 1,200, Changes: 4, Time to merge: 56.5 h" in text
+    assert "[Linux](https://x/runs/1), [Mac](https://x/runs/3) (needs" in text and "1<b>" not in text and "Size, background part: 22.0 MB of 488.0 MB" in text
+    said = {name: re.sub(r"<title>.*?</title>|<[^>]*>", "|", svg) for name, svg in charts.items()}
+    said = {name: [word.strip() for word in svg.split("|") if word.strip()] for name, svg in said.items()}
+    assert said["weight-dark"][:11] == ["Size, everything", "app, background part and command", "1 January", "today", "164.0 MB", "Mac", "+6 % since 2 Jan",
+                                        "43.0 MB", "Linux", "+30 % since 2 Jan", "Windows"], said["weight-dark"]
+    assert said["tests-light"][4:10] == ["114", "Linux", "+10 % since 2 Jan", "65", "Mac", "+18 % since 2 Jan"], said["tests-light"]
+    assert said["grows-dark"] == ["Weave", "Lines of code", "1,200", "with tests", "+500 % since 2 Jan", "Changes", "4", "since the start", "+300 % since 1 Jan",
+                                  "Time to merge", "56.5 h", "usual time lately", "+2160 % since 2 Jan"], said["grows-dark"]
+    assert "of 488.0 MB, +83 %" in said["every-linux-dark"], said["every-linux-dark"]
+    # Lines of code grow evenly, so each part of their way is as high as the one before.
+    way = [float(y) for y in re.findall(r"V([\d.]+)", re.search(r'd="(M336[^"]*)"', charts["grows-dark"])[1])]
+    assert len(way) == 11 and max(a - b for a, b in zip(way, way[1:])) - min(a - b for a, b in zip(way, way[1:])) < .3, way
+    assert re.search(r'd="M240.0 [\d.]+H246.8V', charts["every-mac-dark"])  # the grid: one day of 12.4
+    # Two changes, both of yesterday: the numbers say so, and not "today".
+    two = [dict(both(n), merged=f"2026-01-12T{n}:00:00Z") for n in (11, 12)]
+    _, charts = page(two, [(when(s["merged"]), "x", 1) for s in two], entries, [], when("2026-01-13T09:00:00Z"))
+    assert [charts[f"{name}-dark"].count("since 12 Jan<") for name in ("weight", "tests", "grows")] == [8, 2, 3]
 
     later = [("18a", "First, x", "done", 1, 1), ("18b", "A <b> title that is far too long for its row", "open", 0, 1)]
     work = [(when("2025-12-01T00:00:00Z"), "18a: long ago", 9999), (now, "18a1: x", 100), (now, "Plan 18b: y", 25), (now, "77: z", 0)]
@@ -705,6 +742,8 @@ def main():
     releases = json.loads(run("gh", "api", f"repos/{REPO}/releases"))
     text, charts = page(steps, merged, entries, releases, now)
     (wiki / "Progress.md").write_text(text)
+    for old in (wiki / "images").glob("progress-*.svg"):
+        old.unlink()
     for name, svg in charts.items():
         (wiki / "images" / f"progress-{name}.svg").write_text(svg)
     data.write_text(json.dumps({s["number"]: s for s in steps}, indent=1) + "\n")
