@@ -10,12 +10,12 @@ foreach ($file in @($daemon)) {
     if ($kind -ne 2) { throw "$file opens a console" }
 }
 
-# They have to start on a computer without the C runtime of Microsoft.
+# They have to start on a computer without the part of the C runtime that Windows does not have.
 $wrong = @('vcruntime140.dll', 'iphlpapi.dll')
 foreach ($file in $daemon, $command) {
     $needs = [regex]::Matches([Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($file)), '(?i)[\w-]+\.dll').Value | Sort-Object -Unique
     "$(Split-Path -Leaf $file) names: $needs"
-    if ($needs -match 'vcruntime|msvcp|ucrt|api-ms-win-crt') { throw "$file needs the C runtime" }
+    if ($needs -match 'vcruntime|msvcp') { throw "$file needs the C runtime" }
     $wrong += $needs
 }
 
@@ -46,7 +46,7 @@ try {
     # The threads are not counted: Windows adds some of its own, and takes them away again.
     $rows = @(
         @('`deskweaved` file size', (Get-Item $daemon).Length, 2097152, 'bytes'),
-        @('`deskweave` file size', (Get-Item $command).Length, 425984, 'bytes'),
+        @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes'),
         @('CPU time over 30 s, idle', ($process.TotalProcessorTime.TotalMilliseconds - $before), 20, 'ms'),
         @('Total memory (working set), idle', ($process.WorkingSet64 / 1KB), 10240, 'KiB'),
         @('Own memory (private), idle', ($process.PrivateMemorySize64 / 1KB), 2048, 'KiB')

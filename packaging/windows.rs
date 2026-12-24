@@ -3,6 +3,12 @@
 
 /// Puts into a program what Windows wants to know of it: icon, name, version, and the manifest.
 fn describe(program: &str, icon: Option<&str>) {
+    let set = |name| std::env::var(name).unwrap_or_default();
+    if set("PROFILE") == "release" && !set("CARGO_CFG_TARGET_FEATURE").contains("crt-static") {
+        println!(
+            "cargo::error=RUSTFLAGS from outside hides .cargo/config.toml: add -Ctarget-feature=+crt-static to it"
+        );
+    }
     let packaging = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging").replace('\\', "/");
     println!("cargo:rerun-if-changed={packaging}");
     let icon = icon.map_or(String::new(), |icon| format!("1 ICON \"{packaging}/{icon}\""));
@@ -45,5 +51,12 @@ END
         .manifest_required()
         .expect("Windows knows the program");
     // Libraries come only from the folder of Windows, never from the one of the program.
-    println!("cargo:rustc-link-arg-bin={program}=/DEPENDENTLOADFLAG:0x800");
+    // The larger half of the C runtime is a part of Windows 10 and 11, so it stays outside.
+    for option in [
+        "/DEPENDENTLOADFLAG:0x800",
+        "/NODEFAULTLIB:libucrt.lib",
+        "/DEFAULTLIB:ucrt.lib",
+    ] {
+        println!("cargo:rustc-link-arg-bin={program}={option}");
+    }
 }

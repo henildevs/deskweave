@@ -46,10 +46,16 @@ fn new_file(folder: &Path) -> Option<File> {
     options.share_mode(FILE_SHARE_READ);
     let log = folder.join("deskweaved.log");
     // A virus scanner looks at it, or the last daemon is about to end: both take a moment.
-    for _ in 0..TRIES {
-        // Why the last one crashed stands there. While that one still runs, this fails.
-        let _ = fs::rename(&log, folder.join("deskweaved.old.log"));
-        if let Ok(file) = options.open(&log) {
+    for n in 1..=TRIES {
+        // Why the last one crashed stands there. While that one still runs, both fail.
+        let is_kept = match fs::rename(&log, folder.join("deskweaved.old.log")) {
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+            Ok(()) => true,
+        };
+        // Who reads it can forbid only the first. In the end a new log is worth more than the old one.
+        if (is_kept || n == TRIES)
+            && let Ok(file) = options.open(&log)
+        {
             return Some(file);
         }
         std::thread::sleep(PAUSE);
@@ -77,25 +83,36 @@ impl Write for Log {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE;
+
+    const SHARES: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 
     #[test]
-    fn who_looks_at_the_log_for_a_moment_does_no_harm() {
+    fn who_looks_at_the_log_does_no_harm() {
         let folder = std::env::temp_dir().join(format!("dw-logs-{}", std::process::id()));
         fs::create_dir_all(&folder).expect("a folder");
         let log = folder.join("deskweaved.log");
-        fs::write(&log, "why it crashed").expect("written");
-        let mut alone = OpenOptions::new();
-        let held = alone.read(true).share_mode(0).open(&log).expect("held");
-        let lets_go = std::thread::spawn(move || {
-            std::thread::sleep(6 * PAUSE);
-            drop(held);
-        });
-        let file = new_file(&folder);
-        lets_go.join().expect("let go");
-        let kept = fs::read_to_string(folder.join("deskweaved.old.log"));
-        assert!(file.is_some());
-        assert_eq!(kept.expect("kept"), "why it crashed");
-        drop(file);
+        // One lets nobody else in, the other lets others write, but not rename.
+        for (share, stays) in [(0, false), (SHARES, false), (SHARES, true)] {
+            fs::write(&log, "why it crashed").expect("written");
+            let mut reader = OpenOptions::new();
+            let reader = reader.read(true).share_mode(share);
+            let mut held = Some(reader.open(&log).expect("held"));
+            let lets_go = std::thread::spawn(move || {
+                std::thread::sleep(6 * PAUSE);
+                held.take_if(|_| !stays);
+                held
+            });
+            let file = new_file(&folder);
+            let held = lets_go.join().expect("let go");
+            assert!(file.is_some(), "{share} {stays}");
+            let old = folder.join("deskweaved.old.log");
+            if !stays {
+                assert_eq!(fs::read_to_string(&old).expect("kept"), "why it crashed");
+                fs::remove_file(old).expect("removed");
+            }
+            drop((file, held));
+        }
         fs::remove_dir_all(&folder).expect("removed");
     }
 

@@ -89,8 +89,8 @@ the places in `disk.rs` that use it, mostly for folders. The capture of the Mac 
 
 **Crates.** `windows-sys` 0.61.2, already in the tree through tokio and `socket2`: only declarations, so it costs nothing by itself. The window has the
 crate `windows` 0.62.2 through Slint, and uses that for the file dialog. New in the daemon, only on Windows: `png` 0.18.1, which the tests of the window use
-already (19e). New for building only, 19c: `embed-resource`, for icon, version and manifest; its version is pinned there. The C runtime is linked in, as a computer without
-Visual Studio or a game may lack it, and other libraries come only from the folder of Windows, not from the one of the program: anybody can put
+already (19e). New for building only, 19c: `embed-resource`, for icon, version and manifest; its version is pinned there. Of the C runtime, `vcruntime` is linked in, as a computer
+without Visual Studio or a game may lack it. The rest (`ucrt`) is a part of Windows 10 and 11. Other libraries come only from the folder of Windows, not from the one of the program: anybody can put
 something into Downloads. `budget.ps1` checks both. `if-addrs`, `ring`, `rustls`, `rcgen`,
 `socket2` build as they are.
 
@@ -252,9 +252,9 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | with `mdns` | 2.15 MB; ready in 28 to 59 ms; private 1.2 MB, 7.3 MB with shared pages; 1 thread; 0 ms (R5) | private 2 MB, 10 MB with shared pages, 35 ms: Windows counts in steps of 15.6 ms, so this is two of them |
 | the core as it is built (19a), with `mdns`, `notifications`, `icon` | 1.97 MB; private 1.4 to 1.5 MB, 8.1 to 8.6 MB with shared pages after a minute; 0 ms | |
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
-| the same with the C runtime of Microsoft inside (19c1) | 2.09 MB, 97 KB more | 2.10 MB until the next part |
+| the same with half of the C runtime inside (19c1) | 2.02 MB, 21 KB more | 2.10 MB until the next part |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
-| Command | 0.30 MB, without `files` (R6); 0.39 MB with the C runtime inside (19c1) | 0.43 MB for now, 0.6 MB in the end |
+| Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with made-up devices | 5.69 MB; private 6.2 MB, 24 MB with shared pages; 0 ms at rest (R6) | 6.3 MB; private 9 MB, 30 MB |
 | Window, from the start until it stands there | 27 to 73 ms, six starts, until Windows knows the window (R7) | 500 ms |
 | Installer | 2.98 MB, still without `files` (R7) | 4 MB |
