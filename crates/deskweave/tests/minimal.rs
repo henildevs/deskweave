@@ -113,6 +113,7 @@ fn each_command_that_is_left_out_names_its_feature() {
         ("files", "files-receive"),
         ("files-text", "files-receive"),
         ("clipboard", "clipboard"),
+        ("clipboard-picture", "clipboard-images"),
         ("kvm", "kvm-receive"),
         ("notifications", "notifications-receive"),
     ] {

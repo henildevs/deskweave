@@ -312,8 +312,12 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
   portal `OpenURI` or `NSWorkspace`, never through a shell.
 - **The folder** is checked when the window opens, when it was changed, and when a transfer ends, and not in every
   answer of `files`: that would use a thread for the disk four times a second.
-- **Clipboard:** "Text" or "Image, 1280 by 720", from where and when; "Show" fetches the text and hides it after 20 s,
-  or when the window loses the focus.
+- **Clipboard:** "Text" or "Picture", from where and when; "Show" fetches the text and hides it after 20 s, or when the
+  window loses the focus.
+  A picture is shown at once, small and in its own proportions, at most 165 high (#122). It is fetched when the page of its
+  device is open, and is gone from the window when the page closes. A very narrow or tiny one stands in a field of 56 by
+  40. If it cannot be shown, only the words stand there, without a size in pixels.
+- **A folder** that came in has the sign of a folder and the word "Folder", a file the sign of a file (#120).
 - **Phone:** its last message, reply in place, and "too late" keeps what was typed.
   A page of its own holds the message as it was read, with the field for the answer: a newer one changes
   nothing there until something is pressed. Only Return and "Send" send. With the switch off, or while

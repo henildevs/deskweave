@@ -14,14 +14,14 @@ use std::time::Duration;
 use deskweave_core::ipc;
 use log::{debug, info};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 #[cfg(target_os = "macos")]
 use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 #[cfg(not(target_os = "macos"))]
 use tokio::time::Instant;
 
-use super::{Backend as ClipboardBackend, Tasks};
+use super::{Asked, Backend as ClipboardBackend, Tasks};
 use crate::clipboard;
 use crate::devices::{ClipboardEvent, Registry};
 use crate::features;
@@ -36,10 +36,15 @@ use crate::payload::{self, PayloadError, PayloadLimits, PayloadState};
 #[cfg(not(target_os = "macos"))]
 const IMAGE_SETTLES: Duration = Duration::from_millis(300);
 
+/// So long another program may take to hand over a picture that somebody wants to see.
+const READ_AGAIN: Duration = Duration::from_secs(2);
+
 /// What a device sent, with its ID.
 enum ClipboardCmd {
     Text(String, String),
     Image(String, Vec<u8>),
+    /// Somebody wants to see the picture that is there.
+    ReadAgain(Asked),
     /// The device has lost the right to what it sent.
     #[cfg(windows)]
     DropWaiting,
@@ -211,6 +216,40 @@ impl ClipboardController {
     pub fn text_from_device(&self, registry: &Registry) -> Option<String> {
         let may = |device: &str| registry.allows(device, features::CLIPBOARD);
         self.sync.borrow().text_from_device(may)
+    }
+
+    /// What was copied last, and the picture if it is one that a device sent, for as long as that device has the
+    /// right.
+    pub async fn picture_from_device(
+        &self,
+        registry: &RefCell<Registry>,
+    ) -> (Value, Option<Rc<Vec<u8>>>) {
+        let may = |id: &str| registry.borrow().allows(id, features::CLIPBOARD_IMAGES);
+        let current = self.sync.borrow().current.clone();
+        let mut png = None;
+        if self.sync.borrow().has_picture_from_device(may) {
+            png = self.sync.borrow().picture.upgrade();
+            if png.is_none() {
+                png = self.read_again().await.map(Rc::new);
+            }
+        }
+        // Meanwhile something else may have been copied, or the right was taken away.
+        let sync = self.sync.borrow();
+        let is_still = sync.current == current && sync.has_picture_from_device(may);
+        (sync.current_json(), png.filter(|_| is_still))
+    }
+
+    /// Asks whoever has the picture now: the system, or a clipboard manager.
+    async fn read_again(&self) -> Option<Vec<u8>> {
+        // There we still have it, also when a clipboard manager has taken it over. A question would break off what is
+        // being read just now.
+        if self.backend_name.borrow().starts_with("wayland") {
+            return None;
+        }
+        let (asked, answer) = oneshot::channel();
+        let sent = (self.cmd_tx.borrow().as_ref()?).send(ClipboardCmd::ReadAgain(asked));
+        sent.ok()?;
+        tokio::time::timeout(READ_AGAIN, answer).await.ok()?.ok()
     }
 
     fn start_backend(&self, link_ctx: &Rc<LinkContext>) {
@@ -531,15 +570,31 @@ fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: Cli
             sync.borrow_mut().is_from(device, Some(text), None);
         }
         ClipboardCmd::Image(device, png) => {
+            let png = Rc::new(png);
             backend.set_image(&png);
-            sync.borrow_mut().is_from(device, None, Some(&png));
+            let mut sync = sync.borrow_mut();
+            sync.is_from(device, None, Some(&png));
+            sync.picture = Rc::downgrade(&png);
         }
+        ClipboardCmd::ReadAgain(asked) => drop(backend.read_again(asked)),
         #[cfg(windows)]
         ClipboardCmd::DropWaiting => {
             if let ClipboardBackend::Windows(backend) = backend {
                 backend.drop_waiting();
             }
         }
+    }
+}
+
+/// Hands over the picture that somebody wants to see. A change that is new is known by now: what was copied here has
+/// no device.
+#[cfg(not(target_os = "macos"))]
+fn give(asked: Option<Asked>, change: &clipboard::Change, sync: &RefCell<clipboard::Sync>) {
+    if let (Some(asked), Some(png)) = (asked, &change.image_png)
+        && sync.borrow().current.device.is_some()
+        && !change.concealed
+    {
+        let _ = asked.send(png.clone());
     }
 }
 
@@ -588,9 +643,12 @@ async fn run_clipboard_backend(
     // The newest image, and when to send it: a moment after the first one.
     #[cfg(not(target_os = "macos"))]
     let mut held: Option<(clipboard::Change, Instant)> = None;
+    // Who waits for the picture that is read again. It comes as a change, or something newer does.
+    #[cfg(not(target_os = "macos"))]
+    let mut asked: Option<Asked> = None;
     #[cfg(not(target_os = "macos"))]
     loop {
-        let mut looks_again = false;
+        let (mut looks_again, mut asks) = (false, None);
         let cmd = {
             // One future until something changes: on Wayland, content that is read half-way would
             // be lost if the timer ended it.
@@ -600,7 +658,13 @@ async fn run_clipboard_backend(
                 let settled = tokio::time::sleep_until(due.unwrap_or_else(Instant::now));
                 tokio::select! {
                     change = &mut next_change => {
-                        sync.borrow_mut().saw(&change);
+                        if !change.again {
+                            sync.borrow_mut().saw(&change);
+                        }
+                        give(asked.take(), &change, &sync);
+                        if change.again {
+                            break None;
+                        }
                         if change.image_png.is_some() {
                             let due = due.unwrap_or_else(|| Instant::now() + IMAGE_SETTLES);
                             held = Some((change, due));
@@ -617,22 +681,29 @@ async fn run_clipboard_backend(
                             handle_local_change(image, &sync, &link_ctx, &payload_state, &transfers);
                         }
                     }
-                    // Only this ends the wait and keeps `held`.
+                    // Only these two end the wait and keep `held`.
                     Ok(()) = driven.changed(), if cfg!(windows) => {
                         looks_again = true;
                         break None;
                     }
-                    cmd = cmd_rx.recv() => break Some(cmd),
+                    cmd = cmd_rx.recv() => match cmd {
+                        Some(ClipboardCmd::ReadAgain(asked)) => {
+                            asks = Some(asked);
+                            break None;
+                        }
+                        cmd => break Some(cmd),
+                    },
                 }
             }
         };
         if looks_again {
             backend.look_again();
         }
+        asked = asks.and_then(|asks| backend.read_again(asks)).or(asked);
         let Some(cmd) = cmd else {
             continue;
         };
-        held = None; // what a device sent is newer
+        (held, asked) = (None, None); // what a device sent is newer
         match cmd {
             Some(cmd) => put(&mut backend, &sync, cmd),
             None => break,
@@ -649,6 +720,30 @@ mod tests {
     use crate::trust::{TrustStore, tests::device};
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_picture_is_seen_only_if_a_device_sent_it_and_nobody_hides_it() {
+        let png = b"a picture".to_vec();
+        let given = |device: bool, concealed: bool| {
+            let sync = RefCell::new(clipboard::Sync::new(true, false));
+            if device {
+                sync.borrow_mut().is_from(ID.into(), None, Some(&png));
+            }
+            let change = clipboard::Change {
+                image_png: Some(png.clone()),
+                concealed,
+                again: true,
+                ..clipboard::Change::default()
+            };
+            let (asked, mut answer) = oneshot::channel();
+            give(Some(asked), &change, &sync);
+            answer.try_recv().ok()
+        };
+        assert_eq!(given(true, false).as_ref(), Some(&png));
+        assert_eq!(given(true, true), None, "a password manager hides it");
+        assert_eq!(given(false, false), None, "it was copied here");
+    }
 
     /// The device had the right when the offer came in.
     #[tokio::test]

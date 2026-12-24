@@ -164,10 +164,6 @@ struct Received {
     bytes: u64,
     /// The sender did not know the size, so nobody can say whether the file is complete.
     size_unknown: bool,
-    #[cfg_attr(
-        not(all(target_os = "linux", feature = "icon", feature = "drag")),
-        expect(dead_code)
-    )]
     is_folder: bool,
 }
 
@@ -1229,6 +1225,7 @@ fn to_json(t: &Transfer) -> Value {
                     "path": file.path,
                     "bytes": file.bytes,
                     "sizeUnknown": file.size_unknown,
+                    "isFolder": file.is_folder,
                 })
             });
             entry["kind"] = json!("file");

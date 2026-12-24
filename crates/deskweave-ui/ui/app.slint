@@ -54,6 +54,8 @@ export component App inherits Window {
     property <bool> narrow: root.width <= 640px;
     property <length> m: narrow ? 18px : root.width <= 860px ? 22px : 28px;
     property <length> side-width: page != Page.side ? 0px : narrow ? root.width : root.width <= 860px ? 340px : 380px;
+    // Of a picture in a row there: without the edges of the side, of the list and of the row.
+    out property <length> picture-width: side-width - 2 * m - 30px;
     property <length> bar-height: told.text == "" && told.title == "" ? 0px : says.min-height + (narrow && page == Page.side ? 14px : 8px);
 
     // What was moved stands on the map. Where the map is not to be seen, it stands here.

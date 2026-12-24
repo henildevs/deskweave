@@ -5,6 +5,7 @@ slint::include_modules!();
 #[cfg(test)]
 #[path = "../../deskweave-core/src/name_test.rs"]
 mod name_test;
+pub mod picture;
 pub mod state;
 pub mod words;
 
@@ -35,7 +36,7 @@ pub fn window() -> Result<App, slint::PlatformError> {
     say.set_example(words::EXAMPLE.into());
     say.set_messages(words::MESSAGES.into());
     say.set_copied(words::COPIED.into());
-    say.set_received(words::RECEIVED.into());
+    say.set_received(words::CAME.into());
     say.set_places(list(words::PLACES));
     say.set_looks(list(words::LOOKS));
     say.set_spots(list(words::SPOTS));

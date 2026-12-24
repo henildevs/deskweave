@@ -331,10 +331,10 @@ fn no_row_is_stretched() {
         for row in c.any("LineView") {
             rows.set(rows.get() + 1);
             // A text of another device needs as many lines as it needs.
-            let most = if c.what.contains("copied") || c.what.contains("messages") {
-                200.0
-            } else {
-                100.0
+            let most = match c.name {
+                "copied" | "messages" => 200.0,
+                "picture" | "picture-tall" | "picture-tiny" => 240.0,
+                _ => 100.0,
             };
             assert!(
                 (52.0..most).contains(&row.size().height),
@@ -345,6 +345,51 @@ fn no_row_is_stretched() {
         }
     });
     assert!(rows.get() > 300);
+}
+
+/// Each of its pixels is one of the screen, it stands above its words, and the room for it is really there.
+#[test]
+fn a_copied_picture_is_whole() {
+    let mut fields = Vec::new();
+    for name in ["picture", "picture-tall", "picture-tiny", "picture-unseen"] {
+        for (width, _) in SIZES {
+            // High enough that nothing has to be scrolled.
+            let c = open(name, Theme::Light, (width, 1100));
+            let row = c.any("LineView").last().map(Rect::of);
+            let row = row.expect("the row of it");
+            let room = c.app.get_picture_width();
+            assert!(near(row.right - row.x - 28.0, room), "{}: {room}", c.what);
+            let [seen] = &c.by_id("PictureView::seen")[..] else {
+                assert_eq!(name, "picture-unseen");
+                continue;
+            };
+            let small = c.app.get_right().picture.size();
+            assert_eq!(seen.size().width, small.width as f32, "{}", c.what);
+            assert_eq!(seen.size().height, small.height as f32, "{}", c.what);
+            let field = Rect::of(&c.by_id("PictureView::field")[0]);
+            let seen = Rect::of(seen);
+            assert!(near(field.x, row.x + 14.0), "{}: {field:?}", c.what);
+            assert!(field.right <= row.x + 14.0 + room, "{}: {field:?}", c.what);
+            assert!(field.x <= seen.x && seen.right <= field.right, "{}", c.what);
+            assert!(
+                field.y <= seen.y && seen.bottom <= field.bottom,
+                "{}",
+                c.what
+            );
+            let words = Rect::of(c.by_id("LineView::name").last().expect("its name"));
+            assert!(
+                field.bottom <= words.y && near(field.x, words.x),
+                "{}",
+                c.what
+            );
+            fields.push(field.right - field.x);
+        }
+    }
+    assert_eq!(fields.len(), 18);
+    assert!(
+        fields.contains(&56.0) && fields.contains(&266.0),
+        "{fields:?}"
+    );
 }
 
 #[test]

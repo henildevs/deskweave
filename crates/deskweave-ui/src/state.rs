@@ -44,6 +44,8 @@ pub struct Known {
     /// This computer can control others. If not, nothing speaks of its keys, and "Try it" begins there.
     pub controls: bool,
     pub devices: Vec<Device>,
+    /// What the open device has copied last, if it is a picture and here.
+    pub picture: slint::Image,
     /// The device that has the pointer. Empty: it is here.
     pub pointer: String,
     pub sending: Option<Sending>,
@@ -529,10 +531,12 @@ fn answer(message: &Message, device: &Device) -> Part {
 /// One device, everyday.
 fn one(known: &Known, device: &Device) -> Part {
     let name = w::shown(&device.name);
-    let said = |title, text: String| Part {
-        copied: device.copied.clone(),
-        received: device.received.clone(),
-        ..said(title, text)
+    let said = |title, text: String| {
+        let mut part = said(title, text);
+        part.copied.clone_from(&device.copied);
+        part.received.clone_from(&device.received);
+        part.said.picture = known.picture.clone();
+        part
     };
     if known.paused {
         return said(name, w::OFF_THERE.into());

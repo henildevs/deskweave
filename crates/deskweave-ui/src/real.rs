@@ -245,6 +245,7 @@ fn one() {
         until("a folder came in", move |d| received(d).len() == 2);
         let came = look(move |d| received(d).remove(0));
         assert_eq!(came.name, "from b");
+        assert!(came.icon == "folder" && came.text.starts_with("Folder, "));
         // This desktop cannot show it. Then the window says where it is, or that it is gone.
         tell("shows nothing", "");
         press(came.press.act, &came.press.of);

@@ -9,6 +9,8 @@
 - Weave has a new logo: a W with five bands woven through it. The icon in the panel or beside the clock is a W, too, and what is below it says how
   things are.
 - Installing looks nicer: on a Mac a ribbon leads from Weave to Applications, and software centres on Linux show pictures of Weave.
+- A picture that you copied on another computer is shown, small, below "Last copied". Before, only its size in pixels stood there.
+- A folder that came in is shown as one, with a folder sign and the word "Folder". It looked like a file.
 
 ## 0.1.1
 

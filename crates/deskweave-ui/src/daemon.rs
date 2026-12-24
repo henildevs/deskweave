@@ -3,8 +3,9 @@
 use deskweave_core::paths;
 #[cfg(windows)]
 use deskweave_core::pipe::Pipe as UnixStream;
-use deskweave_ui::words as w;
+use deskweave_ui::{picture, words as w};
 use serde_json::{Value, json};
+use slint::{Rgb8Pixel, SharedPixelBuffer};
 #[cfg(unix)]
 use std::ffi::CString;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -96,6 +97,19 @@ impl Line {
     }
 }
 
+/// `None`: it cannot be shown, something else was copied since `last`, or the daemon is older and knows no pictures.
+fn copied_picture(
+    mut line: Line,
+    last: &Value,
+    fit: (u32, u32),
+) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    let answer = line.ask("clipboard-picture", &json!({})).ok()?;
+    let bytes = answer["bytes"]
+        .as_u64()
+        .filter(|_| answer["last"] == *last)?;
+    picture::small(line.0.take(bytes), fit)
+}
+
 impl From<io::Error> for No {
     fn from(e: io::Error) -> Self {
         let why = match e.kind() {
@@ -172,6 +186,15 @@ pub fn look(command: &'static str, then: impl FnOnce(Answers) + Send + 'static) 
             then(fetch(line, &[command]));
         }
     });
+}
+
+/// Fetches the picture of which the daemon said `last`, and makes it as small as `fit`.
+pub fn see(
+    last: Value,
+    fit: (u32, u32),
+    then: impl FnOnce(SharedPixelBuffer<Rgb8Pixel>) + Send + 'static,
+) {
+    thread::spawn(move || copied_picture(short().ok()?, &last, fit).map(then));
 }
 
 /// Tells how things are, for as long as the window is open. Opening the window starts the daemon if
@@ -452,6 +475,43 @@ mod tests {
                 .map(|line| serde_json::from_str(&line).expect("JSON"))
                 .collect();
             assert!(asked.iter().map(|asked| &asked["cmd"]).eq(heard));
+        }
+    }
+
+    #[test]
+    fn a_picture_is_the_one_that_was_asked_for() {
+        // 1 by 1, white.
+        let mut png = Vec::new();
+        let mut writer = png::Encoder::new(&mut png, 1, 1)
+            .write_header()
+            .expect("a header");
+        writer.write_image_data(&[255]).expect("written");
+        writer.finish().expect("written");
+        let last = json!({ "kind": "image", "device": "a", "number": 2 });
+        let other = json!({ "kind": "image", "device": "a", "number": 1 });
+        let answer = |last: &Value, bytes: usize| json!({ "id": 1, "ok": true, "result": { "last": last, "bytes": bytes } });
+        let unknown = json!({ "id": 1, "ok": false, "error": { "code": "unknown_command" } });
+        for (answer, rest, is_seen) in [
+            (answer(&last, png.len()), &png[..], true),
+            (answer(&other, png.len()), &png[..], false),
+            (answer(&last, 0), &[][..], false),
+            // The daemon ended while it sent, or this belongs to something else.
+            (answer(&last, png.len()), &png[..40], false),
+            (answer(&last, 40), &png[..], false),
+            (unknown, &[][..], false),
+        ] {
+            let (here, mut there) = UnixStream::pair().expect("a pair");
+            here.set_read_timeout(Some(PATIENCE)).expect("set");
+            there
+                .write_all(format!("{answer}\n").as_bytes())
+                .expect("sent");
+            there.write_all(rest).expect("sent");
+            there.shutdown(std::net::Shutdown::Write).expect("ended");
+            let small = copied_picture(Line(BufReader::new(here)), &last, (9, 9));
+            assert_eq!(small.is_some(), is_seen, "{answer}");
+            let mut asked = String::new();
+            BufReader::new(there).read_line(&mut asked).expect("asked");
+            assert!(asked.contains("clipboard-picture"), "{asked}");
         }
     }
 

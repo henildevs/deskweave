@@ -56,6 +56,7 @@ export global Icons {
     pure public function of(word: string) -> string {
         if (word == "control") { return "M12 3a5.5 5.5 0 0 1 5.5 5.5v7a5.5 5.5 0 0 1-11 0v-7A5.5 5.5 0 0 1 12 3zM12 7v3.5"; }
         if (word == "clipboard") { return "M7.5 4.5h9a2.5 2.5 0 0 1 2.5 2.5v11.5a2.5 2.5 0 0 1-2.5 2.5h-9a2.5 2.5 0 0 1-2.5-2.5V7a2.5 2.5 0 0 1 2.5-2.5zM9 4.500V3.800a.8.8 0 0 1 .8-.8h4.400a.8.8 0 0 1 .8.8v2.400H9zM9 11.500h6M9 15.500h4"; }
+        if (word == "folder") { return folder; }
         if (word == "files") { return "M13.5 3h-6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8zM13.5 3v5h5"; }
         if (word == "drag") { return "M10 3.500H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h4M9 12h11M16 8l4 4l-4 4"; }
         if (word == "be-controlled") { return "M9 6L4 11l5 5M4 11h10a6 6 0 0 1 6 6v1"; }
@@ -380,10 +381,32 @@ component Field inherits Rectangle {
     }
 }
 
+// A small picture, one of its pixels on each of the screen. A narrow or a tiny one stands in a field of its own.
+component PictureView inherits HorizontalLayout {
+    in property <image> picture;
+    in property <Ink> ink;
+    alignment: start;
+    padding-top: 6px;
+    padding-bottom: 8px;
+    field := Rectangle {
+        width: Math.max(seen.width, 56px);
+        height: Math.max(seen.height, 40px);
+        border-radius: 6px;
+        clip: true;
+        background: root.ink.hover;
+        seen := Image {
+            source: root.picture;
+            width: root.picture.width * 1phx;
+            height: root.picture.height * 1phx;
+        }
+    }
+}
+
 component LineView inherits Rectangle {
     in property <Line> line;
     in property <Ink> ink;
     in property <bool> first;
+    in property <image> picture;
     // A row with one line is as high as one with two. A longer text makes it higher.
     min-height: Math.max(all.min-height, first ? 52px : 53px);
     if !first: Rectangle { y: 0; height: 1px; background: root.ink.line; }
@@ -403,6 +426,7 @@ component LineView inherits Rectangle {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
+            if root.picture.width > 0: PictureView { picture: root.picture; ink: root.ink; }
             name := Words { text: root.line.name; ink: root.ink.text; font-weight: 550; line-height-factor: 0.96; wrap: word-wrap; height: Math.min(self.preferred-height, 40px); low: self.preferred-height > self.height + 0.5px; }
             if root.line.kind == LineKind.name: chip := HorizontalLayout {
                 alignment: start;
@@ -464,13 +488,14 @@ component LineView inherits Rectangle {
 export component Lines inherits Rectangle {
     in property <[Line]> lines;
     in property <Ink> ink;
+    in property <image> picture;
     background: ink.card;
     border-radius: 12px;
     border-width: 1px;
     border-color: ink.line;
     VerticalLayout {
         padding: 1px;
-        for line[i] in root.lines: LineView { line: line; ink: root.ink; first: i == 0; }
+        for line[i] in root.lines: LineView { line: line; ink: root.ink; first: i == 0; picture: root.picture; }
     }
 }
 

@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use log::debug;
 use log::warn;
 use ring::digest;
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::changes::{self, Changes};
@@ -116,7 +117,12 @@ pub struct Change {
     pub text: Option<String>,
     pub image_png: Option<Vec<u8>>,
     pub concealed: bool,
+    /// Not new: it was read once more, see [`Backend::read_again`].
+    pub again: bool,
 }
+
+/// Who gets a picture that is read once more. Dropped, it says that there is none.
+pub type Asked = oneshot::Sender<Vec<u8>>;
 
 impl Change {
     pub fn empty() -> Self {
@@ -136,6 +142,8 @@ struct Current {
     device: Option<String>,
     at: i64,
     pixels: Option<[u8; 8]>,
+    /// Another one each time that a device sends something. Two pictures of one size can come in the same second.
+    number: u32,
 }
 
 const NOTHING: Current = Current {
@@ -143,6 +151,7 @@ const NOTHING: Current = Current {
     device: None,
     at: 0,
     pixels: None,
+    number: 0,
 };
 
 /// Pure clipboard sync state machine (no display or I/O).
@@ -166,6 +175,10 @@ pub struct Sync {
     /// Counts what was copied here and what came from a device, an image when it is offered.
     copies: u32,
     current: Current,
+    /// The picture of a device, for as long as the backend offers it. Only the backend keeps it.
+    picture: Weak<Vec<u8>>,
+    /// How often a device has sent something.
+    came: u32,
     /// Why the last image from or to a device did not arrive, for `deskweave clipboard`.
     pub notes: BTreeMap<String, String>,
     pub changes: Changes,
@@ -201,6 +214,8 @@ impl Sync {
             last_text_ms: 0,
             copies: 0,
             current: NOTHING,
+            picture: Weak::new(),
+            came: 0,
             notes: BTreeMap::new(),
             changes: Changes::default(),
         }
@@ -293,16 +308,19 @@ impl Sync {
             device: None,
             at: packet::now_secs(),
             pixels: change.image_png.as_deref().and_then(image_pixels),
+            number: self.came,
         });
     }
 
     /// The clipboard has this text or image of a device now.
     pub fn is_from(&mut self, device: String, text: Option<String>, png: Option<&[u8]>) {
+        self.came = self.came.wrapping_add(1);
         self.set_current(Current {
             kind: if text.is_some() { "text" } else { "image" },
             device: Some(device),
             at: packet::now_secs(),
             pixels: png.and_then(image_pixels),
+            number: self.came,
         });
         // Something else may have been copied while it waited.
         if let Some(text) = text {
@@ -328,6 +346,11 @@ impl Sync {
         Some(text.chars().take(MAX_SHOWN_CHARS).collect())
     }
 
+    /// Whether a picture of a device is what was copied last. `may`: as for a text.
+    fn has_picture_from_device(&self, may: impl FnOnce(&str) -> bool) -> bool {
+        self.current.kind == "image" && self.current.device.as_deref().is_some_and(may)
+    }
+
     pub fn current_json(&self) -> Value {
         let current = &self.current;
         let pixels = |at: usize| {
@@ -340,6 +363,7 @@ impl Sync {
             "at": (current.at != 0).then_some(current.at),
             "width": pixels(0),
             "height": pixels(4),
+            "number": current.number,
         })
     }
 
@@ -779,17 +803,42 @@ impl Backend {
         }
     }
 
-    pub fn set_image(&mut self, png: &[u8]) {
+    pub fn set_image(&mut self, png: &Rc<Vec<u8>>) {
         match self {
             #[cfg(target_os = "linux")]
-            Self::X11(b) => b.set_image(png),
+            Self::X11(b) => b.set_image(Rc::clone(png)),
             #[cfg(target_os = "linux")]
-            Self::Wayland(b) => b.set_image(png),
+            Self::Wayland(b) => b.set_image(Rc::clone(png)),
             #[cfg(target_os = "macos")]
             Self::Macos(b) => b.set_image(png),
             #[cfg(windows)]
             Self::Windows(b) => b.set_image(png),
             Self::None { .. } => {}
+        }
+    }
+
+    /// Reads what is there once more, because we do not keep the picture of a device ourselves. Whoever is given
+    /// back gets it with the next change.
+    pub fn read_again(&mut self, asked: Asked) -> Option<Asked> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(b) => b.read_again().then_some(asked),
+            // `ClipboardController::read_again` does not ask it.
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_) => None,
+            #[cfg(target_os = "macos")]
+            Self::Macos(b) => {
+                if let Some(png) = b.read_again() {
+                    let _ = asked.send(png);
+                }
+                None
+            }
+            #[cfg(windows)]
+            Self::Windows(b) => {
+                b.read_again();
+                Some(asked)
+            }
+            Self::None { .. } => None,
         }
     }
 

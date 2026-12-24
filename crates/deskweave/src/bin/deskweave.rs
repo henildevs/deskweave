@@ -795,6 +795,9 @@ fn files_done(t: &Value) -> String {
     let total = total.map_or(String::new(), |total| format!(" of {total}"));
     let (files_done, files) = (number("filesDone"), number("files"));
     let done = number("bytesDone");
+    if files == 1 && t["received"][0]["isFolder"] == true {
+        return format!("folder, {done}{total} bytes");
+    }
     format!("{files_done} of {files} files, {done}{total} bytes")
 }
 
@@ -821,7 +824,9 @@ fn print_transfer(t: &Value) {
         println!("     {}", for_terminal(error));
     }
     for file in t["received"].as_array().into_iter().flatten() {
-        let note = if file["sizeUnknown"] == true {
+        let note = if file["isFolder"] == true {
+            "  (folder)"
+        } else if file["sizeUnknown"] == true {
             "  (size unknown: it may be incomplete)"
         } else {
             ""

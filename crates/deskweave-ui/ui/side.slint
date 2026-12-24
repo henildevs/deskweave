@@ -83,7 +83,7 @@ export component PartView inherits VerticalLayout {
     if part.copied.length > 0: VerticalLayout {
         spacing: 8px;
         Words { text: Say.copied; ink: root.ink.text; font-weight: 650; }
-        Lines { lines: root.part.copied; ink: root.ink; }
+        Lines { lines: root.part.copied; picture: root.part.picture; ink: root.ink; }
     }
     if part.received.length > 0: VerticalLayout {
         spacing: 8px;

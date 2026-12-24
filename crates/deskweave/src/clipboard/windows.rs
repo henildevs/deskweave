@@ -48,6 +48,8 @@ use crate::windows_library::has_all;
 const LOOK: u32 = WM_APP;
 /// From the daemon: what still waits for the clipboard must not come any more.
 const FORGET: u32 = WM_APP + 1;
+/// From the daemon: the picture that is there, once more.
+const AGAIN: u32 = WM_APP + 2;
 /// Our only timer.
 const TIMER: usize = 1;
 /// The numbers of Windows for text, and for a bitmap with the newest header.
@@ -157,6 +159,11 @@ impl WindowsBackend {
     pub fn drop_waiting(&self) {
         self.shared.slot().take();
         self.shared.post(FORGET);
+    }
+
+    /// The next change is the picture that is there now, or that there is none that we know.
+    pub fn read_again(&self) {
+        self.shared.post(AGAIN);
     }
 
     /// In case Windows did not tell of a change.
@@ -307,6 +314,7 @@ unsafe extern "system" fn on_message(
     match (message, here) {
         (LOOK, Some(here)) => here.take(),
         (FORGET, Some(here)) => drop(here.to_write.take()),
+        (AGAIN, Some(here)) => here.read_again(),
         (WM_CLIPBOARDUPDATE, Some(here)) => here.has_news(),
         (WM_TIMER, Some(here)) => {
             // SAFETY: It is ours, and would come again and again.
@@ -490,6 +498,30 @@ impl Here {
         true
     }
 
+    /// Somebody wants to see it. If another program keeps the clipboard just now, there is nothing to see.
+    fn read_again(&self) {
+        // SAFETY: Nothing goes in.
+        let is_known =
+            self.is_ours() || unsafe { GetClipboardSequenceNumber() } == self.number.get();
+        let mut change = Change {
+            again: true,
+            ..Change::default()
+        };
+        if is_known && self.open() {
+            if has(self.formats.png) {
+                change.image_png = data(self.formats.png, self.shared.images.load(Relaxed));
+            }
+            // SAFETY: We have opened it, each time. The second time is for Windows' own copy, see `read`.
+            unsafe {
+                CloseClipboard();
+                if OpenClipboard(null_mut()) != 0 {
+                    CloseClipboard();
+                }
+            }
+        }
+        let _ = self.tell.send(change);
+    }
+
     /// The clipboard is open. Only copies, because everybody else waits. Whether it is a secret, and the first of
     /// what we can use. Who does not give one thing is asked for no other: each can take 30 s.
     fn copy(&self) -> (bool, Found) {
@@ -557,6 +589,7 @@ impl Found {
             text,
             image_png,
             concealed: false,
+            ..Change::default()
         }
     }
 }
