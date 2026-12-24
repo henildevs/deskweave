@@ -860,7 +860,7 @@ fn a_refused_release_is_made_up_for() {
     };
     let mut daemon = start_daemon();
     let mut driver = Driver::new(&daemon);
-    let _screen = Screen::open();
+    let screen = Screen::open();
     let is_free = || HELD.iter().all(|key| !is_down(*key));
     driver.enter_window();
     driver.holds(&HELD);
@@ -880,6 +880,18 @@ fn a_refused_release_is_made_up_for() {
     driver.key(SHIFT, false);
     driver.done();
     assert!(is_free());
+
+    // With AltGr, Windows presses a Ctrl, too.
+    screen.set_layout("00000407");
+    driver.key(ALT_GR, true);
+    driver.done();
+    assert!(is_down(VK_RMENU) && is_down(VK_LCONTROL));
+    let blocked = Blocked::new();
+    driver.key(ALT_GR, false);
+    driver.done();
+    assert!(is_down(VK_RMENU) && is_down(VK_LCONTROL));
+    drop(blocked);
+    wait_until("AltGr is let go", || all_down().is_empty());
 
     // The same if being driven is turned off meanwhile, and on again.
     let id = driver.peer.id.clone();
