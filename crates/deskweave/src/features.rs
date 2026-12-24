@@ -148,9 +148,7 @@ pub(crate) static FEATURES: &[Feature] = &[
     Feature {
         id: KVM_RECEIVE,
         section: "kvm",
-        // On Windows not yet in the program that people get: until plan 19g2 a person at this computer could not
-        // take the mouse back.
-        built: cfg!(all(feature = "kvm", any(not(windows), debug_assertions))),
+        built: cfg!(feature = "kvm"),
         global: false,
         needs: &[],
         incoming: KVM_DRIVE_TYPES,
