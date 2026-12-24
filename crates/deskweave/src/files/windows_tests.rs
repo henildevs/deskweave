@@ -573,28 +573,33 @@ fn files_that_are_only_in_the_cloud_are_sent() {
         ok(unsafe { cloud::CfCreatePlaceholders(folder.as_ptr(), &raw mut new, 1, 0, null_mut()) });
     };
     make("out", "sub", true);
-    // Many: what is wrong here fails only now and then.
-    for n in 10..30 {
-        make("out/sub", &n.to_string(), false);
+    // One after the other, and each one new: what is wrong here fails only then, and not every time.
+    for n in 10..60 {
+        let name = n.to_string();
+        make("out/sub", &name, false);
+        let (stream, content, _) = read_all(&mut t.walk()).expect("read");
+        assert_eq!(content, 300_000);
+        assert!(stream.iter().filter(|b| **b == b'c').count() == 300_000);
+        fs::remove_file(t.at("out/sub").join(name)).expect("remove");
     }
+    make("out/sub", "photo", false);
+    make("out", "other", false);
     t.write("out/here", b"1");
 
     let mut count = t.walk();
     while !count.count().expect("count") {}
     assert_eq!(
         (count.entries, count.bytes),
-        (22, 6_000_001),
+        (4, 600_001),
         "nothing is fetched for that"
     );
     let mut walk = t.walk();
     let (stream, content, _) = read_all(&mut walk).expect("read");
-    assert_eq!((content, walk.skipped), (6_000_001, 0));
+    assert_eq!((content, walk.skipped), (600_001, 0));
     let got = t.receive("got", stream).expect("receive");
     assert_eq!(list(&got), list(&t.at("out")));
-    for n in 10..30 {
-        let photo = fs::read(got.join("sub").join(n.to_string())).expect("read");
-        assert!(photo.len() == 300_000 && photo.iter().all(|b| *b == b'c'));
-    }
+    let photo = fs::read(got.join("sub/photo")).expect("read");
+    assert!(photo.len() == 300_000 && photo.iter().all(|b| *b == b'c'));
 
     // The program of the drive does not run: the folder does not arrive without this file, and it is named.
     make("out", "gone", false);
