@@ -477,12 +477,12 @@ impl Icon {
         };
         let fields = match (of, header.member()?.as_str(), fields) {
             (PROPERTIES, "GetAll", [Value::Str(interface)]) => {
-                let all = Body::All(self.properties(interface, path, None)?);
+                let all = Body::All(self.properties(interface, path)?);
                 return Some(reply.and_then(|r| r.build(&all)));
             }
             (PROPERTIES, "Get", [Value::Str(interface), Value::Str(name)]) => {
-                let all = self.properties(interface, path, Some(name.as_str()))?;
-                let (_, property) = all.into_iter().find(|p| p.0 == name.as_str())?;
+                let mut all = self.properties(interface, path)?.into_iter();
+                let (_, property) = all.find(|p| p.0 == name.as_str())?;
                 return Some(reply.and_then(|r| r.build(&Body::One(property))));
             }
             (ITEM, "Activate", _) => {
@@ -553,13 +553,7 @@ impl Icon {
         press(&self.items, *id)
     }
 
-    /// `only`: the one that is wanted, so that nothing is drawn for the others.
-    fn properties(
-        &self,
-        interface: &str,
-        path: &str,
-        only: Option<&str>,
-    ) -> Option<Vec<(&'static str, Property)>> {
+    fn properties(&self, interface: &str, path: &str) -> Option<Vec<(&'static str, Property)>> {
         let state = self.view.state();
         let menu = Value::ObjectPath(ObjectPath::from_static_str_unchecked(MENU_PATH));
         let no_picture = array(Picture::SIGNATURE, Vec::new());
@@ -586,7 +580,7 @@ impl Icon {
             .into_iter()
             .map(|(name, value)| (name, Property::Value(value)));
         let mut all: Vec<_> = all.collect();
-        if path == ITEM_PATH && only.is_none_or(|name| name == "IconPixmap") {
+        if path == ITEM_PATH {
             all.push(("IconPixmap", Property::Pixels(pictures(state))));
         }
         Some(all)

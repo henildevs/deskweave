@@ -57,6 +57,7 @@ fn the_icon_comes_with_each_panel_and_shows_how_things_are() {
 
     let about = panel.properties(ITEM_PATH, ITEM);
     assert_eq!(text(&about, "Id"), "deskweave");
+    assert!(about.contains_key("IconPixmap"));
     assert_eq!(text(&about, "Status"), "Active");
     let menu = about["Menu"].downcast_ref::<ObjectPath>();
     assert_eq!(menu.expect("a path").as_str(), MENU_PATH);
