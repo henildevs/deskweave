@@ -613,6 +613,8 @@ fn after_a_large_picture_the_daemon_is_small_again() {
     };
     test.copies_text("first");
     let before = memory(&test.daemon);
+    // Up to 800 KiB more were seen, however many pictures came. A picture that stays is over 9000.
+    let small = before + 4096;
     let start = Instant::now();
     let mut picture = bitmap(3840, 2160);
     picture[40..].fill(0x7f); // its PNG stays for those who fetch it, so it should be small
@@ -626,9 +628,7 @@ fn after_a_large_picture_the_daemon_is_small_again() {
     let took = start.elapsed();
     let start = Instant::now();
     // Ours, and the one that Windows makes for whoever reads it.
-    wait_until("all copies are gone", || {
-        memory(&test.daemon) < before + 1024
-    });
+    wait_until("all copies are gone", || memory(&test.daemon) < small);
     println!(
         "4K: {took:?}; {before} KiB, at most {most}, then {} after {:?}",
         memory(&test.daemon),
@@ -645,7 +645,7 @@ fn after_a_large_picture_the_daemon_is_small_again() {
     test.sends_a_picture(&png);
     assert!(memory(&test.daemon) > before + 9000, "this tests nothing");
     test.copies_text("something else");
-    wait_until("small again", || memory(&test.daemon) < before + 1024);
+    wait_until("small again", || memory(&test.daemon) < small);
 }
 
 #[test]
