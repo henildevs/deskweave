@@ -667,6 +667,7 @@ fn pair_request_lockout_after_five_rejections() {
     });
 }
 
+#[cfg(unix)] // the policy of Windows is no file
 #[test]
 fn a_locked_feature_is_not_advertised() {
     let tmp = DaemonGuard::new_temp();

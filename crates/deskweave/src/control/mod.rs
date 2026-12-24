@@ -18,7 +18,10 @@ use deskweave_core::ipc::{self, ErrorCode, Response};
 use log::debug;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::NamedPipeServer as UnixStream;
 use tokio::sync::Notify;
 
 use crate::app::{AppState, current_targets};
@@ -180,7 +183,10 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
 }
 
 pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: ShutdownSignal) {
+    #[cfg(unix)]
     let (read_half, mut write_half) = stream.into_split();
+    #[cfg(windows)]
+    let (read_half, mut write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
 
     loop {

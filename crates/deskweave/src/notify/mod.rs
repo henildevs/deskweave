@@ -752,6 +752,7 @@ impl Notifications {
             Some(false) if cfg!(target_os = "macos") => {
                 Some("there are none on a Mac yet, only this list")
             }
+            Some(false) if cfg!(windows) => Some("there are none on Windows yet, only this list"),
             Some(_) => self.problem,
         };
         json!({

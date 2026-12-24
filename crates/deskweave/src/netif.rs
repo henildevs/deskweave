@@ -1,7 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/lanaddrs.js, linux/discovery.js
 
-use std::net::Ipv4Addr;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+
+/// Waits for connections on this port, or on any free one with 0.
+#[cfg(not(windows))]
+pub fn listen(port: u16) -> io::Result<TcpListener> {
+    TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))
+}
+
+/// On Windows another program could take over the port, if this one does not say no.
+#[cfg(windows)]
+pub fn listen(port: u16) -> io::Result<TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_exclusive_address(true)?;
+    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
+    socket.listen(128)?;
+    Ok(socket.into())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Adapter {

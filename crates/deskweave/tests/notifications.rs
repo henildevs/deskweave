@@ -6,6 +6,7 @@
 
 mod common;
 
+#[cfg(unix)]
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
@@ -218,6 +219,8 @@ fn a_notification_is_listed_until_it_is_gone_on_the_phone() {
     let (pop_ups, list) = list.split_once("\n1    ").expect("a number");
     let reason = if cfg!(target_os = "macos") {
         "there are none on a Mac yet, only this list"
+    } else if cfg!(windows) {
+        "there are none on Windows yet, only this list"
     } else {
         "there is no session bus"
     };
@@ -281,6 +284,7 @@ fn nothing_is_taken_until_it_is_allowed_and_deny_forgets_all() {
     );
 }
 
+#[cfg(unix)] // the policy of Windows is no file
 #[test]
 fn the_administrator_can_lock_it_off() {
     let tmp = DaemonGuard::new_temp();

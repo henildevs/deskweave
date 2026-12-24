@@ -20,6 +20,7 @@ const ALLOWED: &[&str] = &[
     "if-addrs",
     "simple-dns",
     "libc",
+    "windows-sys",
     "x11rb",
     "wayland-client",
     "wayland-protocols",

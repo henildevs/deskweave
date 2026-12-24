@@ -1,17 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::io;
 use std::net::Ipv4Addr;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
+#[cfg(unix)]
 use tokio::io::unix::AsyncFd;
 
 use crate::netif::{self, Adapter};
 
+#[cfg(windows)]
+#[path = "windows_netwatch.rs"]
+mod windows;
+#[cfg(windows)]
+use windows::{open_changes, wait_and_drain};
+
 pub const DEBOUNCE_DURATION: Duration = Duration::from_secs(2);
+#[cfg(unix)]
 const READ_BUF_LEN: usize = 8192;
 
 /// Pure debounce state: waits until `delay` elapses with no new event.
@@ -131,7 +141,7 @@ fn open_route_socket() -> io::Result<OwnedFd> {
     Ok(owned)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn open_route_socket() -> io::Result<OwnedFd> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -139,6 +149,16 @@ fn open_route_socket() -> io::Result<OwnedFd> {
     ))
 }
 
+#[cfg(unix)]
+fn open_changes() -> io::Result<AsyncFd<OwnedFd>> {
+    let fd = open_route_socket()?;
+    // SAFETY: `fd` is an OwnedFd whose descriptor stays valid and exclusively owned by `AsyncFd`
+    // for its entire lifetime.
+    unsafe { AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE) }
+        .map_err(Into::into)
+}
+
+#[cfg(unix)]
 async fn wait_and_drain(async_fd: &AsyncFd<OwnedFd>) -> io::Result<()> {
     let mut buf = [0u8; READ_BUF_LEN];
     loop {
@@ -189,30 +209,20 @@ where
     F: FnMut(Vec<Adapter>) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let fd = match open_route_socket() {
-        Ok(fd) => fd,
+    let changes = match open_changes() {
+        Ok(changes) => changes,
         Err(e) => {
             warn!("network change detection disabled: {e}");
             return;
         }
     };
-    // SAFETY: `fd` is an OwnedFd whose descriptor stays valid and exclusively owned by `AsyncFd`
-    // for its entire lifetime.
-    let async_fd =
-        match unsafe { AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE) } {
-            Ok(a) => a,
-            Err(e) => {
-                warn!("network change detection disabled: {e}");
-                return;
-            }
-        };
 
     let mut debounce = Debounce::new(DEBOUNCE_DURATION);
 
     loop {
         match debounce.next_deadline() {
             None => {
-                if let Err(e) = wait_and_drain(&async_fd).await {
+                if let Err(e) = wait_and_drain(&changes).await {
                     warn!("network change watcher stopped: {e}");
                     return;
                 }
@@ -221,7 +231,7 @@ where
             }
             Some(deadline) => {
                 tokio::select! {
-                    res = wait_and_drain(&async_fd) => {
+                    res = wait_and_drain(&changes) => {
                         if let Err(e) = res {
                             warn!("network change watcher stopped: {e}");
                             return;
