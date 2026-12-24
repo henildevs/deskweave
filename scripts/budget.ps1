@@ -17,6 +17,7 @@ try {
     }
     if ($LASTEXITCODE) { throw 'the daemon does not answer' }
     Start-Sleep 10
+    # Windows counts this time in ticks of 16 ms: wake-ups shorter than that can be missed.
     $process.Refresh()
     $before = $process.TotalProcessorTime.TotalMilliseconds
     Start-Sleep 30

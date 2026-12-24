@@ -37,7 +37,7 @@ JOBS = {
     "windows-tests": [""],
 }
 ALL = set(JOBS)
-WINDOWS = {"windows", "windows-tests"}  # `all-checks` does not need them yet
+WINDOWS = {"windows", "windows-tests"}
 DAEMON = ALL - {"window", "mac-image", "gnome"}  # they need only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
@@ -241,9 +241,11 @@ def self_test():
         if len(ends) > 1:
             systems = re.search(r"^        (?:os|target): \[(.*)\]", jobs[job], re.M)[1].split(", ")
             assert ["-" + system for system in systems] == ends, job
-    assert set(re.search(r"needs: \[(.*)\]", jobs["all-checks"])[1].split(", ")) == ALL - WINDOWS | {"plan", "deny"}
+    assert set(re.search(r"needs: \[(.*)\]", jobs["all-checks"])[1].split(", ")) == ALL | {"plan", "deny"}
     # A feature that comes to Windows must also start the Windows jobs.
     on_windows = re.search(r"^  WINDOWS_FEATURES: (.*)$", workflow, re.M)[1].split(",")
+    assert {"mdns", "notifications", "icon"} <= set(on_windows)
+    assert "scripts/budget.ps1" in jobs["windows"] and "scripts/windows-tests.ps1" in jobs["windows-tests"]
     for feature in ("clipboard", "files", "kvm"):
         for path in (f"crates/deskweave/src/{feature}/mod.rs", f"crates/deskweave/tests/{feature}.rs"):
             assert jobs_of(path).isdisjoint(WINDOWS) != (feature in on_windows), path

@@ -559,7 +559,7 @@ jobs:
         env:
           DESKWEAVE_TEST_CLIPBOARD: "macos"
 
-  # Windows, with what is built there so far. `all-checks` does not wait for these two: GitHub's settings name them.
+  # Windows, with what is built there so far.
   windows:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['windows']
@@ -770,10 +770,10 @@ jobs:
           path: rust-toolchain.toml
           key: ${{ fromJSON(needs.plan.outputs.todo)['android'] }}
 
-  # `main` must require this check: `plan`, `features`, `minimal` and `window` count only through it. A new job
-  # goes into this list, and into scripts/ci_plan.py.
+  # `main` must require this check: `plan`, `features`, `minimal`, `window` and the two for Windows count only
+  # through it. A new job goes into this list, and into scripts/ci_plan.py.
   all-checks:
-    needs: [plan, deny, lint, features, minimal, window, linux, linux-tests, macos-intel, mac-image, macos-tests, gnome, interop, android]
+    needs: [plan, deny, lint, features, minimal, window, linux, linux-tests, macos-intel, mac-image, macos-tests, gnome, interop, android, windows, windows-tests]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
