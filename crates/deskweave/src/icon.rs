@@ -11,7 +11,6 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use log::info;
 use zbus::Message;
 use zbus::export::serde::{Serialize, Serializer};
 use zbus::message::{Builder, Flags, Type};
@@ -22,6 +21,9 @@ use zbus::zvariant::{
 
 use crate::changes::Changes;
 use crate::dbus::{self, BUS_NAME, NO_BUS, Problem, TIMEOUT, to_bus};
+use crate::icon_view::{
+    BETWEEN_POP_UPS, Item, PAUSE, Press, Request, State, TIME_TO_LEAVE, View, draw, press,
+};
 
 const ITEM: &str = "org.kde.StatusNotifierItem";
 /// Where every panel looks for it.
@@ -43,37 +45,8 @@ const RULES: [&str; 3] = [
     "type='signal',sender='org.freedesktop.Notifications',\
      interface='org.freedesktop.Notifications'",
 ];
-/// Many changes at once are one new look.
-const PAUSE: Duration = Duration::from_millis(250);
-const MAX_STOPS: usize = 8;
-/// After a failure.
-const AGAIN: Duration = Duration::from_secs(30);
-/// For a desktop that is slow to say the number of a pop-up. Else it takes no time.
-pub const TIME_TO_LEAVE: Duration = Duration::from_millis(1500);
 /// What a panel sends is far smaller. A larger one would need a hundred times its size to read.
 const MAX_BODY: u32 = 16 * 1024;
-/// So that nobody in the network can fill the screen. For each of the two kinds.
-const BETWEEN_POP_UPS: Duration = Duration::from_secs(10);
-
-/// What there is to see.
-#[derive(Default)]
-pub struct View {
-    pub paused: bool,
-    /// The names of the paired devices that are here.
-    pub connected: Vec<String>,
-    /// "home", or with the name of the other device "driving" or "driven".
-    pub pointer: (&'static str, String),
-    /// The number of each transfer, the name of the device, and whether it comes from there.
-    pub moving: Vec<(u64, String, bool)>,
-    /// Whether there is a window to open.
-    pub window: bool,
-    /// Those who want to connect now.
-    pub requests: Vec<Request>,
-    /// About dragged files.
-    pub note: Option<Note>,
-    /// When there will be something else to see, if nothing changes before.
-    pub again: Option<Instant>,
-}
 
 /// What a pop-up says about dragged files.
 pub struct Note {
@@ -98,194 +71,10 @@ pub enum Stage {
     End,
 }
 
-pub struct Request {
-    /// The ID of the device and the code: another request has another code.
-    pub key: (String, String),
-    pub name: String,
-    pub is_phone: bool,
-}
-
-/// What the user wants.
-#[derive(Debug, PartialEq)]
-pub enum Press {
-    GoHome,
-    Stop(u64),
-    Pause(bool),
-    Open,
-    Quit,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum State {
-    #[default]
-    Nobody,
-    Connected,
-    /// The pointer is on the other one.
-    Away,
-    /// The other one uses this computer.
-    Used,
-    Moving,
-    Off,
-}
-
-impl View {
-    fn state(&self) -> State {
-        match self.pointer.0 {
-            _ if self.paused => State::Off,
-            "driving" => State::Away,
-            "driven" => State::Used,
-            _ if !self.moving.is_empty() => State::Moving,
-            _ if !self.connected.is_empty() => State::Connected,
-            _ => State::Nobody,
-        }
-    }
-
-    fn menu(&self) -> Vec<Item> {
-        let device = &self.pointer.1;
-        let how = match self.state() {
-            State::Off => "Turned off for now".to_owned(),
-            State::Away => format!("The pointer is on {device}"),
-            State::Used => format!("{device} uses this computer"),
-            _ if self.connected.is_empty() => "Nobody is here".to_owned(),
-            _ => format!("Connected: {}", self.connected.join(", ")),
-        };
-        let mut items = vec![Item::text(HOW, how)];
-        if self.state() == State::Away {
-            items.push(Item::button(GO_HOME, "Bring the pointer back"));
-        }
-        if !self.moving.is_empty() {
-            items.push(Item::line(LINE));
-        }
-        for (transfer, device, comes) in self.moving.iter().take(MAX_STOPS) {
-            // Its own number, so that a click on an old menu never stops another one.
-            if let Ok(id) = i32::try_from(transfer + FIRST_STOP) {
-                let what = if *comes {
-                    "receiving from"
-                } else {
-                    "sending to"
-                };
-                items.push(Item::button(id, &format!("Stop {what} {device}")));
-            }
-        }
-        items.push(Item::line(LINE + 1));
-        items.push(if self.paused {
-            Item::button(GO_ON, "Turn on again")
-        } else {
-            Item::button(PAUSE_ALL, "Turn off for now")
-        });
-        if self.window {
-            items.push(Item::button(OPEN, concat!("Open ", name!())));
-        }
-        let quit = "Quit (this computer cannot be reached then)";
-        items.push(Item::button(QUIT, quit));
-        items
-    }
-}
-
-const HOW: i32 = 1;
-const GO_HOME: i32 = 2;
-/// Two numbers, so that a click on an old menu never does the opposite.
-const PAUSE_ALL: i32 = 3;
-const GO_ON: i32 = 8;
-const OPEN: i32 = 4;
-const QUIT: i32 = 5;
-const LINE: i32 = 6;
-const FIRST_STOP: u64 = 100;
-
-#[derive(Debug, PartialEq)]
-struct Item {
-    id: i32,
-    /// Empty: a line between two parts.
-    label: String,
-    enabled: bool,
-}
-
-impl Item {
-    /// One `_` would mark the next letter as a shortcut.
-    fn text(id: i32, label: String) -> Self {
-        Self {
-            id,
-            label: label.replace('_', "__"),
-            enabled: false,
-        }
-    }
-
-    fn button(id: i32, label: &str) -> Self {
-        let text = Self::text(id, label.to_owned());
-        Self {
-            enabled: true,
-            ..text
-        }
-    }
-
-    fn line(id: i32) -> Self {
-        Self::text(id, String::new())
-    }
-
-    fn properties(&self) -> Entries {
-        if self.label.is_empty() {
-            return vec![("type", "separator".into())];
-        }
-        let label = self.label.clone().into();
-        vec![("label", label), ("enabled", self.enabled.into())]
-    }
-}
-
 type Entries = Vec<(&'static str, Value<'static>)>;
 
-/// Shows the icon while it is on, until the daemon stops. `view`: `None` while it is off. `shown`
-/// hears whether there is a panel for it, often without a change. `wait`: for tests, in place of the
-/// two long times.
-pub async fn run(
-    changes: &Changes,
-    view: impl Fn() -> Option<View>,
-    press: impl Fn(Press),
-    stops: impl Fn() -> bool,
-    shown: impl Fn(bool),
-    wait: Option<Duration>,
-) {
-    let view = || if stops() { None } else { view() };
-    let mut changed = changes.subscribe();
-    let mut is_first = true;
-    loop {
-        while view().is_none() {
-            is_first = true;
-            if stops() {
-                return;
-            }
-            let _ = changed.changed().await;
-        }
-        if let Err(problem) = show(changes, &view, &press, &shown, wait, &mut is_first).await {
-            if is_first {
-                info!("no icon in the panel: {problem}");
-            }
-            shown(false);
-            // Once by itself, because the desktop can start after us. Then only when something
-            // changes: a daemon at rest does not wake up.
-            let mut later = changes.subscribe();
-            let again = async {
-                tokio::time::sleep(wait.unwrap_or(AGAIN)).await;
-                if !is_first {
-                    let _ = later.changed().await;
-                }
-            };
-            let off = async {
-                while view().is_some() {
-                    let _ = changed.changed().await;
-                    tokio::time::sleep(PAUSE).await;
-                }
-            };
-            tokio::select! {
-                () = again => {}
-                () = off => {}
-            }
-            is_first = false;
-        }
-    }
-}
-
 /// Until it is turned off.
-async fn show(
+pub async fn show(
     changes: &Changes,
     view: &impl Fn() -> Option<View>,
     press: &impl Fn(Press),
@@ -703,7 +492,7 @@ impl Icon {
         // 0 is the menu itself.
         let item = |id: i32| match id {
             0 => Some(vec![("children-display", "submenu".into())]),
-            _ => (self.items.iter().find(|item| item.id == id)).map(Item::properties),
+            _ => (self.items.iter().find(|item| item.id == id)).map(properties),
         };
         let fields = match (of, header.member()?.as_str(), fields) {
             (PROPERTIES, "GetAll", [Value::Str(interface)]) => {
@@ -721,7 +510,7 @@ impl Icon {
             }
             (ITEM, "SecondaryActivate" | "ContextMenu" | "Scroll", _) => Vec::new(),
             (MENU, "GetLayout", [Value::I32(parent), ..]) => {
-                let child = |i: &Item| layout(i.id, i.properties(), Vec::new());
+                let child = |i: &Item| layout(i.id, properties(i), Vec::new());
                 let children = self.items.iter().filter(|_| *parent == 0).map(child);
                 let layout = layout(*parent, item(*parent)?, children.collect());
                 vec![self.revision.into(), layout]
@@ -777,18 +566,10 @@ impl Icon {
         let [Value::I32(id), Value::Str(event), ..] = event else {
             return None;
         };
-        let item = self.items.iter().find(|item| item.id == *id)?;
-        if event != "clicked" || !item.enabled {
+        if event != "clicked" {
             return None;
         }
-        Some(match *id {
-            GO_HOME => Press::GoHome,
-            PAUSE_ALL => Press::Pause(true),
-            GO_ON => Press::Pause(false),
-            OPEN => Press::Open,
-            QUIT => Press::Quit,
-            stop => Press::Stop(u64::try_from(stop).ok()? - FIRST_STOP),
-        })
+        press(&self.items, *id)
     }
 
     fn properties(&self, interface: &str, path: &str) -> Option<Vec<(&'static str, Property)>> {
@@ -823,6 +604,15 @@ impl Icon {
         }
         Some(all)
     }
+}
+
+/// Of one entry of the menu.
+fn properties(item: &Item) -> Entries {
+    if item.label.is_empty() {
+        return vec![("type", "separator".into())];
+    }
+    let label = item.label.clone().into();
+    vec![("label", label), ("enabled", item.enabled.into())]
 }
 
 fn uri(path: &Path) -> String {
@@ -942,90 +732,20 @@ impl zvariant::DynamicType for Body {
     }
 }
 
-impl State {
-    /// Some panels read markup here, so it has no name in it.
-    fn hint(self) -> &'static str {
-        match self {
-            Self::Nobody => "Nobody is here",
-            Self::Connected => "Connected",
-            Self::Away => "The pointer is on another computer",
-            Self::Used => "Another computer uses this one",
-            Self::Moving => "Something is on its way",
-            Self::Off => "Turned off for now",
-        }
-    }
-}
-
 /// Width, height, and the pixels: alpha, red, green and blue.
 type Picture = (i32, i32, Vec<u8>);
 
-/// The pictures are drawn on so many fields in each direction.
-const SIDE: usize = 22;
 /// Seen as well on a white panel as on a black one. The state is told by the shape alone.
 const GREY: [u8; 4] = [0xff, 0x80, 0x84, 0x88];
 
 fn pictures(state: State) -> Vec<Picture> {
-    let fields = draw(state);
-    let picture = |zoom: usize| {
-        let side = SIDE * zoom;
-        let field = |at: usize| fields[at / side / zoom][at % side / zoom];
-        let pixel = |at| if field(at) { GREY } else { [0; 4] };
+    let picture = |side: usize| {
         let size = i32::try_from(side).unwrap_or_default();
-        (size, size, (0..side * side).flat_map(pixel).collect())
+        let pixel = |on| if on { GREY } else { [0; 4] };
+        let pixels = draw(state, side).into_iter().flat_map(pixel);
+        (size, size, pixels.collect())
     };
-    vec![picture(1), picture(2)]
-}
-
-/// Two small computers, this one on the left. The one with the pointer is filled, and below them is
-/// what goes on between them.
-fn draw(state: State) -> [[bool; SIDE]; SIDE] {
-    let mut fields = [[false; SIDE]; SIDE];
-    let mut fill = |left: usize, top: usize, width: usize, height: usize, on: bool| {
-        for row in &mut fields[top..top + height] {
-            row[left..left + width].fill(on);
-        }
-    };
-    let filled = match state {
-        State::Nobody | State::Used => [true, false],
-        State::Connected | State::Moving => [true, true],
-        State::Away => [false, true],
-        State::Off => [false, false],
-    };
-    for (left, filled) in [0, 12].into_iter().zip(filled) {
-        fill(left, 1, 10, 8, true);
-        fill(left + 1, 2, 8, 6, filled);
-        fill(left + 4, 9, 2, 2, true);
-        fill(left + 2, 11, 6, 1, true);
-    }
-    match state {
-        State::Nobody => {}
-        // A cable.
-        State::Connected => {
-            fill(4, 14, 2, 5, true);
-            fill(16, 14, 2, 5, true);
-            fill(4, 17, 14, 2, true);
-        }
-        State::Away | State::Used => {
-            fill(4, 17, 14, 2, true);
-            for i in 0..4 {
-                let left = if state == State::Away { 17 - i } else { 4 + i };
-                fill(left, 17 - i, 1, 2 + 2 * i, true);
-            }
-        }
-        State::Moving => {
-            for left in [4, 10, 16] {
-                fill(left, 17, 2, 2, true);
-            }
-        }
-        // Crossed out.
-        State::Off => {
-            for i in 0..7 {
-                fill(7 + i, 14 + i, 2, 1, true);
-                fill(13 - i, 14 + i, 2, 1, true);
-            }
-        }
-    }
-    fields
+    [22, 44].map(picture).into()
 }
 
 #[cfg(test)]
@@ -1033,13 +753,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_state_has_a_picture_of_its_own() {
-        use State::{Away, Connected, Moving, Nobody, Off, Used};
-        let all = [Nobody, Connected, Away, Used, Moving, Off].map(draw);
-        for (i, picture) in all.iter().enumerate() {
-            assert!(!all[..i].contains(picture), "picture {i}");
-        }
-        let [small, large] = &pictures(Nobody)[..] else {
+    fn a_panel_gets_two_sizes() {
+        let [small, large] = &pictures(State::Nobody)[..] else {
             panic!("two sizes");
         };
         assert_eq!((small.0, small.1, small.2.len()), (22, 22, 22 * 22 * 4));
@@ -1047,69 +762,6 @@ mod tests {
         let (clear, grey) = ([0; 4], [0xff, 0x80, 0x84, 0x88]);
         assert_eq!((&small.2[..4], &small.2[88..92]), (&clear[..], &grey[..]));
         assert_eq!((&large.2[..4], &large.2[352..356]), (&clear[..], &grey[..]));
-    }
-
-    fn labels(view: &View) -> Vec<String> {
-        let items = view.menu().into_iter();
-        let items = items.filter(|item| !item.label.is_empty());
-        items.map(|item| item.label).collect()
-    }
-
-    const QUIT_TEXT: &str = "Quit (this computer cannot be reached then)";
-
-    /// From traymenu.js: only what is possible now is in the menu.
-    #[test]
-    fn the_menu_has_only_what_can_be_done_now() {
-        let mut view = View::default();
-        assert_eq!(view.state(), State::Nobody);
-        assert_eq!(
-            labels(&view),
-            ["Nobody is here", "Turn off for now", QUIT_TEXT]
-        );
-
-        view.window = true;
-        view.connected = vec!["Desk".to_owned(), "my_phone".to_owned()];
-        assert_eq!(view.state(), State::Connected);
-        let how = "Connected: Desk, my__phone";
-        let end = ["Turn off for now", "Open Weave", QUIT_TEXT];
-        assert_eq!(labels(&view), [&[how], &end[..]].concat());
-
-        view.moving = vec![
-            (3, "my_phone".to_owned(), true),
-            (4, "Desk".to_owned(), false),
-        ];
-        assert_eq!(view.state(), State::Moving);
-        let stops = ["Stop receiving from my__phone", "Stop sending to Desk"];
-        assert_eq!(labels(&view), [&[how], &stops[..], &end[..]].concat());
-
-        view.pointer = ("driven", "Desk".to_owned());
-        assert_eq!(view.state(), State::Used);
-        assert_eq!(labels(&view)[0], "Desk uses this computer");
-
-        view.pointer = ("driving", "Desk".to_owned());
-        assert_eq!(view.state(), State::Away);
-        let home = ["The pointer is on Desk", "Bring the pointer back"];
-        assert_eq!(labels(&view), [&home[..], &stops[..], &end[..]].concat());
-
-        view.paused = true;
-        assert_eq!(view.state(), State::Off);
-        let labels = labels(&view);
-        assert_eq!(labels[0], "Turned off for now");
-        assert!(labels.contains(&"Turn on again".to_owned()), "{labels:?}");
-    }
-
-    #[test]
-    fn many_transfers_do_not_fill_the_screen() {
-        let moving = (1..=1000).map(|id| (id, "Desk".to_owned(), true));
-        let view = View {
-            moving: moving.collect(),
-            ..View::default()
-        };
-        assert_eq!(labels(&view).len(), MAX_STOPS + 3);
-        let mut ids: Vec<i32> = view.menu().iter().map(|item| item.id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), view.menu().len());
     }
 
     #[test]

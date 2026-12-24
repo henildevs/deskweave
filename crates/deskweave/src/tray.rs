@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 
 use crate::app::{AppState, set_paused};
 use crate::pairing::PairState;
-use crate::{changes, features, icon};
+use crate::{changes, features, icon_view as icon};
 
 #[derive(Default)]
 pub struct Tray {

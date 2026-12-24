@@ -163,11 +163,15 @@ fn only_a_click_on_what_is_offered_counts() {
         (99, "clicked", Value::from(0), 0u32),
         (quit, "clicked", Value::from(0), 0u32),
     ];
+    let begin = Instant::now();
     let unknown = panel.call(MENU_PATH, MENU, "EventGroup", &events);
     let unknown: Vec<i32> = unknown.expect("it").body().deserialize().expect("numbers");
     assert_eq!(unknown, [99]);
     wait_until("it stops", || !daemon.socket_path().exists());
     assert!(daemon.stop().success());
+    // It does not wait for an icon that has not heard of the end.
+    let took = begin.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
 #[test]

@@ -23,6 +23,8 @@ pub mod files;
 pub mod fsutil;
 #[cfg(all(target_os = "linux", feature = "icon"))]
 mod icon;
+#[cfg(all(target_os = "linux", feature = "icon"))]
+mod icon_view;
 pub mod identity;
 #[cfg(feature = "kvm")]
 pub mod kvm;
