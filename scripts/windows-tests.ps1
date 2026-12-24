@@ -30,7 +30,9 @@ $ordinary = @'
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ((whoami /groups) -match 'S-1-5-32-544') { throw 'this is an administrator' }
-$env:LOCALAPPDATA = 'C:\Users\other\AppData\Local' # the variables are still those of the first user
+# The variables are still those of the first user.
+$env:USERPROFILE = 'C:\Users\other'
+$env:LOCALAPPDATA = "$env:USERPROFILE\AppData\Local"
 $env:DESKWEAVE_TCP_PORT = $env:DESKWEAVE_UDP_PORT = '0'
 if (Test-Path "$env:LOCALAPPDATA\deskweave") { throw 'the folder is there already' }
 foreach ($mdns in 'on', 'off') {
@@ -42,6 +44,15 @@ foreach ($mdns in 'on', 'off') {
     }
     $status
     if (!($status -match "mdns $mdns$")) { throw "mdns is not $mdns" }
+    # Received files go to Downloads, also when the user has moved that.
+    $downloads = "$env:USERPROFILE\Downloads"
+    if ($mdns -eq 'off') {
+        $downloads = 'C:\weave-test\moved'
+        $known = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+        Set-ItemProperty $known '{374DE290-123F-4565-9164-39C4925E467B}' $downloads
+    }
+    $files = ./deskweave.exe files
+    if ($files -notcontains "folder:  $downloads") { throw "not in ${downloads}: $files" }
     if ($mdns -eq 'on') { ./deskweave.exe feature off mdns }
     ./deskweave.exe stop
     if (!$daemon.WaitForExit(5000) -or $daemon.ExitCode) { throw 'it does not end as it should' }
@@ -54,7 +65,7 @@ icacls $folder /grant 'other:(OI)(CI)F'
 Copy-Item target/debug/deskweave.exe, target/debug/deskweaved.exe $folder
 Set-Content "$folder\ordinary.ps1" $ordinary
 $login = [pscredential]::new('other', (ConvertTo-SecureString $password -AsPlainText -Force))
-$run = '-NoProfile', '-Command', "& $folder\ordinary.ps1 *> $folder\said"
+$run = '-NoProfile', '-Command', "try { & $folder\ordinary.ps1 *> $folder\said } catch { `$_ >> $folder\said }"
 $user = Start-Process pwsh $run -Credential $login -LoadUserProfile -WorkingDirectory $folder -PassThru -WindowStyle Hidden
 $ended = $user.WaitForExit(120000)
 $said = Get-Content "$folder\said"

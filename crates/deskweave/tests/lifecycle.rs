@@ -380,7 +380,8 @@ fn damaged_settings_are_told_and_stay() {
         if !cfg!(feature = "files") {
             return;
         }
-        let change = daemon.run_cli(&["files", "folder", "/tmp"]);
+        let folder = daemon._tmp.path().to_str().expect("UTF-8");
+        let change = daemon.run_cli(&["files", "folder", folder]);
         let text = String::from_utf8_lossy(&change.stderr);
         assert!(!change.status.success(), "{change:?}");
         assert!(text.contains("then start Weave again"), "{text}");

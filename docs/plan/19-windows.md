@@ -69,7 +69,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19c** The window | it opens, pairs and changes settings | `deskweave-ui/src/{daemon,chooser,drag,main,words}.rs`, `build.rs`, a manifest | pipe as in 19a, `IFileOpenDialog`, `SHOpenFolderAndSelectItems` | 450 | window 5.7 MB (R6) |
 | **19d** Icon, pop-ups, login | closing the window leaves an icon; it starts at login; logging out ends it cleanly | `windows_thread.rs`, `windows_icon.rs`, `login.rs`, `icon.rs` (its `View` is shared), `features.rs` | `Shell_NotifyIconW`, a hidden window, `RegSetValueExW`, `WM_ENDSESSION` | 550 | 40 KB |
 | **19e** Clipboard | text and pictures both ways, secrets left out | `clipboard/{mod,windows}.rs` | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550 | 150 KB |
-| **19f1** Files | send and receive single files | `files/{disk,name}.rs`, `files/dir_windows.rs` begun | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
+| **19f1** Files | send and receive single files | `files/{disk,name,windows}.rs` | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
 | **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{dir_windows,folder,disk}.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 150 KB |
 | **19g** Being driven | a Linux computer moves, clicks and types here | `kvm/{mod,windows,windows_keys,windows_watch}.rs` | `SendInput`, `EnumDisplayMonitors`, raw input, `GetTokenInformation`, `SetWinEventHook`, `WTSRegisterSessionNotification` | 550 | 40 KB |
 | **19h1** Driving, the rules | the pure part decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 500 | 20 KB |
@@ -248,6 +248,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | Daemon without features | 2.03 MB (R6) | 2.4 MB |
 | with `mdns` | 2.15 MB; ready in 28 to 59 ms; private 1.2 MB, 7.3 MB with shared pages; 1 thread; 0 ms (R5) | private 2 MB, 10 MB with shared pages, 35 ms: Windows counts in steps of 15.6 ms, so this is two of them |
 | the core as it is built (19a), with `mdns`, `notifications`, `icon` | 1.97 MB; private 1.4 to 1.5 MB, 8.1 to 8.6 MB with shared pages after a minute; 0 ms | |
+| the same with `files` for single files (19f1) | 2.14 MB; private 1.4 to 1.5 MB, 8.4 MB with shared pages; 0 ms | |
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6) | 0.6 MB |

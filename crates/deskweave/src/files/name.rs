@@ -30,7 +30,22 @@ pub fn clean_name(raw: &str, may_hide: bool) -> String {
         name = format!("{}{extension}", &stem[..stem.floor_char_boundary(room)]);
     }
     let name = name.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    // Last, because what was cut away before can leave such a name.
+    if cfg!(windows) && is_device(name) {
+        return format!("_{name}");
+    }
     if name.is_empty() { "file" } else { name }.to_owned()
+}
+
+/// Names that belong to Windows itself, in every folder and with every ending: what is written to `NUL.txt` is
+/// gone, and `COM1` is a plug. Three raised digits count as digits.
+fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let stem = stem.to_ascii_uppercase();
+    let port = stem.strip_prefix("COM").or(stem.strip_prefix("LPT"));
+    let number =
+        port.and_then(|number| number.strip_suffix(|c| "123456789\u{b9}\u{b2}\u{b3}".contains(c)));
+    number == Some("") || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&&*stem)
 }
 
 /// Characters that hide text, turn it around or break the line: `Report<U+202E>fdp.exe` looks like
@@ -108,6 +123,40 @@ mod tests {
             let parts: Vec<_> = Path::new(&got).components().collect();
             assert!(matches!(parts[..], [Component::Normal(_)]), "{raw:?}");
         }
+    }
+
+    #[test]
+    fn names_that_belong_to_windows() {
+        for device in [
+            "CON",
+            "nul",
+            "Aux.txt",
+            "PRN.a.b",
+            "COM1",
+            "com9.x",
+            "LPT3",
+            "COM\u{b9}",
+            "lpt\u{b2}.x",
+            "NUL .txt",
+            "conin$",
+            "CONOUT$",
+        ] {
+            assert!(is_device(device), "{device}");
+            let clean = match cfg!(windows) {
+                true => format!("_{device}"),
+                false => device.to_owned(),
+            };
+            assert_eq!(clean_name(device, true), clean);
+        }
+        for file in [
+            "", "CONTACT", "a.CON", "COM", "COM0", "COM10", "COMa", "LPT", "_NUL", "nul_", "$",
+            "\u{b9}",
+        ] {
+            assert!(!is_device(file), "{file}");
+        }
+        // Only what is cut away makes it one.
+        let long = clean_name(&format!("NUL{}x", " ".repeat(300)), false);
+        assert_eq!(long, ["NUL", "_NUL"][usize::from(cfg!(windows))]);
     }
 
     #[test]

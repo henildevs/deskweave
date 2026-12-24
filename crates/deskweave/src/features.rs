@@ -108,6 +108,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         incoming: &[
             packet::TYPE_SHARE,
             packet::TYPE_SHARE_UPDATE,
+            #[cfg(not(windows))] // plan 19f2
             packet::TYPE_FOLDER,
         ],
         outgoing: &[],
@@ -120,7 +121,11 @@ pub(crate) static FEATURES: &[Feature] = &[
         global: false,
         needs: &[],
         incoming: &[],
-        outgoing: &[packet::TYPE_SHARE, packet::TYPE_FOLDER],
+        outgoing: &[
+            packet::TYPE_SHARE,
+            #[cfg(not(windows))] // plan 19f2
+            packet::TYPE_FOLDER,
+        ],
         switch: |c| &mut c.files.send,
     },
     Feature {
@@ -935,6 +940,9 @@ mod tests {
             let folder = "deskweave.files.folder";
             outgoing.extend([share, folder]);
             incoming.extend([share, "kdeconnect.share.request.update", folder]);
+            if cfg!(windows) {
+                let _ = (outgoing.pop(), incoming.pop()); // no folders until plan 19f2
+            }
         }
         let drive = [
             "deskweave.kvm.enter",

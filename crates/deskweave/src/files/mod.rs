@@ -4,13 +4,17 @@
 //! (`deskweave.files.folder`). Nothing that arrives is ever opened. This is the list of transfers, and
 //! receiving; `send.rs` is sending.
 
+#[cfg(unix)]
 mod dir;
 pub mod disk;
+#[cfg_attr(windows, allow(dead_code))] // folders come there with plan 19f2
 mod folder;
 #[cfg(target_os = "linux")]
 mod menus;
 pub mod name;
 mod send;
+#[cfg(windows)]
+mod windows;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
