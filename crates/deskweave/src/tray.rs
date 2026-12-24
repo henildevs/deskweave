@@ -17,6 +17,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use crate::app::{AppState, set_paused};
+use crate::devices::DeviceEntry;
 use crate::pairing::PairState;
 use crate::{changes, features, icon_view as icon};
 
@@ -76,7 +77,10 @@ fn view(app: &AppState) -> Option<icon::View> {
     let name = |id: &str| registry.shown_name(id).unwrap_or("?").to_owned();
     // Always in the same order.
     let here = registry.trust.iter().map(|device| &*device.device_id);
-    let here = here.filter(|id| registry.has_link(id));
+    let here = here.filter(|id| {
+        let device = registry.devices.get(*id);
+        device.is_some_and(DeviceEntry::is_connected)
+    });
     let requests = registry.devices.values();
     let requests = requests.filter(|d| d.pairing.state() == PairState::RequestedByPeer);
     let requests = requests.map(|device| icon::Request {

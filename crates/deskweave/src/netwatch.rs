@@ -210,12 +210,13 @@ async fn wait_and_drain(async_fd: &AsyncFd<OwnedFd>) -> io::Result<()> {
     }
 }
 
-/// Runs the OS network-change watcher task. Invokes `on_change` with the new adapter list
-/// whenever the set of `(ip, broadcast)` pairs changes after a 2 s quiet window, or, with `true`, when
-/// the computer has slept.
+/// Runs the OS network-change watcher task. Invokes `on_change` 2 s after the last event: with the new
+/// adapter list if the set of `(ip, broadcast)` pairs has changed or, with `true`, the computer has
+/// slept. With `None` the list is the same: an address was away for a moment, or it is one that the
+/// list leaves out.
 pub async fn watch<F, Fut>(mut last_set: BTreeSet<(Ipv4Addr, Ipv4Addr)>, mut on_change: F)
 where
-    F: FnMut(Vec<Adapter>, bool) -> Fut,
+    F: FnMut(Option<Vec<Adapter>>, bool) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     let changes = match open_changes() {
@@ -256,9 +257,10 @@ where
                             if has_woken || current_set != last_set {
                                 info!("network changed: {} adapter(s)", current.len());
                                 last_set = current_set;
-                                on_change(current, has_woken).await;
+                                on_change(Some(current), has_woken).await;
                             } else {
                                 debug!("network event did not change adapter set");
+                                on_change(None, false).await;
                             }
                         }
                     }

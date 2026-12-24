@@ -681,6 +681,8 @@ impl KvmManager {
     ) {
         if self.is_driving_device(&device_id) {
             self.remember_end("lost");
+        } else {
+            self.forget_lost(&device_id);
         }
         self.on_link_lost(&device_id).await;
         let peer = PeerState {
@@ -1119,9 +1121,15 @@ pub(crate) mod tests {
         /// The KVM packets sent on TLS since the last call: type and body.
         pub fn sent(&mut self) -> Vec<(String, Value)> {
             let mut sent = Vec::new();
-            while let Ok(LinkMsg::Send(packet)) = self.link_rx.try_recv() {
-                let name = packet.packet_type.replace(packet::KVM_PREFIX, "");
-                sent.push((name, Value::Object(packet.body)));
+            while let Ok(msg) = self.link_rx.try_recv() {
+                sent.push(match msg {
+                    LinkMsg::Send(packet) => {
+                        let name = packet.packet_type.replace(packet::KVM_PREFIX, "");
+                        (name, Value::Object(packet.body))
+                    }
+                    LinkMsg::Check => ("check".to_owned(), Value::Null),
+                    LinkMsg::Close => ("close".to_owned(), Value::Null),
+                });
             }
             sent
         }

@@ -612,7 +612,8 @@ The sender:
 - repeats a held key itself, after `500 ms` and then every `33 ms`, as another press of that key.
   A receiver whose system repeats held keys ignores these;
 - gives up when `lane` does not come within `1 s`, or when it hears nothing for `2 s`. Any PONG
-  and any `deskweave.kvm.*` packet of the receiver counts.
+  and any `deskweave.kvm.*` packet of the receiver counts. If then nothing on the link's TCP
+  connection is acknowledged for `3 s`, the link ends, too.
 
 #### Normative test vectors
 
