@@ -174,6 +174,7 @@ fn when_nobody_listens_it_writes_a_log() {
         let command = with_folders(&mut command, tmp.path());
         common::spawn(command.stdout(Stdio::null()).stderr(Stdio::null()))
     };
+    let mut last = String::new();
     for _ in 0..2 {
         let mut first = start();
         let is_ready = wait_for(|| said().contains(&format!(" pid={} ", first.id())));
@@ -194,6 +195,10 @@ fn when_nobody_listens_it_writes_a_log() {
         assert_eq!(said().matches("ready socket=").count(), 1);
         assert!(said().contains("stopped"));
         assert_eq!(read_mode(&log), 0o600);
+        // Why the last one ended can still be read.
+        let old = std::fs::read_to_string(log.with_file_name("deskweaved.old.log"));
+        assert_eq!(old.unwrap_or_default(), last);
+        last = said();
     }
 }
 
