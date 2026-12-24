@@ -24,7 +24,7 @@ JOBS = {
     "lint": [""],
     "features": ["-x86_64-unknown-linux-gnu", "-x86_64-apple-darwin"],
     "minimal": [""],
-    "window": ["-ubuntu-24.04", "-macos-26-intel"],
+    "app": ["-ubuntu-24.04", "-macos-26-intel"],
     "linux": [""],
     "linux-tests": [""],
     "macos-intel": [""],
@@ -35,43 +35,44 @@ JOBS = {
     "android": [""],
     "windows": [""],
     "windows-tests": [""],
-    "windows-window": [""],
+    "windows-app": [""],
 }
 ALL = set(JOBS)
-WINDOWS = {"windows", "windows-tests", "windows-window"}
-DAEMON = ALL - {"window", "windows-window", "mac-image", "gnome"}  # they need only the program itself
+WINDOWS = {"windows", "windows-tests", "windows-app"}
+DAEMON = ALL - {"app", "windows-app", "mac-image", "gnome"}  # they need only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
     (r"docs/.*\.md$|docs/images/.*\.(svg|png)$|[^/]*\.md$|\.gitignore$|\.github/pull_request_template\.md$", set()),
-    (r"packaging/(about\.toml|copyright|icon\.png|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"window", "mac-image"}),
-    (r"packaging/windows", {"windows", "windows-window"}),
-    (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"window"}),
+    (r"packaging/icon-mac\.png$", {"mac-image"}),
+    (r"packaging/(about\.toml|copyright|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"app", "mac-image"}),
+    (r"packaging/windows", {"windows", "windows-app"}),
+    (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"app"}),
     (r"scripts/(mac-app|try-mac-image)\.sh$", {"mac-image"}),
     (r"scripts/(progress|stored_builds)\.py$|\.github/workflows/(progress|stored-builds)\.yml$", set()),
     (r"scripts/release\.py$|\.github/workflows/release\.yml$", set()),  # `plan` always runs their test
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
-    (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "mac-image", "window"}),
+    (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "mac-image", "app"}),
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),
     (r"scripts/desktop-tests\.sh$", {"linux-tests"}),
     (r"scripts/run-tests\.sh$", {"linux-tests", "macos-tests"}),
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
     (r"scripts/gnome-desktop-test\.(sh|py)$", {"gnome"}),
-    (r"scripts/budget\.ps1$", {"windows", "windows-window"}),
+    (r"scripts/budget\.ps1$", {"windows", "windows-app"}),
     (r"scripts/windows-tests\.ps1$", {"windows-tests"}),
     # `windows` looks at their format, too.
     (r"crates/deskweave/src/((clipboard|files|kvm)/)?windows[^/]*\.rs$|crates/deskweave-core/src/pipe\.rs$", WINDOWS),
-    (r"crates/deskweave/tests/((clipboard|kvm)/)?windows[^/]*\.rs$|crates/deskweave-core/tests/pipe\.rs$", WINDOWS - {"windows-window"}),
-    (r"crates/deskweave-ui/src/windows[^/]*\.rs$", {"windows-window"}),
+    (r"crates/deskweave/tests/((clipboard|kvm)/)?windows[^/]*\.rs$|crates/deskweave-core/tests/pipe\.rs$", WINDOWS - {"windows-app"}),
+    (r"crates/deskweave-ui/src/windows[^/]*\.rs$", {"windows-app"}),
     (r"crates/deskweave/src/clipboard/dib\.rs$", WINDOWS | {"linux-tests"}),  # only Windows uses it
     (r"crates/deskweave/tests/kvm_capture\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
     # The tests of the window use this helper, too.
-    (r"crates/deskweave/tests/common/put_program\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "window"} | WINDOWS),
-    (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS - {"windows-window"}),
+    (r"crates/deskweave/tests/common/put_program\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "app"} | WINDOWS),
+    (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS - {"windows-app"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
     (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS),
     (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests", "gnome"} - WINDOWS),
-    (r"crates/deskweave-ui/|vendor/", {"window", "windows-window", "mac-image"}),
+    (r"crates/deskweave-ui/|vendor/", {"app", "windows-app", "mac-image"}),
     (r"crates/deskweave/(Cargo\.toml|build\.rs)$", ALL),
     (r"crates/deskweave/src/(bin/|login\.rs$)", ALL),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
@@ -136,30 +137,30 @@ def self_test():
     # What each kind of file runs. Written out again, so that a wrong rule does not go unnoticed.
     tests = {"lint", "features", "minimal", "linux-tests", "macos-tests"}
     daemon = tests | {"windows", "windows-tests", "linux", "macos-intel", "interop", "android"}
-    other_ends = daemon - WINDOWS | {"window"}  # for what Windows does not have yet
+    other_ends = daemon - WINDOWS | {"app"}  # for what Windows does not have yet
     on_linux = {"lint", "features", "minimal", "linux", "linux-tests", "interop", "android"}
     expected = {
         "docs/a.md": set(), "docs/images/readme/a.svg": set(), "docs/images/a.png": set(), "docs/images/a.svg.rs": ALL, "README.md": set(), "deny.toml": set(),
         "scripts/progress.py": set(), ".github/workflows/progress.yml": set(),
         "scripts/stored_builds.py": set(), ".github/workflows/stored-builds.yml": set(),
         "scripts/release.py": set(), ".github/workflows/release.yml": set(),
-        "packaging/control": {"window"}, "LICENSE": {"window", "mac-image"},  # they are in what people install
-        "packaging/icon.png": {"window", "mac-image"}, "packaging/copyright": {"window", "mac-image"},
-        "packaging/about.toml": {"window", "mac-image"}, "packaging/licences.hbs": {"window", "mac-image"},
-        "scripts/check-licences.sh": {"window", "mac-image"},
+        "packaging/control": {"app"}, "LICENSE": {"app", "mac-image"},  # they are in what people install
+        "packaging/icon.png": {"app"}, "packaging/icon-mac.png": {"mac-image"}, "packaging/copyright": {"app", "mac-image"},
+        "packaging/about.toml": {"app", "mac-image"}, "packaging/licences.hbs": {"app", "mac-image"},
+        "scripts/check-licences.sh": {"app", "mac-image"},
         "scripts/mac-app.sh": {"mac-image"}, "scripts/try-mac-image.sh": {"mac-image"},
-        "scripts/package-linux.sh": {"window"}, "scripts/try-package.sh": {"window"},
-        "scripts/budget.sh": {"minimal", "linux", "macos-intel", "mac-image", "window"},
+        "scripts/package-linux.sh": {"app"}, "scripts/try-package.sh": {"app"},
+        "scripts/budget.sh": {"minimal", "linux", "macos-intel", "mac-image", "app"},
         "scripts/clipboard-desktop-test.sh": {"linux"},
         "scripts/desktop-tests.sh": {"linux-tests"},
         "scripts/run-tests.sh": {"linux-tests", "macos-tests"},
         "scripts/interop-kdeconnect.sh": {"interop"},
         "scripts/interop-android.sh": {"android"},
         "scripts/gnome-desktop-test.sh": {"gnome"}, "scripts/gnome-desktop-test.py": {"gnome"},
-        "scripts/budget.ps1": {"windows", "windows-window"}, "scripts/windows-tests.ps1": {"windows-tests"},
+        "scripts/budget.ps1": {"windows", "windows-app"}, "scripts/windows-tests.ps1": {"windows-tests"},
         "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": {"windows", "windows-tests"},
-        "crates/deskweave-ui/src/windows_shell.rs": {"windows-window"}, "packaging/windows.rs": {"windows", "windows-window"},
+        "crates/deskweave-ui/src/windows_shell.rs": {"windows-app"}, "packaging/windows.rs": {"windows", "windows-app"},
         "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": ALL - {"mac-image"},
         "crates/deskweave/src/kvm/mac_core.rs": ALL - {"mac-image"}, "crates/deskweave/src/kvm/mac_drag.rs": other_ends | {"gnome"},
         "crates/deskweave/src/kvm/windows_keys.rs": WINDOWS, "crates/deskweave/tests/kvm/windows.rs": {"windows", "windows-tests"},
@@ -167,18 +168,18 @@ def self_test():
         "crates/deskweave/src/clipboard/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/dib.rs": WINDOWS | {"linux-tests"},
         "crates/deskweave/tests/clipboard.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/clipboard/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave/tests/kvm.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/files.rs": tests | {"windows", "windows-tests"},
-        "crates/deskweave/tests/common/put_program.rs": tests | {"window"} | WINDOWS,
+        "crates/deskweave/tests/common/put_program.rs": tests | {"app"} | WINDOWS,
         "crates/deskweave/tests/common/mod.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/pairing.rs": tests | {"windows", "windows-tests"},
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
-        "crates/deskweave/src/kvm/x11.rs": on_linux | {"window", "gnome"}, "crates/deskweave/src/kvm/wayland.rs": on_linux | {"window", "gnome"},
-        "crates/deskweave/src/clipboard/wayland.rs": on_linux | {"window"},
-        "crates/deskweave/src/notify/linux.rs": on_linux | {"window"}, "crates/deskweave/src/notify/mod.rs": ALL - {"mac-image", "gnome"},
-        "crates/deskweave/src/icon.rs": on_linux | {"window"}, "crates/deskweave/src/dbus.rs": on_linux | {"window"},
+        "crates/deskweave/src/kvm/x11.rs": on_linux | {"app", "gnome"}, "crates/deskweave/src/kvm/wayland.rs": on_linux | {"app", "gnome"},
+        "crates/deskweave/src/clipboard/wayland.rs": on_linux | {"app"},
+        "crates/deskweave/src/notify/linux.rs": on_linux | {"app"}, "crates/deskweave/src/notify/mod.rs": ALL - {"mac-image", "gnome"},
+        "crates/deskweave/src/icon.rs": on_linux | {"app"}, "crates/deskweave/src/dbus.rs": on_linux | {"app"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": ALL - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
-        "crates/deskweave-ui/src/lib.rs": {"window", "windows-window", "mac-image"},
-        "crates/deskweave-ui/ui/app.slint": {"window", "windows-window", "mac-image"},
-        "vendor/icu_segmenter_data/Cargo.toml": {"window", "windows-window", "mac-image"},
+        "crates/deskweave-ui/src/lib.rs": {"app", "windows-app", "mac-image"},
+        "crates/deskweave-ui/ui/app.slint": {"app", "windows-app", "mac-image"},
+        "vendor/icu_segmenter_data/Cargo.toml": {"app", "windows-app", "mac-image"},
         "crates/deskweave/src/README.md": ALL - {"mac-image", "gnome"}, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, "crates/deskweave/build.rs": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
@@ -198,7 +199,7 @@ def self_test():
         for change, files in changes.items():
             want = {"added": jobs_of(path + "2"), "renamed": jobs | jobs_of(path + "2")}.get(change, jobs)
             assert set(plan(files, passed)) == want, f"{path}: {change}"
-    for job in ("features", "window"):
+    for job in ("features", "app"):
         for end in JOBS[job]:
             half = [name for name in passed if not name.endswith(end)]
             assert set(plan(tree(), half)) == {job}, "both systems must have passed"
@@ -260,7 +261,7 @@ def self_test():
     # A feature that comes to Windows must also start the Windows jobs.
     on_windows = re.search(r"^  WINDOWS_FEATURES: (.*)$", workflow, re.M)[1].split(",")
     assert {"mdns", "notifications", "icon"} <= set(on_windows)
-    assert all("scripts/budget.ps1" in jobs[job] for job in ("windows", "windows-window")) and "scripts/windows-tests.ps1" in jobs["windows-tests"]
+    assert all("scripts/budget.ps1" in jobs[job] for job in ("windows", "windows-app")) and "scripts/windows-tests.ps1" in jobs["windows-tests"]
     for feature in ("clipboard", "files", "kvm"):
         for path in (f"crates/deskweave/src/{feature}/mod.rs", f"crates/deskweave/tests/{feature}.rs"):
             assert jobs_of(path).isdisjoint(WINDOWS) != (feature in on_windows), path
