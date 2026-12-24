@@ -336,7 +336,8 @@ sender says it with the same field in a `deskweave.kvm.ping`: 0 for "none will c
 - Who gets a drag can end it with `return`, and then nothing is sent. It cannot ask for a file, and until the drop it
   learns only how many come.
 - 10 000 paths, 4 MiB, as in 07. A folder counts as one; its limits are in 07d. `Files::check` never looks into a folder.
-- Pop-ups: one that each drag uses again, and another drag in it only after 10 s. Logs never have a name.
+- Pop-ups: one for each drag, at most one each second. About ten in a row may be urgent, then one each ten seconds; the others come as
+  ordinary ones. Logs never have a name.
 
 ## Switch
 

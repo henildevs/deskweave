@@ -2504,7 +2504,9 @@ mod tests {
                     drags.button(273, pressed).await;
                 }
                 assert_eq!(drags.home.sent_types().len(), 3, "a move and a click");
+                let looks = drags.home.rig.mgr.changes.subscribe();
                 drags.assert_let_go(1, &[2], "a drop").await;
+                assert!(looks.has_changed().expect("open"), "the pop-up is told");
                 assert_eq!(*drags.sent.borrow(), [(PEER.to_owned(), 2)]);
                 {
                     let news = drags.home.rig.mgr.news.borrow();

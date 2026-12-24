@@ -842,6 +842,56 @@ mod dragged {
     }
 
     #[test]
+    fn dragged_files_and_a_service_that_never_changes_a_pop_up() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let peer = pair(&daemon, "a");
+        desktop.during(During::RefuseChanges);
+        enter(&peer, 1, 1);
+        let_go(&peer, 1, 1);
+        file(&peer, "a", 1);
+        let there = "1 file is in Downloads";
+        wait_until("it is told in a new one", || {
+            let shown = about_files(&desktop);
+            shown.iter().any(|s| (&*s.title, s.replaces) == (there, 0))
+        });
+        thread::sleep(Duration::from_secs(1));
+        let shown = about_files(&desktop);
+        assert!(shown.len() <= 6, "{} for one file", shown.len());
+        let loud = shown.iter().filter(|s| s.urgency == 2).count();
+        assert_eq!(loud, 1, "{shown:?}");
+    }
+
+    #[test]
+    fn dragged_files_when_the_first_of_two_is_stopped() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let peer = pair(&daemon, "a");
+        // Both are let go before the first file comes.
+        for (route, files) in [(1, 2), (2, 1)] {
+            enter(&peer, route, files);
+            let_go(&peer, route, files);
+        }
+        file(&peer, "a", 2);
+        wait_until("the first one is stopped", || {
+            let list = call(&daemon, "files", json!({}));
+            let args = json!({ "cancel": list["transfers"][0]["id"] });
+            let args = args.as_object().cloned().expect("a map");
+            daemon.ipc_call("files", args).ok
+        });
+        // The icon looks in between.
+        thread::sleep(Duration::from_secs(1));
+        file(&peer, "b", 1);
+        wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+    }
+
+    #[test]
     fn dragged_files_and_a_slow_disk_that_says_the_folder_late() {
         if is_skipped() {
             return;
@@ -1009,6 +1059,28 @@ mod dragged {
         drop(file);
         let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
         assert_eq!(end.id, part.id);
+
+        // What the user closes on the way stays closed until the end.
+        enter(&peer, 2, 1);
+        wait_for(&desktop, title, "Let go to put it into Downloads.");
+        let_go(&peer, 2, 1);
+        let mut file = large_file(&peer);
+        file.write_all(&[7; 40]).expect("write");
+        let part = wait_for(&desktop, title, "On the way to Downloads: 40 %");
+        // A change can cross the press, so it may need another one.
+        let stays_closed = (0..3).any(|_| {
+            desktop.close(part.id, 2);
+            thread::sleep(A_MOMENT);
+            let told = about_files(&desktop).len();
+            thread::sleep(Duration::from_millis(2200));
+            about_files(&desktop).len() == told
+        });
+        assert!(stays_closed, "it comes back");
+        file.write_all(&[7; 60]).expect("write");
+        file.flush().expect("flush");
+        drop(file);
+        let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+        assert!(is_own(&desktop, &end));
     }
 
     #[test]
@@ -1211,5 +1283,35 @@ mod dragged {
         assert!(titles.len() as u128 <= drags, "{titles:?} of {drags}");
         let ids: std::collections::HashSet<_> = shown.iter().map(|s| s.id).collect();
         assert!(ids.len() as u128 <= drags, "one for each");
+    }
+
+    #[test]
+    fn dragged_files_cannot_be_urgent_without_end() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let mut options = options(&desktop);
+        options.allow = &["files", "be-controlled"];
+        options.env.remove(1); // as people have it
+        let daemon = DaemonGuard::start(options);
+        let peer = pair(&daemon, "a");
+        let (begin, mut route) = (Instant::now(), 0);
+        let new = loop {
+            route += 1;
+            enter(&peer, route, 2);
+            thread::sleep(Duration::from_millis(1050));
+            let mut shown = about_files(&desktop);
+            shown.retain(|s| s.replaces == 0);
+            if shown.len() >= 14 {
+                break shown;
+            }
+            assert!(begin.elapsed() < Duration::from_secs(60), "{shown:?}");
+        };
+        // The first ones are, or nobody would see them over a film.
+        assert!(new[..5].iter().all(|s| s.urgency == 2), "{new:?}");
+        let loud = new.iter().filter(|s| s.urgency == 2).count() as u64;
+        assert!(loud <= 11 + begin.elapsed().as_secs() / 10, "{loud}");
+        assert!(loud < 14 || begin.elapsed() > Duration::from_secs(40));
     }
 }

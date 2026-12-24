@@ -284,13 +284,14 @@ On Linux a pop-up tells you each step, as long as the [icon](#the-icon-in-the-pa
 |---|---|---|
 | The pointer brings them over the edge | "3 files from Studio. Let go to put them into Downloads." | |
 | You let go, and they take a while | "On the way to Downloads: 40 %" | |
-| They are there | "3 files are in Downloads", with "Show in folder" | "3 files were sent" |
+| They are there | "3 files are in Downloads", with "Show in folder" | "3 files were sent", when the last one has left |
 | They are not | "Not all of the 3 files arrived", and why | "Not all of the 3 files were sent", and why |
 
 When you change your mind, it goes away. Each drag has a pop-up of its own, which takes the place of the one before, at most
 one each second. How far a long one is, is told for the first ten seconds; after that look into the app. What you hold in
 your hand is shown even when a program fills the screen, when "Do Not Disturb" is on, or when other pop-ups wait. If the files need
-longer than about ten seconds, how it ended may come later in those cases. Wayland lets no program draw at the pointer, so the words are where all pop-ups are.
+longer than about ten seconds, how it ended may come later in those cases. Wayland lets no program draw at the pointer, so the words are where all pop-ups are. GNOME has no
+switch for these pop-ups alone: if you do not want them, turn the icon off.
 
 On a Mac, the folder for received files jumps once in the Dock when files are there, if it stands in the Dock, as Downloads does on
 a new Mac. More than that would need another permission. What was sent from a Mac, and why something did not cross, only the app

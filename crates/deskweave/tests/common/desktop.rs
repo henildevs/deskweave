@@ -68,6 +68,8 @@ pub enum During {
     Forge,
     /// It is not shown after all.
     Refuse,
+    /// From now on no pop-up can be changed. New ones are shown.
+    RefuseChanges,
     /// It is shown, but nobody ever hears that.
     Silence,
 }
@@ -414,7 +416,11 @@ async fn handle(
                         .get("resident")
                         .is_some_and(|r| r.downcast_ref() == Ok(true)),
                 });
-                (id, log.during.take())
+                let during = log.during.take();
+                if let Some(During::RefuseChanges) = during {
+                    log.during = Some(During::RefuseChanges);
+                }
+                (id, during)
             };
             // To try the tests with a slow desktop.
             if let Ok(ms) = std::env::var("DESKWEAVE_TEST_SLOW_DESKTOP") {
@@ -446,7 +452,8 @@ async fn handle(
                     ask_bus(&other, "GetId", &()).await.expect("an answer");
                 }
                 Some(During::Silence) => return,
-                Some(During::Refuse) => {
+                Some(During::RefuseChanges) if replaces == 0 => {}
+                Some(During::Refuse | During::RefuseChanges) => {
                     tokio::time::sleep(A_MOMENT).await;
                     let (name, why) = ("org.example.No", &"no");
                     let refusal = connection.reply_error(&header, name, why);

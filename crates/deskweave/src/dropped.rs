@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 
 use crate::app::AppState;
 use crate::changes;
+use crate::devices::Registry;
 use crate::features::{self, Reason};
-use crate::files::{Dropped, Progress};
+use crate::files::{Dropped, Files, Progress};
 use crate::icon::{Note, Stage};
-use crate::kvm::news::{About, Carried, Job};
+use crate::kvm::news::{About, Carried, Job, News};
 use crate::packet::is_harmful;
 
 /// After the button was let go: what is here in this time needs no word in between.
@@ -32,6 +33,32 @@ pub fn notes(app: &AppState) -> (Vec<Note>, Option<Instant>) {
     let mut news = kvm.news.borrow_mut();
     let news = &mut *news;
     let registry = app.link_ctx.registry.borrow();
+    let (notes, again, needs_folder) = look(news, &registry, files);
+    if needs_folder && !std::mem::replace(&mut news.asks, true) {
+        let (files, news) = (Rc::clone(files), Rc::clone(&kvm.news));
+        let changes = registry.changes.clone();
+        tokio::task::spawn_local(async move {
+            let folder = files.receive_folder().await;
+            let mut news = news.borrow_mut();
+            news.asks = false;
+            // Maybe others by now, but they go to the same folder.
+            for drag in &mut news.drags {
+                if let About::Comes(coming) = &mut drag.about {
+                    coming.folder = Some(name_of(folder.as_deref()));
+                }
+            }
+            changes.mark(changes::KVM);
+        });
+    }
+    (notes, again)
+}
+
+/// As [`notes`], and whether the name of the receive folder is missing.
+pub fn look(
+    news: &mut News,
+    registry: &Registry,
+    files: &Files,
+) -> (Vec<Note>, Option<Instant>, bool) {
     let now = Instant::now();
     let (mut notes, mut again, mut needs_folder) = (Vec::new(), None, false);
     // The transfers of the drags so far.
@@ -40,7 +67,7 @@ pub fn notes(app: &AppState) -> (Vec<Note>, Option<Instant>) {
         let number = drag.number;
         let (comes, carried) = match &mut drag.about {
             About::Stays(why) => {
-                let title = "The files were not sent".to_owned();
+                let title = "Nothing was sent".to_owned();
                 notes.push(end(number, title, sentence(why), Vec::new()));
                 return true;
             }
@@ -82,8 +109,9 @@ pub fn notes(app: &AppState) -> (Vec<Note>, Option<Instant>) {
         };
         jobs.push((comes, device.clone(), carried.job));
         again = [again, said.again].into_iter().flatten().min();
+        // It was stopped here. The next drag must still know which transfer this one was.
         let Some(stage) = said.stage else {
-            return false;
+            return true;
         };
         let name = registry.shown_name(device).unwrap_or("?");
         let mut step = 0;
@@ -110,23 +138,7 @@ pub fn notes(app: &AppState) -> (Vec<Note>, Option<Instant>) {
         notes.push(note);
         true
     });
-    if needs_folder && !std::mem::replace(&mut news.asks, true) {
-        let (files, news) = (Rc::clone(files), Rc::clone(&kvm.news));
-        let changes = registry.changes.clone();
-        tokio::task::spawn_local(async move {
-            let folder = files.receive_folder().await;
-            let mut news = news.borrow_mut();
-            news.asks = false;
-            // Maybe others by now, but they go to the same folder.
-            for drag in &mut news.drags {
-                if let About::Comes(coming) = &mut drag.about {
-                    coming.folder = Some(name_of(folder.as_deref()));
-                }
-            }
-            changes.mark(changes::KVM);
-        });
-    }
-    (notes, again)
+    (notes, again, needs_folder)
 }
 
 /// How far a drag is.
@@ -223,7 +235,7 @@ fn ended(number: u64, from: &str, dropped: Dropped) -> Note {
         1 => format!("{all} did not arrive"),
         _ => format!("Not all of the {all} arrived"),
     };
-    let why = why(dropped.error.as_ref());
+    let why = why(dropped.error.as_ref(), files);
     end(number, title, format!("From {from}. {why}"), dropped.paths)
 }
 
@@ -241,6 +253,9 @@ fn sent(number: u64, to: &str, dropped: &Dropped) -> Note {
     };
     let why = match error.why {
         Some("cannot_read") => "A file here cannot be read.",
+        Some("no_answer") if dropped.files == 1 => {
+            "It was not fetched. A firewall here may block it."
+        }
         Some("no_answer") => "They were not fetched. A firewall here may block it.",
         Some("folder_too_big") => "The folder is too big.",
         Some("peer_refused") => "It does not take files from here.",
@@ -301,7 +316,7 @@ fn count(files: u64, folders: u64) -> String {
 }
 
 /// For people. The window has more words for the same.
-fn why(error: Option<&Reason>) -> String {
+fn why(error: Option<&Reason>, files: u64) -> String {
     let Some(error) = error else {
         return "The rest did not come.".to_owned();
     };
@@ -309,9 +324,12 @@ fn why(error: Option<&Reason>) -> String {
         Some("disk_full") => "The disk here is full.",
         Some("cannot_write") => "Nothing can be saved in the folder for received files.",
         Some("folder_too_big") => "The folder is too big.",
+        Some("no_answer") if files == 1 => {
+            "It could not be fetched. A firewall there may block it."
+        }
         Some("no_answer") => "They could not be fetched. A firewall there may block it.",
         Some("broken_off" | "timeout") => BROKEN_OFF,
-        Some("left_out") => "They were too many at once.",
+        Some("left_out") => "There were too many at once.",
         // Its own text is for the log, and for the window.
         _ => WRONG,
     };
@@ -466,6 +484,18 @@ mod tests {
         }
         (some.files, some.done) = (1, 0);
         assert_eq!(say(&some), pair("1 file did not arrive", full));
+        for (files, title, it) in [
+            (1, "1 file did not arrive", "It"),
+            (3, "Not all of the 3 files arrived", "They"),
+        ] {
+            let body = "could not be fetched. A firewall there may block it.";
+            (some.files, some.error) = (files, Some(Reason::new("no_answer", "x")));
+            assert_eq!(
+                say(&some),
+                pair(title, &format!("From Studio. {it} {body}"))
+            );
+        }
+        some.files = 1;
         some.error = Some("os error 5".into());
         let strange = "From Studio. Something went wrong on the way.";
         assert_eq!(say(&some), pair("1 file did not arrive", strange));
@@ -499,6 +529,14 @@ mod tests {
         assert_eq!(say(&ours), pair("1 folder was not sent", gone));
         (ours.files, ours.folders) = (3, 0);
         assert_eq!(say(&ours), pair("Not all of the 3 files were sent", gone));
+        for (files, title, it) in [
+            (1, "1 file was not sent", "It was"),
+            (3, "Not all of the 3 files were sent", "They were"),
+        ] {
+            let body = "not fetched. A firewall here may block it.";
+            (ours.files, ours.error) = (files, Some(Reason::new("no_answer", "x")));
+            assert_eq!(say(&ours), pair(title, &format!("To Studio. {it} {body}")));
+        }
         ours.error = None;
         assert_eq!(say(&ours), pair("3 files were sent", "To Studio."));
     }

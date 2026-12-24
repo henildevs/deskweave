@@ -451,7 +451,10 @@ impl State {
     }
 
     /// All of its files are here.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(
+        target_os = "macos",
+        all(test, target_os = "linux", feature = "icon", feature = "drag")
+    ))]
     fn is_done(&self, id: u64) -> bool {
         let is_it = |t: &Transfer| t.id == id && t.progress == Progress::Done;
         self.transfers.iter().any(is_it)

@@ -48,6 +48,10 @@ const MAX_BODY: u32 = 16 * 1024;
 
 /// Between two drags: each has a pop-up of its own, and nobody drags faster than that.
 const BETWEEN_DRAGS: Duration = Duration::from_secs(1);
+/// Each urgent pop-up is worth so much time, and there are none while that lies this far ahead: about ten at
+/// once, and then one each ten seconds. A device that may drag files here cannot lay more than that over a film.
+const LOUD_EACH: Duration = Duration::from_secs(10);
+const LOUD_AHEAD: Duration = Duration::from_secs(90);
 /// So many answers of the notification service may be missing before it is asked for nothing more.
 const MAX_LATE: usize = 4;
 
@@ -191,6 +195,8 @@ struct Icon {
     about: (u64, Stage),
     /// What it said last was urgent.
     is_loud: bool,
+    /// See [`LOUD_EACH`].
+    loud_until: Option<Instant>,
     /// When the last one about files came, not counting its changes.
     last: Option<Instant>,
     /// Between two of them.
@@ -205,8 +211,8 @@ struct PopUp {
     /// Of our last call for it, and when that was.
     serial: NonZeroU32,
     asked: Instant,
-    /// It took the place of an older one.
-    replaces: bool,
+    /// The older one that it takes the place of.
+    replaces: Option<(u32, String)>,
     /// Its number, and the unique name of the program that shows it.
     shown: Option<(u32, String)>,
     /// That program is the notification service.
@@ -319,7 +325,13 @@ impl Icon {
         // GNOME shows only what is urgent while a program fills the screen, or many wait. But that stays until
         // the user closes it. So it is said once more, calmly. And that twice: without animations GNOME looks at how
         // urgent a change is only after it has decided how long it stays, so the first one still counts as urgent.
-        let is_urgent = note.by_hand && (is_first || note.stage == Stage::Held);
+        let now = Instant::now();
+        let loud = self.loud_until.map_or(now, |until| until.max(now));
+        let is_urgent =
+            note.by_hand && (is_first || note.stage == Stage::Held) && loud < now + LOUD_AHEAD;
+        if is_urgent {
+            self.loud_until = Some(loud + LOUD_EACH);
+        }
         let was_loud = std::mem::replace(&mut self.is_loud, is_urgent);
         self.said.push(match is_urgent || was_loud {
             true => (note.number, Stage::Held, 0),
@@ -367,7 +379,9 @@ impl Icon {
         let before = self.pop_ups[kind].take();
         let unanswered = before.as_ref().filter(|p| p.shown.is_none());
         self.late.extend(unanswered.map(|p| p.serial));
-        let before = before.and_then(|p| p.shown).map_or(0, |shown| shown.0);
+        let is_sure = before.as_ref().is_some_and(|p| p.is_sure);
+        let replaces = before.and_then(|p| p.shown);
+        let before = replaces.as_ref().map_or(0, |shown| shown.0);
         // Resident: else one click makes GNOME close all of ours.
         let hints = vec![("urgency", Value::U8(urgency)), ("resident", true.into())];
         let notify = Message::method_call(NOTIFICATIONS_PATH, "Notify")
@@ -386,9 +400,9 @@ impl Icon {
         self.pop_ups[kind] = notify.as_ref().ok().map(|notify| PopUp {
             serial: notify.primary_header().serial_num(),
             asked: Instant::now(),
-            replaces: before != 0,
+            replaces,
             shown: None,
-            is_sure: false,
+            is_sure,
             files: Vec::new(),
             token: String::new(),
         });
@@ -450,16 +464,24 @@ impl Icon {
             }
             (Some(_), _) => pop_up.is_sure = false,
             (None, [Value::U32(id)]) if is_answer => {
-                pop_up.shown = Some((*id, sender.to_owned()));
-                if let Ok(ask) = to_bus("GetNameOwner", &NOTIFICATIONS) {
+                let shown = (*id, sender.to_owned());
+                // Only a new one, or one of another program, is worth the question.
+                pop_up.is_sure &= pop_up.replaces.as_ref() == Some(&shown);
+                pop_up.shown = Some(shown);
+                if !pop_up.is_sure
+                    && let Ok(ask) = to_bus("GetNameOwner", &NOTIFICATIONS)
+                {
                     pop_up.serial = ask.primary_header().serial_num();
                     self.out.push(ask);
                 }
             }
             (None, _) => {
-                // The one that it was to replace may be unknown by now. So the same comes as a new one.
-                if pop_up.replaces && kind == FILES {
-                    self.said.retain(|said| said.0 != self.about.0);
+                // The one that it was to replace may be unknown by now. So the same comes as a new one. It is
+                // no first word: that would be urgent, and its calm change refused again, without end.
+                if pop_up.replaces.is_some() && kind == FILES {
+                    for said in self.said.iter_mut().filter(|s| s.0 == self.about.0) {
+                        (said.1, said.2) = (Stage::Held, 0);
+                    }
                 }
                 self.pop_ups[kind] = None;
             }
