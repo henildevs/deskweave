@@ -148,7 +148,9 @@ pub(crate) static FEATURES: &[Feature] = &[
     Feature {
         id: KVM_RECEIVE,
         section: "kvm",
-        built: cfg!(feature = "kvm"),
+        // On Windows not yet in the program that people get: until plan 19g2 a person at this computer could not
+        // take the mouse back.
+        built: cfg!(all(feature = "kvm", any(not(windows), debug_assertions))),
         global: false,
         needs: &[],
         incoming: KVM_DRIVE_TYPES,
@@ -158,7 +160,8 @@ pub(crate) static FEATURES: &[Feature] = &[
     Feature {
         id: KVM_SEND,
         section: "kvm",
-        built: cfg!(feature = "kvm"),
+        // Windows cannot do it before plan 19h3. Its tests see both, because the lists of packets are pairs.
+        built: cfg!(all(feature = "kvm", any(not(windows), debug_assertions))),
         global: false,
         needs: &[],
         incoming: KVM_DRIVEN_TYPES,

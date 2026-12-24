@@ -225,7 +225,8 @@ fn taking_away_works_even_if_it_cannot_be_saved() {
 }
 
 #[test]
-#[cfg(all(feature = "clipboard", feature = "kvm"))]
+// Windows keeps the policy in the registry, see `windows_policy.rs`.
+#[cfg(all(unix, feature = "clipboard", feature = "kvm"))]
 fn a_policy_locks_features_off() {
     let tmp = DaemonGuard::new_temp();
     let [config, data, run, policy] =

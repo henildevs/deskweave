@@ -8,9 +8,9 @@ fn main() {
     {
         describe("deskweaved", Some("windows.ico"));
         describe("deskweave", None);
-        // What only the icon and the clipboard need costs memory. It comes with the first use, see `has_all`.
+        // What only the icon, the clipboard and being driven need costs memory. It comes with the first use, see `has_all`.
         let has = |feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
-        let late: &[&str] = match (has("ICON"), has("CLIPBOARD")) {
+        let late: &[&str] = match (has("ICON"), has("CLIPBOARD") || has("KVM")) {
             (true, _) => &["user32", "imm32", "shell32"],
             (false, true) => &["user32"],
             (false, false) => &[],
