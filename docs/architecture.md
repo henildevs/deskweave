@@ -205,7 +205,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 
   The core cannot be switched off: identity, discovery broadcast, links, pairing and the
   control socket. Payload transfer is built when a feature that uses it is built.
-  Received files go to Downloads or the folder that the user chose, and nowhere else.
+  Received files go to Downloads or the folder that the user chose, and nowhere else. Everything in a folder that is
+  sent or received is reached through open folders and never through a link: `files/dir.rs`, and `files/windows_dir.rs` on Windows.
 - **Direction of the imports.** `daemon.rs` starts and stops everything. `control/` answers the
   commands of the control socket. `app.rs` holds the state that both use, and changes it. These three
   import the feature modules. A feature module (`clipboard`, `files`, `kvm`, `mdns`, `notify`,
