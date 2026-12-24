@@ -316,183 +316,278 @@ impl State {
     }
 }
 
-/// Two small computers, this one on the left. The one with the pointer is filled, and below them is
-/// what goes on between them. Row by row, `side` pixels each, and `side` is even. All edges are at whole
-/// pixels, so it is sharp in each size, and the whole stands in the middle.
-pub fn draw(state: State, side: usize) -> Vec<bool> {
-    // The computers: how thick their lines are, the screen, and the leg and the foot below it.
-    let line = ((side + 12) / 20).max(1);
-    let width = side / 2 - line;
-    let height = width * 7 / 8;
-    let (leg, leg_height) = (line + (width - line) % 2, (side + 5) / 16);
-    let foot = (width + 2) / 5;
-    let computer = height + leg_height + line;
-    // What is below: one step of a slanted line, how thick the lines are, and how high it can be.
-    let step = ((side + 4) / 22).max(1);
-    let thick = 2 * step;
-    let below = computer + side / 8;
-    let steps = ((side - below).min(side * 3 / 8) - thick) / (2 * step);
-    let mark = thick + 2 * step * steps;
-    let whole = match state {
-        State::Nobody => computer,
-        State::Moving => below + 2 * line,
-        State::Off => below + mark - step,
-        State::Connected | State::Away | State::Used => below + mark,
-    };
-    let start = (side - whole) / 2;
+/// The outline of the W, a letter of our heading font (its licence: `deskweave-ui/ui/font-license.txt`).
+/// From the left and from the line it stands on, 1057 wide and 729 high.
+const W: [(f32, f32); 22] = [
+    (183., 0.),
+    (0., 729.),
+    (195., 729.),
+    (273., 353.),
+    (304., 170.),
+    (314., 170.),
+    (348., 352.),
+    (429., 729.),
+    (633., 729.),
+    (714., 362.),
+    (752., 168.),
+    (760., 168.),
+    (791., 364.),
+    (865., 729.),
+    (1057., 729.),
+    (877., 0.),
+    (642., 0.),
+    (569., 332.),
+    (533., 520.),
+    (526., 520.),
+    (490., 332.),
+    (418., 0.),
+];
 
-    let mut pixels = vec![false; side * side];
-    let mut fill = |left: usize, top: usize, width: usize, height: usize, on: bool| {
-        for row in start + top..start + top + height {
-            pixels[row * side + left..][..width].fill(on);
-        }
-    };
-    let filled = match state {
-        State::Nobody | State::Used => [true, false],
-        State::Connected | State::Moving => [true, true],
-        State::Away => [false, true],
-        State::Off => [false, false],
-    };
-    for (left, filled) in [0, side - width].into_iter().zip(filled) {
-        fill(left, 0, width, height, true);
-        let (inside, high) = (width - 2 * line, height - 2 * line);
-        fill(left + line, line, inside, high, filled);
-        fill(left + (width - leg) / 2, height, leg, leg_height, true);
-        let top = height + leg_height;
-        fill(left + foot, top, width - 2 * foot, line, true);
+/// The W stands still, and what is below it tells the state; two bars if all is off. Row by row, `side`
+/// pixels each, and `side` is even: how much of each pixel is covered, up to 255. Made for 24 pixels. Level
+/// and upright edges are at whole pixels, so they are sharp in each size.
+pub fn draw(state: State, side: usize) -> Vec<u8> {
+    let size = side as f32;
+    let whole = |of_24: f32| (of_24 * size / 24.0).round().max(1.0);
+    let (left, right) = (whole(1.0), size - whole(1.0));
+    // The line below the W, and how far a sign on it stands out above and below.
+    let (thick, wing) = (whole(2.6).max(2.0), whole(2.9));
+    let (low, high) = (size - wing, size - wing - thick);
+    let bar =
+        |left, top, right, bottom| vec![(left, top), (right, top), (right, bottom), (left, bottom)];
+
+    let mut shapes = Vec::new();
+    if state != State::Off {
+        let foot = high - wing - whole(0.8);
+        let tall = whole(14.0).min(foot);
+        let place = |(x, y)| (left + x * (right - left) / 1057.0, foot - y * tall / 729.0);
+        shapes.push(W.map(place).to_vec());
     }
-    let mut fill = |left, top, width, height| fill(left, top, width, height, true);
-    let (end, long) = (side - foot, side - 2 * foot);
     match state {
         State::Nobody => {}
-        // A cable.
+        // A thread: one wave.
         State::Connected => {
-            for left in [foot, end - thick] {
-                fill(left, below, thick, mark);
-            }
-            fill(foot, below + mark - thick, long, thick);
+            // A little higher than in the logo, or it looks like a level line in a small size.
+            let swing = whole(1.9).max(2.0);
+            let point = |x: usize| {
+                let turn = (x as f32 - left) / (right - left) * std::f32::consts::TAU;
+                (x as f32, high - swing * turn.sin())
+            };
+            let above = (left as usize..=right as usize).map(point);
+            let below = above.clone().rev().map(|(x, y)| (x, y + thick));
+            shapes.push(above.chain(below).collect());
         }
+        // An arrow to the other one, or from there.
         State::Away | State::Used => {
-            let middle = below + step * steps;
-            fill(foot, middle, long, thick);
-            for i in 0..=steps {
-                let left = match state {
-                    State::Away => end - step * (i + 1),
-                    _ => foot + step * i,
-                };
-                fill(left, middle - step * i, step, thick + 2 * step * i);
+            let neck = right - whole(7.5);
+            let mut arrow = vec![
+                (left, high),
+                (neck, high),
+                (neck, high - wing),
+                (right, high + thick / 2.0),
+                (neck, low + wing),
+                (neck, low),
+                (left, low),
+            ];
+            if state == State::Used {
+                arrow.iter_mut().for_each(|(x, _)| *x = size - *x);
             }
+            shapes.push(arrow);
         }
+        // A parcel on the line.
         State::Moving => {
-            let dot = 2 * line;
-            for left in [foot, (side - dot) / 2, end - dot] {
-                fill(left, below, dot, dot);
-            }
+            let (middle, half, gap) = (size / 2.0, whole(3.2), whole(1.3));
+            let out = (half - thick / 2.0).round();
+            shapes.push(bar(left, high, middle - half - gap, low));
+            shapes.push(bar(middle - half, high - out, middle + half, low + out));
+            shapes.push(bar(middle + half + gap, high, right, low));
         }
-        // Crossed out.
         State::Off => {
-            let rows = mark / step - 1;
-            let left = (side - thick - step * (rows - 1)) / 2;
-            for i in 0..rows {
-                for at in [i, rows - 1 - i] {
-                    fill(left + step * at, below + step * i, thick, step);
+            let (near, far, top) = (size / 2.0 - whole(2.0), whole(5.0), whole(4.0));
+            shapes.push(bar(near - far, top, near, size - top));
+            shapes.push(bar(size - near, top, size - near + far, size - top));
+        }
+    }
+    fill(&shapes, side)
+}
+
+/// The shapes must not lie on each other. Exact from left to right, and in `STEPS` steps from top to bottom.
+fn fill(shapes: &[Vec<(f32, f32)>], side: usize) -> Vec<u8> {
+    const STEPS: usize = 8;
+    let mut covered = vec![0.0; side * side];
+    let mut cuts = Vec::new();
+    for step in 0..side * STEPS {
+        let y = (step as f32 + 0.5) / STEPS as f32;
+        let row = &mut covered[step / STEPS * side..][..side];
+        for shape in shapes {
+            cuts.clear();
+            for (i, &(x, from)) in shape.iter().enumerate() {
+                let (end, to) = shape[(i + 1) % shape.len()];
+                if (from <= y) != (to <= y) {
+                    cuts.push(x + (y - from) * (end - x) / (to - from));
+                }
+            }
+            cuts.sort_unstable_by(f32::total_cmp);
+            for &[from, to] in cuts.as_chunks().0 {
+                let first = from as usize;
+                for (i, pixel) in row[first..to.ceil() as usize].iter_mut().enumerate() {
+                    let x = (first + i) as f32;
+                    *pixel += to.min(x + 1.0) - from.max(x);
                 }
             }
         }
     }
-    pixels
+    let part = |of: f32| (of * 255.0 / STEPS as f32).round() as u8;
+    covered.into_iter().map(part).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// From 100 to 300 percent, on Windows and in the panels of Linux. Told apart by the shape alone.
+    use State::{Away, Connected, Moving, Nobody, Off, Used};
+
+    const ALL: [State; 6] = [Nobody, Connected, Away, Used, Moving, Off];
+    /// From 100 to 300 percent, on Windows and in the panels of Linux.
+    const SIDES: [usize; 13] = [16, 18, 20, 22, 24, 28, 32, 40, 44, 48, 56, 64, 96];
+
+    /// From the first row or column with something in it to after the last one.
+    fn ends(lines: &[bool]) -> (usize, usize) {
+        let first = lines.iter().position(|&on| on).expect("a picture");
+        let last = lines.iter().rposition(|&on| on).expect("a picture");
+        (first, last + 1)
+    }
+
+    fn rows(picture: &[u8], side: usize) -> Vec<bool> {
+        let rows = picture.chunks(side);
+        rows.map(|row| row.iter().any(|&part| part > 0)).collect()
+    }
+
+    /// Told apart by the shape alone, so on a light panel as well as on a dark one.
     #[test]
     fn each_state_has_a_picture_of_its_own_in_the_middle() {
-        use State::{Away, Connected, Moving, Nobody, Off, Used};
-        for side in [16, 20, 22, 24, 28, 32, 40, 44, 48, 56, 64, 96] {
-            let all = [Nobody, Connected, Away, Used, Moving, Off].map(|state| draw(state, side));
+        for side in SIDES {
+            let all = ALL.map(|state| draw(state, side));
             for (i, picture) in all.iter().enumerate() {
                 assert_eq!(picture.len(), side * side);
-                assert!(!all[..i].contains(picture), "picture {i} with {side}");
-                let rows: Vec<bool> = picture
-                    .chunks(side)
-                    .map(|row| row.contains(&true))
-                    .collect();
-                let column = |at: usize| picture.iter().skip(at).step_by(side).any(|&on| on);
-                let columns: Vec<bool> = (0..side).map(column).collect();
-                for lines in [rows, columns] {
-                    let before = lines.iter().position(|&on| on).expect("a picture");
-                    let after = lines.iter().rev().position(|&on| on);
-                    let off = before.abs_diff(after.expect("a picture"));
-                    assert!(off <= 1, "picture {i} with {side}: {before}, {after:?}");
+                for other in &all[..i] {
+                    let both = picture.iter().zip(other);
+                    let clear = both.filter(|(one, two)| one.abs_diff(**two) > 127).count();
+                    assert!(clear >= side, "picture {i} with {side}: {clear}");
                 }
+                let column = |at: usize| picture.iter().skip(at).step_by(side).any(|&on| on > 0);
+                let (before, end) = ends(&(0..side).map(column).collect::<Vec<_>>());
+                assert!(before > 0, "picture {i} with {side} touches the edge");
+                assert!(before.abs_diff(side - end) <= 1, "picture {i} with {side}");
             }
+        }
+    }
+
+    /// The W is the same in each state, and there is none if all is off. Each sign is the same if it is turned
+    /// around, and one arrow is the other one turned around: so nothing of them is cut off.
+    #[test]
+    fn the_w_stands_still_and_nothing_is_cut_off() {
+        for side in SIDES {
+            let nobody = draw(Nobody, side);
+            let (top, foot) = ends(&rows(&nobody, side));
+            for edge in [top, foot - 1] {
+                let row = &nobody[edge * side..][..side];
+                assert!(row.contains(&255), "the W with {side} is cut or not sharp");
+            }
+            let sign = |state| {
+                let mut picture = draw(state, side);
+                let below = picture.split_off(foot * side);
+                assert_eq!(picture, nobody[..foot * side], "{state:?} with {side}");
+                let (first, end) = ends(&rows(&below, side));
+                assert!(first > 0, "{state:?} with {side} touches the W");
+                below[first * side..end * side].to_vec()
+            };
+            for (one, turned) in [(Connected, Connected), (Moving, Moving), (Away, Used)] {
+                let (one, turned) = (sign(one), sign(turned));
+                assert_eq!(one.len(), turned.len());
+                let mut both = one.iter().zip(turned.iter().rev());
+                assert!(both.all(|(a, b)| a.abs_diff(*b) < 3), "cut with {side}");
+            }
+
+            let off = draw(Off, side);
+            let (first, end) = ends(&rows(&off, side));
+            assert_eq!(first, side - end, "in the middle with {side}");
+            let bars = &off[first * side..][..side];
+            assert!(
+                off[first * side..end * side]
+                    .chunks(side)
+                    .all(|row| row == bars)
+            );
+            assert!(bars.iter().all(|part| [0, 255].contains(part)));
+            let starts = bars.windows(2).filter(|two| two[0] < two[1]).count();
+            assert_eq!(starts, 2, "two bars and no W");
         }
     }
 
     const WIDTH: usize = 22;
 
-    /// The filled computer has the pointer, and what is below says the rest.
+    /// `#` is a covered pixel, `+` about half of one.
     #[test]
     fn the_pictures_and_their_words_are_as_they_should_be() {
-        use State::{Away, Connected, Moving, Nobody, Off, Used};
         let first = "
+            .####....####....+###.  .####....####....+###.  .####....####....+###.
+            .+###....####+...###+.  .+###....####+...###+.  .+###....####+...###+.
+            .+###...+####+...###+.  .+###...+####+...###+.  .+###...+####+...###+.
+            ..###+..+#####..+###..  ..###+..+#####..+###..  ..###+..+#####..+###..
+            ..###+..######..+###..  ..###+..######..+###..  ..###+..######..+###..
+            ..+###..##++##+.###+..  ..+###..##++##+.###+..  ..+###..##++##+.###+..
+            ..+###.+##++##+.###+..  ..+###.+##++##+.###+..  ..+###.+##++##+.###+..
+            ...###++##..##+.###...  ...###++##..##+.###...  ...###++##..##+.###...
+            ...+##+###..###+###...  ...+##+###..###+###...  ...+##+###..###+###...
+            ...+##+##+..+##+##+...  ...+##+##+..+##+##+...  ...+##+##+..+##+##+...
+            ....#####+..+#####+...  ....#####+..+#####+...  ....#####+..+#####+...
+            ....#####+...#####....  ....#####+...#####....  ....#####+...#####....
+            ....+####....####+....  ....+####....####+....  ....+####....####+....
             ......................  ......................  ......................
-            ......................  ##########..##########  ##########..##########
-            ......................  ##########..##########  #........#..##########
-            ......................  ##########..##########  #........#..##########
-            ......................  ##########..##########  #........#..##########
-            ......................  ##########..##########  #........#..##########
-            ##########..##########  ##########..##########  #........#..##########
-            ##########..#........#  ##########..##########  #........#..##########
-            ##########..#........#  ##########..##########  ##########..##########
-            ##########..#........#  ....##..........##....  ....##..........##....
-            ##########..#........#  ..######......######..  ..######......######..
-            ##########..#........#  ......................  ......................
-            ##########..#........#  ......................  ......................
-            ##########..##########  ..##..............##..  ................#.....
-            ....##..........##....  ..##..............##..  ................##....
-            ..######......######..  ..##..............##..  ................###...
-            ......................  ..##..............##..  ..##################..
-            ......................  ..##..............##..  ..##################..
-            ......................  ..##..............##..  ................###...
-            ......................  ..##################..  ................##....
-            ......................  ..##################..  ................#.....
-            ......................  ......................  ......................";
+            ......................  ......................  ..............+.......
+            ......................  ...+####+.............  ..............##+.....
+            ......................  .+########+...........  ..............####+...
+            ......................  .##+....+##+........+.  .###################+.
+            ......................  .+........+##+....+##.  .###################+.
+            ......................  ...........+########+.  ..............####+...
+            ......................  .............+####+...  ..............##+.....
+            ......................  ......................  ..............+.......";
         let second = "
-            ......................  ......................  ......................
-            ##########..##########  ......................  ##########..##########
-            ##########..#........#  ......................  #........#..#........#
-            ##########..#........#  ......................  #........#..#........#
-            ##########..#........#  ##########..##########  #........#..#........#
-            ##########..#........#  ##########..##########  #........#..#........#
-            ##########..#........#  ##########..##########  #........#..#........#
-            ##########..#........#  ##########..##########  #........#..#........#
-            ##########..##########  ##########..##########  ##########..##########
-            ....##..........##....  ##########..##########  ....##..........##....
-            ..######......######..  ##########..##########  ..######......######..
-            ......................  ##########..##########  ......................
-            ......................  ....##..........##....  ......................
-            .....#................  ..######......######..  .......##....##.......
-            ....##................  ......................  ........##..##........
-            ...###................  ......................  .........####.........
-            ..##################..  ..##......##......##..  ..........##..........
-            ..##################..  ..##......##......##..  .........####.........
-            ...###................  ......................  ........##..##........
-            ....##................  ......................  .......##....##.......
-            .....#................  ......................  ......................
-            ......................  ......................  ......................";
+            .####....####....+###.  .####....####....+###.  ......................
+            .+###....####+...###+.  .+###....####+...###+.  ......................
+            .+###...+####+...###+.  .+###...+####+...###+.  ......................
+            ..###+..+#####..+###..  ..###+..+#####..+###..  ......................
+            ..###+..######..+###..  ..###+..######..+###..  ....#####....#####....
+            ..+###..##++##+.###+..  ..+###..##++##+.###+..  ....#####....#####....
+            ..+###.+##++##+.###+..  ..+###.+##++##+.###+..  ....#####....#####....
+            ...###++##..##+.###...  ...###++##..##+.###...  ....#####....#####....
+            ...+##+###..###+###...  ...+##+###..###+###...  ....#####....#####....
+            ...+##+##+..+##+##+...  ...+##+##+..+##+##+...  ....#####....#####....
+            ....#####+..+#####+...  ....#####+..+#####+...  ....#####....#####....
+            ....#####+...#####....  ....#####+...#####....  ....#####....#####....
+            ....+####....####+....  ....+####....####+....  ....#####....#####....
+            ......................  ......................  ....#####....#####....
+            .......+..............  ......................  ....#####....#####....
+            .....+##..............  ........######........  ....#####....#####....
+            ...+####..............  ........######........  ....#####....#####....
+            .+###################.  .######.######.######.  ....#####....#####....
+            .+###################.  .######.######.######.  ......................
+            ...+####..............  ........######........  ......................
+            .....+##..............  ........######........  ......................
+            .......+..............  ......................  ......................";
         for (states, rows) in [
             ([Nobody, Connected, Away], first),
             ([Used, Moving, Off], second),
         ] {
             let pictures = states.map(|state| draw(state, WIDTH));
+            let sign = |&part: &u8| match part {
+                0..64 => '.',
+                64..192 => '+',
+                _ => '#',
+            };
             let row = |at: usize| {
-                let row = |picture: &Vec<bool>| -> String {
-                    let pixels = picture[at * WIDTH..][..WIDTH].iter();
-                    pixels.map(|&on| if on { '#' } else { '.' }).collect()
+                let row = |picture: &Vec<u8>| -> String {
+                    picture[at * WIDTH..][..WIDTH].iter().map(sign).collect()
                 };
                 pictures.iter().map(row).collect::<Vec<_>>().join("  ")
             };
@@ -500,7 +595,7 @@ mod tests {
             let meant: Vec<_> = rows.trim().lines().map(str::trim).collect();
             assert_eq!(drawn, meant, "{states:?}");
         }
-        let hints = [Nobody, Connected, Away, Used, Moving, Off].map(State::hint);
+        let hints = ALL.map(State::hint);
         let meant = [
             "Nobody is here",
             "Connected",

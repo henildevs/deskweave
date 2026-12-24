@@ -43,7 +43,8 @@ DAEMON = ALL - {"window", "windows-window", "mac-image", "gnome"}  # they need o
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
     (r"docs/.*\.md$|[^/]*\.md$|\.gitignore$|\.github/pull_request_template\.md$", set()),
-    (r"packaging/(about\.toml|copyright|icon\.png|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"window", "mac-image"}),
+    (r"packaging/icon-mac\.png$", {"mac-image"}),
+    (r"packaging/(about\.toml|copyright|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"window", "mac-image"}),
     (r"packaging/windows", {"windows", "windows-window"}),
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"window"}),
     (r"scripts/(mac-app|try-mac-image)\.sh$", {"mac-image"}),
@@ -143,7 +144,7 @@ def self_test():
         "scripts/stored_builds.py": set(), ".github/workflows/stored-builds.yml": set(),
         "scripts/release.py": set(), ".github/workflows/release.yml": set(),
         "packaging/control": {"window"}, "LICENSE": {"window", "mac-image"},  # they are in what people install
-        "packaging/icon.png": {"window", "mac-image"}, "packaging/copyright": {"window", "mac-image"},
+        "packaging/icon.png": {"window"}, "packaging/icon-mac.png": {"mac-image"}, "packaging/copyright": {"window", "mac-image"},
         "packaging/about.toml": {"window", "mac-image"}, "packaging/licences.hbs": {"window", "mac-image"},
         "scripts/check-licences.sh": {"window", "mac-image"},
         "scripts/mac-app.sh": {"mac-image"}, "scripts/try-mac-image.sh": {"mac-image"},
