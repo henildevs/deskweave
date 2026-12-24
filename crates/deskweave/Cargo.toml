@@ -24,7 +24,8 @@ kvm = [
     "dep:wayland-client", "dep:input-event", "dep:input-emulation", "input-emulation/wlroots",
     "dep:input-capture", "input-capture/layer_shell", "dep:futures-core", "dep:core-graphics",
     "dep:core-foundation", "dep:objc2",
-    "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_UI_Input_KeyboardAndMouse",
+    "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_Threading", "windows-sys/Win32_UI_Accessibility",
+    "windows-sys/Win32_UI_Input", "windows-sys/Win32_UI_Input_KeyboardAndMouse",
 ]
 # GNOME and KDE on Wayland. Does nothing on macOS.
 kvm-portal = ["kvm", "input-emulation/libei", "input-capture/libei", "dep:reis", "dep:zbus"]

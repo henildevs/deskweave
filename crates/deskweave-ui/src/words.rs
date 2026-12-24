@@ -481,6 +481,9 @@ pub const NO_NETWORK: &str = "This computer is not in a local network. Once it i
                               by themselves.";
 pub const DRIVEN: &str = "It uses this computer now";
 pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
+pub const NO_MOUSE: &str = "Its pointer may be invisible";
+pub const NO_MOUSE_WHY: &str =
+    "It has no mouse. Plug one in there, or turn on Mouse Keys: Settings, Accessibility, Mouse.";
 pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";
 
 pub fn forgot_us(it: &str) -> String {
@@ -530,6 +533,33 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
                 name!(),
                 " needs, or it was not ready yet."
             ),
+        ),
+        // Why a computer with Windows gives the pointer back.
+        "raised" => (
+            "An administrator's program is in front there",
+            "Windows lets no other computer use it. Bring another program to the front there, then go over the edge again.",
+        ),
+        "locked" => (
+            "It is locked, or asks for permission",
+            "Answer there, with its own mouse. Then go over the edge again.",
+        ),
+        "remote" => (
+            "Somebody uses it from far away",
+            "It can be controlled again when the remote desktop there is closed.",
+        ),
+        // A reason that only a later version knows.
+        "not_now" => (
+            "Your pointer came back",
+            "The other computer cannot be controlled right now.",
+        ),
+        // The same on the computer where it happened. Whoever reads it has just ended it. That it was locked, everybody there knows.
+        "raised_here" => (
+            "An administrator's program was in front",
+            "Windows lets no other computer use this one then.",
+        ),
+        "remote_here" => (
+            "This computer was used from far away",
+            "No other one can control it while a remote desktop is open.",
         ),
         "bad_name" => (
             "This name does not work",
@@ -721,6 +751,8 @@ pub const NO_PANEL: &str = if cfg!(windows) {
 };
 pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
     "Swap Control and Command"
+} else if cfg!(windows) {
+    "Swap Ctrl and the Windows key"
 } else {
     "Swap Ctrl and Super"
 };

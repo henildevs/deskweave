@@ -493,8 +493,8 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
 | `deskweave.kvm.leave` | `{"route": u32}` | Ends the active session for `route` and releases every pressed key and button for it. |
 | `deskweave.kvm.events` | `{"route": u32, "events": [Event...]}` | JSON-form events. Every event is sent here, also while the UDP lane works. |
 | `deskweave.kvm.move` | `{"route": u32, "moveSeq": u32, "dx": f64, "dy": f64}` | Move number and running motion totals since `enter`, used while the UDP lane is unavailable. |
-| `deskweave.kvm.lane` | `{"route": u32, "lanePort": u16}` | Receiver's reply to `enter`: it accepts, and this is its bound UDP input-lane port. `0`: this link has no lane, use TLS only. The first versions sent no `route`. |
-| `deskweave.kvm.return` | `{"route": u32, "position": 0.0..1.0}` | The receiver gives control back and has already released everything. `position` is the place along the edge named in `enter`; it is missing if the pointer did not leave through that edge, or the receiver cannot tell where. |
+| `deskweave.kvm.lane` | `{"route": u32, "lanePort": u16}` | Receiver's reply to `enter`: it accepts, and this is its bound UDP input-lane port. `0`: this link has no lane, use TLS only. The first versions sent no `route`. `"mouse": false` only if the receiver has no mouse, so that its pointer may be invisible. |
+| `deskweave.kvm.return` | `{"route": u32, "position": 0.0..1.0, "why": string}` | The receiver gives control back and has already released everything. `position` is the place along the edge named in `enter`; it is missing if the pointer did not leave through that edge, or the receiver cannot tell where. `why` only if the receiver cannot be driven at the moment, see below. |
 | `deskweave.kvm.lock` | `{"route": u32, "on": bool}` | While on, the receiver does not give control back at its edge (the sender's user pressed Scroll Lock). Off again with each `enter`. |
 | `deskweave.kvm.ping` | `{"route": u32, "files": u32}` | Are you there? Sent every `500 ms` while the sender has no working lane, without `files`. With it once at the end of a drag, see below. |
 | `deskweave.kvm.pong` | `{"route": u32}` | The answer, only while `route` is active. |
@@ -523,6 +523,12 @@ One sender drives a receiver at a time. A new `enter` from another one ends the 
 first with `return`. A computer that drives another one ignores `enter`.
 For one second after somebody used the mouse here to take control back, `enter` is answered with
 `return`.
+
+**Why not.** A computer with Windows cannot be driven at times. Then it ends the session with `return`, and answers each `enter` with
+it, as long as that lasts. `why` is one of these words, and for any other the sender says only that it does not work right now:
+- `raised`: a program with more rights is in front, such as one that runs as administrator. Windows takes no input for it from others. What was held is let go as soon as another program is in front.
+- `locked`: it is locked, or asks for permission.
+- `remote`: somebody uses it through a remote desktop.
 
 Pressed keys and buttons are released on `leave`, a new `enter`, link loss, unpairing, receiving
 turned off, daemon shutdown, or after `3 s` in which the sender sent nothing at all. Any

@@ -1,6 +1,6 @@
 # 19: Windows
 
-Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c1, 19c2, 19d1 to 19d4, 19f1 and 19f2. **Open:** all others.
+Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c, 19d, 19e, 19f, 19g1 and 19g2. **Open:** 19g3, 19h, 19i and 19j. **Next:** 19g3 and 19h0.
 Written after eleven runs on GitHub's Windows machines in a fork; numbers in brackets such as (R4) name the run, see "Tried". What was not tried says so. Revision 3 adds what
 other programs of this kind learned the hard way, from their documentation and from reports of their users. No code of them is used (#60).
 
@@ -85,7 +85,8 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{windows_dir,windows,disk,mod,send,name}.rs`, `features.rs`, `words.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` and `NtSetInformationFile`: the plan in part 9 did not hold, see there | 500, tests 550 | 26 KB, measured |
 | **19f3** Files and a short break | several files arrive although the link was new for a moment | `files/{send,mod}.rs`. All systems | none | 90, tests 100 | 1 KB |
 | **19g1** Being driven | a Linux computer moves, clicks and types here, in the tests. In the program that people can try, **neither switch for the mouse is there** | `kvm/{mod,windows,windows_keys}.rs`, `windows_library.rs` (moved, see 19e), `features.rs` | `SendInput`, `EnumDisplayMonitors`, `GetSystemMetrics`, `GetAsyncKeyState` | 580, tests 1100 | 164 KB (measured), most of it shared code that Windows did not have |
-| **19g2** Who is here comes first | a hand here takes over; more rights, lock and remote desktop give a reason; Caps Lock agrees. **Then the switch for being driven appears,** the one for driving not yet | `kvm/{windows_watch,windows,mod,sending,receiver,x11,x11_capture,macos}.rs`, `features.rs`, `protocol.md`, `words.rs` | raw input, `GetTokenInformation`, `SetWinEventHook`, `WTSRegisterSessionNotification` | 520, tests 300 | 20 KB |
+| **19g2** Who is here comes first | a hand here takes over; more rights, lock and remote desktop give a reason. **Then the switch for being driven appears,** the one for driving not yet | `kvm/{windows_watch,windows,mod,sending,capture}.rs`, `pipe.rs`, `features.rs`, `protocol.md`, `{words,answers}.rs` | raw input, `GetTokenInformation`, `SetWinEventHook` | 520, tests 300 | 20 KB |
+| **19g3** Caps Lock agrees | capitals come out right although Caps Lock was on at one computer and off at the other; see part 5 | `kvm/{windows,mod,sending,receiver,x11,x11_capture,macos}.rs`, `protocol.md` | `GetKeyState` | 120, tests 80 | 1 KB |
 | **19h0** One core for "we hold the keyboard" | nothing new for people; Mac and Windows share the rules | `kvm/hold_core.rs` (new), `kvm/{mac_core,macos_capture}.rs` | none | 350, about as many go | 0 |
 | **19h1** Driving, the rules | the part of Windows without Windows: decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 250, tests 200 | 10 KB |
 | **19h2** Driving others | the pointer leaves over the edge and comes home; no old step goes across; killed and hanging programs free the mouse. **The switch is still not there** | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 600 | 25 KB |
@@ -95,7 +96,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 
 **19a was two PRs:** 19a1 the control pipe with its tests, 19a2 the daemon and all the rest.
 
-**Order.** 19e, then 19f2, 19g1, 19g2, 19h0, 19h1, 19h2, 19h3, 19i. Then the first Windows release, and 19j after it. In parallel, because they touch other files: 19a3 and 19f3
+**Order.** 19e, then 19f2, 19g1, 19g2, 19g3, 19h0, 19h1, 19h2, 19h3, 19i. Then the first Windows release, and 19j after it. In parallel, because they touch other files: 19a3 and 19f3
 beside 19e, 19h0 beside 19f2 or 19g1. What has to be true: 19h0 before 19h1; 19g2 before 19h2, which uses its news; 19a3 and 19f3 before the release.
 
 **What was split in revision 3, and why.**
@@ -287,20 +288,24 @@ The window of `windows` is a real one, because a "message-only" window gets no b
 
 **19g2: who is here comes first**
 
-- **Who notices local use?** Raw input of mouse and keys, only while driven. It reports and holds nothing up.
+- **Who notices local use?** Raw input of mouse and keys, only while driven. It reports and holds nothing up. The rules are those of all systems: the mouse takes over at once, a bump does not, and what is typed goes to the program here; of the keys only Ctrl+Alt+Windows+Esc ends it.
 - **The program in front** is looked at when it changes (`EVENT_SYSTEM_FOREGROUND`), not by a timer. The news comes to an ordinary
   program also when the other one has more rights (R9, R10). If it has more rights than we do, `return` is sent, with a new
   optional word `why`, so that the other window can say it. Older versions ignore it. The words: `raised`, `locked`, `remote`; the sentences are under "What does not work".
 - **An `enter` while the reason holds** is answered at once with `return` and the same word. So nobody has a pointer that is nowhere.
-- **What was pressed before.** An administrator's program comes to the front while the other computer holds Shift: our release goes nowhere, and `SendInput` does not tell. Shift could stay down here. 19g1
-  tries again each second while `GetAsyncKeyState` shows the key as down. Whether it tells the truth while such a program is in front is not known: in R12 it showed no key then, and that window did not come to the front while a key
-  was held. The first try of 19g2: if it does not, the list is kept until an ordinary program is in front. *Test:* with the program of R4.
+- **What was pressed before.** An administrator's program comes to the front while the other computer holds Shift: our release goes nowhere, and `SendInput` does not tell. `GetAsyncKeyState` lies then: it says that Shift is up,
+  while the program with more rights sees it down, and so do we when an ordinary program is in front again (R13). So as long as the program in front has more rights, the list of 19g1 is kept and nothing is sent. *Test:* with a daemon that has fewer rights than the test.
+- **The news is not always there.** Once in four changes an administrator's program came to the front and `EVENT_SYSTEM_FOREGROUND` did not come (R13). So the daemon looks once more whenever the other computer asks whether it is there: 4 times a
+  second, with no timer of our own. That also finds a remote desktop, so `WTSRegisterSessionNotification` is not used: the change of the desktop came before its news of the lock on both systems, and a library less is loaded.
 - **No mouse here, no pointer.** Windows hides the pointer when there is no mouse. If `GetSystemMetrics(SM_MOUSEPRESENT)` is 0, the answer to `enter` (`deskweave.kvm.lane`) says so with an optional `"mouse": false`, and the window of the other computer
   says: "Its pointer may be invisible, because it has no mouse. Plug one in, or turn on Mouse Keys there: Settings, Accessibility, Mouse." Microsoft
   [advises the same](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders) for its own program. We do not turn Mouse Keys on ourselves: it is a setting of the user, and reports about what it does do not agree.
-- **Caps Lock agrees.** *Noticed otherwise:* it is on at home and off there, so capitals come out the wrong way round. *How:* `enter` gets an optional `"capsLock": bool`. Before the first key the driven computer taps its own if it differs. If 19g2 gets too big, this becomes a pull request of its own.
+- **Caps Lock agrees.** *Noticed otherwise:* it is on at home and off there, so capitals come out the wrong way round. *How:* `enter` gets an optional `"capsLock": bool`. Before the first key the driven computer taps its own if it differs. It is a part of its own (19g3), because it touches all systems.
   Coming home changes nothing at home. Who does not know it leaves the field out: Wayland, and older versions. Told by: the state of the pointer on X11, the flags of an event on a Mac, `GetKeyState` on Windows (19h2). Used by: Windows and X11; the
   Mac keeps its own count. *Test:* on and off, on both sides: 4 cases without Windows, one with it. *By hand:* the light of a real keyboard.
+- **What it costs** (release build, 500 moves a second for 20 s, mean of three rounds, share of one processor core; a round differs from the next by up to 1.4 %). Windows also reports the moves of the other computer to the thread. So when it has read all
+  input, it rests for 10 ms. On x64: 5.2 % with the rest, 8.0 % without it, 5.0 % if nobody listens. On ARM: 7.2, 7.6 and 6.4 %. While the other computer moves the pointer, a hand here is noticed after 5 to 6 ms, at most 11.5 (40 tries on each system),
+  instead of at most 1.2 ms. While it stands still: at most 141 ms in 20 s; while nobody drives: 0 ms. The program grew by 13 KB.
 - *Tests:* a hand here, the program with more rights, the lock (as in R9), each with its word in `return`; an unknown word shows the general sentence. *By hand:* the real "Do you want to allow this app" and the real lock
   screen: the sentence stands on the other computer, and after the answer the pointer can cross again without touching this mouse; the screen of this computer is dark: does the first motion wake it?
 
@@ -579,6 +584,7 @@ there the start menu lay over the windows of R9 and R10, so "more rights" and "o
 | R10 | 51446225564 | the same with three programs: our own window, an ordinary one, one with more rights; Ctrl held while crossing |
 | R11 | 51447308708 | removing once more, each step timed |
 | R12 | 51591548202, 51592071001, 51592343645, 51594634485, 51596215103 | injected input: the table in part 5. The answers are of the server; on ARM the start menu lay over the window again, and the places of the keys and pixels were the same |
+| R13 | 51631106434 | a key that is held while a program with more rights is in front, what tells of that program, of the lock and of a hand here. On ARM the start menu lay over all, so only the lock was seen there |
 
 For 19f2, on 2026-12-24, on Windows Server 2025 and on Windows 11, ARM, with the same answers:
 

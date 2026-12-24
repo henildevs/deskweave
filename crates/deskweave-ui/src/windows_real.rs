@@ -147,8 +147,9 @@ fn first() {
             let lines = view(&d.known(), &d.shown()).right.lines;
             let offers = |name| lines.iter().any(|line| line.name == name);
             d.all["settings"]["newName"] == "Another name"
-                && [w::BY_ITSELF, w::ICON].into_iter().all(offers)
-                && !offers(w::SWAP_CONTROL)
+                && [w::BY_ITSELF, w::ICON, w::SWAP_CONTROL]
+                    .into_iter()
+                    .all(offers)
         });
 
         // Somebody ends the daemon.
