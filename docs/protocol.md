@@ -180,8 +180,9 @@ Sent on each local clipboard change to the devices that may use `clipboard`.
 
 #### `kdeconnect.clipboard.connect`
 
-Sent once per newly connected or newly paired capable peer that may use `clipboard`, if a last text is set
-and no image was sent or received after it. The image itself is not sent again.
+Sent once per newly connected or newly paired capable peer that may use `clipboard`, if a last text is set.
+Not if an image was sent or received after that text and the peer takes images (`clipboard-images`): the older text could
+replace the image there. The image itself is not sent again.
 (Note: the upstream KDE Connect `protocol.md` example mistakenly writes `"type": "kdeconnect.clipboard"`;
 the real packet type on the wire is `kdeconnect.clipboard.connect`.)
 

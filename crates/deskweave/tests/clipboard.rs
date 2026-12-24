@@ -2015,6 +2015,48 @@ fn the_same_text_after_an_image_gets_through() {
     d.stop();
 }
 
+/// The text is older than the image, but a device that takes no images has nothing newer.
+#[test]
+fn a_new_link_gets_the_text_before_an_image_only_without_images() {
+    let Some(mode) = require_mode("a_new_link_gets_the_text_before_an_image") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard"],
+        ..Default::default()
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let [mut only_text, mut both] = ["16", "17"].map(|n| {
+        let mut peer = RawPeer::connect(addr, &n.repeat(16), "LinkPeer");
+        peer.pair_with(&d);
+        peer
+    });
+    d.choose("deny", &only_text.id, &["clipboard-images"]);
+    only_text.hang_up();
+
+    let next = |peer: &RawPeer| {
+        let packet = peer.recv_clipboard(Duration::from_secs(10)).expect("one");
+        let text = packet.body_str("content").map(str::to_owned);
+        (packet.packet_type, text)
+    };
+    let of = |kind: &str, text: &str| (kind.to_owned(), Some(text.to_owned()));
+    write_system_clipboard(&mode, "before");
+    assert_eq!(next(&both), of(packet::TYPE_CLIPBOARD, "before"));
+    write_system_clipboard_png(&mode, TINY_PNG);
+    assert_eq!(next(&both).0, packet::TYPE_CLIPBOARD_FILE);
+
+    only_text.connect_again(&d);
+    let connect = packet::TYPE_CLIPBOARD_CONNECT;
+    assert_eq!(next(&only_text), of(connect, "before"));
+    both.connect_again(&d);
+    write_system_clipboard(&mode, "after");
+    assert_eq!(next(&both), of(packet::TYPE_CLIPBOARD, "after"));
+    d.stop();
+}
+
 #[test]
 fn text_wins_over_image() {
     let Some(mode) = require_mode("text_wins_over_image") else {

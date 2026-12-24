@@ -334,10 +334,11 @@ impl Sync {
     }
 
     pub fn set_images(&mut self, enabled: bool) {
-        self.images = enabled;
-        if !enabled && self.last_image.take().is_some() {
-            self.last = None; // it was older than the image, and is not the newest now
+        // The same image goes out again after that. The text before it does not become the newest.
+        if enabled && !self.images && self.last_image.take().is_some() {
+            self.last = None;
         }
+        self.images = enabled;
     }
 
     pub fn set_max_image_bytes(&mut self, max_bytes: usize) {
@@ -532,10 +533,10 @@ impl Sync {
         self.on_remote(content)
     }
 
-    /// Packet to send to a single peer when its link becomes ready (or it pairs). Nothing after an
-    /// image: the text is older, and could replace that image over there.
-    pub fn on_link(&self) -> Option<Packet> {
-        if !self.sync || self.last_image.is_some() {
+    /// Packet to send to a single peer when its link becomes ready (or it pairs). After an
+    /// image nothing for a device that takes images: the text is older, and could replace the image there.
+    pub fn on_link(&self, takes_images: bool) -> Option<Packet> {
+        if !self.sync || (takes_images && self.last_image.is_some()) {
             return None;
         }
         self.last
@@ -815,7 +816,7 @@ mod tests {
         assert!(s.on_local_change("hello", false, 1000).is_none());
         assert!(s.on_remote("hello").is_none());
         assert!(s.on_remote_connect("hello", 2000).is_none());
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
     }
 
     #[test]
@@ -847,7 +848,7 @@ mod tests {
     fn concealed_skipped_unless_allowed() {
         let mut s = Sync::new(true, false);
         assert!(s.on_local_change("s3cr3t", true, 1000).is_none());
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
 
         s.set_send_concealed(true);
         let pkt = s.on_local_change("s3cr3t", true, 2000);
@@ -881,7 +882,7 @@ mod tests {
     fn empty_text_is_not_sent() {
         let mut s = Sync::new(true, false);
         assert!(s.on_local_change("", false, 1000).is_none());
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
     }
 
     #[test]
@@ -907,22 +908,22 @@ mod tests {
     #[test]
     fn on_link_sends_connect_only_when_sync_on_and_last_set() {
         let mut s = Sync::new(false, false);
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
 
         s.set_sync(true);
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
 
         assert!(s.on_local_change("clip-text", false, 12345).is_some());
-        let pkt = s.on_link().expect("connect packet");
+        let pkt = s.on_link(true).expect("connect packet");
         assert_eq!(pkt.packet_type, packet::TYPE_CLIPBOARD_CONNECT);
         assert_eq!(pkt.body_str("content"), Some("clip-text"));
         assert_eq!(pkt.body_i64("timestamp"), Some(12345));
 
         s.forget();
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
         assert!(s.on_local_change("clip-text", false, 12346).is_some());
         s.set_sync(false);
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
     }
 
     #[test]
@@ -1111,7 +1112,7 @@ mod tests {
         s.on_remote("text").expect("new");
         s.on_remote_image(PNG.to_vec()).expect("new");
         assert!(s.on_local_change("text", false, 1000).is_none());
-        assert!(s.on_link().is_none(), "the image is still the newest");
+        assert!(s.on_link(true).is_none(), "the image is still the newest");
         assert!(s.on_local_image(PNG, false, 1000).is_none());
 
         s.on_remote("text").expect("after the image");
@@ -1132,23 +1133,35 @@ mod tests {
         let mut s = with_images();
         s.on_local_change("text", false, 1000).expect("new");
         s.on_local_image(PNG, false, 2000).expect("new");
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
         // Weave 0.1.0 sends the text all the same.
         assert!(s.on_remote_connect("text", 3000).is_none());
-        assert!(s.on_link().is_none(), "the image is still the newest");
+        assert!(s.on_link(true).is_none(), "the image is still the newest");
         assert!(s.on_remote_connect("another", 3000).is_some());
         assert_eq!(
-            s.on_link().expect("sent").body_str("content"),
+            s.on_link(true).expect("sent").body_str("content"),
             Some("another")
         );
 
-        // Turning images off does not make the older text new.
+        // A device that takes no images has nothing newer than the text.
         s.on_remote_image(PNG.to_vec()).expect("new");
+        let to_text_only = s.on_link(false).expect("sent");
+        assert_eq!(to_text_only.body_str("content"), Some("another"));
+
+        // Turning images off or on does not make the older text the newest.
         s.set_images(false);
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(false).is_some(), "now nobody takes images");
+        s.remote_text = None; // a while later
         assert!(s.on_local_change("another", false, 4000).is_some());
-        s.set_images(false); // each change of the settings says it again
-        assert!(s.on_link().is_some());
+        assert!(s.on_local_change("another", false, 4000).is_none());
+        s.set_images(true);
+        assert!(s.on_link(true).is_some());
+        s.on_remote_image(PNG.to_vec()).expect("new");
+        s.set_images(true); // each change of the settings says it again
+        assert!(s.on_remote_image(PNG.to_vec()).is_none());
+        s.set_images(false);
+        s.set_images(true);
+        assert!(s.on_link(true).is_none());
     }
 
     /// Something is copied here between the arrival and the writing: what is written last counts.
@@ -1158,13 +1171,13 @@ mod tests {
         s.on_remote("theirs").expect("new");
         s.on_local_image(PNG, false, 1000).expect("new");
         s.is_from("phone".to_owned(), Some("theirs".to_owned()), None);
-        assert!(s.on_link().is_some());
+        assert!(s.on_link(true).is_some());
         assert!(s.on_local_image(PNG, false, 2000).is_some());
 
         s.on_remote_image([PNG, b"theirs"].concat()).expect("new");
         s.on_local_change("mine", false, 3000).expect("new");
         s.is_from("phone".to_owned(), None, Some(&[PNG, b"theirs"].concat()));
-        assert!(s.on_link().is_none());
+        assert!(s.on_link(true).is_none());
         assert!(s.on_local_change("mine", false, 4000).is_some());
     }
 

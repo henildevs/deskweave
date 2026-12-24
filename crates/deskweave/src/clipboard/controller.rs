@@ -309,6 +309,17 @@ impl ClipboardController {
         let _ = registry;
     }
 
+    fn send_last_text(&self, dev_id: String, link_ctx: &LinkContext) {
+        let registry = link_ctx.registry.borrow();
+        let takes_images = registry.peer_accepts_packet(&dev_id, packet::TYPE_CLIPBOARD_FILE);
+        if let Some(pkt) = self.sync.borrow().on_link(takes_images)
+            && registry.send_to_peer_if_capable(&dev_id, &pkt)
+        {
+            let content_len = pkt.body_str("content").map_or(0, str::len);
+            clipboard::log_sent(content_len, &[dev_id]);
+        }
+    }
+
     fn handle_event(&self, ev: ClipboardEvent, link_ctx: &Rc<LinkContext>) {
         match ev {
             ClipboardEvent::Incoming { device_id, content } => {
@@ -395,17 +406,7 @@ impl ClipboardController {
                 }
             }
             ClipboardEvent::PeerReady(dev_id) => {
-                let pkt = self.sync.borrow().on_link();
-                if let Some(pkt) = pkt {
-                    let content_len = pkt.body_str("content").map_or(0, str::len);
-                    if link_ctx
-                        .registry
-                        .borrow()
-                        .send_to_peer_if_capable(&dev_id, &pkt)
-                    {
-                        clipboard::log_sent(content_len, &[dev_id]);
-                    }
-                }
+                self.send_last_text(dev_id, link_ctx);
                 self.update_peer_active(&link_ctx.registry);
             }
             ClipboardEvent::PeersChanged => {
