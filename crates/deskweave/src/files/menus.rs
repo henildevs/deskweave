@@ -244,6 +244,7 @@ fn in_exec(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::put_program::put_program;
     use std::process::Command;
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -278,7 +279,13 @@ mod tests {
                 command.args(["-c", &exec, "sh"]).args(files);
                 command.current_dir(folder).status()
             }
-            None => Command::new(entry).args(files).current_dir(folder).status(),
+            // Not started itself: this process has just written it, see `put_program`.
+            None => {
+                let mode = entry.metadata().expect("there").permissions().mode();
+                assert!(text.starts_with("#!/bin/sh\n") && mode & 0o100 != 0);
+                let mut command = Command::new("sh");
+                command.arg(entry).args(files).current_dir(folder).status()
+            }
         };
         assert!(command.expect("run").success(), "{text}");
     }
@@ -290,8 +297,7 @@ mod tests {
         let bin = tmp.path().join("a b'c\"d$HOME%F`touch pwned`\\\\e");
         fs::create_dir(&bin).expect("mkdir");
         let program = bin.join("deskweave");
-        fs::write(&program, "#!/bin/sh\nprintf '%s\\0' \"$@\" > args\n").expect("write");
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("chmod");
+        put_program(&program, "#!/bin/sh\nprintf '%s\\0' \"$@\" > args\n");
         let program = program.to_str().expect("utf-8");
 
         let hostile = "x' $(touch pwned) %F\nExec=touch pwned\n/../y";

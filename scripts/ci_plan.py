@@ -35,15 +35,16 @@ JOBS = {
     "android": [""],
     "windows": [""],
     "windows-tests": [""],
+    "windows-window": [""],
 }
 ALL = set(JOBS)
-WINDOWS = {"windows", "windows-tests"}
-DAEMON = ALL - {"window", "mac-image", "gnome"}  # they need only the program itself
+WINDOWS = {"windows", "windows-tests", "windows-window"}
+DAEMON = ALL - {"window", "windows-window", "mac-image", "gnome"}  # they need only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
     (r"docs/.*\.md$|[^/]*\.md$|\.gitignore$|\.github/pull_request_template\.md$", set()),
     (r"packaging/(about\.toml|copyright|icon\.png|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"window", "mac-image"}),
-    (r"packaging/windows", {"windows"}),
+    (r"packaging/windows", {"windows", "windows-window"}),
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"window"}),
     (r"scripts/(mac-app|try-mac-image)\.sh$", {"mac-image"}),
     (r"scripts/progress\.py$|\.github/workflows/progress\.yml$", set()),
@@ -56,16 +57,20 @@ RULES = [
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
     (r"scripts/gnome-desktop-test\.(sh|py)$", {"gnome"}),
-    (r"scripts/budget\.ps1$", {"windows"}),
+    (r"scripts/budget\.ps1$", {"windows", "windows-window"}),
     (r"scripts/windows-tests\.ps1$", {"windows-tests"}),
     # `windows` looks at their format, too.
-    (r"crates/deskweave/(src/(files/)?windows[^/]*|tests/windows)\.rs$|crates/deskweave-core/(src|tests)/pipe\.rs$", WINDOWS),
+    (r"crates/deskweave/src/(files/)?windows[^/]*\.rs$|crates/deskweave-core/src/pipe\.rs$", WINDOWS),
+    (r"crates/deskweave/tests/windows\.rs$|crates/deskweave-core/tests/pipe\.rs$", WINDOWS - {"windows-window"}),
+    (r"crates/deskweave-ui/src/windows[^/]*\.rs$", {"windows-window"}),
     (r"crates/deskweave/tests/(clipboard|kvm|kvm_capture)\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
-    (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS),
+    # The tests of the window use this helper, too.
+    (r"crates/deskweave/tests/common/put_program\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "window"} | WINDOWS),
+    (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS - {"windows-window"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
     (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS),
     (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests", "gnome"} - WINDOWS),
-    (r"crates/deskweave-ui/|vendor/", {"window", "mac-image"}),
+    (r"crates/deskweave-ui/|vendor/", {"window", "windows-window", "mac-image"}),
     (r"crates/deskweave/(Cargo\.toml|build\.rs)$", ALL),
     (r"crates/deskweave/src/(bin/|login\.rs$)", ALL),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
@@ -129,7 +134,7 @@ def passed_before(env, files):
 def self_test():
     # What each kind of file runs. Written out again, so that a wrong rule does not go unnoticed.
     tests = {"lint", "features", "minimal", "linux-tests", "macos-tests"}
-    daemon = tests | WINDOWS | {"linux", "macos-intel", "interop", "android"}
+    daemon = tests | {"windows", "windows-tests", "linux", "macos-intel", "interop", "android"}
     other_ends = daemon - WINDOWS | {"window"}  # for what Windows does not have yet
     on_linux = {"lint", "features", "minimal", "linux", "linux-tests", "interop", "android"}
     expected = {
@@ -149,13 +154,15 @@ def self_test():
         "scripts/interop-kdeconnect.sh": {"interop"},
         "scripts/interop-android.sh": {"android"},
         "scripts/gnome-desktop-test.sh": {"gnome"}, "scripts/gnome-desktop-test.py": {"gnome"},
-        "scripts/budget.ps1": {"windows"}, "packaging/windows.rs": {"windows"}, "scripts/windows-tests.ps1": {"windows-tests"},
-        "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": WINDOWS,
-        "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": WINDOWS,
+        "scripts/budget.ps1": {"windows", "windows-window"}, "scripts/windows-tests.ps1": {"windows-tests"},
+        "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": {"windows", "windows-tests"},
+        "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": {"windows", "windows-tests"},
+        "crates/deskweave-ui/src/windows_shell.rs": {"windows-window"}, "packaging/windows.rs": {"windows", "windows-window"},
         "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": other_ends | {"gnome"},
         "crates/deskweave/src/files/mod.rs": ALL - {"mac-image", "gnome"}, "crates/deskweave/src/files/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/mod.rs": other_ends,
-        "crates/deskweave/tests/kvm.rs": tests, "crates/deskweave/tests/files.rs": tests | WINDOWS,
-        "crates/deskweave/tests/common/mod.rs": tests | WINDOWS, "crates/deskweave/tests/pairing.rs": tests | WINDOWS,
+        "crates/deskweave/tests/kvm.rs": tests, "crates/deskweave/tests/files.rs": tests | {"windows", "windows-tests"},
+        "crates/deskweave/tests/common/put_program.rs": tests | {"window"} | WINDOWS,
+        "crates/deskweave/tests/common/mod.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/pairing.rs": tests | {"windows", "windows-tests"},
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
         "crates/deskweave/src/kvm/x11.rs": on_linux | {"window", "gnome"}, "crates/deskweave/src/kvm/wayland.rs": on_linux | {"window", "gnome"},
         "crates/deskweave/src/clipboard/wayland.rs": on_linux | {"window"},
@@ -163,8 +170,9 @@ def self_test():
         "crates/deskweave/src/icon.rs": on_linux | {"window"}, "crates/deskweave/src/dbus.rs": on_linux | {"window"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": ALL - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
-        "crates/deskweave-ui/src/lib.rs": {"window", "mac-image"}, "crates/deskweave-ui/ui/app.slint": {"window", "mac-image"},
-        "vendor/icu_segmenter_data/Cargo.toml": {"window", "mac-image"},
+        "crates/deskweave-ui/src/lib.rs": {"window", "windows-window", "mac-image"},
+        "crates/deskweave-ui/ui/app.slint": {"window", "windows-window", "mac-image"},
+        "vendor/icu_segmenter_data/Cargo.toml": {"window", "windows-window", "mac-image"},
         "crates/deskweave/src/README.md": ALL - {"mac-image", "gnome"}, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, "crates/deskweave/build.rs": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
@@ -246,7 +254,7 @@ def self_test():
     # A feature that comes to Windows must also start the Windows jobs.
     on_windows = re.search(r"^  WINDOWS_FEATURES: (.*)$", workflow, re.M)[1].split(",")
     assert {"mdns", "notifications", "icon"} <= set(on_windows)
-    assert "scripts/budget.ps1" in jobs["windows"] and "scripts/windows-tests.ps1" in jobs["windows-tests"]
+    assert all("scripts/budget.ps1" in jobs[job] for job in ("windows", "windows-window")) and "scripts/windows-tests.ps1" in jobs["windows-tests"]
     for feature in ("clipboard", "files", "kvm"):
         for path in (f"crates/deskweave/src/{feature}/mod.rs", f"crates/deskweave/tests/{feature}.rs"):
             assert jobs_of(path).isdisjoint(WINDOWS) != (feature in on_windows), path

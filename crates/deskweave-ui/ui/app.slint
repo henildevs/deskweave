@@ -37,6 +37,8 @@ component Bar inherits Rectangle {
 }
 
 export component App inherits Window {
+    /// So high is the screen, if that is less than the window needs. What does not fit scrolls.
+    in property <length> room: 480px;
     in property <Page> page;
     in property <[Device]> devices;
     in property <[Device]> shelf;
@@ -62,7 +64,7 @@ export component App inherits Window {
     preferred-width: 1060px;
     preferred-height: 672px; // all settings with their buttons
     min-width: 380px;
-    min-height: 480px;
+    min-height: Math.min(480px, room);
     no-frame: true;
     resize-border-width: 5px;
     background: Look.plain.surface;
@@ -124,16 +126,26 @@ export component App inherits Window {
                 if root.page != Page.pair: IconButton { icon: Icons.settings; hint: Say.settings; act: Act.settings; }
                 if root.page != Page.side: IconButton { icon: Icons.close; hint: Say.close; act: Act.close; }
             }
-            if root.page != Page.pair: Map {
+            if root.page != Page.pair: seen := Flickable {
                 y: 56px + root.bar-height;
                 height: parent.height - self.y;
-                devices: root.devices;
-                shelf: root.shelf;
-                leans-x: root.leans-x;
-                leans-y: root.leans-y;
-                said: root.said;
-                m: root.m;
-                narrow: root.narrow;
+                interactive: root.height < 480px;
+                mouse-drag-pan-enabled: false;
+                content-height: map.height;
+                // What was done can be undone only for a moment.
+                property <string> said: root.said;
+                changed said => { if self.said != "" { self.content-y = self.height - self.content-height; } }
+                map := Map {
+                    width: seen.width;
+                    height: root.height < 480px ? 424px : seen.height;
+                    devices: root.devices;
+                    shelf: root.shelf;
+                    leans-x: root.leans-x;
+                    leans-y: root.leans-y;
+                    said: root.said;
+                    m: root.m;
+                    narrow: root.narrow;
+                }
             }
             if root.page == Page.pair: Pair {
                 y: 56px + root.bar-height;
