@@ -45,7 +45,7 @@ installed, or with the command above. Weave ends by itself.
 
 ## Mac
 
-1. Open the file. In its window, drag Weave to Applications.
+1. Open the file. It shows Weave on the left and Applications on the right. Drag Weave onto Applications.
 2. Open Applications, and Weave in it. macOS stops it this one time.
 
 ### macOS stops it at the first start
