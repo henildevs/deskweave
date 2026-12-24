@@ -258,8 +258,8 @@ sent to its folder for received files. It is always a copy, and the originals st
 about a second at the edge, because the drag has to end there first.
 
 On GNOME, Weave ends the drag by pressing Esc, with what lets another computer control this one. So
-`be-controlled` must be allowed there, too, for at least one device; else the window says so. The pointer jumps back a
-little at the edge, that belongs to it. It does not work with files out of a program that runs under XWayland. XWayland itself has to run:
+`be-controlled` must be allowed there, too, for at least one device; else the window says so. The pointer may
+flicker at the edge, that belongs to it. It does not work with files out of a program that runs under XWayland. XWayland itself has to run:
 GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops and on GNOME 47, dragged files stay
 where they are.
 

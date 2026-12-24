@@ -25,6 +25,7 @@ pub const INSIDE: f64 = 200.0;
 /// And how far it is put back when the drag has ended. The last pixels are for the hand: if it does not
 /// push any more, nothing crosses.
 pub const BACK: f64 = INSIDE - 4.0;
+const _: () = assert!(BACK < INSIDE);
 /// Until the desktop says that it has the input again.
 const HOME_WAIT: Duration = Duration::from_secs(1);
 /// From Escape until the drag has ended. It took 3 ms.

@@ -170,7 +170,9 @@ So the order is:
    or needed several attempts, because the Escape came to us (runs 51460848672 and 51458999024).
 4. Escape. Then ask for the list until Mutter refuses it, 100 ms at most (it took up to 24). **Not refused, or our capture saw the Escape:
    the pointer stays at home and nothing is sent.**
-5. Cross with the next motion that reaches the edge, **within 500 ms after the refusal, and only if Mutter refuses again
+5. Refused: put the pointer back outward by 196 pixels, with what sent the Escape. So it lies just before the edge again, where
+   the hand is, and the jump is hardly seen. The last 4 pixels are for the hand: if it stops, nothing crosses.
+6. Cross with the next motion that reaches the edge, **within 500 ms after the refusal, and only if Mutter refuses again
    there**. Else the list is forgotten: Mutter refuses after an ordinary drop, too, and the old list would cross with whatever is
    dragged next.
 
@@ -249,23 +251,26 @@ Built, about 600 lines without tests. The offer, the checks, carrying, the drop 
 - `kvm/edge_portal.rs` says when home has the input again.
 - `files-drag` is built on Linux with `kvm-portal`. Without it, or on another desktop, files stay at home as before.
 - After the drag has ended the pointer must get to the edge within 500 ms. A hand that stops there gets the pop-up: the files stayed here.
+  The pointer is put back to just before the edge, and that was enough for a slow hand, so the time did not become longer: a
+  wrong list has less time to cross. Without it, 0 of 20 crossed with 125 and 250 pixels per second.
 - Not on GNOME 47: our own capture is not used there (04e).
 
-**The proof, on GNOME Shell 46.0 and 50.1 without a screen** (run 51470118586 of `try/gnome-drag`, simulated input, with the question of
+**The proof, on GNOME Shell 46.0 and 50.1 without a screen** (run 51473831832 of `try/gnome-drag`, simulated input, with the question of
 the portal answered). The numbers are for each of the two:
 
 | What | Crossed | Files there |
 |---|---|---|
 | A file, 1000 files, a file with a fast hand, 20 each | 60 of 60, each at the first attempt | 60 |
-| A file, the last part with 400, 600 and 1000 pixels per second, 5 each | 15 of 15 at the first attempt | 15 |
-| The same with 125 and 250 pixels per second | 0 of 10: the drag had ended, but the edge was too far for 500 ms | none |
+| A file, the last part with 125, 250, 400, 600 and 1000 pixels per second, 20 each | 100 of 100, each at the first attempt | 100 |
 | A text, a window, 20 each | 0 | none |
 | A file whose program hangs, 20 | 0. It stays an ordinary drag | none |
-| The button let go 560 to 770 ms after the push began (it crosses at about 750), 66 | from 650 ms on the pointer goes over | only from 750 ms on: at 750 3 of 3 on 46 and 1 of 3 on 50, then all. A click over there does not send them later |
-| Nothing dragged, 20 | 20, after 191 ms, with and without `drag` allowed | |
+| The button let go right after the jump, and the hand stops, 20 | 0 | none |
+| The same, and the hand goes on, 20 | the bare pointer, 3 on 46 and 0 on 50 | none |
+| Nothing dragged, 20 | 20, after 191 ms, as before | |
+| Nothing dragged, right after a drag that did not cross, 40 | 40, after 192 ms | none |
 
 In all of them no original was moved or gone, nothing was dropped at home, and the next click at home was an ordinary one. No Escape came to
-us. A file goes the last 200 pixels twice: with 1000 pixels per second it crossed 0.2 s later than the bare pointer, with 400 0.5 s.
+us. With 125 pixels per second a file crossed 0.03 s later than the bare pointer.
 
 **Part 3: the other computer says what happens (built, before part 2, about 700 lines without tests; 200 were planned).** Linux: one pop-up
 when files come in; the same one changes when
