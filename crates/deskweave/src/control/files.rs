@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::io::ErrorKind;
+use std::path::Path;
 
 use deskweave_core::ipc::{self, ErrorCode};
 use serde_json::{Value, json};
@@ -30,7 +31,7 @@ pub async fn files_command(req: &ipc::Request, app: &AppState) -> Result<Value, 
 pub async fn change_folder(app: &AppState, folder: &Value) -> Result<(), Refusal> {
     let folder = folder
         .as_str()
-        .filter(|f| f.is_empty() || f.starts_with('/'));
+        .filter(|f| f.is_empty() || Path::new(f).is_absolute());
     let folder = folder.ok_or_else(|| {
         let msg = "'folder' must be an absolute path".to_owned();
         Refusal(ErrorCode::BadArgs, msg, None)

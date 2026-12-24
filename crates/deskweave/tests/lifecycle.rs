@@ -52,7 +52,7 @@ impl DaemonGuard {
         fs::create_dir_all(&config_dir).expect("create config dir");
         fs::write(config_dir.join("config.json"), config).expect("write config.json");
         let log = common::log_file(&tmp);
-        let mut child = Command::new(DAEMON_BIN)
+        let mut child = common::own_home(&mut Command::new(DAEMON_BIN), tmp.path())
             .env("DESKWEAVE_RUNTIME_DIR", &runtime_dir)
             .env("DESKWEAVE_CONFIG_DIR", &config_dir)
             .env("DESKWEAVE_DATA_DIR", &data_dir)
@@ -168,11 +168,52 @@ fn status_and_status_json() {
     assert!(val["uptime_ms"].is_u64());
 }
 
+/// Both ways to start a daemon in a test. The test of the menus is in `files.rs`.
+#[test]
+fn a_daemon_of_a_test_never_writes_into_a_real_home() {
+    let own = DaemonGuard::start();
+    let shared = common::DaemonGuard::start(common::DaemonOptions::default());
+    if cfg!(feature = "files") {
+        for (out, home) in [
+            (own.run_cli(&["files"]), own._tmp.path()),
+            (shared.run_cli(&["files"]), shared.tmp.path()),
+        ] {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let folder = format!("folder:  {}", home.join("Downloads").display());
+            assert!(text.lines().any(|line| line == folder), "{text}");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    folders_of_linux(&own, &shared);
+}
+
+#[cfg(target_os = "linux")]
+fn folders_of_linux(own: &DaemonGuard, shared: &common::DaemonGuard) {
+    assert!(shared.run_cli(&["login", "on"]).status.success());
+    for (pid, home) in [
+        (own.pid(), own._tmp.path()),
+        (shared.pid().expect("it runs"), shared.tmp.path()),
+    ] {
+        let all = fs::read(format!("/proc/{pid}/environ")).expect("read");
+        let all = String::from_utf8_lossy(&all);
+        for name in ["HOME=", "XDG_CONFIG_HOME=", "XDG_DATA_HOME="] {
+            let folder = all.split('\0').find_map(|v| v.strip_prefix(name));
+            let is_ours = folder.is_some_and(|f| std::path::Path::new(f).starts_with(home));
+            assert!(is_ours, "{name}{folder:?}");
+        }
+    }
+    let entry = shared
+        .tmp
+        .path()
+        .join(".config/autostart/deskweave.desktop");
+    assert!(entry.exists());
+}
+
 #[test]
 fn second_daemon_exits_3_and_first_stays_alive() {
     let daemon = DaemonGuard::start();
 
-    let out = Command::new(DAEMON_BIN)
+    let out = common::own_home(&mut Command::new(DAEMON_BIN), daemon._tmp.path())
         .env("DESKWEAVE_RUNTIME_DIR", &daemon.runtime_dir)
         .env("DESKWEAVE_CONFIG_DIR", daemon._tmp.path().join("config"))
         .env("DESKWEAVE_DATA_DIR", daemon._tmp.path().join("data"))
@@ -382,7 +423,8 @@ fn damaged_settings_are_told_and_stay() {
         if !cfg!(feature = "files") {
             return;
         }
-        let change = daemon.run_cli(&["files", "folder", "/tmp"]);
+        let folder = daemon._tmp.path().to_str().expect("UTF-8");
+        let change = daemon.run_cli(&["files", "folder", folder]);
         let text = String::from_utf8_lossy(&change.stderr);
         assert!(!change.status.success(), "{change:?}");
         assert!(text.contains("then start Weave again"), "{text}");

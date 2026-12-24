@@ -71,7 +71,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19d1** One menu for two systems | nothing new | `icon_view.rs` (out of `icon.rs`), `tray.rs` | none | 60 | 0 |
 | **19d** Icon, pop-ups, login | closing the window leaves an icon; it starts at login; logging out ends it cleanly | `windows_thread.rs`, `windows_icon.rs`, `login.rs`, `icon.rs` (its `View` is shared), `features.rs` | `Shell_NotifyIconW`, a hidden window, `RegSetValueExW`, `WM_ENDSESSION` | 550 | 40 KB |
 | **19e** Clipboard | text and pictures both ways, secrets left out | `clipboard/{mod,windows}.rs` | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550 | 150 KB |
-| **19f1** Files | send and receive single files | `files/{disk,name}.rs`, `files/dir_windows.rs` begun | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
+| **19f1** Files | send and receive single files | `files/{disk,name,windows}.rs` | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
 | **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{dir_windows,folder,disk}.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` only if the plan in part 9 does not hold | 500 | 150 KB |
 | **19g** Being driven | a Linux computer moves, clicks and types here | `kvm/{mod,windows,windows_keys,windows_watch}.rs` | `SendInput`, `EnumDisplayMonitors`, raw input, `GetTokenInformation`, `SetWinEventHook`, `WTSRegisterSessionNotification` | 550 | 40 KB |
 | **19h1** Driving, the rules | the pure part decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 500 | 20 KB |
@@ -208,6 +208,11 @@ All three programs say in their manifest that they know each screen's scale. The
 
 - **Names.** `clean_name` already replaces what Windows forbids. New, on Windows: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `9`, `LPT1` to `9`, and `COM` and `LPT` with a raised `¹`, `²` or `³`, also with an ending, get a `_` in front. This is
   no detail: writing a file `NUL` **reports success and keeps nothing** (R2).
+- **Endings that the Explorer never shows** get `.download` behind them: `invoice.pdf.lnk` would look like a PDF, and some are read as soon as the folder is
+  shown, which can lead to another computer. They are `.lnk`, `.url`, `.pif`, `.scf`, `.website`, `.appref-ms`, `.library-ms`, `.search-ms`, `.searchConnector-ms`,
+  `.accountpicture-ms`, `.desklink`, `.mapimail`, `.mydocs`, `.ZFSendToTarget`: all that have `NeverShowExt` in the registry of Windows Server 2025 and Windows 11 (read there;
+  Microsoft does not describe that value). Also `.{...}`, which [the Explorer hides, too](https://learn.microsoft.com/en-us/windows/win32/shell/nse-junction), and `.local`, which changes where
+  a program finds its libraries. **Known limit:** other programs can add more that are never shown, such as Office (`.mam`, `.xnk` and others). `desktop.ini` gets a `_` in front. For 19f2: in a received folder, `.local` and `desktop.ini` are often there for a good reason.
 - **Long paths** work without any setting: 537 characters (R2), because Rust writes them in the long form.
 - **Mark of the web.** Every received file gets `Zone.Identifier` with zone 3, as it gets the quarantine mark on a Mac. It survives the rename at the end (R2). Office then opens it
   protected, and programs are checked. Disks without such marks (FAT) go without, with a line in the log.
@@ -253,7 +258,9 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | with `mdns` | 2.15 MB; ready in 28 to 59 ms; private 1.2 MB, 7.3 MB with shared pages; 1 thread; 0 ms (R5) | private 2 MB, 10 MB with shared pages, 35 ms: Windows counts in steps of 15.6 ms, so this is two of them |
 | the core as it is built (19a), with `mdns`, `notifications`, `icon` | 1.97 MB; private 1.4 to 1.5 MB, 8.1 to 8.6 MB with shared pages after a minute; 0 ms | |
 | with all but `files`, without the Windows sides | 2.40 MB (R6) | |
-| the same with half of the C runtime inside (19c1) | 2.02 MB, 21 KB more | 2.10 MB until the next part |
+| the same with half of the C runtime inside (19c1) | 2.02 MB, 21 KB more | 2.10 MB until 19f1 |
+| and with `files` for single files (19f1) | 2.18 MB, 163 KB more; private 1.4 MB, 8 MB with shared pages; 0 ms | 2.20 MB until the next part: the measured size, rounded up to the next 32 KiB |
+| a daemon that may receive files (19f1) | private 2.0 to 2.5 MB, 10.7 to 13.6 MB with shared pages; 0 ms; the higher values on ARM | private 2,304 KiB, 12,928 KiB with shared pages: the highest of the measurements on x64, where CI looks (2,064 and 11,700 KiB), plus 10 percent, rounded up to the next 128 KiB. Only shell32 knows where Downloads is, and it takes this memory. A daemon with files off does not load it and keeps its 2 MB. The registry would be lighter, but [Microsoft advises against it](https://devblogs.microsoft.com/oldnewthing/20031103-00/?p=41973), and the icon loads shell32 anyway |
 | Everything | about 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with its service (19c2) | 5.94 MB; private 6.9 MB, 25 MB with shared pages; 0 or 16 ms at rest | 6.3 MB; private 8 MB, 28 MB; 35 ms |
