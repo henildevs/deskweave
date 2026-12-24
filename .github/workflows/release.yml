@@ -6,7 +6,7 @@ run-name: ${{ inputs.draft && 'release, up to a draft' || 'rehearsal of a releas
 #   gh workflow run release.yml                  rehearsal: everything but the draft, from any branch
 #   gh workflow run release.yml -f draft=true    the same from `main`, and then the draft
 # A pull request cannot start it, and in a fork it does nothing: only this repository makes our releases.
-# Nothing is taken from a cache, and there is no secret.
+# Nothing is taken from a cache. The only secret is the key that signs the Mac app: see the job `mac`.
 on:
   workflow_dispatch:
     inputs:
@@ -183,12 +183,16 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  # The only job that gets our certificate, and only on main: GitHub gives what is in `release` to no other branch.
+  # It builds nothing and starts none of our programs, so no library can read it: GitHub's runner keeps a secret in
+  # its memory until the end of the job. `mac-try` starts them, on other machines.
   mac:
     needs: mac-half
     runs-on: macos-26-intel
     timeout-minutes: 15
     permissions:
       contents: read
+    environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
     steps:
@@ -199,11 +203,12 @@ jobs:
         with:
           pattern: programs-*
       - run: scripts/mac-app.sh image image programs-x86_64-apple-darwin programs-aarch64-apple-darwin
-      # Before the first start: what is tried cannot change what is released.
+        env:
+          MAC_CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
       - id: sums
         run: (cd image; echo 'sums<<END'; shasum -a 256 -- *; echo END) | tee -a "$GITHUB_OUTPUT"
         shell: bash
-      - run: scripts/try-mac-image.sh image/deskweave-mac-universal.dmg x86_64 arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-mac
@@ -215,11 +220,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26]
+        os: [macos-26-intel, macos-15-intel, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      RELEASED: ${{ github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
