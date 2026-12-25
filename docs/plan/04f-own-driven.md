@@ -241,7 +241,7 @@ Whether the licence changes is the owner's decision, and not part of this.
 | 1 | The queue: adding up, order, 10,000, 5 s, scrolling for longer than that, only what is held is let go | unit | a move that overtakes a click; a release that is dropped |
 | 1 | A pretended portal and a libei server: token old, new, refused, not ours; silent, closed, gone; paused with a key held; two screens of different height; hanging for a moment, for too long, with too many keys; the other computer, the right or the switch gone meanwhile | unit | old file deleted without the new one; mode 0644; no notice of the end; only the first screen |
 | 2 | The pretended portal, with a lock that is told later or never; refused while locked, and by the user; no token; the portal gone, slow or silent; the other computer, its right or the switch gone meanwhile; another computer comes | unit | opened while locked, or without a token; a `leave` that is not heard; an `enter` kept for ever; two openings at once |
-| 1 | 30,000 moves at once do not stay in memory | `tests/kvm.rs`, X11 | one step for each turn |
+| 1 | Thousands of packets at once are done in few turns, so they do not stay in memory | unit | one packet for each turn |
 | 1 | **GNOME 46**: a way in and back (is there), and now the place, a key, a second start without a question | `scripts/gnome-desktop-test.py` | token not saved |
 | 1, 2 | GNOME 48, 50, 51 and KDE 6.8 | by hand on a branch `try/`. KDE belongs into CI with 04g | |
 | 3 | Keymaps: names, numbers, Caps as Control, German with right Alt, no Shift, cut off, 0 bytes, one key, two layouts | unit, two small files as samples | reading only names; the part before the first `[` |
@@ -259,8 +259,9 @@ drag a window. Lock it, unlock it, cross again (step 2). Change the layout in th
 - A real lock screen on a real computer, with a password and a login manager. If the token is not good any more, the crossing makes the desktop ask: nobody can know that before.
 - After a lock, the control of *other* computers from this one starts again only when this one was controlled, or the switch is used. That is 04e's part.
 - After 3 s of a stopped GNOME or KDE and 30,000 moves the service kept about 30 MB, with the library as well. **Found:** the link reads thousands of packets in one turn, and only one was done in
-  each, so they piled up between the two (`event_rx`), 1 KB each. A paired computer could do that on every system. Put right in step 1. If each step is slow, they can still pile up (80,000 packets
-  of the wheel: 600 MB): for that the link would have to read more slowly.
+  each, so they piled up between the two (`event_rx`), 1 KB each. A paired computer could do that on every system. Put right in step 1.
+  If each step is slow, they still pile up: with eight busy programs on two processors 1 to 28 MB in 16 tries, so no test measures the memory. 80,000 packets of the
+  wheel took 600 MB. For a real end the link would have to read more slowly.
 - GNOME stops the pointer at the border between two screens, beside its panel.
 - For 04g: on GNOME 51 and KDE the mouse part stops answering `kvm` status after somebody came in through another edge, on main as well.
 - Each change of the *list* of layouts makes GNOME 46, 48 and 51 ask again whether Weave may capture. That is 04e's part, and rare.
