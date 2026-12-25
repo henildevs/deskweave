@@ -29,7 +29,11 @@ mod icon;
 #[cfg(all(windows, feature = "icon"))]
 #[path = "windows_icon.rs"]
 mod icon;
-#[cfg(all(not(target_os = "macos"), feature = "icon"))]
+#[cfg(all(target_os = "macos", feature = "icon"))]
+#[path = "mac_icon.rs"]
+mod icon;
+#[cfg(feature = "icon")]
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "no pop-ups there yet"))]
 mod icon_view;
 pub mod identity;
 #[cfg(feature = "kvm")]
@@ -41,6 +45,14 @@ mod login;
 #[cfg(windows)]
 #[path = "windows_login.rs"]
 mod login;
+/// It calls nothing of macOS, so its tests run on Linux, too.
+#[cfg(all(test, target_os = "linux", feature = "icon"))]
+#[allow(dead_code, reason = "only a Mac looks for the program")]
+mod mac_icon;
+#[cfg(all(target_os = "macos", feature = "icon"))]
+pub mod mac_panel;
+#[cfg(all(target_os = "macos", any(feature = "icon", feature = "kvm")))]
+mod mac_session;
 #[cfg(feature = "mdns")]
 pub mod mdns;
 mod memory;

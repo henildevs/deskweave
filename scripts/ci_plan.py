@@ -51,7 +51,7 @@ RULES = [
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"app"}),
     (r"scripts/(mac-app|try-mac-image)\.sh$", {"mac-image"}),
     (r"scripts/(progress|stored_builds)\.py$|\.github/workflows/(progress|stored-builds)\.yml$", set()),
-    (r"scripts/release\.py$|\.github/workflows/release\.yml$", set()),  # `plan` always runs their test
+    (r"scripts/(names|release)\.py$|\.github/workflows/release\.yml$", set()),  # `plan` always runs them
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
     (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "mac-image", "app"}),
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),
@@ -68,6 +68,10 @@ RULES = [
     (r"crates/deskweave-ui/src/windows[^/]*\.rs$", {"windows-app"}),
     (r"crates/deskweave/src/clipboard/dib\.rs$", WINDOWS | {"linux-tests"}),  # only Windows uses it
     (r"crates/deskweave/tests/kvm_capture\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
+    (r"crates/deskweave/src/mac_(icon|session)\.rs$", {"lint", "features", "linux-tests", "macos-intel", "macos-tests"}),
+    # Only the finished image shows whether macOS takes the icon for the app.
+    (r"crates/deskweave/src/(mac_panel|bin/deskweave-icon)\.rs$", {"lint", "features", "macos-intel", "macos-tests", "mac-image"}),
+    (r"crates/deskweave/tests/(common/)?mac_\w+\.rs$", {"lint", "features", "macos-tests"}),
     # The tests of the window use this helper, too.
     (r"crates/deskweave/tests/common/put_program\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "app"} | WINDOWS),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS - {"windows-app"}),
@@ -178,6 +182,10 @@ def self_test():
         "crates/deskweave/src/kvm/x11.rs": on_linux | {"app", "gnome"}, "crates/deskweave/src/kvm/wayland.rs": on_linux | {"app", "gnome"},
         "crates/deskweave/src/clipboard/wayland.rs": on_linux | {"app"},
         "crates/deskweave/src/notify/linux.rs": on_linux | {"app"}, "crates/deskweave/src/notify/mod.rs": ALL - {"mac-image", "gnome"},
+        "crates/deskweave/src/mac_icon.rs": {"lint", "features", "linux-tests", "macos-intel", "macos-tests"},
+        "crates/deskweave/src/mac_panel.rs": {"lint", "features", "macos-intel", "macos-tests", "mac-image"},
+        "crates/deskweave/src/bin/deskweave-icon.rs": {"lint", "features", "macos-intel", "macos-tests", "mac-image"},
+        "crates/deskweave/tests/mac_icon.rs": {"lint", "features", "macos-tests"}, "crates/deskweave/tests/common/mac_bar.rs": {"lint", "features", "macos-tests"},
         "crates/deskweave/src/icon.rs": on_linux | {"app"}, "crates/deskweave/src/dbus.rs": on_linux | {"app"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": ALL - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
@@ -249,7 +257,7 @@ def self_test():
     root = pathlib.Path(__file__).parent.parent
     workflow = (root / ".github/workflows/ci.yml").read_text()
     jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("\njobs:\n")[1]))
-    always = {"plan", "deny", "macos-arm-tests", "windows-arm-tests", "all-checks"}
+    always = {"plan", "deny", "macos-arm-tests", "macos-15-icon", "windows-arm-tests", "all-checks"}
     assert set(jobs) - always == ALL, set(jobs) ^ always ^ ALL
     for job, ends in JOBS.items():
         uses = re.findall(r"^    if: fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\]$", jobs[job], re.M)
@@ -274,7 +282,7 @@ def self_test():
     assert "SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}\n" in jobs["plan"]
     assert "continue-on-error" not in workflow and workflow.count("|| true") == 1 == workflow.count("always()")
     assert "    if: always()\n" in jobs["all-checks"]
-    assert all("    if: github.event_name == 'workflow_dispatch'\n" in jobs[job] for job in ("macos-arm-tests", "windows-arm-tests"))
+    assert all("    if: github.event_name == 'workflow_dispatch'\n" in jobs[job] for job in ("macos-arm-tests", "macos-15-icon", "windows-arm-tests"))
     assert all(f'wait "${name}" || failed=1\n' in jobs["mac-image"] for name in ["daemon", "licences"])
     assert '          exit "$failed"\n' in jobs["mac-image"]
     main = "      - if: github.ref == 'refs/heads/main'\n        "

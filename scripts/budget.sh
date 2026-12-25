@@ -16,9 +16,11 @@ fi
 
 DAEMON_BIN="${1%/}/deskweaved"
 CLI_BIN="${1%/}/deskweave"
+ICON_BIN="${1%/}/deskweave-icon"  # only for a Mac
 WINDOW_BIN="${1%/}/deskweave-ui"
 LOOK_BIN="${1%/}/examples/look"
 BINS=("$DAEMON_BIN" "$CLI_BIN")
+if [[ "$(uname -s)" == "Darwin" ]]; then BINS+=("$ICON_BIN"); fi
 if [[ "$KIND" == "window" ]]; then BINS=("$DAEMON_BIN" "$WINDOW_BIN"); fi
 if [[ "$KIND" == "window" && "$(uname -s)" == "Linux" ]]; then BINS+=("$LOOK_BIN"); fi
 for bin in "${BINS[@]}"; do
@@ -51,6 +53,11 @@ if [[ "$OS" == "Linux" ]]; then
 elif [[ "$OS" == "Darwin" ]]; then
   MAX_DAEMON_BYTES=4194304
   MAX_RSS_KIB=8192
+  # The icon in the menu bar needs the part of macOS for menus: 4.5 to 5 MB of its own (footprint), the rest is shared.
+  MAX_ICON_BYTES=360448
+  MAX_ICON_OWN_KIB=5632
+  MAX_ICON_RSS_KIB=27008
+  MAX_ICON_CPU_MS=30
 else
   echo "error: unsupported OS: ${OS}" >&2
   exit 1
@@ -81,9 +88,11 @@ trap cleanup EXIT
 
 # start <name> [number]: a daemon with its own folders. With a number it also gets its own
 # discovery ports, so that the daemons never meet; without one it uses the real ports.
+# On a Mac only `icon` puts one into the menu bar, and there it is a program of its own.
 start() {
   local dir="${TMP}/$1"
-  mkdir -p "${dir}"
+  mkdir -p "${dir}/config"
+  if [[ "$OS" == "Darwin" && "$1" != "icon" ]]; then echo '{"icon":false}' > "${dir}/config/config.json"; fi
   env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent \
     DESKWEAVE_RUNTIME_DIR="${dir}/run" DESKWEAVE_CONFIG_DIR="${dir}/config" \
     DESKWEAVE_DATA_DIR="${dir}/data" DESKWEAVE_DISCOVERY_TARGETS="" \
@@ -257,6 +266,7 @@ fi
 start idle
 wait_for "daemon 'idle'" ready idle
 if [[ -z "$KIND" ]]; then
+  if [[ "$OS" == "Darwin" ]]; then start icon 7; fi
   away clipboard '["clipboard"]'
   start clipboard 2
   away files '["files-receive","files-send"]'
@@ -298,6 +308,8 @@ if [[ -z "$KIND" ]]; then
     wait_for "the X11 input capture" says driving "send on, capture x11, home" kvm
   else
     wait_for "the macOS clipboard" says clipboard "backend macos" clipboard
+    icon_of() { pgrep -P "$(pid_of "$1")" -x deskweave-icon; }
+    wait_for "the icon in the menu bar" icon_of icon
   fi
 fi
 
@@ -306,6 +318,10 @@ for name in $DAEMONS; do
   ps -o rss= -p "$(pid_of "$name")" | tr -d '[:space:]' > "${TMP}/${name}/rss"
   read_cpu_ms "$(pid_of "$name")" > "${TMP}/${name}/cpu"
 done
+if [[ "$OS" == "Darwin" && -z "$KIND" ]]; then
+  if icon_of idle; then echo "error: an icon that is turned off runs" >&2; exit 1; fi
+  icon_cpu="$(read_cpu_ms "$(icon_of icon)")"
+fi
 sleep 30
 
 check "\`deskweaved\` file size" "$(wc -c < "$DAEMON_BIN" | tr -d '[:space:]')" "<=" "$MAX_DAEMON_BYTES" bytes
@@ -318,6 +334,7 @@ for name in $DAEMONS; do
     notifications) when="notifications of a device that is away" ;;
     kvm) when="a connected computer may control this one" ;;
     driving) when="this one may control a connected neighbour, pointer at home" ;;
+    icon) when="with the icon in the menu bar" ;;
   esac
   pid="$(pid_of "$name")"
   check "CPU time over 30 s, ${when}" "$(($(read_cpu_ms "$pid") - $(cat "${TMP}/${name}/cpu")))" "<=" "$MAX_CPU_MS" ms
@@ -328,6 +345,14 @@ for name in $DAEMONS; do
   fi
 done
 
+if [[ "$OS" == "Darwin" && -z "$KIND" ]]; then
+  pid="$(icon_of icon)"
+  own="$(footprint -f bytes "$pid" | sed -n 's/.*Footprint: \([0-9]*\) B.*/\1/p')"
+  check "\`deskweave-icon\` file size" "$(wc -c < "$ICON_BIN" | tr -d '[:space:]')" "<=" "$MAX_ICON_BYTES" bytes
+  check "Icon: own memory (footprint)" "$((${own:-99999999} / 1024))" "<=" "$MAX_ICON_OWN_KIB" KiB
+  check "Icon: total memory (RSS)" "$(ps -o rss= -p "$pid" | tr -d '[:space:]')" "<=" "$MAX_ICON_RSS_KIB" KiB
+  check "Icon: CPU time over 30 s" "$(($(read_cpu_ms "$pid") - icon_cpu))" "<=" "$MAX_ICON_CPU_MS" ms
+fi
 # Every daemon stops when it is told to, with exit code 0.
 for name in $DAEMONS; do
   cli "$name" stop >/dev/null

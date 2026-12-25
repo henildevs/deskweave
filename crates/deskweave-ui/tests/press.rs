@@ -6,7 +6,7 @@ mod made_up;
 mod measure;
 
 use deskweave_ui::state::{COLOURS, Known, Open, View, view};
-use deskweave_ui::words::{ICON, JUST_CONNECTED, NO_PANEL};
+use deskweave_ui::words::{ICON, ICON_BROKE, JUST_CONNECTED, NO_PANEL};
 use deskweave_ui::{
     App, Course, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window,
 };
@@ -1439,11 +1439,13 @@ fn headings_and_buttons_of_both_halves_stand_in_line() {
 
 #[test]
 fn the_settings_say_if_nothing_shows_the_icon() {
-    for (name, text) in [
-        ("settings", "Shows where your pointer is"),
-        ("no-panel", NO_PANEL),
+    for (name, broke, text) in [
+        ("settings", false, "Shows where your pointer is"),
+        ("no-panel", false, NO_PANEL),
+        ("no-panel", true, ICON_BROKE),
     ] {
-        let (known, open) = made_up::situation(name).unwrap();
+        let (mut known, open) = made_up::situation(name).unwrap();
+        known.icon_broke = broke;
         let lines = view(&known, &open).right.lines;
         let icon = lines.iter().find(|l| l.name == ICON);
         assert_eq!(icon.unwrap().text, text);
