@@ -1,5 +1,15 @@
 # What is new in Weave
 
+## Next
+
+- When you cancel files that are coming while the connection is broken for a moment, they stay cancelled. Before, the next one came as soon as the
+  connection was back, and you had to cancel again.
+- You can send a file that is only in a cloud drive also if it needs longer than 30 seconds until it begins to come. Before, the other computer gave
+  up, and the files behind it did not arrive either.
+- When Weave was busy for a long moment, the small picture of what you copied last stayed away until you opened its page again. Now it comes as
+  soon as it can.
+- On Linux, an old pop-up about dragged files no longer stays on the screen beside the new one, if the desktop refuses to change it.
+
 ## 0.1.2
 
 - Files that you drag to a Linux computer are no longer easy to miss: each drag has its own pop-up, right away and also over a film that

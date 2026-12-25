@@ -476,12 +476,17 @@ impl Icon {
                 }
             }
             (None, _) => {
+                let replaced = pop_up.replaces.take();
                 // The one that it was to replace may be unknown by now. So the same comes as a new one. It is
                 // no first word: that would be urgent, and its calm change refused again, without end.
-                if pop_up.replaces.is_some() && kind == FILES {
+                if replaced.is_some() && kind == FILES {
                     for said in self.said.iter_mut().filter(|s| s.0 == self.about.0) {
                         (said.1, said.2) = (Stage::Held, 0);
                     }
+                }
+                // Or it is still on the screen, with words that are not true any more.
+                if let Some((id, service)) = replaced {
+                    self.close(id, &service);
                 }
                 self.pop_ups[kind] = None;
             }

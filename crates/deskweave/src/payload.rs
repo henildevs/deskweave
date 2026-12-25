@@ -398,6 +398,13 @@ pub async fn offer(
     }
 }
 
+/// Connects and closes at once: so the sender hears that its file is not wanted, and does not wait for a call.
+#[cfg(feature = "files")]
+pub(crate) async fn refuse(ip: IpAddr, port: u16) {
+    let addr = SocketAddr::new(ip.to_canonical(), port);
+    let _ = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await;
+}
+
 /// Opens the TLS client connection to a payload port of the peer.
 ///
 /// The stream is returned only after the server certificate matched `link_cert` byte for byte.
