@@ -401,7 +401,7 @@ holds changed copies of other people's packages, each with its licence and the r
   | sway and the like | the first keys arrive, the next are lost | can stay pressed until the key is pressed again (plan 04f, step 3) |
 - **After a lock of GNOME** a computer can be controlled again from the next crossing on (`kvm/again.rs`, plan 04f, step 2). The desktop does not say why it ended the control, so Weave asks it for
   0.7 s whether the screen is locked. If it is not, somebody stopped it, and it stays off until `be-controlled` is allowed again or Weave starts again; the same where nobody can tell, and if the
-  part of the desktop behind the portal crashes. 
+  part of the desktop behind the portal crashes.
   From 51.2 on the capture, which finds the edge and drives other computers, follows the same rule, but it begins again as soon as the screen is unlocked (plan 04e, part 3). Its permission
   lies in `capture.token` in the data folder, only for the user, and goes when neither `control` nor `be-controlled` is allowed any more. On older versions GNOME asks for it again after each lock.
   Two limits: who stops the control and locks the screen within 0.7 s after that gets it back after the unlock, because both ends look the same. And who comes over the edge in the first moment after

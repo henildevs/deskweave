@@ -211,6 +211,7 @@ impl Capture {
     }
 
     /// Whether [`Self::watch`] may wait for an answer of the user.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     pub fn may_ask(&self, watch: &Watch) -> bool {
         match self {
             #[cfg(target_os = "linux")]
