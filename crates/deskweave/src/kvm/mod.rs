@@ -1536,16 +1536,19 @@ pub(crate) mod tests {
         assert_eq!(rig.rec.take(), []);
     }
 
-    /// The wheel is turned in thousands of packets, and each one alone is quick.
+    /// The wheel is turned in thousands of packets, and each one alone is quick. The link reads them much faster than
+    /// one for each turn of the loop: they would take 30 MB.
     #[tokio::test]
     async fn others_get_a_turn_while_the_queue_is_full() {
         let packets = 400;
-        for ask in ["status", "off", "stop"] {
+        for ask in ["status", "off", "stop", "nothing"] {
             let mut rig = Rig::new().await;
             rig.hold_key(1).await;
             // Else "off" is answered only when the capture is open, and there is none in a test.
             rig.mgr.sending.opening = false;
-            rig.rec.slow.set(service::QUICK / 20);
+            if ask != "nothing" {
+                rig.rec.slow.set(service::QUICK / 20);
+            }
             let (event_tx, event_rx) = unbounded_channel();
             let (ctl_tx, ctl_rx) = unbounded_channel();
             let (stop_tx, stop_rx) = oneshot::channel();
@@ -1580,6 +1583,14 @@ pub(crate) mod tests {
                     let (config, (reply, off)) = (KvmConfig::default(), oneshot::channel());
                     assert!(ctl_tx.send(KvmCtl::Apply { config, reply }).is_ok());
                     off.await.expect("it is off");
+                } else if ask == "nothing" {
+                    let mut turns = 0;
+                    while done.borrow().len() < packets as usize * 4 {
+                        tokio::task::yield_now().await;
+                        turns += 1;
+                    }
+                    assert!(turns < packets / 2, "{turns} turns");
+                    return 0;
                 }
                 let steps = done.borrow().len();
                 drop(stop_tx);
