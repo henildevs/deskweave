@@ -341,7 +341,7 @@ Push the pointer against that edge for a moment, and it goes over. Push it back 
 | Keys | What they do |
 |---|---|
 | Right Alt twice, quickly | the pointer comes back |
-| Ctrl+Alt+Super+Esc | the pointer comes back, and `control` is taken away from every device, until you allow it again. On the computer that is driven it only ends that; `be-controlled` stays allowed |
+| Ctrl+Alt+Super+Esc (Super is the Windows key) | the pointer comes back, and `control` is taken away from every device, until you allow it again. On the computer that is driven it only ends that; `be-controlled` stays allowed |
 | Scroll Lock | the pointer stays on the computer where it is; again: it is free |
 
 The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.

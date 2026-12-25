@@ -94,7 +94,7 @@ pub const THAT_WORKS: &str = "That works";
 pub const IS_BACK: &str = "You are back on this computer.";
 pub const COME_BACK: &str = "Come back the same way, or press Right Alt twice.";
 pub const ANOTHER_COMPUTER: &str = "Another computer";
-pub const WITH_COMPUTER: &str = "With Linux or macOS.";
+pub const WITH_COMPUTER: &str = "With Linux, macOS or Windows.";
 pub const COMPUTER: &str = "Computer";
 pub const A_PHONE: &str = "A phone";
 pub const WITH_PHONE: &str = "With Android and the free app KDE\u{a0}Connect.";
@@ -239,12 +239,7 @@ pub fn the(name: &str) -> String {
 }
 
 // One device
-// On Windows each part takes its word out of these two when it comes (docs/plan/19-windows.md).
-pub const JUST_CONNECTED: &str = if cfg!(windows) {
-    "Connected. Mouse and keyboard do not work on Windows yet."
-} else {
-    "Connected."
-};
+pub const JUST_CONNECTED: &str = "Connected.";
 pub const NOTHING_ON: &str = "Connected. Turn on what you want to use.";
 pub const DRAG_IT: &str = "Connected. Drag it to its place to use your mouse on it.";
 /// This computer cannot control others, so places are given over there.
@@ -421,6 +416,8 @@ pub fn choice(
 pub const EMERGENCY: &str = "Mouse and keyboard are off";
 pub const EMERGENCY_WHY: &str = if cfg!(target_os = "macos") {
     "You pressed Control+Option+Command+Esc."
+} else if cfg!(windows) {
+    "You pressed Ctrl+Alt+Windows+Esc."
 } else {
     "You pressed Ctrl+Alt+Super+Esc."
 };
@@ -802,8 +799,14 @@ pub const HELP: &str = "Help";
 pub const KEY_LIST: &[(&str, &str)] = &[
     ("Come back", "Right Alt twice"),
     ("Stay here", "Scroll Lock, and again to go on"),
-    ("Stop controlling", "Ctrl+Alt+Super+Esc"),
+    ("Stop controlling", STOP_KEYS),
 ];
+#[cfg(not(target_os = "macos"))]
+const STOP_KEYS: &str = if cfg!(windows) {
+    "Ctrl+Alt+Windows+Esc"
+} else {
+    "Ctrl+Alt+Super+Esc"
+};
 /// The keyboard of a Mac has no Scroll Lock.
 #[cfg(target_os = "macos")]
 pub const KEY_LIST: &[(&str, &str)] = &[
