@@ -14,6 +14,8 @@ pub const MAX_HELD_EVENTS: u32 = 256;
 /// billions of injected clicks.
 const MAX_SCROLL_V120: i32 = 100 * 120;
 const MAX_SCROLL_SMOOTH: f64 = 100.0 * 40.0;
+/// `KEY_MAX` of evdev. No keyboard sends more, and each key that is held takes room and time.
+const KEY_MAX: u16 = 0x2ff;
 /// Largest believable running motion total, in pixels.
 const MAX_MOTION_TOTAL: f64 = 1e9;
 
@@ -315,6 +317,11 @@ impl Receiver {
         Some(ops)
     }
 
+    /// On this link it has controlled this computer, now or before.
+    pub fn has_come_in(&self) -> bool {
+        self.last_route > 0
+    }
+
     /// Ends the session for `route` (if it matches the active route) and releases everything.
     pub fn on_leave(&mut self, route: u32) -> Vec<InjectOp> {
         if self.route != Some(route) {
@@ -458,6 +465,7 @@ impl Receiver {
         );
 
         match ev.kind {
+            EventKind::Button { code, .. } | EventKind::Key { code, .. } if code > KEY_MAX => {}
             EventKind::Button { code, pressed } => {
                 let changed = if pressed {
                     self.pressed_buttons.insert(code)
@@ -823,6 +831,13 @@ mod tests {
                 ref other => panic!("{other:?}"),
             };
             assert!((1..=101).contains(&clicks.len()), "{}", clicks.len());
+        }
+
+        // Codes that no keyboard has.
+        for (seq, code) in (5..).zip([767, 768, u16::MAX]) {
+            let events = [key_ev(seq, NO_MOTION, code, true)];
+            let want: &[InjectOp] = if code == 767 { &[key(767, true)] } else { &[] };
+            assert_eq!(r.on_events(1, &events, Via::Lane), want, "{code}");
         }
 
         // Totals no screen could reach are ignored, and later sane ones still work.

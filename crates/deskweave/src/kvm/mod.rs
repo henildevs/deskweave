@@ -358,6 +358,14 @@ impl Backend {
         std::future::pending().await
     }
 
+    /// What waits for a desktop that hangs is not done any more, apart from letting go.
+    fn forget_waiting(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        if let Self::Wayland(wayland::WaylandBackend::Portal(portal)) = self {
+            portal.forget_waiting();
+        }
+    }
+
     pub fn clear_scroll(&mut self) {
         #[cfg(target_os = "linux")]
         if let Self::X11(b) = self {
@@ -773,6 +781,9 @@ impl KvmManager {
         }
         if let Some(mut peer) = self.peers.remove(device_id) {
             let ops = peer.receiver.end_session();
+            if peer.receiver.has_come_in() {
+                self.backend.forget_waiting();
+            }
             self.backend.clear_scroll();
             self.apply_ops(&ops).await;
         }
@@ -1525,25 +1536,60 @@ pub(crate) mod tests {
         assert_eq!(rig.rec.take(), []);
     }
 
+    /// The wheel is turned in thousands of packets, and each one alone is quick.
     #[tokio::test]
     async fn others_get_a_turn_while_the_queue_is_full() {
-        let mut rig = Rig::new().await;
-        rig.hold_key(1).await;
-        rig.rec.slow.set(service::QUICK);
-        let (event_tx, event_rx) = unbounded_channel();
-        let (_ctl_tx, ctl_rx) = unbounded_channel();
-        let (stop_tx, stop_rx) = oneshot::channel();
-        for event in moves(1, 100) {
-            event_tx.send(event).expect("open");
+        let packets = 400;
+        for ask in ["status", "off", "stop"] {
+            let mut rig = Rig::new().await;
+            rig.hold_key(1).await;
+            // Else "off" is answered only when the capture is open, and there is none in a test.
+            rig.mgr.sending.opening = false;
+            rig.rec.slow.set(service::QUICK / 20);
+            let (event_tx, event_rx) = unbounded_channel();
+            let (ctl_tx, ctl_rx) = unbounded_channel();
+            let (stop_tx, stop_rx) = oneshot::channel();
+            let turn = |seq: u32| {
+                json!({"seq": seq, "moveSeq": 0, "fence": [0, 0],
+                    "scroll": {"axis": "vertical", "v120": 120}})
+            };
+            for n in 0..packets {
+                let turns: Vec<_> = (2..6).map(|i| turn(n * 4 + i)).collect();
+                let body = json!({"route": 1, "events": turns});
+                let body = body.as_object().expect("an object").clone();
+                let event = KvmEvent::IncomingPacket {
+                    device_id: PEER.to_owned(),
+                    packet: Packet::new(packet::TYPE_KVM_EVENTS, body),
+                    at: Instant::now(),
+                };
+                event_tx.send(event).expect("open");
+            }
+            let done = Rc::clone(&rig.rec.ops);
+            let run = service::run(rig.mgr, event_rx, ctl_rx, stop_rx, Rc::default());
+            let asks = async {
+                // In the middle of it.
+                while done.borrow().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                if ask == "status" {
+                    let (reply, status) = oneshot::channel();
+                    assert!(ctl_tx.send(KvmCtl::Status(reply)).is_ok());
+                    status.await.expect("a status");
+                } else if ask == "off" {
+                    // As `deny` does it for the last device.
+                    let (config, (reply, off)) = (KvmConfig::default(), oneshot::channel());
+                    assert!(ctl_tx.send(KvmCtl::Apply { config, reply }).is_ok());
+                    off.await.expect("it is off");
+                }
+                let steps = done.borrow().len();
+                drop(stop_tx);
+                steps
+            };
+            let ((), steps) = tokio::join!(run, asks);
+            // Chance decides who is next, so not only the first turn counts.
+            let most = packets as usize * 4 / 2;
+            assert!(steps < most, "{ask}: only after {steps} steps");
         }
-        let run = service::run(rig.mgr, event_rx, ctl_rx, stop_rx, Rc::default());
-        let stop = async {
-            drop(stop_tx);
-        };
-        // The first one is polled first.
-        tokio::join!(biased; run, stop);
-        let steps = rig.rec.take().len();
-        assert!(steps < 50, "{steps} steps although it was told to stop");
     }
 
     #[cfg(target_os = "linux")]

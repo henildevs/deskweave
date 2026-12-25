@@ -143,14 +143,6 @@ fn screens(device: &Device) -> impl Iterator<Item = ScreenRect> {
 impl RemoteDesktop {
     /// Waits as long as the user takes to answer.
     pub async fn open(bus: &Path, token: &Token, is_gnome: bool) -> Result<Self, Reason> {
-        let opened = Self::connect(bus, token, is_gnome).await;
-        opened.map_err(|e| Reason {
-            why: e.why.or(Some("not_possible")),
-            ..e
-        })
-    }
-
-    async fn connect(bus: &Path, token: &Token, is_gnome: bool) -> Result<Self, Reason> {
         let mut bus = dbus::connect(bus).await?;
         let portal = find_portal(&mut bus).await?;
         let get = ("org.freedesktop.DBus.Properties", "Get");
@@ -297,10 +289,13 @@ impl RemoteDesktop {
 
     /// The desktop lets go of what this device held. Nothing is pressed again when it comes back.
     fn without(&mut self, device: &Device) {
+        // The first one that can has pressed it.
+        let keys = self.device::<ei::Keyboard>();
+        let keys = keys.is_some_and(|(first, _)| first == device);
+        let buttons = self.device::<ei::Button>();
+        let buttons = buttons.is_some_and(|(first, _)| first == device);
         self.devices.retain(|d| d != device);
-        let has = |what| device.has_capability(what);
-        let (keys, buttons) = (DeviceCapability::Keyboard, DeviceCapability::Button);
-        self.late.let_go(has(keys), has(buttons));
+        self.late.let_go(keys, buttons);
     }
 
     /// Whether there was room for all that was written. What there is no room for waits here.
@@ -334,6 +329,11 @@ impl RemoteDesktop {
         self.look();
         self.late.push(op, Instant::now());
         self.go_on().map(drop)
+    }
+
+    /// See [`Late::forget`].
+    pub fn forget_waiting(&mut self) {
+        self.late.forget();
     }
 
     /// Why nobody can type here now.
@@ -490,6 +490,7 @@ mod tests {
     use zbus::zvariant::{self, DynamicType};
 
     use super::super::Backend;
+    use super::super::capture::Captured;
     use super::super::edge_portal::Results;
     use super::super::edge_portal::tests::{ms, soon, try_all, until};
     use super::super::late::LONGEST;
@@ -509,14 +510,17 @@ mod tests {
         asked: Vec<String>,
         /// It does not answer this one.
         silent: &'static str,
-        /// What it says when it is to start. 0 is yes.
+        /// What it says when it is to start, and after how long. 0 is yes.
         code: u32,
+        slow: Duration,
         /// The token that it was given, and the one that it gives.
         came: Option<String>,
         gives: Option<&'static str>,
         /// One pointer that can be placed for each of these lists of screens.
         screens: Vec<Vec<(u32, u32, u32, u32)>>,
         devices: Vec<request::Device>,
+        /// Those that may send input.
+        begun: Vec<request::Device>,
         context: Option<eis::Context>,
         /// The desktop reads nothing.
         stands: bool,
@@ -610,6 +614,10 @@ mod tests {
             // Who hangs up does not wait for it.
             let _ = self.bus.send(&reply).await;
             if let Some((path, code, results)) = done {
+                if path == "start" {
+                    let slow = self.world.borrow().slow;
+                    tokio::time::sleep(slow).await;
+                }
                 let name = ("org.freedesktop.portal.Request", "Response");
                 let path = format!("{REQUEST}{path}");
                 self.signal(&path, name, &(code, results)).await;
@@ -656,6 +664,14 @@ mod tests {
         fn takes(&self, request: EisRequest) {
             let mut world = self.world.borrow_mut();
             let is_down = |pressed| if pressed { "down" } else { "up" };
+            if let EisRequest::DeviceStartEmulating(start) = &request {
+                world.begun.push(start.device.clone());
+            }
+            // The protocol: all else is ignored.
+            let device = request.device();
+            if device.is_some_and(|device| !world.begun.contains(device)) {
+                return;
+            }
             let got = match request {
                 EisRequest::Bind(bind) => {
                     let kind = eis::device::DeviceType::Virtual;
@@ -718,7 +734,6 @@ mod tests {
         }
 
         /// The desktop stands still, and its socket is full.
-        /// And there is no room for more.
         fn hangs(&self, remote: &mut RemoteDesktop) {
             self.stands(true);
             while remote.go_on() == Ok(true) {
@@ -871,6 +886,18 @@ mod tests {
     }
 
     #[test]
+    fn the_user_has_time_to_answer() {
+        try_all(async {
+            let dir = tempfile::tempdir().expect("temp dir");
+            tokio::time::pause();
+            let thinks = CALL + Duration::from_secs(5);
+            let (_, remote) = open(&tokens(&dir), false, |w| w.slow = thinks).await;
+            tokio::time::resume();
+            remote.expect("it opens");
+        });
+    }
+
+    #[test]
     fn a_portal_that_does_not_answer_is_not_waited_for_and_nothing_is_left() {
         try_all(async {
             let dir = tempfile::tempdir().expect("temp dir");
@@ -879,8 +906,7 @@ mod tests {
                 let opened = open(&tokens(&dir), false, |w| w.silent = silent).await;
                 tokio::time::resume();
                 let (desk, remote) = opened;
-                let reason = remote.err().expect("no answer");
-                assert_eq!(reason.why, Some("not_possible"), "{silent}");
+                assert!(remote.is_err(), "{silent}");
                 until("the session ends", || desk.world.borrow().no_bus).await;
             }
         });
@@ -899,6 +925,10 @@ mod tests {
                 left(false),
                 wheel(-240),
                 wheel(60),
+                InjectOp::Scroll {
+                    axis: ScrollAxis::Horizontal,
+                    v120: 120,
+                },
                 InjectOp::ScrollSmooth {
                     axis: ScrollAxis::Horizontal,
                     value: 7.5,
@@ -921,6 +951,7 @@ mod tests {
                     "button 272 up",
                     "step 0 -240",
                     half,
+                    "step 120 0",
                     "smooth 7.5 0",
                     "key 42 down",
                     "key 42 up",
@@ -997,6 +1028,10 @@ mod tests {
     /// It ends the session, and the desktop holds nothing when it goes on. After that all is as before.
     async fn gives_up(desk: &Desk, remote: &mut RemoteDesktop) {
         let reason = soon(remote.next()).await.expect("it still works");
+        gave_up(desk, remote, reason).await;
+    }
+
+    async fn gave_up(desk: &Desk, remote: &mut RemoteDesktop, reason: Reason) {
         assert_eq!(reason.why, Some("hangs"));
         assert_eq!(remote.hindrance(), Some(reason));
         // What `mod.rs` lets go at the end of a session, and one that comes too late.
@@ -1026,15 +1061,21 @@ mod tests {
         try_all(async {
             let (desk, mut remote) = ready(true, |_| ()).await;
             all(&mut remote, &[key(42, true), left(true)]);
+            let since = Instant::now();
             desk.hangs(&mut remote);
             all(&mut remote, &[key(30, true)]);
-            let since = Instant::now();
-            // Scrolling goes on for longer than that, and is one step only.
-            while since.elapsed() < LONGEST - ms(100) {
-                all(&mut remote, &[wheel(120)]);
-                assert!(timeout(ms(5), remote.next()).await.is_err());
-            }
-            gives_up(&desk, &mut remote).await;
+            // The mouse goes on for longer than that, and is a few steps only.
+            let scroll = async {
+                loop {
+                    all(&mut remote, &[moved(1.0), wheel(8)]);
+                    if let Ok(reason) = timeout(ms(1), remote.next()).await {
+                        return reason.expect("it still works");
+                    }
+                }
+            };
+            let reason = soon(scroll).await;
+            assert!(since.elapsed() >= LONGEST, "{:?}", since.elapsed());
+            gave_up(&desk, &mut remote, reason).await;
         });
     }
 
@@ -1044,7 +1085,7 @@ mod tests {
             let (desk, mut remote) = ready(true, |_| ()).await;
             all(&mut remote, &[key(42, true), left(true)]);
             desk.hangs(&mut remote);
-            for _ in 0..501 {
+            for _ in 0..5001 {
                 all(&mut remote, &[key(30, true), key(30, false)]);
             }
             gives_up(&desk, &mut remote).await;
@@ -1078,6 +1119,12 @@ mod tests {
             let (desk, mut remote) = ready(true, |_| ()).await;
             all(&mut remote, &[key(42, true), left(true)]);
             let _ = desk.got(&mut remote, "button 272 down").await;
+            // The second pointer goes, which has pressed nothing.
+            desk.world.borrow().devices[1].paused();
+            while remote.can(DeviceCapability::Pointer) {
+                let _ = timeout(ms(1), remote.next()).await;
+            }
+            assert!(!remote.late.is_idle(left(false)) && !remote.late.is_idle(key(42, false)));
             let paused = |paused: bool| {
                 let world = desk.world.borrow();
                 let keyboard = world.devices.last().expect("a keyboard");
@@ -1114,6 +1161,12 @@ mod tests {
             let other = "/org/freedesktop/portal/desktop/session/2/x";
             desk.signal(other, session, &(Options::new(),)).await;
             assert!(timeout(ms(20), remote.next()).await.is_err());
+            // Of ours, but not from the portal.
+            let closed = Message::signal(SESSION, session.0, session.1).expect("signal");
+            let closed = closed.sender(":1.9").expect("sender");
+            let closed = closed.build(&(Options::new(),)).expect("signal");
+            desk.bus.send(&closed).await.expect("send");
+            assert!(timeout(ms(20), remote.next()).await.is_err());
             desk.signal(SESSION, session, &(Options::new(),)).await;
             assert!(soon(remote.next()).await.is_err());
 
@@ -1129,6 +1182,19 @@ mod tests {
             let socket = std::os::unix::net::UnixStream::from(socket);
             socket.shutdown(std::net::Shutdown::Both).expect("shutdown");
             assert!(soon(remote.next()).await.is_err());
+        });
+    }
+
+    #[test]
+    fn the_end_is_passed_on() {
+        try_all(async {
+            let (desk, remote) = ready(true, |_| ()).await;
+            let mut rig = Rig::new().await;
+            rig.mgr.backend = Backend::Wayland(WaylandBackend::Portal(Box::new(remote)));
+            let session = ("org.freedesktop.portal.Session", "Closed");
+            desk.signal(SESSION, session, &(Options::new(),)).await;
+            let captured = soon(rig.mgr.next_captured()).await;
+            assert!(matches!(captured, Captured::BackendEnded(_)));
         });
     }
 
@@ -1168,7 +1234,7 @@ mod tests {
     #[test]
     fn nothing_stays_pressed_whatever_ends_while_the_desktop_stands_still() {
         try_all(async {
-            for end in ["too long", "gone", "off"] {
+            for end in ["too long", "gone", "let go and gone", "off"] {
                 let (desk, remote) = ready(true, |_| ()).await;
                 let mut rig = Rig::new().await;
                 rig.mgr.backend = Backend::Wayland(WaylandBackend::Portal(Box::new(remote)));
@@ -1179,10 +1245,21 @@ mod tests {
                     unreachable!()
                 };
                 desk.hangs(remote);
+                // Nobody is to read these: another one may control this computer, so the backend stays.
+                for seq in 2..12 {
+                    let (code, pressed) = match (end, seq) {
+                        ("let go and gone", 2) => (30, false),
+                        _ => (48, seq % 2 == 0),
+                    };
+                    let press = json!({"seq": seq, "moveSeq": 0, "fence": [0, 0],
+                        "key": {"code": code, "pressed": pressed}});
+                    let body = json!({"route": 1, "events": [press]});
+                    rig.packet(packet::TYPE_KVM_EVENTS, body).await;
+                }
                 rig.sent();
                 match end {
                     // Also when the right is taken away.
-                    "gone" => rig.mgr.on_link_lost(PEER).await,
+                    "gone" | "let go and gone" => rig.mgr.on_link_lost(PEER).await,
                     "off" => rig.mgr.stop_receiving().await,
                     _ => {
                         let since = Instant::now();
@@ -1203,6 +1280,7 @@ mod tests {
                     continue;
                 }
                 goes_on(&mut rig, end, || has("key 30 up")).await;
+                assert!(!has("key 48 down"), "{end}");
                 assert_eq!(rig.mgr.status_json()["sessions"], json!([]), "{end}");
                 if end == "too long" {
                     rig.enter_and_press(3).await;

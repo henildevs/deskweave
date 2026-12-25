@@ -148,6 +148,12 @@ pub enum WaylandBackend {
     Portal(Box<RemoteDesktop>),
 }
 
+/// By `XDG_CURRENT_DESKTOP`, for example "ubuntu:GNOME".
+#[cfg(feature = "kvm-portal")]
+fn is_gnome(desktop: &str) -> bool {
+    desktop.contains("GNOME")
+}
+
 impl WaylandBackend {
     pub async fn open() -> Result<Self, Reason> {
         // Guard against input-emulation @ e2b0f9b4 blocking forever in
@@ -180,7 +186,7 @@ impl WaylandBackend {
             let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
             let opened = async {
                 let (bus, token) = (crate::dbus::bus_path()?, Token::here()?);
-                RemoteDesktop::open(&bus, &token, desktop.contains("GNOME")).await
+                RemoteDesktop::open(&bus, &token, is_gnome(&desktop)).await
             };
             match opened.await {
                 Ok(portal) => Ok(Self::Portal(Box::new(portal))),
@@ -251,6 +257,13 @@ impl WaylandBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn gnome_is_known_also_with_the_name_of_the_system() {
+        assert!(is_gnome("GNOME") && is_gnome("ubuntu:GNOME"));
+        assert!(!is_gnome("KDE") && !is_gnome(""));
+    }
 
     #[test]
     fn a_slow_compositor_is_not_a_dead_one() {
