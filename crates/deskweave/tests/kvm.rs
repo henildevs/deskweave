@@ -12,6 +12,7 @@ mod common;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -1258,6 +1259,46 @@ fn kvm_wayland_wlroots_starts_cleanly_and_stays_single_threaded() {
     assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
 
     let _ = daemon.stop();
+}
+
+/// The desktop could end it because somebody stopped it by hand. Only who allows it again wants it back.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_allowing_it_again_tries_the_desktop_again() {
+    let tmp = DaemonGuard::new_temp();
+    let path = tmp.path().join("desktop");
+    let desktop = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&count);
+    // It hangs up at once.
+    std::thread::spawn(move || {
+        while desktop.accept().is_ok() {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let calls = || count.swap(0, Ordering::SeqCst);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        wayland_display: Some(path.to_string_lossy().into_owned()),
+        ..DaemonOptions::default()
+    });
+    let id = "4123456789abcdef0123456789abcdef";
+    let _peer = PairedPeer::connect_and_pair(&daemon, id);
+    let allow = || {
+        daemon.choose("allow", id, &["be-controlled"]);
+        wait_until("it tried", || calls() > 0);
+        wait_until("it gave up", || {
+            let status = get_kvm_status(&daemon);
+            status["receive"] == true && status["why"] != "portal_asks"
+        });
+    };
+    allow();
+    calls();
+    let place = json!({"place": {"device": id, "edge": "left"}});
+    let place = daemon.ipc_call("kvm", place.as_object().expect("an object").clone());
+    assert!(place.ok, "{:?}", place.error);
+    assert_eq!(get_kvm_status(&daemon)["backend"], "none");
+    assert_eq!(calls(), 0, "another setting opened it");
+    allow();
 }
 
 /// GNOME and KDE need the portal. Without it the answer is a clear reason, not Xwayland.

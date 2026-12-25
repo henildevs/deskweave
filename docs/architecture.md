@@ -407,6 +407,12 @@ holds changed copies of other people's packages, each with its licence and the r
   | GNOME, KDE (plan 04f) | under 5 s: all of it arrives later, in order. After 5 s the pointer goes back to the other computer, and what was typed since the start may be lost | is let go when the desktop goes on |
   | X11 | Weave waits with it, and all of it arrives later | is let go then |
   | sway and the like | the first keys arrive, the next are lost | can stay pressed until the key is pressed again (plan 04f, step 3) |
+- **After a lock of GNOME** a computer can be controlled again from the next crossing on (`kvm/again.rs`, plan 04f, step 2). The desktop does not say why it ended the control, so Weave asks it for
+  0.7 s whether the screen is locked. If it is not, somebody stopped it, and it stays off until `be-controlled` is allowed again or Weave starts again; the same where nobody can tell, and if the
+  part of the desktop behind the portal crashes. Then GNOME also asks again whether Weave may capture the input, after each lock, until the capture has a saved permission, too (plan 04e, part 3).
+  Two limits: who stops the control and locks the screen within 0.7 s after that gets it back after the unlock, because both ends look the same. And who comes over the edge in the first moment after
+  a lock (0.3 s at most), before Weave knows of it, gets the pointer back only after 1 s.
+  KDE does not end the control at a lock: what comes then goes to its lock screen, as from a real keyboard.
 - **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that
   use its portal; 48, 50 and 51 do not have it (plan 04f). Changing between the layouts that are there is safe.
 - **Driving another computer (plan 04b):**

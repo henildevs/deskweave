@@ -150,14 +150,40 @@ Each is a pull request of its own, and useful alone. Lines without tests.
 
 1. **GNOME and KDE (about 500).** `kvm/remote_desktop.rs`, `kvm/late.rs`, `Backend::next_here` says that the desktop ended or hangs (until now only Windows used it), the token, several screens.
    Helpers of `edge_portal.rs` are shared. `input-emulation` stays for sway only, without its portal half.
-2. **Comes back by itself (about 120).** The next crossing opens it again: after a lock, after a refusal while locked (the service started on a locked screen), and after the portal has gone. Only
+2. **Comes back by itself (about 350).** The next crossing opens it again: after a lock, after a refusal while locked (the service started on a locked screen), and after the portal has gone. Only
    "ended, and not locked" stays off: somebody stopped it by hand.
-   - The crossing starts the opening in the background, as the switch does (`start_receiving`). It is never cancelled: a token is good for one `Start`. The `enter` is kept for 500 ms at most, then comes `return`.
+   - `kvm/again.rs`. The crossing starts the opening in the background, as the switch does (`start_receiving`), but straight through the portal, after a look whether it is locked. It is never cancelled: a token is good for one `Start`. The `enter` is kept for 500 ms at most, then comes `return`; if it is still opening then, the app says that the desktop may be asking.
      Nothing waits inside `handle_packet`. Only with a saved token, so that no question ever comes up by itself.
-   - Whether it is locked: `org.gnome.ScreenSaver`, `GetActive`, and as a second way the lock hint of logind. **Neither was tried yet**; that is the first thing to do.
+   - Whether it is locked, asked for 0.7 s after the end, as GNOME says it only a moment later: `GetActive` of `org.gnome.Shell`, elsewhere of `org.freedesktop.ScreenSaver` (KDE). Not longer: a stop by hand, and then a lock in that time, counts as a lock.
+     The end itself tells no difference: the same `Closed`, without a reason (seen on GNOME 46, 50 and 51 on the bus; "locked" came 0.3 s after it). At a lock the capture of GNOME ends in the same
+     moment, at a stop by hand it does not; but there is one only while this computer may control another one. So the clock stays.
+     Not logind: the two that were tried both answer, and its "no" says nothing where a desktop does not tell it. See "Tried with a real lock screen".
+   - It is opened only if the desktop says that it is **not** locked: so nothing reaches a lock screen that did not before. Where nobody can tell, it stays off, and the app says so. Off means: until `be-controlled` itself is allowed again, or goes from off to on. Another setting does not open it.
    - A sentence for each case in the app, plain, no raw text of a program.
 3. **sway and the like (about 520), then `input-emulation` goes.** `kvm/virtual_input.rs`. `wayland-protocols-wlr` and `-misc` become our own dependencies; both are in the
    tree. `op_to_event` goes, `tests/deps.rs` forbids the library. `docs/architecture.md` is put right.
+
+### Tried with a real lock screen (step 2)
+
+GNOME 46, 48, 50, 51 with their own lock screen (a pretended login manager, else GNOME has none; locked over D-Bus and by `loginctl`), and KWin 6.8 with its own.
+
+| | GNOME 46, 48, 50, 51 | KDE 6.8 |
+|---|---|---|
+| A lock ends the control | yes | **no**: what comes goes to the lock screen, as before |
+| `GetActive` says "locked" | up to 0.3 s **after** the end; on 46 at once | at once |
+| Hint of logind (46 and 50; no logind in the containers) | right, a little earlier | not tried |
+| `org.gnome.ScreenSaver` | works too, but starts a program of 33 MB. So GNOME Shell is asked itself | |
+| Opened while locked | refused, no question, token stays good | works, as before |
+| Two crossings while locked | `return`, "locked", after 1 to 5 ms | the same, if the portal was killed meanwhile |
+| First crossing after it | in after 9 to 20 ms (227 once), pointer and keys arrive | |
+| Service started on the locked screen, unlocked, crossed | in after 10 to 18 ms | was never off |
+| Portal killed, also while locked, crossed | in after 36 to 122 ms | 11 to 40 ms |
+| Stopped as the bar of GNOME does it | stays off | not tried |
+| The part of the desktop behind the portal killed | stays off: it looks the same as "stopped by hand" | the same |
+| Question for the control in all that | none | none |
+| Question for the capture ("Capture Input") | **once after each lock**, at the first crossing (on 51 sometimes twice). The lock ends that session, too, and it has no token before part 3 of 04e | none |
+
+**Found, not ours:** GNOME Shell 46 crashed once in a thread of its own when it was locked, in 1 of 5 runs with two to five locks each.
 
 The size of the program after each step:
 
@@ -165,7 +191,7 @@ The size of the program after each step:
 |---|---|
 | Before | 5,478,216 |
 | Step 1 | 5,330,976 (-147 KB; the repairs after the review add 3 KB) |
-| Step 2 | |
+| Step 2 | 5,334,808 (+19 KB; step 1 was 5,315,464 by then, with what others had changed) |
 | Step 3 | about 5,270,000 |
 
 Our own type for events in place of `input_event` is **not** a step here: as long as `input-capture` stays, it comes along anyway.
@@ -197,7 +223,7 @@ Whether the licence changes is the owner's decision, and not part of this.
 | The desktop hangs | the queue, see above. The service goes on and answers in under 7 ms |
 | It hangs, and the other computer goes away, or its right is taken away | the letting go waits in the queue too. It is never dropped |
 | It hangs, and Weave is turned off or ends | the socket is closed, and the desktop lets go when it reads that |
-| KDE or GNOME 51 hangs, and Weave ends | all is let go, but Weave leaves with an abort: `input-capture` ends too late, without a runtime. It did so before; 04g removes that library |
+| KDE or GNOME 51 hangs or its portal was started anew, and Weave ends | all is let go, but Weave leaves with an abort: `input-capture` ends too late, without a runtime. It did so before; 04g removes that library |
 | The session is ended (lock, "stop" in the bar of GNOME, log out) | noticed at once, everything forgotten, the reason in the app. Step 2 brings it back after a lock |
 | Stopped by hand in the bar of GNOME | stays stopped until the switch in the app is used, as today. The libei connection does not say why it ended, so step 2 asks for the lock |
 | The portal never answers | 10 s for each question; only the user's own answer has no limit. The service goes on meanwhile |
@@ -216,6 +242,7 @@ Whether the licence changes is the owner's decision, and not part of this.
 |---|---|---|---|
 | 1 | The queue: adding up, order, 10,000, 5 s, scrolling for longer than that, only what is held is let go | unit | a move that overtakes a click; a release that is dropped |
 | 1 | A pretended portal and a libei server: token old, new, refused, not ours; silent, closed, gone; paused with a key held; two screens of different height; hanging for a moment, for too long, with too many keys; the other computer, the right or the switch gone meanwhile | unit | old file deleted without the new one; mode 0644; no notice of the end; only the first screen |
+| 2 | The pretended portal, with a lock that is told later or never; refused while locked, and by the user; no token; the portal gone, slow or silent; the other computer, its right or the switch gone meanwhile; another computer comes | unit | opened while locked, or without a token; a `leave` that is not heard; an `enter` kept for ever; two openings at once |
 | 1 | Thousands of packets at once are done in few turns, so they do not stay in memory | unit | one packet for each turn |
 | 1 | **GNOME 46**: a way in and back (is there), and now the place, a key, a second start without a question | `scripts/gnome-desktop-test.py` | token not saved |
 | 1, 2 | GNOME 48, 50, 51 and KDE 6.8 | by hand on a branch `try/`. KDE belongs into CI with 04g | |
@@ -231,7 +258,8 @@ drag a window. Lock it, unlock it, cross again (step 2). Change the layout in th
 - KDE only on Plasma 6.8.4. 6.3 (Debian 13) and 6.6 (Ubuntu 26.04) refused both programs in this harness, with the library as well, so nothing is known about them.
   A change of the layout did not reach KWin there either.
 - Hyprland, niri, Wayfire, COSMIC and more than one screen were not tried. Regions of two screens are only in the pretended portal.
-- A real lock screen: tried was the switch inside GNOME that its lock screen uses.
+- A real lock screen on a real computer, with a password and a login manager. If the token is not good any more, the crossing makes the desktop ask: nobody can know that before.
+- After a lock, the control of *other* computers from this one starts again only when this one was controlled, or the switch is used. That is 04e's part.
 - After 3 s of a stopped GNOME or KDE and 30,000 moves the service kept about 30 MB, with the library as well. **Found:** the link reads thousands of packets in one turn, and only one was done in
   each, so they piled up between the two (`event_rx`), 1 KB each. A paired computer could do that on every system. Put right in step 1.
   If each step is slow, they still pile up: with eight busy programs on two processors 1 to 28 MB in 16 tries, so no test measures the memory. 80,000 packets of the

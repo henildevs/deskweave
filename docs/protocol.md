@@ -553,6 +553,9 @@ it, as long as that lasts. `why` is one of these words, and for any other the se
 - `locked`: it is locked, or asks for permission.
 - `remote`: somebody uses it through a remote desktop.
 
+A computer with GNOME or KDE also says `locked`, when the desktop has ended the control because of a lock. After that, and when the
+portal has gone, the next `enter` opens it again: `lane` comes when the desktop is ready, or `return` after 500 ms.
+
 Pressed keys and buttons are released on `leave`, a new `enter`, link loss, unpairing, receiving
 turned off, daemon shutdown, or after `3 s` in which the sender sent nothing at all. Any
 authenticated lane datagram (PING included, a replay not) and any `deskweave.kvm.*` packet counts.
