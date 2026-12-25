@@ -5,6 +5,8 @@
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+#[cfg(feature = "icon")]
+use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -35,5 +37,11 @@ impl Session {
     pub fn is(&self, key: &'static str) -> Option<bool> {
         let value = self.0.find(CFString::from_static_string(key))?;
         value.downcast::<CFBoolean>().map(bool::from)
+    }
+
+    #[cfg(feature = "icon")]
+    pub fn user(&self) -> Option<i64> {
+        let key = CFString::from_static_string("kCGSSessionUserIDKey");
+        self.0.find(key)?.downcast::<CFNumber>()?.to_i64()
     }
 }

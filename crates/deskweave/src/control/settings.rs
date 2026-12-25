@@ -170,7 +170,7 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
     if app.features.usable(features::ICON).is_ok() {
         settings["icon"] = json!(config.icon);
     }
-    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    #[cfg(feature = "icon")]
     if let Some(shown) = app.tray.shown.get().filter(|_| app.applied.borrow().icon) {
         settings["iconShown"] = json!(shown);
     }

@@ -2,7 +2,7 @@
 
 //! What the icon shows of the daemon, and what a press on it does. How it gets on the screen is in `icon.rs`,
 //! or `windows_icon.rs`, which know nothing of the daemon.
-#![cfg(all(feature = "icon", not(target_os = "macos")))]
+#![cfg(feature = "icon")]
 
 use std::cell::Cell;
 use std::env::consts::EXE_SUFFIX;

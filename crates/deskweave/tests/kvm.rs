@@ -1746,10 +1746,75 @@ impl PairedPeer {
     }
 }
 
+/// Opens the menu of our icon with a click.
+#[cfg(all(target_os = "macos", feature = "icon"))]
+fn open_menu(daemon: &DaemonGuard, hands: &Hands) {
+    use common::mac_bar::ask;
+    use core_foundation::base::TCFType;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    use core_graphics::event::CGEventType as T;
+    use core_graphics::window as w;
+    /// `kCGPopUpMenuWindowLevel` of macOS.
+    const LAYER_OF_MENUS: i64 = 101;
+
+    wait_until("the icon is seen", || {
+        let settings = daemon.ipc_call("settings", Map::new()).result;
+        settings.expect("settings")["iconShown"] == true
+    });
+    let place = ask("get {position, size}").expect("the icon");
+    let place: Vec<f64> = place.split(", ").flat_map(str::parse).collect();
+    let at = (place[0] + place[2] / 2.0, place[1] + place[3] / 2.0);
+    let menus = || {
+        let on_screen = w::kCGWindowListOptionOnScreenOnly;
+        let all = w::create_window_list(on_screen, w::kCGNullWindowID).expect("a list");
+        let all = w::create_description_from_array(all).expect("a list");
+        // SAFETY: a constant of the system.
+        let layer = unsafe { CFString::wrap_under_get_rule(w::kCGWindowLayer) };
+        let layers = all.iter().filter_map(|about| {
+            let layer = about.find(&layer)?.downcast::<CFNumber>();
+            layer?.to_i64()
+        });
+        layers.filter(|&layer| layer == LAYER_OF_MENUS).count()
+    };
+    assert_eq!(menus(), 0);
+    hands.moved(at, (1, 1));
+    hands.mouse(T::LeftMouseDown, at, (0, 0));
+    hands.mouse(T::LeftMouseUp, at, (0, 0));
+    wait_until("the menu is open", || menus() == 1);
+}
+
+/// As VoiceOver does it: with the mouse nobody can, because that is on the other computer.
+#[cfg(all(target_os = "macos", feature = "icon"))]
+fn come_home_by_the_menu(peer: &mut PairedPeer) {
+    let mut press = common::mac_bar::tell("click menu item \"Bring the pointer back\" of menu 1");
+    // Meanwhile the other computer has to say that it is there.
+    let press = press.spawn().expect("osascript");
+    let mut next = peer.next_kvm();
+    while next.packet_type == packet::TYPE_KVM_MOVE {
+        next = peer.next_kvm(); // the rest of the push
+    }
+    assert_eq!(next.packet_type, packet::TYPE_KVM_LEAVE);
+    let press = press.wait_with_output().expect("osascript");
+    assert!(press.status.success());
+}
+
 // Takes the real mouse and keyboard, so it runs only when asked: in CI.
 #[cfg(target_os = "macos")]
 #[test]
 fn kvm_macos_drives_the_computer_at_its_edge() {
+    drives_the_computer_at_its_edge(false);
+}
+
+/// Neither the icon nor its open menu takes the pointer or the keys.
+#[cfg(all(target_os = "macos", feature = "icon"))]
+#[test]
+fn kvm_macos_drives_beside_the_open_menu_of_the_icon() {
+    drives_the_computer_at_its_edge(true);
+}
+
+#[cfg(target_os = "macos")]
+fn drives_the_computer_at_its_edge(with_icon: bool) {
     use core_graphics::event::CGEventType as T;
 
     if !require_specific("kvm_macos_drives", "macos") {
@@ -1758,6 +1823,9 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let daemon = DaemonGuard::start(DaemonOptions {
         allow: &["be-controlled", "control"],
+        icon: with_icon,
+        #[cfg(feature = "icon")]
+        env: common::mac_bar::shown_there(),
         ..DaemonOptions::default()
     });
     let id = "6123456789abcdef0123456789abcdef";
@@ -1777,6 +1845,10 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
     let is_near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 2.0 && (a.1 - b.1).abs() < 2.0;
     let hands = Hands::new();
 
+    #[cfg(feature = "icon")]
+    if with_icon {
+        open_menu(&daemon, &hands);
+    }
     let route = hands.cross(&mut peer, screen);
     let status = get_kvm_status(&daemon);
     assert_eq!(status["state"], "driving", "{status}");
@@ -1833,6 +1905,16 @@ fn kvm_macos_drives_the_computer_at_its_edge() {
     wait_until("the mouse works here again", || {
         is_near(hands.pointer(), (100.0, 100.0))
     });
+
+    #[cfg(feature = "icon")]
+    if with_icon {
+        std::thread::sleep(Duration::from_millis(600));
+        hands.cross(&mut peer, screen);
+        come_home_by_the_menu(&mut peer);
+        wait_until("the menu has brought it home", || {
+            get_kvm_status(&daemon)["state"] == "home"
+        });
+    }
 
     // The other computer drives this one: what it moves is no use of the mouse here.
     std::thread::sleep(Duration::from_millis(600));

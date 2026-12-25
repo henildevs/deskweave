@@ -489,7 +489,7 @@ fn the_settings_of_this_computer() {
         "startAtLogin": false, "colour": Colour::first(&daemon.device_id).name,
     });
     // Only where there is an icon.
-    if cfg!(all(feature = "icon", not(target_os = "macos"))) {
+    if cfg!(feature = "icon") {
         first["icon"] = json!(false);
     }
     assert_eq!(set(&daemon, json!({})), Ok(first.clone()));
@@ -545,7 +545,7 @@ fn the_settings_of_this_computer() {
         "name": "Küche 2", "look": "dark", "folder": "", "paused": false,
         "startAtLogin": false, "colour": first["colour"],
     });
-    if cfg!(all(feature = "icon", not(target_os = "macos"))) {
+    if cfg!(feature = "icon") {
         expected["icon"] = json!(false);
     }
     assert_eq!(set(&daemon, json!({})), Ok(expected.clone()));

@@ -47,7 +47,7 @@ pub struct AppState {
     pub watchers: Rc<()>,
     /// Tells the watcher that is a window to come to the front. Gone with that watcher.
     pub window: RefCell<Weak<Notify>>,
-    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    #[cfg(feature = "icon")]
     pub tray: crate::tray::Tray,
     /// The settings that the modules have now.
     pub applied: RefCell<Config>,

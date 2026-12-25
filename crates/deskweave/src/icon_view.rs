@@ -8,6 +8,8 @@ use deskweave_core::name;
 use std::time::{Duration, Instant};
 
 use log::info;
+#[cfg(any(target_os = "macos", test))]
+use serde::{Deserialize, Serialize};
 
 use crate::changes::Changes;
 #[cfg(target_os = "linux")]
@@ -122,6 +124,7 @@ pub enum Press {
     Quit,
 }
 
+#[cfg_attr(any(target_os = "macos", test), derive(Serialize, Deserialize))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum State {
     #[default]
@@ -199,6 +202,7 @@ const QUIT: i32 = 5;
 const LINE: i32 = 6;
 const FIRST_STOP: u64 = 100;
 
+#[cfg_attr(any(target_os = "macos", test), derive(Serialize, Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: i32,
@@ -207,10 +211,13 @@ pub struct Item {
     pub enabled: bool,
 }
 
-/// One marks the next letter as a shortcut, two are the character itself.
-const MARK: (char, &str) = match cfg!(windows) {
-    true => ('&', "&&"),
-    false => ('_', "__"),
+/// One marks the next letter as a shortcut, two are the character itself. On a Mac nothing does.
+const MARK: (char, &str) = if cfg!(windows) {
+    ('&', "&&")
+} else if cfg!(target_os = "macos") {
+    ('_', "_")
+} else {
+    ('_', "__")
 };
 
 impl Item {
