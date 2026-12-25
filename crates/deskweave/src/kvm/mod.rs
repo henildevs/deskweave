@@ -36,6 +36,8 @@ pub mod wayland_held;
 pub mod windows;
 #[cfg(test)] // and on Windows, as soon as something uses it (plan 19h2)
 mod windows_core;
+#[cfg(windows)]
+mod windows_input;
 #[cfg(any(windows, test))]
 mod windows_keys;
 #[cfg(windows)]
