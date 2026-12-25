@@ -46,8 +46,8 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub(super) const PATH: &str = "/org/freedesktop/portal/desktop";
 const CAPTURE: &str = "org.freedesktop.portal.InputCapture";
 /// The part of the portal that is the desktop's own.
-const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
-const KDE: &str = "org.freedesktop.impl.portal.desktop.kde";
+pub(super) const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
+pub(super) const KDE: &str = "org.freedesktop.impl.portal.desktop.kde";
 
 pub(super) const PORTAL_ENDED: &str = "the portal of the desktop ended";
 const BROKEN_OFF: &str = "the desktop has not let it, or broke off its question";
@@ -138,7 +138,8 @@ fn serial(message: &Message) -> u32 {
     message.primary_header().serial_num().get()
 }
 
-/// Whether the portal has ended. It is started on demand, so it may also begin only now.
+/// Whether the portal has ended, or its part that is the desktop's own if that is watched. Both are started on demand, so
+/// they may also begin only now.
 fn has_ended(message: &Message) -> bool {
     let header = message.header();
     let changed = header.member().is_some_and(|m| m == "NameOwnerChanged");
@@ -146,7 +147,7 @@ fn has_ended(message: &Message) -> bool {
     let names = body.deserialize::<(&str, &str, &str)>();
     is_from(message, BUS_NAME)
         && changed
-        && names.is_ok_and(|(name, old, _)| name == PORTAL && !old.is_empty())
+        && names.is_ok_and(|(name, old, _)| [PORTAL, GNOME, KDE].contains(&name) && !old.is_empty())
 }
 
 pub(super) async fn read(bus: &mut MessageStream) -> Result<Message, String> {
@@ -265,7 +266,7 @@ fn distance((x1, y1, x2, y2): Line, (x, y): (f64, f64)) -> f64 {
 }
 
 /// The bus says from now on who has this name.
-async fn watch_name(bus: &mut MessageStream, name: &str) -> Result<(), String> {
+pub(super) async fn watch_name(bus: &mut MessageStream, name: &str) -> Result<(), String> {
     let rule = format!("type='signal',sender='{BUS_NAME}',member='NameOwnerChanged',arg0='{name}'");
     let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
     ask(bus, &watch, CALL).await.map(drop)

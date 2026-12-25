@@ -19,8 +19,8 @@ use zbus::zvariant::OwnedObjectPath;
 
 use super::crossing::landing_point;
 use super::edge_portal::{
-    CALL, Options, PATH, RELEASE, Results, START, answer, ask, call, connect_input, find_portal,
-    is_from, portal_version, read, session_in, take, text,
+    CALL, GNOME, KDE, Options, PATH, RELEASE, Results, START, answer, ask, call, connect_input,
+    find_portal, is_from, portal_version, read, session_in, take, text, watch_name,
 };
 use super::lane::ScrollAxis;
 use super::late::{Late, Reader};
@@ -164,6 +164,8 @@ impl RemoteDesktop {
         if portal_version(&mut bus, &portal, REMOTE).await? < 2 {
             return Err("the portal of the desktop is too old".into());
         }
+        // When it ends, the session ends as if somebody had stopped it here. The bus says before that which it was.
+        watch_name(&mut bus, if is_gnome { GNOME } else { KDE }).await?;
         let session = Self::create(&mut bus, &portal).await?;
         Self::ask_user(&mut bus, &portal, &session, token).await?;
         let kind = ei::handshake::ContextType::Sender;
@@ -411,6 +413,7 @@ impl Reader for RemoteDesktop {
     async fn step(&mut self) -> Result<(), String> {
         let Self { bus, input, .. } = self;
         tokio::select! {
+            biased; // It says why the input ends.
             message = read(bus) => {
                 let message = message?;
                 let header = message.header();
@@ -453,8 +456,8 @@ pub(super) mod tests {
     use super::super::Backend;
     use super::super::LONGEST;
     use super::super::capture::Captured;
-    use super::super::edge_portal::Results;
     use super::super::edge_portal::tests::{ms, soon, try_all, until};
+    use super::super::edge_portal::{PORTAL_ENDED, Results};
     use super::super::receiver::Edge;
     use super::super::tests::{PEER, Rig};
     use super::super::wayland::WaylandBackend;
@@ -469,6 +472,8 @@ pub(super) mod tests {
     #[derive(Default)]
     pub struct World {
         pub asked: Vec<String>,
+        /// The rules for the signals that it is to get.
+        watched: Vec<String>,
         /// It does not answer this one.
         pub silent: &'static str,
         /// What it says when it is to start, and after how long. 0 is yes.
@@ -619,6 +624,7 @@ pub(super) mod tests {
                 "Hello" => reply(&|m| m.build(&":1.1")),
                 "AddMatch" => {
                     let rule = body.deserialize::<&str>().expect("a rule");
+                    self.world.borrow_mut().watched.push(rule.to_owned());
                     if rule.contains("ActiveChanged") {
                         self.world.borrow_mut().waits_for_unlock = Some(self.bus.clone());
                     }
@@ -1251,11 +1257,35 @@ pub(super) mod tests {
             desk.signal("/org/freedesktop/DBus", owner, &names).await;
             assert!(soon(remote.next()).await.is_err());
 
+            let close_input = |desk: &Desk| {
+                let context = desk.world.borrow().context.clone().expect("input");
+                let socket = context.as_fd().try_clone_to_owned().expect("socket");
+                let socket = std::os::unix::net::UnixStream::from(socket);
+                socket.shutdown(std::net::Shutdown::Both).expect("shutdown");
+            };
+            // The part that is the desktop's own begins and ends. Then the session and the input end, too.
+            // Several times, as either may be read first.
+            for (is_gnome, name) in [(true, GNOME), (false, KDE)].repeat(5) {
+                let (desk, mut remote) = ready(is_gnome, |_| ()).await;
+                assert!(
+                    desk.world
+                        .borrow()
+                        .watched
+                        .iter()
+                        .any(|rule| rule.contains(name))
+                );
+                let bus = "/org/freedesktop/DBus";
+                desk.signal(bus, owner, &(name, "", ":1.7")).await;
+                assert!(timeout(ms(20), remote.next()).await.is_err());
+                desk.signal(bus, owner, &(name, ":1.7", "")).await;
+                desk.signal(SESSION, session, &(Options::new(),)).await;
+                close_input(&desk);
+                let end = soon(remote.next()).await;
+                assert_eq!(end.err().as_deref(), Some(PORTAL_ENDED));
+            }
+
             let (desk, mut remote) = ready(true, |_| ()).await;
-            let context = desk.world.borrow().context.clone().expect("input");
-            let socket = context.as_fd().try_clone_to_owned().expect("socket");
-            let socket = std::os::unix::net::UnixStream::from(socket);
-            socket.shutdown(std::net::Shutdown::Both).expect("shutdown");
+            close_input(&desk);
             assert!(soon(remote.next()).await.is_err());
         });
     }
