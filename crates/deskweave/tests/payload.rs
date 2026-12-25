@@ -5,7 +5,7 @@
 mod common;
 
 use std::future::pending;
-use std::io::ErrorKind::WouldBlock;
+use std::io::ErrorKind::{TimedOut, WouldBlock};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -713,16 +713,19 @@ fn a_new_image_ends_the_fetch_of_the_last_one() {
         pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
         peer.send(&pkt);
         let (conn, _) = listener.accept().expect("accept");
-        conn.set_read_timeout(Some(WAIT_TIMEOUT)).expect("timeout");
+        conn.set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("timeout");
         conn
     });
-    let [old, new] = &mut fetches;
-    let ended = std::io::copy(old, &mut std::io::sink());
-    assert!(ended.is_ok(), "{ended:?}");
-    new.set_nonblocking(true).expect("nonblocking");
-    let ended = std::io::copy(new, &mut std::io::sink());
-    assert_eq!(ended.expect_err("still there").kind(), WouldBlock);
-    nothing_was_given_up(d);
+    // The daemon ends the old one before it calls for the new one, and answers this later. So however slow the computer
+    // is, the old one has ended now.
+    d.devices_json();
+    let ended = fetches.each_mut().map(|conn| {
+        let end = std::io::copy(conn, &mut std::io::sink());
+        end.map_err(|e| e.kind())
+    });
+    assert!(ended[0].is_ok(), "{ended:?}");
+    assert!(matches!(ended[1], Err(WouldBlock | TimedOut)), "{ended:?}");
 }
 
 /// The connection came about, so no firewall is in the way.

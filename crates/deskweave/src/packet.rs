@@ -523,6 +523,8 @@ mod tests {
             |packet: &Packet| matches!(decode(&encode(packet)), Err(PacketError::TooManyValues));
         assert!(refused(&of(MAX_VALUES)));
         assert!(!refused(&of(MAX_VALUES - 10)));
+        let lists = json!({ "x": vec![[0]; MAX_VALUES / 2] });
+        assert!(refused(&Packet::kvm("x", 1, lists)));
 
         // The longest one that we take: all events have every field.
         let event = json!({

@@ -129,8 +129,9 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   A longer one is dropped as it comes, with the same answer.
 - A packet has at most 4096 values (`MAX_VALUES`): in memory a small one takes up to 100 times its room in the text. A text counts as
   one value, however long it is. An honest packet has at most about 2300.
-- All else than input goes to tasks that are done with it at once, without waiting for anything. After each packet the link gives them
-  a turn (`carry`), so that several devices cannot send faster than one task works. Nothing is dropped, and no link waits for another.
+- All else than input goes to tasks that are done with it at once, without waiting for anything. After 4 KiB of it, or eight short
+  packets, the link gives them a turn (`AT_ONCE`), so that several devices cannot send faster than one task works. Nothing is dropped,
+  and no link waits for another.
 - For each link at most 4 MiB wait to be written, four of the largest packets there can be. If more waits, or for
   60 s there was no room for more, the link is lost (`MAX_WAITING`, `WRITE_WAIT`).
 - For each link at most 64 KiB of packets for the mouse and the keyboard wait until they are done, counted as they came (`MAX_UNDONE`).
