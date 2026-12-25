@@ -29,6 +29,7 @@ const SHIFT: u16 = 42;
 const ALT_GR: u16 = 100;
 const A: u16 = 30;
 const S: u16 = 31;
+const CAPS_LOCK: u16 = 58;
 const D: u16 = 32;
 const LEFT: u16 = 272;
 
@@ -266,6 +267,7 @@ struct Desk {
     other: ZwpVirtualKeyboardV1,
     seq: u32,
     route: u32,
+    held: String,
     sway: Sway,
     _tmp: TempDir,
 }
@@ -313,6 +315,7 @@ impl Desk {
             other,
             seq: 0,
             route: 0,
+            held: "held 0 on 0".to_owned(),
             sway,
             _tmp: tmp,
         };
@@ -342,9 +345,9 @@ impl Desk {
         self.peer.send_packet(&Packet::new(name, body));
     }
 
-    fn enter_with_caps_lock(&mut self) {
+    fn enter_with_caps_lock(&mut self, on: Value) {
         (self.route, self.seq) = (self.route + 1, 0);
-        let body = json!({"route": self.route, "edge": "left", "position": 0.5, "capsLock": true});
+        let body = json!({"route": self.route, "edge": "left", "position": 0.5, "capsLock": on});
         self.send(packet::TYPE_KVM_ENTER, body);
     }
 
@@ -355,6 +358,30 @@ impl Desk {
             let got = self.until("key 30 Released");
             got.iter().any(|l| l == layout).then_some(got)
         })
+    }
+
+    /// Which modifiers count for a key that is pressed now.
+    fn modifiers(&mut self) -> &str {
+        self.events(&[key(D, true), key(D, false)]);
+        let got = self.until("key 32 Released");
+        // Told only when they change.
+        if let Some(held) = got.into_iter().rfind(|l| l.starts_with("held")) {
+            self.held = held;
+        }
+        &self.held
+    }
+
+    /// More moves than its socket holds, for a sway that stands still. Then one more key.
+    fn too_much(&mut self, pressed: usize) {
+        self.sway.signal("STOP");
+        for i in 1..=12_000 {
+            let body = json!({"route": self.route, "moveSeq": i, "dx": i % 2 * 3, "dy": 0.0});
+            self.send(packet::TYPE_KVM_MOVE, body);
+        }
+        self.events(&[key(D, true)]);
+        wait_until("it waits", || {
+            self.status()["sessions"][0]["pressed"] == pressed
+        });
     }
 
     fn events(&mut self, what: &[Value]) {
@@ -482,7 +509,7 @@ fn sway_a_program_gets_what_the_other_computer_sends() {
     desk.until("VerticalScroll 5");
 
     // Caps Lock is on at the other computer.
-    desk.enter_with_caps_lock();
+    desk.enter_with_caps_lock(json!(true));
     desk.until("held 0 on 2");
     desk.events(&[key(A, true), key(A, false)]);
     desk.until("key 30 Released");
@@ -510,6 +537,10 @@ fn sway_the_pointer_comes_in_on_the_right_screen() {
     desk.enter("right", 0.5);
     // Half way down both together is 360, and this one begins at 200.
     desk.until("at 798 160");
+    desk.sway.msg("output HEADLESS-2 disable");
+    desk.until("shown 1280x720");
+    desk.enter("right", 0.75);
+    desk.until("at 1278 539");
 }
 
 #[test]
@@ -544,10 +575,39 @@ fn sway_the_layout_of_this_computer_counts() {
     // Without the key there is no Caps Lock, whatever the other computer says.
     desk.other_layout(&layout("us+ctrl(nocaps)"));
     desk.taps_with("layout English");
-    desk.enter_with_caps_lock();
+    desk.enter_with_caps_lock(json!(true));
     desk.events(&[key(A, true), key(A, false)]);
     let got = desk.until("key 30 Released");
     assert!(!got.iter().any(|l| l.ends_with("on 2")), "{got:?}");
+}
+
+#[test]
+fn sway_caps_lock_is_that_of_the_computer_where_one_types() {
+    let Some(_guard) = alone("sway_caps_lock") else {
+        return;
+    };
+    let mut desk = Desk::new(ONE);
+    let tap = [key(CAPS_LOCK, true), key(CAPS_LOCK, false)];
+    for want in ["held 0 on 2", "held 0 on 0", "held 0 on 2"] {
+        desk.events(&tap);
+        assert_eq!(desk.modifiers(), want);
+    }
+    for (told, want) in [
+        (json!(null), "held 0 on 0"),
+        (json!(true), "held 0 on 2"),
+        (json!(false), "held 0 on 0"),
+        (json!(true), "held 0 on 2"),
+        (json!(null), "held 0 on 0"),
+    ] {
+        desk.enter_with_caps_lock(told);
+        assert_eq!(desk.modifiers(), want);
+    }
+    // As one more Control it is only held.
+    desk.other_layout(&layout("us+capslock(ctrl_modifier)"));
+    desk.taps_with("layout English");
+    desk.events(&tap);
+    let got = desk.until("held 4 on 0");
+    assert_eq!(desk.modifiers(), "held 0 on 0", "{got:?}");
 }
 
 /// A limit: the protocols do not tell which layout of several is on, so the first one counts.
@@ -638,14 +698,7 @@ fn sway_nothing_is_typed_once_the_right_is_gone() {
     let mut desk = Desk::new(ONE);
     desk.events(&[key(SHIFT, true)]);
     desk.until("key 42 Pressed");
-    desk.sway.signal("STOP");
-    // More than its socket takes.
-    for i in 1..=12_000 {
-        let body = json!({"route": desk.route, "moveSeq": i, "dx": i % 2 * 3, "dy": 0.0});
-        desk.send(packet::TYPE_KVM_MOVE, body);
-    }
-    desk.events(&[key(D, true)]);
-    wait_until("it waits", || desk.status()["sessions"][0]["pressed"] == 2);
+    desk.too_much(2);
     std::thread::scope(|scope| {
         let sway = &desk.sway;
         scope.spawn(|| {
@@ -681,7 +734,7 @@ fn sway_nothing_stays_pressed_at_the_end() {
                 .choose("deny", &desk.peer.id, &["be-controlled"]),
             // libwayland forgets what a program wrote last, if that hangs up before it was read.
             _ => std::thread::scope(|scope| {
-                desk.sway.signal("STOP");
+                desk.too_much(4);
                 let sway = &desk.sway;
                 scope.spawn(|| {
                     std::thread::sleep(Duration::from_millis(500));

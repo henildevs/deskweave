@@ -19,8 +19,9 @@
 - When the desktop of such a computer hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
 - After you have locked and unlocked a computer with GNOME, you can control it again right away. Before, you had to turn it off and on again in
   Weave on that computer. The same when a part of GNOME or KDE has restarted.
-- On sway and similar desktops, a computer without a keyboard of its own can be controlled, too. When you change the keyboard layout there, what you
-  type from the other computer follows, and Caps Lock is as on the computer where you type.
+- On sway and similar desktops, a computer without a keyboard of its own can be controlled, too. When you set another keyboard layout there, what
+  you type from the other computer follows. If several are set and you switch between them, the first one is used, as before. Caps Lock is as on the
+  computer where you type.
 - A computer that is controlled no longer keeps up to 30 MB of memory after a lot of quick mouse movement.
 
 ## 0.1.2
