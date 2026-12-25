@@ -83,23 +83,27 @@ pub fn look(
         if !registry.allows(device, needs) {
             return false;
         }
-        if let Job::Stopped(_) = carried.job {
-            jobs.push((comes, device.clone(), carried.job));
-            return true;
-        }
         // The other computer sends one after the other, in the order of the drags.
         let mut before = jobs.iter().rev();
         let before = before.find(|j| (j.0, &j.1) == (comes, device) && j.2 != Job::Never);
         let after = match before.map(|j| j.2) {
             Some(Job::Open) => None,
-            Some(Job::Is(id) | Job::Stopped(id)) => Some(id),
+            Some(Job::Is(id)) => Some(id),
             _ => Some(0),
         };
-        let dropped = carried.let_go.map(|at| match (carried.job, after) {
-            (Job::Never, _) => Err(Some(at)),
-            (_, None) => Err(None),
-            (_, Some(after)) => files.dropped(device, comes, at, after),
-        });
+        let dropped = match (carried.job, carried.let_go) {
+            (_, None) => None,
+            (Job::Is(id), _) => match files.found(id) {
+                // It has ended, and the next one is not it.
+                None => return false,
+                found => found.map(Ok),
+            },
+            (Job::Never, Some(at)) => Some(Err(Some(at))),
+            (Job::Open, Some(at)) => Some(match after {
+                None => Err(None),
+                Some(after) => files.dropped(device, comes, at, after),
+            }),
+        };
         let progress = carried.let_go.zip(dropped.as_ref()).map(|(at, dropped)| {
             let dropped = dropped.as_ref();
             (at, dropped.map(|d| d.progress).map_err(|until| *until))
@@ -107,7 +111,6 @@ pub fn look(
         let said = stage(progress, now);
         let dropped = dropped.and_then(Result::ok);
         carried.job = match (&dropped, said.stage) {
-            (Some(dropped), None) => Job::Stopped(dropped.id),
             (Some(dropped), _) => Job::Is(dropped.id),
             (None, Some(Stage::End)) => Job::Never,
             _ => carried.job,

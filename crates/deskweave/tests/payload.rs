@@ -7,7 +7,6 @@ mod common;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,11 +17,13 @@ use deskweave::devices::LinkMsg;
 use deskweave::packet::Packet;
 use deskweave::payload::{self, OfferTarget, PayloadError, PayloadLimits, PayloadState};
 use deskweave::tls;
+use rustls::ServerConfig;
+use rustls::pki_types::CertificateDer;
 use serde_json::Map;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::mpsc;
-use tokio::task::LocalSet;
+use tokio::task::{JoinHandle, LocalSet};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 const TINY_PNG: &[u8] = include_bytes!("fixtures/tiny.png");
@@ -50,6 +51,43 @@ fn deterministic_png_payload(len: usize) -> Vec<u8> {
         *b = (state >> 33) as u8;
     }
     out
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    runtime.enable_all().build().expect("a runtime")
+}
+
+fn limits((port_min, port_max): (u16, u16), timeout: Duration) -> PayloadLimits {
+    PayloadLimits {
+        port_min,
+        port_max,
+        timeout,
+    }
+}
+
+/// Offers it in the background to the one with this certificate, who is told of it.
+async fn offered(
+    state: &Rc<PayloadState>,
+    cfg: &Arc<ServerConfig>,
+    to: &CertificateDer<'_>,
+    data: &[u8],
+) -> (JoinHandle<Result<(), PayloadError>>, Packet) {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let to = OfferTarget {
+        peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        cert_der: to.to_vec(),
+        tx,
+    };
+    let (cfg, state, data) = (Arc::clone(cfg), Rc::clone(state), Rc::from(data));
+    let offer = tokio::task::spawn_local(async move {
+        let packet = Packet::clipboard_file("1.png");
+        payload::offer(cfg, &state, to, packet, data).await
+    });
+    let LinkMsg::Send(packet) = rx.recv().await.expect("a packet") else {
+        panic!("expected Send");
+    };
+    (offer, packet)
 }
 
 #[cfg(target_os = "linux")]
@@ -86,11 +124,7 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
     let server_cfg = raw_server_cfg(peer.cert_der.clone(), peer.key_der.clone_key());
     let data_for_srv = data.clone();
     let srv_thread = thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()
-            .expect("srv rt");
+        let rt = runtime();
         rt.block_on(async move {
             listener.set_nonblocking(true).expect("nonblocking");
             let listener = TcpListener::from_std(listener).expect("tokio listener");
@@ -125,45 +159,17 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
     assert!(!d.stderr_text().contains("1700000000001.png"));
 
     // Also verify exact byte-for-byte SHA-256 through payload::fetch directly.
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .expect("rt");
+    let rt = runtime();
     let local = LocalSet::new();
-    let limits = PayloadLimits {
-        port_min: pmin,
-        port_max: pmax,
-        timeout: Duration::from_secs(5),
-    };
+    let limits = limits((pmin, pmax), Duration::from_secs(5));
     let fetched = rt.block_on(local.run_until(async move {
         let (recv_cert, recv_key) = make_cert_with_cn("dddd1111111111111111111111111111");
         let (send_cert, send_key) = make_cert_with_cn("eeee1111111111111111111111111111");
         let send_srv =
             tls::build_server_config(send_cert.clone(), send_key).expect("sender srv cfg");
         let recv_cli = tls::build_client_config(recv_cert.clone(), recv_key).expect("recv cli cfg");
-        let (tx, mut rx) = mpsc::unbounded_channel::<LinkMsg>();
         let state = Rc::new(PayloadState::new(limits));
-        let payload_bytes: Rc<[u8]> = Rc::from(data);
-        let s = Rc::clone(&state);
-        let offer_handle = tokio::task::spawn_local(async move {
-            payload::offer(
-                send_srv,
-                &s,
-                OfferTarget {
-                    peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                    cert_der: recv_cert.as_ref().to_vec(),
-                    tx,
-                },
-                Packet::clipboard_file("1700000000002.png"),
-                payload_bytes,
-            )
-            .await
-        });
-        let msg = rx.recv().await.expect("offer packet");
-        let LinkMsg::Send(pkt) = msg else {
-            panic!("expected Send");
-        };
+        let (offer, pkt) = offered(&state, &send_srv, &recv_cert, &data).await;
         let got = payload::fetch(
             recv_cli,
             IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -174,7 +180,7 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
         )
         .await
         .expect("fetch 1 MiB");
-        offer_handle.await.expect("join").expect("offer ok");
+        offer.await.expect("join").expect("offer ok");
         got
     }));
     assert_eq!(fetched.len(), 1_048_576);
@@ -184,16 +190,8 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
 #[test]
 fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
     let (pmin, pmax) = pick_free_port_range(4);
-    let limits = PayloadLimits {
-        port_min: pmin,
-        port_max: pmax,
-        timeout: Duration::from_secs(5),
-    };
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .expect("rt");
+    let limits = limits((pmin, pmax), Duration::from_secs(5));
+    let rt = runtime();
     let local = LocalSet::new();
 
     rt.block_on(local.run_until(async move {
@@ -202,32 +200,10 @@ fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
         let (wrong_cert, wrong_key) = make_cert_with_cn("33330000333300003333000033330000");
         let srv_cfg = tls::build_server_config(srv_cert.clone(), srv_key).expect("srv cfg");
         let state = Rc::new(PayloadState::new(limits));
-        let tiny_rc: Rc<[u8]> = Rc::from(TINY_PNG);
 
         // Happy path: matching cert gets exact tiny.png bytes.
         {
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            let s = Rc::clone(&state);
-            let cfg = Arc::clone(&srv_cfg);
-            let cert_der = good_cert.as_ref().to_vec();
-            let data = Rc::clone(&tiny_rc);
-            let offer = tokio::task::spawn_local(async move {
-                payload::offer(
-                    cfg,
-                    &s,
-                    OfferTarget {
-                        peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                        cert_der,
-                        tx,
-                    },
-                    Packet::clipboard_file("1.png"),
-                    data,
-                )
-                .await
-            });
-            let LinkMsg::Send(pkt) = rx.recv().await.expect("pkt") else {
-                panic!("expected Send");
-            };
+            let (offer, pkt) = offered(&state, &srv_cfg, &good_cert, TINY_PNG).await;
             let cli_cfg =
                 tls::build_client_config(good_cert.clone(), good_key).expect("good client");
             let got = payload::fetch(
@@ -246,28 +222,7 @@ fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
 
         // Attack 3: Wrong valid certificate receives zero bytes.
         {
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            let s = Rc::clone(&state);
-            let cfg = Arc::clone(&srv_cfg);
-            let cert_der = good_cert.as_ref().to_vec();
-            let data = Rc::clone(&tiny_rc);
-            let offer = tokio::task::spawn_local(async move {
-                payload::offer(
-                    cfg,
-                    &s,
-                    OfferTarget {
-                        peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                        cert_der,
-                        tx,
-                    },
-                    Packet::clipboard_file("2.png"),
-                    data,
-                )
-                .await
-            });
-            let LinkMsg::Send(pkt) = rx.recv().await.expect("pkt") else {
-                panic!("expected Send");
-            };
+            let (offer, pkt) = offered(&state, &srv_cfg, &good_cert, TINY_PNG).await;
             let port = pkt.payload_port().expect("port");
             let wrong_cli = raw_client_cfg(matching_ck(wrong_cert, wrong_key));
             let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
@@ -289,28 +244,7 @@ fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
 
         // Attack 4: Stolen paired certificate with unrelated private key fails handshake.
         {
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            let s = Rc::clone(&state);
-            let cfg = Arc::clone(&srv_cfg);
-            let cert_der = good_cert.as_ref().to_vec();
-            let data = Rc::clone(&tiny_rc);
-            let offer = tokio::task::spawn_local(async move {
-                payload::offer(
-                    cfg,
-                    &s,
-                    OfferTarget {
-                        peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                        cert_der,
-                        tx,
-                    },
-                    Packet::clipboard_file("3.png"),
-                    data,
-                )
-                .await
-            });
-            let LinkMsg::Send(pkt) = rx.recv().await.expect("pkt") else {
-                panic!("expected Send");
-            };
+            let (offer, pkt) = offered(&state, &srv_cfg, &good_cert, TINY_PNG).await;
             let port = pkt.payload_port().expect("port");
             let stolen_cli = raw_client_cfg(make_mismatched_certified_key(good_cert));
             let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
@@ -342,16 +276,8 @@ fn offer_closes_wrong_source_ip_and_serves_right_ip() {
     drop(probe);
 
     let (pmin, pmax) = pick_free_port_range(2);
-    let limits = PayloadLimits {
-        port_min: pmin,
-        port_max: pmax,
-        timeout: Duration::from_secs(5),
-    };
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .expect("rt");
+    let limits = limits((pmin, pmax), Duration::from_secs(5));
+    let rt = runtime();
     let local = LocalSet::new();
 
     rt.block_on(local.run_until(async move {
@@ -360,27 +286,7 @@ fn offer_closes_wrong_source_ip_and_serves_right_ip() {
         let srv_cfg = tls::build_server_config(srv_cert.clone(), srv_key).expect("srv cfg");
         let cli_cfg = tls::build_client_config(good_cert.clone(), good_key).expect("cli cfg");
         let state = Rc::new(PayloadState::new(limits));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-
-        let s = Rc::clone(&state);
-        let cert_der = good_cert.as_ref().to_vec();
-        let offer = tokio::task::spawn_local(async move {
-            payload::offer(
-                srv_cfg,
-                &s,
-                OfferTarget {
-                    peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                    cert_der,
-                    tx,
-                },
-                Packet::clipboard_file("4.png"),
-                Rc::from(TINY_PNG),
-            )
-            .await
-        });
-        let LinkMsg::Send(pkt) = rx.recv().await.expect("pkt") else {
-            panic!("expected Send");
-        };
+        let (offer, pkt) = offered(&state, &srv_cfg, &good_cert, TINY_PNG).await;
         let port = pkt.payload_port().expect("port");
 
         // Wrong source IP (127.0.0.2) must be closed with zero bytes.
@@ -417,16 +323,8 @@ fn offer_closes_wrong_source_ip_and_serves_right_ip() {
 #[test]
 fn short_payload_errors_and_extra_bytes_are_stopped() {
     let (pmin, pmax) = pick_free_port_range(2);
-    let limits = PayloadLimits {
-        port_min: pmin,
-        port_max: pmax,
-        timeout: Duration::from_secs(5),
-    };
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .expect("rt");
+    let limits = limits((pmin, pmax), Duration::from_secs(5));
+    let rt = runtime();
     let local = LocalSet::new();
 
     rt.block_on(local.run_until(async move {
@@ -563,11 +461,7 @@ fn oversized_declaration_and_out_of_range_port_not_fetched() {
 
     // Test #10: Port outside 1739-1764 refused in normal mode before connecting.
     let normal_limits = PayloadLimits::default();
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .expect("rt");
+    let rt = runtime();
     let (srv_cert, _) = make_cert_with_cn("99990000999900009999000099990000");
     let (cli_cert, cli_key) = make_cert_with_cn("99991111999911119999111199991111");
     let cli_cfg = tls::build_client_config(cli_cert, cli_key).expect("cli");
@@ -591,11 +485,7 @@ fn oversized_declaration_and_out_of_range_port_not_fetched() {
 #[test]
 fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
     let (pmin, pmax) = pick_free_port_range(5);
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .expect("rt");
+    let rt = runtime();
     let local = LocalSet::new();
 
     rt.block_on(local.run_until(async move {
@@ -605,11 +495,7 @@ fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
 
         // Test #8: Unfetched offer times out after 500 ms and closes listener.
         {
-            let limits = PayloadLimits {
-                port_min: pmin,
-                port_max: pmax,
-                timeout: Duration::from_millis(500),
-            };
+            let limits = limits((pmin, pmax), Duration::from_millis(500));
             let state = Rc::new(PayloadState::new(limits));
             let (tx, mut rx) = mpsc::unbounded_channel();
             let start = Instant::now();
@@ -649,40 +535,14 @@ fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
 
         // Test #9: Four offers open at once; fifth is refused immediately.
         {
-            let limits = PayloadLimits {
-                port_min: pmin,
-                port_max: pmax,
-                timeout: Duration::from_millis(400),
-            };
+            let limits = limits((pmin, pmax), Duration::from_millis(400));
             let state = Rc::new(PayloadState::new(limits));
-            let (tx, mut rx) = mpsc::unbounded_channel();
             let mut handles = Vec::new();
-            for i in 0..4 {
-                let s = Rc::clone(&state);
-                let cfg = Arc::clone(&srv_cfg);
-                let cert = cli_cert.as_ref().to_vec();
-                let t = tx.clone();
-                handles.push(tokio::task::spawn_local(async move {
-                    payload::offer(
-                        cfg,
-                        &s,
-                        OfferTarget {
-                            peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                            cert_der: cert,
-                            tx: t,
-                        },
-                        Packet::clipboard_file(&format!("{i}.png")),
-                        Rc::from(TINY_PNG),
-                    )
-                    .await
-                }));
-            }
             for _ in 0..4 {
-                let _ = rx.recv().await.expect("offer pkt sent");
+                handles.push(offered(&state, &srv_cfg, &cli_cert, TINY_PNG).await.0);
             }
             assert_eq!(state.open_offers(), 4);
 
-            let fifth_sent = Arc::new(AtomicBool::new(false));
             let (tx5, mut rx5) = mpsc::unbounded_channel();
             let fifth_res = payload::offer(
                 srv_cfg,
@@ -696,11 +556,8 @@ fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
                 Rc::from(TINY_PNG),
             )
             .await;
-            if rx5.try_recv().is_ok() {
-                fifth_sent.store(true, Ordering::Relaxed);
-            }
+            assert!(rx5.try_recv().is_err(), "nobody hears of it");
             assert!(matches!(fifth_res, Err(PayloadError::TooManyOffers)));
-            assert!(!fifth_sent.load(Ordering::Relaxed));
 
             for h in handles {
                 let _ = h.await;
@@ -732,11 +589,7 @@ fn fetch_refuses_payload_server_with_other_valid_cert() {
     let server_cfg = raw_server_cfg(other_cert, other_key);
     let data_for_srv = data.clone();
     let srv_thread = thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()
-            .expect("srv rt");
+        let rt = runtime();
         rt.block_on(async move {
             listener.set_nonblocking(true).expect("nonblocking");
             let listener = TcpListener::from_std(listener).expect("tokio listener");

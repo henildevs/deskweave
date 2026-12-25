@@ -137,6 +137,18 @@ impl RuntimeState {
         }
     }
 
+    /// To a program that asked for what we own.
+    fn hand_over(&self, mime_type: &str, fd: OwnedFd) {
+        let bytes = match &self.owned {
+            Some(OwnedSelection::Text(text)) if TEXT_MIME_PRIORITY.contains(&mime_type) => {
+                text.as_bytes().to_vec()
+            }
+            Some(OwnedSelection::ImagePng(png)) if mime_type == IMAGE_PNG_MIME => png.to_vec(),
+            _ => return,
+        };
+        spawn_pipe_writer(&self.writes, fd, bytes);
+    }
+
     fn take_ext_offer(&mut self, offer: &ExtDataControlOfferV1) -> Option<Vec<String>> {
         let idx = self.ext_offers.iter().position(|(o, _)| o == offer)?;
         Some(self.ext_offers.swap_remove(idx).1)
@@ -644,17 +656,9 @@ impl Dispatch<ExtDataControlSourceV1, ()> for RuntimeState {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            ext_data_control_source_v1::Event::Send { mime_type, fd } => match state.owned {
-                Some(OwnedSelection::Text(ref text))
-                    if TEXT_MIME_PRIORITY.contains(&mime_type.as_str()) =>
-                {
-                    spawn_pipe_writer(&state.writes, fd, text.as_bytes().to_vec());
-                }
-                Some(OwnedSelection::ImagePng(ref png)) if mime_type == IMAGE_PNG_MIME => {
-                    spawn_pipe_writer(&state.writes, fd, png.to_vec());
-                }
-                _ => {}
-            },
+            ext_data_control_source_v1::Event::Send { mime_type, fd } => {
+                state.hand_over(&mime_type, fd);
+            }
             ext_data_control_source_v1::Event::Cancelled => {
                 proxy.destroy();
             }
@@ -728,17 +732,9 @@ impl Dispatch<ZwlrDataControlSourceV1, ()> for RuntimeState {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            zwlr_data_control_source_v1::Event::Send { mime_type, fd } => match state.owned {
-                Some(OwnedSelection::Text(ref text))
-                    if TEXT_MIME_PRIORITY.contains(&mime_type.as_str()) =>
-                {
-                    spawn_pipe_writer(&state.writes, fd, text.as_bytes().to_vec());
-                }
-                Some(OwnedSelection::ImagePng(ref png)) if mime_type == IMAGE_PNG_MIME => {
-                    spawn_pipe_writer(&state.writes, fd, png.to_vec());
-                }
-                _ => {}
-            },
+            zwlr_data_control_source_v1::Event::Send { mime_type, fd } => {
+                state.hand_over(&mime_type, fd);
+            }
             zwlr_data_control_source_v1::Event::Cancelled => {
                 proxy.destroy();
             }

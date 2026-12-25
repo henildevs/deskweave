@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -595,16 +595,6 @@ fn one_letter_ends_a_line(content: &str) -> Cow<'_, str> {
     }
 }
 
-/// Returns whether a clipboard packet of `pkt_type` may be sent to a peer.
-pub fn peer_accepts(
-    paired: bool,
-    connected: bool,
-    incoming_capabilities: &HashSet<String>,
-    pkt_type: &str,
-) -> bool {
-    paired && connected && incoming_capabilities.contains(pkt_type)
-}
-
 /// When to look at the clipboard of a Mac, which does not say that something was copied.
 #[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
@@ -891,18 +881,6 @@ pub fn log_received_image(byte_len: usize, peer_id: &str) {
     debug!("clipboard: received image {byte_len} bytes from {peer_id}");
 }
 
-/// Helper to build a capability set containing the standard clipboard types (used in tests).
-#[cfg(test)]
-fn caps(items: &[&str]) -> HashSet<String> {
-    items.iter().map(|s| (*s).to_owned()).collect()
-}
-
-pub fn is_clipboard_packet_type(t: &str) -> bool {
-    t == packet::TYPE_CLIPBOARD
-        || t == packet::TYPE_CLIPBOARD_CONNECT
-        || t == packet::TYPE_CLIPBOARD_FILE
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1038,34 +1016,6 @@ mod tests {
         assert!(s.on_local_change("clip-text", false, 12346).is_some());
         s.set_sync(false);
         assert!(s.on_link(true).is_none());
-    }
-
-    #[test]
-    fn capability_filtering_requires_paired_connected_and_cap() {
-        let full = caps(&[packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_CONNECT]);
-        let ping_only = caps(&[packet::TYPE_PING]);
-
-        assert!(peer_accepts(true, true, &full, packet::TYPE_CLIPBOARD));
-        assert!(peer_accepts(
-            true,
-            true,
-            &full,
-            packet::TYPE_CLIPBOARD_CONNECT
-        ));
-        assert!(!peer_accepts(false, true, &full, packet::TYPE_CLIPBOARD));
-        assert!(!peer_accepts(true, false, &full, packet::TYPE_CLIPBOARD));
-        assert!(!peer_accepts(
-            true,
-            true,
-            &ping_only,
-            packet::TYPE_CLIPBOARD
-        ));
-        assert!(!peer_accepts(
-            true,
-            true,
-            &ping_only,
-            packet::TYPE_CLIPBOARD_CONNECT
-        ));
     }
 
     #[test]
@@ -1322,18 +1272,6 @@ mod tests {
         s.is_from("phone".to_owned(), None, Some(&[PNG, b"theirs"].concat()));
         assert!(s.on_link(true).is_none());
         assert!(s.on_local_change("mine", false, 4000).is_some());
-    }
-
-    #[test]
-    fn capability_includes_clipboard_file() {
-        let with_file = caps(&[packet::TYPE_CLIPBOARD_FILE]);
-        assert!(peer_accepts(
-            true,
-            true,
-            &with_file,
-            packet::TYPE_CLIPBOARD_FILE
-        ));
-        assert!(is_clipboard_packet_type(packet::TYPE_CLIPBOARD_FILE));
     }
 
     fn copied(text: &str) -> Change {

@@ -23,6 +23,13 @@ pub fn named(name: &Value) -> Option<&'static str> {
     COLOURS.into_iter().find(|c| *c == name)
 }
 
+/// For [`Colour::gives_way`]: one that was picked here for a device that tells none, as a phone. It cannot move, so
+/// it has the empty ID, the smallest, and all that nobody picked give way. A picked one stays.
+pub fn here(name: &'static str) -> (&'static str, Colour) {
+    let picked = false;
+    ("", Colour { name, picked })
+}
+
 impl Colour {
     /// Before anybody picks one.
     pub fn first(device_id: &str) -> Self {
@@ -54,24 +61,19 @@ impl Colour {
     }
 
     /// What the computer `id` takes instead of this one, if a paired device has the same and the
-    /// better right to it. `paired`: what each computer told last. `saved`: the colours picked here
-    /// for devices that tell none. Those cannot move, so one that nobody picked gives way to them.
+    /// better right to it. `paired`: what each computer told last, and [`here`] for the others.
     ///
     /// It ends for every number of computers and every order of the packets: only the weaker one
     /// moves, and never to a colour that it knows of another device.
-    pub fn gives_way(self, id: &str, paired: &[(&str, Self)], saved: &[&str]) -> Option<Self> {
-        let is_stronger = |&&(other, theirs): &&(&str, Self)| {
-            theirs.name == self.name && (!theirs.picked, other) < (!self.picked, id)
+    pub fn gives_way(self, id: &str, paired: &[(&str, Self)]) -> Option<Self> {
+        let is_stronger = |(other, theirs): &(&str, Self)| {
+            theirs.name == self.name && (!theirs.picked, *other) < (!self.picked, id)
         };
-        if !paired.iter().any(|one| is_stronger(&one))
-            && (self.picked || !saved.contains(&self.name))
-        {
+        if !paired.iter().any(is_stronger) {
             return None;
         }
         // The colour of now is that of the stronger one.
-        let is_free = |name: &&str| {
-            !saved.contains(name) && paired.iter().all(|(_, theirs)| theirs.name != *name)
-        };
+        let is_free = |name: &&str| paired.iter().all(|(_, theirs)| theirs.name != *name);
         let name = COLOURS.into_iter().find(is_free)?;
         Some(Self {
             name,
@@ -200,16 +202,13 @@ mod tests {
             }
             let who = look[one - on_way.len()];
             self.all[who].looks = false;
-            let told: Vec<_> = self.all[who].told.iter().collect();
-            let told: Vec<_> = told
-                .into_iter()
-                .filter_map(|(i, c)| Some((self.all[*i].id.as_str(), (*c)?)))
-                .collect();
             let me = &self.all[who];
+            let told = me.told.iter();
+            let told = told.filter_map(|(i, c)| Some((self.all[*i].id.as_str(), (*c)?)));
             let tells = |i: &usize| me.told.get(i).is_some_and(Option::is_some);
             let saved = me.saved.iter().filter(|(i, _)| !tells(i));
-            let saved: Vec<_> = saved.map(|(_, name)| *name).collect();
-            if let Some(new) = me.colour.gives_way(&me.id, &told, &saved) {
+            let theirs: Vec<_> = told.chain(saved.map(|(_, name)| here(name))).collect();
+            if let Some(new) = me.colour.gives_way(&me.id, &theirs) {
                 assert!(!new.picked && new.name != me.colour.name);
                 self.all[who].colour = new;
                 self.tell_all(who);
@@ -321,27 +320,28 @@ mod tests {
             (picked, not, None, None),
             (not, picked, coral, coral),
         ] {
-            assert_eq!(mine.gives_way("a", &[("b", theirs)], &[]), small);
-            assert_eq!(mine.gives_way("b", &[("a", theirs)], &[]), large);
+            assert_eq!(mine.gives_way("a", &[("b", theirs)]), small);
+            assert_eq!(mine.gives_way("b", &[("a", theirs)]), large);
         }
         // Another colour is no reason, but it is not free.
         let theirs = |name| Colour { name, picked: true };
-        assert_eq!(not.gives_way("b", &[("a", theirs("coral"))], &[]), None);
+        assert_eq!(not.gives_way("b", &[("a", theirs("coral"))]), None);
         let both = [("a", theirs("slate")), ("c", theirs("coral"))];
-        assert_eq!(not.gives_way("b", &both, &[]).map(|c| c.name), Some("leaf"));
+        assert_eq!(not.gives_way("b", &both).map(|c| c.name), Some("leaf"));
         // What is saved for a phone counts like one that cannot move, but a pick stays.
-        let sand = not.gives_way("b", &both, &["leaf"]);
+        let sand = not.gives_way("b", &[both[0], both[1], here("leaf")]);
         assert_eq!(sand.map(|c| c.name), Some("sand"));
         assert_eq!(
-            not.gives_way("a", &[], &["coral", "slate"]).map(|c| c.name),
+            not.gives_way("a", &[here("coral"), here("slate")])
+                .map(|c| c.name),
             Some("leaf")
         );
-        assert_eq!(not.gives_way("a", &[], &["coral"]), None);
-        assert_eq!(picked.gives_way("a", &[], &["slate"]), None);
-        assert_eq!(not.gives_way("a", &[], &COLOURS), None);
+        assert_eq!(not.gives_way("a", &[here("coral")]), None);
+        assert_eq!(picked.gives_way("a", &[here("slate")]), None);
+        assert_eq!(not.gives_way("a", &COLOURS.map(here)), None);
         // Nothing is free: it stays.
         let six = COLOURS.map(|name| (name, theirs(name)));
-        assert_eq!(not.gives_way("zero", &six, &[]), None);
+        assert_eq!(not.gives_way("zero", &six), None);
     }
 
     #[test]

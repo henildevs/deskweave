@@ -11,7 +11,7 @@ use crate::app::{
     switch_global,
 };
 use crate::changes;
-use crate::colour::{self, COLOURS, Colour};
+use crate::colour::{self, COLOURS};
 use crate::features::{self, Refusal};
 use crate::identity;
 use crate::netif;
@@ -117,7 +117,7 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
     } else if let Some(name) = req.args.get("colour") {
         let msg = || format!("'colour' must be one of: {}", COLOURS.join(", "));
         let name = colour::named(name).ok_or_else(|| bad_args(msg()))?;
-        warning = change_colour(app, true, &|_| Colour { name, picked: true }).await?;
+        change_colour(app, Some(name)).await?;
     } else if let Some((what, value)) = req.args.iter().next() {
         let text = value.as_str().unwrap_or_default().trim();
         let section = match what.as_str() {
