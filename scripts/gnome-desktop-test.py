@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Run by gnome-desktop-test.sh, which says what this is. With `window NAME` it is a window to drag and to mark text in,
 and with `window NAME FILE...` one to drag these files out of."""
+import ctypes
 import json
 import os
 import subprocess
@@ -177,6 +178,33 @@ class Mouse:
             self.pushing = None
 
 
+class FarMouse:
+    """The mouse of the other computer, which is an X server without a screen."""
+
+    def __init__(self, display):
+        self.x, self.xtst = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXtst.so.6")
+        self.x.XOpenDisplay.restype = ctypes.c_void_p
+        self.display = ctypes.c_void_p(self.x.XOpenDisplay(display.encode()))
+        # Without a window that has the keyboard, Weave believes that somebody took it away.
+        root = ctypes.c_ulong(self.x.XDefaultRootWindow(self.display))
+        window = ctypes.c_ulong(self.x.XCreateSimpleWindow(self.display, root, 0, 0, 100, 100, 0, 0, 0))
+        self.x.XMapWindow(self.display, window)
+        self.x.XSync(self.display, 0)
+        self.x.XSetInputFocus(self.display, window, 1, 0)
+
+    def by(self, dx, dy):
+        self.xtst.XTestFakeRelativeMotionEvent(self.display, dx, dy, 0)
+        self.x.XSync(self.display, 0)
+        time.sleep(0.004)
+
+    def push(self, dx, done):
+        end = time.monotonic() + 10
+        while not done():
+            if time.monotonic() > end:
+                raise RuntimeError("the other mouse does not get there")
+            self.by(dx, 0)
+
+
 class Daemon:
     def __init__(self, name, port, **env):
         home = f"{DIR}/{name}"
@@ -222,8 +250,8 @@ def allow(daemon, *args):
     asking.wait(30)
 
 
-def driving():
-    return lines("A", "kvm: driving") > lines("A", "the pointer is back")
+def driving(name="A"):
+    return lines(name, "kvm: driving") > lines(name, "the pointer is back")
 
 
 def go_home():
@@ -316,6 +344,49 @@ def still_held():
     return before != after
 
 
+def both_mice(far):
+    """The pointer of B is here, and stays while its mouse rests. Then the hand here pushes towards B."""
+    def visit():
+        mouse.to(700, 500)
+        time.sleep(1.1)  # nobody comes in for a second after a hand here ended it
+        far.push(-20, lambda: driving("B"))
+        wait("answer", lambda: lines("A", "kvm: entered route") > entered)
+        at = mouse.where()
+        far.by(-40, 0)
+        wait("its motion here", lambda: mouse.where() != at)
+
+    entered = lines("A", "kvm: entered route")
+    backs, hands = lines("A", "went back through the edge"), lines("A", "pushed against the edge")
+    visit()
+    far.push(20, lambda: not driving("B"))
+    check("its own mouse leads it back", lines("A", "went back through the edge") > backs and not driving())
+    check("and that is no push of a hand here", lines("A", "pushed against the edge") == hands)
+
+    entered = lines("A", "kvm: entered route")
+    visit()
+    mouse.to(WIDTH - 200, 500)
+    time.sleep(0.6)
+    since = time.monotonic()
+    mouse.push()
+    crossed = comes(driving, 3)
+    took = time.monotonic() - since
+    check("a hand here leads the pointer away", crossed and comes(lambda: not driving("B"), 5), f"after {took:.2f} s")
+    go_home()
+
+    entered = lines("A", "kvm: entered route")
+    visit()
+    hold_window()
+    mouse.push()
+    wait("edge", lambda: mouse.where()[0] >= WIDTH - 3)
+    crossed = comes(driving, 0.7)
+    mouse.rest()
+    mouse.button(False)
+    time.sleep(0.3)
+    check("a window stays here meanwhile", not crossed and driving("B"))
+    check("and is let go", not still_held())
+    far.push(20, lambda: not driving("B"))
+
+
 def main():
     global mouse
     start("shell", ["gnome-shell", "--headless", "--wayland", "--unsafe-mode", "--virtual-monitor", f"{WIDTH}x{HEIGHT}",
@@ -373,6 +444,7 @@ def main():
     b.cli("allow", id_a, "be-controlled")
     b.cli("allow", id_a, "files")
     a.cli("allow", id_b, "drag")
+    b.cli("kvm", "place", id_a, "left")
     a.cli("kvm", "place", id_b, "right")
     allow(a, "allow", id_b, "be-controlled")
     allow(a, "allow", id_b, "control")
@@ -396,6 +468,11 @@ def main():
             check(f"{name} stays at home", not crossed)
             go_home()
             check(f"{name} is let go", not still_held())
+    b.cli("allow", id_a, "control")
+    wait("third link", linked)
+    far = FarMouse(":77")
+    for _ in range(ROUNDS):
+        both_mice(far)
     crossed, took = bare()
     check("the bare pointer still crosses", crossed, f"after {took:.2f} s")
     check("the strip was not given up", not lines("A", "does not say whether a window"))
