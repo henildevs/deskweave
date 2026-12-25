@@ -58,6 +58,19 @@ fn tap(place: u16) {
     by_place(place, KEYEVENTF_KEYUP);
 }
 
+/// A key as Weave itself injects it.
+fn by_weave(place: u16, flags: u32) {
+    // SAFETY: zero is a valid value for each number in it, and one event of the size that is named is sent.
+    unsafe {
+        let mut input: INPUT = zeroed();
+        input.r#type = INPUT_KEYBOARD;
+        input.Anonymous.ki.wScan = place;
+        input.Anonymous.ki.dwFlags = flags | KEYEVENTF_SCANCODE;
+        input.Anonymous.ki.dwExtraInfo = MARK;
+        assert_eq!(SendInput(1, &input, size_of::<INPUT>() as i32), 1);
+    }
+}
+
 /// Whether programs show a pointer.
 fn is_shown() -> bool {
     // SAFETY: zero is a valid value for each part, and the size is named.
@@ -144,6 +157,40 @@ impl There {
         self.got.lock().unwrap()
     }
 
+    /// Just this comes.
+    #[track_caller]
+    fn gets(&self, want: &[&str]) {
+        let since = Instant::now();
+        while self.got().events.len() < want.len() && since.elapsed() < common::WAIT_TIMEOUT {
+            sleep(ms(5));
+        }
+        assert_eq!(self.takes(), want);
+    }
+
+    /// How far the pointer is there, when no step is on its way any more.
+    fn stands_at(&self) -> (f64, f64) {
+        common::until_some("the pointer stands", || {
+            let way = self.got().way;
+            sleep(ms(50));
+            (self.got().way == way).then_some(way)
+        })
+    }
+
+    /// The pointer goes so far there, from where it was.
+    #[track_caller]
+    fn goes(&self, before: (f64, f64), way: (f64, f64)) {
+        let went = || {
+            let now = self.got().way;
+            (now.0 - before.0, now.1 - before.1)
+        };
+        let since = Instant::now();
+        while went() != way && since.elapsed() < common::WAIT_TIMEOUT {
+            sleep(ms(5));
+        }
+        self.stands_at();
+        assert_eq!(went(), way);
+    }
+
     /// All that came until now.
     fn takes(&self) -> Vec<String> {
         // What was done here is there by then.
@@ -158,7 +205,7 @@ impl There {
         self.say.send(back).expect("the thread runs");
         wait_until("the pointer is home", || !self.got().is_driven);
         // First the other computer is told, then the pointer goes.
-        sleep(ms(50));
+        wait_until("the pointer is at the edge", || pointer().0 >= size().0 - 3);
     }
 
     /// Pushes the pointer over the right edge, a quarter down.
@@ -176,7 +223,7 @@ impl There {
             }
             None
         });
-        sleep(ms(50));
+        self.stands_at();
     }
 
     #[track_caller]
@@ -306,10 +353,17 @@ fn everything_goes_over_the_edge_and_home_again() {
     }
     assert_eq!(get_kvm_status(&daemon)["state"], "driving");
     wait_until("nobody sees the pointer here", || !is_shown());
-    let before = there.got().way;
-    for _ in 0..50 {
+    let before = there.stands_at();
+    let took = std::iter::repeat_with(|| {
+        let since = Instant::now();
         step(7, -3);
-    }
+        since.elapsed()
+    });
+    let mut took: Vec<_> = took.take(50).collect();
+    took.sort();
+    // All input of the computer waits for our answer, so nobody may rest there.
+    assert!(took[25] < ms(5), "{took:?}");
+    there.goes(before, (350.0, -150.0));
     tap(0x1E); // A
     tap(0xE04D); // right
     by_place(0x2A, 0);
@@ -334,10 +388,14 @@ fn everything_goes_over_the_edge_and_home_again() {
         "vertical 120",
         "horizontal 40",
     ];
-    assert_eq!(there.takes(), want);
-    let way = there.got().way;
-    assert_eq!((way.0 - before.0, way.1 - before.1), (350.0, -150.0));
+    there.gets(&want);
     screen.gets(&[]);
+    // What we inject is for the programs here, such as a release that Windows refused before.
+    for flags in [0, KEYEVENTF_KEYUP] {
+        by_weave(0x1E, flags);
+    }
+    screen.gets(&["down 41", "char 61", "up 41"]);
+    assert_eq!(there.takes(), [""; 0]);
 
     there.gives_back(0.5);
     wait_until("the pointer is seen", is_shown);
@@ -371,6 +429,26 @@ fn everything_goes_over_the_edge_and_home_again() {
     assert_eq!(daemon.stop().code(), Some(0));
 }
 
+/// Does `one` again and again on another thread while `other` runs, and also ends it if `other` fails.
+fn meanwhile(one: impl Fn() + Sync, other: impl FnOnce()) {
+    struct Over<'a>(&'a AtomicBool);
+    impl Drop for Over<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, SeqCst);
+        }
+    }
+    let is_over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !is_over.load(SeqCst) {
+                one();
+            }
+        });
+        let _over = Over(&is_over);
+        other();
+    });
+}
+
 /// Neither does a step from before the crossing go there, nor does one from before coming home move the pointer here.
 #[test]
 fn a_fast_mouse_does_not_jump_at_the_edge() {
@@ -393,24 +471,21 @@ fn a_fast_mouse_does_not_jump_at_the_edge() {
             }
             (there.got().enters.len() > before).then_some(())
         });
-        sleep(ms(50));
-        let way = there.got().way;
+        let way = there.stands_at();
         assert_eq!(way.1, 0.0, "{round}: {way:?}");
         assert!((0.0..=1500.0).contains(&way.0), "{round}: {way:?}");
 
         // The mouse moves on while the pointer comes home. It moves only up and down, so it stays at the edge.
-        let is_over = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !is_over.load(SeqCst) {
-                    step(0, 1);
-                    step(0, -1);
-                }
-            });
-            there.gives_back(0.5);
-            sleep(ms(100));
-            is_over.store(true, SeqCst);
-        });
+        meanwhile(
+            || {
+                step(0, 1);
+                step(0, -1);
+            },
+            || {
+                there.gives_back(0.5);
+                sleep(ms(100));
+            },
+        );
         let at = pointer();
         assert!(at.0 >= width - 3, "{round}: {at:?}");
     }
@@ -437,15 +512,14 @@ fn what_is_held_hangs_on_no_side() {
     let got = there.takes();
     assert!(got.iter().all(|event| !event.ends_with("down")), "{got:?}");
     tap(0x30); // B
-    assert_eq!(there.takes(), ["key 48 down", "key 48 up"]);
+    there.gets(&["key 48 down", "key 48 up"]);
 
     // Held over there, let go at home. Its repeats type nothing here, and other keys work.
     screen.settle();
     by_place(0x2A, 0);
     click_here(MOUSEEVENTF_LEFTDOWN, 0);
     by_place(0x1E, 0);
-    let got = there.takes();
-    assert_eq!(got, ["key 42 down", "button 272 down", "key 30 down"]);
+    there.gets(&["key 42 down", "button 272 down", "key 30 down"]);
     there.gives_back(0.5);
     assert_eq!(all_down(), [0; 0]);
     by_place(0x1E, 0);
@@ -454,7 +528,6 @@ fn what_is_held_hangs_on_no_side() {
     for place in [0x2A, 0x1E] {
         by_place(place, KEYEVENTF_KEYUP);
     }
-    sleep(ms(100));
     tap(0x1E);
     screen.gets(&[
         "down 4E without the mark",
@@ -524,23 +597,20 @@ fn a_box_around_the_pointer_does_not_shorten_its_steps() {
     let there = There::new(&daemon);
     let (width, height) = size();
     let goes = |what: &str| {
-        let before = there.got().way;
+        println!("{what}");
+        let before = there.stands_at();
         for (x, y) in [(40, 0), (0, 30), (-90, -50)] {
             for _ in 0..20 {
                 step(x, y);
             }
         }
-        sleep(ms(100));
-        let way = there.got().way;
-        let went = (way.0 - before.0, way.1 - before.1);
-        assert_eq!(went, (-1000.0, -400.0), "{what}");
+        there.goes(before, (-1000.0, -400.0));
     };
     // The pointer is not in the middle then, but at the border of the box.
     let quarter = Boxed::new(width - 200, 0, width, height / 2);
     there.enter();
     goes("the box was there before");
     there.gives_back(0.25);
-    assert!(pointer().0 >= width - 3, "{:?}", pointer());
     drop(quarter);
 
     there.enter();
@@ -548,7 +618,6 @@ fn a_box_around_the_pointer_does_not_shorten_its_steps() {
     goes("the box came later");
     drop(small);
     there.gives_back(0.5);
-    assert!(pointer().0 >= width - 3, "{:?}", pointer());
     assert_eq!(daemon.stop().code(), Some(0));
 }
 
@@ -710,13 +779,23 @@ fn driving_and_being_driven_take_turns() {
     let there = There::new(&daemon);
     for route in 1..=10 {
         there.enter();
+        // In one round Shift is held then. The thread that keeps its release must make room for the other one.
+        let is_held = route == 5;
+        if is_held {
+            by_place(0x2A, 0);
+        }
         there.gives_back(0.5);
         let body = json!({"edge": "right", "position": 0.5});
         let enter = Packet::kvm(packet::TYPE_KVM_ENTER, route, body);
         there.say.send(enter).expect("the thread runs");
-        wait_until("this one is driven", || {
-            get_kvm_status(&daemon)["state"] == "driven"
-        });
+        let is_driven = || get_kvm_status(&daemon)["state"] == "driven";
+        wait_until("this one is driven", is_driven);
+        if is_held {
+            // It ends after 2 s if nobody listens for a hand here.
+            sleep(ms(2500));
+            assert!(is_driven(), "with a key held");
+            by_place(0x2A, KEYEVENTF_KEYUP);
+        }
         let leave = Packet::kvm(packet::TYPE_KVM_LEAVE, route, json!({}));
         there.say.send(leave).expect("the thread runs");
         wait_until("nobody is driven", || {
@@ -731,6 +810,101 @@ fn driving_and_being_driven_take_turns() {
     assert_eq!(daemon.stop().code(), Some(0));
 }
 
+/// Of the thread that hears the mouse. A number, so that other threads can have it.
+fn input_window() -> isize {
+    let class = wide("deskweaved input");
+    // SAFETY: the name ends with a zero.
+    let find = || unsafe { FindWindowExW(HWND_MESSAGE, null_mut(), class.as_ptr(), null()) };
+    common::until_some("the window of the thread", || {
+        let window = find();
+        (!window.is_null()).then_some(window as isize)
+    })
+}
+
+/// `false`: it has all the messages that Windows keeps for a thread.
+fn sends(window: isize, message: u32) -> bool {
+    // SAFETY: only numbers go over.
+    unsafe { PostMessageW(window as HWND, message, 0, 0) != 0 }
+}
+
+/// Then the pointer cannot be sent home with a message.
+#[test]
+fn a_thread_with_too_many_messages_gives_the_mouse_back() {
+    let Some(_guard) = on_windows("windows_drives_full") else {
+        return;
+    };
+    let mut daemon = start();
+    let _plain = Plain::new();
+    let there = There::new(&daemon);
+    let window = input_window();
+
+    // The daemon is silent, so the thread itself brings it home.
+    there.enter();
+    let hangs = Frozen::new(&daemon, false);
+    while sends(window, WM_NULL) {}
+    meanwhile(
+        || {
+            sends(window, WM_NULL);
+        },
+        || {
+            wait_until("the pointer is back at the edge", || {
+                step(1, 0);
+                sleep(ms(20));
+                pointer().0 >= size().0 - 3
+            });
+        },
+    );
+    is_free();
+    drop(hangs);
+    wait_until("the other computer knows it", || !there.got().is_driven);
+
+    // The daemon wants it home, and the thread was busy for a moment.
+    there.enter();
+    let hangs = Frozen::new(&daemon, true);
+    while sends(window, WM_NULL) {}
+    let back = Packet::kvm(
+        packet::TYPE_KVM_RETURN,
+        there.got().route,
+        json!({"position": 0.5}),
+    );
+    there.say.send(back).expect("the thread runs");
+    wait_until("the other computer knows it", || !there.got().is_driven);
+    drop(hangs);
+    is_free();
+    daemon.wait_for_log("its hooks were taken out");
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+#[test]
+fn a_key_that_must_be_held_opens_the_edge() {
+    let Some(_guard) = on_windows("windows_drives_modifier") else {
+        return;
+    };
+    let _plain = Plain::new();
+    for (name, place) in [("control", 0x1D), ("alt", 0x38), ("shift", 0x2A)] {
+        println!("{name}");
+        let folder = DaemonGuard::new_temp();
+        let config = folder.path().join("config");
+        fs::create_dir_all(&config).expect("a folder");
+        let body = json!({"mdns": false, "icon": false, "kvm": {"crossModifier": name}});
+        fs::write(config.join("config.json"), body.to_string()).expect("write");
+        let options = DaemonOptions {
+            allow: &["control"],
+            ..DaemonOptions::default()
+        };
+        let mut daemon = DaemonGuard::start_in(folder, options);
+        assert_eq!(get_kvm_status(&daemon)["crossModifier"], name);
+        let there = There::new(&daemon);
+        there.stays_home("the key is not held");
+        by_place(place, 0);
+        there.enter();
+        by_place(place, KEYEVENTF_KEYUP);
+        there.gives_back(0.5);
+        assert_eq!(all_down(), [0; 0]);
+        assert_eq!(daemon.stop().code(), Some(0));
+    }
+}
+
 /// It can find the window of the thread, and send it what the daemon does.
 #[test]
 fn another_program_cannot_begin_for_the_daemon() {
@@ -740,13 +914,8 @@ fn another_program_cannot_begin_for_the_daemon() {
     let mut daemon = start();
     let _plain = Plain::new();
     let there = There::new(&daemon);
-    let class = wide("deskweaved input");
     let begins = || {
-        // SAFETY: the name ends with a zero, and the rest are numbers.
-        unsafe {
-            let window = FindWindowExW(HWND_MESSAGE, null_mut(), class.as_ptr(), null());
-            assert!(!window.is_null() && PostMessageW(window, WM_APP + 1, 0, 0) != 0);
-        }
+        assert!(sends(input_window(), WM_APP + 1));
         sleep(ms(300));
     };
     there.enter();
@@ -757,7 +926,7 @@ fn another_program_cannot_begin_for_the_daemon() {
     there.enter();
     begins();
     tap(0x1E);
-    assert_eq!(there.takes(), ["key 30 down", "key 30 up"]);
+    there.gets(&["key 30 down", "key 30 up"]);
     there.gives_back(0.5);
     is_free();
     assert_eq!(daemon.stop().code(), Some(0));
@@ -803,6 +972,13 @@ fn a_fast_mouse_costs_little() {
     let still = share("the mouse stands still", 0);
     let fast = share("a fast mouse", 8000);
     assert!(still < 1.0 && fast < 5.0, "{still} {fast}");
+    // Each step waits for our answer then, so it costs more. This program is not an optimised one, and other programs
+    // use the machine, so the limit only finds a real mistake.
+    there.enter();
+    let still = share("the same while the pointer is away: it stands still", 0);
+    let usual = share("an ordinary fast mouse", 1000);
+    share("a very fast mouse", 8000);
+    assert!(still < 2.0 && usual < 40.0, "{still} {usual}");
     drop(there);
     assert_eq!(daemon.stop().code(), Some(0));
 }

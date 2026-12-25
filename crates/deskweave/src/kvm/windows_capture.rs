@@ -717,6 +717,8 @@ mod tests {
                 assert!(woken.is_ok(), "{round}");
             }
             while shared.core().pop().is_some() {}
+            // The capture did not hear of these.
+            WOKE_AT.set(None);
         }
         assert!(passes(key(0), MARK), "our own");
         TAKEN.set(None);
