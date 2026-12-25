@@ -51,7 +51,7 @@ RULES = [
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"app"}),
     (r"scripts/(mac-app|try-mac-image)\.sh$", {"mac-image"}),
     (r"scripts/(progress|stored_builds)\.py$|\.github/workflows/(progress|stored-builds)\.yml$", set()),
-    (r"scripts/release\.py$|\.github/workflows/release\.yml$", set()),  # `plan` always runs their test
+    (r"scripts/(names|release)\.py$|\.github/workflows/release\.yml$", set()),  # `plan` always runs them
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
     (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "mac-image", "app"}),
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),
