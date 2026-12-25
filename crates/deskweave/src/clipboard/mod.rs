@@ -14,7 +14,7 @@ use log::debug;
 use log::warn;
 use ring::digest;
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::changes::{self, Changes};
@@ -173,7 +173,7 @@ pub struct Sync {
     /// The same when `last` was set. An image after it must not make the text look newer than it is.
     last_text_ms: i64,
     /// Counts what was copied here and what came from a device, an image when it is offered.
-    copies: u32,
+    copies: watch::Sender<u32>,
     current: Current,
     /// The picture of a device, for as long as the backend offers it. Only the backend keeps it.
     picture: Weak<Vec<u8>>,
@@ -212,7 +212,7 @@ impl Sync {
             remote_image: None,
             last_change_ms: 0,
             last_text_ms: 0,
-            copies: 0,
+            copies: watch::Sender::default(),
             current: NOTHING,
             picture: Weak::new(),
             came: 0,
@@ -368,6 +368,10 @@ impl Sync {
     }
 
     pub fn set_send_concealed(&mut self, allowed: bool) {
+        // Nobody knows any more whether the picture that waits for its turn is a concealed one.
+        if self.send_concealed && !allowed {
+            self.copied();
+        }
         self.send_concealed = allowed;
     }
 
@@ -385,7 +389,17 @@ impl Sync {
 
     /// While it stays the same, nothing newer was copied, here or there.
     pub fn copies(&self) -> u32 {
-        self.copies
+        *self.copies.borrow()
+    }
+
+    fn copied(&self) {
+        self.copies.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Ends when something newer is copied, here or there.
+    pub fn newer(&self) -> impl Future<Output = ()> + use<> {
+        let mut copies = self.copies.subscribe();
+        async move { drop(copies.changed().await) }
     }
 
     pub fn last_change_ms(&self) -> i64 {
@@ -425,7 +439,7 @@ impl Sync {
         self.last_change_ms = now_ms;
         self.set_last_text(text.to_owned(), None);
         self.remote_image = None; // our own image is not reported after what is newer here
-        self.copies = self.copies.wrapping_add(1);
+        self.copied();
         Some(Packet::clipboard(text))
     }
 
@@ -470,7 +484,7 @@ impl Sync {
         }
         self.last_image = Some(hash);
         self.remote_text = None; // our own text is not reported after what is newer here
-        self.copies = self.copies.wrapping_add(1);
+        self.copied();
         self.last_change_ms = now_ms;
         Some((
             Packet::clipboard_file(&image_filename(now_ms)),
@@ -533,7 +547,7 @@ impl Sync {
             return None;
         }
         self.last_image = Some(hash);
-        self.copies = self.copies.wrapping_add(1);
+        self.copied();
         self.remote_image = image_pixels(&bytes).map(|pixels| (pixels, Instant::now()));
         Some(bytes)
     }
@@ -547,7 +561,7 @@ impl Sync {
             return None;
         }
         let content = one_letter_ends_a_line(content);
-        self.copies = self.copies.wrapping_add(1); // also a known text: it is newer than an image on its way
+        self.copied(); // also a known text: it is newer than an image on its way
         if self.last.as_deref() == Some(&*content) && self.last_image.is_none() {
             return None;
         }

@@ -507,10 +507,11 @@ pub async fn follow_changes(app: Rc<AppState>) {
         tokio::select! {
             () = coloured.notified() => give_way(&app).await,
             () = unpaired.notified() => {
-                let _one_at_a_time = app.changing.lock().await;
-                // Turning images off ends them, but another device may keep it on.
+                // Turning images off ends them, but another device may keep it on. Before anything waits: the next
+                // device in the queue for a picture may be this one.
                 #[cfg(feature = "clipboard")]
                 app.clipboard.end_transfers().await;
+                let _one_at_a_time = app.changing.lock().await;
                 apply_settings(&app, &[], false).await;
             }
             Some((device, address)) = ended.recv() => {

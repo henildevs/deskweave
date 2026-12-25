@@ -666,7 +666,8 @@ jobs:
         run: |
           ./scripts/windows-installer.ps1 target/window target/installer
           # One byte more in each program: so an old one that stays is noticed.
-          $newer = New-Item -ItemType Directory target/newer
+          # It can be there already: `target` is stored from run to run.
+          $newer = New-Item -ItemType Directory -Force target/newer
           Copy-Item target/window/deskweave*.exe, target/window/licences.txt $newer
           Get-ChildItem "$newer/*.exe" | ForEach-Object { [IO.File]::AppendAllText($_, 'x') }
           ./scripts/windows-installer.ps1 $newer target/installer-newer 99.0.0

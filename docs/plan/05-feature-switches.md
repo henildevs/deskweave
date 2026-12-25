@@ -1,5 +1,9 @@
 # 05: Feature switches
 
+> **History.** [05c](05c-choice-per-device.md) replaced the switch for each feature: what a device may use is chosen for
+> each paired device. Only `mdns` and `icon` still have a switch. Leaving features out of a build and the policy of an
+> administrator count as they stand here.
+
 Revision 3, after two rounds of gate 0.
 
 ## Goal
