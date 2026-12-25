@@ -73,7 +73,8 @@ X11 barriers, InputCapture portal, layer-shell; layout and edge rules) and 04c (
 its own run-loop thread, cursor, permissions, signing). 04d (the way back from a driven Mac, easier
 crossing, `04d-way-back-from-a-mac.md`) comes before 04c. 04e (`04e-own-capture.md`) is our own capture on Wayland instead of
 the library `input-capture`: a held window stays at home, and part 2 of 07c gets what it needs.
-04f (`04f-own-driven.md`): a Linux computer on Wayland is controlled without `input-emulation`; 04g, not planned yet, removes the rest of Lan Mouse.
+04f (`04f-own-driven.md`): a Linux computer on Wayland is controlled without `input-emulation`; 04g (`04g-own-capture-everywhere.md`) does the same for
+the edges on KDE, sway and the like, and removes the rest of Lan Mouse.
 Screen layout, crossing edges, the fast input lane, key mapping between Linux and macOS,
 emergency return, cursor lock, releasing keys on disconnect.
 - Behaviour: `linux/kvm.js`, `linux/remote-input.js`, `linux/pointeraccel.js`,
