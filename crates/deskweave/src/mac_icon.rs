@@ -71,7 +71,10 @@ pub async fn show(
 fn program() -> Option<PathBuf> {
     // No test puts an icon into the real menu bar unless it says so.
     if std::env::var_os("DESKWEAVE_TEST_MODE").is_some_and(|on| on == "1") {
-        return std::env::var_os("DESKWEAVE_ICON_PROGRAM").map(PathBuf::from);
+        // A release does not even have this name in it (`try-mac-image.sh`): macOS counts what we start as
+        // Weave, with its permissions.
+        let named = cfg!(debug_assertions).then(|| std::env::var_os("DESKWEAVE_ICON_PROGRAM"))?;
+        return named.map(PathBuf::from);
     }
     let here = std::env::current_exe().ok()?;
     let inner = concat!(

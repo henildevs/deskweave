@@ -112,6 +112,8 @@ for program in deskweave deskweaved deskweave-ui deskweave-icon; do
     if [ -z "$oldest" ] || ! printf '%s\n' "$oldest" 13.0 | sort -V -C; then no "$program for $kind needs macOS \"$oldest\""; fi
   done
 done
+# In tests this names what the daemon starts, and macOS gives that the permissions of the app.
+if LC_ALL=C grep -q DESKWEAVE_ICON_PROGRAM "$app/Contents/MacOS/deskweaved"; then no "the daemon would start a program that somebody names"; fi
 has() { # <Info.plist> <key> <value>
   local its
   its=$(plutil -extract "$2" raw "$1")
