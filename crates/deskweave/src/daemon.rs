@@ -821,7 +821,7 @@ mod drag_tests {
 
     const PEER: &str = "0123456789abcdef0123456789abcdef";
 
-    /// The files of a daemon that is linked with a computer which takes files.
+    /// The files of a daemon that is linked with a computer which takes files. What comes goes into `dir`.
     fn files(
         allow: &[&str],
         dir: &Path,
@@ -860,7 +860,9 @@ mod drag_tests {
             test_mode: false,
         });
         let config = identity::FilesConfig {
+            receive: true,
             send: true,
+            folder: dir.to_str().expect("a path").to_owned(),
             ..Default::default()
         };
         let limits = PayloadLimits {
@@ -911,6 +913,69 @@ mod drag_tests {
                 assert_eq!((&*note.title, &*note.body), (title, body));
                 assert!(note.stage == Stage::End && !note.by_hand, "not urgent");
             }
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    /// The list of transfers forgets one when twenty others have ended after it.
+    #[tokio::test]
+    #[cfg(all(target_os = "linux", feature = "icon"))]
+    async fn a_drag_is_told_by_its_own_files_also_when_they_are_forgotten() {
+        use crate::icon::Stage;
+        use serde_json::json;
+        let test = async {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let (files, ctx, _link) = files(&[features::FILES_RECEIVE], tmp.path());
+            let link = ctx.registry.borrow().devices[PEER]
+                .link
+                .as_ref()
+                .map(|l| l.id);
+            let comes = |body: serde_json::Value| {
+                let body = body.as_object().expect("a map").clone();
+                let packet = packet::Packet::new(packet::TYPE_SHARE, body);
+                let mut registry = ctx.registry.borrow_mut();
+                registry.handle_packet(PEER, link.expect("a link"), packet);
+            };
+            // Empty files need no connection.
+            let file = |name, of| comes(json!({ "filename": name, "numberOfFiles": of }));
+            let news = RefCell::new(crate::kvm::news::News::default());
+            let said = RefCell::new(Vec::new());
+            // Looks as the icon does, until this is so.
+            let looks_until = async |is_so: &dyn Fn() -> bool| {
+                let begin = Instant::now();
+                while !is_so() {
+                    assert!(begin.elapsed() < Duration::from_secs(5), "{said:?}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let registry = ctx.registry.borrow();
+                    let (notes, ..) =
+                        crate::dropped::look(&mut news.borrow_mut(), &registry, &files);
+                    for note in notes.into_iter().filter(|n| n.stage == Stage::End) {
+                        let word = (note.number, note.title);
+                        if !said.borrow().contains(&word) {
+                            said.borrow_mut().push(word);
+                        }
+                    }
+                }
+            };
+            let drag = |files| {
+                news.borrow_mut().entered(PEER, Some(files));
+                news.borrow_mut().let_go(PEER, files, Instant::now());
+            };
+            drag(1);
+            file("small", 1);
+            looks_until(&|| said.borrow().len() == 1).await;
+            drag(2);
+            file("large", 2);
+            (0..21).for_each(|n| comes(json!({ "text": n.to_string() })));
+            looks_until(&|| !files.knows(1)).await;
+            file("its end", 2);
+            looks_until(&|| said.borrow().len() == 2).await;
+            let folder = tmp.path().file_name().expect("a name").display();
+            let all = [
+                (1, format!("1 file is in {folder}")),
+                (2, format!("2 files are in {folder}")),
+            ];
+            assert_eq!(*said.borrow(), all);
         };
         LocalSet::new().run_until(test).await;
     }

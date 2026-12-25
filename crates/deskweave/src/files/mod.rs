@@ -1213,6 +1213,12 @@ impl Files {
         state.dropped(device, if from_there { In } else { Out }, let_go, after)
     }
 
+    /// The list keeps only the last ones that have ended.
+    #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+    pub fn knows(&self, id: u64) -> bool {
+        self.state.borrow().transfers.iter().any(|t| t.id == id)
+    }
+
     /// Where received files go now. It asks the disk.
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
     pub async fn receive_folder(&self) -> Option<PathBuf> {
