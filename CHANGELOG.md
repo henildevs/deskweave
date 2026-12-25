@@ -5,8 +5,8 @@
 **Weave runs on Windows 11 now.** It is one file: a double click installs it, only for you and without an administrator. Nobody has signed the file, so Windows warns
 at the first start. [Installing Weave](https://github.com/henildevs/deskweave/blob/main/docs/install.md#windows) says why, and what you can do.
 
-This is the first version for Windows. It was tried a lot on GitHub's machines, and only a little by hand so far. If something goes wrong, please
-[tell us](https://github.com/henildevs/deskweave/issues).
+This is the first version for Windows, and an early one. GitHub's machines have tried it a lot, but nobody has used it on a real computer yet. If
+something goes wrong, please [tell us](https://github.com/henildevs/deskweave/issues).
 
 **What a computer with Windows can do**
 
