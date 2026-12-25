@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, watch};
 
 use crate::changes::{self, Changes};
-use crate::colour::Colour;
+use crate::colour::{self, Colour};
 use crate::features::{self, Features};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
@@ -1077,22 +1077,12 @@ impl Registry {
 
     /// What this computer takes instead of `ours`, see [`Colour::gives_way`].
     pub fn other_colour(&self, ours: Colour) -> Option<Colour> {
-        // One that is saved here cannot move, so it is stronger than each that nobody picked.
-        let saved = |name| {
-            (
-                "",
-                Colour {
-                    name,
-                    picked: false,
-                },
-            )
-        };
         let theirs = self
             .trust
             .iter()
             .filter_map(|device| match device.own_colour {
                 Some(own) => Some((device.device_id.as_str(), own)),
-                None => device.colour.map(saved),
+                None => device.colour.map(colour::here),
             });
         ours.gives_way(&self.our_id, &theirs.collect::<Vec<_>>())
     }

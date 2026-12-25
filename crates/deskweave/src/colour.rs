@@ -23,6 +23,13 @@ pub fn named(name: &Value) -> Option<&'static str> {
     COLOURS.into_iter().find(|c| *c == name)
 }
 
+/// For [`Colour::gives_way`]: one that was picked here for a device that tells none, as a phone. It cannot move, so
+/// it has the empty ID, the smallest, and all that nobody picked give way. A picked one stays.
+pub fn here(name: &'static str) -> (&'static str, Colour) {
+    let picked = false;
+    ("", Colour { name, picked })
+}
+
 impl Colour {
     /// Before anybody picks one.
     pub fn first(device_id: &str) -> Self {
@@ -54,8 +61,7 @@ impl Colour {
     }
 
     /// What the computer `id` takes instead of this one, if a paired device has the same and the
-    /// better right to it. `paired`: what each computer told last. A colour that was picked here for a device
-    /// that tells none has the empty ID, the smallest: it cannot move, so all that nobody picked give way.
+    /// better right to it. `paired`: what each computer told last, and [`here`] for the others.
     ///
     /// It ends for every number of computers and every order of the packets: only the weaker one
     /// moves, and never to a colour that it knows of another device.
@@ -92,17 +98,6 @@ mod tests {
             self.0 ^= self.0 << 17;
             (self.0 >> 20) as usize % n
         }
-    }
-
-    /// Picked here for a device that tells none.
-    fn here(name: &'static str) -> (&'static str, Colour) {
-        (
-            "",
-            Colour {
-                name,
-                picked: false,
-            },
-        )
     }
 
     struct Computer {
