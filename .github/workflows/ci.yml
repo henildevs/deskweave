@@ -659,7 +659,7 @@ jobs:
           exit "$failed"
       - run: Copy-Item target/release/deskweave.exe, target/release/deskweaved.exe target/window
       - run: ./scripts/budget.ps1 target/window -Window
-      # The installer: made, and tried. No release has it yet: see WINDOWS in scripts/release.py.
+      # The installer: made, and tried. release.yml makes the one for people.
       - name: Make the installer, and one with a higher version
         run: |
           ./scripts/windows-installer.ps1 target/window target/installer

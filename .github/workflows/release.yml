@@ -242,7 +242,7 @@ jobs:
           SUMS: ${{ needs.mac.outputs.sums }}
       - run: scripts/try-mac-image.sh image/deskweave-mac-universal.dmg x86_64 arm64
 
-  # These two do nothing until WINDOWS in scripts/release.py is turned on.
+  # These two do nothing if WINDOWS in scripts/release.py is off.
   windows:
     needs: check
     if: needs.check.outputs.windows == 'true'
