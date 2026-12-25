@@ -14,9 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use core_foundation::base::{CFType, TCFType};
+use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
-use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::mach_port::{CFMachPort, CFMachPortInvalidate, CFMachPortRef};
 use core_foundation::runloop::{
     CFRunLoop, CFRunLoopSource, CFRunLoopSourceInvalidate, CFRunLoopSourceIsValid, CFRunLoopWakeUp,
@@ -42,6 +41,7 @@ use super::service::wait_deadline;
 use super::{carry, mac_core::LEFT_DOWN, mac_drag};
 use crate::autorelease;
 use crate::features::Reason;
+use crate::mac_session::Session;
 
 /// While driving: how often to look for what no event tells, such as the locked screen.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
@@ -73,7 +73,6 @@ unsafe extern "C" {
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     fn CGEventGetDoubleValueField(event: CGEventRef, field: u32) -> f64;
     fn CGSetLocalEventsSuppressionInterval(seconds: f64) -> i32;
-    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
 }
 
 #[link(name = "Carbon", kind = "framework")]
@@ -350,23 +349,13 @@ pub fn why_not() -> Option<Reason> {
         return Some(reason);
     }
     let not_possible = |text| Some(Reason::new("not_possible", text));
-    // SAFETY: takes nothing, and what it returns is ours.
-    let session = unsafe { CGSessionCopyCurrentDictionary() };
-    if session.is_null() {
+    let Some(session) = Session::current() else {
         return not_possible("nobody is logged in at the screen");
-    }
-    // SAFETY: it is not null, and ours.
-    let session: CFDictionary<CFString, CFType> =
-        unsafe { CFDictionary::wrap_under_create_rule(session) };
-    let is = |key: &'static str| {
-        let value = session.find(CFString::from_static_string(key));
-        let value = value.and_then(|value| value.downcast::<CFBoolean>());
-        value.map(bool::from)
     };
-    if is("kCGSSessionOnConsoleKey") == Some(false) {
+    if session.is("kCGSSessionOnConsoleKey") == Some(false) {
         return not_possible("another user is at the screen");
     }
-    if is("CGSSessionScreenIsLocked") == Some(true) {
+    if session.is("CGSSessionScreenIsLocked") == Some(true) {
         return not_possible("the screen is locked");
     }
     // SAFETY: takes nothing and only answers.

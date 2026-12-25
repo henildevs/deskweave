@@ -33,8 +33,18 @@ kvm-portal = ["kvm", "input-emulation/libei", "input-capture/libei", "dep:reis",
 # Files over the edge, out of macOS and GNOME. On Linux it needs kvm-portal.
 drag = ["files", "kvm", "dep:objc2-foundation", "dep:objc2-app-kit", "objc2-foundation/NSURL", "objc2-app-kit/NSPasteboardItem", "core-graphics/elcapitan"]
 notifications = ["dep:zbus"]
-# In the panel of Linux and Windows. Does nothing on macOS.
-icon = ["dep:zbus", "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_LibraryLoader", "windows-sys/Win32_System_Threading", "windows-sys/Win32_UI_Accessibility", "windows-sys/Win32_UI_HiDpi", "windows-sys/Win32_UI_Input_Ime", "windows-sys/Win32_UI_Shell"]
+# In the panel of Linux and Windows. On a Mac `deskweave-icon` shows it, a program of its own (plan 18b).
+icon = [
+    "dep:zbus",
+    "dep:core-foundation", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit",
+    "objc2-foundation/NSEnumerator", "objc2-foundation/NSGeometry", "objc2-foundation/NSNotification",
+    "objc2-app-kit/objc2-core-foundation", "objc2-app-kit/NSApplication", "objc2-app-kit/NSButton",
+    "objc2-app-kit/NSControl", "objc2-app-kit/NSGraphics", "objc2-app-kit/NSImage", "objc2-app-kit/NSMenu",
+    "objc2-app-kit/NSMenuItem", "objc2-app-kit/NSResponder", "objc2-app-kit/NSRunningApplication",
+    "objc2-app-kit/NSScreen", "objc2-app-kit/NSStatusBar", "objc2-app-kit/NSStatusBarButton",
+    "objc2-app-kit/NSStatusItem", "objc2-app-kit/NSView", "objc2-app-kit/NSWindow",
+    "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_LibraryLoader", "windows-sys/Win32_System_Threading", "windows-sys/Win32_UI_Accessibility", "windows-sys/Win32_UI_HiDpi", "windows-sys/Win32_UI_Input_Ime", "windows-sys/Win32_UI_Shell",
+]
 
 [dependencies]
 deskweave-core = { path = "../deskweave-core", version = "0.2.0" }

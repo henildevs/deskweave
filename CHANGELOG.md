@@ -1,5 +1,10 @@
 # What is new in Weave
 
+## Next
+
+- On a Mac, a W stands in the menu bar. What is below it says how things are, and its menu can bring the pointer back, turn everything off for
+  now, open Weave and quit. You can turn it off in the settings; then it needs no memory.
+
 ## 0.2.0
 
 **Weave runs on Windows 11 now.** It is one file: a double click installs it, only for you and without an administrator. Nobody has signed the file, so Windows warns
