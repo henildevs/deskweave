@@ -1018,10 +1018,17 @@ fn what_we_cannot_hear_brings_the_pointer_home() {
     let class = wide("WeaveTestDriven");
     let id = ordinary.id();
     let ordinary_comes_back = || {
-        wait_until("the ordinary program is in front again", || {
-            // SAFETY: the name ends with a zero, and the rest are numbers.
-            unsafe { SetForegroundWindow(FindWindowW(class.as_ptr(), null())) };
-            in_front() == id
+        let mut since = Instant::now();
+        wait_until("the ordinary program stays in front", || {
+            if in_front() != id {
+                since = Instant::now();
+                // The start menu may be open, and comes back a moment later.
+                by_hand(VK_ESCAPE, 0);
+                by_hand(VK_ESCAPE, KEYEVENTF_KEYUP);
+                // SAFETY: the name ends with a zero, and the rest are numbers.
+                unsafe { SetForegroundWindow(FindWindowW(class.as_ptr(), null())) };
+            }
+            since.elapsed() > ms(500)
         });
     };
     ordinary_comes_back();
@@ -1037,7 +1044,6 @@ fn what_we_cannot_hear_brings_the_pointer_home() {
         // SAFETY: the place is ours to write.
         unsafe { GetCursorPos(&mut at) != 0 }
     });
-    // After the other desktop the start menu may be in front.
     ordinary_comes_back();
     is_free();
     there.enter();
