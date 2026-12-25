@@ -9,10 +9,12 @@ use wayland_client::protocol::wl_registry;
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 
+#[cfg(feature = "kvm-portal")]
+use super::again::Desktop;
 use super::capture::Captured;
 use super::receiver::InjectOp;
 #[cfg(feature = "kvm-portal")]
-use super::remote_desktop::{RemoteDesktop, Token};
+use super::remote_desktop::RemoteDesktop;
 use crate::features::Reason;
 
 const EMULATION_HANDLE: EmulationHandle = 1;
@@ -177,11 +179,7 @@ impl WaylandBackend {
         #[cfg(feature = "kvm-portal")]
         {
             log::debug!("kvm: wlroots backend unavailable ({wlr_err}); trying the portal");
-            let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-            let opened = async {
-                let (bus, token) = (crate::dbus::bus_path()?, Token::here()?);
-                RemoteDesktop::open(&bus, &token, desktop.contains("GNOME")).await
-            };
+            let opened = async { Desktop::here()?.open().await };
             match opened.await {
                 Ok(portal) => Ok(Self::Portal(Box::new(portal))),
                 Err(Reason { text, why }) => {

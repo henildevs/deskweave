@@ -35,9 +35,9 @@ const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
 
 /// What the desktop gave the last time, so that it does not ask the user again. Each is good for one start.
 pub struct Token {
-    ours: PathBuf,
+    pub(super) ours: PathBuf,
     /// Up to 0.1 a library kept it, in a file that a real Lan Mouse uses, too.
-    old: Option<PathBuf>,
+    pub(super) old: Option<PathBuf>,
 }
 
 impl Token {
@@ -72,6 +72,10 @@ impl Token {
         };
         let token = read.ok()?.trim().to_owned();
         (!token.is_empty()).then_some((token, is_old))
+    }
+
+    pub fn is_saved(&self) -> bool {
+        self.read().is_some()
     }
 
     fn save(&self, token: &str, was_old: bool) {
@@ -472,7 +476,7 @@ impl RemoteDesktop {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::RefCell;
     use std::os::unix::fs::PermissionsExt;
     use std::rc::Rc;
@@ -487,6 +491,7 @@ mod tests {
     use zbus::Message;
     use zbus::connection::Builder;
     use zbus::export::serde::Serialize;
+    use zbus::message::Flags;
     use zbus::zvariant::{self, DynamicType};
 
     use super::super::Backend;
@@ -505,27 +510,72 @@ mod tests {
     const LEFT: u16 = 272;
 
     #[derive(Default)]
-    struct World {
-        asked: Vec<String>,
+    pub struct World {
+        pub asked: Vec<String>,
         /// It does not answer this one.
-        silent: &'static str,
-        /// What it says when it is to start. 0 is yes.
-        code: u32,
+        pub silent: &'static str,
+        /// What it says when it is to start, and how long it takes. 0 is yes.
+        pub code: u32,
+        pub slow: Duration,
+        /// Whether it is locked, and what it told logind.
+        pub locked: Option<bool>,
+        pub hint: Option<bool>,
         /// The token that it was given, and the one that it gives.
-        came: Option<String>,
-        gives: Option<&'static str>,
+        pub came: Option<String>,
+        pub gives: Option<&'static str>,
         /// One pointer that can be placed for each of these lists of screens.
         screens: Vec<Vec<(u32, u32, u32, u32)>>,
         devices: Vec<request::Device>,
         context: Option<eis::Context>,
         /// The desktop reads nothing.
         stands: bool,
-        got: Vec<String>,
+        pub got: Vec<String>,
         /// The clock of the last input.
         time: u64,
         /// The other end is closed: the input, and D-Bus.
         no_input: bool,
         no_bus: bool,
+        /// Where the last session was made.
+        bus: Option<zbus::Connection>,
+    }
+
+    impl World {
+        pub fn new() -> Self {
+            Self {
+                locked: Some(false),
+                gives: Some("new"),
+                screens: vec![vec![(0, 0, 1280, 720)]],
+                ..Self::default()
+            }
+        }
+
+        /// The session ends, or the whole portal.
+        pub async fn ends(world: &Rc<RefCell<Self>>, portal: bool) {
+            let bus = world.borrow().bus.clone().expect("a session");
+            let world = world.clone();
+            let desk = Desk { bus, world };
+            if portal {
+                let owner = (dbus::BUS_NAME, "NameOwnerChanged");
+                let names = ("org.freedesktop.portal.Desktop", THEM, "");
+                desk.signal("/org/freedesktop/DBus", owner, &names).await;
+            } else {
+                let session = ("org.freedesktop.portal.Session", "Closed");
+                desk.signal(SESSION, session, &(Options::new(),)).await;
+            }
+        }
+    }
+
+    /// The same desktop for each connection to this bus.
+    pub fn serve(path: &Path, world: World) -> Rc<RefCell<World>> {
+        let socket = UnixListener::bind(path).expect("socket");
+        let world = Rc::new(RefCell::new(world));
+        let shared = world.clone();
+        spawn_local(async move {
+            while let Ok((stream, _)) = socket.accept().await {
+                spawn_local(Desk::talk(stream, shared.clone()));
+            }
+        });
+        world
     }
 
     /// The bus, the portal and the desktop, played by the test.
@@ -536,6 +586,24 @@ mod tests {
     }
 
     impl Desk {
+        async fn talk(stream: UnixStream, world: Rc<RefCell<World>>) -> Self {
+            let bus = Builder::unix_stream(stream).server(zbus::Guid::generate());
+            let bus = bus.expect("server").p2p().build_message_stream();
+            let mut calls = bus.await.expect("bus");
+            let desk = Self {
+                bus: zbus::Connection::from(&calls),
+                world,
+            };
+            let us = desk.clone();
+            spawn_local(async move {
+                while let Ok(call) = dbus::next(&mut calls).await {
+                    us.answer(&call).await;
+                }
+                us.world.borrow_mut().no_bus = true;
+            });
+            desk
+        }
+
         async fn signal(
             &self,
             path: &str,
@@ -575,11 +643,28 @@ mod tests {
                 "Hello" => reply(&|m| m.build(&":1.1")),
                 "StartServiceByName" => reply(&|m| m.build(&1_u32)),
                 "GetNameOwner" => reply(&|m| m.build(&THEM)),
+                "GetActive" | "Get" if !header.primary().flags().is_empty() => {
+                    assert!(header.primary().flags().contains(Flags::NoAutoStart));
+                    let world = self.world.borrow();
+                    match (name.as_str(), world.locked, world.hint) {
+                        ("GetActive", Some(locked), _) => reply(&|m| m.build(&locked)),
+                        ("Get", _, Some(hint)) => reply(&|m| m.build(&Value::from(hint))),
+                        _ => {
+                            let unknown = "org.freedesktop.DBus.Error.ServiceUnknown";
+                            let no = Message::error(&header, unknown).expect("error");
+                            let no = no.sender(dbus::BUS_NAME).expect("sender");
+                            no.build(&()).expect("error")
+                        }
+                    }
+                }
+                "GetActive" => panic!("it may start a program"),
                 "Get" => reply(&|m| m.build(&Value::from(2_u32))),
                 "CreateSession" => {
                     // The part of GNOME is there only at the third time.
                     let tries = |w: &World| w.asked.iter().filter(|a| **a == name).count();
-                    let code = u32::from(tries(&self.world.borrow()) < 3);
+                    let is_locked = self.world.borrow().locked == Some(true);
+                    let code = u32::from(tries(&self.world.borrow()) < 3 || is_locked);
+                    self.world.borrow_mut().bus = Some(self.bus.clone());
                     let results = [("session_handle", SESSION.into())].into();
                     done = Some(("control", code, results));
                     reply(&|m| m.build(&()))
@@ -594,6 +679,8 @@ mod tests {
                     reply(&|m| m.build(&()))
                 }
                 "Start" => {
+                    let slow = self.world.borrow().slow;
+                    tokio::time::sleep(slow).await;
                     let world = self.world.borrow();
                     let token = world.gives.map(|t| ("restore_token", t.into()));
                     done = Some(("start", world.code, token.into_iter().collect()));
@@ -765,27 +852,9 @@ mod tests {
         let socket = UnixListener::bind(&path).expect("socket");
         let accept = async {
             let (stream, _) = socket.accept().await.expect("accept");
-            let bus = Builder::unix_stream(stream).server(zbus::Guid::generate());
-            let bus = bus.expect("server").p2p().build_message_stream();
-            let mut calls = bus.await.expect("bus");
-            let mut world = World {
-                screens: vec![vec![(0, 0, 1280, 720)]],
-                gives: Some("new"),
-                ..World::default()
-            };
+            let mut world = World::new();
             change(&mut world);
-            let desk = Desk {
-                bus: zbus::Connection::from(&calls),
-                world: Rc::new(RefCell::new(world)),
-            };
-            let us = desk.clone();
-            spawn_local(async move {
-                while let Ok(call) = dbus::next(&mut calls).await {
-                    us.answer(&call).await;
-                }
-                us.world.borrow_mut().no_bus = true;
-            });
-            desk
+            Desk::talk(stream, Rc::new(RefCell::new(world))).await
         };
         let both = async { tokio::join!(accept, RemoteDesktop::open(&path, token, is_gnome)) };
         soon(both).await

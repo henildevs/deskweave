@@ -361,6 +361,10 @@ lets go can stay pressed here until it is pressed again. On GNOME neither happen
 If the desktop of the computer that is controlled hangs, on GNOME and KDE, what you type for the first 5 seconds arrives when it goes on.
 After that your pointer comes back, so that nothing lands in another program later. Go over the edge again when it works.
 
+When a computer with GNOME is locked, nobody can control it from another one. After you have unlocked it, go over the edge again: it works by itself.
+If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer. After each lock GNOME
+asks again whether Weave may capture the input, as it does at each start. KDE lets a computer be controlled while it is locked, too.
+
 On GNOME 46 (Ubuntu 24.04), do not add or remove a keyboard layout while `be-controlled` is allowed for a device: GNOME can crash then, and with it all programs that are
 open. It does that with other programs for remote control, too. Changing between your layouts is safe, and newer versions of GNOME do not have this error.
 
