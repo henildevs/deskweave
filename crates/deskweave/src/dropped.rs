@@ -83,10 +83,6 @@ pub fn look(
         if !registry.allows(device, needs) {
             return false;
         }
-        // So many others have ended since that `files` has forgotten it. All was said, and the next one is not it.
-        if matches!(carried.job, Job::Is(id) if !files.knows(id)) {
-            return false;
-        }
         // The other computer sends one after the other, in the order of the drags.
         let mut before = jobs.iter().rev();
         let before = before.find(|j| (j.0, &j.1) == (comes, device) && j.2 != Job::Never);
@@ -95,11 +91,19 @@ pub fn look(
             Some(Job::Is(id)) => Some(id),
             _ => Some(0),
         };
-        let dropped = carried.let_go.map(|at| match (carried.job, after) {
-            (Job::Never, _) => Err(Some(at)),
-            (_, None) => Err(None),
-            (_, Some(after)) => files.dropped(device, comes, at, after),
-        });
+        let dropped = match (carried.job, carried.let_go) {
+            (_, None) => None,
+            (Job::Is(id), _) => match files.found(id) {
+                // All was said, and the next one is not it.
+                None => return false,
+                found => found.map(Ok),
+            },
+            (Job::Never, Some(at)) => Some(Err(Some(at))),
+            (Job::Open, Some(at)) => Some(match after {
+                None => Err(None),
+                Some(after) => files.dropped(device, comes, at, after),
+            }),
+        };
         let progress = carried.let_go.zip(dropped.as_ref()).map(|(at, dropped)| {
             let dropped = dropped.as_ref();
             (at, dropped.map(|d| d.progress).map_err(|until| *until))

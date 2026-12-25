@@ -188,6 +188,29 @@ pub struct Dropped {
     pub folders: u64,
 }
 
+#[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
+impl Dropped {
+    fn of(t: &Transfer) -> Option<Self> {
+        let What::Files(batch) = &t.what else {
+            return None;
+        };
+        Some(Self {
+            id: t.id,
+            progress: t.progress,
+            error: t.error.clone(),
+            files: batch.files,
+            done: batch.files_done,
+            bytes: batch.bytes,
+            bytes_done: batch.bytes_done,
+            paths: batch.received.iter().map(|r| r.path.clone()).collect(),
+            folders: match t.direction {
+                In => batch.received.iter().map(|r| u64::from(r.is_folder)).sum(),
+                Out => batch.sent_folders,
+            },
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Direction {
     In,
@@ -410,7 +433,7 @@ impl State {
     ) -> Result<Dropped, Option<Instant>> {
         // The device sends one job after the other: the time runs only while no other one goes on.
         let mut until = Some(let_go + DROP_WAIT);
-        let mut first: Option<(&Transfer, &Batch)> = None;
+        let mut first: Option<&Transfer> = None;
         for t in &self.transfers {
             let What::Files(batch) = &t.what else {
                 continue;
@@ -423,27 +446,13 @@ impl State {
                     true => None,
                     false => until.map(|until| until.max(batch.last_end + DROP_WAIT)),
                 };
-            } else if first.is_none_or(|(first, _)| t.id < first.id) {
+            } else if first.is_none_or(|first| t.id < first.id) {
                 // Those that have ended are behind the others.
-                first = Some((t, batch));
+                first = Some(t);
             }
         }
-        let in_time = |(t, _): &(&Transfer, _)| until.is_none_or(|until| t.begin < until);
-        let (t, batch) = first.filter(in_time).ok_or(until)?;
-        Ok(Dropped {
-            id: t.id,
-            progress: t.progress,
-            error: t.error.clone(),
-            files: batch.files,
-            done: batch.files_done,
-            bytes: batch.bytes,
-            bytes_done: batch.bytes_done,
-            paths: batch.received.iter().map(|r| r.path.clone()).collect(),
-            folders: match direction {
-                In => batch.received.iter().map(|r| u64::from(r.is_folder)).sum(),
-                Out => batch.sent_folders,
-            },
-        })
+        let in_time = |t: &&Transfer| until.is_none_or(|until| t.begin < until);
+        first.filter(in_time).and_then(Dropped::of).ok_or(until)
     }
 
     /// All of its files are here.
@@ -1199,7 +1208,8 @@ impl Files {
     /// The files that were let go at `let_go`, here if they come `from_there`, or else on this device: what began
     /// first after that. The drag before it has the transfer `after`.
     /// `Err`: nothing yet, and until when it can still come. `None`: that is open, because the device still sends
-    /// something else.
+    /// something else. Asked only until it is found: the answer needs what the device sent before, and the list
+    /// may forget that.
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
     pub fn dropped(
         &self,
@@ -1213,10 +1223,14 @@ impl Files {
         state.dropped(device, if from_there { In } else { Out }, let_go, after)
     }
 
-    /// The list keeps only the last ones that have ended.
+    /// What [`Files::dropped`] has found, by its number. `None`: it has ended, and so many others after it that
+    /// the list has forgotten it. What still goes on is never forgotten.
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
-    pub fn knows(&self, id: u64) -> bool {
-        self.state.borrow().transfers.iter().any(|t| t.id == id)
+    pub fn found(&self, id: u64) -> Option<Dropped> {
+        let mut state = self.state.borrow_mut();
+        state.end_overdue(self.batch_gap);
+        let transfer = state.transfers.iter().find(|t| t.id == id)?;
+        Dropped::of(transfer)
     }
 
     /// Where received files go now. It asks the disk.
