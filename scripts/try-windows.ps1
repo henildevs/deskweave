@@ -305,11 +305,20 @@ try {
     $null = Start-Weave
     $hanging = Get-Ours | Where-Object Name -eq deskweaved
     $null = [Win]::NtSuspendProcess($hanging.Handle)
-    Install $Old 2
+    $installer = Start-Process $Old -PassThru
+    $null = $installer.Handle
+    $page = Get-Page
+    Press $page ([Win]::GetDlgItem($page, 1))
+    $box = Wait-Until 'it says so' { $box = [Win]::FindWindow('#32770', $name); if ([Win]::Text($box) -match 'still running') { $box } } 60
+    Press $box ([Win]::GetDlgItem($box, 2)) # Cancel
+    if (!$installer.WaitForExit(10000) -or $installer.ExitCode -ne 2) { throw 'it does not end with 2' }
     $null = [Win]::NtResumeProcess($hanging.Handle)
+    $null = Wait-Until 'the old app is open again after a hang' { (Get-Ours | Where-Object Name -eq deskweave-ui).MainWindowTitle }
     if ((Get-State $place) -ne $state) { throw 'something has changed' }
 
     Step 'an update that is cut off'
+    taskkill /im deskweave-ui.exe | Out-Null
+    $null = Wait-Until 'the app closes' { !(Get-Ours | Where-Object Name -eq deskweave-ui) }
     $null = Invoke-Here stop # else Windows itself protects its file
     $null = Wait-Until 'it ends' { !(Get-Ours) }
     $cut = Start-Process $Old '/S' -PassThru
@@ -325,6 +334,23 @@ try {
     Remove-Item "$place\licence.txt"
     Install-Held $New 0
     if ((Get-State $place) -ne $state) { throw 'something is missing' }
+
+    Step 'an update while another program holds a new file, and Retry'
+    $installer = Start-Process $Old -PassThru
+    $null = $installer.Handle
+    $page = Get-Page
+    Press $page ([Win]::GetDlgItem($page, 1))
+    $held = Wait-Until 'its new file' { try { [IO.File]::Open("$place\deskweave-new\licences.txt", 'Open', 'Read', 'None') } catch {} }
+    $box = Wait-Until 'it says so' { $box = [Win]::FindWindow('#32770', $name); if ([Win]::Text($box) -match 'Another program holds') { $box } } 40
+    $there = Get-ChildItem -File $place | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" } # without the new ones: one is held
+    if ($state -split "`n" | Where-Object { $_ -notin $there }) { throw 'something has changed while it asks' }
+    $held.Close()
+    Press $box ([Win]::GetDlgItem($box, 4)) # Retry
+    if (!$installer.WaitForExit(20000) -or $installer.ExitCode) { throw 'Retry does not work' }
+    Assert-Installed $oldVersion
+    $null = Wait-Until 'the app opens after Retry' { (Get-Ours | Where-Object Name -eq deskweave-ui).MainWindowTitle }
+    Install $New
+    if ((Get-State $place) -ne $state) { throw 'other files after Retry' }
 
     Step 'an update on a full disk'
     $free = (Get-Volume -FilePath $at).SizeRemaining

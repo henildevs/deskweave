@@ -622,7 +622,7 @@ For 19i, on 2026-12-25, on the same two:
 | R19 | 51713311742 | the job `windows-app` and the two jobs of `release.yml`, as they are |
 | R20 | 51712748346 | the pages at 100, 125, 150 and 175 percent. The screen there was too small for 200 |
 | R21 | 51713285727 | the same as R18, without the question for free space, so that writing fails in the middle: also then all is as before |
-| R22 | 51742917333, 51745296579, 51744745106 | after the review: `windows-app` as it is; the same try on both systems; twelve mistakes planted into the installer and its old way to change places, all noticed |
+| R22 | 51742917333, 51745296579, 51744745106 | after the review: `windows-app` as it is; the same try on both systems; twelve mistakes planted into the installer and its old way to change places, all noticed. On ARM the look of the pages was not seen: the start menu lay over them |
 
 **Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds, a computer without a mouse, ports that are set aside,
 a hook that Windows itself throws out (we took it away ourselves), all of it with a real mouse and keyboard.
