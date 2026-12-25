@@ -68,6 +68,10 @@ RULES = [
     (r"crates/deskweave-ui/src/windows[^/]*\.rs$", {"windows-app"}),
     (r"crates/deskweave/src/clipboard/dib\.rs$", WINDOWS | {"linux-tests"}),  # only Windows uses it
     (r"crates/deskweave/tests/kvm_capture\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
+    (r"crates/deskweave/src/mac_(icon|session)\.rs$", {"lint", "features", "linux-tests", "macos-intel", "macos-tests"}),
+    # Only the finished image shows whether macOS takes the icon for the app.
+    (r"crates/deskweave/src/(mac_panel|bin/deskweave-icon)\.rs$", {"lint", "features", "macos-intel", "macos-tests", "mac-image"}),
+    (r"crates/deskweave/tests/(common/)?mac_\w+\.rs$", {"lint", "features", "macos-tests"}),
     # The tests of the window use this helper, too.
     (r"crates/deskweave/tests/common/put_program\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "app"} | WINDOWS),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS - {"windows-app"}),
@@ -178,6 +182,10 @@ def self_test():
         "crates/deskweave/src/kvm/x11.rs": on_linux | {"app", "gnome"}, "crates/deskweave/src/kvm/wayland.rs": on_linux | {"app", "gnome"},
         "crates/deskweave/src/clipboard/wayland.rs": on_linux | {"app"},
         "crates/deskweave/src/notify/linux.rs": on_linux | {"app"}, "crates/deskweave/src/notify/mod.rs": ALL - {"mac-image", "gnome"},
+        "crates/deskweave/src/mac_icon.rs": {"lint", "features", "linux-tests", "macos-intel", "macos-tests"},
+        "crates/deskweave/src/mac_panel.rs": {"lint", "features", "macos-intel", "macos-tests", "mac-image"},
+        "crates/deskweave/src/bin/deskweave-icon.rs": {"lint", "features", "macos-intel", "macos-tests", "mac-image"},
+        "crates/deskweave/tests/mac_icon.rs": {"lint", "features", "macos-tests"}, "crates/deskweave/tests/common/mac_bar.rs": {"lint", "features", "macos-tests"},
         "crates/deskweave/src/icon.rs": on_linux | {"app"}, "crates/deskweave/src/dbus.rs": on_linux | {"app"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": ALL - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,

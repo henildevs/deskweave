@@ -21,7 +21,7 @@ limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
 # Only those that lie in one of our two folders. A Weave that somebody uses here goes on.
 ours() { echo "^($tmp|${volume:-$tmp})/.*/deskweave$1( |\$)"; }
 cleanup() {
-  pkill -KILL -f "$(ours '(d|-ui)')" || true
+  pkill -KILL -f "$(ours '(d|-ui|-icon)')" || true
   [ -z "$volume" ] || limit 60 hdiutil detach -quiet -force "$volume" || true
   rm -rf "$tmp"
 }
@@ -29,13 +29,13 @@ trap cleanup EXIT
 
 export DESKWEAVE_RUNTIME_DIR="$tmp/run" DESKWEAVE_CONFIG_DIR="$tmp/config" DESKWEAVE_DATA_DIR="$tmp/data" \
   DESKWEAVE_DISCOVERY_TARGETS="" DESKWEAVE_UDP_PORT=17190 DESKWEAVE_MDNS_PORT=15390
-# opens <Weave.app>: like a double click, but with our folders.
+# opens <Weave.app> [-n]: like a double click, but with our folders. -n: also if macOS thinks that it runs.
 opens() {
-  local name args=()
+  local name args=("${@:2}")
   for name in RUNTIME_DIR CONFIG_DIR DATA_DIR DISCOVERY_TARGETS UDP_PORT MDNS_PORT; do
     args+=(--env "DESKWEAVE_$name=$(printenv "DESKWEAVE_$name")")
   done
-  limit 60 open -n "${args[@]}" "$1" || no "macOS does not open $1"
+  limit 60 open "${args[@]}" "$1" || no "macOS does not open $1"
 }
 # within <seconds> <what> <command>...
 within() {
@@ -70,17 +70,19 @@ if [ "${RELEASED:-}" = true ]; then
   }
   fits io.github.henildevs.deskweave "${apps[0]}"
   fits deskweaved "${apps[0]}/Contents/MacOS/deskweaved" # started at login, macOS may ask for it alone
+  fits io.github.henildevs.deskweave.icon "${apps[0]}"/Contents/Helpers/*.app # macOS 26 asks people whether it may be there
 fi
 signed() { codesign --verify --deep --strict --all-architectures "$1" || no "the signature is broken"; }
 # Before the start: macOS answers a broken one with a question on the screen, and waits.
 signed "${apps[0]}"
 
 echo "From the image: a window, and no daemon."
-opens "${apps[0]}"
+opens "${apps[0]}" -n
 within 30 "the window from the image" runs -ui
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 0.5
   gone d || no "a daemon runs from the image"
+  gone -icon || no "an icon runs from the image"
 done
 [ ! -e "$tmp/run/ctl.sock" ] || no "a daemon was started from the image"
 runs -ui || no "the window from the image did not stay"
@@ -92,23 +94,30 @@ ditto "${apps[0]}" "$app"
 limit 60 hdiutil detach -quiet "$volume" || limit 60 hdiutil detach -quiet -force "$volume" || no "the image does not close"
 volume=""
 signed "$app"
-for program in deskweave deskweaved deskweave-ui; do
-  its=$(lipo -archs "$app/Contents/MacOS/$program" | xargs -n 1 | sort | xargs)
+inner="$app/Contents/Helpers/$(basename "$app" .app) Icon.app"
+for program in deskweave deskweaved deskweave-ui deskweave-icon; do
+  file="$app/Contents/MacOS/$program"
+  if [ $program = deskweave-icon ]; then file="$inner/Contents/MacOS/$program"; fi
+  its=$(lipo -archs "$file" | xargs -n 1 | sort | xargs)
   [ "$its" = "$kinds" ] || no "$program is for \"$its\", not for \"$kinds\""
   # What is built at home could carry somebody's name. This says only that there is one.
   # Read byte by byte: `strings` leaves out the part for another Mac, and names with an accent.
-  homes=$(LC_ALL=C grep -aoE '/Users/[^/[:cntrl:]]+/' "$app/Contents/MacOS/$program" | sort -u || true)
+  homes=$(LC_ALL=C grep -aoE '/Users/[^/[:cntrl:]]+/' "$file" | sort -u || true)
   [ -z "$homes" ] || [ "$homes" = /Users/runner/ ] || no "$program contains the path of a home folder, and not GitHub's"
   for kind in $kinds; do
-    says=$(codesign -dv --arch "$kind" "$app/Contents/MacOS/$program" 2>&1)
+    says=$(codesign -dv --arch "$kind" "$file" 2>&1)
     grep -q "^CodeDirectory .*flags=.*($flags)" <<< "$says" || no "$program for $kind is not signed with \"$flags\""
     # No Mac at GitHub is that old, so nobody would notice.
-    oldest=$(vtool -arch "$kind" -show-build "$app/Contents/MacOS/$program" | awk '$1 == "minos" || $1 == "version" { print $2; exit }')
+    oldest=$(vtool -arch "$kind" -show-build "$file" | awk '$1 == "minos" || $1 == "version" { print $2; exit }')
     if [ -z "$oldest" ] || ! printf '%s\n' "$oldest" 13.0 | sort -V -C; then no "$program for $kind needs macOS \"$oldest\""; fi
   done
 done
-oldest=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")
-[ "$oldest" = 13.0 ] || no "the app asks for macOS \"$oldest\""
+has() { # <Info.plist> <key> <value>
+  local its
+  its=$(plutil -extract "$2" raw "$1")
+  [ "$its" = "$3" ] || no "$1: $2 is \"$its\", not \"$3\""
+}
+has "$app/Contents/Info.plist" LSMinimumSystemVersion 13.0
 for file in icon.icns copyright.txt licences.txt font-license.txt; do
   [ -s "$app/Contents/Resources/$file" ] || no "$file is not in the app"
 done
@@ -120,14 +129,27 @@ for program in deskweave deskweaved; do # the half for this Mac says it; the oth
   its=$(limit 20 "$app/Contents/MacOS/$program" --version)
   [ "$its" = "$program $version" ] || no "$program says \"$its\", and Cargo.toml says \"$version\""
 done
+has "$inner/Contents/Info.plist" LSMinimumSystemVersion 13.0
+has "$inner/Contents/Info.plist" CFBundleIdentifier io.github.henildevs.deskweave.icon
+# With the name of the app, `open -a` found the icon.
+has "$inner/Contents/Info.plist" CFBundleName "$(basename "$app" .app) Icon"
+has "$inner/Contents/Info.plist" CFBundleShortVersionString "$version"
+has "$inner/Contents/Info.plist" LSUIElement true
+[ -s "$inner/Contents/Resources/icon.icns" ] || no "the icon in the menu bar has no picture for the list of macOS"
 answers() { cli status > "$tmp/status" 2>&1; }
-opens "$app"
+opens "$app" -n
 within 30 "the window" runs -ui
 within 30 "an answer of the daemon" answers
 cat "$tmp/status"
 runs d || no "another daemon answered"
+within 30 "the icon in the menu bar" runs -icon
 ends -ui
 answers || no "the daemon ended with its window"
+# While the icon shows something, macOS must not take it for the app: then nobody could open Weave.
+opens "$app"
+within 30 "the window, beside the icon" runs -ui
+ends -ui
 cli stop || no "the daemon does not end"
 within 10 "the end of the daemon" gone d
+within 10 "the end of the icon" gone -icon
 echo "ok: $image"
