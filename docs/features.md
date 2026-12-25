@@ -341,7 +341,7 @@ Push the pointer against that edge for a moment, and it goes over. Push it back 
 | Keys | What they do |
 |---|---|
 | Right Alt twice, quickly | the pointer comes back |
-| Ctrl+Alt+Super+Esc | the pointer comes back, and `control` is taken away from every device, until you allow it again. On the computer that is driven it only ends that; `be-controlled` stays allowed |
+| Ctrl+Alt+Super+Esc (Super is the Windows key) | the pointer comes back, and `control` is taken away from every device, until you allow it again. On the computer that is driven it only ends that; `be-controlled` stays allowed |
 | Scroll Lock | the pointer stays on the computer where it is; again: it is free |
 
 The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
@@ -357,6 +357,19 @@ So a mouse over there that trembles on its table keeps the pointer here, too. Fi
 stay here then. This was tried on GNOME and sway. KDE goes the same way, but it was not tried there.
 On KDE and sway, the first key that the other computer sends during such a push can get lost, and one that it
 lets go can stay pressed here until it is pressed again. On GNOME neither happens.
+
+On Windows the pointer also comes home by itself, or stays there, and the app says why: a program that was opened as
+administrator is in front, the computer is locked or asks for permission, somebody uses it through a remote desktop, or it
+goes to sleep. While the menu of the icon is open, the pointer stays, too. Scroll Lock counts as soon as its light is on.
+A finger or a pen on the screen does nothing over there. A mouse that tells places instead of steps, such as the one of a
+virtual machine, does not go over the edge.
+
+While your pointer is on another computer, and only then, Weave on Windows takes in all keys and all input of the
+mouse. Windows sometimes ends that without a word. Weave notices it within about a second, or as soon as the mouse or
+the keyboard rests, and begins again; what you type in between lands on this computer. All else goes to the computer
+that you control, and Weave writes it down nowhere. But programs that steal passwords listen in the same way. So a
+protection program may warn of Weave or block it, and a game with protection against cheating may refuse to start. We
+have not tried such games. If one refuses, quit Weave and try again.
 
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the
 desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:
@@ -381,6 +394,9 @@ Create this file as root. Weave reads it when it starts, so restart it after a c
 
 - Linux: `/etc/deskweave/policy.json`
 - macOS: `/Library/Application Support/Deskweave/policy.json`
+- Windows: no file, but a list in the registry, with one id in each line: the value `Off` (`REG_MULTI_SZ`) in
+  `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\deskweave`. Nothing else may be in that key, else every feature is turned off.
+  What is said below about the file and its folder does not count there.
 
 ```json
 { "off": ["kvm-receive", "clipboard-images"] }
