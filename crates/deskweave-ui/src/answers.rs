@@ -348,9 +348,14 @@ fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line>
         let files = t["filesDone"].as_u64().unwrap_or(1);
         // The only time that the daemon tells in milliseconds.
         let at = (t["at"].as_u64().unwrap_or(0) / 1000).into();
+        let is_folder = t["received"][0]["isFolder"].as_bool();
         Some(Line {
+            // An older daemon does not say what it is.
+            icon: is_folder
+                .map_or("", |yes| if yes { "folder" } else { "files" })
+                .into(),
             name: w::file(name).into(),
-            text: w::came(files, &size, &when(&at)).into(),
+            text: w::came(is_folder == Some(true), files, &size, &when(&at)).into(),
             kind: LineKind::Button,
             press: Press {
                 main: false,
@@ -388,13 +393,12 @@ pub fn message(all: &Value, is_meant: impl Fn(&Value) -> bool) -> Option<Message
 
 /// What was copied last, if it came from this device. The text itself comes only when asked for.
 fn copied(last: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line> {
-    let size = |key| last[key].as_u64().unwrap_or(0);
     let name = match last["kind"].as_str() {
         _ if last["device"] != id => return Vec::new(),
-        Some("text") => w::TEXT.into(),
-        Some("image") => w::image(size("width"), size("height")),
-        Some("hidden") => w::HIDDEN.into(),
-        Some("other") => w::OTHER_KIND.into(),
+        Some("text") => w::TEXT,
+        Some("image") => w::PICTURE,
+        Some("hidden") => w::HIDDEN,
+        Some("other") => w::OTHER_KIND,
         _ => return Vec::new(),
     };
     let mut line = Line {
@@ -902,10 +906,7 @@ mod tests {
         assert_eq!(text.press.act, Act::Copied);
         let image = json!({ "kind": "image", "device": "mac", "width": 1280, "height": 720 });
         let image = line(image).expect("a line");
-        assert_eq!(
-            (&*image.name, image.press.act),
-            ("Image, 1280 by 720", Act::None)
-        );
+        assert_eq!((&*image.name, image.press.act), (w::PICTURE, Act::None));
         let secret = line(json!({ "kind": "hidden", "device": "mac" })).expect("a line");
         assert_eq!(secret.press.act, Act::None);
         assert!(line(json!({ "kind": "text", "device": "phone" })).is_none());
@@ -942,10 +943,40 @@ mod tests {
         assert_eq!(mac.received.len(), 1);
         let line = &mac.received[0];
         assert_eq!((&*line.name, &*line.press.of), ("a b.txt", "/d/a b.txt"));
-        assert_eq!(line.text, w::came(2, "5 KB", "2 minutes ago"));
+        assert_eq!(line.text, w::came(false, 2, "5 KB", "2 minutes ago"));
+        assert_eq!(line.icon, "", "an older daemon does not say what it is");
         assert!(known.device("phone").expect("there").received.is_empty());
         let coming = known.sending.expect("something moves");
         assert!(coming.incoming && coming.files[0].0 == "2 of 3: c.jpg");
+    }
+
+    /// The daemon says it. A name with a dot can be a folder, and one without an ending a file.
+    #[test]
+    fn a_folder_is_seen_as_one() {
+        let mut all = all();
+        let mut came = |path: &str, is_folder: bool, files: u64| {
+            all["files"]["transfers"] = json!([
+                { "id": 1, "direction": "in", "device": "mac", "kind": "file", "state": "done",
+                  "files": files, "filesDone": files, "bytesDone": 5000, "at": NOW * 1000,
+                  "received": [{ "path": path, "isFolder": is_folder }, { "path": "/d/b" }] },
+            ]);
+            let line = known(&all, NOW).devices[0].received.remove(0);
+            (
+                line.icon.to_string(),
+                line.name.to_string(),
+                line.text.to_string(),
+            )
+        };
+        let line = |icon: &str, name: &str, text: &str| (icon.into(), name.into(), text.into());
+        let now = w::ago(0);
+        let folder = line("folder", "site.old", &format!("Folder, 5 KB, {now}"));
+        assert_eq!(came("/d/site.old", true, 1), folder);
+        let file = line("files", "LICENSE", &format!("5 KB, {now}"));
+        assert_eq!(came("/d/LICENSE", false, 1), file);
+        let folder = line("folder", "a", &format!("Folder and 2 more, 5 KB, {now}"));
+        assert_eq!(came("/d/a", true, 3), folder);
+        let file = line("files", "a", &format!("and 2 more, 5 KB, {now}"));
+        assert_eq!(came("/d/a", false, 3), file);
     }
 
     #[test]

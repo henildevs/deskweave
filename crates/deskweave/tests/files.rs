@@ -527,6 +527,10 @@ fn a_file_arrives_with_its_time_and_without_execute_bits() {
     assert_eq!(done["bytesDone"], content.len());
     assert_eq!(done["received"][0]["path"], json!(path));
     assert_eq!(done["received"][0]["sizeUnknown"], false);
+    assert_eq!(done["received"][0]["isFolder"], false);
+    let shown = computer.cli(&["files"]);
+    assert!(shown.contains("1 of 1 files"), "{shown}");
+    assert!(!shown.contains("folder)"), "{shown}");
     #[cfg(target_os = "macos")]
     {
         let out = output(
@@ -2576,8 +2580,13 @@ fn a_folder_arrives_complete_or_not_at_all() {
         let path = computer.downloads().join(name);
         assert_eq!(
             done["received"],
-            json!([{ "path": path, "bytes": 600_003, "sizeUnknown": false }])
+            json!([{ "path": path, "bytes": 600_003, "sizeUnknown": false, "isFolder": true }])
         );
+        // Its name says nothing: it has a dot.
+        let shown = computer.cli(&["files"]);
+        assert!(shown.contains("folder, 600003 of 600003 bytes"), "{shown}");
+        assert!(shown.contains(&format!("{name}  (folder)")), "{shown}");
+        assert!(!shown.contains("files,"), "{shown}");
         assert_eq!(
             (
                 &done["files"],

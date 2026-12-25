@@ -250,6 +250,12 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - `clipboard` with `"show": true` gives the text that was copied last, if a device sent it and
   nothing was copied since. A text or link that somebody shared is in `files` and `files-text`. No
   other answer, no log and no watcher's line has copied text.
+- `clipboard-picture` does the same for a picture. Its answer has `last`, as in `clipboard`, and `bytes`: so many bytes
+  of PNG follow the line, or 0 if there is nothing to show. The daemon unpacks nothing and keeps no copy: it reads the
+  clipboard once more if another program has the picture by then. The window asks only while the page of that device is
+  open, for one at a time, and once more if the room for it changes. It makes the picture small row by row as it comes
+  in, and refuses more than 40 million pixels. An older daemon does not know the command; then the window says
+  "Picture".
 
 ## 7. Files and folders
 

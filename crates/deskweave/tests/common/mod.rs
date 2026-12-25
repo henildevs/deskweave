@@ -11,7 +11,7 @@ pub mod put_program;
 pub mod watcher;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, UdpSocket};
 #[cfg(unix)]
 use std::os::unix::{fs::FileExt, net::UnixStream};
@@ -34,7 +34,8 @@ use tempfile::TempDir;
 
 pub const DAEMON_BIN: &str = env!("CARGO_BIN_EXE_deskweaved");
 pub const CLI_BIN: &str = env!("CARGO_BIN_EXE_deskweave");
-pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
+/// A Mac in CI was once so slow that 5 seconds were not enough. It ends as soon as the daemon is ready.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Long, because it only matters when a test fails, or on a slow computer.
 pub const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -343,6 +344,27 @@ impl DaemonGuard {
         let mut line = Vec::new();
         reader.read_until(b'\n', &mut line).expect("read ipc resp");
         ipc::decode_response(&line).expect("decode ipc resp")
+    }
+
+    /// What was copied last, and the picture that the window can show of it.
+    pub fn picture(&self) -> (Value, Vec<u8>) {
+        let mut stream = UnixStream::connect(self.socket_path()).expect("connect");
+        let wait = Some(Duration::from_secs(5));
+        stream.set_read_timeout(wait).expect("read timeout");
+        let line = b"{\"id\":1,\"cmd\":\"clipboard-picture\"}\n{\"id\":2,\"cmd\":\"devices\"}\n";
+        stream.write_all(line).expect("ask");
+        let mut reader = BufReader::new(stream);
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line).expect("a line");
+        let answer = ipc::decode_response(&line).expect("decode");
+        let answer = answer.result.expect("an answer");
+        let mut picture = vec![0; answer["bytes"].as_u64().expect("a size") as usize];
+        reader.read_exact(&mut picture).expect("the picture");
+        // It has exactly that size: the next answer begins behind it.
+        line.clear();
+        reader.read_until(b'\n', &mut line).expect("a line");
+        assert_eq!(ipc::decode_response(&line).expect("decode").id, 2);
+        (answer["last"].clone(), picture)
     }
 
     /// `allow` or `deny`, for one device.

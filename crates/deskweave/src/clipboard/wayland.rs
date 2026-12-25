@@ -3,6 +3,7 @@
 
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 
 use log::{debug, warn};
@@ -102,7 +103,7 @@ struct Globals {
 
 enum OwnedSelection {
     Text(String),
-    ImagePng(Vec<u8>),
+    ImagePng(Rc<Vec<u8>>),
 }
 
 struct RuntimeState {
@@ -351,6 +352,7 @@ impl WaylandBackend {
                 text,
                 image_png: None,
                 concealed,
+                ..Change::default()
             }
         } else {
             let image_png = match res {
@@ -370,6 +372,7 @@ impl WaylandBackend {
                 text: None,
                 image_png,
                 concealed,
+                ..Change::default()
             }
         }
     }
@@ -437,8 +440,8 @@ impl WaylandBackend {
         self.set_selection_mimes(TEXT_MIME_PRIORITY);
     }
 
-    pub fn set_image(&mut self, png: &[u8]) {
-        self.state.owned = Some(OwnedSelection::ImagePng(png.to_vec()));
+    pub fn set_image(&mut self, png: Rc<Vec<u8>>) {
+        self.state.owned = Some(OwnedSelection::ImagePng(png));
         self.set_selection_mimes(&[IMAGE_PNG_MIME]);
     }
 
@@ -648,7 +651,7 @@ impl Dispatch<ExtDataControlSourceV1, ()> for RuntimeState {
                     spawn_pipe_writer(&state.writes, fd, text.as_bytes().to_vec());
                 }
                 Some(OwnedSelection::ImagePng(ref png)) if mime_type == IMAGE_PNG_MIME => {
-                    spawn_pipe_writer(&state.writes, fd, png.clone());
+                    spawn_pipe_writer(&state.writes, fd, png.to_vec());
                 }
                 _ => {}
             },
@@ -732,7 +735,7 @@ impl Dispatch<ZwlrDataControlSourceV1, ()> for RuntimeState {
                     spawn_pipe_writer(&state.writes, fd, text.as_bytes().to_vec());
                 }
                 Some(OwnedSelection::ImagePng(ref png)) if mime_type == IMAGE_PNG_MIME => {
-                    spawn_pipe_writer(&state.writes, fd, png.clone());
+                    spawn_pipe_writer(&state.writes, fd, png.to_vec());
                 }
                 _ => {}
             },
