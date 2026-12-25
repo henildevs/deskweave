@@ -299,8 +299,7 @@ async fn serve(
     }
 
     let server_cfg =
-        match tls::build_server_config(identity.cert_der.clone_key(), identity.key_der.clone_key())
-        {
+        match tls::build_server_config(identity.cert_der.clone(), identity.key_der.clone_key()) {
             Ok(c) => c,
             Err(e) => {
                 error!("failed to build TLS server config: {e}");
@@ -308,8 +307,7 @@ async fn serve(
             }
         };
     let client_cfg =
-        match tls::build_client_config(identity.cert_der.clone_key(), identity.key_der.clone_key())
-        {
+        match tls::build_client_config(identity.cert_der.clone(), identity.key_der.clone_key()) {
             Ok(c) => c,
             Err(e) => {
                 error!("failed to build TLS client config: {e}");
@@ -618,16 +616,6 @@ async fn serve(
     }
     info!("stopped");
     0
-}
-
-trait CertClone {
-    fn clone_key(&self) -> Self;
-}
-
-impl CertClone for rustls::pki_types::CertificateDer<'static> {
-    fn clone_key(&self) -> Self {
-        self.clone().into_owned()
-    }
 }
 
 /// Ctrl+Break, or the console is closed: then Windows waits 5 s for our end.

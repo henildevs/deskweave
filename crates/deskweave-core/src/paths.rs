@@ -67,49 +67,27 @@ pub fn runtime_dir() -> Result<PathBuf, PathError> {
 }
 
 pub fn config_dir() -> Result<PathBuf, PathError> {
-    if let Some(dir) = non_empty_env("DESKWEAVE_CONFIG_DIR") {
-        return Ok(dir);
-    }
-
-    #[cfg(target_os = "linux")]
-    if let Some(xdg) = non_empty_env("XDG_CONFIG_HOME") {
-        return Ok(xdg.join("deskweave"));
-    }
-
-    #[cfg(target_os = "linux")]
-    if let Some(home) = non_empty_env("HOME") {
-        return Ok(home.join(".config").join("deskweave"));
-    }
-
-    #[cfg(target_os = "macos")]
-    if let Some(home) = non_empty_env("HOME") {
-        return Ok(home
-            .join("Library")
-            .join("Application Support")
-            .join("deskweave"));
-    }
-
-    #[cfg(windows)]
-    if let Some(folder) = local_folder() {
-        return Ok(folder);
-    }
-
-    Err(PathError::NoHome)
+    own_folder("DESKWEAVE_CONFIG_DIR", "XDG_CONFIG_HOME", ".config")
 }
 
 pub fn data_dir() -> Result<PathBuf, PathError> {
-    if let Some(dir) = non_empty_env("DESKWEAVE_DATA_DIR") {
+    own_folder("DESKWEAVE_DATA_DIR", "XDG_DATA_HOME", ".local/share")
+}
+
+/// Only Linux has two of them.
+fn own_folder(ours: &str, _xdg: &str, _in_home: &str) -> Result<PathBuf, PathError> {
+    if let Some(dir) = non_empty_env(ours) {
         return Ok(dir);
     }
 
     #[cfg(target_os = "linux")]
-    if let Some(xdg) = non_empty_env("XDG_DATA_HOME") {
+    if let Some(xdg) = non_empty_env(_xdg) {
         return Ok(xdg.join("deskweave"));
     }
 
     #[cfg(target_os = "linux")]
     if let Some(home) = non_empty_env("HOME") {
-        return Ok(home.join(".local").join("share").join("deskweave"));
+        return Ok(home.join(_in_home).join("deskweave"));
     }
 
     #[cfg(target_os = "macos")]
