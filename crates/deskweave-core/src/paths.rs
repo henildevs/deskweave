@@ -67,49 +67,32 @@ pub fn runtime_dir() -> Result<PathBuf, PathError> {
 }
 
 pub fn config_dir() -> Result<PathBuf, PathError> {
-    if let Some(dir) = non_empty_env("DESKWEAVE_CONFIG_DIR") {
-        return Ok(dir);
-    }
-
-    #[cfg(target_os = "linux")]
-    if let Some(xdg) = non_empty_env("XDG_CONFIG_HOME") {
-        return Ok(xdg.join("deskweave"));
-    }
-
-    #[cfg(target_os = "linux")]
-    if let Some(home) = non_empty_env("HOME") {
-        return Ok(home.join(".config").join("deskweave"));
-    }
-
-    #[cfg(target_os = "macos")]
-    if let Some(home) = non_empty_env("HOME") {
-        return Ok(home
-            .join("Library")
-            .join("Application Support")
-            .join("deskweave"));
-    }
-
-    #[cfg(windows)]
-    if let Some(folder) = local_folder() {
-        return Ok(folder);
-    }
-
-    Err(PathError::NoHome)
+    own_folder("DESKWEAVE_CONFIG_DIR", "XDG_CONFIG_HOME", ".config")
 }
 
 pub fn data_dir() -> Result<PathBuf, PathError> {
-    if let Some(dir) = non_empty_env("DESKWEAVE_DATA_DIR") {
+    own_folder("DESKWEAVE_DATA_DIR", "XDG_DATA_HOME", ".local/share")
+}
+
+/// For the settings or for the data. Linux has a folder for each: that in the variable `xdg`, or else `in_home`.
+/// The other systems have one for both.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(unused_variables, reason = "only Linux tells the two apart")
+)]
+fn own_folder(ours: &str, xdg: &str, in_home: &str) -> Result<PathBuf, PathError> {
+    if let Some(dir) = non_empty_env(ours) {
         return Ok(dir);
     }
 
     #[cfg(target_os = "linux")]
-    if let Some(xdg) = non_empty_env("XDG_DATA_HOME") {
-        return Ok(xdg.join("deskweave"));
+    if let Some(folder) = non_empty_env(xdg) {
+        return Ok(folder.join("deskweave"));
     }
 
     #[cfg(target_os = "linux")]
     if let Some(home) = non_empty_env("HOME") {
-        return Ok(home.join(".local").join("share").join("deskweave"));
+        return Ok(home.join(in_home).join("deskweave"));
     }
 
     #[cfg(target_os = "macos")]
