@@ -358,6 +358,10 @@ stay here then. This was tried on GNOME and sway. KDE goes the same way, but it 
 On KDE and sway, the first key that the other computer sends during such a push can get lost, and one that it
 lets go can stay pressed here until it is pressed again. On GNOME neither happens.
 
+On Windows the pointer also comes home by itself, or stays there, and the app says why: a program that was opened as
+administrator is in front, the computer is locked or asks for permission, somebody uses it through a remote desktop, or it
+goes to sleep. While the menu of the icon is open, the pointer stays, too. Scroll Lock counts as soon as its light is on. A finger or a pen on the screen does nothing over there. A mouse that tells places instead of steps, such as the one of a virtual machine, does not go over the edge.
+
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the
 desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:
 when the first device gets it, and when Weave starts.
