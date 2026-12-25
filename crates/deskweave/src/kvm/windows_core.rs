@@ -4,13 +4,12 @@
 //! decides who gets it. No call into Windows, so that it is tested on Linux, too. The thread that owns the hooks asks
 //! it for each event.
 
-use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut, RangeInclusive};
 use std::time::Instant;
 
 use super::capture::Watch;
 use super::crossing::Held;
-use super::hold_core::{Answer, Did, Hold, Thing};
+use super::hold_core::{Answer, Did, Hold, Thing, Things};
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::windows_keys::{MARK, code_of};
@@ -86,10 +85,10 @@ pub struct Core {
     /// Where the pointer may leave.
     open: Vec<Edge>,
     /// Keys that went down since the hooks are in. The hook does not say whether one is only repeated.
-    down: BTreeSet<Thing>,
+    down: Things,
     /// Keys that are held since before that, by their numbers. Windows has one number for two keys, such as an arrow and
     /// 4 on the number pad, and does not say which one it is. So a key with such a number counts as held until it is let go.
-    from_home: BTreeSet<u32>,
+    from_home: Things,
     /// When the pointer crossed or came home, until the first step after that.
     crossed_at: Option<u32>,
     /// The pointer stands in the middle, also for a moment after driving has ended.
@@ -148,7 +147,10 @@ impl Core {
     pub fn prepare(&mut self, held: impl IntoIterator<Item = u32>) {
         // For Windows, the mode of a Japanese keyboard counts as a key that is always held.
         let is_held = |number: &u32| !MODES.contains(number);
-        self.from_home = held.into_iter().filter(is_held).collect();
+        self.from_home.clear();
+        for number in held.into_iter().filter(is_held) {
+            self.from_home.insert(number);
+        }
         self.down.clear();
         self.hold.prepare();
     }

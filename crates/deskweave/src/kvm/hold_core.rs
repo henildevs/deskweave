@@ -6,7 +6,7 @@
 //! because the daemon is silent. No system is known here. The part of each system says what somebody did and what the
 //! time is: on a Mac `mac_core.rs`, on Windows `windows_core.rs`.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use super::capture::Captured;
@@ -23,6 +23,39 @@ pub const RELEASE_WAIT: Duration = Duration::from_secs(3);
 
 /// A key or a button. The part of the system gives each a number of its own.
 pub type Thing = u32;
+
+/// The few that are held. A list, because a `BTreeSet` of them is some KB of program.
+#[derive(Default)]
+pub struct Things(Vec<Thing>);
+
+impl Things {
+    pub fn contains(&self, it: &Thing) -> bool {
+        self.0.contains(it)
+    }
+
+    /// Whether it was not there.
+    pub fn insert(&mut self, it: Thing) -> bool {
+        let is_new = !self.contains(&it);
+        if is_new {
+            self.0.push(it);
+        }
+        is_new
+    }
+
+    /// Whether it was there.
+    pub fn remove(&mut self, it: &Thing) -> bool {
+        let place = self.0.iter().position(|one| one == it);
+        place.map(|place| self.0.swap_remove(place)).is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 /// What somebody did. Without `Debug`: a key must not get into the log by accident.
 pub enum Did {
@@ -63,7 +96,7 @@ pub struct Hold {
     state: State,
     /// Pressed while driving. Only the other computer knows of the press, so nobody here may see the
     /// release. With all others it is the other way round.
-    pressed: BTreeSet<Thing>,
+    pressed: Things,
     /// For the daemon, each with the time since when it waits.
     pub queue: VecDeque<(Instant, Captured)>,
     /// Edges where the pointer was with the last motion at home.
@@ -76,7 +109,7 @@ impl Default for Hold {
     fn default() -> Self {
         Self {
             state: State::Free,
-            pressed: BTreeSet::new(),
+            pressed: Things::default(),
             queue: VecDeque::new(),
             touched: Vec::new(),
             left: (Edge::Left, 0.5),

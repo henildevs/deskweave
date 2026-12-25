@@ -731,6 +731,38 @@ fn driving_and_being_driven_take_turns() {
     assert_eq!(daemon.stop().code(), Some(0));
 }
 
+/// It can find the window of the thread, and send it what the daemon does.
+#[test]
+fn another_program_cannot_begin_for_the_daemon() {
+    let Some(_guard) = on_windows("windows_drives_begin") else {
+        return;
+    };
+    let mut daemon = start();
+    let _plain = Plain::new();
+    let there = There::new(&daemon);
+    let class = wide("deskweaved input");
+    let begins = || {
+        // SAFETY: the name ends with a zero, and the rest are numbers.
+        unsafe {
+            let window = FindWindowExW(HWND_MESSAGE, null_mut(), class.as_ptr(), null());
+            assert!(!window.is_null() && PostMessageW(window, WM_APP + 1, 0, 0) != 0);
+        }
+        sleep(ms(300));
+    };
+    there.enter();
+    there.gives_back(0.5);
+    put_pointer(500, 300);
+    begins();
+    assert_eq!(pointer(), (500, 300));
+    there.enter();
+    begins();
+    tap(0x1E);
+    assert_eq!(there.takes(), ["key 30 down", "key 30 up"]);
+    there.gives_back(0.5);
+    is_free();
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
 /// 8000 steps a second at home, as the fastest mice have them, and then none.
 #[test]
 fn a_fast_mouse_costs_little() {

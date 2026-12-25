@@ -424,9 +424,11 @@ impl Ear for Here {
     fn posted(&self, window: HWND, message: u32, place: (WPARAM, LPARAM)) {
         match message {
             BEGIN => {
-                let result = self.begin(window);
-                let waits = self.shared.begins().take();
-                if waits.is_some_and(|tell| tell.send(result).is_ok()) {
+                // Any program can send this one, too: only if the daemon waits for it.
+                let Some(tell) = self.shared.begins().take() else {
+                    return;
+                };
+                if tell.send(self.begin(window)).is_ok() {
                     return;
                 }
                 // Nobody waits any more.
