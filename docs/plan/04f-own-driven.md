@@ -71,7 +71,7 @@ what it gets. Containers here for sway and labwc; machines of GitHub for GNOME S
 | Enter at the right edge, a quarter down: sway 1.9, 1.12, labwc 0.20, GNOME 46, 48, 50, 51, KDE 6.8 | not moved (labwc not tried) | at 1279, 180, everywhere |
 | Motion, buttons, both wheels, Shift, Caps Lock, right Alt | right | the same |
 | **Desktop stopped 3 to 9 s, 30,000 moves, S pressed and let go, D pressed and let go** (sway, GNOME 46 and 50, KDE) | **S stays pressed, D is lost**, "ready" | all of it arrives, and the pointer ends at the right place |
-| Half a step of the wheel, twice | nothing on GNOME and sway; right on KDE | right on GNOME and KDE; on sway one step at the second |
+| Half a step of the wheel, twice | nothing on GNOME and sway; right on KDE | right on GNOME, KDE and sway |
 | Permission of the library, then our code (GNOME 46, 48, 50, 51, KDE 6.8) | | **no question**, ready after 10 to 17 ms |
 | Next starts with our own token | | no question |
 | GNOME locks (46, 48, 50, 51) | noticed after 2.8 s | after 0.2 to 1.5 ms; f and the button are let go |
@@ -162,6 +162,11 @@ Each is a pull request of its own, and useful alone. Lines without tests.
    - A sentence for each case in the app, plain, no raw text of a program.
 3. **sway and the like (about 520), then `input-emulation` goes.** `kvm/virtual_input.rs`. `wayland-protocols-wlr` and `-misc` become our own dependencies; both are in the
    tree. `op_to_event` goes, `tests/deps.rs` forbids the library. `docs/architecture.md` is put right.
+   - Both ways share the queue and the waiting for a desktop that hangs (`Reader` in `kvm/late.rs`): what each has of its own is only how it writes one input.
+   - The parts of a fine wheel go out as those of a touchpad (`axis_source` continuous), a whole click as a click: the protocol knows no parts of a click.
+   - No question comes on these desktops, so `be-controlled` is the only gate. Without that right Weave does not connect to the desktop for this at all.
+   - Tried: sway 1.9, 1.10, 1.11 and 1.12 with all tests; labwc 0.7 and 0.20 with all but the one with two screens, which gives orders to sway.
+   - When the desktop ends, Weave notices at once and says so. It does not come back by itself: the next desktop starts a new session, and Weave with it.
 
 ### Tried with a real lock screen (step 2)
 
@@ -192,7 +197,7 @@ The size of the program after each step:
 | Before | 5,478,216 |
 | Step 1 | 5,330,976 (-147 KB; the repairs after the review add 3 KB) |
 | Step 2 | 5,334,808 (+19 KB; step 1 was 5,315,464 by then, with what others had changed) |
-| Step 3 | about 5,270,000 |
+| Step 3 | 5,293,512 (-41 KB; one package less) |
 
 Our own type for events in place of `input_event` is **not** a step here: as long as `input-capture` stays, it comes along anyway.
 
@@ -246,8 +251,8 @@ Whether the licence changes is the owner's decision, and not part of this.
 | 1 | Thousands of packets at once are done in few turns, so they do not stay in memory | unit | one packet for each turn |
 | 1 | **GNOME 46**: a way in and back (is there), and now the place, a key, a second start without a question | `scripts/gnome-desktop-test.py` | token not saved |
 | 1, 2 | GNOME 48, 50, 51 and KDE 6.8 | by hand on a branch `try/`. KDE belongs into CI with 04g | |
-| 3 | Keymaps: names, numbers, Caps as Control, German with right Alt, no Shift, cut off, 0 bytes, one key, two layouts | unit, two small files as samples | reading only names; the part before the first `[` |
-| 3 | sway 1.9 with a client that watches: place, keys with Shift, wheel; stopped for 3 s; killed; **a second virtual keyboard sends a keymap with one key, then we type "a"**; a held button and the switch, or the service, turned off | `tests/kvm.rs`, job of today | no `modifiers` after Shift; no `sync` at the end |
+| 3 | Keymaps: names, numbers, Caps as Control, German with right Alt, no Shift, cut off, 0 bytes, one key, two layouts | unit | reading only names; the part before the first `[` |
+| 3 | sway with a client that watches: place, also on a second screen with a scaling of 1.5, keys with Shift, Caps Lock, wheel; stopped for a moment and for more than 5 s; killed; **a second virtual keyboard sends a keymap with one key, then we type**; a German one while Shift is held; a held button and the switch, or the service, turned off | `tests/kvm/sway.rs`, job of today | no `modifiers` after Shift; no `sync` at the end |
 
 **By hand, with the app only:** control a GNOME computer that had an older Weave: no question comes. Type with a held Shift, scroll,
 drag a window. Lock it, unlock it, cross again (step 2). Change the layout in the top bar and type y and z. **Restart the computer**, and cross again: no question. KDE had errors there
@@ -257,7 +262,8 @@ drag a window. Lock it, unlock it, cross again (step 2). Change the layout in th
 
 - KDE only on Plasma 6.8.4. 6.3 (Debian 13) and 6.6 (Ubuntu 26.04) refused both programs in this harness, with the library as well, so nothing is known about them.
   A change of the layout did not reach KWin there either.
-- Hyprland, niri, Wayfire, COSMIC and more than one screen were not tried. Regions of two screens are only in the pretended portal.
+- Hyprland, niri, Wayfire and COSMIC were not tried. On sway two screens were tried; on GNOME and KDE they are only in the pretended portal.
+- On sway and the like the number keys at the right of a keyboard are arrows until Num Lock is pressed on the other computer: these protocols do not tell whether it is on.
 - A real lock screen on a real computer, with a password and a login manager. If the token is not good any more, the crossing makes the desktop ask: nobody can know that before.
 - After a lock, the control of *other* computers from this one starts again only when this one was controlled, or the switch is used. That is 04e's part.
 - After 3 s of a stopped GNOME or KDE and 30,000 moves the service kept about 30 MB, with the library as well. **Found:** the link reads thousands of packets in one turn, and only one was done in

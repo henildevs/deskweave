@@ -403,7 +403,7 @@ impl KvmManager {
             let pressed = false;
             // Not `apply_now`, which may end the capture, too. If it fails, the next input tells.
             let op = InjectOp::Button { code, pressed };
-            if let Err(e) = self.backend.apply(op).await {
+            if let Err(e) = self.backend.apply(op) {
                 debug!("kvm: the button is not let go: {e}");
             }
         }
@@ -431,7 +431,7 @@ impl KvmManager {
         }
         for op in std::mem::take(&mut self.sending.waiting) {
             // As in `give_release`.
-            if let Err(e) = self.backend.apply(op).await {
+            if let Err(e) = self.backend.apply(op) {
                 debug!("kvm: what waited gets lost: {e}");
                 return;
             }
@@ -1097,7 +1097,7 @@ impl KvmManager {
         }
     }
 
-    async fn stop_driven(&mut self, reason: &Reason) {
+    pub(super) async fn stop_driven(&mut self, reason: &Reason) {
         if let Some(driven) = &self.sending.driven {
             let device = driven.device.clone();
             if reason.why.is_none() {
@@ -1344,6 +1344,7 @@ mod tests {
                 at: Instant::now(),
                 device_id: device_id.clone(),
                 packet: ping,
+                room: None,
             });
             driven.changed().await.expect("open");
             assert!(*driven.borrow_and_update());
@@ -1383,7 +1384,8 @@ mod tests {
                     .send(KvmEvent::IncomingPacket {
                         device_id,
                         packet,
-                        at: Instant::now()
+                        at: Instant::now(),
+                        room: None,
                     })
                     .is_ok()
             );

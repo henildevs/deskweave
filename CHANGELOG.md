@@ -4,12 +4,19 @@
 
 - On a Mac, a W stands in the menu bar. What is below it says how things are, and its menu can bring the pointer back, turn everything off for
   now, open Weave and quit. You can turn it off in the settings; then it needs no memory.
-- When you control a Linux computer with GNOME or KDE, your pointer comes in at the edge, at the height where it left the other computer, also with
+- When you control a Linux computer with GNOME, KDE, sway or a similar desktop, your pointer comes in at the edge, at the height where it left the other computer, also with
   several screens. Before, it appeared where it was last.
 - When the desktop of such a computer hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
 - A computer that is controlled no longer keeps up to 30 MB of memory after a lot of quick mouse movement.
 - After you have locked and unlocked a computer with GNOME, you can control it again right away. Before, you had to turn it off and on again in
   Weave on that computer. The same when a part of GNOME or KDE has restarted.
+- When a program on a Windows computer makes every step of the mouse very slow while another computer controls it, the pointer goes back as soon
+  as something waited there for 5 seconds. Before, old input could go on arriving for a long time.
+- However much a computer that controls this one sends at once, what waits here has a limit now. Before, Weave could take several hundred
+  megabytes of memory.
+- On sway and similar desktops, a computer without a keyboard of its own can be controlled, too. When you set another keyboard layout there, what
+  you type from the other computer follows. If several are set and you switch between them, the first one is used, as before. Caps Lock is as on the
+  computer where you type.
 
 ## 0.2.0
 

@@ -125,9 +125,13 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   identity within 1 s of the TLS handshake. Each is at most 8192 bytes.
 - From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
   Everything else is dropped and logged at `debug`; the first such packet of a link is answered with
-  `pair: false`.
+  `pair: false`. A line of more than 8192 bytes is dropped before it is read as JSON, with the same answer.
 - For each link at most 4 MiB wait to be written, four of the largest packets there can be. If more waits, or for
   60 s there was no room for more, the link is lost (`MAX_WAITING`, `WRITE_WAIT`).
+- For each link at most 64 KiB of packets for the mouse and the keyboard wait until they are done, counted as they came (`MAX_UNDONE`).
+  Then this link is not read until there is room, and TCP lets the other side wait. This drops nothing, the other links go on, and what
+  we send on this one goes out. A single packet that is longer than that is dropped: an honest one has at most about 44 KB.
+  Steps of the mouse over UDP (4.5) have neither this limit nor an age: what the system kept of them is done, however late.
 - At most four copied pictures are offered at a time. A fifth device waits for a place, unless something newer is copied.
 - From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
 
@@ -323,7 +327,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `rustls`, `x509-cert` | Public key from what rustls checks the signature with, subject CN with `x509-cert`; for pinning and the verification code |
-| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; on GNOME 46 and 48 to 50 our own capture, and on GNOME and KDE our own emulation, with `zbus` and `reis` (plans 04e, 04f); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
+| Input capture and emulation | `input-capture` from Lan Mouse (GPL-3.0-or-later) on Wayland, but on GNOME 46 and 48 to 50 our own; our own emulation everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS. On Windows the calls of the system on a second thread, and `png` for bitmaps (plan 19) | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | The version that `input-capture` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). On a Mac `NSStatusItem` in a program of its own, because AppKit alone needs more memory than the daemon (plan 18b). |
@@ -404,26 +408,33 @@ holds changed copies of other people's packages, each with its licence and the r
 
   | | What was typed meanwhile | What was held |
   |---|---|---|
-  | GNOME, KDE (plan 04f) | under 5 s: all of it arrives later, in order. After 5 s the pointer goes back to the other computer, and what was typed since the start may be lost | is let go when the desktop goes on |
+  | GNOME, KDE, sway and the like (plan 04f) | under 5 s: all of it arrives later, in order. After 5 s the pointer goes back to the other computer, and what was typed since the start may be lost | is let go when the desktop goes on |
+  | Windows, a program that listens to the mouse or the keyboard and is slow or hangs | under 5 s: all of it arrives later, in order. What waited 5 s here, from when Weave read it, is lost with all behind it, and the pointer goes back to the other computer | is let go then |
   | X11 | Weave waits with it, and all of it arrives later | is let go then |
-  | sway and the like | the first keys arrive, the next are lost | can stay pressed until the key is pressed again (plan 04f, step 3) |
 - **After a lock of GNOME** a computer can be controlled again from the next crossing on (`kvm/again.rs`, plan 04f, step 2). The desktop does not say why it ended the control, so Weave asks it for
   0.7 s whether the screen is locked. If it is not, somebody stopped it, and it stays off until `be-controlled` is allowed again or Weave starts again; the same where nobody can tell, and if the
   part of the desktop behind the portal crashes. Then GNOME also asks again whether Weave may capture the input, after each lock, until the capture has a saved permission, too (plan 04e, part 3).
   Two limits: who stops the control and locks the screen within 0.7 s after that gets it back after the unlock, because both ends look the same. And who comes over the edge in the first moment after
   a lock (0.3 s at most), before Weave knows of it, gets the pointer back only after 1 s.
   KDE does not end the control at a lock: what comes then goes to its lock screen, as from a real keyboard.
+- **sway, labwc, Hyprland and the like ask nobody** (`kvm/virtual_input.rs`, plan 04f, step 3): each program of the user may move the pointer and type there, and so may Weave.
+  So the right `be-controlled` is the only gate. A new device does not have it: until somebody gives it on this computer, Weave does not even connect to the desktop for this, and nothing that such
+  a device sends moves or types anything. When it is taken away, all that is held is let go. A desktop without `zwlr_virtual_pointer_manager_v1` and `zwp_virtual_keyboard_manager_v1`, and without a
+  portal for it, cannot be controlled, and the app says that ("Not possible on this desktop").
+  What is typed goes to a lock screen, too, as from a real keyboard. Another keymap is followed, but of several layouts in one keymap the first one is used: these protocols do not tell which one is on. On a Japanese keyboard, where Caps Lock is Shift and that key, it cannot be switched from the other computer. Nor do they tell Num Lock:
+  until it is pressed on the other computer, the keypad sends arrows. If Weave is killed (`SIGKILL`) with a mouse button held, the button can stay pressed.
+  The same if the right is taken away while the desktop stands still for longer than 2 s; what its socket has already still arrives if it goes on sooner. When the desktop ends, the app
+  says so, and it stays off until `be-controlled` is allowed again or Weave starts.
 - **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that
   use its portal; 48, 50 and 51 do not have it (plan 04f). Changing between the layouts that are there is safe.
 - **Driving another computer (plan 04b):**
   - On Wayland the pointer comes back 1 pixel inside the edge, where it left, and not where it
-    returned. On sway and the like, a computer that is driven does not move its pointer to the place where it
-    came in either (plan 04f, step 3).
+    returned.
   - On Wayland, keys that are held when control returns go to the program in front, because input
     cannot be held back after the capture ends.
   - Caps Lock becomes the same at a crossing only where the system tells and takes it: a computer with X11 or a Mac
-    tells it, one with X11 or Windows follows. A driven Mac follows for what is typed from there; its own light stays
-    as it is. With Wayland nobody does.
+    tells it, one with X11, Windows, or sway and the like follows. A driven Mac follows for what is typed from there; its own light stays
+    as it is. GNOME and KDE on Wayland do not.
   - On Wayland, a driven computer sees its own mouse only at an edge, and its keyboard not at all. Using
     them does not take control back, as it does on X11; a push against an edge that leads to a computer does
     (`docs/plan/04b-kvm-capture-linux.md`, "A hand at a driven computer"). The desktop does not say whose

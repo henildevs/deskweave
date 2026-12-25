@@ -285,7 +285,7 @@ The window of `windows` is a real one, because a "message-only" window gets no b
 | Which place hits a pixel? | the middle of the pixel, `(2 * pixel + 1) * 32768 / width`: all right at 13 sizes of the screen from 640 by 480 to 1920 by 1080. Without the middle, almost all were one too low |
 | Another desktop is shown, as by the lock | `SendInput` takes nothing (error 5), `GetCursorPos` fails, and Windows lets go of all keys and buttons itself: after coming back, nothing is down |
 | A program blocks input | see above |
-| The hook of another program hangs | each step takes 300 ms, of our steps as of those of the real mouse, and Windows did not throw that hook out in 14 steps. It probably does after about 16, or 5 s: not measured. So a step that took more than 100 ms is the last one of its packet; only what lets something go still follows, and the move right before a button goes up |
+| The hook of another program hangs | each step takes 300 ms, of our steps as of those of the real mouse, and Windows throws that hook out after 17 of them, about 5 s (measured on Windows Server 2025). One that takes 250 ms for each step stays for ever. So a step that took more than 100 ms is the last one of its packet; only what lets something go still follows, and the move right before a button goes up. What waited for more than 5 s is not done any more: the pointer goes home, as on GNOME and KDE |
 | Does it count as use of the computer? | yes, `GetLastInputInfo` starts at 0 again, so nothing more is needed to keep the screen on |
 | Print Screen | programs hear only that it is let go. After it another window was in front, probably that for screenshots |
 

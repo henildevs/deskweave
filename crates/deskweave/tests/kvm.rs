@@ -8,6 +8,9 @@
 #[path = "kvm/windows.rs"]
 mod by_windows;
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "kvm/sway.rs"]
+mod on_sway;
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -35,14 +38,6 @@ fn kvm_mode() -> Option<String> {
         Some(v) if matches!(v.as_str(), "x11" | "wayland" | "macos" | "windows") => Some(v),
         _ => None,
     }
-}
-
-fn require_mode(test_name: &str) -> Option<String> {
-    let mode = kvm_mode();
-    if mode.is_none() {
-        println!("{test_name}: skipped (set DESKWEAVE_TEST_KVM=x11|wayland|macos|windows)");
-    }
-    mode
 }
 
 fn require_specific(test_name: &str, expected: &str) -> bool {
@@ -247,20 +242,21 @@ impl PairedPeer {
 
     /// The next one that is about the mouse: the colour can come at any time.
     fn read_packet(&mut self) -> Packet {
+        self.read_packet_within(Duration::from_secs(2))
+    }
+
+    fn read_packet_within(&mut self, limit: Duration) -> Packet {
         let mut line = Vec::new();
         self.rt.block_on(async {
-            let n = tokio::time::timeout(
-                Duration::from_secs(2),
-                self.reader.read_until(b'\n', &mut line),
-            )
-            .await
-            .expect("timeout reading packet")
-            .expect("read packet");
+            let n = tokio::time::timeout(limit, self.reader.read_until(b'\n', &mut line))
+                .await
+                .expect("timeout reading packet")
+                .expect("read packet");
             assert!(n > 0, "unexpected EOF from daemon");
         });
         let packet = packet::decode(&line).expect("decode packet");
         if packet.packet_type == packet::TYPE_COLOUR {
-            return self.read_packet();
+            return self.read_packet_within(limit);
         }
         packet
     }
@@ -854,6 +850,51 @@ fn kvm_x11_stopping_the_daemon_releases_held_keys() {
     wait_until("KEY_A is released by stopping", || !x11_key_pressed(30));
 }
 
+/// The wheel is turned far, and faster than the display can follow.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_the_wheel_does_not_fill_the_memory() {
+    if !require_specific("kvm_x11_much_wheel", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let daemon = start_daemon();
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "6123456789abcdef0123456789abcdef");
+    peer.enter_and_get_lane_port(1, "left", 0.5);
+    let path = format!("/proc/{}/status", daemon.pid().expect("pid"));
+    let memory = |name| {
+        let status = std::fs::read_to_string(&path).expect("status");
+        let line = status.lines().find_map(|l| l.strip_prefix(name));
+        let number = line.and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok());
+        number.expect("a number")
+    };
+    let before = memory("VmRSS:");
+    let mut all = Vec::new();
+    for i in 1..=5_000 {
+        // The mouse goes on a little, too, so that the end can be seen.
+        let turn = |n| {
+            json!({"seq": 4 * i + n - 4, "moveSeq": i, "fence": [f64::from(i) / 10.0, 0],
+                "scroll": {"axis": "vertical", "v120": 1200}})
+        };
+        let body = json!({"route": 1, "events": [turn(1), turn(2), turn(3), turn(4)]});
+        let Value::Object(body) = body else {
+            unreachable!()
+        };
+        all.extend(packet::encode(&Packet::new(packet::TYPE_KVM_EVENTS, body)));
+    }
+    peer.rt.block_on(async {
+        peer.writer.write_all(&all).await.expect("events");
+        peer.writer.flush().await.expect("flush");
+    });
+    // From the middle of the left edge.
+    let (_w, h) = x11_screen_size();
+    x11_wait_mouse_near((501, h / 2), 5);
+    // The most that it ever was. Some MB of it are not the queue: the library for X11 keeps a list while the display is slow.
+    let more = memory("VmHWM:").saturating_sub(before);
+    // Each packet takes 7 KB: 35 MB, if all of them wait.
+    assert!(more < 20_000, "{more} KB more");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn kvm_x11_enter_is_answered_on_the_link_it_came_from() {
@@ -1133,130 +1174,6 @@ fn kvm_lane_security_and_tls_fallback() {
     leave.insert("route".to_owned(), json!(3));
     peer.send_packet(&Packet::new(packet::TYPE_KVM_LEAVE, leave));
     wait_until("KEY_A released on leave", || !x11_key_pressed(30));
-
-    let _ = daemon.stop();
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn kvm_wayland_wlroots_starts_cleanly_and_stays_single_threaded() {
-    if require_mode("kvm_wayland_wlroots_starts_cleanly_and_stays_single_threaded").as_deref()
-        != Some("wayland")
-    {
-        return;
-    }
-    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let seats_out = Command::new("swaymsg")
-        .args(["-t", "get_seats"])
-        .output()
-        .expect("run swaymsg");
-    assert!(
-        seats_out.status.success(),
-        "swaymsg failed: {}",
-        String::from_utf8_lossy(&seats_out.stderr)
-    );
-    let seats: Vec<Value> = serde_json::from_slice(&seats_out.stdout).expect("parse swaymsg seats");
-    // wl_seat::Capability::Keyboard bit is 0x2 in wl_seat/swaymsg capabilities.
-    let seat_has_keyboard = seats
-        .iter()
-        .any(|s| s["capabilities"].as_u64().is_some_and(|c| c & 0x2 != 0));
-
-    let mut daemon = DaemonGuard::start(DaemonOptions::default());
-    let mut peer = PairedPeer::connect_and_pair(&daemon, "3123456789abcdef0123456789abcdef");
-    let started = Instant::now();
-    daemon.choose("allow", &peer.id, &["be-controlled"]);
-    let elapsed = started.elapsed();
-    let status = get_kvm_status(&daemon);
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "allow took too long ({elapsed:?}): {status}"
-    );
-    assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
-
-    if !seat_has_keyboard {
-        assert_eq!(
-            status["backend"], "none",
-            "expected backend none on keyboardless headless sway seat: {status}"
-        );
-        let reason = status["reason"].as_str().unwrap_or("");
-        assert!(
-            reason.contains("no keyboard capability"),
-            "expected keyboardless-seat reason, got: {status}"
-        );
-        assert_eq!(status["why"], "not_possible");
-        assert_eq!(status["lanePort"], 0);
-        let cli_status = daemon.run_cli(&["status", "--json"]);
-        assert!(
-            cli_status.status.success(),
-            "daemon stopped answering status: {}",
-            String::from_utf8_lossy(&cli_status.stderr)
-        );
-        assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
-        let _ = daemon.stop();
-        return;
-    }
-
-    assert_eq!(
-        status["backend"], "wlroots",
-        "expected wlroots backend on sway seat with keyboard: {status}"
-    );
-
-    peer.connect_again(&daemon);
-    let lane_port = peer.enter_and_get_lane_port(1, "left", 0.5);
-    assert!(lane_port > 0);
-    peer.send_lane(
-        lane_port,
-        &LaneBody::Move {
-            route: 1,
-            move_seq: 1,
-            event_seq: 0,
-            dx: 10.0,
-            dy: 5.0,
-        },
-    );
-    peer.send_lane(
-        lane_port,
-        &LaneBody::Events {
-            route: 1,
-            events: vec![
-                InputEvent {
-                    seq: 1,
-                    fence_move: 1,
-                    fence_dx: 10.0,
-                    fence_dy: 5.0,
-                    kind: EventKind::Key {
-                        code: 30,
-                        pressed: true,
-                    },
-                },
-                InputEvent {
-                    seq: 2,
-                    fence_move: 1,
-                    fence_dx: 10.0,
-                    fence_dy: 5.0,
-                    kind: EventKind::Key {
-                        code: 30,
-                        pressed: false,
-                    },
-                },
-            ],
-        },
-    );
-    let mut leave = Map::new();
-    leave.insert("route".to_owned(), json!(1));
-    peer.send_packet(&Packet::new(packet::TYPE_KVM_LEAVE, leave));
-    std::thread::sleep(Duration::from_millis(50));
-
-    let out = Command::new("swaymsg")
-        .args(["-t", "get_seats"])
-        .output()
-        .expect("run swaymsg");
-    assert!(
-        out.status.success(),
-        "swaymsg failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
 
     let _ = daemon.stop();
 }
