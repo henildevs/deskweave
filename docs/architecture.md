@@ -118,8 +118,8 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
   Everything else is dropped and logged at `debug`; the first such packet of a link is answered with
   `pair: false`.
-- For each link at most 4 MiB wait to be written, four of the largest packets there can be. If more waits, or the device
-  takes nothing at all for 60 s although something waits, the link is lost (`MAX_WAITING`, `WRITE_WAIT`).
+- For each link at most 4 MiB wait to be written, four of the largest packets there can be. If more waits, or for
+  60 s there was no room for more, the link is lost (`MAX_WAITING`, `WRITE_WAIT`).
 - At most four copied pictures are offered at a time. A fifth device waits for a place, unless something newer is copied.
 - From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
 
@@ -277,9 +277,9 @@ in says so. Where something is changed but could not be saved, the answer has a 
 | `devices` | | `devices`, all that are paired or connected (`device_json` in `devices.rs`), and `paused` |
 | `connect` | `address`, with the port | calls it: `connected`, `id` |
 | `refresh` | | looks for devices: `announced`, to how many addresses |
-| `pair` | `id`, [`confirm`] | asks the device to pair: `pair_state`, `verification` |
-| `accept`, `reject`, `unpair` | `id` | `pair_state` |
-| `ping` | `id` | `sent` |
+| `pair` | `id`, [`confirm`], [`code`] | asks the device to pair: `pair_state`, `verification` |
+| `accept`, `reject`, `unpair` | `id`, [`code`] | `pair_state`. With the `code` that the user saw, a yes cannot count for another request that came meanwhile |
+| `ping` | `id`, [`code`] | `sent` |
 | `device` | `id`, [`label`], [`colour`] | how the user calls it, and its colour here: the device |
 | `allow`, `deny` | `id`, `features`: a list of words | what this device may use: the device, and `notThere`, what it does not allow itself yet |
 | `features` | | all features, and which device may use them (`list` in `features.rs`) |
