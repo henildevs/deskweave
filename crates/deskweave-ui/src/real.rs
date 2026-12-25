@@ -5,6 +5,8 @@
 //! It needs `Xvfb`, and the daemon that was built before: `DESKWEAVED=/path/to/deskweaved`.
 use super::*;
 use crate::by_hand::*;
+use crate::dropping::LOOK;
+use deskweave_ui::Drag;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
