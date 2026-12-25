@@ -234,8 +234,11 @@ impl RemoteDesktop {
         let start = call(portal, PATH, REMOTE, "Start", &(session, "", options));
         ask(bus, &start, CALL).await?;
         let mut started = answer(bus, portal, "/start", None).await?;
-        if let Some(new) = take::<String>(&mut started, "restore_token") {
-            token.save(&new, saved.is_some_and(|(_, is_old)| is_old));
+        match take::<String>(&mut started, "restore_token") {
+            Some(new) => token.save(&new, saved.is_some_and(|(_, is_old)| is_old)),
+            // The one that it was given is used up. With it the next start would ask, by itself.
+            None if saved.is_some() => token.save("", false),
+            None => {}
         }
         Ok(())
     }
@@ -518,8 +521,13 @@ pub(super) mod tests {
         /// What it says when it is to start, and after how long. 0 is yes.
         pub code: u32,
         pub slow: Duration,
-        /// Whether it is locked, if it says so.
+        /// It does not start as long as this is set.
+        pub waits: bool,
+        /// Whether it is locked, if it says so. The lock can come when it is asked for this time.
         pub locked: Option<bool>,
+        pub locks_at: usize,
+        /// Else it is GNOME. Each has a name of its own for that question.
+        pub is_kde: bool,
         /// The token that it was given, and the one that it gives.
         pub came: Option<String>,
         pub gives: Option<&'static str>,
@@ -648,7 +656,23 @@ pub(super) mod tests {
                 "GetActive" => {
                     let flags = header.primary().flags();
                     assert!(flags.contains(Flags::NoAutoStart), "it may start a program");
-                    match self.world.borrow().locked {
+                    let mut world = self.world.borrow_mut();
+                    if world.asked.iter().filter(|a| **a == name).count() == world.locks_at {
+                        world.locked = Some(true);
+                    }
+                    let kde = "org.freedesktop.ScreenSaver";
+                    let (to, path, interface) = match world.is_kde {
+                        true => (kde, "/org/freedesktop/ScreenSaver", kde),
+                        false => (
+                            "org.gnome.Shell",
+                            "/org/gnome/ScreenSaver",
+                            "org.gnome.ScreenSaver",
+                        ),
+                    };
+                    let is_known = header.destination().is_some_and(|n| n == to)
+                        && header.path().is_some_and(|n| n == path)
+                        && header.interface().is_some_and(|n| n == interface);
+                    match world.locked.filter(|_| is_known) {
                         Some(locked) => reply(&|m| m.build(&locked)),
                         None => {
                             let unknown = "org.freedesktop.DBus.Error.ServiceUnknown";
@@ -698,6 +722,9 @@ pub(super) mod tests {
                 if path == "start" {
                     let slow = self.world.borrow().slow;
                     tokio::time::sleep(slow).await;
+                    while self.world.borrow().waits {
+                        tokio::time::sleep(ms(1)).await;
+                    }
                 }
                 let name = ("org.freedesktop.portal.Request", "Response");
                 let path = format!("{REQUEST}{path}");
@@ -938,13 +965,22 @@ pub(super) mod tests {
             std::fs::write(old, "old").expect("write");
             let (_, remote) = open(&token, false, |w| w.gives = None).await;
             remote.expect("it opens");
-            assert!(old.exists() && !token.ours.exists());
+            // What it was given is used up, and the old one stays where it is.
+            assert!(old.exists() && !token.is_saved());
+            std::fs::remove_file(&token.ours).expect("it is empty");
             // A folder where the new file is written first.
             std::fs::create_dir_all(dir.path().join("ours/token.tmp")).expect("folder");
             let (desk, remote) = open(&token, false, |_| ()).await;
             remote.expect("it opens");
             assert_eq!(desk.world.borrow().came.as_deref(), Some("old"));
             assert!(old.exists() && !token.ours.exists());
+            // One of ours, and then none any more: with it the next start would ask by itself.
+            std::fs::remove_dir(dir.path().join("ours/token.tmp")).expect("remove");
+            std::fs::write(&token.ours, "ours").expect("write");
+            let (desk, remote) = open(&token, false, |w| w.gives = None).await;
+            remote.expect("it opens");
+            assert_eq!(desk.world.borrow().came.as_deref(), Some("ours"));
+            assert!(!token.is_saved());
         });
     }
 

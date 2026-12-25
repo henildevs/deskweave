@@ -551,11 +551,19 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "stopped_here" => (
             "It was stopped on this computer",
-            "By hand, or by the desktop itself. Nobody can control this computer until you turn it on again here.",
+            concat!(
+                "By hand, or by the desktop itself. Nobody can control this computer until you turn it on again here, or until ",
+                name!(),
+                " starts again."
+            ),
         ),
         "desktop_ended" => (
             "Your desktop ended it",
-            "The screen may have been locked, or somebody stopped it. Turn it on again here to go on.",
+            concat!(
+                "The screen may have been locked, or somebody stopped it. It stays off until you turn it on again here, or until ",
+                name!(),
+                " starts again."
+            ),
         ),
         // Why a computer with Windows gives the pointer back.
         "raised" => (

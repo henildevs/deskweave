@@ -152,11 +152,13 @@ Each is a pull request of its own, and useful alone. Lines without tests.
    Helpers of `edge_portal.rs` are shared. `input-emulation` stays for sway only, without its portal half.
 2. **Comes back by itself (about 350).** The next crossing opens it again: after a lock, after a refusal while locked (the service started on a locked screen), and after the portal has gone. Only
    "ended, and not locked" stays off: somebody stopped it by hand.
-   - `kvm/again.rs`. The crossing starts the opening in the background, as the switch does (`start_receiving`), but straight through the portal, after a look whether it is locked. It is never cancelled: a token is good for one `Start`. The `enter` is kept for 500 ms at most, then comes `return`.
+   - `kvm/again.rs`. The crossing starts the opening in the background, as the switch does (`start_receiving`), but straight through the portal, after a look whether it is locked. It is never cancelled: a token is good for one `Start`. The `enter` is kept for 500 ms at most, then comes `return`; if it is still opening then, the app says that the desktop may be asking.
      Nothing waits inside `handle_packet`. Only with a saved token, so that no question ever comes up by itself.
-   - Whether it is locked, asked for 2 s at most after the end, as GNOME says it only a moment later: `GetActive` of `org.gnome.Shell`, then of `org.freedesktop.ScreenSaver` (KDE).
+   - Whether it is locked, asked for 0.7 s after the end, as GNOME says it only a moment later: `GetActive` of `org.gnome.Shell`, elsewhere of `org.freedesktop.ScreenSaver` (KDE). Not longer: a stop by hand, and then a lock in that time, counts as a lock.
+     The end itself tells no difference: the same `Closed`, without a reason (seen on GNOME 46, 50 and 51 on the bus; "locked" came 0.3 s after it). At a lock the capture of GNOME ends in the same
+     moment, at a stop by hand it does not; but there is one only while this computer may control another one. So the clock stays.
      Not logind: the two that were tried both answer, and its "no" says nothing where a desktop does not tell it. See "Tried with a real lock screen".
-   - It is opened only if the desktop says that it is **not** locked: so nothing reaches a lock screen that did not before. Where nobody can tell, it stays off, and the app says so.
+   - It is opened only if the desktop says that it is **not** locked: so nothing reaches a lock screen that did not before. Where nobody can tell, it stays off, and the app says so. Off means: until `be-controlled` itself is allowed again, or goes from off to on. Another setting does not open it.
    - A sentence for each case in the app, plain, no raw text of a program.
 3. **sway and the like (about 520), then `input-emulation` goes.** `kvm/virtual_input.rs`. `wayland-protocols-wlr` and `-misc` become our own dependencies; both are in the
    tree. `op_to_event` goes, `tests/deps.rs` forbids the library. `docs/architecture.md` is put right.
@@ -189,7 +191,7 @@ The size of the program after each step:
 |---|---|
 | Before | 5,478,216 |
 | Step 1 | 5,330,976 (-147 KB; the repairs after the review add 3 KB) |
-| Step 2 | 5,358,440 (+18 KB; step 1 was 5,340,488 by then, with what others had added) |
+| Step 2 | 5,334,808 (+19 KB; step 1 was 5,315,464 by then, with what others had changed) |
 | Step 3 | about 5,270,000 |
 
 Our own type for events in place of `input_event` is **not** a step here: as long as `input-capture` stays, it comes along anyway.

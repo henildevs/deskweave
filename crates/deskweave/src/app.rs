@@ -144,8 +144,8 @@ async fn give_way(app: &AppState) {
     }
 }
 
-/// Brings the modules to the settings that count now: those of the sections `also`, and those
-/// whose settings are not what they had. Whoever calls this holds `changing`.
+/// Brings the modules to the settings that count now: those of the sections `also` (or features, where
+/// only that counts), and those whose settings are not what they had. Whoever calls this holds `changing`.
 #[allow(unused_variables, unused_mut)] // in a build without features
 async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option<Reason> {
     let changes = app.link_ctx.registry.borrow().changes.clone();
@@ -186,7 +186,8 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     if (also.contains(&"kvm") || before.kvm != config.kvm)
         && let Ok(kvm) = &app.kvm
     {
-        kvm.apply(config.kvm, turns_on).await;
+        let again = also.contains(&features::KVM_RECEIVE);
+        kvm.apply(config.kvm, turns_on, again).await;
         changes.mark(changes::KVM);
     }
     #[cfg(feature = "notifications")]
@@ -310,9 +311,12 @@ async fn change_rights(
     }
 
     let sections = ids.iter().filter_map(|id| features::find(id).ok());
-    let sections: Vec<_> = sections.map(|f| f.section).collect();
     // Allowing again also tries again what did not start.
-    let also = if on { &sections[..] } else { &[] };
+    let also: Vec<_> = sections
+        .map(|f| f.section)
+        .chain(ids.iter().copied())
+        .collect();
+    let also = if on { &also[..] } else { &[] };
     #[cfg(feature = "clipboard")]
     if lost_images {
         app.clipboard.end_transfers().await;
