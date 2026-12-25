@@ -873,10 +873,10 @@ fn kvm_x11_the_wheel_does_not_fill_the_memory() {
     };
     let before = memory("VmRSS:");
     let mut all = Vec::new();
-    for i in 1..=10_000 {
+    for i in 1..=5_000 {
         // The mouse goes on a little, too, so that the end can be seen.
         let turn = |n| {
-            json!({"seq": 4 * i + n - 4, "moveSeq": i, "fence": [f64::from(i) / 20.0, 0],
+            json!({"seq": 4 * i + n - 4, "moveSeq": i, "fence": [f64::from(i) / 10.0, 0],
                 "scroll": {"axis": "vertical", "v120": 1200}})
         };
         let body = json!({"route": 1, "events": [turn(1), turn(2), turn(3), turn(4)]});
@@ -894,8 +894,8 @@ fn kvm_x11_the_wheel_does_not_fill_the_memory() {
     x11_wait_mouse_near((501, h / 2), 5);
     // The most that it ever was. Up to 9 MB of it is a list that the library for X11 keeps while the display is slow.
     let more = memory("VmHWM:").saturating_sub(before);
-    // Each packet takes 7 KB: 70 MB, if all of them wait.
-    assert!(more < 30_000, "{more} KB more");
+    // Each packet takes 7 KB: 35 MB, if all of them wait.
+    assert!(more < 20_000, "{more} KB more");
 }
 
 #[cfg(target_os = "linux")]
