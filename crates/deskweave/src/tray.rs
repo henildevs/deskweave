@@ -149,6 +149,18 @@ fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
     }
 }
 
+/// Like a double click on the app. Only macOS itself brings one to the front that is hidden (Command-H), and
+/// gives it the keyboard when it was made small. `None`: the program lies in no app.
+#[cfg(target_os = "macos")]
+fn double_click(program: &std::path::Path) -> Option<std::process::Command> {
+    let app = program.ancestors().nth(3)?; // Weave.app/Contents/MacOS/deskweave-ui
+    (app.extension()? == "app").then(|| {
+        let mut open = std::process::Command::new("/usr/bin/open");
+        open.arg(app);
+        open
+    })
+}
+
 /// The program of the window. It lies next to this one, also after an update has replaced both.
 fn window_program() -> Option<PathBuf> {
     let program = std::env::current_exe().ok()?;
@@ -157,6 +169,11 @@ fn window_program() -> Option<PathBuf> {
 }
 
 fn open_window(app: &Rc<AppState>) {
+    #[cfg(target_os = "macos")]
+    if let Some(open) = window_program().and_then(|program| double_click(&program)) {
+        start_window(app, open);
+        return;
+    }
     if let Some(window) = app.window.borrow().upgrade() {
         window.notify_one();
         return;
@@ -178,13 +195,12 @@ fn open_window(app: &Rc<AppState>) {
         Err(e) => warn!("cannot open the window: {e}"),
     }
     #[cfg(unix)]
-    start_window(app, &program);
+    start_window(app, std::process::Command::new(program));
 }
 
 #[cfg(unix)]
-fn start_window(app: &Rc<AppState>, program: &std::path::Path) {
+fn start_window(app: &Rc<AppState>, mut command: std::process::Command) {
     let null = std::process::Stdio::null;
-    let mut command = std::process::Command::new(program);
     command.stdin(null()).stdout(null()).stderr(null());
     // Before it starts, so that its end cannot be missed.
     let started = signal(SignalKind::child()).and_then(|ended| Ok((ended, command.spawn()?)));

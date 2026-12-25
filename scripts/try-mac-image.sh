@@ -150,6 +150,15 @@ answers || no "the daemon ended with its window"
 # While the icon shows something, macOS must not take it for the app: then nobody could open Weave.
 opens "$app"
 within 30 "the window, beside the icon" runs -ui
+# Hidden with Command-H, only macOS itself can bring it back. The entry must do what a double click does.
+window=$(pgrep -f "$(ours -ui)") icon=$(pgrep -f "$(ours -icon)")
+events() { limit 30 osascript -e "tell application \"System Events\" to tell (first process whose unix id is $1) to $2"; }
+is() { [ "$(events "$window" "get {$1}")" = "$2" ]; }
+within 20 "the window can be seen" is "visible, (count windows) > 0" "true, true"
+events "$window" "set visible to false"
+within 10 "the window hidden" is "visible, frontmost" "false, false"
+events "$icon" 'click menu item "Open Weave" of menu 1 of menu bar item 1 of menu bar -1' > /dev/null
+within 10 "the window in front after \"Open Weave\"" is "visible, frontmost" "true, true"
 ends -ui
 cli stop || no "the daemon does not end"
 within 10 "the end of the daemon" gone d
