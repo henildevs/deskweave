@@ -609,7 +609,9 @@ fn passes(input: Input, extra: usize) -> bool {
     // Not before the step waits there, else the daemon could look a moment too soon.
     let now = Instant::now();
     let is_early = |at| now.duration_since(at) < WAKE_EVERY;
-    if answer.wake && !(is_step && answer.home.is_none() && WOKE_AT.get().is_some_and(is_early)) {
+    // Steps that wait become one, and `wake` is only about the first. The daemon may still sleep, so later ones count, too.
+    let wakes = answer.wake || is_step && !answer.pass;
+    if wakes && !(is_step && answer.home.is_none() && WOKE_AT.get().is_some_and(is_early)) {
         WOKE_AT.set(Some(now));
         shared.wake.notify_one();
     }
@@ -721,6 +723,23 @@ mod tests {
             WOKE_AT.set(None);
         }
         assert!(passes(key(0), MARK), "our own");
+        TAKEN.set(None);
+    }
+
+    /// Steps that wait become one. That one must not keep the daemon asleep, or the pointer over there jerks.
+    #[tokio::test]
+    async fn steps_wake_again_while_one_waits() {
+        let shared = Shared::new();
+        shared.core().prepare([]);
+        shared.core().begin(0);
+        TAKEN.set(Some((null_mut(), Arc::clone(&shared))));
+        WOKE_AT.set(None);
+        for round in 0..5 {
+            passes(step(), 0);
+            let woken = timeout(Duration::ZERO, shared.wake.notified()).await;
+            assert!(woken.is_ok(), "{round}");
+            std::thread::sleep(WAKE_EVERY);
+        }
         TAKEN.set(None);
     }
 
