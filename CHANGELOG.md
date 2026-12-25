@@ -4,6 +4,8 @@
 
 - When you cancel files that are coming while the connection is broken for a moment, they stay cancelled. Before, the next one came as soon as the
   connection was back, and you had to cancel again.
+- A file that is only in a cloud drive (OneDrive, iCloud) can take its time: it is fetched before the other computer hears of it. Before, that one gave
+  up after 30 seconds, and the files behind it were lost, too.
 
 ## 0.1.2
 
