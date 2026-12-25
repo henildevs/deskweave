@@ -333,15 +333,19 @@ the same. So before 19h1 these rules get a file of their own, `kvm/hold_core.rs`
 **19h1: the rules of Windows.** `windows_core.rs` gets each event of the hooks as Windows describes it, and the steps of the mouse at home. It says who gets the event. The shared core needed no difference between the systems.
 *As built:*
 - *At the edge:* `mac_core.rs` had the rules for a push at home. Windows needs the same, so they are in `hold_core.rs` now, `at_edges`, moved and not changed.
-- *A repeated key:* one that is down already. So 19h2 reads which keys are down after the hooks are in and before the first event is taken, and gives them to `prepare`: with `GetAsyncKeyState`, and the place of each from `MapVirtualKeyExW`.
+- *A repeated key:* one that is down already. So 19h2 reads which keys are down after the hooks are in and before the first event is taken, and gives their numbers to `prepare`, with `GetAsyncKeyState`. Windows has one number for two keys (an arrow and 4 on the number pad, both Enters), so a key
+  with such a number counts as the one from home until it is let go. *Limit:* with Num Lock, Shift changes the number of a held key of the number pad; then that key is taken for a new one.
 - *AltGr:* the left Ctrl that Windows adds has the place `0x21D`, and the real one `0x1D`. Known from reports, Microsoft does not describe it: 19h2 has to see it on a real layout. It never goes across. If AltGr was held while
   crossing, it looked like Ctrl and Alt that are held, and the shared code for hot keys counted them; so its release is told there. The same mark is on the Shift that Windows lets go for an arrow on the number pad.
 - *Hot keys:* the emergency keys are Ctrl, Alt, **Super** and Escape. No hot key is Ctrl, Alt and one more key, and a test says so.
-- *Japan and Korea:* Microsoft's table says that Hangul and Hanja report only being let go. Keys that switch the mode of a Japanese layout may never report it. Such a key would repeat on the other computer for ever, because the driving
-  computer repeats what is held. So each report of these keys is one stroke. Which reports a real keyboard makes was not seen; the test has all four ways.
+- *Japan and Korea:* Windows may never say that a key was let go that switches how one types. Such a key would repeat on the other computer for ever, because the driving computer repeats what is held. So each press of these keys is one stroke.
+  Keyboards from Korea only report that Hangul and Hanja are let go; Windows makes a press of that. Only injected input has shown this so far. **By hand, in 19h3: a real Korean keyboard.**
 - *Hangul in the place of right Alt:* some Korean layouts have it there. If Windows itself calls the key Hangul, it goes across as Hangul, at once. "Right Alt twice" would hold it back, so that shortcut is not there on such a layout; the
   emergency keys are, with left Alt. Hanja in the place of right Ctrl stays right Ctrl: no shortcut holds that one back.
-- *Keys without a place:* some keyboards report browser and sound keys only by their number. A character that a program types (`VK_PACKET`) and the keys for power and sleep stay here.
+- *Keys without a place:* some keyboards report browser and sound keys only by their number. All others without a place come from a program and stay here, as does a character that a program types (`VK_PACKET`), and the keys for power and sleep.
+- *Accepted:* a real left Ctrl that is pressed while AltGr from home is still held goes over only when it repeats.
+- *Accepted:* a key that switches how one types and is still held when the pointer comes home gets through at home if it repeats.
+- *Accepted:* key 255, which is no real key, may be reported without a release. Then the next crossing has to wait for 3 s.
 - *Old steps:* the decision is here, too, see below. 19h2 only gives the time.
 - *A lost hook* is no part of it: 19h3 decides that with what raw input tells.
 - It is built in tests only, until 19h2 uses it. So the program is as large as before.
