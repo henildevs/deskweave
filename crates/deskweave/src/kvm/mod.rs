@@ -11,6 +11,8 @@ mod edge_portal;
 mod hold_core;
 pub mod keys;
 pub mod lane;
+#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+mod late;
 #[cfg(any(target_os = "macos", test))]
 mod mac_core;
 #[cfg(all(feature = "drag", target_os = "macos"))]
@@ -24,6 +26,8 @@ mod macos_capture;
 #[cfg(feature = "drag")]
 pub mod news;
 pub mod receiver;
+#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+mod remote_desktop;
 pub mod sending;
 pub mod service;
 #[cfg(target_os = "linux")]
@@ -303,9 +307,11 @@ impl Backend {
         None
     }
 
-    /// Why nobody can drive this computer now. Only Windows says so: elsewhere the backend fails.
+    /// Why nobody can drive this computer now, although the backend works.
     fn hindrance(&self) -> Option<Reason> {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(b) => b.hindrance(),
             #[cfg(windows)]
             Self::Windows(_) => windows_watch::hindrance(),
             #[cfg(test)]
@@ -337,8 +343,12 @@ impl Backend {
         let _ = on;
     }
 
-    /// What [`Self::listen`] hears.
+    /// What [`Self::listen`] hears, and that the desktop ended it (Wayland).
     async fn next_here(&mut self) -> Captured {
+        #[cfg(target_os = "linux")]
+        if let Self::Wayland(b) = self {
+            return b.next().await;
+        }
         #[cfg(windows)]
         if let Self::Windows(b) = self
             && let Some(watch) = &mut b.watch
@@ -346,6 +356,14 @@ impl Backend {
             return watch.next().await;
         }
         std::future::pending().await
+    }
+
+    /// What waits for a desktop that hangs is not done any more, apart from letting go.
+    fn forget_waiting(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        if let Self::Wayland(wayland::WaylandBackend::Portal(portal)) = self {
+            portal.forget_waiting();
+        }
     }
 
     pub fn clear_scroll(&mut self) {
@@ -775,6 +793,11 @@ impl KvmManager {
         }
         if let Some(mut peer) = self.peers.remove(device_id) {
             let ops = peer.receiver.end_session();
+            // Also what another computer typed after it: the queue does not know who sent what, and
+            // nothing may arrive from a computer that was just refused.
+            if peer.receiver.has_come_in() {
+                self.backend.forget_waiting();
+            }
             self.backend.clear_scroll();
             self.apply_ops(&ops).await;
         }
@@ -1055,19 +1078,26 @@ impl KvmManager {
             let done = self.backend.apply(op).await;
             is_slow |= cfg!(any(windows, test)) && since.elapsed() > SLOW_STEP;
             if let Err(e) = done {
-                // The display server or the portal session is gone, and every held key with it. On a
-                // Mac the permission is gone, and nothing that we post counts any more.
-                let name = self.backend.name();
-                let text = format!("{name} input stopped working: {e}");
-                warn!("kvm: {text}; to retry, allow be-controlled again");
-                let why = (name == "macos").then_some("no_permission");
-                let reason = Reason { text, why };
-                self.end_sessions();
-                self.close_backend(reason).await;
-                self.check_driven().await;
+                self.backend_ended(&e).await;
                 return;
             }
         }
+    }
+
+    /// The display server or the portal session is gone, and every held key with it. On a Mac the
+    /// permission is gone, and nothing that we post counts any more.
+    async fn backend_ended(&mut self, e: &str) {
+        let name = self.backend.name();
+        warn!("kvm: {name} input stopped working: {e}; to retry, allow be-controlled again");
+        let text = match name {
+            "libei" => "Your desktop ended it. It does that when the screen is locked, too.".into(),
+            _ => format!("{name} input stopped working: {e}"),
+        };
+        let why = (name == "macos").then_some("no_permission");
+        let reason = Reason { text, why };
+        self.end_sessions();
+        self.close_backend(reason).await;
+        self.check_driven().await;
     }
 
     pub fn status_json(&self) -> Value {
@@ -1245,6 +1275,11 @@ pub(crate) mod tests {
         }
 
         pub async fn hold_key(&mut self, route: u32) {
+            self.enter_and_press(route).await;
+            assert_eq!(self.rec.take().last(), Some(&key(true)));
+        }
+
+        pub async fn enter_and_press(&mut self, route: u32) {
             self.packet(
                 packet::TYPE_KVM_ENTER,
                 json!({"route": route, "edge": "left", "position": 0.5}),
@@ -1257,7 +1292,6 @@ pub(crate) mod tests {
                 json!({"route": route, "events": [press]}),
             )
             .await;
-            assert_eq!(self.rec.take().last(), Some(&key(true)));
         }
 
         pub async fn lane(&mut self, seq: u64, body: &LaneBody) {
@@ -1518,24 +1552,90 @@ pub(crate) mod tests {
         assert_eq!(rig.rec.take(), []);
     }
 
+    /// The wheel is turned in thousands of packets, and each one alone is quick. The link reads them much faster than
+    /// one for each turn of the loop: they would take 30 MB.
     #[tokio::test]
     async fn others_get_a_turn_while_the_queue_is_full() {
+        let packets = 400;
+        for ask in ["status", "off", "stop", "nothing"] {
+            let mut rig = Rig::new().await;
+            rig.hold_key(1).await;
+            // Else "off" is answered only when the capture is open, and there is none in a test.
+            rig.mgr.sending.opening = false;
+            if ask != "nothing" {
+                rig.rec.slow.set(service::QUICK / 20);
+            }
+            let (event_tx, event_rx) = unbounded_channel();
+            let (ctl_tx, ctl_rx) = unbounded_channel();
+            let (stop_tx, stop_rx) = oneshot::channel();
+            let turn = |seq: u32| {
+                json!({"seq": seq, "moveSeq": 0, "fence": [0, 0],
+                    "scroll": {"axis": "vertical", "v120": 120}})
+            };
+            for n in 0..packets {
+                let turns: Vec<_> = (2..6).map(|i| turn(n * 4 + i)).collect();
+                let body = json!({"route": 1, "events": turns});
+                let body = body.as_object().expect("an object").clone();
+                let event = KvmEvent::IncomingPacket {
+                    device_id: PEER.to_owned(),
+                    packet: Packet::new(packet::TYPE_KVM_EVENTS, body),
+                    at: Instant::now(),
+                };
+                event_tx.send(event).expect("open");
+            }
+            let done = Rc::clone(&rig.rec.ops);
+            let run = service::run(rig.mgr, event_rx, ctl_rx, stop_rx, Rc::default());
+            let asks = async {
+                // In the middle of it.
+                while done.borrow().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                if ask == "status" {
+                    let (reply, status) = oneshot::channel();
+                    assert!(ctl_tx.send(KvmCtl::Status(reply)).is_ok());
+                    status.await.expect("a status");
+                } else if ask == "off" {
+                    // As `deny` does it for the last device.
+                    let (config, (reply, off)) = (KvmConfig::default(), oneshot::channel());
+                    assert!(ctl_tx.send(KvmCtl::Apply { config, reply }).is_ok());
+                    off.await.expect("it is off");
+                } else if ask == "nothing" {
+                    let mut turns = 0;
+                    while done.borrow().len() < packets as usize * 4 {
+                        tokio::task::yield_now().await;
+                        turns += 1;
+                    }
+                    assert!(turns < packets / 2, "{turns} turns");
+                    return 0;
+                }
+                let steps = done.borrow().len();
+                drop(stop_tx);
+                steps
+            };
+            let ((), steps) = tokio::join!(run, asks);
+            // Chance decides who is next, so not only the first turn counts.
+            let most = packets as usize * 4 / 2;
+            assert!(steps < most, "{ask}: only after {steps} steps");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_desktop_that_ends_it_leaves_no_session() {
         let mut rig = Rig::new().await;
         rig.hold_key(1).await;
-        let (event_tx, event_rx) = unbounded_channel();
-        let (_ctl_tx, ctl_rx) = unbounded_channel();
-        let (stop_tx, stop_rx) = oneshot::channel();
-        for event in moves(1, 100) {
-            event_tx.send(event).expect("open");
-        }
-        let run = service::run(rig.mgr, event_rx, ctl_rx, stop_rx, Rc::default());
-        let stop = async {
-            drop(stop_tx);
-        };
-        // The first one is polled first.
-        tokio::join!(biased; run, stop);
-        let steps = rig.rec.take().len();
-        assert!(steps < 50, "{steps} steps although it was told to stop");
+        rig.sent();
+        let ended = Captured::BackendEnded("the desktop ended the session".into());
+        rig.mgr.on_captured(ended, Instant::now()).await;
+        let sent = rig.sent();
+        assert!(sent.iter().any(|(name, _)| name == "return"), "{sent:?}");
+        let status = rig.mgr.status_json();
+        assert_eq!(
+            (&status["backend"], &status["receive"]),
+            (&json!("none"), &json!(true))
+        );
+        assert_eq!(status["sessions"], json!([]));
+        assert_ne!(rig.mgr.pointer().0, "driven");
     }
 
     #[tokio::test]

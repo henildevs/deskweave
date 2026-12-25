@@ -321,6 +321,7 @@ impl KvmManager {
                 self.go_home(&reason.text, None).await;
             }
             Captured::Hindered(reason) => self.stop_driven(&reason).await,
+            Captured::BackendEnded(e) => self.backend_ended(&e).await,
             Captured::Push {
                 edge,
                 outward,

@@ -29,7 +29,7 @@ kvm = [
     "windows-sys/Win32_UI_Input", "windows-sys/Win32_UI_Input_KeyboardAndMouse",
 ]
 # GNOME and KDE on Wayland. Does nothing on macOS.
-kvm-portal = ["kvm", "input-emulation/libei", "input-capture/libei", "dep:reis", "dep:zbus"]
+kvm-portal = ["kvm", "input-capture/libei", "dep:reis", "dep:zbus"]
 # Files over the edge, out of macOS and GNOME. On Linux it needs kvm-portal.
 drag = ["files", "kvm", "dep:objc2-foundation", "dep:objc2-app-kit", "objc2-foundation/NSURL", "objc2-app-kit/NSPasteboardItem", "core-graphics/elcapitan"]
 notifications = ["dep:zbus"]

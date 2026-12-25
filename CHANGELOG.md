@@ -4,6 +4,10 @@
 
 - On a Mac, a W stands in the menu bar. What is below it says how things are, and its menu can bring the pointer back, turn everything off for
   now, open Weave and quit. You can turn it off in the settings; then it needs no memory.
+- When you control a Linux computer with GNOME or KDE, your pointer comes in at the edge, at the height where it left the other computer, also with
+  several screens. Before, it appeared where it was last.
+- When the desktop of such a computer hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
+- A computer that is controlled no longer keeps up to 30 MB of memory after a lot of quick mouse movement.
 
 ## 0.2.0
 

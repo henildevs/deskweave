@@ -31,24 +31,24 @@ use crate::dbus::{self, BUS_NAME, Problem};
 use crate::features::Reason;
 
 /// For each question that needs no answer of the user. The first one may have to start the portal.
-const CALL: Duration = Duration::from_secs(10);
+pub(super) const CALL: Duration = Duration::from_secs(10);
 /// For all that the pointer waits for: giving the input back, and what the portal says about a
 /// capture that has begun already. After that the socket is dropped, and home has the input again.
-const RELEASE: Duration = Duration::from_secs(1);
+pub(super) const RELEASE: Duration = Duration::from_secs(1);
 /// So long GNOME's part of the portal may take to start. If it has not, the portal says why.
-const START: Duration = Duration::from_secs(2);
+pub(super) const START: Duration = Duration::from_secs(2);
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
-const PATH: &str = "/org/freedesktop/portal/desktop";
+pub(super) const PATH: &str = "/org/freedesktop/portal/desktop";
 const CAPTURE: &str = "org.freedesktop.portal.InputCapture";
 /// The part of the portal that is GNOME's.
 const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
 
-const SILENT: &str = "the desktop does not answer";
+pub(super) const SILENT: &str = "the desktop does not answer";
 /// On GNOME 46 to 48 the input does not come back if GNOME's part of the portal hangs.
 pub const STUCK: &str = "the desktop does not take the mouse back; if it does not come back by itself, press Super+Shift+Escape";
 
-type Options<'a> = HashMap<&'a str, Value<'a>>;
-type Results = HashMap<String, OwnedValue>;
+pub(super) type Options<'a> = HashMap<&'a str, Value<'a>>;
+pub(super) type Results = HashMap<String, OwnedValue>;
 /// From here to there, both included.
 type Line = (i32, i32, i32, i32);
 
@@ -99,7 +99,7 @@ pub struct Portal {
     ready: VecDeque<Told>,
 }
 
-fn call(
+pub(super) fn call(
     to: &str,
     path: &str,
     interface: &str,
@@ -113,7 +113,7 @@ fn call(
     build().expect("the names are right, and it is short")
 }
 
-fn text(e: impl std::fmt::Display) -> String {
+pub(super) fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
@@ -132,7 +132,7 @@ fn has_ended(message: &Message) -> bool {
         && names.is_ok_and(|(name, old, _)| name == PORTAL && !old.is_empty())
 }
 
-async fn read(bus: &mut MessageStream) -> Result<Message, String> {
+pub(super) async fn read(bus: &mut MessageStream) -> Result<Message, String> {
     let message = dbus::next(bus).await?;
     match has_ended(&message) {
         true => Err("the portal of the desktop ended".into()),
@@ -140,7 +140,7 @@ async fn read(bus: &mut MessageStream) -> Result<Message, String> {
     }
 }
 
-fn is_from(message: &Message, name: &str) -> bool {
+pub(super) fn is_from(message: &Message, name: &str) -> bool {
     message
         .header()
         .sender()
@@ -148,7 +148,7 @@ fn is_from(message: &Message, name: &str) -> bool {
 }
 
 /// The reply to a call. If it went to the bus or to one program, nobody else can answer it.
-async fn ask(
+pub(super) async fn ask(
     bus: &mut MessageStream,
     message: &Message,
     limit: Duration,
@@ -187,8 +187,76 @@ fn response(message: &Message, request: &str) -> Option<Result<Results, ()>> {
     Some(if code == 0 { Ok(results) } else { Err(()) })
 }
 
-fn take<T: TryFrom<Value<'static>>>(results: &mut Results, name: &str) -> Option<T> {
+pub(super) fn take<T: TryFrom<Value<'static>>>(results: &mut Results, name: &str) -> Option<T> {
     T::try_from(results.remove(name)?.into()).ok()
+}
+
+/// Starts the portal if it does not run, and gives its name on the bus. [`read`] tells from then on that it ended.
+pub(super) async fn find_portal(bus: &mut MessageStream) -> Result<String, Reason> {
+    let rule =
+        format!("type='signal',sender='{BUS_NAME}',member='NameOwnerChanged',arg0='{PORTAL}'");
+    let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
+    ask(bus, &watch, CALL).await?;
+    let start = dbus::to_bus("StartServiceByName", &(PORTAL, 0_u32)).map_err(text)?;
+    ask(bus, &start, CALL).await?;
+    let owner = dbus::to_bus("GetNameOwner", &PORTAL).map_err(text)?;
+    let owner = ask(bus, &owner, CALL).await?.body();
+    Ok(owner.deserialize().map_err(text)?)
+}
+
+/// What the portal says to a request. Without a limit where the user is asked.
+pub(super) async fn answer(
+    bus: &mut MessageStream,
+    portal: &str,
+    request: &str,
+    limit: Option<Duration>,
+) -> Result<Results, Reason> {
+    let answer = async {
+        loop {
+            let message = read(bus).await?;
+            if is_from(&message, portal)
+                && let Some(answer) = response(&message, request)
+            {
+                let refused = |()| Reason::new("portal_refused", "the desktop or the user said no");
+                return answer.map_err(refused);
+            }
+        }
+    };
+    match limit {
+        Some(limit) => timeout(limit, answer).await.unwrap_or(Err(SILENT.into())),
+        None => answer.await,
+    }
+}
+
+/// A text by the specification, and so `RemoteDesktop` sends it. `InputCapture` sends a path.
+pub(super) fn session_in(created: &mut Results) -> Result<OwnedObjectPath, Reason> {
+    let session = created.remove("session_handle").map(Value::from);
+    let session = match session {
+        Some(Value::ObjectPath(path)) => Some(path.into()),
+        Some(Value::Str(text)) => OwnedObjectPath::try_from(text.as_str()).ok(),
+        _ => None,
+    };
+    Ok(session.ok_or("the desktop gave no session")?)
+}
+
+type Input = (ei::Context, reis::event::Connection, EiConvertEventStream);
+
+/// The socket for the input of a session.
+pub(super) async fn connect_input(
+    bus: &mut MessageStream,
+    portal: &str,
+    interface: &str,
+    session: &OwnedObjectPath,
+    kind: ei::handshake::ContextType,
+) -> Result<Input, Reason> {
+    let options = &(session, Options::new());
+    let connect = call(portal, PATH, interface, "ConnectToEIS", options);
+    let socket = ask(bus, &connect, CALL).await?.body();
+    let socket = OwnedFd::from(socket.deserialize::<zvariant::OwnedFd>().map_err(text)?);
+    let context = ei::Context::new(UnixStream::from(socket))?;
+    let greeted = timeout(CALL, context.handshake_tokio("weave", kind)).await;
+    let (connection, input) = greeted.map_err(|_| SILENT)?.map_err(text)?;
+    Ok((context, connection, input))
 }
 
 impl Portal {
@@ -219,15 +287,7 @@ impl Portal {
             return Ok(None);
         };
 
-        let rule =
-            format!("type='signal',sender='{BUS_NAME}',member='NameOwnerChanged',arg0='{PORTAL}'");
-        let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
-        ask(&mut bus, &watch, CALL).await?;
-        let start = dbus::to_bus("StartServiceByName", &(PORTAL, 0_u32)).map_err(text)?;
-        ask(&mut bus, &start, CALL).await?;
-        let owner = dbus::to_bus("GetNameOwner", &PORTAL).map_err(text)?;
-        let owner = ask(&mut bus, &owner, CALL).await?.body();
-        let portal: String = owner.deserialize().map_err(text)?;
+        let portal = find_portal(&mut bus).await?;
         // GNOME's part, if it has only just been started, has its name before it can do anything.
         let get = &(
             "org.freedesktop.impl.portal.InputCapture",
@@ -247,30 +307,11 @@ impl Portal {
         ]);
         let create = call(&portal, PATH, CAPTURE, "CreateSession", &("", options));
         ask(&mut bus, &create, CALL).await?;
-        let session = loop {
-            let message = read(&mut bus).await?;
-            if is_from(&message, &portal)
-                && let Some(answer) = response(&message, "/weave")
-            {
-                let refused = |()| Reason::new("portal_refused", "the desktop or the user said no");
-                // A text by the specification, but every portal sends a path.
-                break take::<OwnedObjectPath>(&mut answer.map_err(refused)?, "session_handle");
-            }
-        };
-        let session = session.ok_or("the desktop gave no session")?;
-        let connect = call(
-            &portal,
-            PATH,
-            CAPTURE,
-            "ConnectToEIS",
-            &(&session, Options::new()),
-        );
-        let socket = ask(&mut bus, &connect, CALL).await?.body();
-        let socket = OwnedFd::from(socket.deserialize::<zvariant::OwnedFd>().map_err(text)?);
-        let context = ei::Context::new(UnixStream::from(socket))?;
+        let mut created = answer(&mut bus, &portal, "/weave", None).await?;
+        let session = session_in(&mut created)?;
         let kind = ei::handshake::ContextType::Receiver;
-        let greeted = timeout(CALL, context.handshake_tokio("weave", kind)).await;
-        let (connection, input) = greeted.map_err(|_| SILENT)?.map_err(text)?;
+        let input = connect_input(&mut bus, &portal, CAPTURE, &session, kind).await?;
+        let (context, connection, input) = input;
         Ok(Some(Self {
             bus,
             out: None,
@@ -483,6 +524,9 @@ impl Portal {
                 let (Some(id), Some(at)) = (id, at) else {
                     return Err("the desktop does not say where the pointer is".into());
                 };
+                if id <= self.given_back {
+                    return Ok(()); // It is over already.
+                }
                 let barrier = take::<u32>(&mut more, "barrier_id").and_then(|b| b.checked_sub(1));
                 let barrier = barrier.and_then(|b| self.barriers.get(usize::try_from(b).ok()?));
                 let edge = barrier.ok_or("the desktop names no edge")?.0;
@@ -577,6 +621,14 @@ impl Portal {
                 return Ok(());
             }
             EiEvent::DeviceStopEmulating(_) => {
+                // New edges, which come with `Disable`, end what has just begun, and the portal does not say
+                // so. On GNOME 50 that is each time when another computer comes in through another edge.
+                if self.step.is_some() && self.sending > self.given_back {
+                    self.given_back = self.sending;
+                    self.ready.extend(self.early.drain(..).map(Told::Input));
+                    self.keep_buttons();
+                    self.ready.extend(self.active.take().map(|_| Told::Lost));
+                }
                 // Else what waits for the input to be home waits without end if the portal never says a word.
                 if !self.is_early() {
                     self.silent = None;
@@ -732,11 +784,11 @@ pub(super) mod tests {
         world: Rc<RefCell<World>>,
     }
 
-    fn ms(ms: u64) -> Duration {
+    pub fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
     }
 
-    async fn until(what: &str, is: impl Fn() -> bool) {
+    pub async fn until(what: &str, is: impl Fn() -> bool) {
         let wait = async {
             while !is() {
                 tokio::time::sleep(ms(1)).await;
@@ -1216,6 +1268,34 @@ pub(super) mod tests {
             desk.sends(Some(1), &[motion(4.0)]);
             desk.stops();
             assert_eq!(soon(portal.next()).await, Err(SILENT.into()));
+        });
+    }
+
+    #[test]
+    fn a_capture_that_new_edges_end_is_over_without_a_word_of_the_portal() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            portal.watch(vec![Edge::Right, Edge::Left]);
+            assert!(once(&mut portal).await.is_none());
+            desk.sends(Some(1), &[motion(4.0), button(0)]);
+            desk.stops();
+            assert_eq!(soon(portal.next()).await, Ok(Told::Input(button(0))));
+            assert!(!portal.is_away() && portal.silent.is_none());
+            // Or it comes too late.
+            desk.says("Activated", 1, (1920.0, 300.0)).await;
+            desk.settles(&mut portal).await;
+            takes(&desk, &mut portal, 2).await;
+            portal.release(1.0);
+            assert_eq!(desk.settles(&mut portal).await, 1);
+
+            // Or just before the edges change.
+            desk.world.borrow_mut().silent = "GetZones";
+            portal.watch(vec![Edge::Right, Edge::Top]);
+            assert!(once(&mut portal).await.is_none());
+            takes(&desk, &mut portal, 3).await;
+            desk.stops();
+            assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
+            assert!(!portal.is_away() && portal.silent.is_none());
         });
     }
 

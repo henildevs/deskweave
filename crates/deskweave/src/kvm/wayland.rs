@@ -9,13 +9,15 @@ use wayland_client::protocol::wl_registry;
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 
+use super::capture::Captured;
 use super::receiver::InjectOp;
+#[cfg(feature = "kvm-portal")]
+use super::remote_desktop::{RemoteDesktop, Token};
 use crate::features::Reason;
 
 const EMULATION_HANDLE: EmulationHandle = 1;
 
-/// The compositor is only slow to read. The event is not lost: libei keeps it and sends it along
-/// with the next one.
+/// The compositor is only slow to read.
 fn is_stall(e: &EmulationError) -> bool {
     matches!(e, EmulationError::Io(e) if e.kind() == ErrorKind::WouldBlock)
 }
@@ -140,9 +142,16 @@ fn probe_wlroots_ready() -> WlrootsProbe {
     WlrootsProbe::Ready
 }
 
-pub struct WaylandBackend {
-    emulation: InputEmulation,
-    name: &'static str,
+pub enum WaylandBackend {
+    Wlroots(Box<InputEmulation>),
+    #[cfg(feature = "kvm-portal")]
+    Portal(Box<RemoteDesktop>),
+}
+
+/// By `XDG_CURRENT_DESKTOP`, for example "ubuntu:GNOME".
+#[cfg(feature = "kvm-portal")]
+fn is_gnome(desktop: &str) -> bool {
+    desktop.contains("GNOME")
 }
 
 impl WaylandBackend {
@@ -153,15 +162,12 @@ impl WaylandBackend {
             WlrootsProbe::Ready => match InputEmulation::new(Some(EmBackend::Wlroots)).await {
                 Ok(mut emulation) => {
                     emulation.create(EMULATION_HANDLE).await;
-                    return Ok(Self {
-                        emulation,
-                        name: "wlroots",
-                    });
+                    return Ok(Self::Wlroots(Box::new(emulation)));
                 }
                 Err(e) => e.to_string(),
             },
             // The compositor is wlroots but has no keyboard on wl_seat; do not
-            // fall through to the RemoteDesktop portal (libei/zbus).
+            // fall through to the RemoteDesktop portal.
             WlrootsProbe::Keyboardless(reason) => {
                 return Err(Reason::new("not_possible", format!("wlroots: {reason}")));
             }
@@ -176,57 +182,88 @@ impl WaylandBackend {
 
         #[cfg(feature = "kvm-portal")]
         {
-            log::debug!("kvm: wlroots backend unavailable ({wlr_err}); trying libei");
-            // ponytail: restore-token path ($XDG_CACHE_HOME/lan-mouse/remote-desktop.token)
-            // and file mode come from input-emulation; our own portal client would fix it.
-            // On this portal fallback only, zbus may spawn short-lived tokio blocking-pool
-            // threads while connecting to D-Bus (see docs/architecture.md section 5).
-            match InputEmulation::new(Some(EmBackend::Libei)).await {
-                Ok(mut emulation) => {
-                    emulation.create(EMULATION_HANDLE).await;
-                    Ok(Self {
-                        emulation,
-                        name: "libei",
-                    })
-                }
-                Err(ei_err) => {
-                    let text = format!("wlroots: {wlr_err}; libei: {ei_err}");
-                    // The words of `ashpd`: the crate does not show us this case.
-                    let is_refused = text.contains("Portal request was cancelled");
-                    let why = if is_refused {
-                        "portal_refused"
-                    } else {
-                        "not_possible"
-                    };
-                    Err(Reason::new(why, text))
+            log::debug!("kvm: wlroots backend unavailable ({wlr_err}); trying the portal");
+            let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+            let opened = async {
+                let (bus, token) = (crate::dbus::bus_path()?, Token::here()?);
+                RemoteDesktop::open(&bus, &token, is_gnome(&desktop)).await
+            };
+            match opened.await {
+                Ok(portal) => Ok(Self::Portal(Box::new(portal))),
+                Err(Reason { text, why }) => {
+                    let text = format!("wlroots: {wlr_err}; portal: {text}");
+                    let why = why.or(Some("not_possible"));
+                    Err(Reason { text, why })
                 }
             }
         }
     }
 
     pub fn backend_name(&self) -> &'static str {
-        self.name
+        match self {
+            Self::Wlroots(_) => "wlroots",
+            #[cfg(feature = "kvm-portal")]
+            Self::Portal(_) => "libei",
+        }
     }
 
     pub async fn apply(&mut self, op: InjectOp) -> Result<(), String> {
+        let emulation = match self {
+            Self::Wlroots(emulation) => emulation,
+            #[cfg(feature = "kvm-portal")]
+            Self::Portal(portal) => return portal.apply(op),
+        };
         let Some(event) = super::op_to_event(op) else {
             return Ok(());
         };
-        match self.emulation.consume(event, EMULATION_HANDLE).await {
+        match emulation.consume(event, EMULATION_HANDLE).await {
             Err(e) if !is_stall(&e) => Err(e.to_string()),
             _ => Ok(()),
         }
     }
 
-    pub async fn shutdown(mut self) {
-        self.emulation.destroy(EMULATION_HANDLE).await;
-        self.emulation.terminate().await;
+    pub fn hindrance(&self) -> Option<Reason> {
+        match self {
+            Self::Wlroots(_) => None,
+            #[cfg(feature = "kvm-portal")]
+            Self::Portal(portal) => portal.hindrance(),
+        }
+    }
+
+    /// What the desktop says without being asked. Can be dropped at any time.
+    pub async fn next(&mut self) -> Captured {
+        match self {
+            Self::Wlroots(_) => std::future::pending().await,
+            #[cfg(feature = "kvm-portal")]
+            Self::Portal(portal) => match portal.next().await {
+                Ok(reason) => Captured::Hindered(reason),
+                Err(e) => Captured::BackendEnded(e),
+            },
+        }
+    }
+
+    pub async fn shutdown(self) {
+        match self {
+            Self::Wlroots(mut emulation) => {
+                emulation.destroy(EMULATION_HANDLE).await;
+                emulation.terminate().await;
+            }
+            #[cfg(feature = "kvm-portal")]
+            Self::Portal(portal) => portal.close().await,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn gnome_is_known_also_with_the_name_of_the_system() {
+        assert!(is_gnome("GNOME") && is_gnome("ubuntu:GNOME"));
+        assert!(!is_gnome("KDE") && !is_gnome(""));
+    }
 
     #[test]
     fn a_slow_compositor_is_not_a_dead_one() {
