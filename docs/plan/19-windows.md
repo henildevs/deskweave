@@ -492,7 +492,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with its service (19c2) | 5.94 MB; private 6.9 MB, 25 MB with shared pages; 0 or 16 ms at rest | 6.3 MB; private 8 MB, 28 MB; 35 ms |
 | Window, from the start until it stands there | 27 to 73 ms, six starts, until Windows knows the window (R7); 57 and 74 ms with the start of the service (19c2) | 500 ms |
-| Installer | 3.55 MB with everything up to 19g3 (R18); 9.0 MB on the disk | 4 MB |
+| Installer | 3.57 MB with everything up to 19g3 (R22); 9.1 MB on the disk | 4 MB |
 
 **Why the icon has limits of its own:** Windows loads user32, gdi32, shell32, windows.storage and combase for it, 0.7 MB private and 4.4 MB in all. The daemon links to them
 with `/DELAYLOAD`, so they come at the first use, and with the icon off they never come. If it is turned off while the daemon runs, they stay until the next start. The flag that keeps
@@ -525,7 +525,7 @@ Both removed everything they had installed. NSIS is not on GitHub's machine, so 
 - **Light, dark and high contrast.** In dark the buttons stay light: Windows has no documented way to dark ones. The picture is there in five sizes, for 100 to 200 percent.
 - **Going back** to an older version is possible; it says which version takes the place of which.
 - `try-windows.ps1` does all of it in a profile of its own, whose name has spaces, "ë" and "中文", on a small disk that it can fill. It goes through: quiet; both pages in three looks; started twice; cancelled; an old and
-  a new version that talk to each other before and after the update; a file that is held; a service that hangs; cut off; a full disk; removed while it runs; with clicks.
+  a new version that talk to each other before and after the update; a file that is held, an old one and a new one; a service that hangs; cut off; a full disk; removed while it runs; with clicks.
 
 ## Tests
 
@@ -551,7 +551,7 @@ By hand only with a double click, and with a list of few steps for each part.
 |---|---|---|
 | `windows`: clippy, build, limits | everything that can change the daemon | 4 without stored builds, 2 with (measured in 19b) |
 | `windows-tests` | the same, and tests | 4 without stored builds, 3 with, at the same time as `windows` |
-| `windows-app` | the window, 19c on; the installer and its try, 19i on | 20 without stored builds, 7 with (measured in 19c2), and 2.3 for the installer (R19) |
+| `windows-app` | the window, 19c on; the installer and its try, 19i on | 20 without stored builds, 7 with (measured in 19c2), and 2 for the installer (R22) |
 
 - **Stored builds:** GitHub keeps 10 GB for a repository and then throws out the oldest. 7.4 are used, 8.3 with the window on Windows. Stored, from `main` only: Rust itself, and the
   libraries for `windows`, `windows-tests` and `windows-app`. Not stored: anything of `windows-11-arm`, installers, NSIS, our own crates. 19b measured 691 MB: Rust itself 278,
@@ -622,6 +622,7 @@ For 19i, on 2026-12-25, on the same two:
 | R19 | 51713311742 | the job `windows-app` and the two jobs of `release.yml`, as they are |
 | R20 | 51712748346 | the pages at 100, 125, 150 and 175 percent. The screen there was too small for 200 |
 | R21 | 51713285727 | the same as R18, without the question for free space, so that writing fails in the middle: also then all is as before |
+| R22 | 51742917333, 51745296579, 51744745106 | after the review: `windows-app` as it is; the same try on both systems; twelve mistakes planted into the installer and its old way to change places, all noticed |
 
 **Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds, a computer without a mouse, ports that are set aside,
 a hook that Windows itself throws out (we took it away ourselves), all of it with a real mouse and keyboard.
