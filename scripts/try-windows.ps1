@@ -139,12 +139,14 @@ function Remove-Weave {
 }
 # With its button: while NSIS unpacks, it can show a small one without.
 function Get-Page { Wait-Until 'the page' { $page = [Win]::FindWindow('#32770', $name); if ([Win]::Text($page) -match 'Cancel') { $page } } }
+# It also answers whether the page is light, by a point at its left edge.
 function Save-Picture($page, $file) {
     $x, $y, $width, $height = [Win]::Place($page)
     $picture = [Drawing.Bitmap]::new($width, $height)
     $draw = [Drawing.Graphics]::FromImage($picture)
     $draw.CopyFromScreen($x, $y, 0, 0, $picture.Size)
     $picture.Save("$Pictures\$file.png")
+    $picture.GetPixel(14, [int]($height * 0.72)).GetBrightness() -gt 0.5
     $draw.Dispose(); $picture.Dispose()
 }
 function Press($page, $button) { $null = [Win]::PostMessage($button, 0xF5, 0, 0) } # BM_CLICK
@@ -211,6 +213,8 @@ try {
     Step "installing $oldVersion without a word, and a new file is held for a second"
     Install-Held $Old 0
     Assert-Installed $oldVersion
+    $says = (Get-Item "$place\deskweave.exe").VersionInfo.ProductVersion
+    if ($says -ne $oldVersion) { throw "the installer says $oldVersion, and the program in it $says" }
     if (Get-Ours) { throw 'it runs, although nobody opened it' }
     if (Test-Path $settings) { throw 'it made settings, although nobody opened it' }
     if ((Get-Content -Raw "$place\licence.txt") -notmatch 'GNU GENERAL PUBLIC LICENSE') { throw 'the licence is missing' }
@@ -224,7 +228,7 @@ try {
         $page = Get-Page
         $null = [Win]::SetWindowPos($page, -1, 0, 0, 0, 0, 3) # above everything, for the picture
         Start-Sleep -Milliseconds 700
-        Save-Picture $page "update-$look"
+        if ((Save-Picture $page "update-$look") -ne ($look -eq 'light')) { throw "the page has the wrong colours for $look" }
         if ([Win]::Text($page) -notmatch [regex]::Escape("$name $newVersion takes the place of $oldVersion.")) { throw [Win]::Text($page) }
         if ($look -eq 'light') {
             Install $Old 2 # started twice
@@ -237,7 +241,7 @@ try {
         $page = Get-Page
         $null = [Win]::SetWindowPos($page, -1, 0, 0, 0, 0, 3)
         Start-Sleep -Milliseconds 700
-        Save-Picture $page "remove-$look"
+        if ((Save-Picture $page "remove-$look") -ne ($look -eq 'light')) { throw "the page has the wrong colours for $look" }
         Press $page ([Win]::GetDlgItem($page, 2))
         Wait-Until 'it closes' { !(Get-Uninstaller) } | Out-Null
     }
@@ -269,8 +273,10 @@ try {
     $before = (Get-Settings) -join "`n"
     if (($before -split "`n").Count -lt 4) { throw 'too few settings' }
     if ((Get-Ours).Count -ne 2) { throw "these run: $(Get-Ours)" }
+    $was = (Get-FileHash "$place\*.exe").Hash
     Install $New
     Assert-Installed $newVersion
+    if ((Get-FileHash "$place\*.exe").Hash | Where-Object { $_ -in $was }) { throw 'an old program is still there' }
     if (Get-Ours) { throw 'the old programs still run' }
     if (((Get-Settings) -join "`n") -ne $before) { throw 'other settings, keys or devices' }
     $null = Start-Weave
@@ -304,11 +310,14 @@ try {
     if ((Get-State $place) -ne $state) { throw 'something has changed' }
 
     Step 'an update that is cut off'
+    $null = Invoke-Here stop # else Windows itself protects its file
+    $null = Wait-Until 'it ends' { !(Get-Ours) }
     $cut = Start-Process $Old '/S' -PassThru
     Wait-Until 'its new files' { Test-Path "$place\deskweave-new\deskweave.exe" } | Out-Null
     $cut.Kill()
     $cut.WaitForExit()
-    if ((Get-State $place | Out-String) -notlike "*$($state.Split("`n")[0])*") { throw 'something has changed' }
+    $there = (Get-State $place) -split "`n"
+    if ($state -split "`n" | Where-Object { $_ -notin $there }) { throw 'something has changed' }
     Install $New
     if ((Get-State $place) -ne $state) { throw 'something is left' }
 
@@ -328,6 +337,7 @@ try {
     $null = Start-Weave
     $kept = (Get-ChildItem -Recurse -File $settings | Where-Object Name -notlike '*.log*').FullName -join "`n"
     'mine' | Set-Content "$place\mine.txt"
+    Set-ItemProperty $run another 'something'
     $state = Get-State $place
     $null = New-Item -ItemType Directory "$place\deskweave-new" # left by an update that was cut off
     Copy-Item "$place\deskweave-ui.exe" "$place\deskweave-new"
@@ -341,6 +351,7 @@ try {
     if ((Get-ChildItem $place).Name -ne 'mine.txt') { throw "left: $((Get-ChildItem $place).Name)" }
     foreach ($gone in $key, $link) { if (Test-Path $gone) { throw "$gone is still there" } }
     if ((Get-ItemProperty $run -ErrorAction Ignore).$name) { throw 'the start at login is still there' }
+    if ((Get-ItemProperty $run -ErrorAction Ignore).another -ne 'something') { throw 'the start of another program is gone' }
     if (Get-Ours) { throw 'it still runs' }
     if ($kept -ne ((Get-ChildItem -Recurse -File $settings | Where-Object Name -notlike '*.log*').FullName -join "`n")) { throw 'the settings have changed' }
     Remove-Item "$place\mine.txt"
@@ -350,11 +361,28 @@ try {
     $page = Get-Page
     $null = [Win]::SetWindowPos($page, -1, 0, 0, 0, 0, 3)
     Start-Sleep -Milliseconds 700
-    Save-Picture $page "install-light"
+    $null = Save-Picture $page "install-light"
     Press $page ([Win]::GetDlgItem($page, 1))
     Wait-Until 'the app opens' { (Get-Ours | Where-Object Name -eq deskweave-ui).MainWindowTitle } | Out-Null
     Assert-Installed $newVersion
     Assert-Connected
+
+    Step 'updating with a click while it is open, and it opens again'
+    $before = (Get-Ours | Where-Object Name -eq deskweave-ui).Id
+    $null = Start-Process $New
+    $page = Get-Page
+    Press $page ([Win]::GetDlgItem($page, 1))
+    $null = Wait-Until 'the new app opens' { (Get-Ours | Where-Object { $_.Name -eq 'deskweave-ui' -and $_.Id -ne $before }).MainWindowTitle }
+
+    Step 'removing it with a click, and the settings stay'
+    $before = (Get-Settings) -join "`n"
+    $null = Start-Process "$place\uninstall.exe"
+    $page = Get-Page
+    Press $page ([Win]::GetDlgItem($page, 1))
+    $null = Wait-Until 'the programs are gone' { !(Test-Path $place) -and !(Get-Uninstaller) }
+    if (((Get-Settings) -join "`n") -ne $before) { throw 'other settings, keys or devices' }
+    Install $New
+    $null = Start-Weave
 
     Step 'removing it with a click, and the settings, too'
     Set-ItemProperty $run $name '"C:\elsewhere\deskweaved.exe"' # the start at login of another copy
@@ -363,7 +391,7 @@ try {
     $null = New-Item -ItemType Junction "$settings\elsewhere" -Target "$folder\elsewhere"
     $null = Start-Process "$place\uninstall.exe"
     $page = Get-Page
-    Press $page ([Win]::Child($page, '&Delete'))
+    Press $page (Wait-Until 'the box' { $box = [Win]::Child($page, '&Delete'); if ($box -ne [IntPtr]::Zero) { $box } })
     Start-Sleep -Milliseconds 300
     Press $page ([Win]::GetDlgItem($page, 1))
     Wait-Until 'all is gone' { !(Test-Path $place) -and !(Test-Path $settings) -and !(Test-Path $key) -and !(Get-Uninstaller) } | Out-Null
@@ -376,7 +404,7 @@ try {
     $_.ScriptStackTrace | Out-Host
     Get-ChildItem -Recurse $place, $settings -ErrorAction Ignore | ForEach-Object FullName | Out-Host
     Get-Process deskweave*, *uninst*, Un* | Format-Table Id, Path | Out-Host
-    Save-Picture ([Win]::GetDesktopWindow()) failed
+    $null = Save-Picture ([Win]::GetDesktopWindow()) failed
     throw
 } finally {
     if ($service) { $service.Kill() }

@@ -5,6 +5,8 @@ release.py <file for the text>    prints version= and title=, or stops and says 
                                   DRAFT=true also wants the branch `main`, and that CI passed there.
 release.py --self-test            also tries the step of release.yml that makes the draft, with a made-up GitHub.
 """
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -13,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).parent.parent
 FILES = ["deskweave-linux-x86_64.deb", "deskweave-linux-x86_64.rpm", "deskweave-mac-universal.dmg"]
@@ -163,6 +166,15 @@ def self_test():
     assert "    if: needs.check.outputs.windows == 'true'\n" in jobs["windows"] and "    needs: windows\n" in jobs["windows-try"]
     for page in ("docs/install.md", "README.md"):
         assert (f"releases/latest/download/{WINDOWS_FILE}" in (ROOT / page).read_text()) == WINDOWS, page
+    assert "      windows: ${{ steps.check.outputs.windows }}\n" in jobs["check"], "the switch does not reach the jobs"
+    for on in (False, True):  # main() itself, with a GitHub and a git that find nothing
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as said, \
+                mock.patch.multiple(__name__, WINDOWS=on, problems=lambda *_: [], output=lambda tool, *_: '{"workflow_runs": []}' if tool == "gh" else ""), \
+                mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "", "GITHUB_REF": "", "DRAFT": "false"}):
+            main(f"{folder}/notes.md")
+            notes = pathlib.Path(folder, "notes.md").read_text()
+        assert f"\nwindows={'true' if on else 'false'}\n" in said.getvalue(), said.getvalue()
+        assert f"Apple silicon |\n{WINDOWS_TEXT * on}\n" in notes and (WINDOWS_FILE in notes) == on, notes
     features = [re.search(r"^  WINDOWS_FEATURES: (.*)$", (ROOT / f".github/workflows/{name}.yml").read_text(), re.M)[1] for name in ("ci", "release")]
     assert features[0] == features[1]
     assert f"    if: {here} " in jobs["check"]

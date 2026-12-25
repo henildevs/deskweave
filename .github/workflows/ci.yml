@@ -640,23 +640,34 @@ jobs:
       - run: cargo test -p deskweave-ui --profile drawn --locked
         env:
           DESKWEAVED: ${{ github.workspace }}\target\release\deskweaved.exe
-      - run: cargo build -p deskweave-ui --bins --profile window --locked
-      - run: Copy-Item target/release/deskweave.exe, target/release/deskweaved.exe target/window
-      - run: ./scripts/budget.ps1 target/window -Window
-      # The installer: made, and tried. No release has it yet: see WINDOWS in scripts/release.py.
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-about@0.9.3
-      - name: Collect the licences of the libraries
+      # Two things that do not wait for each other, as in `mac-image`.
+      - name: Build the app, collect the licences of the libraries
         shell: bash
         run: |
+          mkdir -p target/window
           cargo fetch --locked
           cargo about generate -c packaging/about.toml --workspace --locked --offline --fail \
-            --target x86_64-pc-windows-msvc -o target/window/licences.txt packaging/licences.hbs
-      - name: Make the installer, and the same with a higher version
+            --target x86_64-pc-windows-msvc -o target/window/licences.txt packaging/licences.hbs \
+            > "$RUNNER_TEMP/licences.out" 2>&1 & licences=$!
+          failed=0
+          cargo build -p deskweave-ui --bins --profile window --locked || failed=1
+          wait "$licences" || failed=1
+          cat "$RUNNER_TEMP/licences.out"
+          exit "$failed"
+      - run: Copy-Item target/release/deskweave.exe, target/release/deskweaved.exe target/window
+      - run: ./scripts/budget.ps1 target/window -Window
+      # The installer: made, and tried. No release has it yet: see WINDOWS in scripts/release.py.
+      - name: Make the installer, and one with a higher version
         run: |
           ./scripts/windows-installer.ps1 target/window target/installer
-          ./scripts/windows-installer.ps1 target/window target/installer-newer 99.0.0
+          # One byte more in each program: so an old one that stays is noticed.
+          $newer = New-Item -ItemType Directory target/newer
+          Copy-Item target/window/deskweave*.exe, target/window/licences.txt $newer
+          Get-ChildItem "$newer/*.exe" | ForEach-Object { [IO.File]::AppendAllText($_, 'x') }
+          ./scripts/windows-installer.ps1 $newer target/installer-newer 99.0.0
       - name: Install, update and remove it
         timeout-minutes: 6
         run: ./scripts/try-windows.ps1 target/installer/deskweave-windows-x86_64.exe target/installer-newer/deskweave-windows-x86_64.exe target/installer-pictures
