@@ -11,7 +11,7 @@ This is the first version for Windows. It was tried a lot on GitHub's machines, 
 **What a computer with Windows can do**
 
 - Share one mouse and keyboard with your other computers, both ways: push the pointer over the edge, and go on over there. This works with Linux, a
-  Mac, or another computer with Windows. Capitals come out right there, too, when Caps Lock is on at one computer only.
+  Mac, or another computer with Windows. Capitals come out right also when Caps Lock is on at one computer only, except with Linux on Wayland.
 - Bring your mouse home by itself when the computer is locked, asks for permission, goes to sleep, or has a program in front that was opened as
   administrator. The app says why.
 - Copy a text or a picture here, and paste it there, both ways.
