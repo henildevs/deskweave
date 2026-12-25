@@ -26,6 +26,11 @@ use crate::features::{self, Reason, Refusal};
 use crate::packet::{self, Packet};
 use crate::payload::{self, OfferTarget, PayloadError};
 
+/// The part of the time limit after which an item ends, although the next one is not there yet. Another Weave gives up
+/// after the whole limit of silence, an Android phone after 10 s, and it deletes the file then.
+const ENDS_FIRST: u32 = 6;
+const _: () = assert!(crate::payload::DEFAULT_PAYLOAD_TIMEOUT.as_secs() / (ENDS_FIRST as u64) < 10);
+
 const MAX_FILES: usize = 10_000;
 /// For one device, besides the one that runs.
 const MAX_WAITING: usize = 16;
@@ -310,9 +315,9 @@ impl Files {
                 let content = self.send_content(id, to, packet, content, buffer, wait, guard);
                 let mut stream;
                 (stream, buffer) = content.await?;
-                // But a file from a cloud drive can need minutes. The phone gives up after 10 s of silence, and another
-                // Weave after 30 s: this is a sixth of that. Then this one ends first.
-                opened = tokio::time::timeout(self.limits.timeout / 6, opening.as_mut()).await;
+                // But a file from a cloud drive can need minutes. Then this one ends first.
+                let soon = self.limits.timeout / ENDS_FIRST;
+                opened = tokio::time::timeout(soon, opening.as_mut()).await;
                 // Whether a file was saved, nobody says: KDE Connect has no answer for that. How the
                 // device closes tells nothing either. A desktop that saved the file may close with
                 // a reset, because it has not read our end yet.
