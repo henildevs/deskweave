@@ -833,6 +833,19 @@ mod tests {
             assert_eq!(told(soon).await, (payload::MAX_OPEN_OFFERS, 0));
             copy(Some("newer"), None);
             assert_eq!(told(later).await, (0, 1 + payload::MAX_OPEN_OFFERS));
+
+            copy(None, picture(3));
+            assert_eq!(told(soon).await, (payload::MAX_OPEN_OFFERS, 0));
+            copy(None, picture(4));
+            assert_eq!(told(later).await, (payload::MAX_OPEN_OFFERS, 0));
+            assert_eq!(told(later).await, (1, 0), "only of the newer picture");
+            told(later).await;
+
+            sync.borrow_mut().set_send_concealed(true);
+            copy(None, picture(5));
+            assert_eq!(told(soon).await, (payload::MAX_OPEN_OFFERS, 0));
+            sync.borrow_mut().set_send_concealed(false);
+            assert_eq!(told(later).await, (0, 0), "it may be a concealed one");
         };
         tokio::task::LocalSet::new().run_until(run).await;
     }
@@ -866,8 +879,11 @@ mod tests {
                 cert_der: Vec::new(),
                 packet: packet::Packet::clipboard_file("1.png"),
             };
+            let copies = ctrl.sync.borrow().copies();
             ctrl.handle_event(offer, &ctx);
             assert_eq!(ctrl.fetches.borrow().contains_key(ID), on);
+            let is_newer = ctrl.sync.borrow().copies() != copies;
+            assert_eq!(is_newer, on, "then nobody waits for an older picture");
         }
         // Now it has the right. A picture of another size than the last one is an older one.
         for size in [1_u8, 2] {

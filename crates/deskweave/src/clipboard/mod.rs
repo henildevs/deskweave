@@ -368,6 +368,10 @@ impl Sync {
     }
 
     pub fn set_send_concealed(&mut self, allowed: bool) {
+        // Nobody knows any more whether the picture that waits for its turn is a concealed one.
+        if self.send_concealed && !allowed {
+            self.copied();
+        }
         self.send_concealed = allowed;
     }
 
