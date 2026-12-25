@@ -941,8 +941,8 @@ fn the_first_and_the_smallest_window() {
             assert!(r.y > bar.y && r.bottom < c.h, "{}: {word}", c.what);
             assert_eq!(c.press(r.middle()), [says]);
         }
-        // The Tab key brings the last setting above it.
-        let is_seen = |c: &Case| at(c, "Quit").is_some_and(|r| r.bottom <= bar.y);
+        // The Tab key brings the last setting above it, with the ring around it.
+        let is_seen = |c: &Case| at(c, "Quit").is_some_and(|r| r.bottom + 4.0 <= bar.y);
         assert!(!is_seen(&c), "{}: this one has to scroll", c.what);
         let steps = (0..30)
             .take_while(|_| !is_seen(&c))
