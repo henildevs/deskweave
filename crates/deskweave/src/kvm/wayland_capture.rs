@@ -242,6 +242,9 @@ pub enum Told {
     Home,
     /// See [`Captured::Anew`].
     Anew,
+    /// See [`Captured::Ended`]. Only our own portal says it.
+    #[cfg(feature = "kvm-portal")]
+    Ended,
 }
 
 enum Inner {
@@ -324,6 +327,11 @@ type Next = Option<Result<(CaptureHandle, CaptureEvent), CaptureError>>;
 /// Just inside the edge, so that the next touch counts.
 const INSIDE: f64 = 1.0;
 
+fn edges(watch: &Watch) -> Vec<Edge> {
+    let back = watch.back.filter(|back| !watch.placed.contains(back));
+    watch.placed.iter().copied().chain(back).collect()
+}
+
 impl WaylandCapture {
     pub async fn open() -> Result<Self, Reason> {
         info!("kvm: on GNOME and KDE the desktop now asks whether it may capture the input");
@@ -333,7 +341,8 @@ impl WaylandCapture {
         #[cfg(feature = "kvm-portal")]
         if gnome
             && let Ok(bus) = crate::dbus::bus_path()
-            && let Some(portal) = Portal::open(&bus).await?
+            && let token = super::remote_desktop::Token::of_capture()?
+            && let Some(portal) = Portal::open(&bus, &token).await?
         {
             return Ok(Self::with(Inner::Portal(Box::new(portal)), Some(ask)));
         }
@@ -388,10 +397,21 @@ impl WaylandCapture {
         }
     }
 
+    /// Whether [`Self::watch`] may wait for an answer of the user: the library asks for each edge that is new to it.
+    pub fn may_ask(&self, watch: &Watch) -> bool {
+        match &self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(_) => false,
+            Inner::Library(library) => {
+                let is_new = |edge: &Edge| library.handles.iter().all(|(_, e)| e != edge);
+                edges(watch).iter().any(is_new)
+            }
+        }
+    }
+
     pub async fn watch(&mut self, watch: &Watch) -> Result<(), String> {
         self.watch = watch.clone();
-        let back = watch.back.filter(|back| !watch.placed.contains(back));
-        let edges: Vec<_> = watch.placed.iter().copied().chain(back).collect();
+        let edges = edges(watch);
         match &mut self.inner {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => {
@@ -685,6 +705,8 @@ impl WaylandCapture {
                     return Captured::Closed(e.into());
                 }
                 Ok(Told::Anew) => Some(Captured::Anew),
+                #[cfg(feature = "kvm-portal")]
+                Ok(Told::Ended) => Some(Captured::Ended),
                 #[cfg(feature = "drag")]
                 Ok(Told::Home) if self.drag.ending.is_some() => self.drag(DragSeen::Home).await,
                 Ok(Told::Lost) if self.mode == Mode::Driving => {

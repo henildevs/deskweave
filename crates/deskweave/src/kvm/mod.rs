@@ -29,7 +29,7 @@ mod macos_capture;
 pub mod news;
 pub mod receiver;
 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-mod remote_desktop;
+pub mod remote_desktop;
 pub mod sending;
 pub mod service;
 #[cfg(target_os = "linux")]
@@ -96,13 +96,20 @@ const SLOW_STEP: Duration = Duration::from_millis(100);
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
+/// What somebody has just allowed. It is also tried if it has ended or did not start, or if it was stopped.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Allowed {
+    pub receive: bool,
+    /// In both directions: a pointer that has come from another computer goes home through it.
+    pub capture: bool,
+}
+
 /// Requests to the task that owns the [`KvmManager`].
 pub enum KvmCtl {
     Status(oneshot::Sender<Value>),
     Apply {
         config: KvmConfig,
-        /// See [`KvmService::apply`].
-        again: bool,
+        again: Allowed,
         reply: oneshot::Sender<Value>,
     },
     /// The user wants the pointer back.
@@ -114,6 +121,9 @@ pub enum KvmCtl {
     DesktopEnded(again::End, Option<bool>),
     /// The same for the capture.
     CaptureOpened(Capture),
+    /// The screen is unlocked.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    CaptureMayBegin,
     CaptureFailed(Reason),
     /// What became of the drag that pushed at an edge.
     #[cfg(feature = "drag")]
@@ -620,8 +630,11 @@ impl KvmManager {
                 again,
                 reply,
             } => {
-                if again && self.receive && config.receive {
+                if again.receive && self.receive && config.receive {
                     self.start_receiving();
+                }
+                if again.capture {
+                    self.sending.stopped = false;
                 }
                 self.apply_config(config).await;
                 self.waiting.push(reply);
@@ -635,6 +648,11 @@ impl KvmManager {
             #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
             KvmCtl::DesktopEnded(end, locked) => self.on_desktop_ended(end, locked),
             KvmCtl::CaptureOpened(capture) => self.on_capture_opened(capture).await,
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            KvmCtl::CaptureMayBegin => {
+                (self.sending.stopped, self.sending.failed) = (false, false);
+                self.update_capture().await;
+            }
             KvmCtl::CaptureFailed(reason) => self.capture_failed(reason).await,
             #[cfg(feature = "drag")]
             KvmCtl::DragAnswered(device, answer) => {
@@ -1648,7 +1666,7 @@ pub(crate) mod tests {
                         ctl_tx
                             .send(KvmCtl::Apply {
                                 config,
-                                again: false,
+                                again: Allowed::default(),
                                 reply
                             })
                             .is_ok()
@@ -1831,7 +1849,7 @@ pub(crate) mod tests {
             ..KvmConfig::default()
         };
         let apply = |config: &KvmConfig, reply| KvmCtl::Apply {
-            again: false,
+            again: Allowed::default(),
             config: config.clone(),
             reply,
         };
