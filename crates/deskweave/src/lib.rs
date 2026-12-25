@@ -41,6 +41,8 @@ mod login;
 #[cfg(windows)]
 #[path = "windows_login.rs"]
 mod login;
+#[cfg(all(target_os = "macos", feature = "kvm"))]
+mod mac_session;
 #[cfg(feature = "mdns")]
 pub mod mdns;
 mod memory;
