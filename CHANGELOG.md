@@ -1,6 +1,6 @@
 # What is new in Weave
 
-## Next
+## 0.2.0
 
 **Weave runs on Windows 11 now.** It is one file: a double click installs it, only for you and without an administrator. Nobody has signed the file, so Windows warns
 at the first start. [Installing Weave](https://github.com/henildevs/deskweave/blob/main/docs/install.md#windows) says why, and what you can do.
