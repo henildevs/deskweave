@@ -65,7 +65,7 @@ The bare pointer works there with our code on Plasma 6.3, 6.6, 6.7 and 6.8. **No
 
 - The name of the desktop's part: `org.freedesktop.impl.portal.desktop.kde`. We wait for it at the start and end the session there if the portal is dead: KDE before 6.6.7 and 6.7.0 to 6.7.4
   (**Debian 14**) does not notice that itself, and all input would stay away ([523515](https://bugs.kde.org/show_bug.cgi?id=523515)).
-- The lock screen: KDE ends the capture itself when it locks. When it locks by itself after a while: to be tried in step 1.
+- The lock screen: `org.freedesktop.ScreenSaver` says when KDE locks and unlocks, by hand and by itself. We listen to it: the input goes home at a lock, and goes over again after the unlock (tried in step 1, 6.3 to 6.8).
 - The place in `Activated` lies outside the screens as a rule (1285 of 1280). `position` in `crossing.rs` keeps it between 0 and 1.
 - **KDE 6.3 does not say which edge it was:** no `barrier_id` in `Activated`. Then the edge that lies nearest to the place counts, three lines.
 - Edges can be set again on the same session, and nobody is asked again.
@@ -218,6 +218,12 @@ Tried on 26 December in containers on machines of the fork, with the pretended h
 - The height is told at the touch, relative motion goes on at the edge (15 of 15 steps), and keys go home until the crossing.
 - Coming home after `sync`: the program here has keyboard and pointer again in 20 of 20, everywhere.
 - A held button: the strip is not entered. After it is let go, sway enters it at once, labwc with the next step of the mouse.
+
+Found in step 1:
+
+- KDE 6.8.4 has version 2 of the portal and saves the permission, but only if the user ticks a box that starts without a tick. The token stays the same from start to start. It holds over a killed part of KDE, too.
+- 6.7.4 needs the end of the session said to KDE's own part when the portal is dead, as GNOME 46 does.
+- A held button crosses each time, and what is dragged hangs (20 of 20, with the library as well): plan 07c.
 
 ## Decided
 
