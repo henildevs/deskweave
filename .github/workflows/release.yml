@@ -70,7 +70,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-about@0.9.3
@@ -159,8 +159,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup show active-toolchain
-      - run: rustup target add aarch64-apple-darwin
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
+      - run: rustup target add aarch64-apple-darwin || rustup target add aarch64-apple-darwin
         if: matrix.target == 'aarch64-apple-darwin'
       - run: cargo build --release --locked
       - run: cargo build -p deskweave-ui --bins --profile window --locked
@@ -256,7 +256,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-about@0.9.3
