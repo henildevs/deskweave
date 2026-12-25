@@ -1,4 +1,4 @@
-# Deskweave architecture
+# Weave architecture
 
 These decisions apply to every task. Only the architect changes this file. A plan may narrow a
 rule for its task; it never silently breaks one.
@@ -380,10 +380,10 @@ holds changed copies of other people's packages, each with its licence and the r
     motion it is, so a push counts only when nothing was injected for 250 ms. Tried on GNOME 46, 48 and
     50 and on sway 1.9 and 1.11, not on KDE.
   - On Wayland without our own capture (all but GNOME 46 and 48 to 50), losing the capture to the
-    compositor (a lock screen, for example) is not reported by `input-capture`. The mouse and keyboard work here again, but Deskweave notices only at the
+    compositor (a lock screen, for example) is not reported by `input-capture`. The mouse and keyboard work here again, but Weave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.
   - On Wayland the desktop does not say that a mouse button is held when the pointer comes to the
-    edge. On GNOME, Deskweave asks XWayland, but only if that runs already: with a file or a text
+    edge. On GNOME, Weave asks XWayland, but only if that runs already: with a file or a text
     that is dragged, or with anything held in an X11 program, the pointer does not cross. On GNOME
     46 to 50 a window that is moved, marking text and a scroll bar stay at home, too: for a moment
     there is a see-through X11 window along the edge, which only a pointer without a button gets
@@ -406,7 +406,7 @@ holds changed copies of other people's packages, each with its licence and the r
   - On GNOME and KDE every change of the screens, and every change of the edge a driven computer is
     entered through, can bring the permission dialog again, as it needs a new portal session. Not
     on GNOME 50, where the edges can be set again (`docs/plan/04e-own-capture.md`).
-  - On GNOME and KDE the permission is asked again each time sending is turned on or Deskweave
+  - On GNOME and KDE the permission is asked again each time sending is turned on or Weave
     starts. Remembering it
     needs version 2 of the InputCapture portal and a newer `input-capture` (plan 04d).
   - Touchpad gestures with three and four fingers stay on the computer with the touchpad: the

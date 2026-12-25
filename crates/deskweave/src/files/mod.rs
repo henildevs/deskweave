@@ -218,8 +218,27 @@ enum Direction {
 }
 use Direction::{In, Out};
 
+/// What all files of one job of a device say, and which one came first. So its next one is known, and is not mixed
+/// up with the same files sent once more: they begin with the first one again.
+struct Job {
+    files: u64,
+    bytes: u64,
+    first: String,
+}
+
+/// A job that was cancelled here before all of its files were announced. During a break of the link the sender
+/// does not hear of that, and goes on with the next file.
+struct Stopped {
+    job: Job,
+    at: Instant,
+    /// Tells the sender. One at a time.
+    _refusal: Option<Task<()>>,
+}
+
 /// Files that are sent together.
 struct Batch {
+    /// Only if a device sends more than one file, and says how many bytes they are.
+    job: Option<Job>,
     files: u64,
     files_done: u64,
     waiting: u64,
@@ -294,6 +313,8 @@ struct State {
     /// The last file that each device announced, unless we could not fetch it: the number of its packet, and the
     /// port, as an empty one can have the same number. It may be announced again.
     last_offers: Vec<(String, i64, Option<u16>)>,
+    /// The last one of each device, until its next job.
+    stopped: HashMap<String, Stopped>,
     changes: Changes,
 }
 
@@ -486,14 +507,14 @@ impl State {
             Err(error) => {
                 // Its files that already wait go on in a batch of their own.
                 let missing = (batch.files - batch.files_done).saturating_sub(1);
-                let waiting = batch.waiting;
+                let (waiting, job) = (batch.waiting, batch.job.take());
                 let failed = self.transfers.iter().find(|t| t.id == id);
                 let device = failed.map(|t| t.device.clone()).unwrap_or_default();
                 let begin = failed.map_or_else(Instant::now, |t| t.begin);
                 self.end(id, Progress::Failed, Some(error));
                 if waiting > 0 {
                     let mut rest = new_batch(missing, None);
-                    rest.waiting = waiting;
+                    (rest.waiting, rest.job) = (waiting, job);
                     let rest = self.add(&device, In, Progress::Waiting, What::Files(rest));
                     if let Some(t) = self.transfers.back_mut() {
                         t.begin = begin;
@@ -512,6 +533,7 @@ impl State {
 
 fn new_batch(files: u64, bytes: Option<u64>) -> Batch {
     Batch {
+        job: None,
         files,
         files_done: 0,
         waiting: 0,
@@ -712,6 +734,7 @@ impl Files {
             if direction == In {
                 state.devices = HashMap::new();
                 state.last_offers = Vec::new();
+                state.stopped = HashMap::new();
             }
         }
         drop(running.guard);
@@ -848,6 +871,23 @@ impl Files {
             }
             return;
         }
+        let is_folder = packet.packet_type == packet::TYPE_FOLDER;
+        let size = announced_size(packet).filter(|_| !is_folder);
+        let name = packet.body_str(if is_folder { "name" } else { "filename" });
+        let name = name.map(|name| name::clean_name(name, false));
+        let name = name.unwrap_or_else(|| packet::now_millis().to_string());
+        let (files, bytes) = (number_of_files(packet), total_bytes(packet));
+        let goes_on = |s: &&mut Stopped| {
+            let is_later =
+                (s.job.files, Some(s.job.bytes)) == (files, bytes) && s.job.first != name;
+            is_later && s.at.elapsed() < self.limits.timeout
+        };
+        if let Some(stopped) = state.stopped.get_mut(device).filter(goes_on) {
+            debug!("files: {device} goes on with what was cancelled here");
+            let port = port.filter(|_| size != Some(0));
+            stopped._refusal = port.map(|port| Task::spawn(payload::refuse(peer_ip, port)));
+            return;
+        }
         let waiting = state.devices.get(device).map_or(0, |d| d.waiting.len());
         if waiting >= MAX_WAITING {
             warn!("files: too many files wait from {device}; one is left out");
@@ -857,16 +897,19 @@ impl Files {
             return;
         }
         let number = |key| u64::try_from(packet.body_i64(key).unwrap_or(0)).unwrap_or(0);
-        let is_folder = packet.packet_type == packet::TYPE_FOLDER;
         let folder = is_folder.then(|| (number("entries"), number("bytes")));
-        let size = announced_size(packet).filter(|_| !is_folder);
         let transfer = match state.open_batch(device) {
             Some((id, _)) => id,
             None => {
-                let files = number_of_files(packet);
-                let bytes = total_bytes(packet).or(size.filter(|_| files == 1));
-                let batch = What::Files(new_batch(files, bytes));
-                let id = state.add(device, In, Progress::Waiting, batch);
+                let mut batch = new_batch(files, bytes.or(size.filter(|_| files == 1)));
+                let bytes = bytes.filter(|_| files > 1);
+                batch.job = bytes.map(|bytes| Job {
+                    files,
+                    bytes,
+                    first: name.clone(),
+                });
+                state.stopped.remove(device);
+                let id = state.add(device, In, Progress::Waiting, What::Files(batch));
                 if let Some(t) = state.transfers.back_mut() {
                     t.begin = at;
                 }
@@ -878,12 +921,10 @@ impl Files {
         }
         state.last_offers.retain(|(from, ..)| from != device);
         state.last_offers.push(offer);
-        let name = packet.body_str(if is_folder { "name" } else { "filename" });
-        let name = name.map(|name| name::clean_name(name, false));
         let entry = Entry {
             id: packet.id,
             transfer,
-            name: name.unwrap_or_else(|| packet::now_millis().to_string()),
+            name,
             size,
             folder,
             port,
@@ -1190,7 +1231,18 @@ impl Files {
             .ok_or_else(|| format!("no transfer {id} is running"))
             .map_err(|msg| Refusal(ErrorCode::NotFound, msg, None))?;
         match direction {
-            In => state.end_device(&device, In, Progress::Cancelled, None),
+            In => {
+                let open = state.open_batch(&device);
+                if let Some(job) = open.and_then(|(_, batch)| batch.job.take()) {
+                    let stopped = Stopped {
+                        job,
+                        at: Instant::now(),
+                        _refusal: None,
+                    };
+                    state.stopped.insert(device.clone(), stopped);
+                }
+                state.end_device(&device, In, Progress::Cancelled, None);
+            }
             Out => state.end(id, Progress::Cancelled, None),
         }
         Ok(())
