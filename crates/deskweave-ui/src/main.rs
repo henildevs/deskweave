@@ -2248,6 +2248,26 @@ mod tests {
             "pair_state": "requested_by_peer", "verification": code, "expiresIn": 15 })
     }
 
+    impl Desk {
+        /// The daemon says something new.
+        fn hears(&mut self, command: &'static str, answer: Value) {
+            self.take(Answers(Instant::now(), vec![(command, answer)]));
+        }
+        /// The first device that the daemon knows.
+        fn first(&mut self) -> &mut Value {
+            &mut self.all["devices"]["devices"][0]
+        }
+        fn add(&mut self, device: Value) {
+            let devices = self.all["devices"]["devices"].as_array_mut();
+            devices.expect("a list").push(device);
+        }
+    }
+
+    /// Asks the desk that is drawn.
+    fn ask<T>(what: impl FnOnce(&Desk) -> T) -> T {
+        DESK.with_borrow(|desk| what(desk.as_ref().expect("a desk")))
+    }
+
     fn other_one() -> Other {
         Other {
             id: "b".into(),
@@ -2257,9 +2277,14 @@ mod tests {
 
     /// The page of a paired device that may do everything.
     fn beside() -> Desk {
+        beside_with(json!({ "clipboard": "on", "files-send": "on" }))
+    }
+
+    /// The same one with other rights.
+    fn beside_with(features: Value) -> Desk {
         let mut device = asks("");
         (device["paired"], device["pair_state"]) = (json!(true), json!("paired"));
-        device["features"] = json!({ "clipboard": "on", "files-send": "on" });
+        device["features"] = features;
         let mut desk = desk(Step::Looking, device);
         desk.open = Open::Device("b".into());
         desk
@@ -2270,7 +2295,7 @@ mod tests {
         let mut desk = beside();
         desk.open = Open::Map;
         desk.all["files"] = json!({ "transfers": [] });
-        desk.all["devices"]["devices"][0]["offers"] = json!(["files"]);
+        desk.first()["offers"] = json!(["files"]);
         desk
     }
 
@@ -2413,11 +2438,7 @@ mod tests {
     fn a_refused_switch_says_so() {
         let mut desk = beside();
         desk.act(Act::Choice, "clipboard off");
-        let no = No {
-            why: "locked".into(),
-            text: String::new(),
-        };
-        answer(&mut desk, Err(no));
+        answer(&mut desk, no("locked"));
         let says = answers::explain("locked", "").title;
         assert!(desk.bar.is_some_and(|bar| bar.text.starts_with(&*says)));
     }
@@ -2452,8 +2473,7 @@ mod tests {
             desk.act(Act::Copied, "");
             answer(desk, text("b"));
         });
-        let is_shown =
-            || DESK.with_borrow(|desk| desk.as_ref().is_some_and(|d| d.copied.is_some()));
+        let is_shown = || ask(|desk| desk.copied.is_some());
         after(19);
         assert!(is_shown());
         after(2);
@@ -2469,10 +2489,7 @@ mod tests {
                 desk.act(Act::ForgetNow, "");
             });
         };
-        let is_gone = || {
-            let gone = |desk: &Desk| desk.tried.iter().any(|step| step.0 == "unpair");
-            DESK.with_borrow(|desk| desk.as_ref().is_some_and(gone))
-        };
+        let is_gone = || ask(|desk| desk.tried.iter().any(|step| step.0 == "unpair"));
         forget();
         after(3);
         with(|desk| desk.act(Act::Undo, ""));
@@ -2510,11 +2527,11 @@ mod tests {
         };
         assert_eq!((&*it.name, &**one, &**two), ("laptop", "9B4F", "21C7"));
         // Another request came in its place: this one was not seen yet.
-        desk.all["devices"]["devices"][0] = asks("00000000");
+        *desk.first() = asks("00000000");
         desk.follow();
         assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, _)) if one == "0000"));
         assert!(!desk.asked);
-        desk.all["devices"]["devices"][0]["verification"] = json!(null);
+        desk.first()["verification"] = json!(null);
         desk.follow();
         assert!(matches!(&desk.open, Open::Pair(Step::Stopped(.., None))));
     }
@@ -2523,8 +2540,7 @@ mod tests {
     fn a_request_never_hides_another_question() {
         let mut desk = desk(Step::What(Other::default()), asks("9B4F21C7"));
         let mine = json!({ "id": "", "paired": true, "connected": true });
-        let devices = desk.all["devices"]["devices"].as_array_mut();
-        devices.expect("a list").push(mine);
+        desk.add(mine);
         desk.follow();
         assert!(matches!(desk.open, Open::Pair(Step::What(_))));
     }
@@ -2543,7 +2559,7 @@ mod tests {
                 desk.act(Act::Look, "");
             });
             let why = || {
-                DESK.with_borrow(|desk| match &desk.as_ref().expect("a window").open {
+                ask(|desk| match &desk.open {
                     Open::Pair(Step::Stopped(_, _, why, Some(_))) => why.clone(),
                     _ => String::new(),
                 })
@@ -2567,8 +2583,7 @@ mod tests {
         // One with a wrong clock is not in the way of another.
         let good = json!({ "id": "c", "name": "studio", "type": "laptop", "paired": false,
             "connected": true, "pair_state": "not_paired" });
-        let devices = desk.all["devices"]["devices"].as_array_mut();
-        devices.expect("a list").push(good);
+        desk.add(good);
         for _ in 0..2 {
             desk.open = Open::Pair(Step::Looking);
             desk.follow();
@@ -2619,7 +2634,7 @@ mod tests {
 
         // Whoever connects or has another time does not take it away either.
         let b = |desk: &mut Desk, state: &str, why: Value| {
-            let b = &mut desk.all["devices"]["devices"][0];
+            let b = desk.first();
             (b["pair_state"], b["why"]) = (json!(state), why);
         };
         b(&mut desk, "not_paired", Value::Null);
@@ -2669,7 +2684,7 @@ mod tests {
     }
 
     fn yes(desk: &Desk) -> String {
-        let presses = view(&desk.known(), &desk.shown()).right.presses;
+        let presses = seen(desk).presses;
         let yes = presses.into_iter().find(|press| press.act == Act::Same);
         yes.expect("the question is open").of.to_string()
     }
@@ -2711,7 +2726,7 @@ mod tests {
         desk.follow();
         assert!(matches!(&desk.open, Open::Pair(Step::Waiting(..))) && desk.tried.is_empty());
         // The link may start again meanwhile.
-        let there = &mut desk.all["devices"]["devices"][0];
+        let there = desk.first();
         (there["pair_state"], there["connected"]) = (json!("accepted_by_peer"), json!(false));
         desk.follow();
         desk.follow();
@@ -2780,10 +2795,7 @@ mod tests {
     /// At rest nothing may wake up, so this is the only page that draws by itself.
     #[test]
     fn only_a_page_with_a_time_goes_on() {
-        let mut device = asks("");
-        device["paired"] = json!(true);
-        let desk = desk(Step::Looking, device);
-        let mut known = desk.known();
+        let mut known = beside_with(json!({})).known();
         let page = Open::Device("b".into());
         assert!(!tells_time(&known, &page));
         known.devices[0].received.push(Default::default());
@@ -2798,9 +2810,7 @@ mod tests {
             desk.away = Some(away);
             DESK.set(Some(desk));
             with(|desk| desk.act(Act::Add, ""));
-            let is_open = |desk: &Desk| matches!(desk.open, Open::Pair(_));
-            let is_open = DESK.with_borrow(|desk| desk.as_ref().is_some_and(is_open));
-            assert_eq!(is_open, stays);
+            assert_eq!(ask(|desk| matches!(desk.open, Open::Pair(_))), stays);
         }
     }
 
@@ -2847,19 +2857,15 @@ mod tests {
         for (hidden, says) in [(vec![], true), (vec!["b".to_owned()], false)] {
             let mut desk = desk(Step::Looking, device.clone());
             (desk.open, desk.hidden) = (Open::Map, hidden);
-            let none = vec![("devices", json!({ "devices": [] }))];
-            desk.take(Answers(Instant::now(), none));
+            desk.hears("devices", json!({ "devices": [] }));
             assert_eq!(desk.bar.is_some(), says);
         }
     }
 
     #[test]
     fn who_is_forgotten_can_do_nothing_from_then_on() {
-        let mut device = asks("");
-        (device["paired"], device["pair_state"]) = (json!(true), json!("paired"));
-        device["features"] = json!({ "clipboard": "on", "clipboard-images": "off",
-            "kvm-send": "paused", "files-send": "locked" });
-        let mut desk = desk(Step::Looking, device);
+        let mut desk = beside_with(json!({ "clipboard": "on", "clipboard-images": "off",
+            "kvm-send": "paused", "files-send": "locked" }));
         desk.open = Open::Forget("b".into());
         desk.forget_now("b".into());
         let rights = json!({ "id": "b", "features": ["clipboard", "kvm-send"] });
@@ -2908,15 +2914,13 @@ mod tests {
 
     #[test]
     fn a_transfer_says_how_it_goes_and_how_it_ended() {
-        let mut device = asks("");
-        device["paired"] = json!(true);
-        let mut desk = desk(Step::Looking, device);
+        let mut desk = beside();
         let go = |desk: &mut Desk, state: &str, done: u64| {
             let transfer = json!({ "id": 7, "direction": "out", "device": "b", "kind": "file",
                 "state": state, "name": "a", "files": 1, "filesDone": 0, "bytes": 1 << 30,
                 "bytesDone": done, "why": "peer_refused", "error": "" });
             let files = json!({ "transfers": [transfer] });
-            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            desk.hears("files", files);
             desk.known().sending.map(|sending| sending.how)
         };
         let sent = |number: u64, stopped| Sent {
@@ -2937,7 +2941,7 @@ mod tests {
         );
         let unknown = json!({ "transfers": [{ "id": 7, "direction": "in", "device": "b",
             "kind": "file", "state": "running", "name": "a", "bytes": null, "bytesDone": 1 << 30 }] });
-        desk.take(Answers(Instant::now(), vec![("files", unknown)]));
+        desk.hears("files", unknown);
         let how = desk.known().sending.expect("it runs").how;
         assert_eq!(how, w::IS_MOVING, "nobody knows how much comes");
         for (state, text) in [
@@ -2958,7 +2962,7 @@ mod tests {
         let failed = json!({ "id": 6, "state": "failed", "why": "peer_refused" });
         let done = json!({ "id": 7, "state": "done" });
         let files = json!({ "transfers": [done, failed] });
-        desk.take(Answers(Instant::now(), vec![("files", files)]));
+        desk.hears("files", files);
         let bar = desk.bar.expect("it says so").text;
         assert!(bar.starts_with("It was refused there"));
         assert_eq!(desk.sent.len(), 1, "it can be sent again");
@@ -2966,13 +2970,10 @@ mod tests {
 
     #[test]
     fn what_has_just_come_stands_where_its_progress_was() {
-        let mut device = asks("");
-        (device["paired"], device["connected"]) = (json!(true), json!(true));
-        let mut other = device.clone();
+        let mut desk = beside();
+        let mut other = desk.first().clone();
         other["id"] = json!("c");
-        let mut desk = desk(Step::Looking, device);
-        desk.all["devices"]["devices"] = json!([desk.all["devices"]["devices"][0], other]);
-        desk.all["files"] = Value::Null;
+        desk.add(other);
         on_the_clock(desk);
         let transfer = |id: u64, from: &str, way: &str, kind: &str, state: &str| {
             json!({ "id": id, "direction": way, "device": from, "kind": kind, "files": 2,
@@ -2981,11 +2982,11 @@ mod tests {
         let file = |id, from, state| transfer(id, from, "in", "file", state);
         let hear = |all: &[&Value]| {
             let files = json!({ "transfers": all });
-            with(|desk| desk.take(Answers(Instant::now(), vec![("files", files)])));
+            with(|desk| desk.hears("files", files));
         };
         // What has just come, and the list below.
         let page = |of: &str| {
-            let known = DESK.with_borrow(|desk| desk.as_ref().expect("a desk").known());
+            let known = ask(Desk::known);
             let part = view(&known, &Open::Device(of.into())).right;
             [part.arrived, part.received].map(|lines| {
                 let names = lines.iter().map(|line| line.name.to_string());
@@ -3038,7 +3039,7 @@ mod tests {
         let page = |desk: &Desk| view(&desk.known(), &Open::Device("b".into())).right;
         let press = |part: &deskweave_ui::state::Part| part.said.send_folder.act;
         assert_eq!(press(&page(&desk)), Act::None, "it cannot take one");
-        desk.all["devices"]["devices"][0]["takesFolders"] = json!(true);
+        desk.first()["takesFolders"] = json!(true);
         assert_eq!(press(&page(&desk)), Act::SendFolder);
         desk.open = Open::Device("b".into());
         desk.act(Act::SendFolder, "");
@@ -3056,7 +3057,7 @@ mod tests {
             "bytesDone": 0, "folders": [], "saving": false, "skipped": 0 });
         let hear = |desk: &mut Desk, transfer: &Value| {
             let files = json!({ "transfers": [transfer] });
-            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            desk.hears("files", files);
             let sending = desk.known().sending?;
             Some((sending.how, sending.files[0].1, sending.part))
         };
@@ -3118,7 +3119,7 @@ mod tests {
         let folder = || vec![("/x/Photos".into(), None)];
         let new = |change: &dyn Fn(&mut Value)| {
             let mut desk = beside_with_files();
-            change(&mut desk.all["devices"]["devices"][0]);
+            change(desk.first());
             desk
         };
         let takes = |device: &mut Value| device["takesFolders"] = json!(true);
@@ -3213,10 +3214,9 @@ mod tests {
             .set_size(slint::LogicalSize::new(1060.0, 640.0));
         let mut desk = beside_with_files();
         desk.app = app.as_weak();
-        let mut other = desk.all["devices"]["devices"][0].clone();
+        let mut other = desk.first().clone();
         other["id"] = json!("c");
-        let devices = desk.all["devices"]["devices"].as_array_mut();
-        devices.expect("a list").push(other);
+        desk.add(other);
         DESK.set(Some(desk));
         with(|desk| desk.drags = true);
         // To look for something lays it out.
@@ -3242,7 +3242,7 @@ mod tests {
     }
 
     fn gave() -> Vec<(String, usize)> {
-        DESK.with_borrow(|desk| desk.as_ref().expect("a desk").gave.clone())
+        ask(|desk| desk.gave.clone())
     }
 
     /// Wayland: the names may come seconds later, when something else hangs over another device.
@@ -3313,7 +3313,7 @@ mod tests {
         assert!(over(), "the files may still come");
         saw_hand(Up);
         assert!(!over());
-        assert!(!DESK.with_borrow(|desk| desk.as_ref().expect("a desk").drags));
+        assert!(!ask(|desk| desk.drags));
         // Too late, and nobody knows any more over whom it was.
         held_now(File("/a".into()));
         assert_eq!(goes_to(), Some((String::new(), 1)));
@@ -3355,7 +3355,7 @@ mod tests {
                 let transfer = json!({ "id": 7, "direction": "in", "device": "b", "kind": "file",
                 "state": state, "why": why, "error": "" });
                 let files = json!({ "transfers": [transfer] });
-                desk.take(Answers(Instant::now(), vec![("files", files)]));
+                desk.hears("files", files);
                 desk.bar.take().map(|bar| bar.text.to_string())
             };
             assert!(go("running", "").is_none() && go("cancelled", "").is_none());
@@ -3373,23 +3373,23 @@ mod tests {
     fn it_asks_macos_again_until_the_permission_is_there() {
         on_the_clock(beside());
         let hear = |kvm: Value| {
-            with(move |desk| desk.take(Answers(Instant::now(), vec![("kvm", kvm)])));
+            with(move |desk| desk.hears("kvm", kvm));
         };
-        let looked = || DESK.with_borrow(|desk| desk.as_ref().map(|desk| desk.looked.get()));
+        let looked = || ask(|desk| desk.looked.get());
         after(5);
-        assert_eq!(looked(), Some(0));
+        assert_eq!(looked(), 0);
         let missing = json!({ "why": "no_permission", "reason": "" });
         // Two answers at once do not make it ask twice.
         hear(missing.clone());
         hear(missing.clone());
         after(3);
-        assert_eq!(looked(), Some(1));
+        assert_eq!(looked(), 1);
         hear(missing);
         after(3);
-        assert_eq!(looked(), Some(2));
+        assert_eq!(looked(), 2);
         hear(json!({}));
         after(9);
-        assert_eq!(looked(), Some(2));
+        assert_eq!(looked(), 2);
     }
 
     #[test]
@@ -3401,7 +3401,7 @@ mod tests {
         let hear = |desk: &mut Desk, ids: &[u64]| {
             let transfers: Vec<_> = ids.iter().map(|id| failed(*id)).collect();
             let files = json!({ "transfers": transfers });
-            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            desk.hears("files", files);
             desk.bar.take().is_some()
         };
         let mut desk = beside();
@@ -3432,8 +3432,7 @@ mod tests {
                 { "id": 7, "direction": "out", "state": "running", "kind": "file" }
             ] });
             desk.act(Act::Stop, "");
-            let (why, text) = (why.into(), String::new());
-            answer(&mut desk, Err(No { why, text }));
+            answer(&mut desk, no(why));
             assert_eq!(desk.bar.is_some(), says);
         }
     }
@@ -3441,7 +3440,7 @@ mod tests {
     #[test]
     fn what_it_says_goes_by_itself() {
         on_the_clock(beside());
-        let is_there = || DESK.with_borrow(|desk| desk.as_ref().is_some_and(|d| d.bar.is_some()));
+        let is_there = || ask(|desk| desk.bar.is_some());
         with(|desk| desk.say(w::DONE_BUT.into()));
         after(9);
         assert!(is_there());
@@ -3476,14 +3475,13 @@ mod tests {
     #[test]
     fn a_warning_stays_until_it_is_read() {
         on_the_clock(beside());
-        let says = || DESK.with_borrow(|desk| desk.as_ref().and_then(|d| d.known().bar));
+        let says = || ask(|desk| desk.known().bar);
         let unknown = |desk: &mut Desk| {
             // They differ, and the daemon ends before it has said that it refused.
             desk.open = Open::Pair(Step::Differs(other_one(), false));
             let was = Open::Pair(Step::Code(other_one(), "9B4F".into(), "21C7".into()));
             desk.entered(&was);
-            let (why, text) = ("gone".into(), String::new());
-            answer(desk, Err(No { why, text }));
+            answer(desk, no("gone"));
         };
         let not_saved = |desk: &mut Desk| desk.explain("not_saved", "");
         for warn in [unknown as fn(&mut Desk), not_saved] {
@@ -3533,8 +3531,7 @@ mod tests {
         assert_eq!(says(&desk).as_deref(), Some(w::STARTING));
         desk.act(Act::Settings, "");
         assert_eq!(says(&desk).as_deref(), Some(w::STARTING), "it still does");
-        let (why, text) = ("silent".into(), String::new());
-        answer(&mut desk, Err(No { why, text }));
+        answer(&mut desk, no("silent"));
         assert!(desk.away == Some(Away::Silent));
     }
 
@@ -3554,11 +3551,7 @@ mod tests {
             (w::ENDING, "")
         );
         let then = desk.waits.remove(0);
-        let silent = || No {
-            why: "silent".into(),
-            text: String::new(),
-        };
-        desk.answered(vec![Err(silent()), Err(silent())], None, then);
+        desk.answered(vec![no("silent"), no("silent")], None, then);
         assert!(bar(&desk).text.starts_with(w::SILENT) && bar(&desk).press.of == "start");
         assert!(
             desk.hidden.is_empty(),
@@ -3635,21 +3628,18 @@ mod tests {
 
     #[test]
     fn a_text_is_hidden_again() {
-        let mut device = asks("");
-        device["paired"] = json!(true);
-        device["features"] = json!({ "clipboard": "on" });
-        let mut desk = desk(Step::Looking, device.clone());
-        desk.open = Open::Device("b".into());
+        let mut desk = beside_with(json!({ "clipboard": "on" }));
+        let device = desk.first().clone();
         let last = |at: u64| json!({ "last": { "kind": "text", "device": "b", "at": at } });
         desk.all["clipboard"] = last(1);
-        let line = |desk: &Desk| view(&desk.known(), &desk.shown()).right.copied.remove(0);
+        let line = |desk: &Desk| seen(desk).copied.remove(0);
         for by in ["the button", "another page", "another text"] {
             desk.copied = Some(("secret".into(), Instant::now()));
             assert_eq!(line(&desk).text, "secret");
             match by {
                 "the button" => desk.act(Act::Copied, &line(&desk).press.of),
                 "another page" => desk.entered(&Open::Map),
-                _ => desk.take(Answers(Instant::now(), vec![("clipboard", last(2))])),
+                _ => desk.hears("clipboard", last(2)),
             }
             assert_ne!(line(&desk).text, "secret");
         }
@@ -3658,7 +3648,7 @@ mod tests {
 
         // Paused from elsewhere, turned off for this device, or no daemon: gone, and no "Show".
         let nothing = |desk: &Desk| {
-            let shown = view(&desk.known(), &desk.shown()).right.copied;
+            let shown = seen(desk).copied;
             shown.is_empty() && desk.copied.is_none()
         };
         let mut off = device.clone();
@@ -3670,12 +3660,9 @@ mod tests {
             let was = desk.copied.replace(("secret".into(), Instant::now()));
             assert!(was.is_none());
             let before = desk.hidden_texts;
-            desk.take(Answers(Instant::now(), vec![("devices", answer)]));
+            desk.hears("devices", answer);
             assert!(nothing(&desk) && desk.hidden_texts > before);
-            desk.take(Answers(
-                Instant::now(),
-                vec![("devices", json!({ "devices": [device] }))],
-            ));
+            desk.hears("devices", json!({ "devices": [device] }));
         }
         desk.away = Some(Away::Stopped);
         assert!(nothing(&desk));
@@ -3684,20 +3671,14 @@ mod tests {
     /// `known` and `shown` are what `with` draws from, and it calls `see` before that.
     #[test]
     fn a_picture_is_here_only_while_its_page_is_open() {
-        let mut device = asks("");
-        device["paired"] = json!(true);
-        device["features"] = json!({ "clipboard": "on" });
-        let mut desk = desk(Step::Looking, device);
+        let mut desk = beside_with(json!({ "clipboard": "on" }));
         let last = |n: u64| json!({ "kind": "image", "device": "b", "at": 1, "width": 9, "height": 9, "number": n });
         let small = || {
             let mut small = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(3, 2);
             small.make_mut_slice().fill([1, 2, 3].into());
             Ok(Some(small))
         };
-        let width = |desk: &Desk| {
-            let part = view(&desk.known(), &desk.shown()).right;
-            part.said.picture.size().width
-        };
+        let width = |desk: &Desk| seen(desk).said.picture.size().width;
         // How often it asks from here on.
         let asks = |desk: &mut Desk| {
             let before = desk.looked.get();
@@ -3778,10 +3759,7 @@ mod tests {
     /// Else "just now" would stand there for ever.
     #[test]
     fn what_was_copied_has_a_time() {
-        let mut device = asks("");
-        device["paired"] = json!(true);
-        device["features"] = json!({ "clipboard": "on" });
-        let mut desk = desk(Step::Looking, device);
+        let mut desk = beside_with(json!({ "clipboard": "on" }));
         let open = Open::Device("b".into());
         assert!(!tells_time(&desk.known(), &open));
         desk.all["clipboard"]["last"] = json!({ "kind": "image", "device": "b", "at": 1 });
@@ -3791,7 +3769,7 @@ mod tests {
     /// The page of a message, opened as the user opens it, with something typed.
     fn with_a_message(typed: &str) -> Desk {
         let mut desk = beside();
-        let mut b = desk.all["devices"]["devices"][0].take();
+        let mut b = desk.first().take();
         b["features"] = json!({ "notifications-receive": "on" });
         let mut c = b.clone();
         (c["id"], c["name"]) = (json!("c"), json!("phone"));
@@ -3851,8 +3829,7 @@ mod tests {
         json!({ "n": 3, "version": "c1", "device": "c", "app": "Chat", "title": "Bob" })
     }
     fn news(desk: &mut Desk, items: Vec<Value>) {
-        let items = vec![("notifications", json!({ "items": items }))];
-        desk.take(Answers(Instant::now(), items));
+        desk.hears("notifications", json!({ "items": items }));
     }
     fn seen(desk: &Desk) -> deskweave_ui::state::Part {
         view(&desk.known(), &desk.shown()).right
@@ -4031,7 +4008,7 @@ mod tests {
         let off = |desk: &mut Desk, change: fn(&mut Value)| {
             let mut devices = desk.all["devices"].clone();
             change(&mut devices);
-            desk.take(Answers(Instant::now(), vec![("devices", devices)]));
+            desk.hears("devices", devices);
         };
         for change in [
             (|all| all["devices"][1]["features"]["notifications-receive"] = json!("off"))
@@ -4084,16 +4061,13 @@ mod tests {
 
     #[test]
     fn a_second_switch_while_the_link_starts_again() {
-        let mut device = asks("");
-        (device["paired"], device["offers"]) = (json!(true), json!(["clipboard", "files"]));
-        device["features"] = json!({ "clipboard": "on", "files-send": "on" });
-        device["theyAllow"] = json!(["clipboard"]);
-        let mut desk = desk(Step::Looking, device);
-        desk.open = Open::Device("b".into());
+        let mut desk = beside();
+        desk.first()["offers"] = json!(["clipboard", "files"]);
+        desk.first()["theyAllow"] = json!(["clipboard"]);
         desk.act(Act::Choice, "files off");
         let choices = &desk.known().devices[0].choices;
         assert!(choices.contains(&("files", Switch::Stopping)));
-        let there = &mut desk.all["devices"]["devices"][0];
+        let there = desk.first();
         (there["connected"], there["theyAllow"]) = (json!(false), Value::Null);
         desk.act(Act::Choice, "clipboard off");
         desk.busy.remove(0);
@@ -4148,11 +4122,8 @@ mod tests {
 
     #[test]
     fn a_lost_connection_can_be_put_away_until_the_next_one() {
-        let mut device = asks("");
-        (device["paired"], device["features"]) = (json!(true), json!({ "kvm-send": "on" }));
-        device["offers"] = json!(["control"]);
-        let mut desk = desk(Step::Looking, device);
-        desk.open = Open::Device("b".into());
+        let mut desk = beside_with(json!({ "kvm-send": "on" }));
+        desk.first()["offers"] = json!(["control"]);
         let end = |at: u64| json!({ "lastEnd": { "why": "lost", "device": "b", "at": at } });
         let now = UNIX_EPOCH.elapsed().expect("a clock").as_secs();
         desk.all["kvm"] = end(now - 1);
@@ -4172,13 +4143,11 @@ mod tests {
     fn a_second_move_starts_from_the_first_one() {
         let computer = |id: &str| json!({ "id": id, "name": id, "type": "laptop", "paired": true, "connected": true });
         let mut desk = desk(Step::Looking, computer("b"));
-        let devices = desk.all["devices"]["devices"].as_array_mut();
-        devices.expect("a list").push(computer("c"));
+        desk.add(computer("c"));
         desk.open = Open::Map;
         desk.put("b", Place::Left);
         // What the daemon still said before it heard of that.
-        let old = vec![("kvm", json!({ "neighbours": {} }))];
-        desk.take(Answers(Instant::now(), old));
+        desk.hears("kvm", json!({ "neighbours": {} }));
         desk.put("c", Place::Right);
         let places = json!({ "places": { "left": "b", "right": "c" } });
         assert_eq!(desk.tried[1], ("kvm", places));
@@ -4186,11 +4155,8 @@ mod tests {
 
     #[test]
     fn the_rest_can_be_sent_once() {
-        let mut device = asks("");
-        (device["paired"], device["offers"]) = (json!(true), json!(["files"]));
-        device["features"] = json!({ "files-send": "on" });
         for ending in ["cancelled", "failed", "the daemon is gone"] {
-            let mut desk = desk(Step::Looking, device.clone());
+            let mut desk = beside_with_files();
             desk.open = Open::Device("b".into());
             desk.sent = vec![Sent {
                 number: Some(json!(7)),
@@ -4201,12 +4167,12 @@ mod tests {
                 stopped: false,
             }];
             let files = json!({ "transfers": [{ "id": 7, "state": ending, "filesDone": 1 }] });
-            desk.take(Answers(Instant::now(), vec![("files", files)]));
+            desk.hears("files", files);
             if desk.sent[0].number.is_some() {
                 let transfer = desk.all["files"]["transfers"][0].clone();
                 desk.sent = vec![desk.sent.remove(0).rest(&transfer).expect("two are left")];
             }
-            let part = view(&desk.known(), &desk.shown()).right;
+            let part = seen(&desk);
             assert_eq!(part.files.len(), 2);
             assert_eq!(part.said.running, w::not_sent(2));
             for _ in 0..2 {
@@ -4222,7 +4188,7 @@ mod tests {
         let mut desk = desk(Step::Looking, asks("9B4F21C7"));
         desk.follow();
         let first = yes(&desk);
-        let other = &mut desk.all["devices"]["devices"][0];
+        let other = desk.first();
         (other["id"], other["verification"]) = (json!("c"), json!("00000000"));
         desk.follow();
         desk.follow();
@@ -4242,8 +4208,7 @@ mod tests {
         let waiting = Step::Waiting(other_one(), 1.0);
         for (step, next) in [(no, "b"), (waiting, "b"), (sure, "a")] {
             let mut desk = desk(step, device("a"));
-            let devices = desk.all["devices"]["devices"].as_array_mut();
-            devices.expect("a list").push(device("b"));
+            desk.add(device("b"));
             desk.look("b".into(), "");
             desk.follow();
             assert!(matches!(&desk.open, Open::Pair(Step::Found(it)) if it.id == next));
@@ -4260,8 +4225,7 @@ mod tests {
         desk.follow();
         assert!(desk.open == Open::Pair(Step::Looking));
         for id in ["a", "b"] {
-            let devices = desk.all["devices"]["devices"].as_array_mut();
-            devices.expect("a list").push(device(id, "laptop"));
+            desk.add(device(id, "laptop"));
         }
         for id in ["a", "b", "a", "b"] {
             desk.look(opened(&desk.open), "");
