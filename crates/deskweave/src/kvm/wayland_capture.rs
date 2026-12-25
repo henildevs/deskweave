@@ -288,6 +288,8 @@ pub struct WaylandCapture {
     edge: Edge,
     /// When something of the computer that drives this one was injected last.
     injected: Option<Instant>,
+    /// Where it came in last, and when.
+    came_in: Option<(Instant, Edge, f64)>,
     drag: Drag,
     #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
     say_stuck: fn(),
@@ -392,6 +394,7 @@ impl WaylandCapture {
             missed: Vec::new(),
             edge: Edge::Left,
             injected: None,
+            came_in: None,
             #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
             say_stuck: || drop(tokio::task::spawn_local(crate::notify::linux::say_stuck())),
         }
@@ -448,11 +451,16 @@ impl WaylandCapture {
         }
     }
 
+    /// The other computer comes in here just now.
+    pub fn comes_in(&mut self, edge: Edge, position: f64) {
+        self.came_in = Some((Instant::now(), edge, position));
+    }
+
     /// Ends driving, with the pointer at `position` of the edge if the desktop does that.
     pub async fn stop(&mut self, position: f64) {
         match &mut self.inner {
             #[cfg(feature = "kvm-portal")]
-            Inner::Portal(portal) => portal.come_home_at(position),
+            Inner::Portal(portal) => portal.come_home_at(self.edge, position),
             Inner::Library(_) => _ = position,
         }
         self.release().await;
@@ -859,6 +867,15 @@ impl WaylandCapture {
         }
         self.push_ends();
         let now = Instant::now();
+        if let Some((at, edge, position)) = self.came_in.take()
+            && now < at + OURS
+        {
+            // GNOME stops the pointer at each of our edges on its way to where it comes in, also at one of
+            // another screen.
+            self.edge = edge;
+            self.stop(position).await;
+            return None;
+        }
         let may_push = match self.watch.driven {
             true => {
                 self.watch.hand.contains(&edge) && self.injected.is_none_or(|at| now >= at + OURS)
@@ -1573,6 +1590,28 @@ mod tests {
             assert_eq!(soon(c.next()).await, Captured::AtBackEdge(Some(1.0)));
             assert_eq!(soon(c.next()).await, Captured::Home);
             assert_eq!(desk.given_back(), Some((1919.0, 1079.9)));
+
+            // GNOME stopped it at another edge while it came in.
+            c.comes_in(Edge::Left, 0.5);
+            for (id, home) in [
+                (3, (1.0, 540.0)),
+                (4, (1919.0, 270.0)),
+                (5, (1919.0, 270.0)),
+            ] {
+                if id == 5 {
+                    c.came_in = Some((Instant::now() - OURS, Edge::Left, 0.5));
+                }
+                desk.says("Activated", id, (1920.0, 270.0)).await;
+                desk.sends(Some(id), &[]);
+                if id > 3 {
+                    assert_eq!(
+                        soon(c.next()).await,
+                        Captured::AtBackEdge(Some(270.0 / 1079.0))
+                    );
+                }
+                assert_eq!(soon(c.next()).await, Captured::Home);
+                assert_eq!(desk.given_back(), Some(home));
+            }
         });
     }
 
