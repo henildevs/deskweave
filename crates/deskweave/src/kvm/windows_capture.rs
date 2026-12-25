@@ -125,7 +125,7 @@ impl Shared {
         self.hooks.iter().any(|hook| hook.load(SeqCst) != 0)
     }
 
-    /// From any thread, also if the one that has put them in hangs (seen, plan 19, R18). An error: Windows keeps one.
+    /// From any thread, also if the one that has put them in hangs (seen, plan 19, R23). An error: Windows keeps one.
     fn take_hooks_out(&self) -> Result<(), Error> {
         let mut result = Ok(());
         for hook in &self.hooks {
