@@ -13,6 +13,7 @@ mod connecting;
 mod daemon;
 mod drag;
 mod dropping;
+mod known;
 #[cfg(all(test, unix))]
 #[path = "../../deskweave/tests/common/put_program.rs"]
 mod put_program;
@@ -29,6 +30,7 @@ use daemon::{Answers, Away, News, No, Steps};
 use deskweave_ui::{App, Do, Look, end_typing, show};
 use deskweave_ui::{state::*, window, words as w};
 use dropping::hear_drag;
+use known::bar;
 use sending::{named, sized};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
@@ -39,7 +41,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// Nobody compares a code faster. A yes before that was meant for what stood there before: another
 /// code, or "Connect" in a double click.
@@ -403,14 +405,6 @@ fn later(time: Duration, change: impl FnOnce(&mut Desk) + 'static) {
     slint::Timer::single_shot(time, move || with(change));
 }
 
-fn bar(text: String, button: &str, of: &str) -> Problem {
-    Problem {
-        text: text.into(),
-        press: answers::press(button, Act::Resume, of),
-        ..Problem::default()
-    }
-}
-
 /// The device that is open, also while connecting.
 fn opened(open: &Open) -> String {
     use Step::*;
@@ -744,41 +738,6 @@ impl Desk {
     fn hide(&mut self) {
         self.copied = None;
         self.hidden_texts += 1;
-    }
-
-    /// Something else stands where `bar` would.
-    fn is_covered(&self) -> bool {
-        self.away.is_some() || self.on_top().is_some()
-    }
-
-    /// Who comes along does not take a page away where somebody may be typing.
-    fn on_top(&self) -> Option<Problem> {
-        // These have a line of their own.
-        let is_forgotten = matches!(self.undo, Some(Undo::Forgot(_)));
-        if self.all["devices"]["paused"] == true || is_forgotten {
-            return None;
-        }
-        let of = match &self.open {
-            Open::Pair(Step::Stopped(it, .., Some(_))) => Some(&it.id),
-            Open::Pair(_) => return None,
-            _ => None,
-        };
-        let (text, what) = if let Some(device) = self.asking() {
-            (w::wants(&answers::text(&device["name"])), "asks")
-        } else if let Some(it) = of.and_then(|_| self.can_be_connected()) {
-            (w::is_there(&it.name), "there")
-        } else {
-            let it = of.and_then(|_| self.has_another_time())?;
-            // The page itself says it.
-            if of == Some(&it.id) {
-                return None;
-            }
-            (w::other_clock(&it.name), "there")
-        };
-        Some(Problem {
-            press: answers::press(w::SEE_IT, Act::Look, what),
-            ..bar(text, "", "")
-        })
     }
 
     /// Sends commands. `then` runs in the window when all are answered.
@@ -1217,143 +1176,6 @@ impl Desk {
             desk.complain(said);
         });
     }
-
-    /// What the daemon said, and over it what only this window knows.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one thing after the other that only the window knows, then the choice of the bar"
-    )]
-    fn known(&self) -> Known {
-        let mut all = self.all.clone();
-        let devices = all["devices"]["devices"].as_array_mut();
-        for device in devices.into_iter().flatten().filter(|d| d.is_object()) {
-            let busy = self.busy.iter().find(|b| device["id"] == b.id);
-            if self.away.is_some() {
-                device["connected"] = json!(false);
-            } else if let Some(busy) = busy.filter(|b| b.they.is_array())
-                && device["connected"] == false
-            {
-                device["connected"] = json!(true);
-                device["theyAllow"] = busy.they.clone();
-            }
-        }
-        if self.away.is_some() {
-            all["kvm"]["state"] = Value::Null;
-            all["kvm"]["lastEnd"] = Value::Null;
-        }
-        if all["kvm"]["lastEnd"] == self.lost {
-            all["kvm"]["lastEnd"] = Value::Null;
-        }
-        let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
-        let mut known = answers::known(&all, now);
-        known.devices.retain(|d| !self.hidden.contains(&d.id));
-        if let Some((from, path, _)) = &self.came {
-            for device in known.devices.iter_mut().filter(|d| d.id == *from) {
-                // Not always the first one: of the next files some can be here already.
-                let is_it = |line: &mut Line| line.press.of == path.as_str();
-                device.arrived = device.received.extract_if(.., is_it).collect();
-            }
-        }
-        for busy in self.busy.iter().filter(|b| b.until.is_none()) {
-            let device = known.devices.iter_mut().find(|d| d.id == busy.id);
-            let choices = device.into_iter().flat_map(|d| &mut d.choices);
-            for choice in choices.filter(|c| c.0 == busy.word) {
-                choice.1 = if busy.off {
-                    Switch::Stopping
-                } else {
-                    Switch::Working
-                };
-            }
-        }
-        if let (Some(sending), Some((_, since, before))) = (&mut known.sending, self.speed) {
-            let transfer = answers::transfer(&self.all).unwrap_or(&Value::Null);
-            let number = |v: &Value| v.as_f64().unwrap_or(0.0);
-            let done = number(&transfer["bytesDone"]);
-            let rest = (number(&transfer["bytes"]) - done).max(0.0);
-            let time = since.elapsed().as_secs_f64();
-            // Not while it counts, or while it is saved there.
-            let is_moving = sending.how == w::IS_MOVING && transfer["bytes"].is_u64();
-            if is_moving && done > before && time >= 1.0 {
-                sending.how = w::left((rest / (done - before) * time).round() as u64);
-            }
-            // Of a transfer that this window did not start, only the sums are known.
-            let mut sent = self.sent.iter();
-            if let Some(Sent { files, .. }) =
-                sent.find(|sent| sent.number.as_ref() == Some(&transfer["id"]))
-            {
-                sending.files = named(files, &transfer["folders"]);
-            }
-        }
-        if self.away.is_some() {
-            known.devices.iter_mut().for_each(|d| d.copied.clear());
-        }
-        let rest = self.sent.iter().filter(|sent| sent.number.is_none());
-        let rest = rest.map(|sent| Sending {
-            to: sent.to.clone(),
-            files: named(&sent.files, &Value::Null),
-            ..Sending::default()
-        });
-        known.rest = rest.collect();
-        if let Some((text, _)) = &self.copied {
-            for line in known.devices.iter_mut().flat_map(|d| &mut d.copied) {
-                (line.text, line.press.text) = (text.into(), w::HIDE.into());
-                line.press.of = "hide".into();
-            }
-        }
-        if let Some((of, _, image)) = &self.picture
-            && self.copied_picture() == Some(of)
-        {
-            known.picture = image.clone();
-        }
-        known.drag = self.drags.then(|| self.aimed_at(&known.devices));
-        known.undo.clone_from(&self.undo);
-        known.away = !matches!(self.away, None | Some(Away::Starting));
-        let version = &self.all["status"]["version"];
-        let is_pairing = matches!(self.open, Open::Pair(_));
-        let is_alone =
-            known.paused || known.no_network || matches!(known.undo, Some(Undo::Forgot(_)));
-        let on_top = self.on_top();
-        known.bar = match &self.away {
-            Some(Away::Starting) => (!self.opens).then(|| bar(w::STARTING.into(), "", "")),
-            Some(Away::Ending) => Some(bar(w::ENDING.into(), "", "")),
-            Some(Away::NotStarted(why)) if why == w::MOVE_FIRST => Some(bar(why.clone(), "", "")),
-            #[cfg(windows)]
-            Some(Away::NotStarted(why)) if [w::NOT_RAISED, w::NOT_BESIDE].contains(&&**why) => {
-                Some(bar(why.clone(), "", ""))
-            }
-            Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
-            Some(Away::NotStarted(why)) => {
-                let why = why.split(" (os error").next().unwrap_or_default();
-                let text = format!("{} {why}", w::NOT_STARTED);
-                Some(bar(text.trim_end().into(), w::TRY_AGAIN, "start"))
-            }
-            Some(Away::Silent) => Some(bar(format!("{}.", w::SILENT), w::TRY_AGAIN, "start")),
-            Some(Away::Old) => Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart")),
-            // Somebody waits there. What was said waits under it.
-            None if on_top.is_some() => on_top,
-            None if self.bar.is_some() => self.bar.clone(),
-            // First of all these: the daemon may be the new one.
-            None if self.updated => Some(bar(w::UPDATED.into(), "", "")),
-            None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
-                Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
-            }
-            None if !is_pairing && self.all["status"]["settings_unread"].is_string() => {
-                let file = answers::text(&self.all["status"]["settings_unread"]);
-                let text = format!("{} {file}", w::SETTINGS_UNREAD);
-                Some(bar(text, w::START_AGAIN, "restart"))
-            }
-            None if is_alone || is_pairing || known.new_name.is_none() => None,
-            None => Some(bar(w::NEW_NAME.into(), w::START_AGAIN, "restart")),
-        };
-        // It would break them off.
-        if let Some(bar) = known.bar.as_mut().filter(|bar| bar.press.of == "restart")
-            && answers::is_moving(&self.all)
-        {
-            bar.text = format!("{} {}", bar.text, w::FILES_FIRST).into();
-            bar.press = answers::press("", Act::None, "");
-        }
-        known
-    }
 }
 
 /// What needs no daemon and no display. Nothing here may press: that would call the real one.
@@ -1618,25 +1440,6 @@ mod tests {
         assert!(is_gone());
     }
 
-    /// After an update the daemon of before goes on running.
-    #[test]
-    fn a_daemon_of_another_version_can_be_started_again() {
-        let mut desk = beside();
-        for (version, is_other) in [("0.0.9", true), (env!("CARGO_PKG_VERSION"), false)] {
-            desk.all["status"] = json!({ "version": version });
-            let bar = desk.known().bar.map(|bar| (bar.text, bar.press.of));
-            let other = (w::OTHER_VERSION.into(), "restart".into());
-            assert_eq!(bar, is_other.then_some(other), "{version}");
-        }
-        // Then this window is the old one, whatever version the daemon has.
-        desk.updated = true;
-        for version in ["99.0.0", env!("CARGO_PKG_VERSION")] {
-            desk.all["status"] = json!({ "version": version });
-            let bar = desk.known().bar.expect("a line");
-            assert_eq!((&*bar.text, &*bar.press.text), (w::UPDATED, ""));
-        }
-    }
-
     /// At rest nothing may wake up, so this is the only page that draws by itself.
     #[test]
     fn only_a_page_with_a_time_goes_on() {
@@ -1841,25 +1644,6 @@ mod tests {
     }
 
     #[test]
-    fn in_a_disk_image_it_says_only_what_to_do() {
-        let mut desk = Desk::new(slint::Weak::default(), channel().0);
-        desk.lose(Away::NotStarted(w::MOVE_FIRST.into()));
-        assert_eq!(desk.known().name, w::THIS_COMPUTER);
-        let bar = desk.known().bar.expect("a bar");
-        assert_eq!((&*bar.text, &*bar.press.text), (w::MOVE_FIRST, ""));
-    }
-
-    /// The whole sentence has room only without a button: the last words are what helps.
-    #[cfg(windows)]
-    #[test]
-    fn without_its_service_it_says_only_what_to_do() {
-        let mut desk = Desk::new(slint::Weak::default(), channel().0);
-        desk.lose(Away::NotStarted(w::NOT_BESIDE.into()));
-        let bar = desk.known().bar.expect("a bar");
-        assert_eq!((&*bar.text, &*bar.press.text), (w::NOT_BESIDE, ""));
-    }
-
-    #[test]
     fn a_text_is_hidden_again() {
         let mut desk = beside_with(json!({ "clipboard": "on" }));
         let device = desk.first().clone();
@@ -2013,86 +1797,6 @@ mod tests {
     }
 
     #[test]
-    fn a_second_switch_while_the_link_starts_again() {
-        let mut desk = beside();
-        desk.first()["offers"] = json!(["clipboard", "files"]);
-        desk.first()["theyAllow"] = json!(["clipboard"]);
-        desk.act(Act::Choice, "files off");
-        let choices = &desk.known().devices[0].choices;
-        assert!(choices.contains(&("files", Switch::Stopping)));
-        let there = desk.first();
-        (there["connected"], there["theyAllow"]) = (json!(false), Value::Null);
-        desk.act(Act::Choice, "clipboard off");
-        desk.busy.remove(0);
-        assert!(desk.known().devices[0].here, "nothing flickers");
-    }
-
-    #[test]
-    fn damaged_settings_name_their_file() {
-        let mut desk = desk(Step::Looking, json!({}));
-        desk.open = Open::Settings;
-        assert!(desk.known().bar.is_none());
-        desk.all["status"]["settings_unread"] = json!("/home/ann/config.json");
-        let bar = desk.known().bar.expect("a line");
-        assert!(bar.text.ends_with(": /home/ann/config.json") && bar.press.of == "restart");
-        desk.open = Open::Pair(Step::Looking);
-        assert!(
-            desk.known().bar.is_none(),
-            "not in the middle of connecting"
-        );
-    }
-
-    #[test]
-    fn a_new_name_waits_for_the_files() {
-        let mut desk = desk(Step::Looking, json!({}));
-        desk.open = Open::Settings;
-        desk.all["settings"] = json!({ "name": "desk", "newName": "Studio" });
-        let bar = desk.known().bar.expect("a line");
-        assert_eq!((&*bar.text, &*bar.press.of), (w::NEW_NAME, "restart"));
-        desk.all["files"] = json!({ "transfers": [{ "direction": "in", "state": "running" }] });
-        let bar = desk.known().bar.expect("a line");
-        assert!(
-            bar.text.ends_with(w::FILES_FIRST) && bar.press == answers::press("", Act::None, "")
-        );
-        assert_eq!(desk.known().name, "desk", "others still see this one");
-        // Everything else is more important.
-        desk.all["devices"]["devices"] = json!([asks("9B4F21C7")]);
-        let press = |desk: &Desk| view(&desk.known(), &desk.shown()).bar.press.act;
-        assert_eq!(press(&desk), Act::Look, "somebody asks");
-        let mut device = asks("");
-        device["paired"] = json!(true);
-        let gone = answers::known(&json!({ "devices": { "devices": [device] } }), 0);
-        desk.all["status"]["addresses"] = json!([]);
-        desk.all["devices"]["devices"] = json!([{ "id": "b", "name": "b", "paired": true }]);
-        let text = view(&desk.known(), &desk.shown()).bar.text;
-        assert_eq!(text, w::NO_NETWORK, "nobody is there");
-        desk.undo = Some(Undo::Forgot(gone.devices[0].clone().into()));
-        assert_eq!(press(&desk), Act::Undo);
-        desk.undo = None;
-        desk.all["devices"]["paused"] = json!(true);
-        assert_eq!(press(&desk), Act::Resume);
-    }
-
-    #[test]
-    fn a_lost_connection_can_be_put_away_until_the_next_one() {
-        let mut desk = beside_with(json!({ "kvm-send": "on" }));
-        desk.first()["offers"] = json!(["control"]);
-        let end = |at: u64| json!({ "lastEnd": { "why": "lost", "device": "b", "at": at } });
-        let now = UNIX_EPOCH.elapsed().expect("a clock").as_secs();
-        desk.all["kvm"] = end(now - 1);
-        let problem = |desk: &Desk| desk.known().devices[0].problem.clone();
-        let press = problem(&desk).expect("it was lost").press;
-        desk.act(press.act, &press.of);
-        assert!(problem(&desk).is_none());
-        desk.all["kvm"] = end(now);
-        assert!(problem(&desk).is_some());
-        desk.away = Some(Away::Stopped);
-        assert!(problem(&desk).is_none(), "the reason is not over there");
-        let view = view(&desk.known(), &desk.shown());
-        assert!(view.devices.iter().chain(&view.shelf).all(|d| !d.gone));
-    }
-
-    #[test]
     fn a_second_move_starts_from_the_first_one() {
         let computer = |id: &str| json!({ "id": id, "name": id, "type": "laptop", "paired": true, "connected": true });
         let mut desk = desk(Step::Looking, computer("b"));
@@ -2104,30 +1808,6 @@ mod tests {
         desk.put("c", Place::Right);
         let places = json!({ "places": { "left": "b", "right": "c" } });
         assert_eq!(desk.tried[1], ("kvm", places));
-    }
-
-    /// The link starts again after a change; until then nothing flickers.
-    #[test]
-    fn a_switch_keeps_the_device_here() {
-        let device = json!({ "id": "b", "name": "laptop", "type": "laptop", "paired": true,
-            "connected": false, "offers": ["files"], "features": { "files-send": "on" } });
-        let mut desk = desk(Step::Add, device);
-        let busy = |until| Busy {
-            off: false,
-            id: "b".into(),
-            word: "files".into(),
-            they: json!(["files-send"]),
-            until,
-        };
-        assert!(!desk.known().devices[0].here);
-        desk.busy = vec![busy(None)];
-        assert!(desk.known().devices[0].here);
-        assert_eq!(desk.known().devices[0].choices[0].1, Switch::Working);
-        desk.busy = vec![busy(Some(Instant::now()))];
-        assert!(desk.known().devices[0].here);
-        assert_eq!(desk.known().devices[0].choices[0].1, Switch::On);
-        desk.away = Some(Away::Stopped);
-        assert!(!desk.known().devices[0].here);
     }
 
     #[test]
