@@ -4,6 +4,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -252,6 +253,9 @@ impl Files {
             batch.bytes = Some(bytes);
         }
         let mut buffer = Vec::with_capacity(BUFFER_BYTES);
+        if let Some(first) = items.first() {
+            self.now_at(id, first.name());
+        }
         let mut items = items.into_iter();
         let mut next = open_next(&mut items, guard).await;
         let mut is_first = true;
@@ -288,8 +292,11 @@ impl Files {
             }
             // The phone waits only 1 s for the next file, but longer for the end of this one. So
             // the next one is open before this one ends.
+            let following = items.as_slice().first().map(Item::name);
+            let mut opening = pin!(open_next(&mut items, guard));
+            let opened;
             if is_empty {
-                next = open_next(&mut items, guard).await;
+                opened = Ok(opening.as_mut().await);
                 let to = self.target(device, packet::TYPE_SHARE).map_err(gone)?;
                 if empty_link.is_some_and(|link| !link.same_channel(&to.tx)) {
                     return Err(gone(not_connected()));
@@ -303,7 +310,9 @@ impl Files {
                 let content = self.send_content(id, to, packet, content, buffer, wait, guard);
                 let mut stream;
                 (stream, buffer) = content.await?;
-                next = open_next(&mut items, guard).await;
+                // But a file from a cloud drive can need minutes. The phone gives up after 10 s of silence, and another
+                // Weave after 30 s: this is a sixth of that. Then this one ends first.
+                opened = tokio::time::timeout(self.limits.timeout / 6, opening.as_mut()).await;
                 // Whether a file was saved, nobody says: KDE Connect has no answer for that. How the
                 // device closes tells nothing either. A desktop that saved the file may close with
                 // a reset, because it has not read our end yet.
@@ -324,6 +333,13 @@ impl Files {
             if let Some(batch) = self.state.borrow_mut().batch(id) {
                 batch.files_done += 1;
             }
+            next = match opened {
+                Ok(next) => next,
+                Err(_) => {
+                    self.now_at(id, following.unwrap_or_default());
+                    opening.await
+                }
+            };
         }
         Ok(())
     }

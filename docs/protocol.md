@@ -296,7 +296,8 @@ Sending:
   `open`, a size of `-1`, or a `.update` packet.
 - One file at a time per device: the next packet goes out when the file before it is complete. Its
   file is open before that one gets its TLS `close_notify`, because the phone waits only 1 s for the
-  next packet.
+  next packet. But if it is not open after 5 s (it can come from a cloud drive), the one before it ends first: the
+  phone gives up after 10 s of silence.
 - Exactly `payloadSize` bytes are sent. If the file became shorter, or the transfer is stopped, the
   connection closes without a `close_notify`, so the receiver deletes its part.
 - An empty file is a packet without `payloadSize` and without a connection.
