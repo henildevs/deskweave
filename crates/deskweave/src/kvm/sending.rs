@@ -69,14 +69,16 @@ pub(super) struct Sending {
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
     pub(super) failed: bool,
-    /// On a Mac nobody is asked, so it tries again by itself, but not before this.
-    #[cfg(any(target_os = "macos", test))]
+    /// On a Mac and on Windows nobody is asked, so it tries again by itself, but not before this.
+    #[cfg(any(target_os = "macos", windows, test))]
     try_at: Option<Instant>,
     watch: Watch,
     crossing: Crossing,
     locked: bool,
     /// [`Held::caps_lock`] at the last push.
     caps_lock: Option<bool>,
+    /// [`Held::scroll_lock`] at the last push, if the system tells it.
+    scroll_lock: bool,
     driving: Option<Driving>,
     driven: Option<Driven>,
     /// The session that `driven` was before, and when it ended.
@@ -99,12 +101,13 @@ impl Sending {
             waiting: Vec::new(),
             opening: false,
             failed: false,
-            #[cfg(any(target_os = "macos", test))]
+            #[cfg(any(target_os = "macos", windows, test))]
             try_at: None,
             watch: Watch::default(),
             crossing: Crossing::new(CrossModifier::None),
             locked: false,
             caps_lock: None,
+            scroll_lock: false,
             driving: None,
             driven: None,
             ended: None,
@@ -117,7 +120,7 @@ impl Sending {
     }
 
     /// A capture that failed is tried again, at most once in this time.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(super) fn may_try(&mut self, now: Instant) -> bool {
         const TRY_AGAIN: Duration = Duration::from_secs(2);
         let may = self.failed && self.try_at.is_none_or(|at| now >= at);
@@ -133,7 +136,20 @@ impl Sending {
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        self.driving.as_ref().map(|d| d.drive.deadline())
+        let deadline = self.driving.as_ref().map(|d| d.drive.deadline());
+        #[cfg(any(windows, test))]
+        let deadline = deadline.or_else(|| {
+            let try_at = || self.try_at.unwrap_or_else(Instant::now);
+            self.has_hung().then(try_at)
+        });
+        deadline
+    }
+
+    /// The thread of the capture hung. Nobody tells when that is over, so it is tried again and again.
+    #[cfg(any(windows, test))]
+    pub(super) fn has_hung(&self) -> bool {
+        let is_it = |reason: &Reason| reason.why == Some("mouse_hung");
+        self.failed && self.capture.reason().is_some_and(is_it)
     }
 
     fn neighbour(&self, edge: Edge) -> Option<&String> {
@@ -493,7 +509,12 @@ impl KvmManager {
             self.sending.capture.let_go().await;
             return;
         }
-        // Windows does not tell which keys are pressed at home, but that Scroll Lock is on.
+        // Windows does not tell which keys are pressed at home, but that Scroll Lock is on. Then the app has to say why
+        // the pointer stays.
+        if held.scroll_lock != self.sending.scroll_lock {
+            self.sending.scroll_lock = held.scroll_lock;
+            self.mark();
+        }
         held.scroll_lock |= self.sending.locked;
         self.sending.caps_lock = held.caps_lock;
         #[cfg(feature = "drag")]
@@ -1149,7 +1170,8 @@ impl KvmManager {
         status["route"] = json!(route);
         status["noMouse"] = json!(s.driving.as_ref().is_some_and(|d| d.no_mouse));
         status["lane"] = json!(if lane_up { "up" } else { "down" });
-        status["locked"] = json!(s.driven.as_ref().map_or(s.locked, |d| d.locked));
+        let is_locked = || s.locked || s.capture.is_scroll_lock_on();
+        status["locked"] = json!(s.driven.as_ref().map_or_else(is_locked, |d| d.locked));
         status["lastEnd"] = s.last_end.clone();
         status["capture"] = json!(s.capture.name());
         if let Some(reason) = s.capture.reason() {
@@ -1512,6 +1534,39 @@ mod tests {
             }
             assert_eq!(h.state(), state);
         }
+    }
+
+    /// The app has to say why the pointer stays: once for each change, not for each step of the mouse.
+    #[tokio::test]
+    async fn scroll_lock_that_is_on_is_told() {
+        let mut h = Home::new().await;
+        let changed = h.rig.mgr.changes.subscribe();
+        for is_on in [true, false] {
+            h.capture.is_scroll_lock_on.set(is_on);
+            assert_eq!(h.rig.mgr.status_json()["locked"], is_on);
+            for is_news in [true, false] {
+                let before = *changed.borrow();
+                h.now += Duration::from_millis(50);
+                h.captured(Captured::Push {
+                    edge: Edge::Right,
+                    outward: 1.0,
+                    position: Some(0.25),
+                    held: Held {
+                        scroll_lock: is_on,
+                        ..Held::default()
+                    },
+                })
+                .await;
+                assert_eq!(*changed.borrow() != before, is_news, "{is_on}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn while_this_computer_is_driven_its_own_light_says_nothing() {
+        let h = Home::driven().await;
+        h.capture.is_scroll_lock_on.set(true);
+        assert_eq!(h.rig.mgr.status_json()["locked"], false);
     }
 
     // Every reason in the plan's list, and `go_home()` runs once for each.
@@ -2530,6 +2585,39 @@ mod tests {
             );
             assert_eq!(sending.failed, !may);
         }
+    }
+
+    /// With the app closed nobody asks, so the clock has to do it.
+    #[tokio::test]
+    async fn a_capture_that_hung_is_tried_again_by_the_clock() {
+        let tries = async {
+            for (why, is_tried) in [("mouse_hung", true), ("not_possible", false)] {
+                let mut h = Home::new().await;
+                h.rig.mgr.sending.opening = false;
+                assert_eq!(h.rig.mgr.next_timer_deadline(), None);
+                h.captured(Captured::Closed(Reason::new(why, "it hangs")))
+                    .await;
+                let status = h.rig.mgr.status_json();
+                assert_eq!(status["captureWhy"], why);
+                let at = h.rig.mgr.next_timer_deadline();
+                let now = Instant::now();
+                assert_eq!(at.is_some_and(|at| at <= now), is_tried);
+                // The clock may be asked a moment earlier than all this.
+                let now = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+                h.rig.mgr.tick(now).await;
+                assert_eq!(h.rig.mgr.sending.opening, is_tried, "{why}");
+                // It hangs still: not at once, but every two seconds.
+                if is_tried {
+                    let hangs = Capture::none(Reason::new(why, "it still hangs"));
+                    h.rig.mgr.on_capture_opened(hangs).await;
+                    for (after, is_time) in [(1900, false), (2000, true)] {
+                        h.rig.mgr.tick(now + Duration::from_millis(after)).await;
+                        assert_eq!(h.rig.mgr.sending.opening, is_time, "{after} ms");
+                    }
+                }
+            }
+        };
+        tokio::task::LocalSet::new().run_until(tries).await;
     }
 
     #[tokio::test]

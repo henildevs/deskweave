@@ -66,15 +66,15 @@ try {
     $start = Start-Program idle 17160
     if (!$Window) {
         # Windows' own libraries for the icon cost memory, but only with the icon on: that is the first one.
-        foreach ($name in 'off', 'files', 'clipboard', 'driven') {
+        foreach ($name in 'off', 'files', 'clipboard', 'driven', 'drives') {
             $config = (New-Item -ItemType Directory "$folder\$name\CONFIG").FullName
             '{ "icon": false }' | Set-Content "$config\config.json"
         }
         $null = Start-Program off 17180
-        # The last three may receive files from the first one, use its clipboard, or be driven by it, and it never connects. Without
+        # The last four may receive files from the first one, use its clipboard, be driven by it or drive it, and it never connects. Without
         # such a device they would be as light as the one with the icon off.
         $id = [regex]::Match((Get-Content -Raw "$folder\idle\DATA\deskweaved.log"), 'ready .* device=(\S+)').Groups[1].Value
-        $may = [ordered]@{ files = 'files-receive', 'files-send'; clipboard = 'clipboard', 'clipboard-images'; driven = @('kvm-receive') }
+        $may = [ordered]@{ files = 'files-receive', 'files-send'; clipboard = 'clipboard', 'clipboard-images'; driven = @('kvm-receive'); drives = @('kvm-send') }
         foreach ($name in $may.Keys) {
             $trusted = (New-Item -ItemType Directory "$folder\$name\DATA\trusted").FullName
             @{
@@ -84,12 +84,13 @@ try {
         }
         $null = Start-Program files 17170
         Wait-Answer 'receive: on' 'files'
-        # Until the pointer always comes home (plan 19h3), nobody may be able to turn on the first.
-        Wait-Answer 'control +\(not built in\)\s+be-controlled +\(off\)' 'features'
         $null = Start-Program clipboard 17190
         Wait-Answer 'sync on, .* backend windows' 'clipboard'
         $null = Start-Program driven 17200
         Wait-Answer 'receive on, backend windows' 'kvm'
+        $null = Start-Program drives 17210
+        $null = & $command kvm place $id right
+        Wait-Answer 'send on, capture windows' 'kvm'
     }
     Start-Sleep 10
     # Windows counts this time in ticks of 16 ms: wake-ups shorter than that can be missed.
@@ -115,10 +116,11 @@ try {
         if ($name -eq 'files') { $when, $cpu, $total, $own = 'files for a device that is away', 20, 12928, 2304 }
         if ($name -eq 'clipboard') { $when, $cpu, $total, $own = 'clipboard for a device that is away', 20, 11392, 2176 }
         if ($name -eq 'driven') { $when, $cpu, $total, $own = 'be controlled by a device that is away', 20, 10624, 2048 }
+        if ($name -eq 'drives') { $when, $cpu, $total, $own = 'control a device that is away', 20, 10624, 2048 }
         if ($Window) { $when, $cpu, $total, $own = 'window', 35, 27648, 7680 }
         $names = $process.Modules.ModuleName
         $late = ($names -match '^(user32|shell32|imm32)\.dll$' | Sort-Object) -join ' '
-        $expected = @{ idle = '^imm32.dll shell32.dll user32.dll$'; off = '^$'; clipboard = '^(imm32.dll )?user32.dll$'; driven = '^(imm32.dll )?user32.dll$' }[$name]
+        $expected = @{ idle = '^imm32.dll shell32.dll user32.dll$'; off = '^$'; clipboard = '^(imm32.dll )?user32.dll$'; driven = '^(imm32.dll )?user32.dll$'; drives = '^(imm32.dll )?user32.dll$' }[$name]
         if (!$Window -and $expected -and $late -notmatch $expected) { throw "${name}: $names" }
         # The threads are not counted: Windows adds some of its own, and takes them away again.
         $rows += @(

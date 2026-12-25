@@ -56,7 +56,8 @@ impl Late {
         if self.gave_up || does_nothing {
             return;
         }
-        // Moves and both wheels come in turn, so not only the last one is looked at.
+        // Moves and both wheels come in turn, so not only the last one is looked at. Their order is lost: after a
+        // hang the wheel turns where the pointer ends.
         let near = self.queue.iter_mut().rev();
         let mut near = near.take_while(|(_, before)| adds_up(*before));
         if near.any(|(_, before)| add(before, op)) {

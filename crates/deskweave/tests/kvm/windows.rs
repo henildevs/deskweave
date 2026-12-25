@@ -519,21 +519,23 @@ fn programs_get_the_buttons_and_the_wheel() {
     driver.click(276);
     screen.gets(&["middle down", "side 1", "side 2"]);
     let turn = |axis: &str, v120: i32| json!({"axis": axis, "v120": v120});
-    driver.event("scroll", turn("vertical", 120));
-    driver.event("scroll", turn("vertical", -7));
-    driver.event("scroll", turn("horizontal", 40));
+    // One after the other: what a busy program has not read yet, Windows joins into one.
+    for (axis, v120, want) in [
+        ("vertical", 120, "wheel -120"),
+        ("vertical", -7, "wheel 7"),
+        ("horizontal", 40, "sideways 40"),
+    ] {
+        driver.event("scroll", turn(axis, v120));
+        screen.gets(&[want]);
+    }
     // Fine steps of a touchpad: 40 of them are one notch, and a part of a unit waits.
-    for value in [10.0, 0.1, 0.1, 0.1, 0.1] {
-        driver.event("scrollSmooth", json!({"axis": "vertical", "value": value}));
+    for (values, want) in [(&[10.0][..], "wheel -30"), (&[0.1; 4], "wheel -1")] {
+        for value in values {
+            driver.event("scrollSmooth", json!({"axis": "vertical", "value": value}));
+        }
+        screen.gets(&[want]);
     }
     driver.done();
-    screen.gets(&[
-        "wheel -120",
-        "wheel 7",
-        "sideways 40",
-        "wheel -30",
-        "wheel -1",
-    ]);
 
     // What is left of a turn does not go over to the next session: 0.2 units from above, and 0.6 each time here.
     let part = json!({"axis": "vertical", "value": 0.2});
