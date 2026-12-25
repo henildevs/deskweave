@@ -892,6 +892,51 @@ fn kvm_x11_many_moves_do_not_pile_up() {
     assert!(more < 12_000, "{more} KB more");
 }
 
+/// The wheel is turned far, and faster than the display can follow.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_the_wheel_does_not_fill_the_memory() {
+    if !require_specific("kvm_x11_much_wheel", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let daemon = start_daemon();
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "6123456789abcdef0123456789abcdef");
+    peer.enter_and_get_lane_port(1, "left", 0.5);
+    let path = format!("/proc/{}/status", daemon.pid().expect("pid"));
+    let memory = |name| {
+        let status = std::fs::read_to_string(&path).expect("status");
+        let line = status.lines().find_map(|l| l.strip_prefix(name));
+        let number = line.and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok());
+        number.expect("a number")
+    };
+    let before = memory("VmRSS:");
+    let mut all = Vec::new();
+    for i in 1..=10_000 {
+        // The mouse goes on a little, too, so that the end can be seen.
+        let turn = |n| {
+            json!({"seq": 4 * i + n - 4, "moveSeq": i, "fence": [f64::from(i) / 20.0, 0],
+                "scroll": {"axis": "vertical", "v120": 1200}})
+        };
+        let body = json!({"route": 1, "events": [turn(1), turn(2), turn(3), turn(4)]});
+        let Value::Object(body) = body else {
+            unreachable!()
+        };
+        all.extend(packet::encode(&Packet::new(packet::TYPE_KVM_EVENTS, body)));
+    }
+    peer.rt.block_on(async {
+        peer.writer.write_all(&all).await.expect("events");
+        peer.writer.flush().await.expect("flush");
+    });
+    // From the middle of the left edge.
+    let (_w, h) = x11_screen_size();
+    x11_wait_mouse_near((501, h / 2), 5);
+    // The most that it ever was. Up to 9 MB of it is a list that the library for X11 keeps while the display is slow.
+    let more = memory("VmHWM:").saturating_sub(before);
+    // Each packet takes 7 KB: 70 MB, if all of them wait.
+    assert!(more < 30_000, "{more} KB more");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn kvm_x11_enter_is_answered_on_the_link_it_came_from() {

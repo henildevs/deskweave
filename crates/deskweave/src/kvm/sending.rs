@@ -1322,6 +1322,7 @@ mod tests {
                 at: Instant::now(),
                 device_id: device_id.clone(),
                 packet: ping,
+                room: None,
             });
             driven.changed().await.expect("open");
             assert!(*driven.borrow_and_update());
@@ -1361,7 +1362,8 @@ mod tests {
                     .send(KvmEvent::IncomingPacket {
                         device_id,
                         packet,
-                        at: Instant::now()
+                        at: Instant::now(),
+                        room: None,
                     })
                     .is_ok()
             );

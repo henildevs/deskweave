@@ -923,7 +923,7 @@ mod drag_tests {
                 let body = body.as_object().expect("a map").clone();
                 let packet = packet::Packet::new(packet::TYPE_SHARE, body);
                 let mut registry = ctx.registry.borrow_mut();
-                registry.handle_packet(PEER, link.expect("a link"), packet);
+                registry.handle_packet(PEER, link.expect("a link"), packet, None);
             };
             // Empty files need no connection.
             let file = |name, of| comes(json!({ "filename": name, "numberOfFiles": of }));

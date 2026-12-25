@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
 use serde_json::{Value, json};
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, watch};
 
@@ -108,6 +109,8 @@ pub enum KvmEvent {
         packet: Packet,
         /// When it came. Files that come right after it may be handled earlier.
         at: Instant,
+        /// Its part of what may wait of this link. Dropped when the packet is done, and then the link reads on.
+        room: Option<OwnedSemaphorePermit>,
     },
 }
 
@@ -868,7 +871,13 @@ impl Registry {
         clippy::too_many_lines,
         reason = "one arm for each kind of packet, and the gate between them"
     )]
-    pub fn handle_packet(&mut self, device_id: &str, link_id: u64, pkt: Packet) {
+    pub fn handle_packet(
+        &mut self,
+        device_id: &str,
+        link_id: u64,
+        pkt: Packet,
+        room: Option<OwnedSemaphorePermit>,
+    ) {
         let Some((name, is_paired, peer_ip, peer_cert_der)) =
             self.devices.get(device_id).and_then(|d| {
                 if d.link.as_ref().is_none_or(|l| l.id != link_id) {
@@ -1021,6 +1030,7 @@ impl Registry {
                         device_id: device_id.to_owned(),
                         packet: pkt,
                         at: Instant::now(),
+                        room,
                     });
                 }
             }
@@ -1285,7 +1295,7 @@ mod tests {
             let body = body.as_object().expect("an object").clone();
             let link_id = self.registry.devices[ID].link.as_ref().expect("a link").id;
             let packet = Packet::new(packet_type, body);
-            self.registry.handle_packet(ID, link_id, packet);
+            self.registry.handle_packet(ID, link_id, packet, None);
             self.heard() > 0
         }
     }
@@ -1296,7 +1306,7 @@ mod tests {
         let link_id = probe.registry.devices[ID].link.as_ref().expect("a link").id;
         let counts = |probe: &mut Probe, name: &'static str| {
             let packet = Colour { name, picked: true }.packet();
-            probe.registry.handle_packet(ID, link_id, packet);
+            probe.registry.handle_packet(ID, link_id, packet, None);
             probe.registry.trust.get(ID).expect("paired").shown_colour() == Some(name)
         };
         // The same once more is nothing new.

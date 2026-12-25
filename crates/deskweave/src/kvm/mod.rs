@@ -1391,6 +1391,7 @@ pub(crate) mod tests {
                 device_id: PEER.to_owned(),
                 packet: Packet::new(packet::TYPE_KVM_MOVE, body),
                 at: Instant::now(),
+                room: None,
             }
         };
         (from..from + count).map(step).collect()
@@ -1561,6 +1562,7 @@ pub(crate) mod tests {
                     device_id: PEER.to_owned(),
                     packet: Packet::new(packet::TYPE_KVM_EVENTS, body),
                     at: Instant::now(),
+                    room: None,
                 };
                 event_tx.send(event).expect("open");
             }
