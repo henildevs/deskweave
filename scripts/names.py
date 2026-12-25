@@ -28,7 +28,7 @@ def main():
             # x["name"], x.get("name"), text(x, "name"), number("name") and "name": in an answer that a test makes up
             read = re.findall(r'\["(\w+)"\]|\.get\("(\w+)"\)|\btext\([^()]*, "(\w+)"\)|\bnumber\("(\w+)"\)|"(\w+)": ', line)
             # == "word", "state": "word", and "word" =>, Some("word") => or "word" | "word" in a `match`
-            read += re.findall(rf'(?:[\])] [!=]= |{WORDS})"([a-z_-]+)"|^ +(?:Some\()?"([a-z_-]+)"\)? =>|"([a-z_-]+)" \||\| "([a-z_-]+)"', line)
+            read += re.findall(rf'(?:[\])] [!=]= |{WORDS})"([a-z_-]+)"|^ +(?:Some\()?"([a-z_-]+)"\)? =>|"([a-z_-]+)"(?= \|)|(?<=\| )"([a-z_-]+)"', line)
             for name in filter(None, sum(read, ())):
                 seen.add(name)
                 if re.fullmatch(r"[a-z][a-zA-Z_-]+", name) and name not in said:
