@@ -10,6 +10,9 @@ use serde_json::{Map, Value, json};
 pub const PROTOCOL_VERSION: u16 = 8;
 pub const MAX_IDENTITY_LEN: usize = 8192;
 pub const MAX_PACKET_LEN: usize = 1_048_576;
+/// So many values may be in one packet. In memory each can take 100 times its room in the text, and the system does not
+/// always get that back. The longest packet that we know has 256 events of the mouse and keys, about 2300 values.
+const MAX_VALUES: usize = 4096;
 pub const TCP_PORT_MIN: u16 = 1716;
 pub const TCP_PORT_MAX: u16 = 1764;
 pub const UDP_PORT: u16 = 1716;
@@ -78,6 +81,7 @@ pub struct Packet {
 pub enum PacketError {
     InvalidJson(serde_json::Error),
     BodyNotObject,
+    TooManyValues,
 }
 
 impl fmt::Display for PacketError {
@@ -89,6 +93,7 @@ impl fmt::Display for PacketError {
                 write!(f, "invalid packet JSON at {line}:{column}")
             }
             PacketError::BodyNotObject => f.write_str("packet body must be a JSON object"),
+            PacketError::TooManyValues => f.write_str("too many values in one packet"),
         }
     }
 }
@@ -304,7 +309,26 @@ pub fn encode(p: &Packet) -> Vec<u8> {
     buf
 }
 
+/// At least the number of values in a line: each comes after one of these three. What is in a text does not count.
+fn count_values(line: &[u8]) -> usize {
+    let (mut count, mut in_text, mut is_escaped) = (0, false, false);
+    for byte in line {
+        match byte {
+            _ if is_escaped => is_escaped = false,
+            b'\\' => is_escaped = true,
+            b'"' => in_text = !in_text,
+            b',' | b'[' | b'{' if !in_text => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Packet, PacketError> {
+    // A short one cannot have so many.
+    if bytes.len() > MAX_VALUES && count_values(bytes) > MAX_VALUES {
+        return Err(PacketError::TooManyValues);
+    }
     let raw: Value = serde_json::from_slice(bytes).map_err(PacketError::InvalidJson)?;
     let obj = raw.as_object().ok_or(PacketError::BodyNotObject)?;
     match obj.get("body") {
@@ -489,6 +513,33 @@ mod tests {
         assert_eq!(p.protocol_version(), 0);
         assert_eq!(p.payload_size, None);
         assert_eq!(p.payload_transfer_info, None);
+    }
+
+    #[test]
+    fn a_packet_has_a_limited_number_of_values() {
+        let small = json!({ "": 0 });
+        let of = |values: usize| Packet::kvm("x", 1, json!({ "x": vec![&small; values / 2] }));
+        let refused =
+            |packet: &Packet| matches!(decode(&encode(packet)), Err(PacketError::TooManyValues));
+        assert!(refused(&of(MAX_VALUES)));
+        assert!(!refused(&of(MAX_VALUES - 10)));
+
+        // The longest one that we take: all events have every field.
+        let event = json!({
+            "seq": 1, "moveSeq": 1, "fence": [0.5, 0.5], "key": { "code": 30, "pressed": true },
+        });
+        assert!(!refused(&Packet::kvm(
+            TYPE_KVM_EVENTS,
+            1,
+            json!({ "events": vec![event; 256] })
+        )));
+
+        // A text can have as many of these letters as it wants.
+        for text in ["[{,", "\",[{", "\\\",["] {
+            let packet = Packet::clipboard(&text.repeat(100_000));
+            let decoded = decode(&encode(&packet)).expect("a text");
+            assert_eq!(decoded.body, packet.body);
+        }
     }
 
     #[test]
