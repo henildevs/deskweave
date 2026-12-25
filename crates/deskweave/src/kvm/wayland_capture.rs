@@ -427,13 +427,11 @@ impl WaylandCapture {
     }
 
     /// Ends driving, with the pointer at `position` of the edge if the desktop does that.
-    pub async fn stop(
-        &mut self,
-        #[cfg_attr(not(feature = "kvm-portal"), expect(unused_variables))] position: f64,
-    ) {
-        #[cfg(feature = "kvm-portal")]
-        if let Inner::Portal(portal) = &mut self.inner {
-            portal.come_home_at(position);
+    pub async fn stop(&mut self, position: f64) {
+        match &mut self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(portal) => portal.come_home_at(position),
+            Inner::Library(_) => _ = position,
         }
         self.release().await;
     }
@@ -884,11 +882,8 @@ impl WaylandCapture {
                     edge,
                     outward,
                     // Who pulls files back does not want them to cross, unless their drag ends already.
-                    position: match self.held.button {
-                        true if outward < 0.0 && !is_ending => None,
-                        true => self.place().or(Some(0.5)),
-                        false => self.place(),
-                    },
+                    position: (!self.held.button || outward >= 0.0 || is_ending)
+                        .then(|| self.place().unwrap_or(0.5)),
                     held: self.held,
                 });
             }

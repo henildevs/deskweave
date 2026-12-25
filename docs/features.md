@@ -372,6 +372,8 @@ for each new device. Give it only to a computer that you trust: with it, whoever
 
 On GNOME 46 (Ubuntu 24.04), do not add or remove a keyboard layout while `be-controlled` is allowed for a device: GNOME can crash then, and with it all programs that are
 open. It does that with other programs for remote control, too. Changing between your layouts is safe, and newer versions of GNOME do not have this error.
+The same can happen there when a screen is unplugged, or gets another scale, while your pointer is on another computer. Bring the pointer home first.
+And on GNOME 46: if a lower screen stands beside a higher one, nothing goes over the upper edge.
 
 On Windows the pointer also comes home by itself, or stays there, and the app says why: a program that was opened as
 administrator is in front, the computer is locked or asks for permission, somebody uses it through a remote desktop, or it

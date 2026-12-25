@@ -2147,6 +2147,8 @@ mod tests {
 
         // Our own portal says where it was.
         let mut h = Home::driven().await;
+        // It slides along the edge.
+        h.captured(Captured::AtBackEdge(Some(0.25))).await;
         h.captured(Captured::AtBackEdge(Some(0.75))).await;
         moves(&mut h, -50.0).await;
         h.assert_given_back("the height", json!({"route": 1, "position": 0.75}));
