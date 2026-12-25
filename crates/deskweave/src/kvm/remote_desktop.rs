@@ -5,7 +5,7 @@
 //! only, which can be dropped at any time.
 
 use std::io::ErrorKind;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -120,6 +120,14 @@ async fn has_room(context: &ei::Context) -> std::io::Result<()> {
     // One of its own, as the other is registered for reading.
     let socket: OwnedFd = context.as_fd().try_clone_to_owned()?;
     UnixStream::from_std(socket.into())?.writable().await
+}
+
+/// Whether the desktop has read all that was written. Typing alone needs half a minute to fill the socket.
+fn is_read(context: &ei::Context) -> bool {
+    let mut unread: libc::c_int = 0;
+    // SAFETY: it only writes to `unread`. If it cannot tell, that stays 0.
+    unsafe { libc::ioctl(context.as_fd().as_raw_fd(), libc::TIOCOUTQ, &raw mut unread) };
+    unread == 0
 }
 
 fn screens(device: &Device) -> impl Iterator<Item = ScreenRect> {
@@ -295,7 +303,7 @@ impl RemoteDesktop {
         self.late.let_go(has(keys), has(buttons));
     }
 
-    /// Whether the desktop has read all that was written. What it has not read waits here.
+    /// Whether there was room for all that was written. What there is no room for waits here.
     fn flush(&self) -> Result<bool, String> {
         match self.context.flush().map_err(std::io::Error::from) {
             Ok(()) => Ok(true),
@@ -308,7 +316,6 @@ impl RemoteDesktop {
     fn go_on(&mut self) -> Result<bool, String> {
         while self.flush()? {
             let Some(op) = self.late.pop() else {
-                self.late.is_done();
                 return Ok(true);
             };
             self.send(op);
@@ -316,15 +323,22 @@ impl RemoteDesktop {
         Ok(false)
     }
 
+    fn look(&mut self) {
+        if is_read(&self.context) {
+            self.late.all_read();
+        }
+    }
+
     /// `Err`: it has ended, and must be closed.
     pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
+        self.look();
         self.late.push(op, Instant::now());
         self.go_on().map(drop)
     }
 
     /// Why nobody can type here now.
     pub fn hindrance(&self) -> Option<Reason> {
-        self.late.gave_up().then(hangs)
+        self.late.hangs(is_read(&self.context)).then(hangs)
     }
 
     fn send(&mut self, op: InjectOp) {
@@ -333,7 +347,7 @@ impl RemoteDesktop {
         }
         if let Some(device) = self.write(op) {
             device.device().frame(self.connection.serial(), now());
-            self.late.sent(op);
+            self.late.sent(op, Instant::now());
         }
     }
 
@@ -426,7 +440,12 @@ impl RemoteDesktop {
             tokio::select! {
                 step = self.step() => step?,
                 room = room => room.map_err(text)?,
-                () = wait_deadline(limit) => self.late.give_up(),
+                () = wait_deadline(limit) => {
+                    self.look();
+                    if self.late.limit() == limit {
+                        self.late.give_up();
+                    }
+                }
             }
         }
     }
@@ -699,9 +718,10 @@ mod tests {
         }
 
         /// The desktop stands still, and its socket is full.
+        /// And there is no room for more.
         fn hangs(&self, remote: &mut RemoteDesktop) {
             self.stands(true);
-            while remote.late.limit().is_none() {
+            while remote.go_on() == Ok(true) {
                 remote.apply(moved(1.0)).expect("it works");
             }
         }
@@ -1028,6 +1048,27 @@ mod tests {
                 all(&mut remote, &[key(30, true), key(30, false)]);
             }
             gives_up(&desk, &mut remote).await;
+        });
+    }
+
+    #[test]
+    fn a_few_keys_also_show_that_the_desktop_stands_still() {
+        try_all(async {
+            let (desk, mut remote) = ready(true, |_| ()).await;
+            all(&mut remote, &[key(42, true), left(true)]);
+            let _ = desk.got(&mut remote, "button 272 down").await;
+            // It has read all, so waiting is no sign.
+            assert!(timeout(LONGEST + ms(100), remote.next()).await.is_err());
+            desk.stands(true);
+            all(&mut remote, &[key(30, true), key(30, false)]);
+            let reason = soon(remote.next()).await.expect("it still works");
+            assert_eq!(reason.why, Some("hangs"));
+            all(&mut remote, &[key(31, true), key(42, false), left(false)]);
+            assert_eq!(remote.hindrance(), Some(reason));
+            desk.stands(false);
+            let want = ["key 30 down", "key 30 up", "key 42 up", "button 272 up"];
+            assert_eq!(desk.got(&mut remote, "button 272 up").await, want);
+            assert_eq!(remote.hindrance(), None);
         });
     }
 

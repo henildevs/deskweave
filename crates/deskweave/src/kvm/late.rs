@@ -15,6 +15,8 @@ pub const LONGEST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 }
 #[derive(Default)]
 pub struct Late {
     queue: VecDeque<(Instant, InjectOp)>,
+    /// Since then the desktop has not read all that was written.
+    unread: Option<Instant>,
     /// To let go of what the desktop holds: each key and button that was pressed there.
     held: Vec<InjectOp>,
     /// It took too long. Only `held` goes out from now on, until the desktop has read that.
@@ -69,15 +71,17 @@ impl Late {
         self.queue.pop_front().map(|(_, op)| op)
     }
 
-    /// Nothing waits any more. Who gave up only begins again after the session has ended.
-    pub fn is_done(&mut self) {
-        self.gave_up &= self.is_news;
+    /// The desktop has read all that was written. Who gave up only begins again after the session has ended.
+    pub fn all_read(&mut self) {
+        self.unread = None;
+        self.gave_up &= self.is_news || !self.queue.is_empty();
     }
 
     /// When it has taken too long.
     pub fn limit(&self) -> Option<Instant> {
-        let oldest = self.queue.front().filter(|_| !self.gave_up);
-        oldest.map(|(at, _)| *at + LONGEST)
+        // What was written is older than what waits.
+        let oldest = self.unread.or_else(|| Some(self.queue.front()?.0));
+        oldest.filter(|_| !self.gave_up).map(|at| at + LONGEST)
     }
 
     /// Nobody is to type into a desktop that stands still. When it goes on, it holds nothing.
@@ -87,8 +91,9 @@ impl Late {
         (self.gave_up, self.is_news) = (true, true);
     }
 
-    pub fn gave_up(&self) -> bool {
-        self.gave_up
+    /// `all_read`: whether the desktop has read all that was written.
+    pub fn hangs(&self, all_read: bool) -> bool {
+        self.gave_up && !(all_read && self.queue.is_empty())
     }
 
     /// Once each time that it gave up.
@@ -97,7 +102,8 @@ impl Late {
     }
 
     /// The desktop gets this now.
-    pub fn sent(&mut self, op: InjectOp) {
+    pub fn sent(&mut self, op: InjectOp, now: Instant) {
+        self.unread.get_or_insert(now);
         let held = match op {
             InjectOp::Key { code, .. } => InjectOp::Key {
                 code,
@@ -201,25 +207,28 @@ mod tests {
         let mut late = Late::default();
         // The desktop got these before it stood still.
         for op in [key(42, true), key(30, true), key(30, false)] {
-            late.sent(op);
+            late.sent(op, Instant::now());
         }
         for i in 0..MOST {
             late.push(key(31, i % 2 == 0), Instant::now());
         }
-        assert!(!late.gave_up());
+        assert!(!late.gave_up);
         assert!(!late.take_news());
         late.push(key(31, true), Instant::now());
-        assert!(late.gave_up());
-        late.is_done();
-        assert!(late.gave_up(), "nobody has heard of it");
+        assert!(late.gave_up);
+        late.all_read();
+        assert!(late.gave_up, "nobody has heard of it");
         assert!(late.take_news() && !late.take_news());
         assert_eq!(late.limit(), None);
         // The session ends.
         late.push(key(31, false), Instant::now());
         late.push(key(42, false), Instant::now());
+        late.all_read();
+        assert!(late.hangs(true), "this waits");
         assert_eq!(late.pop(), Some(key(42, false)));
+        assert!(late.hangs(false) && !late.hangs(true));
         assert_eq!(late.pop(), None);
-        late.is_done();
+        late.all_read();
         late.push(key(30, true), Instant::now());
         assert_eq!(all(late), [key(30, true)]);
     }
@@ -237,6 +246,13 @@ mod tests {
         assert_eq!(late.limit(), Some(at(1) + LONGEST));
         late.pop();
         assert_eq!(late.limit(), None);
+        // The desktop has not read the first one.
+        late.sent(key(30, true), at(5));
+        late.push(key(30, false), at(6));
+        late.sent(key(30, false), at(7));
+        assert_eq!(late.limit(), Some(at(5) + LONGEST));
+        late.all_read();
+        assert_eq!(late.limit(), Some(at(6) + LONGEST));
     }
 
     #[test]
@@ -244,10 +260,10 @@ mod tests {
         let left = |pressed| InjectOp::Button { code: 272, pressed };
         let mut late = Late::default();
         for op in [key(42, true), key(42, true), left(true)] {
-            late.sent(op);
+            late.sent(op, Instant::now());
         }
         assert!(!late.is_idle(key(42, false)) && !late.is_idle(key(42, true)));
-        late.sent(key(42, false));
+        late.sent(key(42, false), Instant::now());
         assert!(late.is_idle(key(42, false)));
         late.let_go(true, false);
         assert!(!late.is_idle(left(false)));

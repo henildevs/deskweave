@@ -19,7 +19,7 @@ Step 1 is GNOME and KDE, step 2 the way back after a lock, step 3 sway and the l
 |---|---|---|
 | The pointer comes in from the other computer (steps 1 and 3) | it appears where it was last | at the edge, at the height where it left, also with several screens |
 | The desktop hangs for less than 5 s while somebody types (1, 3) | **a key can stay pressed**, the next keys are lost | everything arrives, in order |
-| It hangs for longer (1, 3) | the same | the pointer goes back to the other computer. When the desktop goes on, nothing is pressed and nothing is typed. The next crossing works |
+| It hangs for longer (1, 3) | the same | the pointer goes back to the other computer. What was typed in the first 5 s still arrives when the desktop goes on, nothing after that, and nothing is pressed. The next crossing works |
 | The computer was locked and unlocked (GNOME) | it cannot be controlled until the switch in the app is turned off and on | step 2: works again at the next crossing, without a question |
 | sway, labwc, Hyprland without a keyboard of its own (a small box under the desk) | refused: "no keyboard capability" | works |
 | A mouse with a fine wheel, controlling GNOME or sway | parts of a step are lost | they scroll |
@@ -103,14 +103,16 @@ Which one: the two Wayland protocols first, then the portal, as today.
 | GNOME, KDE | no | no | portal |
 | COSMIC, Treeland | no | yes | portal, if it has one. Half of it is not used: no keyboard without a pointer |
 
-**One queue for both (`kvm/late.rs`).** Nothing is written while the desktop does not read. Then moves are added up to one, and steps of the wheel along one axis too;
+**One queue for both (`kvm/late.rs`).** Nothing more is written when the desktop does not read and its socket is full. Then moves are added up to one, and steps of the wheel along one axis too;
 keys and buttons wait in order. What does nothing there anyway is not kept (a held key that repeats, Caps Lock).
 
 **After 5 s, or more than 1,000 of them, it gives up.** Who sees a frozen desktop stops typing, and what was typed could go to another program when it wakes up. So only the letting go of
 what the desktop holds stays in the queue, and the other computer gets its pointer back (`return`). The connection stays. While the desktop hangs, each new crossing
 is sent back. When it goes on, nothing is pressed, and the next crossing works, with no token and no switch.
 
-There is no timer for that: Weave waits until the socket can be written, and for the end of the 5 s.
+Typing alone needs half a minute to fill the socket: it holds about 280 inputs, small as they are. So the 5 s also count for what is written and not read yet, and Linux says whether there is any
+(`TIOCOUTQ`). What is in the socket cannot be taken back. While the desktop hangs no timer runs: Weave waits until the socket can be written, and for the end of the 5 s. When all
+is well it looks once, 5 s after the last input.
 
 **sway and the like (step 3).** Our own keyboard needs a keymap and must say itself which modifiers are held. It takes the keymap that the desktop uses, hands it on as it is, and follows when the
 keymap changes. From its text come the bits of Shift, Control, Alt, Super and right Alt: libxkbcommon writes keys as names (older) or numbers like `0xffe1` (newer), so both are
@@ -195,6 +197,7 @@ Whether the licence changes is the owner's decision, and not part of this.
 | The desktop hangs | the queue, see above. The service goes on and answers in under 7 ms |
 | It hangs, and the other computer goes away, or its right is taken away | the letting go waits in the queue too. It is never dropped |
 | It hangs, and Weave is turned off or ends | the socket is closed, and the desktop lets go when it reads that |
+| KDE or GNOME 51 hangs, and Weave ends | all is let go, but Weave leaves with an abort: `input-capture` ends too late, without a runtime. It did so before; 04g removes that library |
 | The session is ended (lock, "stop" in the bar of GNOME, log out) | noticed at once, everything forgotten, the reason in the app. Step 2 brings it back after a lock |
 | Stopped by hand in the bar of GNOME | stays stopped until the switch in the app is used, as today. The libei connection does not say why it ended, so step 2 asks for the lock |
 | The portal never answers | 10 s for each question; only the user's own answer has no limit. The service goes on meanwhile |

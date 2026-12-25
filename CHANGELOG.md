@@ -9,6 +9,10 @@
 - When Weave was busy for a long moment, the small picture of what you copied last stayed away until you opened its page again. Now it comes as
   soon as it can.
 - On Linux, an old pop-up about dragged files no longer stays on the screen beside the new one, if the desktop refuses to change it.
+- When you control a Linux computer with GNOME or KDE, your pointer comes in at the edge, at the height where it left the other computer, also with
+  several screens. Before, it appeared where it was last.
+- When the desktop of such a computer hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
+- A computer that is controlled no longer keeps up to 30 MB of memory after a lot of quick mouse movement.
 
 ## 0.1.2
 
