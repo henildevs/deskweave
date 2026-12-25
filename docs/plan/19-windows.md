@@ -1,6 +1,6 @@
 # 19: Windows
 
-Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c, 19d, 19e, 19f, 19g and 19i. **Open:** 19h and 19j. **Next:** 19h0.
+Revision 3, 24 December 2026. **In `main`:** 19a to 19i. **Open:** 19j. **Next:** the first Windows release.
 Written after eleven runs on GitHub's Windows machines in a fork; numbers in brackets such as (R4) name the run, see "Tried". What was not tried says so. Revision 3 adds what
 other programs of this kind learned the hard way, from their documentation and from reports of their users. No code of them is used (#60).
 
