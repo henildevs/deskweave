@@ -88,7 +88,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19g2** Who is here comes first | a hand here takes over; more rights, lock and remote desktop give a reason. **Then the switch for being driven appears,** the one for driving not yet | `kvm/{windows_watch,windows,mod,sending,capture}.rs`, `pipe.rs`, `features.rs`, `protocol.md`, `{words,answers}.rs` | raw input, `GetTokenInformation`, `SetWinEventHook` | 520, tests 300 | 20 KB |
 | **19g3** Caps Lock agrees | capitals come out right although Caps Lock was on at one computer and off at the other; see part 5 | `kvm/{windows,mod,sending,receiver,x11,x11_capture,macos}.rs`, `protocol.md` | `GetKeyState` | 100, tests 260 | 0.5 KB, measured |
 | **19h0** One core for "we hold the keyboard" | nothing new for people; Mac and Windows share the rules | `kvm/hold_core.rs` (new), `kvm/{mac_core,macos_capture}.rs` | none | 350, about as many go | 0 |
-| **19h1** Driving, the rules | the part of Windows without Windows: decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 250, tests 200 | 10 KB |
+| **19h1** Driving, the rules | the part of Windows without Windows: decides for each event; tested on Linux, too | `kvm/windows_core.rs` (new), `kvm/{windows_keys,hold_core,mac_core}.rs` | none | 380, tests 520 | 0; it comes in with 19h2 |
 | **19h2** Driving others | the pointer leaves over the edge and comes home; no old step goes across; killed and hanging programs free the mouse. **The switch is still not there** | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 600 | 25 KB |
 | **19h3** Always home | a lost hook, more rights, lock, sleep, our own menu, fast mice. **Then the switch for driving others appears** | `kvm/{windows_capture,windows_watch}.rs`, `features.rs` | none new: the news of 19g2 | 450 | 10 KB |
 | **19i** Installer and release | a double click installs, updates and removes it | `packaging/windows.nsi`, `scripts/try-windows.ps1`, `release.yml`, `release.py`, `install.md` | none | 400 | 0 |
@@ -330,7 +330,21 @@ the same. So before 19h1 these rules get a file of their own, `kvm/hold_core.rs`
 - *Test:* the tests of `mac_core.rs` stay as they are, word for word: they are the measure. Then `macos-tests`, and **on a real Mac by hand, before the merge:** cross and come back 20 times, a key held while crossing, killing the daemon.
 - *When to stop:* if the shared file needs a third difference, or more than 450 lines, both keep a core of their own, and 19h1 is as large as planned before (500). The risk is high, because the Mac works today. That is why it is one PR with nothing else in it.
 
-**Steps from before the crossing (19h2).** *Noticed otherwise:* the pointer jumps on the other computer, or comes home and leaves again at once. A fast mouse has more steps waiting when we decide to cross, and they were meant for
+**19h1: the rules of Windows.** `windows_core.rs` gets each event of the hooks as Windows describes it, and the steps of the mouse at home. It says who gets the event. The shared core needed no difference between the systems.
+*As built:*
+- *At the edge:* `mac_core.rs` had the rules for a push at home. Windows needs the same, so they are in `hold_core.rs` now, `at_edges`, moved and not changed.
+- *A repeated key:* one that is down already. So 19h2 reads which keys are down after the hooks are in and before the first event is taken, and gives them to `prepare`: with `GetAsyncKeyState`, and the place of each from `MapVirtualKeyExW`.
+- *AltGr:* the left Ctrl that Windows adds has the place `0x21D`, and the real one `0x1D`. Known from reports, Microsoft does not describe it: 19h2 has to see it on a real layout. It never goes across. If AltGr was held while
+  crossing, it looked like Ctrl and Alt that are held, and the shared code for hot keys counted them; so its release is told there. The same mark is on the Shift that Windows lets go for an arrow on the number pad.
+- *Hot keys:* the emergency keys are Ctrl, Alt, **Super** and Escape. No hot key is Ctrl, Alt and one more key, and a test says so.
+- *Japan and Korea:* Microsoft's table says that Hangul and Hanja report only being let go. Keys that switch the mode of a Japanese layout may never report it. Such a key would repeat on the other computer for ever, because the driving
+  computer repeats what is held. So each report of these keys is one stroke. Which reports a real keyboard makes was not seen; the test has all four ways.
+- *Keys without a place:* some keyboards report browser and sound keys only by their number. A character that a program types (`VK_PACKET`) and the keys for power and sleep stay here.
+- *Old steps:* the decision is here, too, see below. 19h2 only gives the time.
+- *A lost hook* is no part of it: 19h3 decides that with what raw input tells.
+- It is built in tests only, until 19h2 uses it. So the program is as large as before.
+
+**Steps from before the crossing (19h2; the decision and its test are in 19h1).** *Noticed otherwise:* the pointer jumps on the other computer, or comes home and leaves again at once. A fast mouse has more steps waiting when we decide to cross, and they were meant for
 the old place. *How:* when both hooks are in and the pointer is in the middle, the time is taken (`GetTickCount`). **Motion** that the hook reports with the [same or an earlier time](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-msllhookstruct) is not sent. Keys and buttons are
 never dropped by this rule, else a letter typed at the crossing would reach nobody. The same time counts as old, because [this clock moves in steps of 10 to 16 ms](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount): at most that much
 motion is lost. How fine the time in the hook is, nobody says; the first try measures it. The
