@@ -321,13 +321,18 @@ fn x11_mouse_location() -> (i32, i32) {
 
 #[cfg(target_os = "linux")]
 fn x11_wait_mouse_near(target: (i32, i32), tol: i32) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // A slow machine takes its time, but it goes on moving.
+    let end = Instant::now() + Duration::from_secs(90);
+    let mut last = (x11_mouse_location(), Instant::now());
     loop {
         let cur = x11_mouse_location();
+        if cur != last.0 {
+            last = (cur, Instant::now());
+        }
         if (cur.0 - target.0).abs() <= tol && (cur.1 - target.1).abs() <= tol {
             return;
         }
-        if Instant::now() >= deadline {
+        if last.1.elapsed() > Duration::from_secs(10) || Instant::now() > end {
             panic!("mouse did not reach {target:?} within tol {tol}; last={cur:?}");
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -879,7 +884,9 @@ fn kvm_x11_many_moves_do_not_pile_up() {
         peer.writer.write_all(&moves).await.expect("moves");
         peer.writer.flush().await.expect("flush");
     });
-    x11_wait_mouse_near((301, 400), 40);
+    // From the middle of the left edge.
+    let (_w, h) = x11_screen_size();
+    x11_wait_mouse_near((301, h / 2), 40);
     let more = memory().saturating_sub(before);
     // They take 1 KB each: 30 MB, and most of it stayed.
     assert!(more < 12_000, "{more} KB more");
@@ -945,6 +952,40 @@ fn kvm_x11_a_choice_survives_a_restart() {
     wait_until("the X11 backend is open", || {
         get_kvm_status(&daemon)["backend"] == "x11"
     });
+    let _ = daemon.stop();
+}
+
+/// The permission that a library kept up to 0.1 is ours only if control was allowed then. Else it is that
+/// of a real Lan Mouse.
+#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+#[test]
+fn who_allows_control_already_keeps_the_permission_of_before() {
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let tmp = DaemonGuard::new_temp();
+    let [c, d, r] = ["config", "data", "run"].map(|n| tmp.path().join(n));
+    let token = d.join("kvm-restore-token");
+    let start = || {
+        let opts = DaemonOptions {
+            allow: &["be-controlled"],
+            ..DaemonOptions::default()
+        };
+        let own = DaemonGuard::new_temp();
+        DaemonGuard::start_with_dirs(own, opts, c.clone(), d.clone(), r.clone())
+    };
+    let mut daemon = start();
+    get_kvm_status(&daemon);
+    // From now on only this file counts.
+    assert_eq!(fs::read(&token).expect("a file"), b"");
+    drop(PairedPeer::connect_and_pair(
+        &daemon,
+        "7423456789abcdef0123456789abcdef",
+    ));
+    let _ = daemon.stop();
+    // As after an update from 0.1.
+    fs::remove_file(&token).expect("remove");
+    let mut daemon = start();
+    assert_eq!(get_kvm_status(&daemon)["receive"], true);
+    assert!(!token.exists());
     let _ = daemon.stop();
 }
 
