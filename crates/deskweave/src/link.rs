@@ -817,6 +817,13 @@ fn take(
         Ok(Packet::new("too long", serde_json::Map::new()))
     };
     match decoded {
+        // An honest one is far shorter. The room is counted for many, and one alone would go past it.
+        Ok(pkt) if line.len() > MAX_UNDONE && pkt.packet_type.starts_with(packet::KVM_PREFIX) => {
+            debug!(
+                "ignoring {} bytes for the mouse from {device_id}",
+                line.len()
+            );
+        }
         Ok(pkt) => {
             let size = u32::try_from(line.len().min(undone.available_permits()));
             let room = size
@@ -1400,10 +1407,10 @@ mod tests {
             let numbers = 100_000..100_000 + count;
             let events = |n| Packet::kvm(packet::TYPE_KVM_EVENTS, n, body.clone());
             let size = packet::encode(&events(numbers.start)).len() - 1;
-            let mut all: Vec<u8> = numbers
-                .clone()
-                .flat_map(|n| packet::encode(&events(n)))
-                .collect();
+            // One that is too long alone does not come at all.
+            let long = serde_json::json!({ "x": "x".repeat(MAX_UNDONE) });
+            let mut all = packet::encode(&Packet::kvm(packet::TYPE_KVM_EVENTS, 1, long));
+            all.extend(numbers.clone().flat_map(|n| packet::encode(&events(n))));
             assert!(all.len() > 4 * MAX_UNDONE);
             all.extend(packet::encode(&Packet::ping(None)));
             let (read, mut write) = tokio::io::split(theirs);

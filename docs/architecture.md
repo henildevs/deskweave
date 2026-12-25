@@ -122,7 +122,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   60 s there was no room for more, the link is lost (`MAX_WAITING`, `WRITE_WAIT`).
 - For each link at most 64 KiB of packets for the mouse and the keyboard wait until they are done, counted as they came (`MAX_UNDONE`).
   Then this link is not read until there is room, and TCP lets the other side wait. This drops nothing, the other links go on, and what
-  we send on this one goes out. A single longer packet comes in, too.
+  we send on this one goes out. A single packet that is longer than that is dropped: an honest one has at most about 44 KB.
 - At most four copied pictures are offered at a time. A fifth device waits for a place, unless something newer is copied.
 - From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
 
@@ -400,7 +400,7 @@ holds changed copies of other people's packages, each with its licence and the r
   | | What was typed meanwhile | What was held |
   |---|---|---|
   | GNOME, KDE (plan 04f) | under 5 s: all of it arrives later, in order. After 5 s the pointer goes back to the other computer, and what was typed since the start may be lost | is let go when the desktop goes on |
-  | Windows, a program that listens to the mouse or the keyboard and is slow or hangs | under 5 s: all of it arrives later, in order. What waited 5 s, and all behind it, is lost, and the pointer goes back to the other computer | is let go then |
+  | Windows, a program that listens to the mouse or the keyboard and is slow or hangs | under 5 s: all of it arrives later, in order. What waited 5 s here, from when Weave read it, is lost with all behind it, and the pointer goes back to the other computer | is let go then |
   | X11 | Weave waits with it, and all of it arrives later | is let go then |
   | sway and the like | the first keys arrive, the next are lost | can stay pressed until the key is pressed again (plan 04f, step 3) |
 - **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that
