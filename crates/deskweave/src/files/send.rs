@@ -244,6 +244,7 @@ impl Files {
                 item.folder = Some(counted);
                 if let Some(batch) = self.state.borrow_mut().batch(id) {
                     batch.folders.push(counted.1);
+                    batch.sent_folders += 1;
                 }
             }
         }

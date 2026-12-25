@@ -149,6 +149,19 @@ impl Case {
         assert!(texts.len() >= 2, "{}: hardly any text", self.what);
         texts
     }
+    /// Each of them, what is to be seen of it, and where that ends: in the settings what scrolls ends
+    /// above the row of buttons. What lies wholly behind that row is not found at all.
+    fn seen(&self, texts: Vec<(String, ElementHandle)>) -> Vec<(String, ElementHandle, Rect, f32)> {
+        let bar = self.by_id("Side::bar");
+        let bar = bar.first().map_or(self.h, |bar| Rect::of(bar).y);
+        let cut = |(text, e)| {
+            let mut r = Rect::of(&e);
+            let end = if r.y < bar { bar } else { self.h };
+            r.bottom = r.bottom.min(end.max(r.y));
+            (text, e, r, end)
+        };
+        texts.into_iter().map(cut).collect()
+    }
     /// The left edge of the side, if there is one.
     fn side(&self) -> f32 {
         if self.w <= 640.0 {
@@ -196,8 +209,8 @@ impl Case {
     }
     fn texts_are_whole(&self, may_be_cut: impl Fn(&str) -> bool) {
         let c = self;
-        let texts = c.texts();
-        for (i, (text, e)) in texts.iter().enumerate() {
+        let texts = c.seen(c.texts());
+        for (i, (text, e, r, _)) in texts.iter().enumerate() {
             let about = e
                 .accessible_description()
                 .expect("every text says how it is");
@@ -206,12 +219,8 @@ impl Case {
                 "{}: “{text}” is cut",
                 c.what
             );
-            for (other, o) in &texts[i + 1..] {
-                assert!(
-                    !Rect::of(e).meets(&Rect::of(o)),
-                    "{}: “{text}” lies on “{other}”",
-                    c.what
-                );
+            for (other, _, o, _) in &texts[i + 1..] {
+                assert!(!r.meets(o), "{}: “{text}” lies on “{other}”", c.what);
             }
         }
     }
@@ -331,10 +340,10 @@ fn no_row_is_stretched() {
         for row in c.any("LineView") {
             rows.set(rows.get() + 1);
             // A text of another device needs as many lines as it needs.
-            let most = if c.what.contains("copied") || c.what.contains("messages") {
-                200.0
-            } else {
-                100.0
+            let most = match c.name {
+                "copied" | "messages" => 200.0,
+                "picture" | "picture-tall" | "picture-tiny" => 240.0,
+                _ => 100.0,
             };
             assert!(
                 (52.0..most).contains(&row.size().height),
@@ -345,6 +354,76 @@ fn no_row_is_stretched() {
         }
     });
     assert!(rows.get() > 300);
+}
+
+/// Each of its pixels is one of the screen, it stands above its words, and the room for it is really there.
+#[test]
+fn a_copied_picture_is_whole() {
+    let mut fields = Vec::new();
+    for name in ["picture", "picture-tall", "picture-tiny", "picture-unseen"] {
+        for (width, _) in SIZES {
+            // High enough that nothing has to be scrolled.
+            let c = open(name, Theme::Light, (width, 1100));
+            let row = c.any("LineView").last().map(Rect::of);
+            let row = row.expect("the row of it");
+            let room = c.app.get_picture_width();
+            assert!(near(row.right - row.x - 28.0, room), "{}: {room}", c.what);
+            let [seen] = &c.by_id("PictureView::seen")[..] else {
+                assert_eq!(name, "picture-unseen");
+                continue;
+            };
+            let small = c.app.get_right().picture.size();
+            assert_eq!(seen.size().width, small.width as f32, "{}", c.what);
+            assert_eq!(seen.size().height, small.height as f32, "{}", c.what);
+            let field = Rect::of(&c.by_id("PictureView::field")[0]);
+            let seen = Rect::of(seen);
+            assert!(near(field.x, row.x + 14.0), "{}: {field:?}", c.what);
+            assert!(field.right <= row.x + 14.0 + room, "{}: {field:?}", c.what);
+            assert!(field.x <= seen.x && seen.right <= field.right, "{}", c.what);
+            assert!(
+                field.y <= seen.y && seen.bottom <= field.bottom,
+                "{}",
+                c.what
+            );
+            let words = Rect::of(c.by_id("LineView::name").last().expect("its name"));
+            assert!(
+                field.bottom <= words.y && near(field.x, words.x),
+                "{}",
+                c.what
+            );
+            fields.push(field.right - field.x);
+        }
+    }
+    assert_eq!(fields.len(), 18);
+    assert!(
+        fields.contains(&56.0) && fields.contains(&266.0),
+        "{fields:?}"
+    );
+}
+
+/// The one that is there is as wide as the side was. It says when another one is needed.
+#[test]
+fn a_copied_picture_stays_in_its_row_when_the_side_changes() {
+    let (mut known, open) = made_up::situation("picture").expect("it is in the list");
+    let small = deskweave_ui::picture::small(&made_up::a_picture(1200, 400)[..], (347, 165));
+    known.picture = slint::Image::from_rgb8(small.expect("it is whole"));
+    let c = open_this("picture", &known, &open, Theme::Light, (413, 1100));
+    let resized = Rc::new(RefCell::new(0));
+    let count = resized.clone();
+    c.app.on_resized(move || *count.borrow_mut() += 1);
+    let seen = || Rect::of(&c.by_id("PictureView::seen")[0]);
+    let width = || seen().right - seen().x;
+    let window = c.app.window();
+    assert_eq!((width(), *resized.borrow()), (347.0, 0));
+    window.set_size(PhysicalSize::new(1060, 1100));
+    mock_elapsed_time(Duration::from_millis(600));
+    assert_eq!((width(), *resized.borrow()), (294.0, 1));
+    // One of its pixels is one of the screen.
+    let scale_factor = 2.0;
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+    window.set_size(PhysicalSize::new(2120, 2200));
+    mock_elapsed_time(Duration::from_millis(600));
+    assert_eq!((width(), *resized.borrow()), (173.5, 2));
 }
 
 #[test]
@@ -657,17 +736,16 @@ fn every_text_can_be_read(theme: Theme) {
             made_up::write(&shot, file.to_str().unwrap()).unwrap();
         }
         let pixel = |x: usize, y: usize| shot.as_slice()[y * shot.width() as usize + x];
-        for (text, e) in c.texts() {
+        for (text, e, r, end) in c.seen(c.texts()) {
             let about = e.accessible_description().unwrap();
             let ink: Vec<u8> = about
                 .split(' ')
                 .take(3)
                 .map(|n| n.parse().unwrap())
                 .collect();
-            let r = Rect::of(&e);
             let mut far = u8::MAX;
             let mut behind = std::collections::HashMap::new();
-            for y in r.y.max(0.0) as usize..(r.bottom.min(c.h)) as usize {
+            for y in r.y.max(0.0) as usize..r.bottom as usize {
                 for x in r.x as usize..(r.right.min(c.w)) as usize {
                     let p = pixel(x, y);
                     let off =
@@ -679,7 +757,7 @@ fn every_text_can_be_read(theme: Theme) {
                 }
             }
             // Of its letters only the tips are above the end of the window.
-            if c.h - r.y < 4.0 {
+            if end - r.y < 4.0 {
                 continue;
             }
             // What lies below the visible part of the side.
@@ -687,7 +765,7 @@ fn every_text_can_be_read(theme: Theme) {
                 continue;
             };
             assert!(
-                far <= 24 || r.bottom > c.h,
+                far <= 24 || Rect::of(&e).bottom > end,
                 "{}: “{text}” is not to be seen",
                 c.what
             );
@@ -1094,10 +1172,6 @@ fn a_press_answers_only_what_was_asked() {
             ("forget", "map-5", "Forget", "ForgetNow mac"),
             ("settings", "keys", "Keys and help", "Keys "),
         ] {
-            if from == "settings" && size.1 < 640 {
-                // There this button has to be scrolled to.
-                continue;
-            }
             let c = open(from, Theme::Light, size);
             let what = format!("{} to {to}", c.what);
             let turn = |app: &App, name| {
@@ -1270,7 +1344,8 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
             {
                 it.name.clone_from(name);
             }
-            for file in known.devices.iter_mut().flat_map(|d| &mut d.received) {
+            let files = known.devices.iter_mut();
+            for file in files.flat_map(|d| d.received.iter_mut().chain(&mut d.arrived)) {
                 file.name = words::shown(name).into();
             }
             let messages = known.devices.iter_mut().filter_map(|d| d.message.as_mut());

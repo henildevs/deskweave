@@ -159,6 +159,7 @@ fn network_change_linux_announces_on_new_dummy_interface() {
             allow: Some(Vec::new()),
             label: None,
             colour: None,
+            own_colour: None,
             last_seen: None,
         };
         trust.save(phone).expect("save");

@@ -11,6 +11,7 @@ use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, watch};
 
 use crate::changes::{self, Changes};
+use crate::colour::Colour;
 use crate::features::{self, Features};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
@@ -29,6 +30,10 @@ use crate::trust::{TrustStore, TrustedDevice, der_to_cert_pem};
 type RawLaneKeys = std::convert::Infallible;
 
 pub const MAX_UNPAIRED_LINKS: usize = 42;
+/// So many new colours of one device count in [`COLOUR_TIME`]. Each is written to the disk, told to the app, and
+/// may change ours. A person who tries all six a few times stays below it.
+const MAX_COLOURS: u8 = 30;
+const COLOUR_TIME: Duration = Duration::from_secs(60);
 
 pub enum LinkMsg {
     /// The link sends it only if the device may get it.
@@ -148,6 +153,8 @@ pub struct DeviceEntry {
     request_ends: Option<Instant>,
     /// Its last request was refused for this.
     clocks_differ: bool,
+    /// Since when its new colours are counted, and how many came. A new link does not start it again.
+    colours: Option<(Instant, u8)>,
 }
 
 impl DeviceEntry {
@@ -181,6 +188,8 @@ pub struct Registry {
     features: Rc<Features>,
     /// Told when a device is unpaired: maybe something needs to run no more.
     pub unpaired: Rc<Notify>,
+    /// Told when a paired computer has another colour: maybe ours has to change.
+    pub coloured: Rc<Notify>,
     /// Told when the time for a yes begins or ends: `end_requests` must run.
     pub pair_timer: Rc<Notify>,
     /// Gets each paired device that has ended its link, and where it was.
@@ -203,6 +212,7 @@ pub struct Registry {
     /// asked or paired, so strangers cannot fill it.
     may_believe: Vec<(String, Vec<u8>)>,
     our_spki: Vec<u8>,
+    our_id: String,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
     /// Only while receiving or sending files is on.
     files_tx: Option<UnboundedSender<FilesEvent>>,
@@ -242,6 +252,7 @@ impl Registry {
                     outgoing_capabilities: HashSet::new(),
                     request_ends: None,
                     clocks_differ: false,
+                    colours: None,
                 },
             );
         }
@@ -256,6 +267,7 @@ impl Registry {
             driven: watch::Sender::default(),
             features,
             unpaired: Rc::default(),
+            coloured: Rc::default(),
             pair_timer: Rc::default(),
             ended_tx: None,
             udp_ip_limiter: RateLimiter::new(),
@@ -269,6 +281,7 @@ impl Registry {
             next_link_id: 1,
             may_believe: Vec::new(),
             our_spki: identity.spki_der.clone(),
+            our_id: identity.device_id.clone(),
             clipboard_tx: None,
             files_tx: None,
             kvm_tx: None,
@@ -286,7 +299,9 @@ impl Registry {
         let always = [packet::TYPE_IDENTITY, packet::TYPE_PAIR, packet::TYPE_PING];
         let device = self.trust.get(device_id);
         always.contains(&packet_type)
-            || device.is_some_and(|device| self.features.may_send(device, packet_type))
+            || device.is_some_and(|device| {
+                packet_type == packet::TYPE_COLOUR || self.features.may_send(device, packet_type)
+            })
     }
 
     /// The lists for whoever has this certificate: only the one in the trust record counts.
@@ -507,6 +522,19 @@ impl Registry {
                 self.renamed();
             }
         }
+        if !meta
+            .incoming_capabilities
+            .iter()
+            .any(|t| t == packet::TYPE_COLOUR)
+            && let Some(mut older) = self.trust.get(&meta.id).cloned()
+            && older.own_colour.take().is_some()
+        {
+            // It went back to an older version, so what it told once holds no more.
+            if let Err(e) = self.trust.keep(older) {
+                warn!("failed to save the colour of {}: {e}", meta.id);
+            }
+            self.coloured.notify_one();
+        }
 
         let entry = self
             .devices
@@ -527,6 +555,7 @@ impl Registry {
                 outgoing_capabilities: HashSet::new(),
                 request_ends: None,
                 clocks_differ: false,
+                colours: None,
             });
 
         // Their yes was for the other certificate. Its link is gone, else this one was refused.
@@ -581,6 +610,7 @@ impl Registry {
         );
 
         if is_paired {
+            self.tell_colour(&meta.id);
             if let Some(ref tx) = self.clipboard_tx {
                 let _ = tx.send(ClipboardEvent::PeerReady(meta.id.clone()));
             }
@@ -775,11 +805,13 @@ impl Registry {
                             allow: Some(Vec::new()),
                             label: None,
                             colour: None,
+                            own_colour: None,
                             last_seen: None,
                         };
                         if let Err(e) = self.trust.save(dev) {
                             warn!("failed to save trust file for {device_id}: {e}");
                         }
+                        self.tell_colour(device_id);
                     }
                 }
                 PairEffect::RemoveTrust => {
@@ -910,6 +942,7 @@ impl Registry {
                     info!("ping from \"{}\" ({})", entry.name, entry.id);
                 }
             }
+            packet::TYPE_COLOUR => self.on_colour(device_id, &pkt),
             // The gate for all that comes in. Also the packets of a feature that we do not have.
             other if !self.may_receive(device_id, other) => {
                 debug!("dropping packet {other} from {device_id}: not allowed");
@@ -1004,6 +1037,57 @@ impl Registry {
         }
     }
 
+    /// Tells a paired device the colour of this computer, if it knows the packet.
+    fn tell_colour(&self, device_id: &str) {
+        let colour = self.features.stored().colour;
+        self.send_to_peer_if_capable(device_id, &colour.packet());
+    }
+
+    fn on_colour(&mut self, device_id: &str, pkt: &Packet) {
+        let Some(own) = Colour::read(&pkt.body) else {
+            debug!("ignoring a colour from {device_id} that we do not know");
+            return;
+        };
+        let Some(mut device) = self.trust.get(device_id).cloned() else {
+            return;
+        };
+        if device.own_colour.replace(own) == Some(own) {
+            return;
+        }
+        let Some(entry) = self.devices.get_mut(device_id) else {
+            return;
+        };
+        let now = Instant::now();
+        let counted = entry
+            .colours
+            .filter(|(since, _)| now.duration_since(*since) < COLOUR_TIME);
+        let (since, came) = counted.unwrap_or((now, 0));
+        if came == MAX_COLOURS {
+            debug!("ignoring a colour from {device_id}: too many");
+            return;
+        }
+        entry.colours = Some((since, came + 1));
+        if let Err(e) = self.trust.keep(device) {
+            warn!("failed to save the colour of {device_id}: {e}");
+        }
+        self.changes.mark(changes::DEVICES);
+        self.coloured.notify_one();
+        // It may have dropped ours, before its user said yes. What is not new gets no answer, so this ends.
+        self.tell_colour(device_id);
+    }
+
+    /// What this computer takes instead of `ours`, see [`Colour::gives_way`].
+    pub fn other_colour(&self, ours: Colour) -> Option<Colour> {
+        let (mut told, mut saved) = (Vec::new(), Vec::new());
+        for device in self.trust.iter() {
+            match device.own_colour {
+                Some(own) => told.push((device.device_id.as_str(), own)),
+                None => saved.extend(device.colour),
+            }
+        }
+        ours.gives_way(&self.our_id, &told, &saved)
+    }
+
     fn may_receive(&self, device_id: &str, packet_type: &str) -> bool {
         let device = self.trust.get(device_id);
         device.is_some_and(|device| self.features.may_receive(device, packet_type))
@@ -1036,8 +1120,12 @@ impl Registry {
     }
 
     pub fn list_devices_json(&self) -> Vec<Value> {
-        let mut items: Vec<&DeviceEntry> = self.devices.values().collect();
-        items.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        let mut items: Vec<&DeviceEntry> = Vec::new();
+        for new in self.devices.values() {
+            // A `sort_by` for this short list would make the program 7 KB larger.
+            let at = items.partition_point(|d| (&d.name, &d.id) < (&new.name, &new.id));
+            items.insert(at, new);
+        }
         items.into_iter().map(|d| self.device_json(d)).collect()
     }
 
@@ -1073,7 +1161,10 @@ impl Registry {
             entry["features"] = self.features.of_device(device);
             entry["offers"] = json!(self.features.offers(device));
             entry["label"] = json!(device.label);
-            entry["colour"] = json!(device.colour);
+            entry["colour"] = json!(device.shown_colour());
+            if device.own_colour.is_some() {
+                entry["ownColour"] = json!(true);
+            }
             entry["pairedAt"] = json!(device.paired_at);
             entry["lastSeen"] = json!(device.last_seen);
         }
@@ -1200,6 +1291,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn new_colours_are_counted_for_a_minute() {
+        let mut probe = Probe::new(&[]);
+        let link_id = probe.registry.devices[ID].link.as_ref().expect("a link").id;
+        let counts = |probe: &mut Probe, name: &'static str| {
+            let packet = Colour { name, picked: true }.packet();
+            probe.registry.handle_packet(ID, link_id, packet);
+            probe.registry.trust.get(ID).expect("paired").shown_colour() == Some(name)
+        };
+        // The same once more is nothing new.
+        assert!((0..100).all(|_| counts(&mut probe, "sky")));
+        for i in 1..MAX_COLOURS {
+            assert!(
+                counts(&mut probe, ["sky", "plum"][usize::from(i % 2)]),
+                "{i}"
+            );
+        }
+        assert!(!counts(&mut probe, "leaf") && !counts(&mut probe, "coral"));
+        // The minute is over.
+        let entry = probe.registry.devices.get_mut(ID).expect("listed");
+        let (since, _) = entry.colours.expect("counted");
+        entry.colours = Some((since.checked_sub(COLOUR_TIME).expect("a time"), MAX_COLOURS));
+        assert!(counts(&mut probe, "leaf") && counts(&mut probe, "coral"));
+    }
+
+    #[test]
+    fn devices_are_listed_by_name_and_then_by_id() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+        let mut trust = TrustStore::load(tmp.path()).expect("load");
+        for (id, name) in [("4", "b"), ("1", "c"), ("3", "a"), ("2", "b"), ("5", "a")] {
+            let mut device = device(&id.repeat(32), &[]);
+            name.clone_into(&mut device.device_name);
+            trust.keep(device).expect("save");
+        }
+        let registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
+        let list = registry.list_devices_json();
+        let ids = list.iter().map(|d| &d["id"].as_str().expect("an ID")[..1]);
+        assert_eq!(ids.collect::<String>(), "35241");
+    }
+
     /// Every type of every feature, both ways: with all other features it does not pass, and with
     /// only its own one it does. A new feature is in here by itself. Only `drag` sends what one that it
     /// needs may send as well, so it looks at its own right in `Files::send_dragged`.
@@ -1310,8 +1442,9 @@ mod tests {
     fn the_lists_are_for_one_certificate() {
         let probe = Probe::new(&["clipboard", "files-receive"]);
         let stranger = probe.registry.features.capabilities(None);
-        assert_eq!(stranger.incoming, [packet::TYPE_PING]);
-        assert_eq!(stranger.outgoing, [packet::TYPE_PING]);
+        let always = [packet::TYPE_PING, packet::TYPE_COLOUR];
+        assert_eq!(stranger.incoming, always);
+        assert_eq!(stranger.outgoing, always);
         let mut trust = TrustStore::load(probe.tmp.path()).expect("load");
         let [ours, forged] = [(); 2].map(|()| {
             let (id, _, cert_pem, _) = identity::generate_self_signed().expect("certificate");
@@ -1355,6 +1488,7 @@ mod tests {
             allow: None,
             label: None,
             colour: None,
+            own_colour: None,
             last_seen: None,
         };
         trust.save(phone).expect("save");

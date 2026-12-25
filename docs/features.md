@@ -80,6 +80,21 @@ Fits none of your devices: notifications
 | `(not built in)` | this program was built without it |
 | `(off for now)` | you turned everything off with `pause on` |
 
+## The colour of a computer
+
+Each computer has one colour, and every app shows it in that colour. So orange on this screen is the same computer as
+orange on the other one.
+
+- **To change it,** open the settings in the app **on that computer** and press a colour. The others follow at once. Nothing is
+  interrupted, also no file on its way.
+- **Crossed out** is a colour that a paired device already has.
+- **If two paired computers have the same colour,** one of them takes a free one by itself: the one whose colour nobody picked. If that does not
+  decide it, the ID does. There are six colours, so with more than six computers two may look the same.
+- **A phone, and a computer with another program or an older Weave,** cannot tell a colour. Each app gives them a free one, and you can
+  change it in the app under "Name and colour". The other computers do not learn that.
+  This computer never takes a colour that you gave to one of them, unless you pick it.
+- A colour that you chose earlier for a computer counts until that computer has this version, too.
+
 ## Everything off for now
 
 `deskweave pause on` turns everything off for all devices, also what is on its way. They stay paired
@@ -278,12 +293,27 @@ flicker at the edge, that belongs to it. It does not work with files out of a pr
 GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops and on GNOME 47, dragged files stay
 where they are.
 
-If the other computer has Linux, a pop-up there says what happens, as long as the [icon](#the-icon-in-the-panel-linux-windows)
-is on: "3 files from Studio. Let go to put them into Downloads." The same one then says "3 files are in
-Downloads", and "Show in folder" opens the file manager with them. If they do not arrive, it says why. When you change
-your mind, it goes away. Several drags in a short time share one pop-up, which tells of the newest and changes to another drag
-at most every 10 seconds. The list of all is in the window and in `deskweave files`. On a Mac, only the window shows
-what arrives.
+On Linux a pop-up tells you each step, as long as the [icon](#the-icon-in-the-panel-linux-windows) is on:
+
+| When | On the computer that they go to | On the computer that they come from |
+|---|---|---|
+| The pointer brings them over the edge | "3 files from Studio. Let go to put them into Downloads." | |
+| You let go, and they take a while | "On the way to Downloads: 40 %" | |
+| They are there | "3 files are in Downloads", with "Show in folder" | "3 files were sent", when the last one has left |
+| They are not | "Not all of the 3 files arrived", and why | "Not all of the 3 files were sent", and why |
+
+When you change your mind, it goes away. Each drag has a pop-up of its own, which takes the place of the one before, at most
+one each second. How far a long one is, is told for the first ten seconds; after that look into the app. What you hold in
+your hand is shown even when a program fills the screen, when "Do Not Disturb" is on, or when other pop-ups wait. If the files need
+longer than about ten seconds, how it ended may come later in those cases. Wayland lets no program draw at the pointer, so the words are where all pop-ups are. GNOME has no
+switch for these pop-ups alone: if you do not want them, turn the icon off.
+
+On a Mac, the folder for received files jumps once in the Dock when files are there, if it stands in the Dock, as Downloads does on
+a new Mac. More than that would need another permission. What was sent from a Mac, and why something did not cross, only the app
+shows there.
+
+With the app open, what has just come stands for ten seconds where its progress was, on the page of the device, with "Show". Then it
+is the first one in the list below. The list of all is in the app and in `deskweave files`.
 
 - Let go before the pointer is over there: that is an ordinary drop at home, or nothing happens.
 - Esc on the other computer, or coming back with the button held: nothing is sent.

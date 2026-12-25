@@ -647,7 +647,8 @@ impl KvmManager {
 
     #[cfg(feature = "drag")]
     fn files_stay(&mut self, device: Option<&str>, reason: &Reason) {
-        self.news.borrow_mut().stays(&reason.text);
+        self.news.borrow_mut().stays(device, &reason.text);
+        self.mark();
         self.say_why(device, reason);
     }
 
@@ -710,6 +711,9 @@ impl KvmManager {
                 self.say_let_go(paths.len());
                 if let Some(files) = self.files.clone() {
                     info!("kvm: {} dropped on {device}", paths.len());
+                    let count = paths.len() as u64;
+                    self.news.borrow_mut().goes(&device, count, Instant::now());
+                    self.mark();
                     carry::spawn(Box::pin(async move {
                         if let Err(e) = files(device.clone(), paths, true).await {
                             let _ = ctl_tx.send(KvmCtl::DropRefused(device, e));
@@ -2860,8 +2864,16 @@ mod tests {
                     drags.button(273, pressed).await;
                 }
                 assert_eq!(drags.home.sent_types().len(), 3, "a move and a click");
+                let looks = drags.home.rig.mgr.changes.subscribe();
                 drags.assert_let_go(1, &[2], "a drop").await;
+                assert!(looks.has_changed().expect("open"), "the pop-up is told");
                 assert_eq!(*drags.sent.borrow(), [(PEER.to_owned(), 2)]);
+                {
+                    let news = drags.home.rig.mgr.news.borrow();
+                    let newest = news.drags.back().map(|drag| &drag.about);
+                    let goes = matches!(newest, Some(About::Goes(c)) if (&*c.device, c.files) == (PEER, 2));
+                    assert!(goes && news.drags.len() == 1, "{news:?}");
+                }
                 assert_eq!(drags.home.state(), "driving", "the pointer stays there");
                 // From now on it is an ordinary button.
                 for pressed in [true, false] {
@@ -2966,7 +2978,8 @@ mod tests {
                 assert_eq!(drags.home.last_end(), "is_folder");
                 let stays = |drags: &Drags| {
                     let news = drags.home.rig.mgr.news.borrow();
-                    matches!(&news.about, Some(About::Stays(why)) if why == "a test")
+                    let newest = news.drags.back().map(|drag| &drag.about);
+                    matches!(newest, Some(About::Stays(why)) if why == "a test")
                 };
                 assert!(stays(&drags));
                 assert!(drags.mac.world().escapes.is_empty());
@@ -2984,6 +2997,8 @@ mod tests {
                 drags.answered().await;
                 drags.assert_says(&[0], "none will come");
                 assert!(stays(&drags));
+                let known = drags.home.rig.mgr.news.borrow().drags.len();
+                assert_eq!(known, 1, "not also that they go");
                 assert_eq!(drags.home.last_end(), "too_many");
                 assert_eq!(drags.home.state(), "driving");
                 // The pointer is on another one by now, or brings the next files.
@@ -3109,7 +3124,7 @@ mod tests {
                 drags.answered().await;
                 assert_eq!(drags.home.state(), "home");
                 assert_eq!(drags.home.last_end(), Value::Null);
-                assert!(drags.home.rig.mgr.news.borrow().about.is_none());
+                assert!(drags.home.rig.mgr.news.borrow().drags.is_empty());
                 assert_eq!(drags.home.capture.take(), ["let go"]);
 
                 // The device may not get dragged files: nobody is asked.

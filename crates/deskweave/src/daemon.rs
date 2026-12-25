@@ -814,13 +814,18 @@ mod tests {
 #[cfg(all(test, feature = "drag"))]
 mod drag_tests {
     use super::*;
-    use crate::devices::LinkMeta;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    use crate::devices::{LinkMeta, LinkMsg};
     use crate::trust::tests::device;
 
     const PEER: &str = "0123456789abcdef0123456789abcdef";
 
     /// The files of a daemon that is linked with a computer which takes files.
-    fn files(allow: &[&str], dir: &Path) -> Rc<Files> {
+    fn files(
+        allow: &[&str],
+        dir: &Path,
+    ) -> (Rc<Files>, Rc<LinkContext>, UnboundedReceiver<LinkMsg>) {
         let ours = identity::load_or_create(&dir.join("cert"), &dir.join("key")).expect("identity");
         let credentials = || (ours.cert_der.clone(), ours.key_der.clone_key());
         let (cert, key) = credentials();
@@ -844,7 +849,7 @@ mod drag_tests {
             listed: registry.capabilities_for(&[]),
             lane_keys: None,
         };
-        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, link) = tokio::sync::mpsc::unbounded_channel();
         registry.add_link(meta, tx).expect("accepted");
         let ctx = Rc::new(LinkContext {
             registry: Rc::new(RefCell::new(registry)),
@@ -863,7 +868,51 @@ mod drag_tests {
             port_max: 1764,
             timeout: Duration::from_secs(1),
         };
-        Files::start(config, limits, &ctx)
+        (Files::start(config, limits, &ctx), ctx, link)
+    }
+
+    /// From the drop over there to the finished words, with real files that go away.
+    #[tokio::test]
+    #[cfg(all(target_os = "linux", feature = "icon"))]
+    async fn the_sender_hears_how_its_drag_ended() {
+        use crate::icon::Stage;
+        let test = async {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let (files, ctx, _link) = files(&[features::FILES_SEND], tmp.path());
+            let mut news = crate::kvm::news::News::default();
+            for name in ["a", "b", "c"] {
+                fs::write(tmp.path().join(name), "").expect("write");
+            }
+            fs::create_dir(tmp.path().join("folder")).expect("a folder");
+            let fetched = "To Laptop. It was not fetched. A firewall here may block it.";
+            for (names, title, body) in [
+                (&["a", "b", "c"][..], "3 files were sent", "To Laptop."),
+                // Nobody fetches it.
+                (&["folder"], "1 folder was not sent", fetched),
+            ] {
+                let paths = names.iter().map(|name| tmp.path().join(name));
+                let paths = paths.map(|path| path.into_os_string().into_string().expect("a path"));
+                news.goes(PEER, names.len() as u64, Instant::now());
+                let sends = files.send(PEER, paths.collect(), Vec::new()).await;
+                assert!(sends.is_ok(), "{title}");
+                let begin = Instant::now();
+                // Also while it takes long, the end is the only word.
+                let note = loop {
+                    let (mut notes, _, needs_folder) =
+                        crate::dropped::look(&mut news, &ctx.registry.borrow(), &files);
+                    assert!(!needs_folder, "nothing comes here");
+                    notes.retain(|note| note.number == news.number);
+                    if let Some(note) = notes.pop() {
+                        break note;
+                    }
+                    assert!(begin.elapsed() < Duration::from_secs(20), "{title}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                };
+                assert_eq!((&*note.title, &*note.body), (title, body));
+                assert!(note.stage == Stage::End && !note.by_hand, "not urgent");
+            }
+        };
+        LocalSet::new().run_until(test).await;
     }
 
     #[tokio::test]
@@ -881,7 +930,7 @@ mod drag_tests {
             fs::set_permissions(at("closed"), Permissions::from_mode(0o000)).expect("chmod");
             let both = [features::FILES_SEND, features::FILES_DRAG];
             for allow in [&both[..], &both[..1]] {
-                let files = files(allow, tmp.path());
+                let (files, ..) = files(allow, tmp.path());
                 let ask = dragged_files(&files);
                 let ask =
                     async |name, sends| ask(PEER.to_owned(), vec![at(name)], sends).await.err();

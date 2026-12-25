@@ -506,7 +506,10 @@ fn a_locked_feature_is_not_advertised() {
     });
     let theirs: serde_json::Value = serde_json::from_str(&line).expect("json");
     for list in ["incomingCapabilities", "outgoingCapabilities"] {
-        assert_eq!(theirs["body"][list], serde_json::json!(["kdeconnect.ping"]));
+        assert_eq!(
+            theirs["body"][list],
+            serde_json::json!(["kdeconnect.ping", "deskweave.colour"])
+        );
     }
 }
 

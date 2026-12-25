@@ -245,6 +245,7 @@ fn one() {
         until("a folder came in", move |d| received(d).len() == 2);
         let came = look(move |d| received(d).remove(0));
         assert_eq!(came.name, "from b");
+        assert!(came.icon == "folder" && came.text.starts_with("Folder, "));
         // This desktop cannot show it. Then the window says where it is, or that it is gone.
         tell("shows nothing", "");
         press(came.press.act, &came.press.of);
@@ -257,6 +258,16 @@ fn one() {
         press(came.press.act, &came.press.of);
         until("it says that it is gone", |d| {
             d.bar.as_ref().is_some_and(|bar| bar.text == w::GONE)
+        });
+        // The daemon has no such picture. That is an answer, too, and the next one can be asked for.
+        in_window(|desk| {
+            let Open::Device(id) = &desk.open else {
+                panic!("its page is open");
+            };
+            desk.all["clipboard"]["last"] = json!({ "kind": "image", "device": id });
+        });
+        until("it asked for the picture", |d| {
+            d.picture.as_ref().is_some_and(|(_, fit, _)| fit.0 > 0) && !d.fetches
         });
         press(Act::Settings, "");
         choose(&["run"]);
@@ -289,6 +300,18 @@ fn one() {
             until("turned on again", |d| {
                 !d.known().paused && d.it().is_some_and(|it| it.here)
             });
+            // Its colour counts at once, and the link stays.
+            press(Act::Settings, "");
+            let is_free = |known: &Known, c: &Tone| *c != known.tone && !known.taken.contains(c);
+            let free = look(move |d| {
+                let known = d.known();
+                COLOURS.iter().position(|c| is_free(&known, c))
+            });
+            let free = free.expect("two of six are taken");
+            press(Act::Colour, &free.to_string());
+            until("another colour", move |d| {
+                d.known().tone == COLOURS[free] && d.it().is_some_and(|it| it.here)
+            });
         }
         let pid = daemon_pid();
         press(Act::Open, &id);
@@ -304,12 +327,12 @@ fn one() {
             answers::place(&d.all, &opened(&d.open)) == Place::Right
         });
 
-        // Its name and colour.
+        // Its name. Its colour is its own.
         press(Act::Name, "Studio 1");
-        press(Act::Colour, "4");
         until("a new name", |d| {
+            let ours = d.known().tone;
             d.it()
-                .is_some_and(|it| it.name == "Studio 1" && it.tone == Tone::Plum)
+                .is_some_and(|it| it.name == "Studio 1" && it.own_tone && it.tone != ours)
         });
 
         // The daemon stops, and comes back.

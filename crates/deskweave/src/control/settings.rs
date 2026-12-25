@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 
 use super::{missing, with_warning};
 use crate::app::{
-    AppState, change_section, current_targets, set_allowed, set_paused, switch_global,
+    AppState, change_colour, change_section, current_targets, set_allowed, set_paused,
+    switch_global,
 };
 use crate::changes;
+use crate::colour::{self, COLOURS, Colour};
 use crate::features::{self, Refusal};
 use crate::identity;
 use crate::netif;
@@ -112,6 +114,10 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
             .borrow()
             .changes
             .mark(changes::SETTINGS);
+    } else if let Some(name) = req.args.get("colour") {
+        let msg = || format!("'colour' must be one of: {}", COLOURS.join(", "));
+        let name = colour::named(name).ok_or_else(|| bad_args(msg()))?;
+        warning = change_colour(app, true, &|_| Colour { name, picked: true }).await?;
     } else if let Some((what, value)) = req.args.iter().next() {
         let text = value.as_str().unwrap_or_default().trim();
         let section = match what.as_str() {
@@ -151,6 +157,7 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
     let name = &app.link_ctx.identity.device_name;
     let mut settings = json!({
         "name": name,
+        "colour": config.colour.name,
         "look": config.look,
         "folder": config.files.folder,
         "startAtLogin": app.login.is_on(),

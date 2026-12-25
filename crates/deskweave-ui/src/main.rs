@@ -25,9 +25,9 @@ use daemon::{Answers, Away, News, No, Steps};
 use deskweave_ui::{App, Do, Drag, Look, ask_who_is_under, end_typing, show};
 use deskweave_ui::{state::*, window, words as w};
 use serde_json::{Value, json};
-use slint::ComponentHandle;
 use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
+use slint::{ComponentHandle, Rgb8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -52,6 +52,8 @@ const LOOKS: Duration = Duration::from_secs(4);
 const ASK_AGAIN: Duration = Duration::from_secs(2);
 /// How long the text of another device is shown.
 const READABLE: Duration = Duration::from_secs(20);
+/// How high the picture is that another device has copied, at most. A usual screenshot is as wide as its row then.
+const PICTURE_HEIGHT: f32 = 165.0;
 /// After a change a link starts again, which takes one to two seconds.
 const LINK_AGAIN: Duration = Duration::from_secs(3);
 
@@ -61,6 +63,8 @@ const MAX_LOOKS: u32 = 50;
 /// How long a word stands there, and one about something that went wrong.
 const SAID: Duration = Duration::from_secs(10);
 const WARNED: Duration = Duration::from_secs(30);
+/// So long what has come stands where its progress was.
+const ARRIVED: Duration = Duration::from_secs(10);
 
 /// A switch that was pressed.
 struct Busy {
@@ -94,6 +98,11 @@ struct Desk {
     rights: Value,
     /// The text of another device that is shown for a moment, and since when.
     copied: Option<(String, Instant)>,
+    /// The picture that the open device has copied: what the daemon said of it, how large it may be, and itself, once
+    /// it is here.
+    picture: Option<(Value, (u32, u32), slint::Image)>,
+    /// A picture is on its way here.
+    fetches: bool,
     /// It draws again within a minute, as a time is to be seen.
     ticks: bool,
     /// Counts the times when it had to go: an answer that comes after that is not shown.
@@ -116,6 +125,8 @@ struct Desk {
     covered: bool,
     /// Whose files did not arrive, and when that was said last.
     failed: HashMap<String, Instant>,
+    /// Who the last files came from, the path of one, and when. Gone after a moment.
+    came: Option<(String, String, Instant)>,
     /// We asked the other computer, not it us.
     asked: bool,
     /// The code that the user said yes to.
@@ -256,6 +267,8 @@ fn open() -> Result<App, slint::PlatformError> {
         .on_act(|act, of| with(|desk| desk.act(act, &of)));
     app.global::<Do>()
         .on_placed(|id, place| with(|desk| desk.put(&id, place)));
+    // It can say so in the middle of a change.
+    app.on_resized(|| drop(slint::invoke_from_event_loop(see)));
     #[cfg(target_os = "linux")]
     let is_first = std::cell::Cell::new(true);
     #[cfg(windows)]
@@ -359,9 +372,21 @@ fn with(change: impl FnOnce(&mut Desk)) {
     if let Some((app, theme, view)) = drawn {
         app.global::<Look>().set_theme(theme);
         show(&app, view);
+        see();
         #[cfg(target_os = "macos")]
         release_later();
     }
+}
+
+/// Only what is drawn tells how much room a picture has.
+fn see() {
+    DESK.with_borrow_mut(|desk| desk.as_mut().map(Desk::see));
+}
+
+/// The most pixels that a picture may have, in a row of this width.
+fn fit(width: f32, scale: f32) -> (u32, u32) {
+    let pixels = |side: f32| (side * scale) as u32;
+    (pixels(width), pixels(PICTURE_HEIGHT))
 }
 
 /// Whether something like "2 minutes ago" is to be seen.
@@ -620,6 +645,8 @@ impl Desk {
             map: Value::Null,
             rights: Value::Null,
             copied: None,
+            picture: None,
+            fetches: false,
             ticks: false,
             hidden_texts: 0,
             lost: Value::Null,
@@ -631,6 +658,7 @@ impl Desk {
             said: None,
             covered: false,
             failed: HashMap::new(),
+            came: None,
             asked: false,
             yes: String::new(),
             turned: Instant::now(),
@@ -760,6 +788,7 @@ impl Desk {
             .map(|it| (it.id, it.name))
             .collect();
         let not_got = answers::not_got(&self.all);
+        let newest = answers::newest(&self.all);
         for (command, answer) in answers {
             let is_old = asked < self.since
                 && ["devices", "kvm", "notifications"].contains(&command)
@@ -805,6 +834,16 @@ impl Desk {
             if let Some(failed) = new.into_iter().find(is_new) {
                 self.not_got(failed);
             }
+            let now = answers::newest(&self.all).filter(|now| Some(now) != newest.as_ref());
+            if let Some((_, from, path)) = now {
+                let came = Some((from, path, Instant::now()));
+                self.came.clone_from(&came);
+                later(ARRIVED, move |desk| {
+                    if desk.came == came {
+                        desk.came = None;
+                    }
+                });
+            }
         }
         // Without the switch the daemon forgets the messages, and so does this window.
         let mut messages = self.all["notifications"]["items"].take();
@@ -832,6 +871,51 @@ impl Desk {
         }
         if self.known().devices.iter().all(|d| d.copied.is_empty()) {
             self.hide();
+        }
+    }
+
+    /// The picture that the open device has copied last. Nobody sees it on another page, or while the app is minimized.
+    fn copied_picture(&self) -> Option<&Value> {
+        let last = &self.all["clipboard"]["last"];
+        let app = self.app.upgrade();
+        let is_seen = matches!(&self.open, Open::Device(id) if last["device"] == *id)
+            && last["kind"] == "image"
+            && self.away.is_none()
+            && app.is_none_or(|app| !app.window().is_minimized());
+        is_seen.then_some(last)
+    }
+
+    /// Fetches the picture if it is not here in the size that has room now, one at a time. What nobody sees goes.
+    fn see(&mut self) {
+        let Some(last) = self.copied_picture().cloned() else {
+            self.picture = None;
+            return;
+        };
+        let app = self.app.upgrade();
+        let fit = app.as_ref().map_or((0, 0), |app| {
+            fit(app.get_picture_width(), app.window().scale_factor())
+        });
+        let is_here = matches!(&self.picture, Some((of, size, _)) if *of == last && *size == fit);
+        if self.fetches || is_here {
+            return;
+        }
+        self.fetches = true;
+        #[cfg(test)]
+        self.looked.set(self.looked.get() + 1);
+        if app.is_some() {
+            daemon::see(last.clone(), fit, move |small| {
+                in_window(move |desk| desk.saw(last, fit, small));
+            });
+        }
+    }
+
+    /// `None`: it cannot be shown. Then it is not asked for again.
+    fn saw(&mut self, last: Value, fit: (u32, u32), small: Option<SharedPixelBuffer<Rgb8Pixel>>) {
+        self.fetches = false;
+        // Another one may have been copied meanwhile, or its page is not open any more.
+        if self.copied_picture() == Some(&last) {
+            let image = small.map(slint::Image::from_rgb8);
+            self.picture = Some((last, fit, image.unwrap_or_default()));
         }
     }
 
@@ -1060,12 +1144,6 @@ impl Desk {
         let device = entry(&self.all, &it.id);
         let nothing = together(&self.known(), &it.id).is_empty();
         let is_phone = answers::is_phone(device);
-        // So that it keeps its colour when another one is forgotten.
-        if let Some((colour, _)) = TONES.iter().find(|t| t.1 == it.tone)
-            && device["colour"].is_null()
-        {
-            self.set("device", json!({ "id": it.id, "colour": colour }));
-        }
         self.open = if nothing || is_phone {
             Open::Device(it.id)
         } else {
@@ -1494,7 +1572,11 @@ impl Desk {
             Act::Colour => {
                 let chosen = TONES.iter().find(|t| COLOURS.get(index) == Some(&t.1));
                 if let Some((colour, _)) = chosen {
-                    self.set("device", json!({ "id": id, "colour": colour }));
+                    let (what, args) = match self.open {
+                        Open::Settings => ("settings", json!({ "colour": colour })),
+                        _ => ("device", json!({ "id": id, "colour": colour })),
+                    };
+                    self.set(what, args);
                 }
             }
             Act::Place => self.put(&id, PLACES.get(index).copied().unwrap_or(Place::Nowhere)),
@@ -2020,6 +2102,13 @@ impl Desk {
         let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
         let mut known = answers::known(&all, now);
         known.devices.retain(|d| !self.hidden.contains(&d.id));
+        if let Some((from, path, _)) = &self.came {
+            for device in known.devices.iter_mut().filter(|d| d.id == *from) {
+                // Not always the first one: of the next files some can be here already.
+                let is_it = |line: &mut Line| line.press.of == path.as_str();
+                device.arrived = device.received.extract_if(.., is_it).collect();
+            }
+        }
         for busy in self.busy.iter().filter(|b| b.until.is_none()) {
             let device = known.devices.iter_mut().find(|d| d.id == busy.id);
             let choices = device.into_iter().flat_map(|d| &mut d.choices);
@@ -2065,6 +2154,11 @@ impl Desk {
                 (line.text, line.press.text) = (text.into(), w::HIDE.into());
                 line.press.of = "hide".into();
             }
+        }
+        if let Some((of, _, image)) = &self.picture
+            && self.copied_picture() == Some(of)
+        {
+            known.picture = image.clone();
         }
         known.drag = self.drags.then(|| self.aimed_at(&known.devices));
         known.undo.clone_from(&self.undo);
@@ -2231,6 +2325,13 @@ mod tests {
                 "2",
                 "device",
                 json!({ "id": "b", "colour": "sky" }),
+            ),
+            (
+                &Open::Settings,
+                Act::Colour,
+                "5",
+                "settings",
+                json!({ "colour": "slate" }),
             ),
             (
                 &Open::Settings,
@@ -2865,6 +2966,73 @@ mod tests {
         let bar = desk.bar.expect("it says so").text;
         assert!(bar.starts_with("It was refused there"));
         assert_eq!(desk.sent.len(), 1, "it can be sent again");
+    }
+
+    #[test]
+    fn what_has_just_come_stands_where_its_progress_was() {
+        let mut device = asks("");
+        (device["paired"], device["connected"]) = (json!(true), json!(true));
+        let mut other = device.clone();
+        other["id"] = json!("c");
+        let mut desk = desk(Step::Looking, device);
+        desk.all["devices"]["devices"] = json!([desk.all["devices"]["devices"][0], other]);
+        desk.all["files"] = Value::Null;
+        on_the_clock(desk);
+        let transfer = |id: u64, from: &str, way: &str, kind: &str, state: &str| {
+            json!({ "id": id, "direction": way, "device": from, "kind": kind, "files": 2,
+                "state": state, "name": "a", "received": [{ "path": format!("/x/{id}") }] })
+        };
+        let file = |id, from, state| transfer(id, from, "in", "file", state);
+        let hear = |all: &[&Value]| {
+            let files = json!({ "transfers": all });
+            with(|desk| desk.take(Answers(Instant::now(), vec![("files", files)])));
+        };
+        // What has just come, and the list below.
+        let page = |of: &str| {
+            let known = DESK.with_borrow(|desk| desk.as_ref().expect("a desk").known());
+            let part = view(&known, &Open::Device(of.into())).right;
+            [part.arrived, part.received].map(|lines| {
+                let names = lines.iter().map(|line| line.name.to_string());
+                names.collect::<Vec<_>>().join(" ")
+            })
+        };
+        let first = file(1, "b", "done");
+        hear(&[&first]);
+        assert_eq!(page("b"), ["", "1"], "not new");
+        hear(&[&file(2, "b", "running"), &first]);
+        assert_eq!(page("b"), ["", "2 1"], "it is on its way");
+        // Of the next ones the first is here already, and that one stays below.
+        let second = file(2, "b", "done");
+        // From another one, with the same name, and moved away since.
+        let mut same = file(7, "c", "done");
+        same["received"] = second["received"].clone();
+        for state in ["running", "failed"] {
+            hear(&[&file(3, "b", state), &second, &same, &first]);
+            assert_eq!(page("b"), ["2", "3 1"], "{state}");
+            assert_eq!(page("c"), ["", "2"], "it is from another one");
+        }
+        let sent = transfer(4, "b", "out", "file", "done");
+        let mut text = transfer(5, "b", "in", "text", "done");
+        text["received"] = json!([]);
+        for no_file in [&sent, &text] {
+            hear(&[no_file, &second, &first]);
+            assert_eq!(page("b"), ["2", "1"], "{no_file}");
+        }
+        after(6);
+        let next = file(6, "c", "done");
+        hear(&[&next, &second, &first]);
+        assert_eq!([page("b"), page("c")], [["", "2 1"], ["6", ""]]);
+        after(6);
+        assert_eq!(
+            page("c"),
+            ["6", ""],
+            "only the time of the one before is over"
+        );
+        after(5);
+        assert_eq!(page("c"), ["", "6"]);
+        with(|desk| desk.all["files"] = Value::Null);
+        hear(&[&first]);
+        assert_eq!(page("b"), ["", "1"], "after a new start");
     }
 
     /// From the button to its end, with what is in it.
@@ -3505,6 +3673,111 @@ mod tests {
         }
         desk.away = Some(Away::Stopped);
         assert!(nothing(&desk));
+    }
+
+    /// `known` and `shown` are what `with` draws from, and it calls `see` before that.
+    #[test]
+    fn a_picture_is_here_only_while_its_page_is_open() {
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        device["features"] = json!({ "clipboard": "on" });
+        let mut desk = desk(Step::Looking, device);
+        let last = |n: u64| json!({ "kind": "image", "device": "b", "at": 1, "width": 9, "height": 9, "number": n });
+        let small = || {
+            let mut small = SharedPixelBuffer::<Rgb8Pixel>::new(3, 2);
+            small.make_mut_slice().fill([1, 2, 3].into());
+            Some(small)
+        };
+        let width = |desk: &Desk| {
+            let part = view(&desk.known(), &desk.shown()).right;
+            part.said.picture.size().width
+        };
+        // How often it asks from here on.
+        let asks = |desk: &mut Desk| {
+            let before = desk.looked.get();
+            desk.see();
+            desk.see();
+            desk.looked.get() - before
+        };
+        desk.all["clipboard"]["last"] = last(1);
+        for open in [
+            Open::Map,
+            Open::Settings,
+            Open::Edit("b".into()),
+            Open::Device("c".into()),
+        ] {
+            desk.open = open;
+            assert_eq!(asks(&mut desk), 0, "nobody sees it");
+        }
+        desk.open = Open::Device("b".into());
+        assert_eq!((asks(&mut desk), width(&desk)), (1, 0), "only once");
+        assert_eq!(seen(&desk).copied[0].name, w::PICTURE);
+        desk.saw(last(1), (0, 0), small());
+        assert_eq!((asks(&mut desk), width(&desk)), (0, 3));
+        // Made for less room than there is now: it stays until the next one is here.
+        desk.saw(last(1), (9, 9), small());
+        assert_eq!((asks(&mut desk), width(&desk)), (1, 3));
+        desk.saw(last(1), (0, 0), small());
+
+        // The next ones have the same size and came in the same second. What comes too late is an old one.
+        desk.all["clipboard"]["last"] = last(2);
+        assert_eq!((asks(&mut desk), width(&desk)), (1, 0));
+        desk.all["clipboard"]["last"] = last(3);
+        assert_eq!(asks(&mut desk), 0, "one at a time");
+        desk.saw(last(2), (0, 0), small());
+        assert_eq!((asks(&mut desk), width(&desk)), (1, 0));
+        desk.saw(last(3), (0, 0), None);
+        assert_eq!((asks(&mut desk), width(&desk)), (0, 0), "it is broken");
+        desk.all["clipboard"]["last"] = last(2);
+        assert_eq!(asks(&mut desk), 1);
+        desk.saw(last(2), (0, 0), small());
+
+        // Its page closes, something else is copied, or the daemon ends.
+        let was = desk.all.clone();
+        for gone in ["page", "text", "secret", "mine", "daemon"] {
+            match gone {
+                "page" => desk.open = Open::Map,
+                "text" => desk.all["clipboard"]["last"]["kind"] = json!("text"),
+                "secret" => desk.all["clipboard"]["last"]["kind"] = json!("hidden"),
+                "mine" => desk.all["clipboard"]["last"]["device"] = Value::Null,
+                _ => desk.away = Some(Away::Stopped),
+            }
+            assert_eq!(asks(&mut desk), 0, "{gone}");
+            assert!(desk.picture.is_none(), "{gone}");
+            desk.saw(last(2), (0, 0), small());
+            assert!(desk.picture.is_none(), "it comes too late: {gone}");
+            (desk.all, desk.open, desk.away) = (was.clone(), Open::Device("b".into()), None);
+            assert_eq!(asks(&mut desk), 1, "it is there again: {gone}");
+            desk.saw(last(2), (0, 0), small());
+        }
+
+        i_slint_backend_testing::init_no_event_loop();
+        let app = App::new().expect("a window");
+        desk.app = app.as_weak();
+        assert_eq!((desk.copied_picture().is_some(), width(&desk)), (true, 3));
+        app.window().set_minimized(true);
+        assert_eq!((asks(&mut desk), width(&desk)), (0, 0));
+        assert!(desk.picture.is_none());
+    }
+
+    #[test]
+    fn a_picture_has_room_in_pixels_of_the_screen() {
+        assert_eq!(fit(294.0, 1.0), (294, 165));
+        assert_eq!(fit(294.0, 2.0), (588, 330));
+        assert_eq!(fit(-86.0, 1.0).0, 0);
+    }
+
+    /// Else "just now" would stand there for ever.
+    #[test]
+    fn what_was_copied_has_a_time() {
+        let mut device = asks("");
+        device["paired"] = json!(true);
+        device["features"] = json!({ "clipboard": "on" });
+        let mut desk = desk(Step::Looking, device);
+        let open = Open::Device("b".into());
+        assert!(!tells_time(&desk.known(), &open));
+        desk.all["clipboard"]["last"] = json!({ "kind": "image", "device": "b", "at": 1 });
+        assert!(tells_time(&desk.known(), &open));
     }
 
     /// The page of a message, opened as the user opens it, with something typed.
