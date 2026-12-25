@@ -26,6 +26,7 @@ env:
   # See ci.yml.
   CARGO_HTTP_TIMEOUT: 10
   CARGO_NET_RETRY: 10
+  WINDOWS_FEATURES: mdns,notifications,icon,files,clipboard,kvm
 
 jobs:
   # Stops if this commit cannot be released, before anything is built. See scripts/release.py.
@@ -39,6 +40,7 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       title: ${{ steps.check.outputs.title }}
+      windows: ${{ steps.check.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -240,11 +242,91 @@ jobs:
           SUMS: ${{ needs.mac.outputs.sums }}
       - run: scripts/try-mac-image.sh image/deskweave-mac-universal.dmg x86_64 arm64
 
+  # These two do nothing until WINDOWS in scripts/release.py is turned on.
+  windows:
+    needs: check
+    if: needs.check.outputs.windows == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-about@0.9.3
+      - name: Build the programs, and collect the licences of the libraries
+        shell: bash
+        run: |
+          mkdir programs
+          cargo build -p deskweave --release --locked --no-default-features --features "$WINDOWS_FEATURES"
+          cargo build -p deskweave-ui --bins --profile window --locked
+          cp target/release/deskweave.exe target/release/deskweaved.exe target/window/deskweave-ui.exe programs/
+          cargo fetch --locked
+          cargo about generate -c packaging/about.toml --workspace --locked --offline --fail \
+            --target x86_64-pc-windows-msvc -o programs/licences.txt packaging/licences.hbs
+      - run: ./scripts/windows-installer.ps1 programs installer
+      - id: sums
+        run: (cd installer; echo 'sums<<END'; sha256sum --text -- *; echo END) | tee -a "$GITHUB_OUTPUT"
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: installer
+          if-no-files-found: error
+      - name: Build version x.y.999, only for trying an update, as for Linux
+        shell: bash
+        run: |
+          sed -i 's/^version = "\(.*\)\.[0-9]*"$/version = "\1.999"/' Cargo.toml
+          cargo build -p deskweave --release --offline --no-default-features --features "$WINDOWS_FEATURES"
+          cargo build -p deskweave-ui --bins --profile window --offline
+          cp target/release/deskweave.exe target/release/deskweaved.exe target/window/deskweave-ui.exe programs/
+      - run: ./scripts/windows-installer.ps1 programs newer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: only-for-trying-an-update-windows
+          path: newer
+          retention-days: 3
+          if-no-files-found: error
+
+  windows-try:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows
+          path: installer
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: only-for-trying-an-update-windows
+          path: newer
+      - run: cd installer && sha256sum --check --strict <<< "$SUMS"
+        shell: bash
+        env:
+          SUMS: ${{ needs.windows.outputs.sums }}
+      - run: ./scripts/try-windows.ps1 installer/deskweave-windows-x86_64.exe newer/deskweave-windows-x86_64.exe pictures
+
   # The only job that may write. So it gets no code: it does not check out the repository, it builds nothing, and it
   # starts none of the files. `scripts/release.py --self-test` tries its last step.
   draft:
-    if: inputs.draft && github.ref == 'refs/heads/main' && github.repository == 'henildevs/deskweave'
-    needs: [check, linux, linux-try, mac, mac-try]
+    # Each one by name: by itself GitHub would also leave this out when Windows is left out.
+    if: >-
+      !cancelled() && inputs.draft && github.ref == 'refs/heads/main' && github.repository == 'henildevs/deskweave'
+      && needs.linux-try.result == 'success' && needs.mac-try.result == 'success'
+      && needs.windows-try.result == (needs.check.outputs.windows == 'true' && 'success' || 'skipped')
+    needs: [check, linux, linux-try, mac, mac-try, windows, windows-try]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -261,20 +343,26 @@ jobs:
           name: release-mac
           path: files
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.check.outputs.windows == 'true'
+        with:
+          name: release-windows
+          path: files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-notes
-      - name: Exactly the three files that were tried
+      - name: Exactly the files that were tried
         shell: bash
         run: |
           cd files
-          printf '%s\n' "$LINUX" "$MAC" > SHA256SUMS
+          printf '%s\n' "$LINUX" "$MAC" ${WINDOWS:+"$WINDOWS"} > SHA256SUMS
           sha256sum --check --strict SHA256SUMS
-          those="deskweave-linux-x86_64.deb deskweave-linux-x86_64.rpm deskweave-mac-universal.dmg"
+          those="deskweave-linux-x86_64.deb deskweave-linux-x86_64.rpm deskweave-mac-universal.dmg${WINDOWS:+ deskweave-windows-x86_64.exe}"
           [ "$(cut -c 67- SHA256SUMS | sort | xargs)" = "$those" ]
           [ "$(find . -type f ! -name SHA256SUMS -printf '%P\n' | sort | xargs)" = "$those" ]
         env:
           LINUX: ${{ needs.linux.outputs.sums }}
           MAC: ${{ needs.mac.outputs.sums }}
+          WINDOWS: ${{ needs.windows.outputs.sums }} # empty while it is left out
       # GitHub's public statement that this workflow built these files from this commit.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
