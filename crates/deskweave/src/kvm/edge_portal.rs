@@ -1432,23 +1432,35 @@ pub(super) mod tests {
             let refused = Some("portal_refused");
             let broken = Some("not_possible");
             // GNOME says only a moment later that it is locked, or nobody can tell.
-            for (code, refuses, locked, locks_at, why, left) in [
-                (1, "", Some(false), 3, Some(LOCKED), "one"),
-                (0, "ConnectToEIS", Some(false), 3, Some(LOCKED), "new"),
-                (1, "", None, 0, refused, ""),
-                (0, "ConnectToEIS", Some(false), 0, broken, "new"),
-                (0, "Start", Some(false), 0, broken, "one"),
-                (0, "", None, 0, None, "new"),
+            for (gnome, code, refuses, locked, locks_at, why, left) in [
+                ("51.2", 1, "", Some(false), 3, Some(LOCKED), "one"),
+                (
+                    "51.2",
+                    0,
+                    "ConnectToEIS",
+                    Some(false),
+                    3,
+                    Some(LOCKED),
+                    "new",
+                ),
+                ("51.2", 1, "", None, 0, refused, ""),
+                ("51.2", 0, "ConnectToEIS", Some(false), 0, broken, "new"),
+                ("51.2", 0, "Start", Some(false), 0, broken, "one"),
+                ("51.2", 0, "", None, 0, None, "new"),
+                // It has no permission that could be kept.
+                ("50.1", 1, "", Some(true), 0, refused, "no file"),
             ] {
-                let (desk, portal) = desk("51.2", |w| {
+                let (desk, portal) = desk(gnome, |w| {
                     (w.code, w.refuses, w.locked) = (code, refuses, locked);
                     w.locks_at = locks_at;
-                    std::fs::write(w.token().ours, "one").expect("write");
+                    if gnome == "51.2" {
+                        std::fs::write(w.token().ours, "one").expect("write");
+                    }
                 })
                 .await;
                 assert_eq!(portal.err().and_then(|e| e.why), why);
                 let token = std::fs::read_to_string(desk.world.borrow().token().ours);
-                assert_eq!(token.expect("read"), left);
+                assert_eq!(token.unwrap_or("no file".into()), left);
             }
         });
     }

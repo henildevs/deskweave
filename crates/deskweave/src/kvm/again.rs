@@ -355,12 +355,16 @@ impl KvmManager {
             return;
         }
         let why = self.backend.reason().and_then(|reason| reason.why);
-        if why == Some("portal_refused") {
-            self.again.may = false;
-            self.find_out(End::Refused);
-        } else if self.again.may && why != Some(AFTER_LOCK) {
+        match why {
+            Some(AFTER_LOCK) => {}
+            Some("portal_refused") => {
+                self.again.may = false;
+                self.find_out(End::Refused);
+            }
             // It did not work this time.
-            self.backend = Backend::none(because(PORTAL_GONE));
+            _ if self.again.may => self.backend = Backend::none(because(PORTAL_GONE)),
+            // A lock while it starts looks like any other error.
+            _ => self.find_out(End::Refused),
         }
         let is_locked = why == Some(AFTER_LOCK);
         // It may have been turned off and on meanwhile.
@@ -840,16 +844,25 @@ mod tests {
     #[test]
     fn it_comes_back_when_the_service_started_on_a_locked_screen() {
         try_all(async {
-            for (is_locked, why) in [(false, "portal_refused"), (true, AFTER_LOCK)] {
+            let (no, broken) = ("portal_refused", "not_possible");
+            for (said, is_locked) in [(no, false), (no, true), (broken, false), (broken, true)] {
                 let mut home = Home::new(|_| ()).await;
-                home.world.borrow_mut().code = 2;
                 home.is_locked(is_locked);
-                home.open().await;
+                if said == no {
+                    home.world.borrow_mut().code = 2;
+                    home.open().await;
+                } else {
+                    // The lock came while it started, and the portal refused one of the next steps.
+                    let reason = Reason::new(broken, "AccessDenied");
+                    home.rig.mgr.backend = Backend::none("nothing yet");
+                    home.rig.mgr.opening = true;
+                    let opened = KvmCtl::BackendOpened(Backend::none(reason));
+                    home.rig.mgr.handle_ctl(opened).await;
+                }
                 home.known(1).await;
-                assert_eq!(home.why_now(), why);
+                assert_eq!(home.why_now(), if is_locked { AFTER_LOCK } else { said });
                 if !is_locked {
-                    // The user said no.
-                    home.stays_off(why).await;
+                    home.stays_off(said).await;
                     continue;
                 }
                 home.world.borrow_mut().code = 0;
