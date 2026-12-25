@@ -4,7 +4,9 @@
 
 mod common;
 
+use std::future::pending;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
@@ -82,7 +84,7 @@ async fn offered(
     let (cfg, state, data) = (Arc::clone(cfg), Rc::clone(state), Rc::from(data));
     let offer = tokio::task::spawn_local(async move {
         let packet = Packet::clipboard_file("1.png");
-        payload::offer(cfg, &state, to, packet, data).await
+        payload::offer(cfg, &state, to, packet, data, pending()).await
     });
     let LinkMsg::Send(packet) = rx.recv().await.expect("a packet") else {
         panic!("expected Send");
@@ -483,7 +485,7 @@ fn oversized_declaration_and_out_of_range_port_not_fetched() {
 }
 
 #[test]
-fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
+fn offer_timeout_closes_listener_and_a_fifth_offer_waits() {
     let (pmin, pmax) = pick_free_port_range(5);
     let rt = runtime();
     let local = LocalSet::new();
@@ -509,6 +511,7 @@ fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
                 },
                 Packet::clipboard_file("timeout.png"),
                 Rc::from(TINY_PNG),
+                pending(),
             )
             .await;
             assert!(matches!(res, Err(PayloadError::Timeout)));
@@ -533,7 +536,7 @@ fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
             assert_eq!(state.open_offers(), 0);
         }
 
-        // Test #9: Four offers open at once; fifth is refused immediately.
+        // Test #9: Four offers open at once; the fifth waits for a place, or gives up for something newer.
         {
             let limits = limits((pmin, pmax), Duration::from_millis(400));
             let state = Rc::new(PayloadState::new(limits));
@@ -544,20 +547,28 @@ fn offer_timeout_closes_listener_and_five_offers_refuse_fifth() {
             assert_eq!(state.open_offers(), 4);
 
             let (tx5, mut rx5) = mpsc::unbounded_channel();
-            let fifth_res = payload::offer(
-                srv_cfg,
-                &state,
-                OfferTarget {
+            let fifth = |newer: Pin<Box<dyn Future<Output = ()>>>| {
+                let to = OfferTarget {
                     peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                    cert_der: cli_cert.as_ref().to_vec(),
-                    tx: tx5,
-                },
-                Packet::clipboard_file("5.png"),
-                Rc::from(TINY_PNG),
-            )
-            .await;
+                    cert_der: cli_cert.to_vec(),
+                    tx: tx5.clone(),
+                };
+                let packet = Packet::clipboard_file("5.png");
+                payload::offer(
+                    Arc::clone(&srv_cfg),
+                    &state,
+                    to,
+                    packet,
+                    Rc::from(TINY_PNG),
+                    newer,
+                )
+            };
+            let old = fifth(Box::pin(std::future::ready(()))).await;
+            assert!(matches!(old, Err(PayloadError::Outdated)));
             assert!(rx5.try_recv().is_err(), "nobody hears of it");
-            assert!(matches!(fifth_res, Err(PayloadError::TooManyOffers)));
+            let waited = fifth(Box::pin(pending())).await;
+            assert!(matches!(waited, Err(PayloadError::Timeout)));
+            assert!(rx5.try_recv().is_ok(), "its turn came");
 
             for h in handles {
                 let _ = h.await;

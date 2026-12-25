@@ -31,7 +31,7 @@ Extra top-level fields (such as future payload fields) are ignored on decode.
 | Validity | `notBefore`: creation − 365 days; `notAfter`: creation + 3650 days; random 160-bit serial (top bit cleared) |
 | TLS roles | Initiator (TCP client) acts as TLS server; acceptor (TCP server) acts as TLS client |
 | Verification | Handshake signatures verified via `ring`; peer cert CN must be a valid device ID and match identity packet; paired devices pinned by full DER equality |
-| TCP options | `TCP_NODELAY`; keepalive 30 s idle / 10 s interval / 3 retries; `TCP_USER_TIMEOUT` 60 s on Linux |
+| TCP options | `TCP_NODELAY`; keepalive 30 s idle / 10 s interval / 3 retries; `TCP_USER_TIMEOUT` 60 s on Linux. On every system a link ends when something waits and for 60 s there was no room for more |
 
 ### Identity packets (`kdeconnect.identity`)
 

@@ -21,9 +21,9 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 1 | macOS 13+ on Intel (`x86_64-apple-darwin`) | macOS 26 is the last Intel release. Rust has this target at Tier 2 since 1.90, so our CI is the safety net. |
 | 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
 | 1 | macOS 13+ on Apple silicon (`aarch64-apple-darwin`) | In the same disk image as Intel. Only a release builds that half, and starts it on such a Mac; the tests run there after a merge. |
+| 1 | Windows 11 (`x86_64-pc-windows-msvc`). Windows 10 should work, but nothing tests it | Built and tested in every pull request that touches programs. What is still missing stands in plan 19. |
 | 2 (later) | Linux arm64 | Should mostly just build |
 | 2 (later) | Browser page for iPhone and others | Late milestone |
-| 3 (later) | Windows 11 (`x86_64-pc-windows-msvc`). Windows 10 should work, but nothing tests it | Roadmap 19 |
 | Not planned | Native iOS app | |
 
 Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
@@ -118,6 +118,9 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
   Everything else is dropped and logged at `debug`; the first such packet of a link is answered with
   `pair: false`.
+- For each link at most 4 MiB wait to be written, four of the largest packets there can be. If more waits, or for
+  60 s there was no room for more, the link is lost (`MAX_WAITING`, `WRITE_WAIT`).
+- At most four copied pictures are offered at a time. A fifth device waits for a place, unless something newer is copied.
 - From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
 
 ### 4.5 Fast input lane (computer to computer)
@@ -175,6 +178,10 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   A link whose own address this computer does not have any more (Wi-Fi off, or a cable pulled, also when the Wi-Fi is in
   the same network) counts as not connected at once. It ends if the address is still missing about 12 s after the change: when the
   network was quiet for 2 s, we look, and once more 10 s later.
+  A link always hears the device and its own end, also while the device takes nothing of what we write (`carry` in
+  `link.rs`). What was said before the end gets one more second. The time limit for writing is as long as Linux waits by itself, so that
+  a phone that sleeps for a while keeps its link; it runs only while something waits. A packet
+  that was begun is finished, or the link ends with it. Steps of the mouse that wait next to each other become one.
   When we did not end the link of a paired device ourselves, we call this one device after about 2, 14, 62 and 74 s, until it
   is back (`LOST_CALLS`). The other side can believe in the dead link for a minute, and does not listen before.
   Outside of our present networks nobody is called: a stranger can have the address there.
@@ -238,8 +245,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   first check that it belongs to the same user.
 - Newline-delimited JSON. Each request has an `id` and a `cmd`. Each response echoes the `id`.
 - One running daemon per user: a new daemon that can connect to an existing socket exits.
-- The exact commands are specified in `docs/plan/01-skeleton-ci.md` and extended by later plans.
-  This is also where TwinDesk's Local API (`docs/local-api.md`) ends up.
+- All commands stand in the table below. The plans say why each one is as it is. This is also where TwinDesk's Local API
+  ends up.
 - `{"id": 1, "cmd": "watch"}` turns a connection into one that only tells of changes: lines such as
   `{"changed": ["devices", "files"]}`, never a name, a path or a text. The watcher then asks for
   what it wants with a connection of its own. At most four programs can watch, one of them as the
@@ -257,6 +264,35 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   open, for one at a time, and once more if the room for it changes. It makes the picture small row by row as it comes
   in, and refuses more than 40 million pixels. An older daemon does not know the command; then the window says
   "Picture".
+
+**All commands.** `control/mod.rs` hands them out. In brackets is what may be left out. A command whose feature is not built
+in says so. Where something is changed but could not be saved, the answer has a `warning`, too. Only the answer of
+`status` is a struct so far (`Status` in `deskweave-core/src/ipc.rs`); for the others the code that is named counts.
+
+| Command | What it takes | What it does, and answers with |
+|---|---|---|
+| `status` | | this computer, its addresses, and what runs |
+| `shutdown` | | ends the daemon: `stopping` |
+| `watch` | [`window`] | tells of changes, see above |
+| `devices` | | `devices`, all that are paired or connected (`device_json` in `devices.rs`), and `paused` |
+| `connect` | `address`, with the port | calls it: `connected`, `id` |
+| `refresh` | | looks for devices: `announced`, to how many addresses |
+| `pair` | `id`, [`confirm`], [`code`] | asks the device to pair: `pair_state`, `verification` |
+| `accept`, `reject`, `unpair` | `id`, [`code`] | `pair_state`. With the `code` that the user saw, a yes cannot count for another request that came meanwhile |
+| `ping` | `id`, [`code`] | `sent` |
+| `device` | `id`, [`label`], [`colour`] | how the user calls it, and its colour here: the device |
+| `allow`, `deny` | `id`, `features`: a list of words | what this device may use: the device, and `notThere`, what it does not allow itself yet |
+| `features` | | all features, and which device may use them (`list` in `features.rs`) |
+| `feature` | `id`, `on` | turns a global feature on or off, or takes another one from every device: as `features` |
+| `pause` | `on` | `paused` |
+| `settings` | nothing or one of `name`, `colour`, `look`, `folder`, `icon`, `startAtLogin` | all settings (`control/settings.rs`) |
+| `clipboard` | [`sendConcealed`], [`show`] | the state of the clipboard, and with `show` its `text` |
+| `clipboard-picture` | | `last`, `bytes`, and then the picture, see above |
+| `kvm` | nothing or one of `place` (`device`, `edge`), `unplace`, `places`, `swapControl` | who drives whom, and where the computers stand (`control/kvm.rs`) |
+| `files` | [`cancel`: a number], [`folder`] | the transfers (`status` in `files/mod.rs`) |
+| `files-text` | | `text`, that a device shared last |
+| `send` | `id`, [`paths`], [`urls`] | `transfer`, its number |
+| `notifications` | nothing or one of `peek`, `dismiss`, `action`, `reply` | the list (`status` in `notify/mod.rs`) |
 
 ## 7. Files and folders
 
@@ -281,12 +317,12 @@ The milestone that first needs a library pins its exact version. These are the d
 | X.509 parsing | `x509-cert` | Subject CN and the public key, for pinning and the verification code |
 | Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; on GNOME 46 and 48 to 50 our own capture with `zbus` and `reis` (plan 04e); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS. On Windows the calls of the system on a second thread, and `png` for bitmaps (plan 19) | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
-| Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS until there is an `.app` | The version that `input-emulation` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
+| Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | The version that `input-emulation` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). None on macOS yet. |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
 | Screen capture | `ashpd` + `pipewire` (Wayland), `x11rb` (X11), `screencapturekit` (macOS) | |
 | Video | `gpu-video` (MIT folder only), with `openh264` loaded at runtime as fallback | H.264 by default; no FFmpeg |
-| Media transport | `str0m` | Sans-IO WebRTC, plain UDP socket |
+| Media transport | `str0m` | Sans-IO WebRTC, plain UDP socket. Open: by itself it encrypts with `aws-lc-rs`, which section 4.2 rules out. Plan 11 decides. |
 | Rendering | `winit` + `wgpu` | |
 | Audio | `cpal` + `opus` | |
 | Phone screen and apps | `adb_client` + bundled, pinned `scrcpy-server`; bundled `adb` only for wireless-debugging pairing | |
@@ -294,7 +330,7 @@ The milestone that first needs a library pins its exact version. These are the d
 ## 9. Budgets (checked in CI)
 
 `scripts/budget.sh` measures every build on Linux and on Intel macOS and fails CI when a number
-goes over. The numbers live only in that script. Each plan says whether it changes them. A
+goes over. `scripts/budget.ps1` does it on Windows. The numbers live only in these two scripts. Each plan says whether it changes them. A
 budget is raised only by the architect, in the plan, with the reason.
 
 What it measures: stripped binary size, memory (RSS) after 10 s idle, CPU time used over 30 s
@@ -310,11 +346,11 @@ The window has a build profile (`--profile window`) and limits of its own
 daemon running, CPU time and wakeups at rest, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
 the size and the memory (footprint) count.
 
-On Windows `scripts/budget.ps1` does the same for the daemon, the command and the window: size, memory (all of it, and what
+On Windows the same is measured for the daemon, the command and the window: size, memory (all of it, and what
 only the daemon uses) and CPU time at rest. Windows counts that time in steps of 16 ms. The icon needs libraries of
-Windows for windows and the shell, so with it on (as on a new install) the daemon may use 2432 KiB of its own and 13312 KiB
-in all. With it off the limits are 2048 and 10240 KiB: those libraries are loaded at the first use (plan 19). While a paired
-device may use the clipboard, the limits without the icon are 2176 and 11392 KiB: its window needs one of these libraries, but not the shell. A picture
+Windows for windows and the shell, so with it on (as on a new install) the daemon may use more than with it off: those
+libraries are loaded at the first use (plan 19). While a paired device may use the clipboard, the limits lie between the
+two: its window needs one of these libraries, but not the shell. A picture
 that came from another device and that a program here has pasted as a bitmap stays in the memory of the daemon until somebody
 copies something else, because Windows keeps it there: 33 MB for a 4K screen, 160 MB at most.
 
