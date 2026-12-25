@@ -8,6 +8,9 @@
   up, and the files behind it did not arrive either.
 - When Weave was busy for a long moment, the small picture of what you copied last stayed away until you opened its page again. Now it comes as
   soon as it can.
+- When a device is connected but frozen, its connection ends one second after you take a right away from it. Before, that took a
+  minute or longer. What waits for such a device can no longer fill the memory.
+- A picture that you copy reaches all your devices. Before, only four got it, and nothing told you about the fifth.
 - On Linux, an old pop-up about dragged files no longer stays on the screen beside the new one, if the desktop refuses to change it.
 - When you control a Linux computer with GNOME or KDE, your pointer comes in at the edge, at the height where it left the other computer, also with
   several screens. Before, it appeared where it was last.

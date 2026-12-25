@@ -10,31 +10,27 @@ something") instead of deciding.
 2. That plan file in `docs/plan/`. It is the source of truth for scope, files, interfaces,
    dependencies, tests and what "done" means.
 3. `docs/architecture.md`. It holds the decisions every task must respect.
-4. `docs/twindesk-reference.md`, then every TwinDesk file the plan lists, at the pinned commit.
+4. `docs/twindesk-reference.md`: what TwinDesk does, and where we differ.
 5. `docs/review.md`: the gates your PR must pass. Meet gate 1 before marking it ready.
 
 ## TwinDesk is the reference for behaviour and tests
 
-- Read the TwinDesk files the plan lists before you write code. They show the behaviour users
-  expect, including edge cases that the plan summarises.
-- Always use the pinned commit in `docs/twindesk-reference.md`. Never read TwinDesk `main`.
-- **Cover the same cases.** Each plan lists TwinDesk test files. They say which cases matter. For every case
-  in them (every `assert`, block or `test(...)`), write a test of your own that would notice the same mistake, or
-  mark it not applicable with a one-line reason. Do not translate the test. Put the full list in the PR body
-  (see the template).
-- **Write your own code.** Take from TwinDesk what a feature does: behaviour, edge cases, limits. Do
-  not copy, translate or reword its code, comments or tables, and design the structure yourself.
-  Take key codes, formats and protocols from their official documents. The project must become free
-  of the GPL (issue #59).
+- **Whoever writes our code does not open the sources of TwinDesk or of any other program that solves the same problem,
+  whatever its licence.** What a feature does
+  comes from the plan and from `docs/twindesk-reference.md`. Where that is not enough, ask for a reader: somebody who writes
+  none of our code reads there, TwinDesk at the pinned commit, and notes behaviour, cases and methods in own words, with the
+  project and its licence: no code, no names, no comments, no tables. You get these notes and not the source. A method
+  is taken only if it is better than ours, and light.
+- **Cover the same cases.** The notes for a plan also say which cases the tests of TwinDesk look at. For every one write a
+  test of your own that would notice the same mistake, or mark it not applicable with a one-line reason. Put the full
+  list in the PR body (see the template).
+- **Write your own code**, and design its structure yourself. Take key codes, formats and protocols from their official
+  documents. The project must become free of the GPL (issue #59).
 - If a part still follows TwinDesk's code closely, say so in the PR, and put this line under the
   SPDX header of the file:
   `// Derived from TwinDesk (GPL-3.0-only) @ <short sha>: <path>[, <path>]`
   Never remove such a line without a rewrite.
-- Copy no code from other GPL projects, and add no dependency under the GPL.
-- **Learn how mature programs do it.** Before a hard part, somebody who does not write our code reads how programs other
-  than TwinDesk solve it, and
-  notes the method in our own words, with the project and its licence: no code, no names, no comments, no tables. The author
-  gets these notes and not the source. Take the method only if it is better than ours, and light.
+- Add no dependency under the GPL.
 - TwinDesk features the plan does not ask for are out of scope, however easy they look.
 
 ## Patterns to copy
@@ -53,8 +49,10 @@ Look here before you invent something. If it is already there, use it.
 8. **A limit is a named constant**, with its reason beside it.
 9. **A new answer of the daemon is a struct** in `deskweave-core/src/ipc.rs`, like `Status`, and not a loose `json!`.
 
-A new feature touches: `Cargo.toml`, `features.rs`, `packet.rs`, `identity.rs`, `devices.rs`, `link.rs`, `daemon.rs`, `lib.rs`, the
-command, the window, the tests, `docs/features.md`, `docs/protocol.md`, `docs/architecture.md` and `CHANGELOG.md`.
+A new feature touches: `Cargo.toml`, `features.rs`, `packet.rs`, `identity.rs`, `devices.rs`, `link.rs`, `app.rs`, `daemon.rs`, `lib.rs`,
+`control/` (a file of its own, and the list of commands in `docs/architecture.md`), `changes.rs` if it has a state that people see, the
+command, the window, the tests, `docs/features.md`, `docs/protocol.md`, `docs/architecture.md` and `CHANGELOG.md`. With a new
+library also `tests/deps.rs`, and if it costs memory or time at rest, the budget scripts: only the architect changes a limit there.
 
 ## Hard rules
 

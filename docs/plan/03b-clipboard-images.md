@@ -96,7 +96,7 @@ writes both (as optional fields).
    equal the link's certificate byte for byte.
 4. Write exactly `bytes.len()` bytes, flush, shut down, close the listener.
 5. Any failure or the 30 s timeout: close the listener, `debug` log. Never more than 4 offers open at
-   once per daemon; a fifth is refused (`debug`).
+   once per daemon; a fifth waits for its turn, unless something newer is copied.
 
 **Receiving** `async fn fetch(link_peer_ip, link_cert, packet) -> Result<Vec<u8>, PayloadError>`:
 1. Refuse when `payloadSize` is missing, zero, or larger than the caller's limit; refuse a port
@@ -168,7 +168,7 @@ iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR42g3HMQEAAAzCMIRVGHIqAoFb
 7. **Oversized declaration:** `payloadSize` over the limit: not fetched at all.
 8. **Timeout:** an offer nobody fetches closes its listener after 30 s (set
    `DESKWEAVE_PAYLOAD_TIMEOUT_MS=500` in test mode for this test).
-9. **Five offers at once:** the fifth is refused.
+9. **Five offers at once:** the fifth waits for its turn.
 10. **Port outside range:** refused in normal mode.
 
 **`tests/clipboard.rs` additions** (same gating as plan 03, per platform):
