@@ -5,6 +5,8 @@ release.py <file for the text>    prints version= and title=, or stops and says 
                                   DRAFT=true also wants the branch `main`, and that CI passed there.
 release.py --self-test            also tries the step of release.yml that makes the draft, with a made-up GitHub.
 """
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -13,9 +15,14 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).parent.parent
 FILES = ["deskweave-linux-x86_64.deb", "deskweave-linux-x86_64.rpm", "deskweave-mac-universal.dmg"]
+# The switch for Windows. False: a release has no file for Windows, and says nothing about it. ci.yml makes and tries the
+# installer all the same. To turn it on, after plan 19h3: True here, and the link in docs/install.md and README.md.
+WINDOWS = False
+WINDOWS_FILE = "deskweave-windows-x86_64.exe"
 
 # Below the section of CHANGELOG.md. The links count from the moment the release is public, which makes the tag.
 TEXT = """
@@ -26,11 +33,12 @@ TEXT = """
 | `deskweave-linux-x86_64.deb` | Ubuntu 22.04 and newer, Debian 12 and newer |
 | `deskweave-linux-x86_64.rpm` | Fedora, openSUSE Leap 16 and Tumbleweed |
 | `deskweave-mac-universal.dmg` | macOS 13 and newer, Intel and Apple silicon |
-
+{windows}
 **On a Mac:** Apple has not checked this app, so macOS stops it at the first start. In
 [Installing {name}]({page}) stands what it says and what you can do, and also how to update and remove {name}, and
 how to check where a file comes from.
 """
+WINDOWS_TEXT = f"| `{WINDOWS_FILE}` | Windows 11, Intel and AMD |\n"
 
 
 def section(changelog, version):
@@ -78,8 +86,9 @@ def main(notes):
     if wrong:
         sys.exit(1)
     page = f"https://github.com/{repo}/blob/v{version}/docs/install.md"
-    pathlib.Path(notes).write_text(section(changelog, version) + "\n" + TEXT.format(name=name, page=page))
-    print(f"version={version}\ntitle={name} {version}")
+    pathlib.Path(notes).write_text(section(changelog, version) + "\n" + TEXT.format(
+        name=name, page=page, windows=WINDOWS_TEXT if WINDOWS else ""))
+    print(f"version={version}\ntitle={name} {version}\nwindows={str(WINDOWS).lower()}")
 
 
 # Stands in for `gh`, and keeps the releases in the file $STATE: {"tags": [], "releases": [], "breaks": ""}.
@@ -148,7 +157,26 @@ def self_test():
     assert re.findall(r"scripts/\S+", bare["mac"]) == ["scripts/mac-app.sh"] and "cargo" not in bare["mac"], "a program beside the key"
     assert "      RELEASED: ${{ github.ref == 'refs/heads/main' }}\n" in bare["mac-try"]
     here = "github.repository == 'henildevs/deskweave'"  # a fork makes nothing that looks like our release
-    assert f"    if: inputs.draft && github.ref == 'refs/heads/main' && {here}\n" in jobs["draft"]
+    assert f"""    if: >-
+      !cancelled() && inputs.draft && github.ref == 'refs/heads/main' && {here}
+      && needs.linux-try.result == 'success' && needs.mac-try.result == 'success'
+      && needs.windows-try.result == (needs.check.outputs.windows == 'true' && 'success' || 'skipped')
+""" in jobs["draft"]
+    # The switch: the page for people says the same as the release, and the installer has what ci.yml has tried.
+    assert "    if: needs.check.outputs.windows == 'true'\n" in jobs["windows"] and "    needs: windows\n" in jobs["windows-try"]
+    for page in ("docs/install.md", "README.md"):
+        assert (f"releases/latest/download/{WINDOWS_FILE}" in (ROOT / page).read_text()) == WINDOWS, page
+    assert "      windows: ${{ steps.check.outputs.windows }}\n" in jobs["check"], "the switch does not reach the jobs"
+    for on in (False, True):  # main() itself, with a GitHub and a git that find nothing
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as said, \
+                mock.patch.multiple(__name__, WINDOWS=on, problems=lambda *_: [], output=lambda tool, *_: '{"workflow_runs": []}' if tool == "gh" else ""), \
+                mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "", "GITHUB_REF": "", "DRAFT": "false"}):
+            main(f"{folder}/notes.md")
+            notes = pathlib.Path(folder, "notes.md").read_text()
+        assert f"\nwindows={'true' if on else 'false'}\n" in said.getvalue(), said.getvalue()
+        assert f"Apple silicon |\n{WINDOWS_TEXT * on}\n" in notes and (WINDOWS_FILE in notes) == on, notes
+    features = [re.search(r"^  WINDOWS_FEATURES: (.*)$", (ROOT / f".github/workflows/{name}.yml").read_text(), re.M)[1] for name in ("ci", "release")]
+    assert features[0] == features[1]
     assert f"    if: {here} " in jobs["check"]
     for job, text in jobs.items():
         assert job == "check" or re.search(r"^    needs: \S", text, re.M) and "always()" not in text, f"{job} runs without `check`"
@@ -162,7 +190,7 @@ def self_test():
         assert "actions/upload-artifact@" not in piece or "if-no-files-found: error" in piece, piece
     systems = "['ubuntu:22.04', 'ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:45', 'opensuse/leap:16.0']"
     assert f"        system: {systems}\n" in jobs["linux-try"] and "        os: [macos-26-intel, macos-15-intel, macos-26]\n" in jobs["mac-try"]
-    assert "sha256sum --check --strict" in jobs["linux-try"] and "shasum -a 256 -c" in jobs["mac-try"]
+    assert all("sha256sum --check --strict" in jobs[job] for job in ("linux-try", "windows-try")) and "shasum -a 256 -c" in jobs["mac-try"]
     assert re.search(r"uses: actions/attest@.*\n        with:\n          subject-path: files/\*\n", jobs["draft"])
     for script in re.findall(r"^( +)run: \|\n((?:\1  .*\n|\n)+)", workflow, re.M):
         assert "${{" not in script[1], "values go into a script by `env`"
@@ -181,7 +209,10 @@ def self_test():
         ("the upload breaks off", {"breaks": "upload", "releases": [mine, *others]}, False),
         ("a damaged file", {"breaks": "damage", "releases": others}, False),
         ("a file too many", {"extra": True}, False), ("a changed file", {"changed": True}, False),
+        ("with Windows", {"windows": True}, True), ("Windows, and a file too many", {"windows": True, "extra": True}, False),
+        ("a file for Windows that was left out", {"stray": True}, False),
     ]:
+        files = FILES + [WINDOWS_FILE] * state.get("windows", False)
         with tempfile.TemporaryDirectory() as folder:
             tmp = pathlib.Path(folder)
             (tmp / "bin").mkdir()
@@ -189,16 +220,16 @@ def self_test():
             (tmp / "bin/gh").write_text(GH)
             (tmp / "bin/gh").chmod(0o755)
             (tmp / "notes.md").write_text("notes")
-            for file in FILES + ["another"] * state.get("extra", False):
+            for file in files + ["another"] * state.get("extra", False) + [WINDOWS_FILE] * state.get("stray", False):
                 (tmp / "files" / file).write_text(file)
-            sums = subprocess.run(["sha256sum", *FILES], cwd=tmp / "files", capture_output=True, text=True, check=True).stdout.splitlines()
+            sums = subprocess.run(["sha256sum", *files], cwd=tmp / "files", capture_output=True, text=True, check=True).stdout.splitlines()
             if state.get("changed"):
                 (tmp / "files" / FILES[0]).write_text("changed")
             (tmp / "state").write_text(json.dumps({"tags": [], "releases": [], "breaks": ""} | state))
             env = {"PATH": f"{tmp}/bin:{os.environ['PATH']}", "STATE": f"{tmp}/state", "GH_REPO": "o/r", "TAG": "v1.2.3",
                    "TITLE": "W 1.2.3", "GITHUB_SHA": commit, "GITHUB_STEP_SUMMARY": f"{tmp}/summary",
-                   "LINUX": "\n".join(sums[:2]), "MAC": sums[2]}
-            for name in ("Exactly the three files that were tried", "Make the draft"):  # as GitHub starts them
+                   "LINUX": "\n".join(sums[:2]), "MAC": sums[2], "WINDOWS": "".join(sums[3:])}
+            for name in ("Exactly the files that were tried", "Make the draft"):  # as GitHub starts them
                 done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step(name)], cwd=tmp, env=env, capture_output=True, text=True)
                 if done.returncode:
                     break
@@ -208,7 +239,7 @@ def self_test():
             assert [r for r in left if r not in now] == [r for r in others if r in state.get("releases", [])], case
             assert len(now) == works, f"{case}: {now}"
             if works:
-                assert now[0]["target"] == commit and [a["name"] for a in now[0]["assets"]] == ["SHA256SUMS", *FILES], case
+                assert now[0]["target"] == commit and [a["name"] for a in now[0]["assets"]] == ["SHA256SUMS", *files], case
     print("ok")
 
 
