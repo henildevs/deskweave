@@ -25,7 +25,8 @@
 
 **On every computer**
 
-- What another computer sends can fill the memory no more. Before, Weave could take several hundred megabytes after a lot of quick mouse movement.
+- What other devices send needs far less memory: quick mouse movement, copied texts, files and notifications no longer pile up. Before, Weave could
+  take several hundred megabytes.
 - On Windows, the pointer goes back when a slow program there has held up the mouse for 5 seconds. Before, old input could go on arriving for a long
   time.
 - When you allow nobody any more to control a computer with GNOME or KDE, Weave forgets the permission of the desktop, too. When you allow it again,
