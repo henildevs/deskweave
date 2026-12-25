@@ -892,7 +892,7 @@ fn kvm_x11_the_wheel_does_not_fill_the_memory() {
     // From the middle of the left edge.
     let (_w, h) = x11_screen_size();
     x11_wait_mouse_near((501, h / 2), 5);
-    // The most that it ever was. Up to 9 MB of it is a list that the library for X11 keeps while the display is slow.
+    // The most that it ever was. Some MB of it are not the queue: the library for X11 keeps a list while the display is slow.
     let more = memory("VmHWM:").saturating_sub(before);
     // Each packet takes 7 KB: 35 MB, if all of them wait.
     assert!(more < 20_000, "{more} KB more");
