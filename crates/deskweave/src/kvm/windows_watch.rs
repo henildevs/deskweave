@@ -202,6 +202,9 @@ mod tests {
 
     use windows_sys::Win32::UI::Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE};
 
+    use super::super::capture;
+    use super::super::receiver::Edge;
+    use super::super::windows_capture::WindowsCapture;
     use super::*;
 
     fn here() -> Here {
@@ -294,6 +297,17 @@ mod tests {
         }
         assert_eq!(count(), 2);
         drop(watch);
+        wait_for(0);
+        // Who may drive hears the mouse here, and no key.
+        let mut capture = WindowsCapture::open().expect("user32");
+        capture.watch(&capture::Watch {
+            open: vec![Edge::Right],
+            ..capture::Watch::default()
+        });
+        wait_for(1);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(count(), 1);
+        drop(capture);
         wait_for(0);
     }
 

@@ -109,7 +109,8 @@ thread_local! {
     static HERE: RefCell<Option<(HWND, Rc<dyn Ear>)>> = const { RefCell::new(None) };
 }
 
-fn here() -> Option<(HWND, Rc<dyn Ear>)> {
+/// On the thread.
+pub fn here() -> Option<(HWND, Rc<dyn Ear>)> {
     HERE.with_borrow(Option::clone)
 }
 

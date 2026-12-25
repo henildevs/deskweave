@@ -15,7 +15,7 @@ use super::receiver::{Edge, ScreenRect};
 use super::windows_keys::{MARK, code_of};
 
 /// `WM_...`: what a hook of the mouse reports.
-const MOVED: u32 = 0x200;
+pub const MOVED: u32 = 0x200;
 const LEFT_DOWN: u32 = 0x201;
 const LEFT_UP: u32 = 0x202;
 const RIGHT_DOWN: u32 = 0x204;

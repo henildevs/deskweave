@@ -39,8 +39,8 @@ use super::crossing::{Held, landing_point};
 use super::receiver::Edge;
 use super::service::wait_deadline;
 use super::windows::{MARK, is_down, metric, pointer, screens};
-use super::windows_core::{Core, Input, Key, Mouse};
-use super::windows_input::{CLASS, Ear, Listener};
+use super::windows_core::{Core, Input, Key, MOVED, Mouse};
+use super::windows_input::{CLASS, Ear, Listener, here};
 use super::windows_watch::hindrance;
 use crate::features::Reason;
 
@@ -52,6 +52,9 @@ const ASK_EVERY: Duration = Duration::from_millis(500);
 const QUESTIONS: u32 = 3;
 /// So often the daemon tries to look into the core, each time after 1 ms. The thread needs it for microseconds.
 const TRIES: u32 = 500;
+/// Moves go out at most this often, see `drive.rs`. So a step wakes the daemon only if none has done it for so long. Each
+/// time the daemon was woken it looks once more by itself, for the steps that did not. All else wakes it at once.
+const WAKE_EVERY: Duration = Duration::from_millis(2);
 /// How often the thread looks whether the hooks may go, in milliseconds. The first time it is also the time for a step
 /// that was on its way when the pointer came home.
 const LOOK_EVERY: u32 = 20;
@@ -74,6 +77,16 @@ struct Shared {
 }
 
 impl Shared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            core: Mutex::default(),
+            wake: Notify::new(),
+            hooks: [AtomicIsize::new(0), AtomicIsize::new(0)],
+            asked: AtomicU32::new(0),
+            begins: Mutex::default(),
+        })
+    }
+
     /// For the thread. Nobody holds it across a call into Windows.
     fn core(&self) -> MutexGuard<'_, Core> {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
@@ -240,7 +253,9 @@ impl WindowsCapture {
             None => self.rescue(),
             Some(true) => {
                 let (x, y) = pack(at);
-                taking.listener.post(BACK, x, y);
+                if !taking.listener.post(BACK, x, y) {
+                    self.rescue();
+                }
             }
             // The thread has done it already.
             Some(false) => {}
@@ -259,11 +274,11 @@ impl WindowsCapture {
             let has_hooks = shared.has_hooks();
             let now = Instant::now();
             if has_hooks && now >= self.ask_at {
-                if shared.asked.fetch_add(1, SeqCst) >= QUESTIONS {
+                let is_heard = taking.listener.post(ASK, 0, 0);
+                if shared.asked.fetch_add(1, SeqCst) >= QUESTIONS || !is_heard {
                     self.rescue();
                     continue;
                 }
-                taking.listener.post(ASK, 0, 0);
                 self.ask_at = now + ASK_EVERY;
             }
             let seen = shared.try_core();
@@ -273,25 +288,21 @@ impl WindowsCapture {
                 continue;
             };
             if let Some(captured) = captured {
-                if matches!(captured, Captured::Motion { .. }) {
-                    self.look_at = Some(now + WAKE_EVERY);
-                }
                 return captured;
             }
-            // Now or in a moment nothing waits any more.
             self.look_at = self.look_at.filter(|at| *at > now);
             if is_free && !self.is_wanted {
                 self.taking = None;
                 continue;
             }
             tokio::select! {
-                () = shared.wake.notified() => {}
+                () = shared.wake.notified() => self.look_at = Some(Instant::now() + WAKE_EVERY),
                 () = wait_deadline(self.look_at.or(has_hooks.then_some(self.ask_at))) => {}
             }
         }
     }
 
-    /// The thread hangs, and each step of the mouse with it: the hooks go without it. If Windows does not do that, this
+    /// The thread hangs or gets no message, and each step of the mouse waits for it: the hooks go without it. If Windows does not do that, this
     /// program ends, because then Windows takes them away. A mouse that is gone is worse than a file that has to be sent
     /// again.
     fn rescue(&mut self) {
@@ -332,20 +343,9 @@ impl Drop for WindowsCapture {
 
 impl Taking {
     fn open(watch: &Watch) -> Self {
-        let mut core = Core::default();
-        core.watch(watch);
-        let shared = Arc::new(Shared {
-            core: Mutex::new(core),
-            wake: Notify::new(),
-            hooks: [AtomicIsize::new(0), AtomicIsize::new(0)],
-            asked: AtomicU32::new(0),
-            begins: Mutex::default(),
-        });
-        let here = Here {
-            shared: Arc::clone(&shared),
-            step: Cell::new((0, 0)),
-            shade: Cell::new(0),
-        };
+        let shared = Shared::new();
+        shared.core().watch(watch);
+        let here = Here::new(&shared);
         // Only the mouse: what is typed at home concerns nobody.
         let listener = Listener::open(&[2], here);
         Self { shared, listener }
@@ -361,14 +361,10 @@ struct Here {
     shade: Cell<isize>,
 }
 
-/// Moves go out at most this often, see `drive.rs`. So a step wakes the daemon only if none has done it for so long.
-/// After each move it looks once more by itself, for the last steps.
-const WAKE_EVERY: Duration = Duration::from_millis(2);
-
 thread_local! {
     /// What the hooks need, only while they are in.
     static TAKEN: RefCell<Option<(HWND, Arc<Shared>)>> = const { RefCell::new(None) };
-    /// When a step has woken the daemon last.
+    /// When the daemon was woken last.
     static WOKE_AT: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
@@ -438,14 +434,15 @@ impl Ear for Here {
     fn posted(&self, window: HWND, message: u32, place: (WPARAM, LPARAM)) {
         match message {
             BEGIN => {
-                // Any program can send this one, too: only if the daemon waits for it.
-                let Some(tell) = self.shared.begins().take() else {
+                // Any program can send this one, too, and the daemon may have given up.
+                let waits = self.shared.begins().take();
+                let Some(tell) = waits.filter(|tell| !tell.is_closed()) else {
                     return;
                 };
                 if tell.send(self.begin(window)).is_ok() {
                     return;
                 }
-                // Nobody waits any more.
+                // It has given up just now.
                 let left = {
                     let mut core = self.shared.core();
                     core.leave(Instant::now()).then(|| core.left())
@@ -468,6 +465,14 @@ impl Ear for Here {
 }
 
 impl Here {
+    fn new(shared: &Arc<Shared>) -> Self {
+        Self {
+            shared: Arc::clone(shared),
+            step: Cell::new((0, 0)),
+            shade: Cell::new(0),
+        }
+    }
+
     fn begin(&self, window: HWND) -> Result<(), Reason> {
         let refused = |what| {
             Reason::from(format!(
@@ -597,11 +602,12 @@ fn passes(input: Input, extra: usize) -> bool {
     let Some((window, shared)) = TAKEN.with_borrow(Option::clone) else {
         return true;
     };
-    let now = Instant::now();
-    let is_step = matches!(input, Input::Mouse(mouse) if mouse.message == 0x200);
-    let answer = shared.core().event(input, extra, now);
+    let is_step = matches!(input, Input::Mouse(mouse) if mouse.message == MOVED);
+    let answer = shared.core().event(input, extra, Instant::now());
     // It does not hang.
     shared.asked.store(0, SeqCst);
+    // Not before the step waits there, else the daemon could look a moment too soon.
+    let now = Instant::now();
     let is_early = |at| now.duration_since(at) < WAKE_EVERY;
     if answer.wake && !(is_step && answer.home.is_none() && WOKE_AT.get().is_some_and(is_early)) {
         WOKE_AT.set(Some(now));
@@ -609,9 +615,13 @@ fn passes(input: Input, extra: usize) -> bool {
     }
     if let Some(left) = answer.home {
         let (x, y) = pack(landing(left));
-        // Not now: Windows would move the pointer once more, by the step that it asks about.
+        // Later, because Windows waits for this answer.
         // SAFETY: only numbers go over.
-        unsafe { PostMessageW(window, BACK, x, y) };
+        let is_posted = unsafe { PostMessageW(window, BACK, x, y) } != 0;
+        // Too many messages wait there. Then it has to be now: until the pointer is home, no step gets through.
+        if !is_posted && let Some((window, ear)) = here() {
+            ear.posted(window, BACK, (x, y));
+        }
     }
     answer.pass
 }
@@ -651,4 +661,78 @@ unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, event: LPARAM) ->
     }
     // SAFETY: the arguments as they came.
     unsafe { CallNextHookEx(null_mut(), code, message, event) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step() -> Input {
+        Input::Mouse(Mouse {
+            message: MOVED,
+            step: (1, 0),
+            time: 1,
+            ..Mouse::default()
+        })
+    }
+
+    /// The daemon hears a step that did not wake it, too, whatever was there before.
+    #[tokio::test]
+    async fn no_step_is_left_behind() {
+        let shared = Shared::new();
+        shared.core().prepare([]);
+        shared.core().begin(0);
+        TAKEN.set(Some((null_mut(), Arc::clone(&shared))));
+        let mut capture = WindowsCapture::open().expect("user32");
+        capture.taking = Some(Taking {
+            shared: Arc::clone(&shared),
+            listener: Listener::without_a_thread(),
+        });
+        let key = |flags| {
+            Input::Key(Key {
+                number: 0x41,
+                place: 0x1E,
+                flags,
+            })
+        };
+        let soon = Duration::from_millis(200);
+        for round in 0..50 {
+            for before in [step(), key(0), key(0x80)] {
+                assert!(!passes(before, 0));
+                assert!(timeout(soon, capture.next()).await.is_ok(), "{round}");
+                // The daemon waits already, and this one comes too soon to wake it.
+                let (next, passed) =
+                    tokio::join!(timeout(soon, capture.next()), async { passes(step(), 0) });
+                assert!(
+                    !passed && matches!(next, Ok(Captured::Motion { .. })),
+                    "{round}"
+                );
+            }
+            // All else wakes at once, also right after a step.
+            passes(step(), 0);
+            for flags in [0, 0x80] {
+                let _ = timeout(Duration::ZERO, shared.wake.notified()).await;
+                assert!(!passes(key(flags), 0));
+                let woken = timeout(Duration::ZERO, shared.wake.notified()).await;
+                assert!(woken.is_ok(), "{round}");
+            }
+            while shared.core().pop().is_some() {}
+        }
+        assert!(passes(key(0), MARK), "our own");
+        TAKEN.set(None);
+    }
+
+    /// Another program sends the message, or the daemon has given up before the thread came to it.
+    #[test]
+    fn it_begins_only_for_a_daemon_that_waits() {
+        for has_waited in [false, true] {
+            let shared = Shared::new();
+            let (tell, told) = oneshot::channel();
+            drop(told);
+            *shared.begins() = has_waited.then_some(tell);
+            let here = Here::new(&shared);
+            here.posted(null_mut(), BEGIN, (0, 0));
+            assert!(!shared.has_hooks() && shared.core().is_free());
+        }
+    }
 }
