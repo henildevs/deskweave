@@ -90,7 +90,7 @@ impl Desk {
         ask_for(title, folder, then);
     }
 
-    /// The same for files that were sent.
+    /// Like `explain`, for files that were sent.
     fn explain_files(&mut self, why: &str, said: &str) {
         // `'photos/secret': Permission denied`. In a folder it can be anything.
         let name = said
