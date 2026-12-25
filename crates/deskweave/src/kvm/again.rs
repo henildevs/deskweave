@@ -382,6 +382,8 @@ mod tests {
     use super::super::Allowed;
     use super::super::capture::{Capture, Captured, tests::Recorder};
     use super::super::edge_portal::tests::{ms, try_all};
+    use super::super::late::Reader as _;
+    use super::super::receiver::InjectOp;
     use super::super::remote_desktop::tests::{World, serve};
     use super::super::service::wait_deadline;
     use super::super::tests::Rig;
@@ -1050,6 +1052,44 @@ mod tests {
                 assert_eq!(home.rig.mgr.is_active(), end != "off", "{end}");
                 assert!(!home.sent.iter().any(|(name, _)| name == "lane"), "{end}");
                 assert_eq!(home.rig.mgr.status_json()["sessions"], json!([]), "{end}");
+            }
+        });
+    }
+
+    #[test]
+    fn what_waits_for_a_desktop_that_hangs_is_not_typed_once_the_right_is_gone() {
+        try_all(async {
+            for is_kde in [false, true] {
+                let mut home = Home::new(|w| w.is_kde = is_kde).await;
+                home.enter(1).await;
+                home.is_let_in(1).await;
+                let key = |seq: u32, code: u16, pressed: bool| json!({"seq": seq, "moveSeq": 0, "fence": [0, 0], "key": {"code": code, "pressed": pressed}});
+                let held = json!({"route": 1, "events": [key(1, 30, true)]});
+                home.rig.packet(packet::TYPE_KVM_EVENTS, held).await;
+                let has =
+                    |home: &Home, what: &str| home.world.borrow().got.iter().any(|l| l == what);
+                home.go_on("a held key", |home| has(home, "key 30 down"))
+                    .await;
+
+                home.world.borrow_mut().stands = true;
+                let Backend::Wayland(WaylandBackend::Portal(desktop)) = &mut home.rig.mgr.backend
+                else {
+                    panic!("no portal");
+                };
+                while desktop.go_on() == Ok(true) {
+                    desktop
+                        .apply(InjectOp::Move { dx: 1.0, dy: 0.0 })
+                        .expect("it works");
+                }
+                let typed = json!({"route": 1, "events": [key(2, 32, true), key(3, 32, false)]});
+                home.rig.packet(packet::TYPE_KVM_EVENTS, typed).await;
+                // The desktop goes on in the same moment, before the service notices it.
+                home.world.borrow_mut().stands = false;
+                sleep(ms(100)).await;
+                home.rig.mgr.stop_receiving().await;
+                home.go_on("it is let go", |home| has(home, "key 30 up"))
+                    .await;
+                assert!(!has(&home, "key 32 down"), "typed without the right");
             }
         });
     }

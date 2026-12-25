@@ -13,7 +13,7 @@ mod edge_portal;
 mod hold_core;
 pub mod keys;
 pub mod lane;
-#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+#[cfg(target_os = "linux")]
 mod late;
 #[cfg(any(target_os = "macos", test))]
 mod mac_core;
@@ -32,6 +32,8 @@ pub mod receiver;
 mod remote_desktop;
 pub mod sending;
 pub mod service;
+#[cfg(target_os = "linux")]
+mod virtual_input;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(target_os = "linux")]
@@ -64,8 +66,6 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "linux")]
-use input_event::{Event, KeyboardEvent, PointerEvent};
 use log::{debug, warn};
 use serde_json::{Value, json};
 use tokio::net::UdpSocket;
@@ -157,36 +157,6 @@ pub fn bind_lane_socket() -> std::io::Result<(Rc<UdpSocket>, u16)> {
     let port = std_sock.local_addr()?.port();
     let sock = UdpSocket::from_std(std_sock)?;
     Ok((Rc::new(sock), port))
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn op_to_event(op: InjectOp) -> Option<Event> {
-    match op {
-        // The desktop repeats a held key itself.
-        InjectOp::Warp { .. } | InjectOp::KeyRepeat { .. } => None,
-        // Wayland does not say whether it is on.
-        InjectOp::CapsLock { .. } => None,
-        InjectOp::Move { dx, dy } => Some(Event::Pointer(PointerEvent::Motion { time: 0, dx, dy })),
-        InjectOp::Button { code, pressed } => Some(Event::Pointer(PointerEvent::Button {
-            time: 0,
-            button: u32::from(code),
-            state: u32::from(pressed),
-        })),
-        InjectOp::Key { code, pressed } => Some(Event::Keyboard(KeyboardEvent::Key {
-            time: 0,
-            key: u32::from(code),
-            state: u8::from(pressed),
-        })),
-        InjectOp::Scroll { axis, v120 } => Some(Event::Pointer(PointerEvent::AxisDiscrete120 {
-            axis: axis.to_wire(),
-            value: v120,
-        })),
-        InjectOp::ScrollSmooth { axis, value } => Some(Event::Pointer(PointerEvent::Axis {
-            time: 0,
-            axis: axis.to_wire(),
-            value,
-        })),
-    }
 }
 
 pub enum Backend {
@@ -303,12 +273,12 @@ impl Backend {
     }
 
     /// Injects one operation. An error means the backend no longer works.
-    pub async fn apply(&mut self, op: InjectOp) -> Result<(), String> {
+    pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         match self {
             #[cfg(target_os = "linux")]
             Self::X11(b) => b.apply(op),
             #[cfg(target_os = "linux")]
-            Self::Wayland(b) => b.apply(op).await,
+            Self::Wayland(b) => b.apply(op),
             #[cfg(target_os = "macos")]
             Self::Macos(b) => b.apply(op),
             #[cfg(windows)]
@@ -394,9 +364,9 @@ impl Backend {
 
     /// What waits for a desktop that hangs is not done any more, apart from letting go.
     fn forget_waiting(&mut self) {
-        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-        if let Self::Wayland(wayland::WaylandBackend::Portal(portal)) = self {
-            portal.forget_waiting();
+        #[cfg(target_os = "linux")]
+        if let Self::Wayland(b) = self {
+            b.forget_waiting();
         }
     }
 
@@ -771,6 +741,8 @@ impl KvmManager {
         self.receive = false;
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
         self.not_again();
+        // What waits for a desktop that hangs is not typed after the right was taken away.
+        self.backend.forget_waiting();
         let ops = self.end_sessions();
         self.apply_ops(&ops).await;
         self.give_release().await;
@@ -1163,7 +1135,7 @@ impl KvmManager {
                 continue;
             }
             let since = Instant::now();
-            let done = self.backend.apply(op).await;
+            let done = self.backend.apply(op);
             is_slow |= cfg!(any(windows, test)) && since.elapsed() > SLOW_STEP;
             if let Err(e) = done {
                 self.backend_ended(&e).await;
@@ -1184,7 +1156,11 @@ impl KvmManager {
             return self.portal_ended(e).await;
         }
         warn!("kvm: {text}; to retry, allow be-controlled again");
-        let why = (name == "macos").then_some("no_permission");
+        let why = match name {
+            "macos" => Some("no_permission"),
+            "wlroots" => Some("desktop_ended"),
+            _ => None,
+        };
         self.backend_gone(Reason { text, why }).await;
     }
 

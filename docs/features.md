@@ -341,7 +341,8 @@ is the first one in the list below. The list of all is in the app and in `deskwe
 
 An edge opens only when both computers allow it, so the pointer never gets stuck there.
 
-Push the pointer against that edge for a moment, and it goes over. Push it back the same way, or:
+Push the pointer against that edge for a moment, and it goes over, at the height where you push. From a computer with KDE, sway or a similar desktop, or with
+GNOME 47 or 51, it always arrives in the middle for now. Push it back the same way, or:
 
 | Keys | What they do |
 |---|---|
@@ -363,17 +364,22 @@ stay here then. This was tried on GNOME and sway. KDE goes the same way, but it 
 On KDE and sway, the first key that the other computer sends during such a push can get lost, and one that it
 lets go can stay pressed here until it is pressed again. On GNOME neither happens.
 
-If the desktop of the computer that is controlled hangs, on GNOME and KDE, what you type arrives when it goes on, if that takes less than 5 seconds.
+If the desktop of the computer that is controlled hangs, on GNOME, KDE, sway and the like, what you type arrives when it goes on, if that takes less than 5 seconds.
 After that your pointer comes back, so that nothing lands in another program later, and what you typed meanwhile may be lost. Go over the edge again
 when it works. It may also be lost if another computer that controlled this one before goes away during the hang.
 
 When a computer with GNOME is locked, nobody can control it from another one. After you have unlocked it, go over the edge again: it works by itself.
 If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer, or Weave starts there again. `pause on` and then `pause off` turns it on again, too. Only if you lock the screen in the same second, it can come back after the unlock: GNOME does not tell the two apart. After each lock GNOME
 up to 51.1 asks again whether Weave may capture the input, as it does at each start. From 51.2 on it asks once, if you leave "Remember this selection" ticked: after that Weave
-starts, and comes back after a lock, without a question. When nobody may control this computer any more, Weave forgets that permission, on KDE as well: GNOME or KDE asks again when you allow it the next time. KDE lets a computer be controlled while it is locked, too.
+starts, and comes back after a lock, without a question. When nobody may control this computer any more, Weave forgets that permission, on KDE as well: GNOME or KDE asks again when you allow it the next time. KDE and sway let a computer be controlled while it is locked, too.
+
+GNOME and KDE ask you once whether Weave may control the computer. sway, labwc, Hyprland and the like never ask: there `be-controlled` in Weave is the only lock on that door. It is off
+for each new device. Give it only to a computer that you trust: with it, whoever sits there can type here whatever you could.
 
 On GNOME 46 (Ubuntu 24.04), do not add or remove a keyboard layout while `be-controlled` is allowed for a device: GNOME can crash then, and with it all programs that are
 open. It does that with other programs for remote control, too. Changing between your layouts is safe, and newer versions of GNOME do not have this error.
+The same can happen there when a screen is unplugged, or gets another scale, while your pointer is on another computer. Bring the pointer home first.
+And on GNOME 46: if a lower screen stands beside a higher one, nothing goes over the upper edge.
 
 On Windows the pointer also comes home by itself, or stays there, and the app says why: a program that was opened as
 administrator is in front, the computer is locked or asks for permission, somebody uses it through a remote desktop, or it

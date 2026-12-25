@@ -24,7 +24,7 @@ use zbus::zvariant::{self, DynamicType, OwnedObjectPath, OwnedValue, Value};
 use zbus::{Message, MessageStream};
 
 use super::again::{End, LOCKED, LOCKS, is_locked, was_locked};
-use super::crossing::outer_edges;
+use super::crossing::{desktop, entry_point, outer_edges, position};
 use super::receiver::{Edge, ScreenRect};
 use super::remote_desktop::Token;
 use super::service::wait_deadline;
@@ -82,6 +82,7 @@ pub struct Portal {
     _connection: reis::event::Connection,
     input: EiConvertEventStream,
     edges: Vec<Edge>,
+    screens: Vec<ScreenRect>,
     /// The number of a barrier is its place here, from 1.
     barriers: Vec<(Edge, Line)>,
     /// The barriers have to be set.
@@ -355,6 +356,7 @@ impl Portal {
             _connection: connection,
             input,
             edges: Vec::new(),
+            screens: Vec::new(),
             barriers: Vec::new(),
             stale: false,
             enabled: false,
@@ -678,8 +680,25 @@ impl Portal {
                 self.barriers.push((edge, line));
             }
         }
+        self.screens = screens;
         self.begin(Step::Barriers(set));
         Ok(())
+    }
+
+    /// Where the pointer touched the edge, as in [`position`].
+    pub fn place(&self) -> Option<f64> {
+        let (_, edge, (x, y)) = self.active?;
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        Some(position(desktop(&self.screens), edge, x, y))
+    }
+
+    /// The input will be given back at this place of the edge, and not where it was taken.
+    pub fn come_home_at(&mut self, position: f64) {
+        if let Some((_, edge, at)) = &mut self.active
+            && let Some((x, y)) = entry_point(&self.screens, *edge, position)
+        {
+            *at = (x.into(), y.into());
+        }
     }
 
     fn event(&mut self, event: EiEvent) -> Result<(), String> {
@@ -1222,7 +1241,6 @@ pub(super) mod tests {
         }
 
         /// Where the pointer was given back last.
-        #[cfg(feature = "drag")]
         pub fn given_back(&self) -> Option<(f64, f64)> {
             self.world.borrow().given_back.last().map(|(_, at)| *at)
         }
@@ -1889,6 +1907,60 @@ pub(super) mod tests {
             desk.world.borrow_mut().zones = vec![(9, 9, i32::MAX - 8, i32::MAX - 8)];
             portal.set(false);
             desk.settles(&mut portal).await;
+        });
+    }
+
+    /// Two screens, the right one twice as high and lower: together 2000 x 1250.
+    #[test]
+    fn the_place_counts_along_the_whole_desktop() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            desk.world.borrow_mut().zones = vec![(1000, 500, 0, 0), (1000, 1000, 1000, 250)];
+            portal.watch(vec![Edge::Left, Edge::Right, Edge::Top, Edge::Bottom]);
+            desk.settles(&mut portal).await;
+            assert_eq!(portal.place(), None);
+            portal.come_home_at(0.5);
+            // Each edge has two barriers, one on each screen.
+            for (id, edge, at, place, home, back) in [
+                (1, Edge::Left, (-0.2, 124.9), 124. / 1249., 0.0, (1., 0.)),
+                (2, Edge::Left, (999.6, 1249.9), 1.0, 1.0, (1001., 1249.)),
+                (
+                    3,
+                    Edge::Right,
+                    (1000.3, 100.0),
+                    100. / 1249.,
+                    1.0,
+                    (1998., 1249.),
+                ),
+                (
+                    4,
+                    Edge::Right,
+                    (2000.7, 250.0),
+                    250. / 1249.,
+                    0.0,
+                    (998., 0.),
+                ),
+                (
+                    5,
+                    Edge::Top,
+                    (500.5, -1.0),
+                    500. / 1999.,
+                    1.0,
+                    (1999., 251.),
+                ),
+                (7, Edge::Bottom, (0.0, 500.0), 0.0, 0.25, (500., 498.)),
+            ] {
+                desk.world.borrow_mut().barrier = id;
+                desk.says("Activated", id, at).await;
+                assert_eq!(soon(portal.next()).await, Ok(Told::Begin(edge)));
+                desk.sends(Some(id), &[]);
+                assert_eq!(portal.place(), Some(place), "{id}");
+                portal.come_home_at(home);
+                portal.release(1.0);
+                assert_eq!(portal.place(), None);
+                desk.settles(&mut portal).await;
+                assert_eq!(desk.given_back(), Some(back), "{id}");
+            }
         });
     }
 
