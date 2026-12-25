@@ -336,7 +336,8 @@ is the first one in the list below. The list of all is in the app and in `deskwe
 
 An edge opens only when both computers allow it, so the pointer never gets stuck there.
 
-Push the pointer against that edge for a moment, and it goes over. Push it back the same way, or:
+Push the pointer against that edge for a moment, and it goes over, at the height where you push. From a computer with KDE, sway or a similar desktop, or with
+GNOME 47 or 51, it always arrives in the middle for now. Push it back the same way, or:
 
 | Keys | What they do |
 |---|---|

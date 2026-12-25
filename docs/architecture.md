@@ -415,8 +415,10 @@ holds changed copies of other people's packages, each with its licence and the r
 - **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that
   use its portal; 48, 50 and 51 do not have it (plan 04f). Changing between the layouts that are there is safe.
 - **Driving another computer (plan 04b):**
-  - On Wayland the pointer comes back 1 pixel inside the edge, where it left, and not where it
-    returned.
+  - **How high the pointer goes over** is a number from 0 to 1 along the whole desktop, all screens together (`position` in `crossing.rs`), both ways.
+    With our own capture on GNOME the portal tells it, and takes the place to come home to. With the library (KDE, sway and the like, other versions of GNOME) nobody tells it:
+    the pointer goes over in the middle of the edge, and comes home where it left. Plan 04g ends that.
+    GNOME has a line of its own at the right edge beside its top bar. On about every second start it comes before ours, and there the pointer does not go over.
   - On Wayland, keys that are held when control returns go to the program in front, because input
     cannot be held back after the capture ends.
   - Caps Lock becomes the same at a crossing only where the system tells and takes it: a computer with X11 or a Mac

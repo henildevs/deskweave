@@ -51,6 +51,8 @@ struct Driven {
     /// How far the pointer is from the edge back, once it has touched it and while it is near
     /// (Wayland, where only the first touch is reported).
     from_edge: Option<f64>,
+    /// And where along that edge it was.
+    place: Option<f64>,
     /// Its user pressed Scroll Lock: the pointer stays here.
     locked: bool,
     mouse: LocalMouse,
@@ -329,16 +331,16 @@ impl KvmManager {
                 held,
             } => {
                 if self.sending.driven.is_some() && self.sending.capture.keeps_back_edge() {
-                    self.on_hand_push(edge, outward, held, now).await;
+                    self.on_hand_push(edge, outward, position, held, now).await;
                 } else if self.sending.driven.is_some() {
                     self.on_push_back(edge, outward, position, held, now).await;
                 } else if self.sending.driving.is_none() {
                     self.on_push(edge, outward, position, held, now).await;
                 }
             }
-            Captured::AtBackEdge => {
+            Captured::AtBackEdge(place) => {
                 if let Some(driven) = &mut self.sending.driven {
-                    driven.from_edge = Some(0.0);
+                    (driven.from_edge, driven.place) = (Some(0.0), place);
                 }
             }
             Captured::Motion { dx, dy } => {
@@ -538,7 +540,14 @@ impl KvmManager {
 
     /// The same as [`Self::on_push`] while another computer drives this one: ends that, and goes over if
     /// it may.
-    async fn on_hand_push(&mut self, edge: Edge, outward: f64, mut held: Held, now: Instant) {
+    async fn on_hand_push(
+        &mut self,
+        edge: Edge,
+        outward: f64,
+        position: Option<f64>,
+        mut held: Held,
+        now: Instant,
+    ) {
         let Some(driven) = &self.sending.driven else {
             return;
         };
@@ -554,7 +563,7 @@ impl KvmManager {
                 self.take_back("the mouse here was pushed against the edge", now)
                     .await;
                 match self.sending.watch.open.contains(&edge) {
-                    true => self.cross(edge, None, held, now).await,
+                    true => self.cross(edge, position, held, now).await,
                     false => self.sending.capture.let_go().await,
                 }
             }
@@ -980,6 +989,7 @@ impl KvmManager {
             device: device.to_owned(),
             crossing,
             from_edge: None,
+            place: None,
             locked: false,
             mouse,
             keys,
@@ -1075,6 +1085,7 @@ impl KvmManager {
             }
             let position = place.flatten();
             if outward < 0.0 || driven.from_edge.is_some() || position.is_some() {
+                let position = position.or(driven.place);
                 self.on_push_back(edge, outward, position, Held::default(), now)
                     .await;
             }
@@ -2125,14 +2136,20 @@ mod tests {
         let mut h = Home::driven().await;
         moves(&mut h, -50.0).await;
         assert_eq!(h.state(), "driven", "somewhere in the middle");
-        h.captured(Captured::AtBackEdge).await;
+        h.captured(Captured::AtBackEdge(None)).await;
         moves(&mut h, 2.0).await;
         moves(&mut h, -50.0).await;
         assert_eq!(h.state(), "driven", "it went 10 px away");
-        h.captured(Captured::AtBackEdge).await;
+        h.captured(Captured::AtBackEdge(None)).await;
         moves(&mut h, -50.0).await;
         assert_eq!(h.state(), "home");
         assert_eq!(h.rig.sent(), [("return".to_owned(), json!({"route": 1}))]);
+
+        // Our own portal says where it was.
+        let mut h = Home::driven().await;
+        h.captured(Captured::AtBackEdge(Some(0.75))).await;
+        moves(&mut h, -50.0).await;
+        h.assert_given_back("the height", json!({"route": 1, "position": 0.75}));
     }
 
     impl Home {
@@ -2164,7 +2181,7 @@ mod tests {
                 self.captured(Captured::Push {
                     edge,
                     outward,
-                    position: None,
+                    position: Some(0.75),
                     held,
                 })
                 .await;
@@ -2187,11 +2204,14 @@ mod tests {
                 (h.state().as_str(), h.capture.take()),
                 ("driving", vec!["start".to_owned()])
             );
+            let sent = h.rig.sent();
+            let types: Vec<_> = sent.iter().map(|(kind, _)| kind.as_str()).collect();
             assert_eq!(
-                h.sent_types(),
+                types,
                 ["return", "enter"],
                 "in this order, or it is ignored there"
             );
+            assert_eq!(sent[1].1["position"], 0.75);
             assert_eq!(h.capture.watched.borrow().hand, []);
         }
 
@@ -2790,7 +2810,7 @@ mod tests {
     async fn on_wayland_the_moves_that_arrive_are_the_push() {
         let mut h = Home::driven().await;
         tokio::time::sleep(Duration::from_millis(510)).await;
-        h.captured(Captured::AtBackEdge).await;
+        h.captured(Captured::AtBackEdge(None)).await;
         for n in 1..=5 {
             let body = json!({"route": 1, "moveSeq": n, "dx": -50 * n, "dy": 0});
             h.rig.packet(packet::TYPE_KVM_MOVE, body).await;

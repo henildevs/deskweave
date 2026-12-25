@@ -14,6 +14,8 @@
 - On Linux, an old pop-up about dragged files no longer stays on the screen beside the new one, if the desktop refuses to change it.
 - When you control a Linux computer with GNOME, KDE, sway or a similar desktop, your pointer comes in at the edge, at the height where it left the other computer, also with
   several screens. Before, it appeared where it was last.
+- When your mouse is at a computer with GNOME, the pointer goes over the edge at the height where you push it, and comes back at the height where it left the
+  other computer. Before, it always arrived in the middle. With KDE, sway and similar desktops, and with GNOME 47 and 51, it still does.
 - When the desktop of such a computer hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
 - After you have locked and unlocked a computer with GNOME, you can control it again right away. Before, you had to turn it off and on again in
   Weave on that computer. The same when a part of GNOME or KDE has restarted.
