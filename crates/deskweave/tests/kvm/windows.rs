@@ -149,10 +149,7 @@ impl Screen {
     fn settle(&self) {
         by_hand(VK_F24, 0);
         by_hand(VK_F24, KEYEVENTF_KEYUP);
-        wait_until("the window gets keys", || {
-            let got = GOT.lock().unwrap();
-            got.iter().any(|text| text.starts_with("up 87"))
-        });
+        gets_up("87");
         GOT.lock().unwrap().clear();
     }
 
@@ -188,8 +185,36 @@ impl Screen {
             std::thread::sleep(Duration::from_millis(5));
         }
         let got: Vec<String> = GOT.lock().unwrap().drain(..).collect();
-        assert_eq!(got, want);
+        assert_eq!(got, want, "in front: {}", front());
     }
+}
+
+/// The window of the test hears that this key was let go.
+#[track_caller]
+fn gets_up(number: &str) {
+    let text = format!("up {number}");
+    let deadline = Instant::now() + common::WAIT_TIMEOUT;
+    while !GOT.lock().unwrap().iter().any(|got| got.starts_with(&text)) {
+        assert!(
+            Instant::now() < deadline,
+            "{text} is missing, in front: {}",
+            front()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Which window has the keyboard, for the words of a test that fails.
+fn front() -> String {
+    let mut name = [0; 100];
+    // SAFETY: the list has the length that is named.
+    let len = unsafe { GetClassNameW(GetForegroundWindow(), name.as_mut_ptr(), 100) };
+    let name = String::from_utf16_lossy(&name[..len as usize]);
+    format!(
+        "{name:?} of program {}, this is {}",
+        in_front(),
+        std::process::id()
+    )
 }
 
 impl Drop for Screen {

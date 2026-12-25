@@ -213,20 +213,26 @@ impl There {
     }
 
     /// Pushes the pointer over the right edge, a quarter down.
+    #[track_caller]
     fn enter(&self) {
         let (width, height) = size();
         let before = self.got().enters.len();
-        common::until_some("the pointer crosses", || {
-            put_pointer(width - 10, height / 4);
-            for _ in 0..10 {
-                step(30, 0);
-                sleep(ms(20));
-                if self.got().enters.len() > before {
-                    return Some(());
-                }
+        let deadline = Instant::now() + common::WAIT_TIMEOUT;
+        for pushes in 0.. {
+            if pushes % 10 == 0 {
+                put_pointer(width - 10, height / 4);
             }
-            None
-        });
+            step(30, 0);
+            sleep(ms(20));
+            if self.got().enters.len() > before {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the pointer does not cross, in front: {}",
+                front()
+            );
+        }
         self.stands_at();
     }
 
@@ -656,10 +662,7 @@ fn a_service_that_ends_gives_the_mouse_back() {
     assert_eq!(all_down(), [0; 0]);
     wait_until("the pointer is seen", is_shown);
     tap(0x1E);
-    wait_until("the window gets keys", || {
-        let got = GOT.lock().unwrap();
-        got.iter().any(|text| text.starts_with("up 41"))
-    });
+    gets_up("41");
 }
 
 /// Threads of the daemon that stand still until this is dropped.
@@ -1012,11 +1015,15 @@ fn what_we_cannot_hear_brings_the_pointer_home() {
     there.stays_home("a program with more rights is in front");
     drop(raised);
     let class = wide("WeaveTestDriven");
-    wait_until("the ordinary program is in front again", || {
-        // SAFETY: the name ends with a zero, and the rest are numbers.
-        unsafe { SetForegroundWindow(FindWindowW(class.as_ptr(), null())) };
-        in_front() == ordinary.id()
-    });
+    let id = ordinary.id();
+    let ordinary_comes_back = || {
+        wait_until("the ordinary program is in front again", || {
+            // SAFETY: the name ends with a zero, and the rest are numbers.
+            unsafe { SetForegroundWindow(FindWindowW(class.as_ptr(), null())) };
+            in_front() == id
+        });
+    };
+    ordinary_comes_back();
 
     there.enter();
     by_place(0x2A, 0);
@@ -1029,6 +1036,8 @@ fn what_we_cannot_hear_brings_the_pointer_home() {
         // SAFETY: the place is ours to write.
         unsafe { GetCursorPos(&mut at) != 0 }
     });
+    // After the other desktop the start menu may be in front.
+    ordinary_comes_back();
     is_free();
     there.enter();
     there.gives_back(0.5);
