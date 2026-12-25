@@ -23,8 +23,8 @@ use crate::{changes, features, icon_view as icon};
 
 #[derive(Default)]
 pub struct Tray {
-    /// Whether there is a panel that shows the icon. `None`: not known yet.
-    pub shown: Cell<Option<bool>>,
+    /// `None`: not known yet.
+    pub shown: Cell<Option<icon::Seen>>,
     /// The program of the window that we have started.
     #[cfg(unix)]
     window_runs: Cell<bool>,

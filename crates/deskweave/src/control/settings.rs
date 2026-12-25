@@ -13,6 +13,8 @@ use crate::app::{
 use crate::changes;
 use crate::colour::{self, COLOURS};
 use crate::features::{self, Refusal};
+#[cfg(feature = "icon")]
+use crate::icon_view::Seen;
 use crate::identity;
 use crate::netif;
 use crate::packet;
@@ -172,7 +174,11 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
     }
     #[cfg(feature = "icon")]
     if let Some(shown) = app.tray.shown.get().filter(|_| app.applied.borrow().icon) {
-        settings["iconShown"] = json!(shown);
+        settings["iconShown"] = json!(shown == Seen::Yes);
+        // Elsewhere it is the desktop that has no place for it.
+        if cfg!(target_os = "macos") && shown == Seen::Broken {
+            settings["iconBroken"] = json!(true);
+        }
     }
     Ok(with_warning(settings, warning))
 }

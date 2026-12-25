@@ -258,18 +258,29 @@ pub fn press(items: &[Item], id: i32) -> Option<Press> {
     })
 }
 
+/// Whether people can see the icon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seen {
+    Yes,
+    /// There is no place for it now.
+    No,
+    /// What shows it is not there, or broke.
+    Broken,
+}
+
 /// Shows the icon while it is on, until the daemon stops. `view`: `None` while it is off. `shown`
-/// hears whether there is a panel for it, often without a change. `wait`: for tests, in place of the
+/// hears whether it is seen, often without a change. `wait`: for tests, in place of the
 /// two long times.
 pub async fn run(
     changes: &Changes,
     view: impl Fn() -> Option<View>,
     press: impl Fn(Press),
     stops: impl Fn() -> bool,
-    shown: impl Fn(bool),
+    shown: impl Fn(Seen),
     wait: Option<Duration>,
 ) {
     let view = || if stops() { None } else { view() };
+    let is_there = |is| shown(if is { Seen::Yes } else { Seen::No });
     let mut changed = changes.subscribe();
     let mut is_first = true;
     loop {
@@ -280,11 +291,11 @@ pub async fn run(
             }
             let _ = changed.changed().await;
         }
-        if let Err(problem) = show(changes, &view, &press, &shown, wait, &mut is_first).await {
+        if let Err(problem) = show(changes, &view, &press, &is_there, wait, &mut is_first).await {
             if is_first {
                 info!("no icon in the panel: {problem}");
             }
-            shown(false);
+            shown(Seen::Broken);
             // Once by itself, because the desktop can start after us. Then only when something
             // changes: a daemon at rest does not wake up.
             let mut later = changes.subscribe();
@@ -696,6 +707,9 @@ mod tests {
         let how = &*format!("Connected: Desk, {shown}");
         let end = ["Turn off for now", "Open Weave", QUIT_TEXT];
         assert_eq!(labels(&view), [&[how], &end[..]].concat());
+        // Written out: `how` goes through `MARK`, as the menu does.
+        #[cfg(target_os = "macos")]
+        assert_eq!(Item::text(1, "a_b & c".to_owned()).label, "a_b & c");
 
         view.moving = vec![(3, phone, true), (4, "Desk".to_owned(), false)];
         assert_eq!(view.state(), State::Moving);

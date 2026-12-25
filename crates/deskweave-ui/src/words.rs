@@ -758,6 +758,8 @@ pub const NO_PANEL: &str = if cfg!(windows) {
 } else {
     "This desktop shows no such icons"
 };
+/// Also if its program is not there.
+pub const ICON_BROKE: &str = "It broke. Turn it off and on again.";
 pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
     "Swap Control and Command"
 } else if cfg!(windows) {
