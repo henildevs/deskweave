@@ -1,8 +1,8 @@
-# Deskweave Protocol Reference
+# Weave Protocol Reference
 
 ## KDE Connect (protocol 8)
 
-Deskweave speaks [KDE Connect protocol version 8](https://invent.kde.org/network/kdeconnect-meta/-/blob/4be26c318610e4e0c00670da031b965af78fe02e/protocol.md)
+Weave speaks [KDE Connect protocol version 8](https://invent.kde.org/network/kdeconnect-meta/-/blob/4be26c318610e4e0c00670da031b965af78fe02e/protocol.md)
 (reference implementation: [kdeconnect-kde](https://invent.kde.org/network/kdeconnect-kde/-/tree/4c418e67385710f45ef548160e7c6b1755271dd2)).
 Peers announcing protocol version below 8 are ignored.
 
@@ -68,7 +68,7 @@ Sent by both sides immediately after the TLS handshake completes.
 |---|---|---|
 | `deviceId` | string | Must match certificate CN and any pre-TLS `deviceId` |
 | `deviceName` | string | Must be non-empty after sanitizing |
-| `deviceType` | string | Always `"desktop"` from Deskweave in this milestone |
+| `deviceType` | string | Always `"desktop"` from Weave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
 | `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
 | `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
@@ -82,7 +82,7 @@ is not paired. The lists are only in the identity inside TLS, where the certific
 known; the one before it, which anybody can read, has none.
 
 A peer reads the lists only when a link starts. So what a device may do is fixed for as long as a
-link lives: a change closes the link, and about a second later Deskweave announces itself to that
+link lives: a change closes the link, and about a second later Weave announces itself to that
 device, once, to get a new one. The pause is for the Android app: a new connection within 300 ms
 replaces the old one there without loading the plugins again. If a paired device, or one whose yes waits for ours, ends its link, we do
 the same after two seconds, unless there is a new link by then: a firewall here may have stopped its
@@ -174,8 +174,8 @@ A packet carrying a payload adds two top-level fields next to `id`, `type`, and 
 |---|---|
 | Ports | Sender binds IPv4 `0.0.0.0` on the first free TCP port in `1739–1764` (`MIN_PORT`/`MAX_PORT` in `compositeuploadjob.h`) |
 | TLS roles | **Sender is TLS server** (`startServerEncryption()` in `compositeuploadjob.cpp`); **receiver is TLS client** (`connectToHostEncrypted()` in `landevicelink.cpp`) |
-| Peer authentication | Both sides require mutual TLS with the paired certificate (`VerifyPeer` in `lanlinkprovider.cpp`). Deskweave additionally verifies handshake signatures via `ring` and requires the payload certificate to match the **control link's certificate byte for byte**. |
-| Source IP check | Deskweave accepts only a connection from the control link's peer IP (connections from other IPs are closed and logged at `debug`). If the link is replaced while a file or folder waits to be fetched, the address of the new link counts, too. The certificate is checked in any case. |
+| Peer authentication | Both sides require mutual TLS with the paired certificate (`VerifyPeer` in `lanlinkprovider.cpp`). Weave additionally verifies handshake signatures via `ring` and requires the payload certificate to match the **control link's certificate byte for byte**. |
+| Source IP check | Weave accepts only a connection from the control link's peer IP (connections from other IPs are closed and logged at `debug`). If the link is replaced while a file or folder waits to be fetched, the address of the new link counts, too. The certificate is checked in any case. |
 | Size handling | Sender writes exactly `payloadSize` bytes, flushes, shuts down, and closes the listener. Receiver refuses missing, zero, negative, or oversized `payloadSize` before connecting; errors if the stream ends short; stops reading at `payloadSize` and closes if extra bytes are sent. |
 | Timeouts | `30 s` waiting for receiver to connect (confirmed in `CompositeUploadJob`, `m_timeout.setInterval(30000)`); `5 s` TCP connect and TLS handshake; `30 s` overall read/write limit for a clipboard image, `30 s` of silence for a file. |
 | Concurrency | At most `4` open clipboard images per daemon; a fifth is refused at `debug`. Fetching: one image per device, and a new one ends the fetch of the last. Files: one at a time per device. |
@@ -220,9 +220,9 @@ URL (`text/uri-list`).
 
 | Body field | Type | Notes |
 |---|---|---|
-| `filename` | string | Deskweave sends `"<milliseconds>.png"`. On receive, Deskweave checks the extension is `.png` (case-insensitive) and ignores all other filenames without fetching. |
+| `filename` | string | Weave sends `"<milliseconds>.png"`. On receive, Weave checks the extension is `.png` (case-insensitive) and ignores all other filenames without fetching. |
 
-Deskweave rules for images:
+Weave rules for images:
 - Text wins when a clipboard offers both text and image targets.
 - PNG bytes are passed through unchanged; on macOS, `public.tiff` is converted to PNG via AppKit `NSBitmapImageRep` when no `public.png` or string type is present.
   On Windows the format `PNG` is passed through, and without it the bitmap (`CF_DIBV5`) is converted, up to 40 million pixels. What
@@ -241,7 +241,7 @@ Deskweave rules for images:
 
 #### Concealed items and loop prevention
 
-- Deskweave remembers the last text sent or received; a local change equal to it is not sent (preventing echo loops),
+- Weave remembers the last text sent or received; a local change equal to it is not sent (preventing echo loops),
   and an incoming one is not applied. After an image the same text counts as new, except in `kdeconnect.clipboard.connect`
   (Weave 0.1.0 sends its last text there also after an image), and except for a local change less than 2 s after a device
   sent that text, if nothing else was copied here since: this is our own write, reported late.
@@ -408,7 +408,7 @@ Only to devices that list the type.
 | Packet | Body | When |
 |---|---|---|
 | `kdeconnect.notification.request` | `{"request": true}` | a link begins with a device that may use `notifications-receive`: the phone answers with everything it shows. Phones are asked again 5 s later |
-| `kdeconnect.notification.request` | `{"request": false}` | Deskweave stops. The app ignores it today |
+| `kdeconnect.notification.request` | `{"request": false}` | Weave stops. The app ignores it today |
 | `kdeconnect.notification.request` | `{"cancel": "<id>"}` | the user dismissed a clearable one |
 | `kdeconnect.notification.action` | `{"key": "<id>", "action": "<label>"}` | the user pressed a button. The label is sent exactly as it came, and is the one that the user last saw |
 | `kdeconnect.notification.reply` | `{"requestReplyId": "<id>", "message": "<text>"}` | the user replied, with at most 5 000 characters. Each reply ID works once |
@@ -437,7 +437,7 @@ link began is gone there, and is removed here. Computers never list theirs again
 
 ## Discovery
 
-Deskweave discovers peers over UDP broadcast and mDNS on the daemon's single thread.
+Weave discovers peers over UDP broadcast and mDNS on the daemon's single thread.
 
 ### UDP announce targets
 
@@ -479,7 +479,7 @@ Published records (TTL `120` s; cache-flush bit set on SRV, TXT, and A):
 | `TXT` | `<deviceId>._kdeconnect._udp.local` | `id=<deviceId>`, `name=<deviceName>`, `type=desktop`, `protocol=8` |
 | `A` | `<deviceId>.local` | one record per counted adapter IPv4 address |
 
-At startup and after each network change, Deskweave sends one `PTR _kdeconnect._udp.local`
+At startup and after each network change, Weave sends one `PTR _kdeconnect._udp.local`
 query and two unasked responses 1 s apart. On shutdown it sends one response with TTL `0`
 (goodbye) before removing the control socket. Queries for `_kdeconnect._udp.local` or for our
 SRV, TXT, or A names are answered with the full record set to `224.0.0.251:<port>`. Discovered
