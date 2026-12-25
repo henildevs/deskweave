@@ -39,7 +39,8 @@ pub const CALL_AGAIN_AFTER: Duration = Duration::from_millis(1100);
 /// got no answer, after about 0.2, 0.6 and 1.4 s.
 const ANSWER_WAIT: Duration = Duration::from_secs(3);
 
-/// A link is lost when a device has taken nothing at all for so long, although something waits for it. As long as
+/// A link is lost when for so long there was no room for more, although something waits. A device that takes only a
+/// little can lose it, too: Linux tells of room when about a third of its buffer is free. As long as
 /// Linux waits by itself for an answer (`TCP_USER_TIMEOUT`), so that a phone that sleeps for a while or a bad Wi-Fi
 /// loses no link that it kept until now. The pointer does not wait for this: it comes home after 2 s of silence.
 const WRITE_WAIT: Duration = Duration::from_mins(1);
@@ -1129,9 +1130,11 @@ mod tests {
     }
 
     /// [`carry`] with a device whose side of the line the test holds, where only `room` bytes are on their way at a time.
-    /// With a clock that is paused: time passes only when everybody waits.
+    /// From here on the clock is paused: time passes only when everybody waits. Not before, because a real connection is
+    /// made first, and a paused clock jumps ahead while the network works.
     async fn line(room: usize) -> (Rc<LinkContext>, String, tokio::io::DuplexStream, Carried) {
         let it = paired().await;
+        tokio::time::pause();
         let (ours, theirs) = tokio::io::duplex(room);
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (ctx, id) = (Rc::clone(&it.ctx), it.id.clone());
@@ -1162,7 +1165,7 @@ mod tests {
         assert!(tx.send(LinkMsg::Send(packet)).is_ok());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_slow_device_keeps_its_link_and_one_that_takes_nothing_loses_it() {
         let test = async {
             let (_ctx, _id, mut theirs, (tx, task)) = line(1000).await;
@@ -1199,7 +1202,7 @@ mod tests {
         in_time(test).await;
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn what_was_said_before_the_end_still_arrives() {
         let test = async {
             for reads in [true, false] {
@@ -1222,14 +1225,60 @@ mod tests {
                 let after = start.elapsed();
                 let expected = if reads { LAST_WORDS / 2 } else { LAST_WORDS };
                 assert!(after >= expected && after < expected * 5 / 4, "{after:?}");
+                tokio::time::resume();
+            }
+        };
+        in_time(test).await;
+    }
+
+    #[cfg(feature = "files")]
+    #[tokio::test]
+    async fn a_packet_that_was_begun_is_finished_also_without_the_right() {
+        let test = async {
+            let (ctx, id, mut theirs, (tx, _task)) = line(20).await;
+            let share = |text: &str| {
+                let body = serde_json::json!({ "text": text });
+                let body = body.as_object().expect("an object").clone();
+                say(&tx, Packet::new(packet::TYPE_SHARE, body));
+            };
+            share(&"x".repeat(3000));
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let saved = (ctx.registry.borrow_mut().trust).set_allowed(&id, &["files-send"], false);
+            saved.expect("save");
+            share("not any more");
+            say(&tx, Packet::ping(None));
+            assert!(tx.send(LinkMsg::Close).is_ok());
+
+            let mut lines = BufReader::new(&mut theirs).lines();
+            for expected in [packet::TYPE_SHARE, packet::TYPE_PING] {
+                let line = lines.next_line().await.expect("read").expect("a line");
+                let packet = packet::decode(line.as_bytes()).expect("a whole packet");
+                assert_eq!(packet.packet_type, expected);
+            }
+            assert_eq!(lines.next_line().await.expect("read"), None);
+        };
+        in_time(test).await;
+    }
+
+    #[tokio::test]
+    async fn what_was_taken_does_not_count_as_waiting() {
+        let test = async {
+            let (_ctx, _id, theirs, (tx, _task)) = line(100_000).await;
+            let mut lines = BufReader::new(theirs).lines();
+            let long = "x".repeat(900_000);
+            for _ in 0..2 * MAX_WAITING / long.len() {
+                say(&tx, Packet::ping(Some(&long)));
+                let line = lines.next_line().await.expect("read");
+                assert!(line.expect("the link is still there").len() > long.len());
             }
         };
         in_time(test).await;
     }
 
     #[cfg(feature = "kvm")]
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn steps_of_the_mouse_become_one_and_nothing_else_does() {
+        const LAST: u32 = 40_000;
         let test = async {
             let (ctx, id, mut theirs, (tx, task)) = line(20).await;
             let choose = |feature, on| {
@@ -1243,15 +1292,16 @@ mod tests {
             kvm(packet::TYPE_KVM_MOVE, 1);
             // It is begun, so it has to be finished.
             tokio::time::sleep(Duration::from_millis(1)).await;
-            for n in 2..1000 {
+            // So many that they would not fit if each one counted.
+            for n in 2..=LAST {
                 kvm(packet::TYPE_KVM_MOVE, n);
             }
-            kvm(packet::TYPE_KVM_EVENTS, 1000);
-            kvm(packet::TYPE_KVM_EVENTS, 1001);
-            kvm(packet::TYPE_KVM_MOVE, 1002);
+            kvm(packet::TYPE_KVM_EVENTS, LAST + 1);
+            kvm(packet::TYPE_KVM_EVENTS, LAST + 2);
+            kvm(packet::TYPE_KVM_MOVE, LAST + 3);
             say(&tx, Packet::new(packet::TYPE_SHARE, serde_json::Map::new()));
-            kvm(packet::TYPE_KVM_MOVE, 1003);
-            kvm(packet::TYPE_KVM_MOVE, 1004);
+            kvm(packet::TYPE_KVM_MOVE, LAST + 4);
+            kvm(packet::TYPE_KVM_MOVE, LAST + 5);
             tokio::time::sleep(Duration::from_millis(1)).await;
             // It waited while the device lost the right.
             choose("files-send", false);
@@ -1263,7 +1313,8 @@ mod tests {
                 let packet = packet::decode(line.as_bytes()).expect("a whole packet");
                 got.push(packet.body_i64("route").expect("ours"));
             }
-            assert_eq!(got, [1, 999, 1000, 1001, 1002, 1004]);
+            let after = [0, 1, 2, 3, 5].map(|n| i64::from(LAST + n));
+            assert_eq!(got, [&[1], &after[..]].concat());
             assert!(!task.await.expect("no panic"));
         };
         in_time(test).await;
