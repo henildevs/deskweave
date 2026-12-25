@@ -9,8 +9,9 @@ Install it on both computers. Then open Weave on both, and it leads you through 
 | Ubuntu 22.04 or newer, Debian 12 or newer, or a system that builds on them, like Linux Mint | [`deskweave-linux-x86_64.deb`](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-linux-x86_64.deb) |
 | Fedora, openSUSE Leap 16 or Tumbleweed | [`deskweave-linux-x86_64.rpm`](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-linux-x86_64.rpm) |
 | A Mac with macOS 13 or newer, with Intel or Apple silicon | [`deskweave-mac-universal.dmg`](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-mac-universal.dmg) |
+| Windows 11, with Intel, AMD or ARM | [`deskweave-windows-x86_64.exe`](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-windows-x86_64.exe) |
 
-There is nothing for Windows and for Linux on ARM yet. An Android phone needs only the free app
+There is nothing for Linux on ARM yet. An Android phone needs only the free app
 [KDE Connect](https://f-droid.org/packages/org.kde.kdeconnect_tp/).
 
 What nobody has tried by hand yet says so: *(not tried)*. If something is different for you, please
@@ -106,29 +107,56 @@ you eject the disk. *(not tried)*
 
 ## Windows
 
-**Not there yet:** there is no file to download. With the first release for Windows it will go like this, on Windows 11 with an Intel or AMD
-processor.
+1. Open the file. Windows warns the first time: see below.
+2. Press "Install". It is only for you and needs no administrator. Weave opens when it is ready. After that it is in the start menu.
+3. Windows asks whether Weave may be reached over the network. Allow it for **private** networks.
 
-**Install:** double click the file, then "Install". It is only for you and needs no administrator. Weave opens when it is ready, and after
-that it is in the start menu.
+For a start with the computer, turn on "When you log in" in the settings of Weave.
 
-**What Windows says:** nobody has signed this file, so Windows does not know who made it, warns of it, and on some computers does not open it at
-all. Open it only if you know where it comes from: [check it first](#is-the-file-the-right-one). On a computer of your employer, ask there
-before you install it: a protection program may raise an alarm.
+GitHub's machines have tried installing, updating and removing, on Intel, and once on ARM. What Windows itself warns of and asks has not been
+seen there. *(not tried)* Windows 10 should work, but nobody tests it.
 
-**The question of the firewall:** at the first start Windows asks whether Weave may be reached over the network. Allow it for *private*
-networks. That needs somebody who may administer this computer. Without it nobody finds this computer, and files that you send are not fetched.
+### Windows warns at the first start
 
-- **A "public" network blocks Weave.** That is right in a café. At home, choose "Private network" in Settings, "Network & internet", in the
+This file has no signature. So Windows does not know who made it, and cannot tell you whether it is good. The warning comes again with each
+new version. Go on only if you know where the file comes from: [check it first](#is-the-file-the-right-one).
+
+| What you may see | What it means, and what to do |
+|---|---|
+| Your browser says that the file is not often downloaded | It says so of files that few people have downloaded. If you have checked it, keep it |
+| **"Windows protected your PC"** | Press "More info", then "Run anyway". Microsoft [describes this](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) |
+| **Smart App Control** has blocked it | Weave does not run on this computer. Windows [allows no single app there](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions), and we advise against turning this protection off |
+
+**If a company or a school manages your computer,** its IT department decides. It may have taken "Run anyway" away, or a protection program may
+raise an alarm. Ask there before you install Weave. We know no other way, and look for none.
+
+### The question of the firewall
+
+Allow **private** networks: that is your home. Your other devices can then find this computer, and fetch the files that you send. Leave **public**
+networks off: there, in a café or a hotel, strangers are in the same network. The yes needs somebody who may administer this computer.
+
+- **You said no, or nothing is found?** Windows Security, "Firewall & network protection", "Allow an app through firewall": press "Change
+  settings", and turn on "Private" beside Weave.
+- **Your own network counts as public?** Then Weave is blocked at home, too. Choose "Private network" in Settings, "Network & internet", in the
   properties of your network.
 - Another firewall has to let in the ports 1716 to 1764, TCP and UDP.
 - With a VPN the other computer may not be found. Then connect by its address.
 
-**Update:** install the new file over the old one. Weave closes for a moment and opens again. Your settings and devices stay.
+### What does not work on Windows yet
+
+- Dragging files over the edge **from** Windows. Drop them on the device in the app instead. Files dragged from a Mac, or from Linux with GNOME, do arrive.
+- The messages of your phone do not pop up. You see them in the app.
+- There is no "Send to" for your devices in the menu of a file.
+- Mouse and keyboard do not go over, in either direction, while the computer is locked, while it asks "Do you want to allow", or while a program
+  opened as administrator is in front. Windows wants that, and it stays so. The app says why.
+
+### Updating and removing
+
+**Update:** open the new file, and press "Install". Weave closes for a moment and opens again. Your settings and devices stay.
 
 **Remove:** Settings, "Apps", "Installed apps", Weave, "Uninstall". The start at login goes, too. Your settings, the key of this computer and your
-devices stay, unless you choose there to delete them. The rule of the firewall stays as well: Windows Security, "Firewall & network
-protection", "Allow an app through firewall".
+devices stay, unless you tick the box there that deletes them. What you answered to the firewall stays as well: you can take Weave out of the
+list named above.
 
 **One at a time:** two programs that share a mouse get in each other's way. Quit the other one first.
 
@@ -152,16 +180,15 @@ where a file comes from, not that the program is good.
 
 - Linux: `sha256sum deskweave-linux-x86_64.deb`
 - Mac: `shasum -a 256 deskweave-mac-universal.dmg`
-- Windows, in PowerShell: `Get-FileHash deskweave-windows-x86_64.exe`
+- Windows, in PowerShell: `Get-FileHash deskweave-windows-x86_64.exe`. Large and small letters are the same here.
 
 This finds a damaged download. It does not help against somebody who can change the release itself.
 
 **The thorough way:** GitHub has signed how each file was built. With its program [`gh`](https://cli.github.com), after `gh auth login`, which needs an account
-at GitHub:
+at GitHub. Use the name of your own file, and type all of it in one line:
 
 ```sh
-gh attestation verify deskweave-mac-universal.dmg --repo henildevs/deskweave \
-  --signer-workflow henildevs/deskweave/.github/workflows/release.yml --source-ref refs/heads/main
+gh attestation verify deskweave-windows-x86_64.exe --repo henildevs/deskweave --signer-workflow henildevs/deskweave/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
 It must say that the verification succeeded. Then this file was built by our

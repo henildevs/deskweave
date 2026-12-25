@@ -2,6 +2,52 @@
 
 ## Next
 
+- On a Mac, a W stands in the menu bar. What is below it says how things are, and its menu can bring the pointer back, turn everything off for
+  now, open Weave and quit. You can turn it off in the settings; then it needs no memory.
+- When you control a Linux computer with GNOME, KDE, sway or a similar desktop, your pointer comes in at the edge, at the height where it left the other computer, also with
+  several screens. Before, it appeared where it was last.
+- When the desktop of such a computer hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
+- A computer that is controlled no longer keeps up to 30 MB of memory after a lot of quick mouse movement.
+- After you have locked and unlocked a computer with GNOME, you can control it again right away. Before, you had to turn it off and on again in
+  Weave on that computer. The same when a part of GNOME or KDE has restarted.
+- When a program on a Windows computer makes every step of the mouse very slow while another computer controls it, the pointer goes back as soon
+  as something waited there for 5 seconds. Before, old input could go on arriving for a long time.
+- However much a computer that controls this one sends at once, what waits here has a limit now. Before, Weave could take several hundred
+  megabytes of memory.
+- On sway and similar desktops, a computer without a keyboard of its own can be controlled, too. When you set another keyboard layout there, what
+  you type from the other computer follows. If several are set and you switch between them, the first one is used, as before. Caps Lock is as on the
+  computer where you type.
+- When your mouse is at a computer with GNOME, the pointer goes over the edge at the height where you push it, and comes back at the height where it left the
+  other computer. Before, it always arrived in the middle. With KDE, sway and similar desktops, and with GNOME 47 and 51, it still does.
+
+## 0.2.0
+
+**Weave runs on Windows 11 now.** It is one file: a double click installs it, only for you and without an administrator. Nobody has signed the file, so Windows warns
+at the first start. [Installing Weave](https://github.com/henildevs/deskweave/blob/main/docs/install.md#windows) says why, and what you can do.
+
+This is the first version for Windows, and an early one. GitHub's machines have tried it a lot, but nobody has used it on a real computer yet. If
+something goes wrong, please [tell us](https://github.com/henildevs/deskweave/issues).
+
+**What a computer with Windows can do**
+
+- Share one mouse and keyboard with your other computers, both ways: push the pointer over the edge, and go on over there. This works with Linux, a
+  Mac, or another computer with Windows. Capitals come out right also when Caps Lock is on at one computer only, except with Linux on Wayland.
+- Bring your mouse home by itself when the computer is locked, asks for permission, goes to sleep, or has a program in front that was opened as
+  administrator. The app says why.
+- Copy a text or a picture here, and paste it there, both ways.
+- Send files and whole folders, and receive them. Files that you drag over the edge on a Mac, or on Linux with GNOME, arrive there, too.
+- Join your Android phone: files, what you copy, and its messages in the app.
+- Show how things are with an icon beside the clock, and start when you log in.
+
+**What does not work on Windows yet**
+
+- Dragging files over the edge from Windows to another computer. Drop them on the device in the app instead.
+- Pop-ups for the messages of your phone.
+- Control over the lock screen, over the question "Do you want to allow", and over programs opened as administrator. Windows allows that to no
+  ordinary program, and Weave does not get around it.
+
+**Better on every system**
+
 - When you cancel files that are coming while the connection is broken for a moment, they stay cancelled. Before, the next one came as soon as the
   connection was back, and you had to cancel again.
 - You can send a file that is only in a cloud drive also if it needs longer than 30 seconds until it begins to come. Before, the other computer gave
@@ -12,17 +58,8 @@
   minute or longer. What waits for such a device can no longer fill the memory.
 - A picture that you copy reaches all your devices. Before, only four got it, and nothing told you about the fifth.
 - On Linux, an old pop-up about dragged files no longer stays on the screen beside the new one, if the desktop refuses to change it.
-- When you control a Linux computer with GNOME, KDE, sway or a similar desktop, your pointer comes in at the edge, at the height where it left the other computer, also with
-  several screens. Before, it appeared where it was last.
-- When your mouse is at a computer with GNOME, the pointer goes over the edge at the height where you push it, and comes back at the height where it left the
-  other computer. Before, it always arrived in the middle. With KDE, sway and similar desktops, and with GNOME 47 and 51, it still does.
-- When the desktop of such a computer hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
-- After you have locked and unlocked a computer with GNOME, you can control it again right away. Before, you had to turn it off and on again in
-  Weave on that computer. The same when a part of GNOME or KDE has restarted.
-- On sway and similar desktops, a computer without a keyboard of its own can be controlled, too. When you set another keyboard layout there, what
-  you type from the other computer follows. If several are set and you switch between them, the first one is used, as before. Caps Lock is as on the
-  computer where you type.
-- A computer that is controlled no longer keeps up to 30 MB of memory after a lot of quick mouse movement.
+- On a Mac, Weave asks a small helper of macOS for the name of the computer. It now starts that helper only from its own place, so that no
+  other program with the same name can take its part.
 
 ## 0.1.2
 

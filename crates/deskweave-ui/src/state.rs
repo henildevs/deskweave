@@ -49,6 +49,8 @@ pub struct Known {
     pub swap_control: Option<bool>,
     /// The icon is on, but nothing on this desktop shows it.
     pub no_panel: bool,
+    /// Or the program that shows it on a Mac is not there, or broke.
+    pub icon_broke: bool,
     pub paused: bool,
     /// This computer has no address in a local network, and nobody is connected.
     pub no_network: bool,
@@ -791,7 +793,9 @@ fn settings(known: &Known) -> Part {
         known.at_login,
         Act::AtLogin,
     ));
-    let shows = if known.no_panel {
+    let shows = if known.icon_broke {
+        w::ICON_BROKE
+    } else if known.no_panel {
         w::NO_PANEL
     } else {
         w::ICON_SHOWS

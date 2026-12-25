@@ -20,6 +20,7 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 1 | Linux x86-64: X11, and Wayland on GNOME 45+, KDE Plasma 6.1+, wlroots (sway, Hyprland) | Main development platform |
 | 1 | macOS 13+ on Intel (`x86_64-apple-darwin`) | macOS 26 is the last Intel release. Rust has this target at Tier 2 since 1.90, so our CI is the safety net. |
 | 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
+| 1 | Windows 11 (`x86_64-pc-windows-msvc`) | Windows on ARM runs the same programs; the tests run there after a merge. Windows 10 should work, but nothing tests it (plan 19). |
 | 1 | macOS 13+ on Apple silicon (`aarch64-apple-darwin`) | In the same disk image as Intel. Only a release builds that half, and starts it on such a Mac; the tests run there after a merge. |
 | 1 | Windows 11 (`x86_64-pc-windows-msvc`). Windows 10 should work, but nothing tests it | Built and tested in every pull request that touches programs. What is still missing stands in plan 19. |
 | 2 (later) | Linux arm64 | Should mostly just build |
@@ -35,6 +36,7 @@ Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
 | `deskweaved` | `crates/deskweave` | Always, started at login | Network, pairing, input, clipboard, files, notifications, phone link, tray icon |
 | `deskweave` | `crates/deskweave` | When run | Command-line control. Talks to the daemon over the control socket. |
 | `deskweave-ui` | `crates/deskweave-ui` | Only while the window is open | Slint UI, always built by itself (`-p deskweave-ui`). Exits when the window closes. Talks to the daemon over the control socket. |
+| `deskweave-icon` | `crates/deskweave` | Only on a Mac, while the icon is on (plan 18b) | The W in the menu bar and its menu. Started by the daemon. |
 | `deskweave-media` | `crates/deskweave-media` (later) | Only during a screen, audio or phone-view session | Capture, codecs, WebRTC, rendering. One process per session. |
 
 Rules:
@@ -42,6 +44,12 @@ Rules:
   why the UI and media are separate crates and binaries.
 - The UI and media processes talk to the daemon over the control socket (section 6). They hold
   no keys. The daemon gives a media process only the session keys it needs.
+- A program that people start uses the control socket. One that the daemon starts for one job gets a
+  private line as its input and output, with one line of JSON for each message, and ends with it.
+- On a Mac, what the daemon starts counts as Weave: the icon has the permission of the daemon to move the
+  pointer and to type. So the daemon starts only programs of its own app and of macOS, by their whole path,
+  and no variable names another one, except in a build for tests. The app opened from the menu of the icon is
+  started by macOS and answers for itself, as after a double click.
 - `deskweave` and `deskweaved` live in one package so that integration tests can start both
   (`CARGO_BIN_EXE_*`).
 
@@ -117,9 +125,13 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   identity within 1 s of the TLS handshake. Each is at most 8192 bytes.
 - From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
   Everything else is dropped and logged at `debug`; the first such packet of a link is answered with
-  `pair: false`.
+  `pair: false`. A line of more than 8192 bytes is dropped before it is read as JSON, with the same answer.
 - For each link at most 4 MiB wait to be written, four of the largest packets there can be. If more waits, or for
   60 s there was no room for more, the link is lost (`MAX_WAITING`, `WRITE_WAIT`).
+- For each link at most 64 KiB of packets for the mouse and the keyboard wait until they are done, counted as they came (`MAX_UNDONE`).
+  Then this link is not read until there is room, and TCP lets the other side wait. This drops nothing, the other links go on, and what
+  we send on this one goes out. A single packet that is longer than that is dropped: an honest one has at most about 44 KB.
+  Steps of the mouse over UDP (4.5) have neither this limit nor an age: what the system kept of them is done, however late.
 - At most four copied pictures are offered at a time. A fifth device waits for a place, unless something newer is copied.
 - From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
 
@@ -318,7 +330,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | Input capture and emulation | `input-capture` from Lan Mouse (GPL-3.0-or-later) on Wayland, but on GNOME 46 and 48 to 50 our own; our own emulation everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS. On Windows the calls of the system on a second thread, and `png` for bitmaps (plan 19) | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | The version that `input-capture` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
-| Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). None on macOS yet. |
+| Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). On a Mac `NSStatusItem` in a program of its own, because AppKit alone needs more memory than the daemon (plan 18b). |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
 | Screen capture | `ashpd` + `pipewire` (Wayland), `x11rb` (X11), `screencapturekit` (macOS) | |
 | Video | `gpu-video` (MIT folder only), with `openh264` loaded at runtime as fallback | H.264 by default; no FFmpeg |
@@ -371,7 +383,7 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session` | Linux (`ubuntu-26.04`), from milestone 2 |
 | Linux packages | `scripts/try-package.sh`: install, start, update while it runs and remove, in clean containers. Only installing uses the internet, for the libraries of the system | Ubuntu 22.04 and Fedora; seven systems for a release (`release.yml`) |
 | Disk image for the Mac | `scripts/try-mac-image.sh`: open it, copy the app, its signature and parts, start and end it; from the image no daemon starts | macOS Intel; for a release also macOS 15 and Apple silicon |
-| Installer for Windows | `scripts/try-windows.ps1`: install, update while it runs, remove; a file in use, a service that hangs, a cut-off update, a full disk, started twice; pictures of its pages. Not in a release yet | Windows |
+| Installer for Windows | `scripts/try-windows.ps1`: install, update while it runs, remove; a file in use, a service that hangs, a cut-off update, a full disk, started twice; pictures of its pages | Windows; for a release also with a higher version of the same programs |
 | Real hardware (two machines, Wayland prompts, phone) | manual checklist per milestone | later, by the owner |
 
 Tests never use the internet, never need hardware, and never sleep more than 2 s in total
@@ -397,6 +409,7 @@ holds changed copies of other people's packages, each with its licence and the r
   | | What was typed meanwhile | What was held |
   |---|---|---|
   | GNOME, KDE, sway and the like (plan 04f) | under 5 s: all of it arrives later, in order. After 5 s the pointer goes back to the other computer, and what was typed since the start may be lost | is let go when the desktop goes on |
+  | Windows, a program that listens to the mouse or the keyboard and is slow or hangs | under 5 s: all of it arrives later, in order. What waited 5 s here, from when Weave read it, is lost with all behind it, and the pointer goes back to the other computer | is let go then |
   | X11 | Weave waits with it, and all of it arrives later | is let go then |
 - **After a lock of GNOME** a computer can be controlled again from the next crossing on (`kvm/again.rs`, plan 04f, step 2). The desktop does not say why it ended the control, so Weave asks it for
   0.7 s whether the screen is locked. If it is not, somebody stopped it, and it stays off until `be-controlled` is allowed again or Weave starts again; the same where nobody can tell, and if the
@@ -408,7 +421,7 @@ holds changed copies of other people's packages, each with its licence and the r
   So the right `be-controlled` is the only gate. A new device does not have it: until somebody gives it on this computer, Weave does not even connect to the desktop for this, and nothing that such
   a device sends moves or types anything. When it is taken away, all that is held is let go. A desktop without `zwlr_virtual_pointer_manager_v1` and `zwp_virtual_keyboard_manager_v1`, and without a
   portal for it, cannot be controlled, and the app says that ("Not possible on this desktop").
-  What is typed goes to a lock screen, too, as from a real keyboard. Another keymap is followed, but of several layouts in one keymap the first one is used: these protocols do not tell which one is on. Nor do they tell Num Lock:
+  What is typed goes to a lock screen, too, as from a real keyboard. Another keymap is followed, but of several layouts in one keymap the first one is used: these protocols do not tell which one is on. On a Japanese keyboard, where Caps Lock is Shift and that key, it cannot be switched from the other computer. Nor do they tell Num Lock:
   until it is pressed on the other computer, the keypad sends arrows. If Weave is killed (`SIGKILL`) with a mouse button held, the button can stay pressed.
   The same if the right is taken away while the desktop stands still for longer than 2 s; what its socket has already still arrives if it goes on sooner. When the desktop ends, the app
   says so, and it stays off until `be-controlled` is allowed again or Weave starts.

@@ -167,7 +167,7 @@ jobs:
       - run: |
           mkdir programs
           cd "target/$CARGO_BUILD_TARGET"
-          cp release/deskweave release/deskweaved window/deskweave-ui ../../programs/
+          cp release/{deskweave,deskweaved,deskweave-icon} window/deskweave-ui ../../programs/
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         if: matrix.target == 'x86_64-apple-darwin'
         with:
@@ -242,7 +242,7 @@ jobs:
           SUMS: ${{ needs.mac.outputs.sums }}
       - run: scripts/try-mac-image.sh image/deskweave-mac-universal.dmg x86_64 arm64
 
-  # These two do nothing until WINDOWS in scripts/release.py is turned on.
+  # These two do nothing if WINDOWS in scripts/release.py is off.
   windows:
     needs: check
     if: needs.check.outputs.windows == 'true'

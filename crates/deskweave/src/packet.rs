@@ -334,11 +334,13 @@ pub fn is_harmful(c: char) -> bool {
 }
 
 /// Removes forbidden punctuation, control and text direction characters, keeps the first 32 Unicode
-/// scalar values, and trims leading/trailing whitespace.
+/// scalar values, and trims leading/trailing whitespace. The direction marks go, too: a name often stands
+/// inside a sentence of ours, and nobody sees them.
 pub fn sanitize_name(s: &str) -> String {
     let truncated: String = s
         .chars()
-        .filter(|&c| !is_harmful(c) && !FORBIDDEN_NAME_CHARS.contains(&c))
+        .filter(|&c| !is_harmful(c) && !matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}'))
+        .filter(|c| !FORBIDDEN_NAME_CHARS.contains(c))
         .take(32)
         .collect();
     truncated.trim().to_owned()
@@ -379,8 +381,11 @@ mod tests {
             sanitize_name("Ann\u{2019}s\u{201d} \u{201c}\u{201e}\u{201f}PC"),
             "Ann\u{2019}s PC"
         );
-        // Arabic text needs this mark, for example before the minus of a number.
+        // Arabic text needs this mark, for example before the minus of a number. A name does not.
         assert!(!is_harmful('\u{61c}'));
+        assert_eq!(sanitize_name("a\u{61c}b\u{200e}c\u{200f}d"), "abcd");
+        // Without this joiner some emoji and Persian words are others.
+        assert_eq!(sanitize_name("a\u{200d}b"), "a\u{200d}b");
         assert_eq!(sanitize_name("  hello  "), "hello");
 
         // 31 ASCII chars + 1 multi-byte char + trailing chars -> keeps exactly 32 chars.

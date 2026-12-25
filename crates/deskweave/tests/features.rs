@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 #[cfg(any(
     feature = "clipboard",
     all(feature = "kvm", target_os = "linux"),
-    all(feature = "icon", not(target_os = "macos"))
+    feature = "icon"
 ))]
 const ID: &str = "0123456789abcdef0123456789abcdef";
 
@@ -99,7 +99,7 @@ fn mdns_turns_off_and_on_while_running() {
 
 /// Coming from an older version, a switch that is on from the start must not be taken for an old one.
 #[test]
-#[cfg(all(feature = "icon", not(target_os = "macos")))]
+#[cfg(feature = "icon")]
 fn the_icon_stays_on_and_is_no_right_of_a_device() {
     let tmp = DaemonGuard::new_temp();
     let [config, data, run] = ["config", "data", "run"].map(|d| tmp.path().join(d));
@@ -213,7 +213,7 @@ fn taking_away_works_even_if_it_cannot_be_saved() {
         let answer = d.ipc_call(cmd, args(off)).result.expect("taken away");
         assert_eq!(answer["warningWhy"], "not_saved", "{cmd}: {answer}");
     }
-    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    #[cfg(feature = "icon")]
     {
         let answer = d.ipc_call("settings", args(json!({ "icon": false })));
         assert_eq!(answer.result.expect("off")["warningWhy"], "not_saved");
@@ -305,7 +305,7 @@ fn a_policy_locks_features_off() {
     let status = d.ipc_call("status", Map::new()).result.expect("status");
     assert_eq!(status["clipboard"]["sync"], false);
     assert_eq!(status["mdns"], false);
-    if cfg!(all(feature = "icon", not(target_os = "macos"))) {
+    if cfg!(feature = "icon") {
         let expected = format!("error: feature 'icon' {locked}");
         assert_eq!(cli(&d, "feature on icon"), (false, expected));
     }
@@ -459,14 +459,14 @@ fn starting_at_login_is_one_file_that_the_command_reads_back() {
     let answer = set("startAtLogin", json!(true)).result.expect("settings");
     assert_eq!(answer["startAtLogin"], true);
     // A switch only where there is an icon; the test's daemon has it off.
-    let has_icon = cfg!(all(feature = "icon", not(target_os = "macos")));
+    let has_icon = cfg!(feature = "icon");
     assert_eq!(
         answer["icon"],
         if has_icon { json!(false) } else { Value::Null }
     );
     assert!(file.exists());
     let icon = set("icon", json!(true));
-    if cfg!(all(feature = "icon", not(target_os = "macos"))) {
+    if cfg!(feature = "icon") {
         assert_eq!(icon.result.expect("settings")["icon"], true);
         let config = fs::read_to_string(daemon.config_dir.join("config.json"));
         assert!(config.expect("read").contains("\"icon\": true"));
