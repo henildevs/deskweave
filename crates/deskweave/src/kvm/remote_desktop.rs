@@ -466,7 +466,7 @@ pub(super) mod tests {
         begun: Vec<request::Device>,
         context: Option<eis::Context>,
         /// The desktop reads nothing.
-        stands: bool,
+        pub stands: bool,
         pub got: Vec<String>,
         /// The clock of the last input.
         time: u64,
@@ -669,9 +669,8 @@ pub(super) mod tests {
                 while self.world.borrow().stands {
                     tokio::time::sleep(ms(1)).await;
                 }
-                if context.read().is_err() {
-                    break;
-                }
+                // Also what came right before the end.
+                let is_over = context.read().is_err();
                 while let Some(Request(request)) = context.pending_request() {
                     if let Some(talk) = &mut talk {
                         talk.handle_request(request).expect("a request");
@@ -690,6 +689,9 @@ pub(super) mod tests {
                 while let Some(request) = talk.as_mut().and_then(EisRequestConverter::next_request)
                 {
                     self.takes(request);
+                }
+                if is_over {
+                    break;
                 }
                 let _ = context.flush();
                 tokio::time::sleep(ms(1)).await;

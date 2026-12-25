@@ -8,10 +8,11 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::io::{self, ErrorKind, Write};
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use tokio::io::Interest;
-use tokio::net::UnixStream;
+use tokio::io::unix::AsyncFd;
 use tokio::time::timeout;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -28,7 +29,7 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboar
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 
-use super::crossing::landing_point;
+use super::crossing::{desktop, landing_point};
 use super::lane::ScrollAxis;
 use super::late::{Late, Reader, to_write};
 use super::receiver::{Edge, InjectOp, ScreenRect};
@@ -184,7 +185,7 @@ struct Seen {
 pub struct VirtualInput {
     conn: Connection,
     /// The same socket once more, for tokio.
-    socket: UnixStream,
+    socket: AsyncFd<UnixStream>,
     queue: EventQueue<Seen>,
     seen: Seen,
     pointer: ZwlrVirtualPointerV1,
@@ -216,7 +217,7 @@ fn flush(conn: &Connection) -> Result<bool, String> {
 /// Can be dropped at any time.
 async fn step(
     conn: &Connection,
-    socket: &UnixStream,
+    socket: &AsyncFd<UnixStream>,
     queue: &mut EventQueue<Seen>,
     seen: &mut Seen,
 ) -> Result<(), String> {
@@ -224,15 +225,10 @@ async fn step(
         let Some(guard) = conn.prepare_read() else {
             continue;
         };
-        socket.readable().await.map_err(text)?;
-        let read = socket.try_io(Interest::READABLE, || match guard.read() {
-            Err(WaylandError::Io(e)) => Err(e),
-            done => Ok(done.map(drop).map_err(text)),
-        });
-        match read {
-            Err(e) if e.kind() != ErrorKind::WouldBlock => return Err(text(e)),
-            Ok(done) => done?,
-            Err(_) => {}
+        let mut ready = socket.readable().await.map_err(text)?;
+        match guard.read() {
+            Err(e) if is_later(&e) => ready.clear_ready(),
+            done => drop(done.map_err(text)?),
         }
     }
     Ok(())
@@ -241,7 +237,7 @@ async fn step(
 /// Waits until the desktop has done all that was written.
 async fn sync(
     conn: &Connection,
-    socket: &UnixStream,
+    socket: &AsyncFd<UnixStream>,
     queue: &mut EventQueue<Seen>,
     seen: &mut Seen,
 ) -> Result<(), String> {
@@ -262,9 +258,12 @@ impl VirtualInput {
 
     async fn on(conn: Connection) -> Result<Self, String> {
         let socket = conn.as_fd().try_clone_to_owned().map_err(text)?;
-        let socket = std::os::unix::net::UnixStream::from(socket);
+        let socket = UnixStream::from(socket);
         socket.set_nonblocking(true).map_err(text)?;
-        let socket = UnixStream::from_std(socket).map_err(text)?;
+        // Not for writing: each time that the desktop reads would wake us.
+        // SAFETY: the `AsyncFd` owns the socket, and nobody takes it out or changes it.
+        let socket = unsafe { AsyncFd::register_with_interest(socket, Interest::READABLE) };
+        let socket = socket.map_err(text)?;
         let mut queue = conn.new_event_queue();
         let qh = queue.handle();
         conn.display().get_registry(&qh, ());
@@ -370,20 +369,12 @@ impl VirtualInput {
 
     fn enter(&self, time: u32, edge: Edge, position: f64) -> Option<()> {
         let screens: Vec<ScreenRect> = self.seen.outputs.iter().map(|o| o.screen).collect();
-        let screens = || screens.iter().filter(|s| s.width > 0 && s.height > 0);
-        let all: Vec<ScreenRect> = screens().copied().collect();
-        let (x, y) = landing_point(&all, edge, position)?;
+        let (x, y) = landing_point(&screens, edge, position)?;
         // Counted from the corner of the smallest box around all of them.
-        let (left, top) = (screens().map(|s| s.x).min()?, screens().map(|s| s.y).min()?);
-        let right = screens()
-            .map(|s| s.x.saturating_add_unsigned(s.width))
-            .max()?;
-        let bottom = screens()
-            .map(|s| s.y.saturating_add_unsigned(s.height))
-            .max()?;
-        let (x, y) = (x.abs_diff(left), y.abs_diff(top));
+        let all = desktop(&screens);
+        let (x, y) = (x.abs_diff(all.x), y.abs_diff(all.y));
         self.pointer
-            .motion_absolute(time, x, y, right.abs_diff(left), bottom.abs_diff(top));
+            .motion_absolute(time, x, y, all.width, all.height);
         Some(())
     }
 
@@ -431,7 +422,7 @@ impl Reader for VirtualInput {
     }
 
     fn socket(&self) -> BorrowedFd<'_> {
-        self.socket.as_fd()
+        self.socket.get_ref().as_fd()
     }
 
     fn flush(&self) -> Result<bool, String> {

@@ -197,7 +197,7 @@ The size of the program after each step:
 | Before | 5,478,216 |
 | Step 1 | 5,330,976 (-147 KB; the repairs after the review add 3 KB) |
 | Step 2 | 5,334,808 (+19 KB; step 1 was 5,315,464 by then, with what others had changed) |
-| Step 3 | 5,293,512 (-41 KB; two packages less) |
+| Step 3 | 5,293,512 (-41 KB; one package less) |
 
 Our own type for events in place of `input_event` is **not** a step here: as long as `input-capture` stays, it comes along anyway.
 

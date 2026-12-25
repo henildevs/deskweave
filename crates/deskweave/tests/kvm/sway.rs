@@ -629,6 +629,36 @@ fn sway_that_stands_still_gets_all_of_it_later() {
     desk.until("key 30 Released");
 }
 
+/// Also not what was waiting for it.
+#[test]
+fn sway_nothing_is_typed_once_the_right_is_gone() {
+    let Some(_guard) = alone("sway_nothing_is_typed") else {
+        return;
+    };
+    let mut desk = Desk::new(ONE);
+    desk.events(&[key(SHIFT, true)]);
+    desk.until("key 42 Pressed");
+    desk.sway.signal("STOP");
+    // More than its socket takes.
+    for i in 1..=12_000 {
+        let body = json!({"route": desk.route, "moveSeq": i, "dx": i % 2 * 3, "dy": 0.0});
+        desk.send(packet::TYPE_KVM_MOVE, body);
+    }
+    desk.events(&[key(D, true)]);
+    wait_until("it waits", || desk.status()["sessions"][0]["pressed"] == 2);
+    std::thread::scope(|scope| {
+        let sway = &desk.sway;
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(700));
+            sway.signal("CONT");
+        });
+        desk.daemon
+            .choose("deny", &desk.peer.id, &["be-controlled"]);
+    });
+    let got = desk.until("key 42 Released");
+    assert!(!got.iter().any(|l| l.starts_with("key 32")), "{got:?}");
+}
+
 #[test]
 fn sway_nothing_stays_pressed_at_the_end() {
     let Some(_guard) = alone("sway_nothing_stays_pressed") else {
