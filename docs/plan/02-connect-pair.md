@@ -232,7 +232,8 @@ Pair and ping bodies:
   `.dangerous().with_custom_certificate_verifier(...)` and `with_client_auth_cert(...)` with our
   certificate. Server name: `ServerName::IpAddress` of the peer's IP. No SNI hostname.
 - One struct `PeerCertVerifier` implements both `ServerCertVerifier` and `ClientCertVerifier`:
-  - certificate check: the certificate must parse with `x509-cert` and have a subject CN that
+  - certificate check: the certificate must parse with `ParsedCertificate` of rustls (until
+    December 2026 with all of `x509-cert`, which took 24 KB more) and have a subject CN that
     is a valid device ID. Nothing else here: no chain, no dates, no name (self-signed by design).
     The CN and pin checks happen after the handshake (below).
   - **signature checks:** `verify_tls12_signature` and `verify_tls13_signature` must call

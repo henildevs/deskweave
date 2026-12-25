@@ -45,6 +45,11 @@ $env:DESKWEAVE_TEST_KVM = 'windows'
 cargo test -p deskweave --locked --no-default-features --features $Features --test kvm -- --show-output --test-threads=1 |
     Tee-Object -Variable driven
 if ($LASTEXITCODE) { exit 1 }
+# One needs the inside of the capture: only there a hook can get lost.
+cargo test -p deskweave --locked --no-default-features --features $Features --lib kvm::windows_capture -- --show-output --test-threads=1 |
+    Tee-Object -Variable lost
+if ($LASTEXITCODE) { exit 1 }
+if ($lost -match 'skipped \(' -or !($lost -match '^test \S+::a_hook_that_is_lost_comes_back \.\.\. ok$')) { throw 'no hook was lost' }
 Remove-Item env:DESKWEAVE_TEST_KVM
 $passed = @($driven -match '^test by_windows::\S+ \.\.\. ok$').Count
 $there = @(Select-String '^#\[test\]' crates/deskweave/tests/kvm/windows*.rs).Count
