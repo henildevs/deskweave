@@ -1120,8 +1120,12 @@ impl Registry {
     }
 
     pub fn list_devices_json(&self) -> Vec<Value> {
-        let mut items: Vec<&DeviceEntry> = self.devices.values().collect();
-        items.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        let mut items: Vec<&DeviceEntry> = Vec::new();
+        for new in self.devices.values() {
+            // A `sort_by` for this short list would make the program 7 KB larger.
+            let at = items.partition_point(|d| (&d.name, &d.id) < (&new.name, &new.id));
+            items.insert(at, new);
+        }
         items.into_iter().map(|d| self.device_json(d)).collect()
     }
 
@@ -1310,6 +1314,22 @@ mod tests {
         let (since, _) = entry.colours.expect("counted");
         entry.colours = Some((since.checked_sub(COLOUR_TIME).expect("a time"), MAX_COLOURS));
         assert!(counts(&mut probe, "leaf") && counts(&mut probe, "coral"));
+    }
+
+    #[test]
+    fn devices_are_listed_by_name_and_then_by_id() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+        let mut trust = TrustStore::load(tmp.path()).expect("load");
+        for (id, name) in [("4", "b"), ("1", "c"), ("3", "a"), ("2", "b"), ("5", "a")] {
+            let mut device = device(&id.repeat(32), &[]);
+            name.clone_into(&mut device.device_name);
+            trust.keep(device).expect("save");
+        }
+        let registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
+        let list = registry.list_devices_json();
+        let ids = list.iter().map(|d| &d["id"].as_str().expect("an ID")[..1]);
+        assert_eq!(ids.collect::<String>(), "35241");
     }
 
     /// Every type of every feature, both ways: with all other features it does not pass, and with

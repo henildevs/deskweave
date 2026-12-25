@@ -2,7 +2,7 @@
 
 //! One colour for each computer, the same in every app: "Colours" in `docs/plan/06-window.md`.
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::packet::{Packet, TYPE_COLOUR};
 
@@ -42,8 +42,11 @@ impl Colour {
     }
 
     pub fn json(self) -> Map<String, Value> {
-        let colour = ("colour".to_owned(), json!(self.name));
-        Map::from_iter([colour, ("picked".to_owned(), json!(self.picked))])
+        // Smaller than `Map::from_iter`, which sorts first.
+        let mut map = Map::new();
+        map.insert("colour".to_owned(), self.name.into());
+        map.insert("picked".to_owned(), self.picked.into());
+        map
     }
 
     pub fn packet(self) -> Packet {
@@ -80,6 +83,7 @@ impl Colour {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::collections::{BTreeMap, VecDeque};
 
     /// Always the same numbers, so that a failure comes again.
