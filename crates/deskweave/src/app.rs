@@ -100,46 +100,47 @@ pub async fn change_section(
     edit(&mut config)?;
     let mut warning = None;
     if let Err(e) = identity::save_section(&app.config_dir, &config, section) {
-        warning = Some(if section == "colour" && !turns_on {
-            let text = format!("the colour before comes back after a restart: {}", e.0);
-            Reason::new("not_saved", text)
-        } else {
-            not_saved(turns_on, &e.0)?
-        });
+        warning = Some(not_saved(turns_on, &e.0)?);
     }
     app.features.store(config);
     let slow = apply_settings(app, &[section], turns_on).await;
     Ok(warning.or(slow))
 }
 
-/// Gives this computer the colour that `choose` makes of the one of now, and tells it. No link ends.
-pub async fn change_colour(
-    app: &AppState,
-    by_user: bool,
-    choose: &dyn Fn(Colour) -> Colour,
-) -> Result<Option<Reason>, Refusal> {
-    let warning = change_section(app, "colour", by_user, &|config| {
-        config.colour = choose(config.colour);
-        Ok(())
-    })
-    .await?;
+/// Gives this computer the colour that the user picked, and tells it. No link ends. `None`: another one, if a
+/// paired computer has the better right to the one of now. That is done also if it cannot be saved.
+pub async fn change_colour(app: &AppState, picked: Option<&'static str>) -> Result<(), Refusal> {
+    let _one_at_a_time = app.changing.lock().await;
+    let mut config = app.features.stored();
     let registry = app.link_ctx.registry.borrow();
-    registry.send_to_capable_peers(&app.features.stored().colour.packet());
+    let picked = picked.map(|name| Colour { name, picked: true });
+    let Some(colour) = picked.or_else(|| registry.other_colour(config.colour)) else {
+        return Ok(());
+    };
+    config.colour = colour;
+    if let Err(e) = identity::save_section(&app.config_dir, &config, "colour") {
+        if picked.is_some() {
+            return not_saved(true, &e.0).map(drop);
+        }
+        warn!(
+            "cannot save the new colour; the colour before comes back after a restart: {}",
+            e.0
+        );
+    }
+    app.features.store(config);
+    registry.changes.mark(changes::SETTINGS);
+    registry.send_to_capable_peers(&colour.packet());
     // What the user picked can be the picked one of a stronger computer, too.
     registry.coloured.notify_one();
-    Ok(warning)
+    Ok(())
 }
 
-/// Takes another colour if a paired computer has the better right to this one.
+/// Asks first without the lock: whoever waits for it here does not hear the emergency keys.
 async fn give_way(app: &AppState) {
-    let other = |ours| app.link_ctx.registry.borrow().other_colour(ours);
-    if other(app.features.stored().colour).is_none() {
-        return;
-    }
-    // Asked once more inside: the user may have picked one while this waited.
-    let changed = change_colour(app, false, &|ours| other(ours).unwrap_or(ours)).await;
-    if let Ok(Some(warning)) = changed {
-        warn!("cannot save the new colour; {}", warning.text);
+    let ours = app.features.stored().colour;
+    let other = app.link_ctx.registry.borrow().other_colour(ours);
+    if other.is_some() {
+        let _ = change_colour(app, None).await;
     }
 }
 

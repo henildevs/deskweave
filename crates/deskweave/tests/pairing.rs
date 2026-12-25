@@ -1203,20 +1203,30 @@ fn nobody_takes_the_colour_that_is_saved_for_a_phone() {
     let phone = RawLinkPeer::connect(&d, &phone, "Phone", lists, make_cert_with_cn(&phone));
     d.wait_for_link(&phone.id);
     phone.pair(&d);
-    let paint = |name: &str| call(&d, "device", json!({ "id": phone.id, "colour": name }));
+    let paint = |id: &str, name: &str| {
+        let args = json!({ "id": id, "colour": name });
+        call(&d, "device", args).expect("saved");
+    };
 
     // It cannot take another one, so we do.
     let first = own_colour(&d);
-    paint(&first).expect("saved");
+    paint(&phone.id, &first);
     wait_until("another one", || own_colour(&d) != first);
     // Nor do we take it when a computer wants ours.
     let ours = own_colour(&d);
     let mut free = COLOURS.into_iter().filter(|c| *c != ours);
-    paint(free.next().expect("five")).expect("saved");
-    let peer = RawLinkPeer::connect_and_pair(&d, &"0".repeat(32), "First");
+    paint(&phone.id, free.next().expect("five"));
+    let mut peer = RawLinkPeer::connect_and_pair(&d, &"0".repeat(32), "First");
     peer.send(&colour_packet(&ours));
     wait_until("a third one", || own_colour(&d) != ours);
-    assert_eq!(Some(own_colour(&d).as_str()), free.next());
+    let ours = own_colour(&d);
+    assert_eq!(Some(ours.as_str()), free.next());
+    // That computer goes back to a version without colours: now what is picked here for it counts.
+    paint(&peer.id, &ours);
+    assert_eq!(own_colour(&d), ours);
+    peer.lists.incoming.retain(|t| *t != packet::TYPE_COLOUR);
+    peer.connect_again(&d);
+    wait_until("a fourth one", || own_colour(&d) != ours);
 }
 
 #[test]
