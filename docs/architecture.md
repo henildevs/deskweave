@@ -123,6 +123,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - For each link at most 64 KiB of packets for the mouse and the keyboard wait until they are done, counted as they came (`MAX_UNDONE`).
   Then this link is not read until there is room, and TCP lets the other side wait. This drops nothing, the other links go on, and what
   we send on this one goes out. A single packet that is longer than that is dropped: an honest one has at most about 44 KB.
+  Steps of the mouse over UDP (4.5) have neither this limit nor an age: what the system kept of them is done, however late.
 - At most four copied pictures are offered at a time. A fifth device waits for a place, unless something newer is copied.
 - From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
 

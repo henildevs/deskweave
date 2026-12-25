@@ -1378,12 +1378,12 @@ mod tests {
         let test = async |text: usize, count: u32| {
             let (ctx, id, theirs, (tx, task)) = line(1000, 900).await;
             let (kvm_tx, mut kvm) = mpsc::unbounded_channel();
+            let addr = SocketAddr::from(([127, 0, 0, 1], 1716));
             {
                 let mut registry = ctx.registry.borrow_mut();
                 let allowed = registry.trust.set_allowed(&id, &["kvm-receive"], true);
                 allowed.expect("save");
                 registry.set_kvm_tx(kvm_tx);
-                let addr = SocketAddr::from(([127, 0, 0, 1], 1716));
                 let meta = LinkMeta {
                     id: id.clone(),
                     name: "Peer".to_owned(),
@@ -1453,6 +1453,18 @@ mod tests {
             let writes = tokio::task::spawn_local(async move { write.write_all(&more).await });
             idle().await;
             assert!(!writes.is_finished());
+            // Another link does not wait for this one.
+            let (ours, mut other) = tokio::io::duplex(1000);
+            let (_tx, mut rx) = mpsc::unbounded_channel();
+            let ping = packet::encode(&Packet::ping(None));
+            other.write_all(&ping).await.expect("room");
+            let (reader, mut writer) = tokio::io::split(ours);
+            let mut reader = BufReader::new(reader);
+            let ends = (&mut reader, &mut writer);
+            let carried = carry(&ctx, (&id, 1), ends, &mut rx, || None, addr);
+            let carried = tokio::time::timeout(2 * WRITE_WAIT, carried).await;
+            assert!(carried.is_err(), "it goes on");
+            assert_eq!(ctx.registry.borrow().devices[&id].pings_received, 2);
             assert!(tx.send(LinkMsg::Close).is_ok());
             assert!(!task.await.expect("no panic"), "we have ended it");
             tokio::time::resume();

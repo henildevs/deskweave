@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, mpsc};
 use std::thread::JoinHandle;
 
@@ -956,7 +956,13 @@ fn everything_pressed_from_there_is_let_go() {
 /// 300 ms, and throws a program out that often takes longer.
 static TAKES: AtomicU64 = AtomicU64::new(0);
 
+/// Turns of the wheel that came to [`on_mouse`]. For a window Windows may put several together.
+static TURNED: AtomicUsize = AtomicUsize::new(0);
+
 unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if wparam == WM_MOUSEWHEEL as WPARAM {
+        TURNED.fetch_add(1, Relaxed);
+    }
     std::thread::sleep(Duration::from_millis(TAKES.load(Relaxed)));
     // SAFETY: hands on what came.
     unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
@@ -1005,10 +1011,6 @@ fn a_slow_program_does_not_hold_the_rest_up() {
     let screen = Screen::open();
     let listener = Listener::new();
     let turn = |driver: &mut Driver| driver.event("scroll", json!({"axis": "vertical", "v120": 1}));
-    let turned = || {
-        let got = GOT.lock().unwrap();
-        got.iter().filter(|got| *got == "wheel -1").count()
-    };
 
     // Two fingers on a touchpad for 2 s. The program is slow in the first one.
     driver.enter_window();
@@ -1024,7 +1026,7 @@ fn a_slow_program_does_not_hold_the_rest_up() {
         }
         turn(&mut driver);
     }
-    wait_until("each turn", || turned() == TURNS);
+    wait_until("each turn", || TURNED.load(Relaxed) == TURNS);
     driver.done();
 
     driver.holds(&HELD);
@@ -1045,7 +1047,7 @@ fn a_slow_program_does_not_hold_the_rest_up() {
     );
     let after = since.elapsed();
     assert!(after > Duration::from_secs(5), "too soon: {after:?}");
-    assert!(after < Duration::from_secs(12), "{after:?}");
+    assert!(after < Duration::from_secs(8), "{after:?}");
     driver.is_given_back(Some("hangs"));
     wait_until("nothing is pressed", || {
         HELD.iter().all(|key| !is_down(*key))
