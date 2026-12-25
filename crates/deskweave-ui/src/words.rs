@@ -581,6 +581,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "This computer is used from far away",
             "It can control others again when the remote desktop is closed.",
         ),
+        "places_home" => (
+            "This mouse cannot stay over there",
+            "It tells places on the screen instead of steps, as a tablet or the mouse of a virtual machine does. Use an ordinary mouse or a touchpad.",
+        ),
         "asleep_home" => (
             "This computer went to sleep",
             "So your pointer came back here. Go over the edge again.",
