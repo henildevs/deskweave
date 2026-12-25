@@ -45,9 +45,10 @@ Rules:
   no keys. The daemon gives a media process only the session keys it needs.
 - A program that people start uses the control socket. One that the daemon starts for one job gets a
   private line as its input and output, with one line of JSON for each message, and ends with it.
-- On a Mac, what the daemon starts counts as Weave: the icon, and the app opened from its menu, have the
-  permission of the daemon to move the pointer and to type. So the daemon starts only programs of its own
-  app and of macOS, by their whole path, and no variable names another one, except in a build for tests.
+- On a Mac, what the daemon starts counts as Weave: the icon has the permission of the daemon to move the
+  pointer and to type. So the daemon starts only programs of its own app and of macOS, by their whole path,
+  and no variable names another one, except in a build for tests. The app opened from the menu of the icon is
+  started by macOS and answers for itself, as after a double click.
 - `deskweave` and `deskweaved` live in one package so that integration tests can start both
   (`CARGO_BIN_EXE_*`).
 
