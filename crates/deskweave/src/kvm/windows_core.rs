@@ -5,7 +5,7 @@
 //! it for each event.
 
 use std::collections::BTreeSet;
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, RangeInclusive};
 use std::time::Instant;
 
 use super::capture::Watch;
@@ -34,8 +34,11 @@ const UP: u32 = 0x80;
 /// `VK_PACKET`: a program types a character. Its place is that character, and no key.
 const CHARACTER: u32 = 0xE7;
 const SLEEP: u32 = 0x5F;
+/// What a Japanese keyboard types with: each is a key of its own for Windows.
+const MODES: RangeInclusive<u32> = 0xF0..=0xF6;
 
-/// The places of keys that nobody pressed have this bit: Windows adds them itself. Microsoft does not describe it.
+/// Windows also reports keys that nobody touched. Their places have this bit, but not when it presses Shift again after
+/// an arrow on the number pad. Microsoft does not describe it.
 const MADE_UP: u32 = 0x200;
 /// On layouts with AltGr, Windows adds a left Ctrl to it.
 const ALT_GR_CTRL: u32 = MADE_UP | 0x1D;
@@ -141,7 +144,10 @@ impl Core {
 
     /// Before the hooks can keep something. `held`: the keys that are down now.
     pub fn prepare(&mut self, held: impl IntoIterator<Item = Key>) {
-        self.down = held.into_iter().map(|key| read(key).0).collect();
+        // For Windows, the mode of a Japanese keyboard counts as a key that is always held.
+        let is_held = |key: &Key| !MODES.contains(&key.number);
+        let held = held.into_iter().filter(is_held);
+        self.down = held.map(|key| read(key).0).collect();
         // Windows does not say here whether the Ctrl is real.
         if [LEFT_CTRL, RIGHT_ALT]
             .iter()
@@ -311,8 +317,8 @@ fn is_stroke(key: Key, code: Option<u16>) -> bool {
         // Not Hangul in the place of right Alt, nor Hanja in that of right Ctrl: these keys are held like others.
         Some(HANGUL | HANJA) => key.flags & EXTENDED == 0,
         Some(RIGHT_CTRL) => false,
-        // `VK_KANA`, `VK_KANJI`, and what Japanese layouts use.
-        _ => matches!(key.number, 0x15 | 0x19 | 0xF0..=0xF5),
+        // `VK_KANA` and `VK_KANJI`.
+        _ => matches!(key.number, 0x15 | 0x19) || MODES.contains(&key.number),
     }
 }
 
@@ -646,6 +652,11 @@ mod tests {
         // Katakana/Hiragana, and Caps Lock on a Japanese layout.
         assert_eq!(does(&mut core, key((0xF2, 0x70), true)).1, stroke(93));
         assert_eq!(does(&mut core, key((0xF0, 0x3A), true)).1, stroke(58));
+        // The first one with Alt.
+        for (ends, begins) in [(0xF5, 0xF6), (0xF6, 0xF5), (0xF5, 0xF6)] {
+            assert_eq!(does(&mut core, key((ends, 0x70), false)).1, []);
+            assert_eq!(does(&mut core, key((begins, 0x70), true)).1, stroke(93));
+        }
         // With Shift that one is Caps Lock, and it may be let go as the other.
         assert_eq!(
             does(&mut core, key((0x14, 0x3A), true)).1,
@@ -676,6 +687,16 @@ mod tests {
                 does(&mut core, key(HANGUL_KEY, true));
             }
             assert!(does(&mut core, key(HANGUL_KEY, false)).0);
+        }
+    }
+
+    #[test]
+    fn the_mode_of_a_japanese_keyboard_is_no_held_key() {
+        for mode in [0xF0, 0xF6] {
+            let mut core = driving_with(&[(mode, 0x3A)]);
+            // Shift and Caps Lock.
+            let caps_lock = does(&mut core, key((0x14, 0x3A), true));
+            assert_eq!(caps_lock, (false, vec![typed(58, true)]));
         }
     }
 
@@ -738,6 +759,46 @@ mod tests {
         }
     }
 
+    /// With Num Lock, Shift and 4 on the number pad are an arrow. Windows lets go of Shift for it and presses it again.
+    #[test]
+    fn shift_for_an_arrow_on_the_number_pad_stays_as_it_is() {
+        let (four, four_up) = (typed(75, true), typed(75, false));
+        for (shift, let_go, code) in [
+            ((0xA0, 0x2A), (0xA0, 0x22A), 42),
+            ((0xA1, 0x136), (0xA1, 0x336), 54),
+        ] {
+            let arrow = [
+                (key(let_go, false), vec![]),
+                (key((0x25, 0x4B), true), vec![four.clone()]),
+                (key((0x25, 0x4B), false), vec![four_up.clone()]),
+                (key(shift, true), vec![]),
+            ];
+            // Pressed there: it stays pressed there.
+            let mut core = driving();
+            assert_eq!(does(&mut core, key(shift, true)).1, [typed(code, true)]);
+            for (input, told) in arrow.clone() {
+                assert_eq!(does(&mut core, input), (false, told));
+            }
+            let up = does(&mut core, key(shift, false));
+            assert_eq!(up, (false, vec![typed(code, false)]));
+
+            // Held since home: home hears of nothing but the end.
+            let mut core = driving_with(&[shift]);
+            for (input, told) in arrow.clone() {
+                assert_eq!(does(&mut core, input), (false, told));
+            }
+            assert!(does(&mut core, key(shift, false)).0);
+
+            // Pressed there, and the pointer is home again: Shift must not go down here.
+            let mut core = driving();
+            does(&mut core, key(shift, true));
+            core.leave(Instant::now());
+            let passes = arrow.map(|(input, _)| does(&mut core, input).0);
+            assert_eq!(passes, [true, true, true, false]);
+            assert!(!does(&mut core, key(shift, false)).0);
+        }
+    }
+
     #[test]
     fn what_only_this_computer_can_do_stays_here() {
         let mut core = driving();
@@ -747,21 +808,6 @@ mod tests {
                 assert_eq!(does(&mut core, key(it, pressed)), (true, vec![]));
             }
         }
-        // Windows lets go of Shift for an arrow on the number pad. There it stays pressed.
-        assert_eq!(
-            does(&mut core, key((0xA0, 0x2A), true)).1,
-            [typed(42, true)]
-        );
-        for pressed in [false, true] {
-            assert_eq!(
-                does(&mut core, key((0xA0, 0x22A), pressed)),
-                (false, vec![])
-            );
-        }
-        assert_eq!(
-            does(&mut core, key((0xA0, 0x2A), false)),
-            (false, vec![typed(42, false)])
-        );
         // Alt was let go first, so Print Screen comes up at another place.
         assert_eq!(
             does(&mut core, key((0x2C, 0x54), true)).1,
