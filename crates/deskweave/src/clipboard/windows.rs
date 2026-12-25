@@ -31,7 +31,9 @@ use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HeapLock, HeapUnlock,
     HeapWalk, PROCESS_HEAP_ENTRY,
 };
-use windows_sys::Win32::System::SystemServices::PROCESS_HEAP_ENTRY_BUSY;
+use windows_sys::Win32::System::SystemServices::{
+    PROCESS_HEAP_ENTRY_BUSY, PROCESS_HEAP_ENTRY_MOVEABLE,
+};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
@@ -638,8 +640,9 @@ fn data(format: u32, most: usize) -> Option<Vec<u8>> {
 /// (`HeapValidate`, `GlobalSize`) ends the process for a wrong one. So it is only compared: Windows makes its copy for
 /// us in our heap, and tells us of each block in there. All other threads wait for the lock, so only the list is read
 /// under it. A number can be a block of another thread, which is gone a moment later: so Windows copies, and says no if
-/// it cannot.
-fn copy_of(start: HANDLE, most: usize) -> Option<Vec<u8>> {
+/// it cannot. What we gave to the clipboard ourselves comes back as it was, see `memory`: such a block has a number of
+/// its own, which the list names, too.
+fn copy_of(number: HANDLE, most: usize) -> Option<Vec<u8>> {
     // SAFETY: The list is read under the lock. Windows checks where it copies from. `bytes` has room for `size`, and
     // gets its length when all of them are written.
     unsafe {
@@ -649,8 +652,10 @@ fn copy_of(start: HANDLE, most: usize) -> Option<Vec<u8>> {
         }
         let (mut block, mut is_there) = (PROCESS_HEAP_ENTRY::default(), false);
         while !is_there && HeapWalk(heap, &raw mut block) != 0 {
-            let is_used = u32::from(block.wFlags) & PROCESS_HEAP_ENTRY_BUSY != 0;
-            is_there = is_used && block.lpData == start;
+            let is = |flag| u32::from(block.wFlags) & flag != 0;
+            // The number is filled in for those only.
+            let is_ours = is(PROCESS_HEAP_ENTRY_MOVEABLE) && block.Anonymous.Block.hMem == number;
+            is_there = is(PROCESS_HEAP_ENTRY_BUSY) && (block.lpData == number || is_ours);
         }
         HeapUnlock(heap);
         let size = if is_there { block.cbData as usize } else { 0 };
@@ -658,7 +663,7 @@ fn copy_of(start: HANDLE, most: usize) -> Option<Vec<u8>> {
         let fits = (1..=most).contains(&size) && bytes.try_reserve_exact(size).is_ok();
         let to = bytes.as_mut_ptr().cast();
         if !fits
-            || ReadProcessMemory(GetCurrentProcess(), start, to, size, &raw mut copied) == 0
+            || ReadProcessMemory(GetCurrentProcess(), block.lpData, to, size, &raw mut copied) == 0
             || copied != size
         {
             debug!("clipboard: skipped {size} bytes (0: no memory; allowed: {most})");
@@ -799,6 +804,17 @@ mod tests {
             let number = std::ptr::without_provenance_mut(number);
             assert_eq!(copy_of(number, 9_999_999), None, "{number:p}");
         }
+    }
+
+    #[test]
+    fn what_we_gave_to_the_clipboard_ourselves_is_read() {
+        let bytes = vec![7_u8; 3_000_001];
+        let ours = memory(&bytes);
+        assert!(copy_of(ours, bytes.len()).as_ref() == Some(&bytes));
+        assert_eq!(copy_of(ours, 3_000_000), None, "too large");
+        // SAFETY: It is from `memory`, and nobody else has it. After this only its number is compared.
+        unsafe { GlobalFree(ours) };
+        assert_eq!(copy_of(ours, bytes.len()), None, "not in use");
     }
 
     /// As when another thread frees it: it is in the list, and a moment later it cannot be read.
