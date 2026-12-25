@@ -693,6 +693,9 @@ async fn run_after_tls(
         registry.link_lost(&device_id, link_id);
     }
     registry.remove_link(&device_id, link_id);
+    // Up to 4 MiB in small pieces waited for it, and maybe more in the channel. The system gets them back at once.
+    drop((registry, rx));
+    crate::memory::release_memory();
 }
 
 /// What still has to be written to a device, in this order. A packet that was begun is written to its end or the link
@@ -762,6 +765,14 @@ impl Waiting {
         to: &mut (impl AsyncWrite + Unpin),
         may_send: impl Fn(&str) -> bool,
     ) -> io::Result<()> {
+        // Sent before the next one is asked for: else 64 KB of small packets would pass the gate at once, and be on
+        // their way while the device loses the right.
+        if self.begun == 0 && self.is_held {
+            to.flush().await?;
+            self.is_held = false;
+            self.moved = tokio::time::Instant::now();
+            return Ok(());
+        }
         // The gate for all that goes out: whoever sends it cannot forget to ask.
         while self.begun == 0
             && let Some((packet_type, _)) = self.packets.front()
@@ -778,9 +789,6 @@ impl Waiting {
             if self.begun == line.len() {
                 self.drop_first();
             }
-        } else {
-            to.flush().await?;
-            self.is_held = false;
         }
         self.moved = tokio::time::Instant::now();
         Ok(())
@@ -1128,7 +1136,9 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (ctx, id) = (Rc::clone(&it.ctx), it.id.clone());
         let task = tokio::task::spawn_local(async move {
-            let (reader, mut writer) = tokio::io::split(ours);
+            let (reader, writer) = tokio::io::split(ours);
+            // It takes more at once than the line, and sends it later, as TLS does.
+            let mut writer = tokio::io::BufWriter::with_capacity(900, writer);
             let mut reader = BufReader::new(reader);
             let ends = (&mut reader, &mut writer);
             carry(&it.ctx, (&it.id, 1), ends, &mut rx, || None, it.addr).await
