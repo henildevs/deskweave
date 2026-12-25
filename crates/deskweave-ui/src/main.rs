@@ -20,7 +20,7 @@ mod windows_real;
 #[cfg(windows)]
 mod windows_shell;
 
-use answers::{EDGES, TONES, entries, entry};
+use answers::{TONES, entries, entry};
 use daemon::{Answers, Away, News, No, Steps};
 use deskweave_ui::{App, Do, Drag, Look, ask_who_is_under, end_typing, show};
 use deskweave_ui::{state::*, window, words as w};
@@ -456,10 +456,14 @@ fn with_dropped<T>(change: impl FnOnce(&mut Dropped) -> T) -> Option<T> {
     DESK.with_borrow_mut(|desk| Some(change(desk.as_mut()?.dropped.as_mut()?)))
 }
 
+fn app() -> Option<App> {
+    DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade())
+}
+
 /// Where the files are that hang over the window. This comes with each step of the pointer, so it draws
 /// only what changes by it.
 fn aim(x: f32, y: f32) {
-    if let Some(app) = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade()) {
+    if let Some(app) = app() {
         app.global::<Drag>().set_x(x);
         app.global::<Drag>().set_y(y);
         #[cfg(target_os = "macos")]
@@ -469,9 +473,7 @@ fn aim(x: f32, y: f32) {
 
 /// Who gets them, is asked now and never again: the pointer may go on to somebody else.
 fn let_go() {
-    let Some(app) = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade()) else {
-        return;
-    };
+    let Some(app) = app() else { return };
     ask_who_is_under(&app);
     slint::platform::update_timers_and_animations(); // also lets those on the map answer
     let dropped = Dropped {
@@ -500,8 +502,7 @@ fn follow_drag() {
 }
 
 fn look_at_hand() {
-    let app = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade());
-    let hand = app.and_then(|app| app.window().with_winit_window(drag::hand)?);
+    let hand = app().and_then(|app| app.window().with_winit_window(drag::hand)?);
     if let Some(hand) = hand {
         saw_hand(hand);
     }
@@ -590,10 +591,6 @@ fn question<'a>(open: &'a Open, yes: &str) -> Option<(&'a Other, String)> {
 fn opened(open: &Open) -> String {
     use Step::*;
     match open {
-        Open::Device(id)
-        | Open::Edit(id)
-        | Open::Forget(id)
-        | Open::Message(Message { device: id, .. }) => id.clone(),
         Open::Pair(
             Found(it)
             | Code(it, ..)
@@ -605,7 +602,7 @@ fn opened(open: &Open) -> String {
             | Try(it)
             | Worked(it),
         ) => it.id.clone(),
-        _ => String::new(),
+        _ => open.device().unwrap_or_default().into(),
     }
 }
 
@@ -614,7 +611,6 @@ fn opened(open: &Open) -> String {
 fn moved(all: &Value, id: &str, place: Place) -> Value {
     let map = all["kvm"]["neighbours"].as_object();
     let mut map = map.cloned().unwrap_or_default();
-    let edge = |place| EDGES.iter().find(|e| e.1 == place).map(|e| e.0);
     let there = edge(place).and_then(|edge| map.remove(edge));
     if let Some(old) = edge(answers::place(all, id)) {
         map.remove(old);
@@ -1564,10 +1560,7 @@ impl Desk {
             Act::Answer => self.answer(of),
             Act::Name => match &mut self.open {
                 Open::Message(message) => message.typed = of.into(),
-                Open::Settings => {
-                    let steps = vec![("settings", json!({ "name": of }))];
-                    self.press(steps, |desk, said| desk.complain(said));
-                }
+                Open::Settings => self.set("settings", json!({ "name": of })),
                 Open::Pair(_) => self.call(of),
                 _ => self.set("device", json!({ "id": id, "label": of })),
             },
@@ -1985,23 +1978,22 @@ impl Desk {
         // Something new for it: the old rest is no longer offered.
         self.sent
             .retain(|sent| sent.number.is_some() || sent.to != id);
+        let mut sent = Sent {
+            number: None,
+            to: id,
+            files,
+            stopped: false,
+        };
         self.press(steps, move |desk, said| {
             match said.into_iter().next() {
-                Some(Ok(answer)) => desk.sent.push(Sent {
-                    number: Some(answer["transfer"].clone()),
-                    to: id,
-                    files,
-                    stopped: false,
-                }),
+                Some(Ok(answer)) => {
+                    sent.number = Some(answer["transfer"].clone());
+                    desk.sent.push(sent);
+                }
                 Some(Err(no)) => {
                     desk.explain_files(&no.why, &no.text);
                     if again {
-                        desk.sent.push(Sent {
-                            number: None,
-                            to: id,
-                            files,
-                            stopped: false,
-                        });
+                        desk.sent.push(sent);
                     }
                 }
                 None => {}

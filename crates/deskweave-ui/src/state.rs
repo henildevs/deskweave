@@ -167,6 +167,19 @@ pub enum Open {
     Pair(Step),
 }
 
+impl Open {
+    /// The ID of the device whose page it is.
+    pub fn device(&self) -> Option<&str> {
+        match self {
+            Self::Device(id)
+            | Self::Edit(id)
+            | Self::Forget(id)
+            | Self::Message(Message { device: id, .. }) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 /// Connecting. A `Device` is the other one, as it will be called.
 #[derive(Clone, PartialEq)]
 pub enum Step {
@@ -254,14 +267,9 @@ pub fn view(known: &Known, open: &Open) -> View {
     let mut view = page(known, open);
     view.can_place = known.controls && !known.paused && !known.away;
     view.can_add = !known.away;
-    let at = match open {
-        Open::Pair(step) => format!("{:?}", discriminant(step)),
-        Open::Device(id)
-        | Open::Edit(id)
-        | Open::Forget(id)
-        | Open::Message(Message { device: id, .. }) => {
-            format!("{:?} {id}", discriminant(open))
-        }
+    let at = match (open, open.device()) {
+        (Open::Pair(step), _) => format!("{:?}", discriminant(step)),
+        (_, Some(id)) => format!("{:?} {id}", discriminant(open)),
         _ => format!("{:?}", discriminant(open)),
     };
     // Without the problem another button moves up to where its own one was.
@@ -288,13 +296,7 @@ fn page(known: &Known, open: &Open) -> View {
             ..View::default()
         };
     }
-    let opened = match open {
-        Open::Device(id)
-        | Open::Edit(id)
-        | Open::Forget(id)
-        | Open::Message(Message { device: id, .. }) => known.devices.iter().find(|d| d.id == *id),
-        _ => None,
-    };
+    let opened = open.device().and_then(|id| known.device(id));
     let me = matches!(open, Open::Settings | Open::Keys);
     let mut view = View {
         page: if opened.is_some() || me {
