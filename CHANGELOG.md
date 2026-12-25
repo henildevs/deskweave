@@ -17,6 +17,8 @@
 - When the desktop of such a computer hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
 - After you have locked and unlocked a computer with GNOME, you can control it again right away. Before, you had to turn it off and on again in
   Weave on that computer. The same when a part of GNOME or KDE has restarted.
+- GNOME 51.2 and later asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it
+  asked at each start and after each lock. After a lock you can also control other computers again right away.
 - A computer that is controlled no longer keeps up to 30 MB of memory after a lot of quick mouse movement.
 
 ## 0.1.2

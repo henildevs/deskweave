@@ -334,7 +334,7 @@ fn edges(watch: &Watch) -> Vec<Edge> {
 
 impl WaylandCapture {
     pub async fn open() -> Result<Self, Reason> {
-        info!("kvm: on GNOME and KDE the desktop now asks whether it may capture the input");
+        info!("kvm: on GNOME and KDE the desktop may ask now whether it may capture the input");
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         let gnome = desktop.split(':').any(|name| name == "GNOME");
         let ask: Ask = |edge| Box::pin(held_at_home(None, edge, LIMIT));
@@ -397,14 +397,16 @@ impl WaylandCapture {
         }
     }
 
-    /// Whether [`Self::watch`] may wait for an answer of the user: the library asks for each edge that is new to it.
+    /// Whether [`Self::watch`] may wait for an answer of the user: through a portal the library asks for each other set of
+    /// edges, and also when one goes.
     pub fn may_ask(&self, watch: &Watch) -> bool {
         match &self.inner {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(_) => false,
             Inner::Library(library) => {
-                let is_new = |edge: &Edge| library.handles.iter().all(|(_, e)| e != edge);
-                edges(watch).iter().any(is_new)
+                let edges = edges(watch);
+                let has = |edge: &Edge| library.handles.iter().any(|(_, e)| e == edge);
+                edges.len() != library.handles.len() || !edges.iter().all(has)
             }
         }
     }

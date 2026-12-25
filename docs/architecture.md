@@ -315,7 +315,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `rustls`, `x509-cert` | Public key from what rustls checks the signature with, subject CN with `x509-cert`; for pinning and the verification code |
-| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; on GNOME 46 and 48 to 50 our own capture, and on GNOME and KDE our own emulation, with `zbus` and `reis` (plans 04e, 04f); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
+| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; on GNOME 46, 48 to 50 and 51 from 51.2 on our own capture, and on GNOME and KDE our own emulation, with `zbus` and `reis` (plans 04e, 04f); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS. On Windows the calls of the system on a second thread, and `png` for bitmaps (plan 19) | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | The version that `input-capture` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). None on macOS yet. |
@@ -401,7 +401,9 @@ holds changed copies of other people's packages, each with its licence and the r
   | sway and the like | the first keys arrive, the next are lost | can stay pressed until the key is pressed again (plan 04f, step 3) |
 - **After a lock of GNOME** a computer can be controlled again from the next crossing on (`kvm/again.rs`, plan 04f, step 2). The desktop does not say why it ended the control, so Weave asks it for
   0.7 s whether the screen is locked. If it is not, somebody stopped it, and it stays off until `be-controlled` is allowed again or Weave starts again; the same where nobody can tell, and if the
-  part of the desktop behind the portal crashes. Then GNOME also asks again whether Weave may capture the input, after each lock, until the capture has a saved permission, too (plan 04e, part 3).
+  part of the desktop behind the portal crashes. 
+  From 51.2 on the capture, which finds the edge and drives other computers, follows the same rule, but it begins again as soon as the screen is unlocked (plan 04e, part 3). Its permission
+  lies in `capture.token` in the data folder, only for the user, and goes when neither `control` nor `be-controlled` is allowed any more. On older versions GNOME asks for it again after each lock.
   Two limits: who stops the control and locks the screen within 0.7 s after that gets it back after the unlock, because both ends look the same. And who comes over the edge in the first moment after
   a lock (0.3 s at most), before Weave knows of it, gets the pointer back only after 1 s.
   KDE does not end the control at a lock: what comes then goes to its lock screen, as from a real keyboard.
@@ -421,7 +423,7 @@ holds changed copies of other people's packages, each with its licence and the r
     (`docs/plan/04b-kvm-capture-linux.md`, "A hand at a driven computer"). The desktop does not say whose
     motion it is, so a push counts only when nothing was injected for 250 ms. Tried on GNOME 46, 48 and
     50 and on sway 1.9 and 1.11, not on KDE.
-  - On Wayland without our own capture (all but GNOME 46 and 48 to 50), losing the capture to the
+  - On Wayland without our own capture (all but GNOME 46, 48 to 50, and 51 from 51.2 on), losing the capture to the
     compositor (a lock screen, for example) is not reported by `input-capture`. The mouse and keyboard work here again, but Weave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.
   - On Wayland the desktop does not say that a mouse button is held when the pointer comes to the
@@ -447,9 +449,9 @@ holds changed copies of other people's packages, each with its licence and the r
     that the lock screen needs. The other computer can.
   - On GNOME and KDE every change of the screens, and every change of the edge a driven computer is
     entered through, can bring the permission dialog again, as it needs a new portal session. Not
-    on GNOME 50, where the edges can be set again (`docs/plan/04e-own-capture.md`).
-  - On GNOME and KDE the permission is asked again each time sending is turned on or Weave
-    starts. Remembering it
-    needs version 2 of the InputCapture portal and a newer `input-capture` (plan 04d).
+    on GNOME 50 and 51.2, where the edges can be set again (`docs/plan/04e-own-capture.md`). While the library asks,
+    the rest of the mouse part goes on. Only while this computer drives another one does it wait for the answer.
+  - On GNOME up to 51.1 and on KDE the permission is asked again each time sending is turned on or Weave
+    starts. From GNOME 51.2 on it is saved (plan 04e, part 3).
   - Touchpad gestures with three and four fingers stay on the computer with the touchpad: the
     InputCapture portal has no gestures (plan 04d).
