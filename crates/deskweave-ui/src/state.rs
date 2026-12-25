@@ -1130,16 +1130,9 @@ mod tests {
                 assert_eq!(screen.runs, if is_beside { Beside } else { Upright });
             }
             let shelf: Vec<_> = view.shelf.iter().map(|s| (s.id.as_str(), s.runs)).collect();
+            // Without a place, and who is here comes first.
             assert_eq!(shelf, [("phone", Course::Phone), ("old", Beside)]);
         }
-    }
-
-    #[test]
-    fn a_device_without_a_place_lies_on_the_shelf() {
-        let view = view(&known(), &Open::Map);
-        assert_eq!(view.devices.len(), 2);
-        let shelf: Vec<_> = view.shelf.iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(shelf, ["phone", "old"], "who is here comes first");
     }
 
     #[test]
