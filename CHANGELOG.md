@@ -1,5 +1,10 @@
 # What is new in Weave
 
+## Next
+
+- On a Mac, a W stands in the menu bar. What is below it says how things are, and its menu can bring the pointer back, turn everything off for
+  now, open Weave and quit. You can turn it off in the settings; then it needs no memory.
+
 ## 0.1.2
 
 - Files that you drag to a Linux computer are no longer easy to miss: each drag has its own pop-up, right away and also over a film that

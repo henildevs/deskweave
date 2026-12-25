@@ -92,7 +92,7 @@ middle. So all states have the same optical middle, and the W is always equally 
 | Case | What happens | What we do |
 |---|---|---|
 | The bar is full, or the menus of the app in front reach that far | macOS hides what does not fit, without a sign. It comes back by itself. We get `occlusionState` without "visible" (R1, R4). Around the notch it should be the same; no Mac at GitHub has one | the settings say "macOS does not show it right now". Nothing pops up |
-| The bar hides itself (an ordinary setting), or an app fills the screen | the W hides with it. `occlusionState` says "not visible", and on macOS 15 nothing at all if the bar was hidden from the start (review) | nothing is wrong, so the settings say nothing. The icon sees that the bar itself is away: no room between `frame` and `visibleFrame` of the first screen, or `currentSystemPresentationOptions` |
+| The bar hides itself (an ordinary setting), or an app fills the screen | the W hides with it. `occlusionState` says "not visible", and on macOS 15 nothing at all if the bar was hidden from the start (review) | nothing is wrong, so the settings say nothing. The icon sees that the bar itself is away: its own place is then exactly above the screen. Without room it is far to the left, and not allowed at the bottom (R11, both systems). `visibleFrame` and `currentSystemPresentationOptions` do not tell a full screen on macOS 15 |
 | Turned off in System Settings, Menu Bar, "Allow in the Menu Bar" (macOS 26) | a new icon is allowed from the start. Turned off, it goes, and after a new start of Weave it stays away; allowed again, it is back within 5 s (R3, R8; in R7 not within 8 s). We changed it in the file of the setting, because the page does not open there | the same sentence. There is no official way for a program to ask, and Apple calls it people's choice. We never ask for it |
 | Dragged out with Command held down | macOS 15: it does not go, because we do not allow that (`behavior` stays empty). **macOS 26 takes it out all the same and remembers it** (R4) | the same sentence. The way back should be System Settings, Menu Bar |
 | macOS 27 | GitHub has no such machine. It has a menu of its own for what does not fit. Developers report there that `occlusionState` no longer tells whether an icon is seen | then the sentence does not come. Nothing else depends on it |
@@ -125,17 +125,11 @@ flowchart LR
 - **The icon** has one thread of ours, in the loop of macOS (`NSApplication`, kind `accessory`). macOS adds 2 to 5 that sleep. It hears the line through a dispatch source of
   the main queue, which also runs while a menu is open. No timer, but one for the 2 s.
 - **Nothing new in the service:** no thread, no timer, no part of macOS. It waits for the line like for every other socket.
-
-### No new library
-
-`objc2`, `objc2-foundation` and `objc2-app-kit` are there for the clipboard and the dragging. More of their features are turned on, and with them comes
-`objc2-core-foundation` 0.3.2, which `Cargo.lock` has already for the app. All three licences are free (MIT, or MIT, Apache-2.0 and Zlib). `scripts/check-licences.sh`
-knows them. The loop and the sockets are calls of the system. Nothing GPL, and no code of other programs of this kind was looked at.
-
-### The switch
-
-It has all three already: Cargo feature `icon`, the switch in the settings and `deskweave feature off icon`, and the lock by an administrator (plan 05). Only the
-exceptions for macOS go. `iconShown` in the settings stands for "macOS does not show it". It is on from the start, as on the other systems.
+- **No new library.** `objc2`, `objc2-foundation` and `objc2-app-kit` are there for the clipboard and the dragging. More of their features are turned on, and with them comes
+  `objc2-core-foundation` 0.3.2, which `Cargo.lock` has already for the app. The licences are free (MIT, or MIT, Apache-2.0 and Zlib). No code of other programs of
+  this kind was looked at.
+- **The switch** has all three already: Cargo feature `icon`, the settings and `deskweave feature off icon`, and the lock by an administrator (plan 05). Only the
+  exceptions for macOS go. It is on from the start, as on the other systems.
 
 ## When something goes wrong
 
@@ -180,16 +174,16 @@ The limits of the service stay: 8192 KiB and 20 ms in 30 s, now also **measured 
 
 | New row in `scripts/budget.sh`, only macOS | Limit | Measured |
 |---|---|---|
-| Size of `deskweave-icon` | 360,448 bytes | 356,232 |
-| Own memory of the icon (footprint) at rest | 5632 KiB | 4612 to 5100 |
-| All memory of the icon (RSS), as a backstop | 27,008 KiB | 17,108 to 24,496 |
-| Processor in 30 s at rest | 30 ms | 0.2 to 17 ms |
+| Size of `deskweave-icon` | 360,448 bytes | 348,960 |
+| Own memory of the icon (footprint) at rest | 5632 KiB | 4312 (macOS 15) to 5084 (macOS 26) |
+| All memory of the icon (RSS), as a backstop | 27,008 KiB | 17,084 to 22,284 |
+| Processor in 30 s at rest | 30 ms | 0 ms with `ps`; 0.2 to 17 ms in the tries |
 | Icon turned off | no process `deskweave-icon` | none |
 
-- After the menu was opened once, the icon keeps 2 to 3 MB more. A hundred openings add 0.6 MB, most of it in the
-  first forty, and a hundred new states nothing (R10).
+- After the menu was opened once, the icon keeps 2 to 3 MB more. A hundred openings add 1.1 to 1.4 MB, most of it in the first
+  twenty (R11: 9.1 MB own and 28 MB in all on macOS 26), and a hundred new states nothing (R10).
 - On Intel, where CI looks. Set by the rule of plan 19: little more than what is measured, and one step more only with a reason.
-- `MAX_BYTES` of the disk image stays as small as what is measured with the new program.
+- `MAX_BYTES` of the disk image stays at 4,560,000 for each kind of processor. With the icon it has 4.09 million.
 
 ## Tests
 
@@ -199,12 +193,12 @@ The limits of the service stay: 8192 KiB and 20 ms in 30 s, now also **measured 
 | `mac_icon`: a program that hears nothing, with a full line: ended after 1.5 s, and after "off" it is gone within 2 s | writes with `write_all` |
 | `mac_icon`: a program that ends at once is started twice, a third time only after a change | counts the start and not the first `shown` |
 | `mac_panel`: the decision who may see the icon, from the user of the screen and our own | leaves a case out |
-| The menu bar hides itself, from the start and later: `iconShown` does not become "no", and the first `shown` comes | waits for a call of macOS |
+| The menu bar hides itself, from the start and later: `iconShown` does not become "no", and the first `shown` comes | takes a hidden bar for "not shown"; waits for a call of macOS (that one shows only on macOS 15, and CI has 26) |
 | `icon_view`: a name with `_` and `&` stands in the menu of a Mac as it is | doubles it |
 | `features`, `watch`: the exceptions for macOS go, so the tests of Linux and Windows run on the Mac, too | leaves one gate |
 | On a real Mac (`macos-tests`), with the real program: an item is there; `status` says that it is shown; its entries come from `icon_view`; off: no process; on: a process again; service killed: no process | forgets to kill, or to start again |
 | The driving test runs a second time with the icon on, its menu open, and "Bring the pointer back" pressed through the accessibility interface | lets the icon take the pointer or the keys |
-| `try-mac-image.sh`, with the finished image: the W is there, **then a double click and `open -a Weave` open the app**, also after closing it; the inner bundle has its own ID, `LSUIElement`, version and signature | puts the program beside the others (the mistake of R6), or calls it "Weave" (R7) |
+| `try-mac-image.sh`, with the finished image: the W is there, **then a double click opens the app**; the inner bundle has its own ID, a name that is not "Weave", `LSUIElement`, version and signature | puts the program beside the others (the mistake of R6), or calls it "Weave" (R7) |
 | `budget.sh`: the rows above, and the service with the icon on | loads the part for menus into the service |
 
 **No test puts a W into the menu bar of a real Mac by accident.** In the test mode of the service (`DESKWEAVE_TEST_MODE`) the icon starts only if the test names its program
@@ -250,14 +244,14 @@ Everything on GitHub's Macs, in branches of a fork that are deleted again, on 25
 | R7 51762320417, 51762347209 | the program in its own bundle, called "Weave" | 15.8 Intel and Apple silicon, 26.7 Intel |
 | R8 51764340783 | **the way that is decided**, complete: "Weave Icon" | 15.8 Apple silicon, 26.7 Intel |
 | R9 51765139327 | the driving test with the open menu, six times, and twice with the menu of another program | 15.8 Intel |
+| R11 51777812410, 51779262518, 51781070618 | **what is built**, out of a finished image: looks, memory, full screen, a hidden bar, no room, not allowed; all Mac jobs of CI on both systems; planted mistakes | 15.8 and 26.7, Intel |
 | R10 51765321444 | each entry of the menu, a hundred openings, started as another user in somebody's session | 15.8 and 26.7, Intel |
 
 **Not tried:** a real tinted bar (GitHub's Macs draw it opaque, whatever the desktop picture is), a notch, macOS 13, 14 and 27, two displays, VoiceOver, a real
 login (`launchd` was only told to start it), macOS 26 on Apple silicon (no machine was free), and the certificate of the releases (the review took one of its own of the same kind).
 
-**One test failed:** the driving test in R7, on macOS 15, one time in three. The most likely reason is the try itself: it took a picture of the
-screen in the middle, and after 2 s without an answer (`SILENCE`) the pointer comes home, as it should. With a shorter pause it passed six times of six (R9). The PR
-puts this test into CI, so it would show there again.
+**The driving test** failed once in R7. The try itself took too long for a picture of the screen, and after 2 s without an answer the pointer comes home, as it
+should. With a shorter pause it passed six times of six (R9). It is in CI now.
 
 **Read:** Apple, Human Interface Guidelines, [The menu bar](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar) (a menu and not a
 pop-over; people decide; do not rely on it; macOS hides what does not fit); [NSStatusItem](https://developer.apple.com/documentation/appkit/nsstatusitem),

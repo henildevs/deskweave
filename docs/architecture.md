@@ -35,6 +35,7 @@ Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
 | `deskweaved` | `crates/deskweave` | Always, started at login | Network, pairing, input, clipboard, files, notifications, phone link, tray icon |
 | `deskweave` | `crates/deskweave` | When run | Command-line control. Talks to the daemon over the control socket. |
 | `deskweave-ui` | `crates/deskweave-ui` | Only while the window is open | Slint UI, always built by itself (`-p deskweave-ui`). Exits when the window closes. Talks to the daemon over the control socket. |
+| `deskweave-icon` | `crates/deskweave` | Only on a Mac, while the icon is on (plan 18b) | The W in the menu bar and its menu. Started by the daemon. |
 | `deskweave-media` | `crates/deskweave-media` (later) | Only during a screen, audio or phone-view session | Capture, codecs, WebRTC, rendering. One process per session. |
 
 Rules:
@@ -42,6 +43,8 @@ Rules:
   why the UI and media are separate crates and binaries.
 - The UI and media processes talk to the daemon over the control socket (section 6). They hold
   no keys. The daemon gives a media process only the session keys it needs.
+- A program that people start uses the control socket. One that the daemon starts for one job gets a
+  private line as its input and output, with one line of JSON for each message, and ends with it.
 - `deskweave` and `deskweaved` live in one package so that integration tests can start both
   (`CARGO_BIN_EXE_*`).
 
@@ -282,7 +285,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; on GNOME 46 and 48 to 50 our own capture with `zbus` and `reis` (plan 04e); `x11rb` on X11; `core-graphics` on macOS; `SendInput` on Windows, through `windows-sys` (plan 19g1) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS. On Windows the calls of the system on a second thread, and `png` for bitmaps (plan 19) | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS until there is an `.app` | The version that `input-emulation` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
-| Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). None on macOS yet. |
+| Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). On a Mac `NSStatusItem` in a program of its own, because AppKit alone needs more memory than the daemon (plan 18b). |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
 | Screen capture | `ashpd` + `pipewire` (Wayland), `x11rb` (X11), `screencapturekit` (macOS) | |
 | Video | `gpu-video` (MIT folder only), with `openh264` loaded at runtime as fallback | H.264 by default; no FFmpeg |
