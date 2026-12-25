@@ -179,7 +179,7 @@ def self_test():
             notes = pathlib.Path(folder, "notes.md").read_text()
         assert f"\nwindows={'true' if on else 'false'}\n" in said.getvalue(), said.getvalue()
         assert f"Apple silicon |\n{WINDOWS_TEXT * on}\n" in notes and notes.endswith(f"comes from.\n{WINDOWS_TOO * on}"), notes
-        assert (WINDOWS_FILE in notes) == ("On Windows" in notes) == on, notes
+        assert (WINDOWS_FILE in notes) == ("**On Windows:**" in notes) == on, notes
     features = [re.search(r"^  WINDOWS_FEATURES: (.*)$", (ROOT / f".github/workflows/{name}.yml").read_text(), re.M)[1] for name in ("ci", "release")]
     assert features[0] == features[1]
     assert f"    if: {here} " in jobs["check"]
