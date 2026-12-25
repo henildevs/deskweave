@@ -460,14 +460,29 @@ component LineView inherits Rectangle {
                 spacing: 10px;
                 padding-top: 5px;
                 padding-bottom: 3px;
-                for tone[i] in [Tone.coral, Tone.leaf, Tone.sky, Tone.sand, Tone.plum]: Pressable {
+                for tone[i] in [Tone.coral, Tone.leaf, Tone.sky, Tone.sand, Tone.plum, Tone.slate]: Rectangle {
+                    property <bool> taken: Math.mod(Math.floor(root.line.taken / Math.pow(2, i)), 2) == 1;
                     width: 28px;
                     height: 28px;
-                    border-radius: 14px;
-                    ring: root.ink.main;
-                    ring-gap: 7px;
-                    background: Look.shades(tone).dark;
-                    clicked => { Do.act(Act.colour, i); }
+                    if !self.taken: Pressable {
+                        border-radius: 14px;
+                        ring: root.ink.main;
+                        ring-gap: 7px;
+                        background: Look.shades(tone).dark;
+                        clicked => { Do.act(Act.colour, i); }
+                    }
+                    if self.taken: Rectangle {
+                        border-radius: 14px;
+                        background: Look.shades(tone).dark.with-alpha(35%);
+                        clip: true;
+                        Path {
+                            commands: "M 0 28 L 28 0";
+                            viewbox-width: 28;
+                            viewbox-height: 28;
+                            stroke: root.ink.text;
+                            stroke-width: 2px;
+                        }
+                    }
                     if i == root.line.index: Rectangle {
                         width: 36px;
                         height: 36px;

@@ -17,6 +17,7 @@ pub const UDP_PORT: u16 = 1716;
 pub const TYPE_IDENTITY: &str = "kdeconnect.identity";
 pub const TYPE_PAIR: &str = "kdeconnect.pair";
 pub const TYPE_PING: &str = "kdeconnect.ping";
+pub const TYPE_COLOUR: &str = "deskweave.colour";
 pub const TYPE_CLIPBOARD: &str = "kdeconnect.clipboard";
 pub const TYPE_CLIPBOARD_CONNECT: &str = "kdeconnect.clipboard.connect";
 pub const TYPE_CLIPBOARD_FILE: &str = "kdeconnect.clipboard.file";

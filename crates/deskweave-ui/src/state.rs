@@ -17,13 +17,24 @@ pub const PLACES: [Place; 5] = [
     Place::Nowhere,
 ];
 /// The colours to choose from, in the order in which they are drawn.
-pub const COLOURS: [Tone; 5] = [Tone::Coral, Tone::Leaf, Tone::Sky, Tone::Sand, Tone::Plum];
+pub const COLOURS: [Tone; 6] = [
+    Tone::Coral,
+    Tone::Leaf,
+    Tone::Sky,
+    Tone::Sand,
+    Tone::Plum,
+    Tone::Slate,
+];
 pub const THEMES: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
 
 /// Everything that is known.
 #[derive(Clone, Default)]
 pub struct Known {
     pub name: String,
+    /// The colour of this computer.
+    pub tone: Tone,
+    /// What paired devices have, and this computer cannot take.
+    pub taken: Vec<Tone>,
     /// Another name, from the next start on.
     pub new_name: Option<String>,
     pub address: String,
@@ -66,6 +77,8 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub tone: Tone,
+    /// It told us this colour, so it is changed only over there.
+    pub own_tone: bool,
     pub kind: Kind,
     pub place: Place,
     pub here: bool,
@@ -295,8 +308,8 @@ fn page(known: &Known, open: &Open) -> View {
             .device(&known.pointer)
             .filter(|_| opened.is_none() && !known.paused)
             .and_then(|there| back(there.place))
-            .map(|edge| w::come_back(edge).into())
-            .unwrap_or_default(),
+            .map_or_else(|| this_one(known).into(), |edge| w::come_back(edge).into()),
+        tone: known.tone,
         place: Place::Middle,
         here: true,
         open: me,
@@ -351,6 +364,8 @@ fn page(known: &Known, open: &Open) -> View {
         } else {
             Tone::None
         };
+    } else {
+        view.right.said.tone = known.tone;
     }
     view
 }
@@ -693,9 +708,12 @@ fn edit(known: &Known, device: &Device) -> Part {
             value: device.name.as_str().into(),
             ..line(w::NAME, w::ONLY_YOU, LineKind::Name)
         },
-        Line {
-            index: index(&COLOURS, device.tone),
-            ..line(w::COLOUR, "", LineKind::Colour)
+        match device.own_tone {
+            true => line(w::COLOUR, w::CHANGED_THERE, LineKind::Text),
+            false => Line {
+                index: index(&COLOURS, device.tone),
+                ..line(w::COLOUR, "", LineKind::Colour)
+            },
         },
     ];
     if device.kind != Kind::Phone && known.controls {
@@ -745,6 +763,19 @@ fn settings(known: &Known) -> Part {
             ..line(w::NAME, w::OTHERS_SEE, LineKind::Name)
         },
         Line {
+            index: index(&COLOURS, known.tone),
+            taken: known.taken.iter().map(|t| 1 << index(&COLOURS, *t)).sum(),
+            ..line(
+                w::COLOUR,
+                if known.taken.is_empty() {
+                    w::ONE_COLOUR
+                } else {
+                    w::SOME_TAKEN
+                },
+                LineKind::Colour,
+            )
+        },
+        Line {
             press: press(w::CHANGE, Act::Folder),
             ..line(w::RECEIVED, &known.folder, LineKind::Button)
         },
@@ -783,10 +814,21 @@ fn settings(known: &Known) -> Part {
         ..line(w::QUIT_ALL, w::QUIT_STOPS, LineKind::Button)
     });
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
+    let mut part = said(w::shown(&known.name), this_one(known));
+    part.said.fixed = true;
     Part {
         lines,
         presses,
-        ..said(w::shown(&known.name), "")
+        ..part
+    }
+}
+
+/// What stands below the name of this computer: no colour says it.
+fn this_one(known: &Known) -> &'static str {
+    // So it is called as long as Weave does not answer.
+    match known.name == w::THIS_COMPUTER {
+        true => "",
+        false => w::THIS_COMPUTER,
     }
 }
 
@@ -1010,8 +1052,10 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
     right.said.tone = match step {
         Step::Looking | Step::Differs(..) | Step::Stopped(..) => Tone::None,
         Step::Add | Step::PhoneSteps => Tone::Sky,
-        _ => other.tone,
+        // After pairing it tells its own one.
+        _ => known.device(&other.id).map_or(other.tone, |d| d.tone),
     };
+    left.said.tone = known.tone;
     if *step == Step::Add {
         left.said.tone = Tone::Leaf;
     }
@@ -1455,11 +1499,60 @@ mod tests {
     }
 
     #[test]
+    fn this_computer_has_its_own_colour_and_says_that_it_is_this_one() {
+        let mut known = known();
+        (known.name, known.tone) = ("desk".into(), Tone::Plum);
+        known.taken = vec![Tone::Coral, Tone::Sky];
+        let map = view(&known, &Open::Map);
+        let me = &map.devices[0];
+        assert_eq!((me.tone, me.line.as_str()), (Tone::Plum, w::THIS_COMPUTER));
+        for open in [Open::Settings, Open::Keys] {
+            assert_eq!(view(&known, &open).right.said.tone, Tone::Plum);
+        }
+        let settings = view(&known, &Open::Settings).right;
+        assert_eq!(settings.said.text, w::THIS_COMPUTER);
+        let row = |part: &Part| part.lines.iter().find(|l| l.name == w::COLOUR).cloned();
+        let colour = row(&settings).expect("a row");
+        assert_eq!((colour.index, colour.taken), (4, 0b101));
+        assert_eq!(
+            (colour.kind, colour.text.as_str()),
+            (LineKind::Colour, w::SOME_TAKEN)
+        );
+        let step = Open::Pair(Step::Found(Other::default()));
+        assert_eq!(view(&known, &step).left.said.tone, Tone::Plum);
+        // After pairing the colour that it told, and not the one that was free before.
+        let paired = Open::Pair(Step::What(Other {
+            id: "mac".into(),
+            tone: Tone::Sand,
+            ..Other::default()
+        }));
+        assert_eq!(view(&known, &paired).right.said.tone, Tone::Leaf);
+
+        // Another computer: only its words say where. One that tells none has the choice here.
+        let edit = Open::Edit("mac".into());
+        assert_eq!(
+            row(&view(&known, &edit).right).unwrap().kind,
+            LineKind::Colour
+        );
+        known.devices[0].own_tone = true;
+        let there = row(&view(&known, &edit).right).unwrap();
+        assert_eq!(
+            (there.kind, there.text.as_str()),
+            (LineKind::Text, w::CHANGED_THERE)
+        );
+
+        // Before Weave has answered, its name is these words already.
+        known.name = w::THIS_COMPUTER.into();
+        assert_eq!(view(&known, &Open::Map).devices[0].line, "");
+        assert_eq!(view(&known, &Open::Settings).right.said.text, "");
+    }
+
+    #[test]
     fn what_can_be_undone_stays_while_all_is_off() {
         let mut known = known();
         known.paused = true;
         known.pointer = "mac".into();
-        assert_eq!(view(&known, &Open::Map).devices[0].line, "");
+        assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
         let gone = known.devices.pop().unwrap();
         known.undo = Some(Undo::Forgot(Box::new(gone)));
         assert_eq!(view(&known, &Open::Map).bar.press.act, Act::Undo);

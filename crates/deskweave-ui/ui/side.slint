@@ -92,7 +92,7 @@ export component PartView inherits VerticalLayout {
         Words { text: Say.received; ink: root.ink.text; font-weight: 650; }
         Lines { lines: root.part.received; ink: root.ink; }
     }
-    if part.presses.length > 0: VerticalLayout {
+    if part.presses.length > 0 && !part.fixed: VerticalLayout {
         vertical-stretch: root.pinned ? 1 : 0;
         alignment: root.pinned ? end : start;
         FlexboxLayout {
@@ -128,7 +128,7 @@ export component Side inherits Rectangle {
     }
     scroll := Flickable {
         y: root.below;
-        height: parent.height - self.y;
+        height: parent.height - self.y - bar.height;
         mouse-drag-pan-enabled: false;
         content-height: view.height;
         view := PartView {
@@ -152,5 +152,18 @@ export component Side inherits Rectangle {
         height: scroll.height * scroll.height / scroll.content-height;
         border-radius: 1.5px;
         background: root.ink.line;
+    }
+    bar := Rectangle {
+        y: parent.height - self.height;
+        height: root.part.fixed ? 68px : 0px;
+        if root.part.fixed: Rectangle { y: 0; height: 1px; background: root.ink.line; }
+        if root.part.fixed: HorizontalLayout {
+            x: root.m;
+            y: 16px;
+            width: parent.width - 2 * root.m;
+            height: 36px;
+            spacing: 8px;
+            for press in root.part.presses: Button { press: press; ink: root.ink; horizontal-stretch: 1; }
+        }
     }
 }

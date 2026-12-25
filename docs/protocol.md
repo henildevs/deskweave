@@ -70,14 +70,14 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Deskweave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
 
 #### Capability lists
 
 The lists in the table are the longest ones, with every feature. **Each device gets its own**: the
 types of the features that it may use (plan 05c), if they are built in and the administrator's
-policy does not lock them. `kdeconnect.ping` is always there, and it is all that a device gets which
+policy does not lock them. `kdeconnect.ping` and `deskweave.colour` are always there, and they are all that a device gets which
 is not paired. The lists are only in the identity inside TLS, where the certificate of the peer is
 known; the one before it, which anybody can read, has none.
 
@@ -131,6 +131,25 @@ Accepted only from paired devices.
 | Body field | Type | Notes |
 |---|---|---|
 | `message` | string | Optional text (never logged) |
+
+### Colour packet (`deskweave.colour`)
+
+`{"colour": "plum", "picked": true}`: the colour in which every app shows the sender. Only between paired computers, over TLS.
+
+| Body field | Type | Notes |
+|---|---|---|
+| `colour` | string | `slate`, `coral`, `leaf`, `sand`, `sky` or `plum`. The packet is ignored if it is anything else, and the log says only that. |
+| `picked` | boolean | Whether the user picked it. Missing or anything else: `false` |
+
+- **Sent** only to a paired device with this type in its `incomingCapabilities`: KDE Connect and an older Weave never get
+  one. So the type is listed for everybody, also before pairing, because the lists are read only when a link starts. The colour itself is
+  told only after pairing.
+- **When:** at the start of a link, after pairing, when it changes, and as the answer to a packet that said something new. What
+  was known already gets no answer, so two computers become quiet. The answer is for the one that was not paired yet when
+  the first packet came, and dropped it.
+- **At most 30 new colours of one device in 60 s** count, the rest is ignored without an answer. A new link does not start the time again.
+- **A change does not end the link.** The name is different: it is in the identity, so a new one counts from the next start.
+- **The same colour twice:** of two paired computers one gives way, see "Colours" in `docs/plan/06-window.md`.
 
 ### Payload transfers
 

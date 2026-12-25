@@ -118,6 +118,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
   Everything else is dropped and logged at `debug`; the first such packet of a link is answered with
   `pair: false`.
+- From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
 
 ### 4.5 Fast input lane (computer to computer)
 
@@ -200,7 +201,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   and a policy does not lock it. For users: [features.md](features.md).
 
   A pause (`set_paused`, plan 06a) wins over every choice and forgets none: `allows` says no to
-  everything, and each link starts again with only ping. It lasts over a restart. Only the icon
+  everything, and each link starts again with only ping and the colour. It lasts over a restart. Only the icon
   stays, because its menu is the way back.
 
   The core cannot be switched off: identity, discovery broadcast, links, pairing and the

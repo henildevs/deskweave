@@ -219,8 +219,9 @@ fn act_on(world: &Shared, act: Act, on: &str) {
             return send_on(world);
         }
         Act::Stop => w.known.sending = None,
-        Act::Name if w.open == Open::Settings => w.known.name = named(&of, "This computer"),
+        Act::Name if w.open == Open::Settings => w.known.name = named(&of, "Home PC"),
         Act::Name => w.device(&id, |d| d.name = named(&of, "MacBook")),
+        Act::Colour if w.open == Open::Settings => w.known.tone = COLOURS[index],
         Act::Colour => w.device(&id, |d| d.tone = COLOURS[index]),
         Act::Place if id.is_empty() => w.put("mac", PLACES[index]),
         Act::Place => w.put(&id, PLACES[index]),

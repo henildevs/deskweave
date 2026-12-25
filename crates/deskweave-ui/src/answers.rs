@@ -82,18 +82,26 @@ pub fn is_phone(device: &Value) -> bool {
     device["type"] == "phone" || device["type"] == "tablet"
 }
 
-/// The chosen colours, then the first free ones in the order of pairing. The last one of the answer
-/// is the next that is free.
-fn tones(paired: &[&Value]) -> Vec<Tone> {
-    let chosen = |d: &Value| TONES.iter().find(|t| d["colour"] == t.0).map(|t| t.1);
-    let mut taken: Vec<Tone> = paired.iter().filter_map(|d| chosen(d)).collect();
+/// The colour that a device or this computer has by the daemon.
+fn tone(of: &Value) -> Option<Tone> {
+    TONES.iter().find(|t| of["colour"] == t.0).map(|t| t.1)
+}
+
+/// For those that have no colour yet the first free ones, in the order of pairing. The last one of the
+/// answer is the next that is free. `ours`: that of this computer.
+fn tones(paired: &[&Value], ours: Tone) -> Vec<Tone> {
+    let mut taken: Vec<Tone> = paired
+        .iter()
+        .filter_map(|d| tone(d))
+        .chain([ours])
+        .collect();
     let free = |taken: &[Tone]| {
-        let mut five = TONES[..5].iter().map(|t| t.1);
-        five.find(|t| !taken.contains(t)).unwrap_or(Tone::Slate)
+        let mut all = TONES.iter().map(|t| t.1);
+        all.find(|t| !taken.contains(t)).unwrap_or(Tone::Slate)
     };
     let mut tones = Vec::new();
     for device in paired {
-        tones.push(chosen(device).unwrap_or_else(|| {
+        tones.push(tone(device).unwrap_or_else(|| {
             let tone = free(&taken);
             taken.push(tone);
             tone
@@ -103,6 +111,11 @@ fn tones(paired: &[&Value]) -> Vec<Tone> {
     tones
 }
 
+/// The colour of this computer. `Slate` until the daemon has answered.
+fn ours(all: &Value) -> Tone {
+    tone(&all["settings"]).unwrap_or(Tone::Slate)
+}
+
 /// Somebody to connect with, as it will be called.
 pub fn other(all: &Value, id: &str) -> Other {
     let paired = paired(all);
@@ -110,7 +123,7 @@ pub fn other(all: &Value, id: &str) -> Other {
     Other {
         id: id.into(),
         name: name(entry(all, id)),
-        tone: tones(&paired)[at.unwrap_or(paired.len())],
+        tone: tones(&paired, ours(all))[at.unwrap_or(paired.len())],
     }
 }
 
@@ -433,12 +446,20 @@ pub fn known(all: &Value, now: u64) -> Known {
     // One that is connected in another way knows better.
     let no_network =
         addresses.is_some_and(Vec::is_empty) && !paired.iter().any(|device| is_here(device));
-    let devices = paired.iter().zip(tones(&paired)).map(|(device, tone)| {
+    let tones = tones(&paired, ours(all));
+    let mut taken = Vec::new();
+    for tone in paired.iter().filter_map(|d| tone(d)) {
+        if tone != ours(all) && !taken.contains(&tone) {
+            taken.push(tone);
+        }
+    }
+    let devices = paired.iter().zip(tones).map(|(device, tone)| {
         let id = text(&device["id"]);
         let ended = &kvm["lastEnd"];
         Device {
             name: name(device),
             tone,
+            own_tone: device["ownColour"] == true,
             kind: match device["type"].as_str() {
                 Some("phone" | "tablet") => Kind::Phone,
                 Some("laptop") => Kind::Laptop,
@@ -484,6 +505,8 @@ pub fn known(all: &Value, now: u64) -> Known {
             unknown if unknown.is_empty() => w::THIS_COMPUTER.into(), // no daemon has answered yet
             name => name,
         },
+        tone: ours(all),
+        taken,
         new_name: settings["newName"].as_str().map(str::to_owned),
         address: match port {
             Some(port) if !address.is_empty() => format!("{address}:{port}"),
@@ -654,6 +677,35 @@ mod tests {
         assert_eq!(tones, [Tone::Leaf, Tone::Sand, Tone::Coral]);
         assert_eq!(other(&all(), "new").tone, Tone::Sky);
         assert_eq!(other(&all(), "mac").tone, Tone::Leaf);
+    }
+
+    #[test]
+    fn who_tells_a_colour_is_shown_in_it_and_the_others_keep_out_of_the_way() {
+        let mut all = all();
+        all["settings"]["colour"] = json!("leaf");
+        let device = |all: &mut Value, id: &str, colour: &str| {
+            let devices = all["devices"]["devices"].as_array_mut().unwrap();
+            let it = devices.iter_mut().find(|d| d["id"] == id).unwrap();
+            (it["colour"], it["ownColour"]) = (json!(colour), json!(true));
+        };
+        device(&mut all, "mac", "slate");
+        let known = super::known(&all, NOW);
+        let of = |id: &str| known.device(id).unwrap();
+        assert_eq!((of("mac").tone, of("mac").own_tone), (Tone::Slate, true));
+        // The phone keeps what was picked for it, and the last one gets what is free: not ours.
+        assert_eq!(
+            (of("phone").tone, of("phone").own_tone),
+            (Tone::Coral, false)
+        );
+        assert_eq!(of("away").tone, Tone::Sand);
+        assert_eq!(known.tone, Tone::Leaf);
+        assert_eq!(known.taken, [Tone::Slate, Tone::Coral]);
+        // What is free may be picked here: then the phone or the older Weave gets another one.
+        assert!(!known.taken.contains(&Tone::Sand));
+
+        // Two with ours, until one of them gives way: it is not crossed out under our finger.
+        device(&mut all, "mac", "leaf");
+        assert_eq!(super::known(&all, NOW).taken, [Tone::Coral]);
     }
 
     #[test]

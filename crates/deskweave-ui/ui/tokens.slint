@@ -32,7 +32,9 @@ export struct Device {
     // Files can be sent to it now.
     gets: bool,
 }
-export struct Line { name: string, text: string, kind: LineKind, icon: string, value: string, index: int, state: Switch, press: Press }
+export struct Line { name: string, text: string, kind: LineKind, icon: string, value: string, index: int, state: Switch, press: Press,
+    // Of the colours: bit 0 is for the first one. A paired computer has it.
+    taken: int }
 export struct File { name: string, size: string, part: float }
 export struct Problem { title: string, text: string, press: Press }
 export struct Part {
@@ -43,6 +45,8 @@ export struct Part {
     // `running`: nothing moves any more, and this is what it came to.
     send: Press, send-folder: Press, stop: Press, running: string, problem: Problem,
     lines: [Line], messages: [Line], copied: [Line], received: [Line], arrived: [Line], files: [File], theirs: [Press], presses: [Press],
+    // `fixed`: the presses stay at the bottom while the rest scrolls.
+    fixed: bool,
 }
 
 export struct Shades { darkest: color, dark: color, light: color, lightest: color }

@@ -614,6 +614,7 @@ pub fn capabilities() -> Capabilities {
         allow: Some(ids.map(|id| (*id).to_owned()).collect()),
         label: None,
         colour: None,
+        own_colour: None,
         last_seen: None,
     };
     features::Features::default().capabilities(Some(&device))

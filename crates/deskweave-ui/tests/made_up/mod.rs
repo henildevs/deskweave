@@ -23,7 +23,9 @@ pub fn known() -> Known {
         ..Device::default()
     };
     Known {
-        name: "This computer".into(),
+        name: "Home PC".into(),
+        tone: Tone::Slate,
+        taken: vec![Tone::Coral, Tone::Leaf, Tone::Sand, Tone::Plum],
         address: "192.168.1.14".into(),
         folder: "Downloads".into(),
         controls: true,
@@ -181,6 +183,7 @@ pub const NAMES: &[&str] = &[
     "no-panel",
     "keys",
     "edit",
+    "edit-computer",
     "forget",
     "forgotten",
 ];
@@ -507,6 +510,10 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         }
         "keys" => Open::Keys,
         "edit" => Open::Edit("mac".into()),
+        "edit-computer" => {
+            known.devices[0].own_tone = true;
+            Open::Edit("mac".into())
+        }
         "forget" => Open::Forget("mac".into()),
         "forgotten" => {
             known.undo = Some(Undo::Forgot(Box::new(known.devices.remove(0))));

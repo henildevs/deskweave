@@ -89,7 +89,7 @@ to notice its end. Topics: `devices`, `files`, `clipboard`, `kvm`, `notification
 | What | How |
 |---|---|
 | Place of all computers at once | `kvm` takes `"places": {"left": "<id>", "right": "<id>"}`: the whole map, checked as a whole (each device paired and at one edge only), saved once. Moving, changing two places and undo are the same command. `kvm place` stays. |
-| Name and colour of a device | `{"cmd": "device", "args": {"id": …, "label": "Studio", "colour": "plum"}}`. Saved in its trust file as `label` and `colour`. `label`: 1 to 32 characters, cleaned as names from the network are; empty takes it away. `colour`: one of six words, anything else is an error. `devices` has both, and the CLI shows the label in place of the name and accepts it as `<device>`. |
+| Name and colour of a device | `{"cmd": "device", "args": {"id": …, "label": "Studio", "colour": "plum"}}`. Saved in its trust file as `label` and `colour`. `label`: 1 to 32 characters, cleaned as names from the network are; empty takes it away. `colour`: one of six words, anything else is an error; it counts only for a device that tells none itself. `devices` has both (`colour`: the told one first, and then `"ownColour": true`), and the CLI shows the label in place of the name and accepts it as `<device>`. |
 | When it was last here | `lastSeen` (seconds) in the trust file. Kept in memory when a link ends, so that a device that leaves never waits for the disk, and written when the daemon stops, or with the next change of that device. A crash loses only this time. `devices` has it, and `pairedAt`. |
 | What only one side allows | `devices` gets, for a connected device, `"theyAllow": ["files-send", …]`: IDs of **our** table (`files-send`, `files-receive`, not the words of the CLI). An ID is in it if at least one of its packet types is in the matching list of the other side: what we send in its incoming list, what we receive in its outgoing one. For this the link keeps the outgoing list of the other side too, which it drops today. |
 | Connecting | `connect` answers when it knows the result, after 5 s at the latest: connected, or a `why` from the list below. An attempt that takes longer is given up, so that the next one does not open a second link beside it. `connect` and `pause` join the slow commands of the CLI, which else gives up after 5 s itself. `devices` has `expiresIn` for a pairing request. The window always sends the code that it showed with `accept`, so that a second request in the same moment is not accepted by mistake. |
@@ -97,7 +97,7 @@ to notice its end. Topics: `devices`, `files`, `clipboard`, `kvm`, `notification
 | Showing it | `{"cmd": "clipboard", "args": {"show": true}}`: at most 500 characters of the text that came from a device, while it is still the last thing copied. |
 | How the mouse is | `kvm` status gets `"locked": true` (Scroll Lock) and `"lastEnd": {"why": "lost" / "emergency" / "password_field" / why dragged files stayed here (07c), "device", "at"}`. |
 | Pause | `{"cmd": "pause", "args": {"on": true}}`, in the CLI `deskweave pause on` and `off`. See below. |
-| This computer | `settings` answers and takes `name`, `look` (`system`, `light`, `dark`), `folder`, and from 06d on `startAtLogin` and `icon`. Where there is no icon to turn on (on a Mac, in a build without it, or when the administrator forbids it), the answer leaves `icon` out. While the icon is on, the answer on Linux has `iconShown`: `false` if this desktop has no panel that shows icons, or no session bus. A change of it is told as `settings`. A new `name` is saved and counts from the next start of Deskweave; the answer has both names while they differ. |
+| This computer | `settings` answers and takes `name`, `colour` (counts at once), `look` (`system`, `light`, `dark`), `folder`, and from 06d on `startAtLogin` and `icon`. Where there is no icon to turn on (on a Mac, in a build without it, or when the administrator forbids it), the answer leaves `icon` out. While the icon is on, the answer on Linux has `iconShown`: `false` if this desktop has no panel that shows icons, or no session bus. A change of it is told as `settings`. A new `name` is saved and counts from the next start of Deskweave; the answer has both names while they differ. |
 | Messages | `notifications` takes `"peek": true`: the list without moving the mark "since your last list", and with a `version` for each message. `reply`, `action` and `dismiss` take this `version` and are refused if the message has changed since. The window always does it this way; the rule for the CLI stays. |
 
 `IPC_VERSION` becomes 3, and 4 with `confirm`: an older daemon ignores that word and pairs without our yes, so the
@@ -123,7 +123,7 @@ only once.
 - The gate closes first, under the same lock as `allow`: `Features::allows` says no for everything while it is on, and
   `Features::state` says `paused` before it looks for `needs`.
 - One function `set_paused` does for all paired devices what `deny` does for one: end transfers, let the pointer come
-  home, close the links and let them start again with only ping.
+  home, close the links and let them start again with only ping and the colour.
 - Turning off always happens, also if it cannot be saved (with a warning). Turning on again happens only after saving.
 - It stays off after a restart. `status`, `settings` and `devices` have `"paused": true`.
 - `allow` during a pause is saved and answered with `paused`; it works after the pause. Choices and places stay.
@@ -222,8 +222,34 @@ screen / width of its piece and `w` = the stroke of the curve, each `Path` has `
 height = those of the screen + `w*s`, and `stroke-width` = `w*s`, inside a rectangle that clips. The piece has the
 proportions of the screen. Tried: 0.3 % away from the same drawing in SVG, against 9.4 % without the rule.
 
-**Colours.** Colour stands for a device, never for a mood. This computer is `slate`; the others get the first free of
-`coral`, `leaf`, `sand`, `sky`, `plum` in the order of pairing, and the user can change it.
+**Colours.** Colour stands for a device, never for a mood, and a computer has the same one in every app (issue #121):
+
+- **Each computer has one colour of its own**, one of the six, and keeps it in its settings (`colour`, with `picked`).
+  Until somebody picks one or it gives way, it follows from the device ID: the sum of its characters, modulo 6.
+- **It is told to paired computers** in a packet of its own, `deskweave.colour` (`docs/protocol.md`), and not in the identity: that one
+  is read only when a link starts, so a change would have to end the link, and a file on its way or the pointer over there with it. Each
+  side tells it when a link starts, after pairing, when it changes, and when the other one said something new. The trust
+  file keeps what was told, so the colour stays while the other computer is away.
+- **Two that are paired and have the same one:** a picked colour beats one that nobody picked, else the smaller device ID
+  keeps it. The other takes the first that neither itself nor a paired device has, and that one counts as not picked. If none is
+  free, it stays: more than six computers may share. Only the weaker one ever moves, and never to a colour that a stronger one is known
+  to have. So the strongest is at rest from the start, then the next, and so on: it always ends.
+  With more than six computers, two that share a colour look again only at the next new colour or start, also if one is free by then.
+- **Picked at the same moment:** if a stronger computer picked the same one a moment earlier, the press ends in the first free colour.
+- **It is picked only on the computer itself**, in its settings. What paired devices have is crossed out there. The page of
+  another computer says where its colour is changed.
+- **A phone, KDE Connect and an older Weave tell none.** They get the first free of `coral`, `leaf`, `sand`, `sky`, `plum`, `slate` in the
+  order of pairing, only in this app. The user can pick another, and what was picked before stays. What is picked or was saved
+  counts for this computer, too: it never takes that colour, and gives it up if nobody picked it. A colour that the user picked for
+  this computer stays, even if a phone has the same. All of it counts only as long as the device tells none itself. If a computer goes back to an
+  older Weave, what it told is forgotten at the next link.
+- **"This computer"** stands below the name of the one in the middle: words say it, not a colour. While the pointer is on another
+  computer and no page is open, the words there are how to come back.
+- **No switch and no policy:** the colour is a part of what a computer is, like its name. It runs nothing.
+- **A limit, because each new colour is written to the disk, told to the app, and may change ours:** at most 30 of one device in 60 s
+  count. So a paired device that sends without end, or always takes ours, is heard 30 times in a minute, and changes ours no more often.
+  Whoever picks by hand stays below it. If the last one of an honest computer was over the limit, this app shows an older colour until that
+  computer tells one again after that minute: with its next change, or at the next link. A link within the same minute does not put it right.
 
 | | darkest | dark | light | lightest | side, light | text on it | side, dark | text on it |
 |---|---|---|---|---|---|---|---|---|
@@ -273,7 +299,7 @@ All of these are drawn and have a test in `state.rs`. The words are in `words.rs
 | One device | everyday; nothing on; a switch works; allowed on one side only; pointer over there; kept by Scroll Lock; driven by the other one; after the emergency keys; paused; two with one name |
 | Permissions | the desktop asks (portal); it was refused; accessibility on a Mac; local network on a Mac; not possible on this desktop; locked by the administrator; the policy cannot be read |
 | Something is wrong | not here; what can I do; lost while the pointer was there; no network here; the other one forgot this computer; a change could not be saved; the daemon does not run |
-| This computer | name, folder, look, start at login, icon; one device: name and colour; forget, with 6 s to take it back; keys and help with the address of this computer |
+| This computer | name, colour, folder, look, start at login, icon; one device: name, and the colour if it tells none itself; forget, with 6 s to take it back; keys and help with the address of this computer |
 
 - **Taking back.** Moving is undone with the old map. "Forget" is sent only after 6 s, or when the window closes;
   until then "Undo" costs nothing.

@@ -149,6 +149,19 @@ impl Case {
         assert!(texts.len() >= 2, "{}: hardly any text", self.what);
         texts
     }
+    /// Each of them, what is to be seen of it, and where that ends: in the settings what scrolls ends
+    /// above the row of buttons. What lies wholly behind that row is not found at all.
+    fn seen(&self, texts: Vec<(String, ElementHandle)>) -> Vec<(String, ElementHandle, Rect, f32)> {
+        let bar = self.by_id("Side::bar");
+        let bar = bar.first().map_or(self.h, |bar| Rect::of(bar).y);
+        let cut = |(text, e)| {
+            let mut r = Rect::of(&e);
+            let end = if r.y < bar { bar } else { self.h };
+            r.bottom = r.bottom.min(end.max(r.y));
+            (text, e, r, end)
+        };
+        texts.into_iter().map(cut).collect()
+    }
     /// The left edge of the side, if there is one.
     fn side(&self) -> f32 {
         if self.w <= 640.0 {
@@ -196,8 +209,8 @@ impl Case {
     }
     fn texts_are_whole(&self, may_be_cut: impl Fn(&str) -> bool) {
         let c = self;
-        let texts = c.texts();
-        for (i, (text, e)) in texts.iter().enumerate() {
+        let texts = c.seen(c.texts());
+        for (i, (text, e, r, _)) in texts.iter().enumerate() {
             let about = e
                 .accessible_description()
                 .expect("every text says how it is");
@@ -206,12 +219,8 @@ impl Case {
                 "{}: “{text}” is cut",
                 c.what
             );
-            for (other, o) in &texts[i + 1..] {
-                assert!(
-                    !Rect::of(e).meets(&Rect::of(o)),
-                    "{}: “{text}” lies on “{other}”",
-                    c.what
-                );
+            for (other, _, o, _) in &texts[i + 1..] {
+                assert!(!r.meets(o), "{}: “{text}” lies on “{other}”", c.what);
             }
         }
     }
@@ -727,17 +736,16 @@ fn every_text_can_be_read(theme: Theme) {
             made_up::write(&shot, file.to_str().unwrap()).unwrap();
         }
         let pixel = |x: usize, y: usize| shot.as_slice()[y * shot.width() as usize + x];
-        for (text, e) in c.texts() {
+        for (text, e, r, end) in c.seen(c.texts()) {
             let about = e.accessible_description().unwrap();
             let ink: Vec<u8> = about
                 .split(' ')
                 .take(3)
                 .map(|n| n.parse().unwrap())
                 .collect();
-            let r = Rect::of(&e);
             let mut far = u8::MAX;
             let mut behind = std::collections::HashMap::new();
-            for y in r.y.max(0.0) as usize..(r.bottom.min(c.h)) as usize {
+            for y in r.y.max(0.0) as usize..r.bottom as usize {
                 for x in r.x as usize..(r.right.min(c.w)) as usize {
                     let p = pixel(x, y);
                     let off =
@@ -749,7 +757,7 @@ fn every_text_can_be_read(theme: Theme) {
                 }
             }
             // Of its letters only the tips are above the end of the window.
-            if c.h - r.y < 4.0 {
+            if end - r.y < 4.0 {
                 continue;
             }
             // What lies below the visible part of the side.
@@ -757,7 +765,7 @@ fn every_text_can_be_read(theme: Theme) {
                 continue;
             };
             assert!(
-                far <= 24 || r.bottom > c.h,
+                far <= 24 || Rect::of(&e).bottom > end,
                 "{}: “{text}” is not to be seen",
                 c.what
             );
@@ -1164,10 +1172,6 @@ fn a_press_answers_only_what_was_asked() {
             ("forget", "map-5", "Forget", "ForgetNow mac"),
             ("settings", "keys", "Keys and help", "Keys "),
         ] {
-            if from == "settings" && size.1 < 640 {
-                // There this button has to be scrolled to.
-                continue;
-            }
             let c = open(from, Theme::Light, size);
             let what = format!("{} to {to}", c.what);
             let turn = |app: &App, name| {

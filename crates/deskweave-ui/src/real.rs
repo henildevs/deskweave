@@ -300,6 +300,18 @@ fn one() {
             until("turned on again", |d| {
                 !d.known().paused && d.it().is_some_and(|it| it.here)
             });
+            // Its colour counts at once, and the link stays.
+            press(Act::Settings, "");
+            let is_free = |known: &Known, c: &Tone| *c != known.tone && !known.taken.contains(c);
+            let free = look(move |d| {
+                let known = d.known();
+                COLOURS.iter().position(|c| is_free(&known, c))
+            });
+            let free = free.expect("two of six are taken");
+            press(Act::Colour, &free.to_string());
+            until("another colour", move |d| {
+                d.known().tone == COLOURS[free] && d.it().is_some_and(|it| it.here)
+            });
         }
         let pid = daemon_pid();
         press(Act::Open, &id);
@@ -315,12 +327,12 @@ fn one() {
             answers::place(&d.all, &opened(&d.open)) == Place::Right
         });
 
-        // Its name and colour.
+        // Its name. Its colour is its own.
         press(Act::Name, "Studio 1");
-        press(Act::Colour, "4");
         until("a new name", |d| {
+            let ours = d.known().tone;
             d.it()
-                .is_some_and(|it| it.name == "Studio 1" && it.tone == Tone::Plum)
+                .is_some_and(|it| it.name == "Studio 1" && it.own_tone && it.tone != ours)
         });
 
         // The daemon stops, and comes back.

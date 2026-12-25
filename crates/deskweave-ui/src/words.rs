@@ -705,6 +705,8 @@ pub fn size(bytes: u64) -> String {
 pub const THIS_COMPUTER: &str = "This computer";
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
+pub const ONE_COLOUR: &str = "All your computers show this one in it";
+pub const SOME_TAKEN: &str = "Crossed out: another device has it";
 /// Who a message is from, in our words: its title and text can pretend to be anybody.
 pub fn from(app: &str, device: &str) -> String {
     let app = if app.is_empty() {
@@ -780,6 +782,7 @@ pub const VERSION: &str = "Version";
 // One device: its settings
 pub const ONLY_YOU: &str = "Only you see this name";
 pub const COLOUR: &str = "Colour";
+pub const CHANGED_THERE: &str = "You change it on that computer, in the settings";
 pub const STANDS: &str = "Stands";
 pub const FORGET_WHAT: &str =
     "They share nothing any more. To connect again, you compare the code once more.";

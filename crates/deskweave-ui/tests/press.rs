@@ -422,6 +422,14 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "edit-computer",
+        &[
+            ALL,
+            ("Done", "Open mac"),
+            ("Forget this device", "Forget mac"),
+        ],
+    ),
+    (
         "forget",
         &[ALL, ("Forget", "ForgetNow mac"), ("Keep it", "Open mac")],
     ),
@@ -688,6 +696,49 @@ fn the_colour_that_is_pressed_is_the_one_that_is_meant() {
     }
 }
 
+/// In the settings of this computer: what another device has is crossed out, and neither the pointer nor the
+/// keyboard gets it.
+#[test]
+fn a_colour_that_is_taken_cannot_be_pressed() {
+    for theme in [Theme::Light, Theme::Dark] {
+        let (mut known, open) = made_up::situation("settings").unwrap();
+        known.tone = Tone::Plum;
+        let dots = |known: &Known| {
+            let c = open_this("settings", known, &open, theme, HIGH);
+            let mut dots: Vec<_> = c.any("Pressable").iter().map(Rect::of).collect();
+            dots.retain(|r| near(r.right - r.x, 28.0) && near(r.bottom - r.y, 28.0));
+            dots.sort_by(|a, b| a.x.total_cmp(&b.x));
+            (c, dots)
+        };
+        known.taken.clear();
+        let all = dots(&known).1;
+        assert_eq!(all.len(), COLOURS.len());
+        known.taken = vec![Tone::Coral, Tone::Sand, Tone::Slate];
+        let (c, left) = dots(&known);
+        assert_eq!(left.len(), 3);
+        let picture = c.draw();
+        for (i, (r, tone)) in all.iter().zip(COLOURS).enumerate() {
+            let is_taken = known.taken.contains(&tone);
+            let expected = if is_taken {
+                vec![]
+            } else {
+                vec![format!("Colour {i}")]
+            };
+            assert_eq!(c.press(r.middle()), expected, "{tone:?}");
+            let shades = c.app.global::<Look>().invoke_shades(tone);
+            let is_full = picture.at(r.middle().x - 8.0, r.middle().y) == rgb(shades.dark);
+            assert_eq!(is_full, !is_taken, "{tone:?} looks as if");
+            let line = picture.at(r.middle().x, r.middle().y);
+            let beside = picture.at(r.middle().x - 8.0, r.middle().y);
+            assert_eq!(
+                contrast(line, beside) > 3.0,
+                is_taken,
+                "{tone:?} is crossed out"
+            );
+        }
+    }
+}
+
 #[test]
 fn everything_stands_where_it_says() {
     let stands = |me: &Rect, r: &Rect| match () {
@@ -877,9 +928,28 @@ fn an_icon_has_a_hint() {
 
 #[test]
 fn the_first_and_the_smallest_window() {
-    let c = open("settings", Theme::Light, (1060, 672));
-    let below = |b: &ElementHandle| Rect::of(b).bottom > 672.0 - 28.0;
-    assert!(!c.any("Button").iter().any(below), "nothing to scroll");
+    // The settings scroll, "Done" does not: it is there in every window, and nothing lies on it.
+    for size in [(1060, 672), (380, 480)] {
+        let c = open("settings", Theme::Light, size);
+        let at = |c: &Case, word| {
+            let all = c.buttons().into_iter();
+            all.filter(|b| b.0 == word).map(|b| b.1).next_back()
+        };
+        let bar = Rect::of(&c.by_id("Side::bar")[0]);
+        for (word, says) in [("Done", "Map "), ("Keys and help", "Keys ")] {
+            let r = at(&c, word).expect("in sight");
+            assert!(r.y > bar.y && r.bottom < c.h, "{}: {word}", c.what);
+            assert_eq!(c.press(r.middle()), [says]);
+        }
+        // The Tab key brings the last setting above it.
+        let is_seen = |c: &Case| at(c, "Quit").is_some_and(|r| r.bottom <= bar.y);
+        assert!(!is_seen(&c), "{}: this one has to scroll", c.what);
+        let steps = (0..30)
+            .take_while(|_| !is_seen(&c))
+            .map(|_| c.key(Key::Tab));
+        assert!(steps.count() < 30, "{}: never came to the end", c.what);
+        assert_eq!(c.press(at(&c, "Quit").unwrap().middle()), ["Quit "]);
+    }
     let app = window().unwrap();
     show(&app, View::default());
     app.show().unwrap();
