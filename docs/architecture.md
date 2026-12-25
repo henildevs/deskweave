@@ -325,7 +325,7 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | Integration tests | `crates/*/tests/`, starting real binaries with separate temp folders and loopback ports | the same systems; on Windows with `scripts/windows-tests.ps1`, for what is built there so far |
 | Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
 | Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless`; on Windows being driven on the desktop of the machine (`tests/kvm/windows.rs`) | Linux and Windows |
-| A real GNOME | `scripts/gnome-desktop-test.sh`: GNOME Shell without a screen; the bare pointer crosses, a held window stays at home | Linux (`ubuntu-24.04`, GNOME 46), if `kvm` changes |
+| A real GNOME | `scripts/gnome-desktop-test.sh`: GNOME Shell without a screen; the bare pointer crosses, also while the other computer controls this one; a held window stays at home | Linux (`ubuntu-24.04`, GNOME 46), if `kvm` changes |
 | KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session` | Linux (`ubuntu-26.04`), from milestone 2 |
 | Linux packages | `scripts/try-package.sh`: install, start, update while it runs and remove, in clean containers. Only installing uses the internet, for the libraries of the system | Ubuntu 22.04 and Fedora; seven systems for a release (`release.yml`) |
 | Disk image for the Mac | `scripts/try-mac-image.sh`: open it, copy the app, its signature and parts, start and end it; from the image no daemon starts | macOS Intel; for a release also macOS 15 and Apple silicon |
@@ -362,8 +362,11 @@ holds changed copies of other people's packages, each with its licence and the r
   - Caps Lock becomes the same at a crossing only where the system tells and takes it: a computer with X11 or a Mac
     tells it, one with X11 or Windows follows. A driven Mac follows for what is typed from there; its own light stays
     as it is. With Wayland nobody does.
-  - On Wayland, a driven computer does not see its own mouse and keyboard. Using them does not
-    take control back, as it does on X11.
+  - On Wayland, a driven computer sees its own mouse only at an edge, and its keyboard not at all. Using
+    them does not take control back, as it does on X11; a push against an edge that leads to a computer does
+    (`docs/plan/04b-kvm-capture-linux.md`, "A hand at a driven computer"). The desktop does not say whose
+    motion it is, so a push counts only when nothing was injected for 250 ms. Tried on GNOME 46, 48 and
+    50 and on sway 1.9 and 1.11, not on KDE.
   - On Wayland without our own capture (all but GNOME 46 and 48 to 50), losing the capture to the
     compositor (a lock screen, for example) is not reported by `input-capture`. The mouse and keyboard work here again, but Deskweave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.

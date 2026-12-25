@@ -15,7 +15,8 @@ use crate::features::Reason;
 /// What a capture reports.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Captured {
-    /// The pointer moved at an edge. `outward` is negative when it moved away from it.
+    /// The pointer moved at an edge. `outward` is negative when it moved away from it. While driven,
+    /// that is what the other computer sends, and on Wayland only what a hand here does.
     Push {
         edge: Edge,
         outward: f64,
@@ -43,6 +44,13 @@ pub enum Captured {
     TakeAgain(Edge, f64),
     /// Home has the input again, and Escape has to be pressed there: it ends what is dragged.
     Escape,
+    /// While driven: this key came to us, and home does not know of it. Only our own portal says it.
+    Swallowed {
+        code: u16,
+        pressed: bool,
+    },
+    /// Home has the input again, so what is injected gets there: see [`Capture::is_away`].
+    Home,
     /// The input is no longer ours, for this reason.
     Lost(Reason),
     /// The capture ended, and cannot be used any more.
@@ -65,6 +73,8 @@ pub struct Watch {
     /// The edge that leads back to the computer that drives this one, or did last.
     pub back: Option<Edge>,
     pub driven: bool,
+    /// Meanwhile: where a hand here can end that, on Wayland, which shows it only at an edge.
+    pub hand: Vec<Edge>,
 }
 
 pub enum Capture {
@@ -168,6 +178,10 @@ impl Capture {
     /// Whether the edge back must stay watched after the pointer went home: on Wayland each new
     /// one can bring another question to the user.
     pub fn keeps_back_edge(&self) -> bool {
+        #[cfg(test)]
+        if let Self::Recording(r) = self {
+            return r.is_wayland.get();
+        }
         #[cfg(target_os = "linux")]
         return matches!(self, Self::Wayland(_));
         #[cfg(not(target_os = "linux"))]
@@ -212,6 +226,29 @@ impl Capture {
             #[cfg(test)]
             Self::Recording(r) => r.log("let go"),
             _ => {}
+        }
+    }
+
+    /// What the other computer sent was injected just now.
+    pub async fn injected(&mut self) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.injected().await,
+            #[cfg(test)]
+            Self::Recording(r) => r.injected.set(r.injected.get() + 1),
+            _ => {}
+        }
+    }
+
+    /// What is injected now would come to us, and not to home. [`Captured::Home`] or the end of the
+    /// capture says when that is over. Only our own portal knows it.
+    pub fn is_away(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.is_away(),
+            #[cfg(test)]
+            Self::Recording(r) => r.is_away.get(),
+            _ => false,
         }
     }
 
@@ -336,6 +373,10 @@ pub mod tests {
         pub watched: Rc<RefCell<Watch>>,
         /// Why it does not begin.
         pub refuses: Rc<RefCell<Option<Reason>>>,
+        /// So many times it was told that something was injected.
+        pub injected: Rc<std::cell::Cell<u32>>,
+        pub is_wayland: Rc<std::cell::Cell<bool>>,
+        pub is_away: Rc<std::cell::Cell<bool>>,
         #[cfg(feature = "drag")]
         pub system: Rc<RefCell<Option<std::sync::Arc<dyn super::super::carry::System>>>>,
         #[cfg(feature = "drag")]

@@ -699,6 +699,8 @@ impl KvmManager {
     }
 
     async fn close_backend(&mut self, reason: impl Into<Reason>) {
+        // Not for the next backend.
+        self.sending.waiting.clear();
         if !self.sending.is_driving() {
             self.lane_socket = None;
             self.lane_port = 0;
@@ -984,13 +986,34 @@ impl KvmManager {
 
     /// Injects what the computer that drives this one sent.
     async fn inject(&mut self, ops: Vec<InjectOp>, now: Instant) {
+        // A packet that came twice has nothing new.
+        if !ops.is_empty() {
+            self.before_injected().await;
+        }
         self.apply_ops(&ops).await;
         self.on_injected(&ops, now).await;
         // It may have left, or the backend may have failed.
         self.check_driven().await;
     }
 
+    /// Injects this, or keeps it until it gets home.
     async fn apply_ops(&mut self, ops: &[InjectOp]) {
+        let swapped: Vec<InjectOp>;
+        let ops = if self.swap_control {
+            swapped = ops.iter().map(|op| op.with_swapped_control()).collect();
+            &swapped
+        } else {
+            ops
+        };
+        if self.sending.capture.is_away() {
+            self.sending.waiting.extend(ops);
+        } else {
+            self.apply_waiting().await;
+            self.apply_now(ops).await;
+        }
+    }
+
+    async fn apply_now(&mut self, ops: &[InjectOp]) {
         let mut is_slow = false;
         for (i, &op) in ops.iter().enumerate() {
             let stays = match op {
@@ -1006,10 +1029,6 @@ impl KvmManager {
             if is_slow && !stays {
                 continue;
             }
-            let op = match self.swap_control {
-                true => op.with_swapped_control(),
-                false => op,
-            };
             let since = Instant::now();
             let done = self.backend.apply(op).await;
             is_slow |= cfg!(any(windows, test)) && since.elapsed() > SLOW_STEP;
