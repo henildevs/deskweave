@@ -2173,7 +2173,9 @@ impl Desk {
             Some(Away::Ending) => Some(bar(w::ENDING.into(), "", "")),
             Some(Away::NotStarted(why)) if why == w::MOVE_FIRST => Some(bar(why.clone(), "", "")),
             #[cfg(windows)]
-            Some(Away::NotStarted(why)) if why == w::NOT_RAISED => Some(bar(why.clone(), "", "")),
+            Some(Away::NotStarted(why)) if [w::NOT_RAISED, w::NOT_BESIDE].contains(&&**why) => {
+                Some(bar(why.clone(), "", ""))
+            }
             Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
             Some(Away::NotStarted(why)) => {
                 let why = why.split(" (os error").next().unwrap_or_default();
@@ -3577,6 +3579,16 @@ mod tests {
         assert_eq!(desk.known().name, w::THIS_COMPUTER);
         let bar = desk.known().bar.expect("a bar");
         assert_eq!((&*bar.text, &*bar.press.text), (w::MOVE_FIRST, ""));
+    }
+
+    /// The whole sentence has room only without a button: the last words are what helps.
+    #[cfg(windows)]
+    #[test]
+    fn without_its_service_it_says_only_what_to_do() {
+        let mut desk = Desk::new(slint::Weak::default(), channel().0);
+        desk.lose(Away::NotStarted(w::NOT_BESIDE.into()));
+        let bar = desk.known().bar.expect("a bar");
+        assert_eq!((&*bar.text, &*bar.press.text), (w::NOT_BESIDE, ""));
     }
 
     #[test]

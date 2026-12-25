@@ -435,7 +435,13 @@ pub const NOT_RUNNING: &str = concat!(name!(), " does not run. Nothing is shared
 pub const START: &str = "Start it";
 pub const SILENT: &str = concat!(name!(), " does not answer");
 pub const NOT_BESIDE: &str = if cfg!(windows) {
-    "Unpack the whole zip first, and open it from the new folder."
+    concat!(
+        "A part of ",
+        name!(),
+        " is missing. A protection program may have taken it away. Install ",
+        name!(),
+        " again."
+    )
 } else {
     "The program deskweaved does not lie beside this one."
 };
