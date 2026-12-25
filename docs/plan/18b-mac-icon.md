@@ -41,7 +41,7 @@ they need for it is small.
 | The driving test, with the menu open | passes | passes (R2, R6, R7, R9), see "Tried" |
 
 (a) breaks the limit of the service three times over, so it is out. **The honest price of (b):** a Mac with the icon on needs 5 to 10 MB more. That is as
-much as (a), only not in the service. On Intel, where CI looks, it is 4.8 MB at rest and 9 MB after a hundred openings of the menu (31 MB with all that is
+much as (a), only not in the service. On Intel, where CI looks, it is 4.8 MB at rest and 9 MB after a hundred openings of the menu, 9.8 MB after a thousand (31 MB with all that is
 shared); on Apple silicon 7.3 MB at rest and 9.1 MB after one opening. Nothing smaller does the job:
 
 | Tried or read | Result |
@@ -73,9 +73,9 @@ should also be the one in the list of macOS 26; we could not see that page.
 |---|---|
 | Picture | the W of the other systems, drawn by `icon_view::draw` at 18 and 36 pixels, as a "template": macOS colours it itself, for light, dark and tinted bars. All six states can be told apart at both sizes (R1, R3) |
 | Click | opens the menu. Apple asks for a menu there, and a double click on Weave opens the app already |
-| Menu | the entries of `icon_view.rs`, no list of its own. The texts change while it is open: "Bring the pointer back" came and went (R2). "Turn off for now", "Turn on again", "Open Weave" and "Quit" did what they say, with the mouse or the keys (R10) |
+| Menu | the entries of `icon_view.rs`, no list of its own. The texts change while it is open: "Bring the pointer back" came and went (R2). "Turn off for now", "Turn on again", "Open Weave" and "Quit" did what they say, with the mouse or the keys (R10). **"Open Weave" is a double click:** the service starts `/usr/bin/open Weave.app`. The app itself cannot come back when it is hidden with Command-H, and after the yellow button the app in front would keep the keyboard (review) |
 | Hint, and what VoiceOver reads | "Weave: Connected" and so on, for all states, as on Windows |
-| Settings | "Icon in the menu bar", with the switch. If macOS does not show it: "macOS does not show it right now" |
+| Settings | "Icon in the menu bar", with the switch. If macOS does not show it: "macOS does not show it right now". If its program broke or is not there: "It broke. Turn it off and on again." |
 | Pop-up when a device wants to connect | not here, as today: the request waits in the app. See "Left out" |
 
 **An open menu does not disturb the mouse.** Tried with the test that drives another computer: the pointer crosses, moves, clicks, drags, scrolls and
@@ -84,8 +84,8 @@ types there and comes home, while the menu on the Mac stays open. None of it rea
 **"Bring the pointer back" can hardly be clicked** while this Mac drives: its own mouse is on the other computer. The keys and the edge are the way home. The
 entry stays because the list is the same everywhere, and whoever works through the accessibility interface can press it: the driving test does so once.
 
-**Without a sign below it the W stands in the middle of the bar**, on all systems. With a sign it moves up by two pixels of 18, so that both together are in the
-middle. So all states have the same optical middle, and the W is always equally high.
+**Without a sign below it the W stands in the middle of the bar**, on all systems. With a sign it moves up by three pixels of 18, so that both together are in the
+middle. So all states have the same optical middle, and above each sign the W is equally high.
 
 ### When the W is not there
 
@@ -135,15 +135,15 @@ flowchart LR
 
 | What | What happens | Tried |
 |---|---|---|
-| The icon breaks | the service writes one line into its log, starts it once more after 30 s, and after that only when something changes | R2 |
-| The icon breaks each time at its start | the same. It counts as started only after its first `shown`: before that rule it was started every 30 s for ever (review) | by a test |
+| The icon breaks | the service writes one line into its log, starts it once more after 30 s, and after that only when something changes, for example a device that comes. The settings say that it broke | by a test |
+| The icon breaks each time at its start | the same, also if it works for a moment each time: it was started every 30 s for ever, first the one and then the other (two reviews) | by a test |
 | The icon hangs | the service answers in 0.03 s, "Turn off for now" in 0.06 s. A double click opens the app. Turning the icon off ends it after 1.5 s | R2, R8 |
 | The icon hangs, and its line is full | after 1.5 s the service ends it. "Off" and the end of the service work at once, also then. The first try waited for ever there (review) | by a test |
 | The service breaks | the icon sees the broken line and is gone within a second | R2, R8 |
 | The service hangs | the menu still opens, the choice waits. A double click opens the app, which says what is wrong | R8 |
 | "Quit" in the menu | the service ends, and the icon with it | R10 |
 | macOS or somebody ends the icon (log out, Activity Monitor) | like "breaks" | R8 |
-| The program is missing | "no icon in the panel" in the log, once more after 30 s | by a test |
+| The program is missing | the same: "no icon in the panel" in the log, and the settings say that it broke | by a test |
 | Nobody is logged in at the screen, or somebody else is | the icon asks first (`CGSessionCopyCurrentDictionary`) and ends quietly if there is no screen or if `kCGSSessionUserIDKey` is another user. Without a screen the answer is empty and nothing breaks. The crash of R10 on macOS 15 came from another user inside somebody's session (`xpc_connection_set_target_uid`) | R10, review; the decision by a test |
 | Weave.app is replaced while it runs | works as today; the W stays until Weave is started again | R8 |
 | The menu bar starts after us | the W appears when the bar is there | R4 on macOS 15. On 26 the bar was started again under a running icon: it came back (R8) |
@@ -160,7 +160,7 @@ One PR. Three new files for the icon, and a small one for the question about the
 | `crates/deskweave/src/bin/deskweave-icon.rs` | the program: only calls `mac_panel::run`. Empty on other systems, and in none of their packages | 15 |
 | `icon_view.rs` | `State` and `Item` can be written as JSON. `MARK`: on a Mac nothing marks a shortcut, so `_` stays single | 10 |
 | `features.rs`, `lib.rs`, `app.rs`, `daemon.rs`, `tray.rs`, `control/settings.rs` | the exceptions for macOS go. `mac_icon.rs` finds the program in `../Helpers/Weave Icon.app/Contents/MacOS/` or, while developing, beside the service | 20 |
-| `crates/deskweave-ui/src/words.rs` | "Icon in the menu bar", "macOS does not show it right now" | 8 |
+| `crates/deskweave-ui/src/words.rs` | "Icon in the menu bar", "macOS does not show it right now", "It broke. Turn it off and on again." | 8 |
 | `scripts/mac-app.sh`, `scripts/try-mac-image.sh`, `ci.yml`, `release.yml` | the fourth program, its folder, its `Info.plist`, a small `icon.icns` for the list of macOS 26; signed one by one from the inside to the outside, without `--deep`; the checks of the signature, the home folder and the oldest macOS for it, too; its ID in `fits` | 40 |
 | `scripts/ci_plan.py` | the new files need `macos-intel`, `macos-tests` and `mac-image`, and no Linux or Windows | 4 |
 | `docs/architecture.md`, `docs/features.md`, `CHANGELOG.md`, the help of `deskweave` | "None on macOS yet", "(Linux, Windows)" and "On a Mac there is neither yet" go. Section 5 gets no new exception for threads | 25 |
@@ -181,7 +181,8 @@ The limits of the service stay: 8192 KiB and 20 ms in 30 s, now also **measured 
 | Icon turned off | no process `deskweave-icon` | none |
 
 - After the menu was opened once, the icon keeps 2 to 3 MB more. A hundred openings add 1.1 to 1.4 MB, most of it in the first
-  twenty (R11: 9.1 MB own and 28 MB in all on macOS 26), and a hundred new states nothing (R10).
+  twenty (R11: 9.1 MB own and 28 MB in all on macOS 26), and a hundred new states nothing (R10). After a thousand it has 8.4 MB of its own on
+  macOS 15 and 9.8 MB on 26: 0.5 to 1.1 KB for each opening, and that is macOS's own (review).
 - On Intel, where CI looks. Set by the rule of plan 19: little more than what is measured, and one step more only with a reason.
 - `MAX_BYTES` of the disk image stays at 4,560,000 for each kind of processor. With the icon it has 4.09 million.
 
@@ -191,18 +192,22 @@ The limits of the service stay: 8192 KiB and 20 ms in 30 s, now also **measured 
 |---|---|
 | `mac_icon`, against made-up programs (shell scripts): sends the state at once and only changes; an ID that was not offered does nothing; a line that is too long or unreadable ends it | sends each time; trusts the ID; reads without a limit |
 | `mac_icon`: a program that hears nothing, with a full line: ended after 1.5 s, and after "off" it is gone within 2 s | writes with `write_all` |
-| `mac_icon`: a program that ends at once is started twice, a third time only after a change | counts the start and not the first `shown` |
+| `mac_icon`: a program that ends at once, and one that works before it ends: each is started twice, a third time only after a change, and `settings` says that it broke | starts it again each time because it had worked |
 | `mac_panel`: the decision who may see the icon, from the user of the screen and our own | leaves a case out |
-| The menu bar hides itself, from the start and later: `iconShown` does not become "no", and the first `shown` comes | takes a hidden bar for "not shown"; waits for a call of macOS (that one shows only on macOS 15, and CI has 26) |
+| The menu bar hides itself, from the start and later: `iconShown` does not become "no", and the first `shown` comes | takes a hidden bar for "not shown"; waits for a call of macOS (that one shows only on macOS 15) |
 | `icon_view`: a name with `_` and `&` stands in the menu of a Mac as it is | doubles it |
 | `features`, `watch`: the exceptions for macOS go, so the tests of Linux and Windows run on the Mac, too | leaves one gate |
 | On a real Mac (`macos-tests`), with the real program: an item is there; `status` says that it is shown; its entries come from `icon_view`; off: no process; on: a process again; service killed: no process | forgets to kill, or to start again |
+| The same, as people see it: a picture of the bar shows a W, another one when all is turned off, and the first one again. No Dock icon, and the keyboard stays where it was | draws nothing; never changes the picture; is an ordinary app |
+| The program, started as another user in the session of the one at the screen, ends without a word | does not ask who is at the screen |
 | The driving test runs a second time with the icon on, its menu open, and "Bring the pointer back" pressed through the accessibility interface | lets the icon take the pointer or the keys |
-| `try-mac-image.sh`, with the finished image: the W is there, **then a double click opens the app**; the inner bundle has its own ID, a name that is not "Weave", `LSUIElement`, version and signature | puts the program beside the others (the mistake of R6), or calls it "Weave" (R7) |
+| `try-mac-image.sh`, with the finished image: the W is there, **then a double click opens the app**; the inner bundle has its own ID, a name that is not "Weave", `LSUIElement`, version and signature. The app is hidden, and "Open Weave" in the menu brings it to the front | only tells the app to come; puts the program beside the others (the mistake of R6), or calls it "Weave" (R7) |
 | `budget.sh`: the rows above, and the service with the icon on | loads the part for menus into the service |
 
 **No test puts a W into the menu bar of a real Mac by accident.** In the test mode of the service (`DESKWEAVE_TEST_MODE`) the icon starts only if the test names its program
-(`DESKWEAVE_ICON_PROGRAM`), whatever the settings say. The last but one test is the most important: the mistake of the first idea shows only in a finished `Weave.app`.
+(`DESKWEAVE_ICON_PROGRAM`), whatever the settings say. A release does not read that name: macOS counts what the service starts as Weave, with its permissions. The last but one test is the most important: the mistake of the first idea shows only in a finished `Weave.app`.
+
+**Pull requests try it on macOS 26.** The full run before a release does so on macOS 15, too (`macos-15-icon`): some mistakes show only there.
 
 **Before the next release**, apart from the PR, on a real Mac. If a managed Mac forbids a step, that is written down here, never worked around:
 
